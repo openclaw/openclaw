@@ -299,6 +299,7 @@ it("reduces exact raw summary policy with selected audits and an uncapped ask", 
   });
   expect(result.plan.facts.summary.latestUserAsk).toBe(ask);
   expect(result.plan.facts.summary).toEqual({
+    reconcile: summary.reconcile,
     latestUserAsk: summary.latestUserAsk,
     latestAskInRetainedTurn: summary.latestAskInRetainedTurn,
     identifiers: summary.identifiers,
@@ -318,7 +319,7 @@ it("reduces exact raw summary policy with selected audits and an uncapped ask", 
   expect(deterministic.ok && deterministic.value).toEqual(result.plan.deterministic);
   expect(result.plan.selections.history).toEqual(
     collectConversationRangeDescriptors(
-      summary.reconciliationMessages.flatMap((message) =>
+      summary.oracleMessages.flatMap((message) =>
         convertToLlm(sanitizeCompactionMessages([message])).map((projected) =>
           collectConversationMessageFact(projected, messages.indexOf(message)),
         ),
@@ -465,9 +466,10 @@ it.each(
       hasRealConversation: history.hasRealConversation,
       usedPreparationRange: history.usedPreparationRange,
     });
-    expect(native.plan.facts.reconciliationCount).toBe(summary.reconciliationMessages.length);
+    expect(native.plan.facts.summary.reconcile).toBe(summary.reconcile);
+    expect(native.plan.facts.historyCount).toBe(summary.oracleMessages.length);
     expect(native.plan.facts.summary.preservedTurnsSection).toEqual(summary.preservedTurnsSection);
-    const expected = convertToLlm(sanitizeCompactionMessages(summary.reconciliationMessages));
+    const expected = convertToLlm(sanitizeCompactionMessages(summary.oracleMessages));
     for (const maxChars of [40, 4000]) {
       const rendered = renderConversationEntriesWithinBudget(
         native.plan.selections.history,

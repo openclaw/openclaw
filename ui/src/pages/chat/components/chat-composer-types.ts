@@ -35,7 +35,7 @@ import type { ChatRunStartupStatus } from "../chat-run-startup.ts";
 import type { ChatSessionStateSnapshot } from "../chat-session-state-snapshot.ts";
 import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import type { ComposerMicrophoneOwner } from "../composer-microphone-picker.ts";
-import type { ChatInputHistoryKeyInput, ChatInputHistoryKeyResult } from "../input-history.ts";
+import type { ChatInputHistoryKeyInput } from "../input-history.ts";
 import type { ChatRunError, ChatRunUiStatus } from "../run-lifecycle.ts";
 import type { CompactionStatus, FallbackStatus } from "../tool-stream-contract.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
@@ -209,9 +209,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   gatewayClient?: GatewayBrowserClient | null;
   chatMessageMaxWidth?: string | null;
   onComposerWidthChange?: (value: string | undefined) => void;
-  composerHoldToRecord?: boolean;
   realtimeTalkInputDeviceId?: string;
-  onComposerHoldToRecordChange?: (enabled: boolean) => void;
   onOpenTalkSettings?: () => void;
   onOpenDictationSettings?: () => void;
   onTypingChange?: (typing: boolean, preview?: string, cursor?: number) => void;
@@ -229,7 +227,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   notices?: JSX.Element;
   permissionPicker?: ChatPermissionPickerProps;
   onDraftChange: (next: string, mentions?: readonly HumanMention[]) => void;
-  onHistoryKeydown?: (input: ChatInputHistoryKeyInput) => ChatInputHistoryKeyResult;
+  onHistoryKeydown?: (input: ChatInputHistoryKeyInput) => boolean;
   onSlashIntent?: () => void | Promise<void>;
   onSlashCommand?: (command: string) => void;
   onSend: (

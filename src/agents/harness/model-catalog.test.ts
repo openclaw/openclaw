@@ -12,7 +12,7 @@ import {
 } from "./model-catalog.js";
 import type { AgentHarness } from "./types.js";
 
-function row(id: string, fields: Partial<ModelCatalogEntry> = {}): ModelCatalogEntry {
+function row(id: string, fields: Partial<ModelCatalogEntry>): ModelCatalogEntry {
   return { provider: "fixture", id, name: id, ...fields };
 }
 const catalog = (entries: ModelCatalogEntry[]): ModelCatalogSnapshot => ({
@@ -322,6 +322,46 @@ describe("agent harness model catalog", () => {
       expect(refreshed.entries.find((entry) => entry.id === "shared")).toEqual(host);
     },
   );
+
+  it("does not infer provider ownership from picker runtimes when replaying a scope", async () => {
+    const config = pickerConfig(
+      "openclaw",
+      "shared",
+      { "fixture/shared": { pickerRuntimes: ["native-owner", "native-picker"] } },
+      ["native-owner", "native-picker"],
+    );
+    const native = row("discovered", { nativeRuntime: "native-owner" });
+    const loadOwner = vi.fn(async () => [native]);
+    const loadPicker = vi.fn(async () => []);
+    const registry = catalogRegistry(
+      { "native-owner": loadOwner },
+      {
+        modelCatalogProviderIds: ["fixture"],
+      },
+    );
+    registry.agentHarnesses.push(
+      ...catalogRegistry({ "native-picker": loadPicker }).agentHarnesses,
+    );
+    const params = {
+      input: pickerInput(config),
+      snapshot: catalog([]),
+      pluginRegistry: registry,
+      providerIds: ["fixture"],
+    };
+    // The ordinary picker can still discover from a runtime choice without a declaration.
+    await augmentPreparedModelCatalogWithAgentHarness(params);
+    expect(loadPicker).toHaveBeenCalledOnce();
+    loadOwner.mockClear();
+    loadPicker.mockClear();
+
+    const replay = await augmentPreparedModelCatalogWithAgentHarness({
+      ...params,
+      requireProviderOwnership: true,
+    });
+    expect(loadOwner).toHaveBeenCalledOnce();
+    expect(replay.entries).toContainEqual(expect.objectContaining(native));
+    expect(loadPicker).not.toHaveBeenCalled();
+  });
 
   it("does not donate host transport or capabilities to native-owned rows beside host rows", async () => {
     const native = {

@@ -160,6 +160,7 @@ import {
   createAgentTargetDiscoveryStep,
   createConfigMigrationSources,
   createDeferredPluginSessionStoreRefusal,
+  createMigrationDetectionStep,
   inspectOrphanSessionStoreEndpoints,
   uniqueMigrationEndpoints,
 } from "./state-migrations.prelude.js";
@@ -886,28 +887,6 @@ function createRetiredCoreStateStep(params: {
         await import("../commands/doctor-retired-state-repair.js");
       return repairRetiredDoctorState({ ...params.env, OPENCLAW_STATE_DIR: params.stateDir });
     },
-  };
-}
-
-function createMigrationDetectionStep(params: {
-  configPath: string;
-  configIncludedPaths: readonly string[];
-  stateDir: string;
-  run: LegacyStateMigrationStep["run"];
-  refusal?: PreparedLegacyStateMigrationStep["refusal"];
-}): LegacyStateMigrationStep {
-  return {
-    id: "migration-detection",
-    phase: "shared",
-    source: [
-      ...createConfigMigrationSources(params.configPath, params.configIncludedPaths),
-      { kind: "path", path: params.stateDir },
-    ],
-    target: [],
-    requiredness: "required",
-    reversibility: "not-applicable",
-    ...(params.refusal ? { refusal: params.refusal } : {}),
-    run: params.run,
   };
 }
 
@@ -2370,6 +2349,7 @@ async function executeLegacyStateMigrations(
       agentDatabaseTargets,
       agentDatabaseMigrationDiscovery,
       integrityCheck: params.integrityCheck,
+      reuseCleanCloseIntegrity: params.reuseCleanCloseIntegrity,
       inspectedSessionEntryPaths: params.inspectedSessionEntryPaths,
       orphanSessionStores: overrides?.orphanSessionStores,
       pluginSessionStoreAgentIds:
@@ -2405,7 +2385,6 @@ async function executeLegacyStateMigrations(
       },
     });
   const buildDetectedMigrationSteps = (migrationDetection: LegacyStateDetection) => {
-    const hasCustomAgentDir = hasCustomAgentDirOverride(env);
     const discoveredSessionStores =
       preparedSessionStores ??
       inspectOrphanSessionStoreEndpoints({
@@ -2434,7 +2413,7 @@ async function executeLegacyStateMigrations(
       })),
       legacySessionStoreEndpoints: discoveredSessionStores.endpoints,
       legacySessionStoreRefusal,
-      skipAgentScopedMigrations: hasCustomAgentDir,
+      skipAgentScopedMigrations: hasCustomAgentDirOverride(env),
       pluginStateMigrationInventory,
       legacySessionSurfaces,
       beforeWorkspaceStateMigration: params.beforeWorkspaceStateMigration,

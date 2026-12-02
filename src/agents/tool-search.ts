@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Type } from "typebox";
+import { prepareDispatchArguments } from "../../packages/agent-core/src/dispatch-call.js";
 import {
   attachInternalToolResultContentSource,
   copyInternalToolResultState,
@@ -24,7 +25,10 @@ import {
   selectDirectMcpToolNames,
 } from "./tool-search-catalog.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
-import { renderToolSearchControlText } from "./tool-search-control-result.js";
+import {
+  renderToolSearchControlText,
+  toolSearchCallPayload,
+} from "./tool-search-control-result.js";
 import { applyToolSchemaDirectoryCatalog } from "./tool-search-directory.js";
 import {
   MAX_TOOL_SEARCH_BATCH_QUERIES,
@@ -39,7 +43,6 @@ import {
   type ToolSearchMode,
 } from "./tool-search-protocol.js";
 import {
-  prepareToolSearchDispatcherArguments,
   readToolSearchCallArgs,
   readToolSearchId,
   readToolSearchRequest,
@@ -371,7 +374,7 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
       description:
         "Load the full input schema and metadata, including complete server instructions, for one tool id or name. Use this when the input is not already clear or when discovery returned instructionsHint.",
       parameters: describeParameters,
-      prepareArguments: prepareToolSearchDispatcherArguments,
+      prepareArguments: prepareDispatchArguments,
       execute: async (toolCallId: string, args: unknown): Promise<AgentToolResult<unknown>> => {
         try {
           const described = await runtime.describe(readToolSearchId(args), {
@@ -395,7 +398,7 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
       description:
         "Call an exact Tool Search result id or name through OpenClaw. Invalid arguments to OpenClaw and MCP tools return the input schema; retry from that error. Use tool_describe for a full description; do not invent values the task does not supply.",
       parameters: callParameters,
-      prepareArguments: prepareToolSearchDispatcherArguments,
+      prepareArguments: prepareDispatchArguments,
       execute: async (
         toolCallId: string,
         args: unknown,
@@ -418,7 +421,6 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
             signal,
             onUpdate,
           });
-          const { id, name, source } = callResult.tool;
           const { details: _details, ...modelResult } = callResult.result;
           const images = callResult.result.content.filter((block) => block.type === "image");
           if (images.length > 0) {
@@ -427,7 +429,7 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
           // Invocation results need identity, not another copy of the discovery metadata.
           // Keep the full target result in details; forward its already-projected images as content.
           const controlResult = formatToolSearchControlResult(
-            { tool: { id, name, source }, result: modelResult },
+            toolSearchCallPayload(callResult.tool, modelResult),
             runtime,
             { parentToolCallId: toolCallId, images },
           );

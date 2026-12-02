@@ -6,6 +6,7 @@ import { readPersistedMediaFacts } from "../../../../src/media/media-facts.js";
 import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
 import type { ChatItem, ChatQueueDisplayItem } from "../../lib/chat/chat-types.ts";
 import { readChatThreadMessageIdentity } from "../../lib/chat/history-message-identity.ts";
+import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { buildMessageItems } from "./chat-thread-item-identity.ts";
@@ -21,6 +22,10 @@ function describePendingInputMessage(
   message: unknown,
   preparation: PendingInputPreparation,
 ): string {
+  const text = extractText(message);
+  if (text?.trim()) {
+    return text;
+  }
   const normalized = normalizeMessage(message);
   let imageCount = 0;
   const attachmentLabels = normalized.content.flatMap((part) => {
@@ -33,7 +38,6 @@ function describePendingInputMessage(
       : [];
   });
   return (
-    extractText(message)?.trim() ||
     preparation.describeChatQueueAttachmentLabels(attachmentLabels) ||
     preparation.describeChatQueueAttachmentLabels(
       (readPersistedMediaFacts(asNullableRecord(message) ?? {}) ?? []).map(
@@ -59,16 +63,23 @@ export function preparePendingInputQueueItems(
         !messageSubagentCompletions(input.message).length,
     )
     .toSorted((left, right) => left.acceptedAt - right.acceptedAt)
-    .map<ChatQueueDisplayItem>((input) => ({
-      id: `pending-input:${input.id}`,
-      text: describePendingInputMessage(input.message, preparation),
-      createdAt: input.acceptedAt,
-      pendingRunId: input.runId,
-      serverQueued: true,
-      removing: cancelling?.has(input.id),
-      cancelled: input.state === "cancelled" ? true : undefined,
-      sender: normalizeMessage(input.message).sender ?? undefined,
-    }));
+    .map<ChatQueueDisplayItem>((input) => {
+      const text = describePendingInputMessage(input.message, preparation);
+      const { normalizedMessage, displayMarkdown, humanMentions } = prepareChatMessageRender(
+        input.message,
+      );
+      return {
+        id: `pending-input:${input.id}`,
+        text,
+        mentions: displayMarkdown === text ? humanMentions : undefined,
+        createdAt: input.acceptedAt,
+        pendingRunId: input.runId,
+        serverQueued: true,
+        removing: cancelling?.has(input.id),
+        cancelled: input.state === "cancelled" ? true : undefined,
+        sender: normalizedMessage.sender ?? undefined,
+      };
+    });
 }
 
 const PENDING_INPUT_PREVIEW_MAX_CHARS = 60;
@@ -95,11 +106,16 @@ function isDismissablePendingInput(input: ChatPendingInputsPage["items"][number]
   );
 }
 
+export type PendingInputDisplayOptions = {
+  workspaceSyncPendingRunIds?: readonly string[];
+  workerSetupPending?: boolean;
+  canResend?: boolean;
+};
+
 export function preparePendingInputItems(
   inputs: ChatPendingInputsPage["items"],
   preparation: PendingInputPreparation,
-  workspaceSyncPendingRunIds: readonly string[] = [],
-  workerSetupPending = false,
+  { workspaceSyncPendingRunIds = [], workerSetupPending, canResend }: PendingInputDisplayOptions,
 ): ChatItem[] {
   // Custody records stay outside active-run ordering until the writer promotes them.
   const items: ChatItem[] = [];
@@ -130,6 +146,7 @@ export function preparePendingInputItems(
       ).flatMap((item) =>
         preparation.projectChatSystemNotice({ ...item, startsTurn: true }, undefined, {
           status: pendingStatus,
+          canResend,
           key: `pending-input:${input.id}:state`,
           timestamp: input.acceptedAt,
           endCause: input.endCause,

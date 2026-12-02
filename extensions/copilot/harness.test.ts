@@ -231,20 +231,18 @@ describe("Copilot harness", () => {
       content: [{ type: "text" as const, text: "final answer" }],
       stopReason: "stop" as const,
     };
+    const marked = { ...assistant, __openclaw: { turnTainted: true } };
+    const reply = { assistantTexts: ["final answer"], currentAttemptCompletedAssistant: assistant };
     nextSession("sdk");
-    mocks.attempt.mockResolvedValueOnce(
-      asCompleteAttemptResult({
-        assistantTexts: ["final answer"],
-        currentAttemptCompletedAssistant: assistant,
-      }),
-    );
+    mocks.attempt.mockResolvedValueOnce(asCompleteAttemptResult(reply));
     await f.harness.runAttempt(input);
     await expect(
       f.harness.finalizeSettledTurn?.({
         attempt: asFinalizationAttempt(input),
-        settledAttempt: RESULT,
+        settledAttempt: asCompleteAttemptResult({ messagesSnapshot: [marked] }),
       }),
-    ).resolves.toMatchObject({ assistant });
+    ).resolves.toMatchObject({ assistant: marked });
+    expect(mocks.attempt.mock.calls[1]?.[0]?.isTurnTainted()).toBe(true);
     expect(replay(1)).toEqual({ sdkSessionId: "sdk" });
     expect(mocks.attempt.mock.calls[1]?.[0]?.sessionId).toBe("oc");
     expect(mocks.attempt.mock.calls[1]?.[1]).toMatchObject({

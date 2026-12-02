@@ -2,13 +2,11 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, mapArray, Show } from "solid-js";
 import { Icon } from "../../components/solid/icon.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
-import { SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { StrokeIcon } from "../../components/solid/stroke-icon.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { moveArrayEntry } from "../../lib/array-order.ts";
-import { formatDurationHuman } from "../../lib/format-duration.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
-import { isAccessTokenExpiry, isOAuthRefreshPending } from "../../lib/model-auth.ts";
+import { isAccessTokenExpiry } from "../../lib/model-auth.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createPointerDrag } from "../../lib/reactive/pointer-drag.ts";
 import { showToast } from "../../lib/toast.ts";
@@ -21,13 +19,10 @@ import {
 } from "./account-usage.tsx";
 import { modelProviderErrorMessage } from "./config-mutation.ts";
 import type { ModelProviderCard, ModelProviderPendingLogout } from "./data.ts";
+import { profileMeta } from "./profile-meta.ts";
 import { ProfileNameEditor } from "./profile-name-editor.tsx";
 import { reorderByArrow, startProfileRowDrag } from "./profile-reorder.ts";
-import {
-  needsOAuthSignIn,
-  profileAuthProblem,
-  providerStatusCoversAccount,
-} from "./view-status.tsx";
+import { needsOAuthSignIn, profileStatus, providerStatusCoversAccount } from "./view-status.tsx";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
@@ -58,6 +53,10 @@ export function showProfileLogoutSuccess(warning?: string): void {
   });
 }
 
+export function configOrderBusyKey(provider: string): string {
+  return "config-order:" + provider;
+}
+
 type ProviderProfile = ModelProviderCard["profiles"][number];
 
 export type ProviderProfilesViewProps = {
@@ -69,6 +68,8 @@ export type ProviderProfilesViewProps = {
   mutationBlockedReason: string | null;
   profileOrders: Record<string, string[]>;
   onProfileOrderChange: (cardId: string, provider: string, profileIds: string[] | null) => void;
+  /** Removes the provider's `auth.order` entry from configuration, for every agent. */
+  onClearConfigOrder: (cardId: string, provider: string) => void;
   onRenameProfile: (profileId: string, displayName: string) => Promise<boolean>;
   onRequestLogout: (pending: ModelProviderPendingLogout) => void;
   /** A provider sign-in is open or settling; only one runs at a time. */
@@ -82,13 +83,6 @@ export type ProviderProfilesViewProps = {
   onSignInAgain?: () => void;
 };
 
-const PROFILE_SOURCE_LABELS = new Map([
-  ["config", "modelProviders.profiles.sourceConfig"],
-  ["external", "modelProviders.profiles.sourceExternal"],
-  ["inherited", "modelProviders.profiles.sourceInherited"],
-  ["saved", "modelProviders.profiles.sourceSaved"],
-]);
-
 export function apiKeySource(card: ModelProviderCard): string | undefined {
   if (card.apiKey?.source === "config") {
     return t("modelProviders.credentials.configKey");
@@ -101,40 +95,6 @@ export function apiKeySource(card: ModelProviderCard): string | undefined {
     : t("modelProviders.credentials.envKey");
 }
 
-function profileMeta(profile: ProviderProfile): string {
-  const parts: string[] = [];
-  const sourceKey = PROFILE_SOURCE_LABELS.get(profile.source ?? "");
-  if (sourceKey && profile.source !== "saved") {
-    parts.push(t(sourceKey));
-  }
-  if (profile.email && profile.displayName && profile.email !== profile.displayName) {
-    parts.push(profile.email);
-  }
-  if (profile.nameManagedByConfig) {
-    parts.push(t("modelProviders.profiles.nameManagedByConfig"));
-  }
-  if (profile.expiry) {
-    parts.push(
-      t(
-        profile.type === "oauth"
-          ? profile.status === "expired"
-            ? "modelProviders.accessTokenExpired"
-            : "modelProviders.accessTokenExpiresIn"
-          : "modelProviders.expiresIn",
-        { time: profile.expiry.label },
-      ),
-    );
-  }
-  if (profile.lastUsedAt) {
-    parts.push(
-      t("modelProviders.profiles.lastUsed", {
-        time: formatDurationHuman(Date.now() - profile.lastUsedAt),
-      }),
-    );
-  }
-  return parts.join(" · ");
-}
-
 function profileInitials(identity: string): string {
   const localPart = identity.split("@")[0] ?? "";
   const words = localPart.split(/[^a-z0-9]+/iu).filter(Boolean);
@@ -143,59 +103,6 @@ function profileInitials(identity: string): string {
       ? `${words[0]?.[0] ?? ""}${words.at(-1)?.[0] ?? ""}`
       : (words[0]?.slice(0, 2) ?? "");
   return initials.toLocaleUpperCase() || "?";
-}
-
-/** `quiet` keeps only an account's own problem; the provider row reports everything else. */
-function profileStatus(profile: ProviderProfile, providerAuthRejected: boolean, quiet = false) {
-  const problem = profileAuthProblem(profile);
-  if (problem) {
-    return <SettingsStatus kind="danger" label={t(problem)} />;
-  }
-  if (isOAuthRefreshPending(profile)) {
-    return <SettingsStatus kind="muted" label={t("modelProviders.status.refreshing")} />;
-  }
-  if (
-    isAccessTokenExpiry(profile) ||
-    (profile.externallyManaged && (profile.status === "expired" || profile.status === "expiring"))
-  ) {
-    return quiet ? undefined : (
-      <SettingsStatus
-        kind="muted"
-        label={t(
-          profile.externallyManaged
-            ? "modelProviders.status.managedExternally"
-            : "modelProviders.status.configured",
-        )}
-      />
-    );
-  }
-  switch (profile.status) {
-    case "ok":
-      if (quiet) {
-        return undefined;
-      }
-      return (
-        <SettingsStatus
-          kind={providerAuthRejected ? "muted" : "ok"}
-          label={t(
-            providerAuthRejected ? "modelProviders.status.configured" : "modelProviders.status.ok",
-          )}
-        />
-      );
-    case "static":
-      return quiet ? undefined : (
-        <SettingsStatus kind={"ok"} label={t("modelProviders.status.configured")} />
-      );
-    case "expiring":
-      // Its meta line already says when, and the provider row already says "Expiring".
-      return quiet && profile.expiry ? undefined : (
-        <SettingsStatus kind={"warn"} label={t("modelProviders.status.expiring")} />
-      );
-    case "expired":
-      return <SettingsStatus kind={"danger"} label={t("modelProviders.status.expired")} />;
-    default:
-      return <SettingsStatus kind={"muted"} label={t("modelProviders.status.missing")} />;
-  }
 }
 
 function profileGroups(card: ModelProviderCard, drafts: Record<string, string[]>) {
@@ -417,6 +324,10 @@ export function ProviderProfiles(
   const grouped = () => readings().length > 1;
   const canReorderBars = () =>
     props.canMutate && Boolean(subscriptionGroup()?.complete) && !subscriptionGroup()?.lock;
+  const hasOrder = () =>
+    groups().some(
+      (group) => group.stored || (!group.lock && group.complete && group.order.length > 1),
+    );
   const explanations = () => [
     ...new Set(groups().flatMap((group) => (group.explanation ? [group.explanation] : []))),
   ];
@@ -430,6 +341,8 @@ export function ProviderProfiles(
   return (
     <Show when={card().profiles.length > 0}>
       <section
+        id={hasOrder() ? `modelProviders.profileOrder.${card().id}` : undefined}
+        data-settings-info={hasOrder() ? undefined : ""}
         class="model-providers__profiles"
         aria-label={`${t("modelProviders.profiles.title")}: ${card().displayName}`}
       >
@@ -453,6 +366,27 @@ export function ProviderProfiles(
                     onClick={() => props.onProfileOrderChange(card().id, provider, null)}
                   >
                     {t("modelProviders.profiles.resetOrder")}
+                  </button>
+                )}
+              </For>
+              <For
+                each={groups().flatMap((group) =>
+                  group.lock === "auth-config" ? [group.provider] : [],
+                )}
+              >
+                {(provider) => (
+                  <button
+                    type="button"
+                    class="btn btn--sm btn--ghost"
+                    disabled={!props.canMutate || props.busy[configOrderBusyKey(provider)]}
+                    title={
+                      !props.canMutate
+                        ? (props.mutationBlockedReason ?? "")
+                        : t("modelProviders.profiles.clearConfigOrderHint", { provider })
+                    }
+                    onClick={() => props.onClearConfigOrder(card().id, provider)}
+                  >
+                    {t("modelProviders.profiles.clearConfigOrder")}
                   </button>
                 )}
               </For>
@@ -584,6 +518,7 @@ function ProviderProfileRow(
   };
   return (
     <div
+      data-settings-info
       class="model-providers__profile"
       ref={(element) => (rowElement = element)}
       role="listitem"

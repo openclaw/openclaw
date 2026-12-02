@@ -66,11 +66,15 @@ type GatewayToolCallerIdentity = {
   personalToolSelection?: GatewayToolOperatorSelection;
   agentId: string;
   sessionKey: string;
+  /** Exact transcript input for the caller's current turn, when already committed. */
+  userTurnEntryId?: string;
   requesterOrigin?: RequesterOrigin;
   /** Restrict-only executable surface captured for internal follow-ups. */
   sessionEventToolsAllow?: readonly string[];
   /** The surface restates this caller session's own policy; follow-ups to that session skip it. */
   sessionEventToolsAllowSessionScoped?: true;
+  /** The surface is a host-prepared capture, so it travels the producer-policy trust rule. */
+  sessionEventToolsAllowHostPrepared?: true;
   /** An object with no mode retains the producer's default permission posture. */
   sessionEventSettings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">>;
   /** Follow-ups cannot add automatic delivery to a message-tool-only source. */
@@ -231,6 +235,17 @@ export function createAdmittedGatewayToolCallerIdentity(
 
 export function getGatewayToolCallerIdentity(): GatewayToolCallerIdentity | undefined {
   return gatewayToolCallerStorage.getStore();
+}
+
+export function captureGatewayForkRequester(sessionKey: string, agentId: string) {
+  const caller = getGatewayToolCallerIdentity();
+  if (caller?.sessionKey !== sessionKey || !caller.userTurnEntryId) {
+    return undefined;
+  }
+  return {
+    userEntryId: caller.userTurnEntryId,
+    runId: caller.agentId === agentId ? caller.operationalRunInstance?.runId : undefined,
+  };
 }
 
 /** The requester a retained continuation re-entered, for its next agent admission. */
@@ -493,6 +508,7 @@ export async function withGatewayToolCallerIdentity<T>(
     {
       agentId: inheritedOwner?.agentId ?? identity.agentId.trim(),
       sessionKey: inheritedOwner?.sessionKey ?? identity.sessionKey.trim(),
+      userTurnEntryId: inheritedValue("userTurnEntryId"),
       watchdogAttempt: identity.watchdogAttempt ?? inheritedOwner?.watchdogAttempt,
       requesterOrigin: inheritedOwner?.requesterOrigin ?? identity.requesterOrigin,
       sessionEventDelivery:

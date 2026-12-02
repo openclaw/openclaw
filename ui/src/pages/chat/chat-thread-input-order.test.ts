@@ -5,6 +5,7 @@ import { buildChatItems, type BuildChatItemsProps } from "./chat-thread-build.ts
 import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
 import { createProps } from "./chat-thread.test-support.ts";
 import { buildCachedChatItems, resetChatThreadState } from "./chat-thread.ts";
+import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 import * as causalBoundary from "./stream-causal-boundary.ts";
 
 type PendingInput = NonNullable<BuildChatItemsProps["pendingInputs"]>[number];
@@ -126,11 +127,16 @@ describe("transcript input order", () => {
           ? []
           : [
               "Stopped request",
-              "Cancelled before the agent started it. It will not run automatically; copy it and send again.",
+              "Canceled before the agent started. Copy the message and send it again.",
             ];
       const rows = (messages: unknown[], searchQuery = "") =>
         visibleRows(
-          { messages, pendingInputs, searchOpen: Boolean(searchQuery), searchQuery },
+          {
+            messages,
+            pendingInputs,
+            searchOpen: Boolean(searchQuery),
+            searchQuery: compileTranscriptSearch(searchQuery),
+          },
           buildCachedChatItems,
         );
       const earlierText = withHistory ? ["Earlier input", "Earlier reply"] : [];
@@ -542,7 +548,7 @@ describe("transcript input order", () => {
     ({ state, timestamps }) => {
       const notice =
         state === "cancelled"
-          ? "Cancelled before the agent started it. It will not run automatically; copy it and send again."
+          ? "Canceled before the agent started. Copy the message and send it again."
           : null;
       const expectedInputs = ["First accepted input", "Second accepted input"].flatMap((text) =>
         notice ? [text, notice] : [text],
@@ -573,7 +579,7 @@ describe("transcript input order", () => {
           queue: [earlier],
           pendingInputs,
           searchOpen: true,
-          searchQuery: "Earlier input",
+          searchQuery: compileTranscriptSearch("Earlier input"),
         },
         buildCachedChatItems,
       ),

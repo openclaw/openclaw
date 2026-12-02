@@ -78,6 +78,8 @@ These sections answer different questions:
 | **Model route issues** / `auth.modelRouteIssues` | Incompatible routes, missing route credentials, or readiness that could not be confirmed. |
 | **Runtime auth** / `auth.runtimeAuthRoutes`      | Authentication and runtime availability for routes that use a separate agent runtime.     |
 
+For an OAuth profile with automatic refresh configured, the expiry warning is about the access token, not the sign-in. The JSON status is still `expiring`. If refresh fails and requires a new sign-in, **OAuth/token status** tells you to sign in again. The JSON profile reports `refresh_failed` and omits the expiry time.
+
 A stored profile or `static` health entry does not prove that its credential can
 be used now. For example, a stored `file` or `exec` SecretRef (a reference to a
 secret) can appear in the overview while its route remains `indeterminate`.
@@ -412,6 +414,13 @@ Omit the provider or method to choose from the available flows. An unavailable
 or ambiguous plugin method is not silently replaced with a different login.
 The menu reads the selected local configuration, including `plugins.load.paths`,
 and honors plugin disablement and allowlists.
+
+Provider menus keep onboarding's preferred providers first, then list other
+providers alphabetically. The Gateway groups sign-in methods by provider and
+shows their descriptions in priority order. Type to filter by label, hint,
+or ID. Use the arrow keys and Enter to select a match. If `--provider` and
+`--method` identify one available flow, the menu is skipped. Keep both flags on
+the same shell command. Use a trailing backslash to split it across lines.
 
 For these online logins, `--profile-id`, `--force`, `--set-default`, and Copilot
 `--yes` are refused before starting sign-in because the Gateway login API does

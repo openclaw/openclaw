@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
@@ -9,6 +10,7 @@ import {
   appendTranscriptMessageSync,
   loadTranscriptEvents,
   readActiveTranscriptEntryAnchor,
+  readSessionSubmittedInput,
   resolveSessionTranscriptDatabasePath,
 } from "../../config/sessions/session-accessor.js";
 import {
@@ -18,14 +20,18 @@ import {
   withSessionPendingInputPersistence,
 } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { replaceTranscriptEventsSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { capturePreparedTranscriptModelPromptProjection } from "../../config/sessions/session-message-rewrite.js";
+import { readSessionPendingInputReceiptsInWorker } from "../../config/sessions/session-pending-input-receipts.js";
 import { waitForSessionTranscriptProjection } from "../../config/sessions/session-transcript-reconcile.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
+import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { installSessionToolResultGuard } from "../session-tool-result-guard.js";
 import { sessionManagerReadInitialContext } from "../sessions/session-manager-current-turn.js";
 import { sessionManagerReadTranscriptBranch } from "../sessions/session-manager-view-types.js";
 import { textToolResult } from "../test-helpers/sparse-transcript.test-support.js";
+import { repairRejectedThinkingReplayInSessionManager } from "./thinking-replay-repair.js";
 import { rewriteTranscriptEntriesInSessionManager } from "./transcript-rewrite.js";
 import {
   appendMessages,
@@ -34,6 +40,192 @@ import {
   useTranscriptRewriteTargets,
 } from "./transcript-rewrite.test-support.js";
 const persistedTarget = useTranscriptRewriteTargets(afterEach);
+
+it.each([false, true])(
+  "preserves released collection positions during a later thinking repair (projected: %s)",
+  async (projected) => {
+    const { target, directory } = await persistedTarget("released-collection");
+    const manager = await SessionManager.openAsync(target, directory);
+    await manager.appendMessageAsync(
+      asAppendMessage({
+        role: "assistant",
+        timestamp: 1,
+        content: [
+          { type: "thinking", thinking: "old reasoning", thinkingSignature: "rejected" },
+          { type: "text", text: "original answer" },
+        ],
+      }),
+    );
+    const stage = async (id: string) =>
+      expectDefined(
+        await stageSessionPendingInput(target, {
+          runId: id,
+          message: { ...makeUserMessage(id, 2), idempotencyKey: id },
+          assertCurrent() {},
+        }),
+        "queued source",
+      );
+    const keys = ["earlier-a", "earlier-b"] as const;
+    const a = await stage(keys[0]);
+    const b = await stage(keys[1]);
+    const group = expectDefined(
+      bindSessionPendingInputSources([a, b], {
+        ...makeUserMessage("earlier collection", 3),
+        idempotencyKey: "earlier:group",
+      }),
+      "earlier collection",
+    );
+    const original = await group.run(() =>
+      appendTranscriptMessage(target, { message: group.message }),
+    );
+    group.release();
+    await group.settled?.();
+    await manager.reloadPersistedTranscriptAsync();
+    await manager.appendMessageAsync(assistant("answered earlier collection", 4));
+    const current = await stage("later-c");
+    const readSources = async () => {
+      await waitForSessionTranscriptProjection(target);
+      return Promise.all(
+        keys.map((key) => readSessionSubmittedInput(target, key, { includeSource: true })),
+      );
+    };
+    try {
+      const append = await current.run(() =>
+        appendTranscriptMessage(target, { message: current.message }),
+      );
+      if (projected) {
+        await capturePreparedTranscriptModelPromptProjection(
+          expectDefined(append?.anchor, "current anchor"),
+          "recorded prompt",
+          () => {},
+        );
+      }
+      await manager.reloadPersistedTranscriptAsync();
+      const expected = keys.map((key) => ({
+        message: { content: key, idempotencyKey: key },
+        messageSeq: 2,
+      }));
+      expect(await readSources()).toMatchObject(expected);
+      await expect(
+        current.run(() =>
+          repairRejectedThinkingReplayInSessionManager({ sessionManager: manager }),
+        ),
+      ).resolves.toMatchObject({ repaired: true });
+      const reopened = await SessionManager.openAsync(target, directory);
+      const copy = expectDefined(
+        reopened
+          .getBranch()
+          .find(
+            (entry) => entry.type === "message" && entry.supersedesEntryId === original?.messageId,
+          ),
+        "copied collection",
+      );
+      expect(copy).toMatchObject({ message: group.message });
+      expect(await readSources()).toMatchObject(expected);
+      await expect(
+        readSessionPendingInputReceiptsInWorker(target, { runIds: keys }),
+      ).resolves.toEqual(
+        keys.map((runId) => ({ runId, state: "consumed", consumedByEventId: copy.id })),
+      );
+      // Editing the old user message must not attest to either original source.
+      await current.run(() =>
+        rewrite(reopened, copy.id, { ...group.message, content: "edited collection" }),
+      );
+      expect((await readSources()).map((source) => source?.messageSeq)).toEqual([
+        undefined,
+        undefined,
+      ]);
+    } finally {
+      current.finish("interrupted", "failed");
+      await current.settled?.();
+    }
+  },
+);
+
+it("moves released receipts atomically without a reverse lookup in the synchronous SDK", async () => {
+  const { target, directory } = await persistedTarget("sync-released-collection");
+  const runIds = ["sync-a", "sync-b"];
+  const sources = [];
+  for (const runId of runIds) {
+    sources.push(
+      expectDefined(
+        await stageSessionPendingInput(target, {
+          runId,
+          message: { ...makeUserMessage(runId, 1), idempotencyKey: runId },
+          assertCurrent() {},
+        }),
+        "queued source",
+      ),
+    );
+  }
+  const group = expectDefined(
+    bindSessionPendingInputSources(sources, {
+      ...makeUserMessage("collected", 2),
+      idempotencyKey: "sync-group",
+    }),
+    "collected input",
+  );
+  const original = expectDefined(
+    await group.run(() => appendTranscriptMessage(target, { message: group.message })),
+    "original entry",
+  );
+  group.release();
+  await group.settled?.();
+  const manager = SessionManager.open(target, directory);
+  const ordinary = { ...makeUserMessage("ordinary", 3), idempotencyKey: "ordinary" };
+  const ordinaryId = expectDefined(await manager.appendMessageAsync(ordinary), "ordinary entry");
+  function copy() {
+    const prepared = manager.prepareTranscriptRewrite();
+    prepared.sessionManager.resetLeaf();
+    const copied = prepared.sessionManager.appendMessage(group.message);
+    const tail = prepared.sessionManager.appendMessage(ordinary);
+    prepared.commit(
+      new Map([
+        [original.messageId, copied],
+        [ordinaryId, tail],
+      ]),
+    );
+    return [copied, tail] as const;
+  }
+  const expectReceipts = async ([id, tail]: readonly [string, string]) => {
+    expect(
+      SessionManager.open(target, directory)
+        .getBranch()
+        .map((entry) => entry.id),
+    ).toEqual([id, tail]);
+    await expect(readSessionPendingInputReceiptsInWorker(target, { runIds })).resolves.toEqual(
+      runIds.map((runId) => ({ runId, state: "consumed", consumedByEventId: id })),
+    );
+  };
+  using connection = new DatabaseSync(resolveSessionTranscriptDatabasePath(target));
+  connection.exec(
+    "CREATE TRIGGER refuse_receipt BEFORE UPDATE OF consumed_event_id ON session_pending_inputs WHEN OLD.run_id = 'sync-b' BEGIN SELECT RAISE(ABORT, 'refused receipt'); END",
+  );
+  expect(copy).toThrow(/refused receipt/);
+  await expectReceipts([original.messageId, ordinaryId]);
+  connection.exec("DROP TRIGGER refuse_receipt");
+  const receiptSql: string[] = [];
+  const observation = observeMainThreadSql({
+    onStatement(sql) {
+      if (sql.includes('"session_pending_inputs"')) {
+        receiptSql.push(sql);
+      }
+    },
+  });
+  try {
+    await expectReceipts(copy());
+  } finally {
+    observation.restore();
+  }
+  expect(receiptSql.filter((sql) => sql.includes('update "session_pending_inputs"'))).toHaveLength(
+    1,
+  );
+  expect(
+    receiptSql.filter((sql) =>
+      /^select .*from "session_pending_inputs" where .*"consumed_event_id" (in|=)/i.test(sql),
+    ),
+  ).toEqual([]);
+});
 
 function rewrite(sessionManager: SessionManager, entryId: string, message: AgentMessage) {
   return rewriteTranscriptEntriesInSessionManager({
@@ -157,6 +349,99 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
       { content: [{ text: "replacement" }] },
     ]);
   });
+
+  it.each([false, true])(
+    "keeps the committed model prompt and submitted input positions when rewriting history (collected: %s)",
+    async (collected) => {
+      const { directory, target } = await persistedTarget("projected-input-rewrite");
+      const manager = await SessionManager.openAsync(target, directory);
+      const earlier = await manager.appendMessageAsync(assistant("original", 1));
+      const stage = async (key: string) =>
+        expectDefined(
+          await stageSessionPendingInput(target, {
+            runId: key,
+            message: { ...makeUserMessage(key, 2), idempotencyKey: key },
+            assertCurrent: () => {},
+          }),
+          "queued input",
+        );
+      const first = await stage("first:user");
+      const sources = collected ? [first, await stage("second:user")] : [first];
+      const receipt = collected
+        ? expectDefined(
+            bindSessionPendingInputSources(sources, {
+              ...first.message,
+              content: "combined input",
+              idempotencyKey: "aggregate:user",
+            }),
+            "collected input",
+          )
+        : first;
+      const expectSourcePositions = async (entryId: string) => {
+        await waitForSessionTranscriptProjection(target);
+        if (collected) {
+          const runIds = sources.map(({ message }) =>
+            expectDefined(message.idempotencyKey, "source key"),
+          );
+          await expect(
+            readSessionPendingInputReceiptsInWorker(target, { runIds }),
+          ).resolves.toEqual(
+            runIds.map((runId) => ({ runId, state: "consumed", consumedByEventId: entryId })),
+          );
+        }
+        for (const { message } of sources) {
+          await expect(
+            readSessionSubmittedInput(target, expectDefined(message.idempotencyKey, "source key"), {
+              includeSource: true,
+            }),
+          ).resolves.toMatchObject({
+            message: { content: message.content, idempotencyKey: message.idempotencyKey },
+            messageSeq: 2,
+          });
+        }
+      };
+      try {
+        const result = await receipt.run(() =>
+          appendTranscriptMessage(target, { message: receipt.message }),
+        );
+        const anchor = expectDefined(result?.anchor, "promoted input");
+        await expectSourcePositions(anchor.entryId);
+        const text = "captured provider prompt";
+        await capturePreparedTranscriptModelPromptProjection(anchor, text, () => {});
+        await manager.reloadPersistedTranscriptAsync();
+        const projected = {
+          ...receipt.message,
+          __openclaw: { modelPromptProjection: { version: 1, text } },
+        };
+        await receipt.run(() =>
+          rewrite(manager, expectDefined(earlier, "first assistant"), assistant("repaired", 1)),
+        );
+        const relocated = expectDefined(manager.getLeafId(), "relocated input");
+        expect(relocated).not.toBe(receipt.inputId);
+        await expectSourcePositions(relocated);
+        for (const invalid of [
+          receipt.message,
+          { ...projected, __openclaw: { modelPromptProjection: { version: 1, text: "forged" } } },
+        ]) {
+          await expect(receipt.run(() => rewrite(manager, relocated, invalid))).rejects.toThrow(
+            "Pending input relocation",
+          );
+        }
+        const replay = () => appendTranscriptMessage(target, { message: receipt.message });
+        const expected = { appended: false, messageId: relocated, message: projected };
+        await expect(receipt.run(replay)).resolves.toMatchObject(expected);
+        receipt.finish("cancelled", "failed");
+        await expect(withSessionPendingInputPersistence(receipt, replay)).resolves.toMatchObject(
+          expected,
+        );
+        const reopened = await SessionManager.openAsync(target, directory);
+        expect(getBranchMessages(reopened)).toEqual([assistant("repaired", 1), projected]);
+      } finally {
+        receipt.finish("interrupted", "failed");
+        await receipt.settled?.();
+      }
+    },
+  );
 
   it.each([
     { collected: false, excludeFromContext: false },

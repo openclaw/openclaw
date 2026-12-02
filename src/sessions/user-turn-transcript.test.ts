@@ -136,7 +136,7 @@ describe("user turn transcript persistence", () => {
           : outage;
       const signal =
         endCause === "user-stop"
-          ? AbortSignal.abort(createAgentRunDirectAbortError(true))
+          ? AbortSignal.abort(createAgentRunDirectAbortError("user-stop"))
           : endCause === "reset"
             ? AbortSignal.abort(createAgentRunSupersededAbortError())
             : undefined;

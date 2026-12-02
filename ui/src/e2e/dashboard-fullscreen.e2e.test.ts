@@ -774,6 +774,7 @@ suite.define(() => {
 
   it("expands dashboard and restores split without replacing its iframe", async () => {
     await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+      await page.setViewportSize({ width: 2200, height: 850 });
       const widgetUrl = `${suite.server.baseUrl}__widget/seamless-dashboard`;
       await page.route(widgetUrl, (route) =>
         route.fulfill({
@@ -796,6 +797,11 @@ suite.define(() => {
       const gateway = await installMockGateway(page, {
         sessionKey,
         featureMethods: ["board.get"],
+        historyMessages: Array.from({ length: 24 }, (_, index) => ({
+          role: index % 2 ? "assistant" : "user",
+          content: `Release checkpoint ${index + 1}`,
+          __openclaw: { id: `checkpoint-${index}`, seq: index + 1 },
+        })),
         methodResponses: { "board.get": singleWidget },
       });
       await rememberMainTab(page);
@@ -826,11 +832,17 @@ suite.define(() => {
             bottom: outer.bottom - inner.bottom,
           };
         });
+      const marks = page.locator(".chat-position-rail__marks");
+      await marks.waitFor();
       await focusChatSidePanel(page);
       await expect.poll(() => page.locator(".sidebar-region--expanded").count()).toBe(1);
       await expect.poll(() => page.locator(".chat-thread").isHidden()).toBe(true);
       await page.mouse.move(0, 0);
-      await page.screenshot({ path: `${suite.artifactDir}/single-widget-focused.png` });
+      await page.screenshot({
+        path: `${suite.artifactDir}/single-widget-focused.png`,
+        animations: "disabled",
+      });
+      expect(await marks.isVisible()).toBe(false);
       await expect.poll(frameInsets).toEqual({ left: 12, right: 12, top: 12, bottom: 12 });
       expect(await widget.evaluate((element) => getComputedStyle(element).borderTopWidth)).toBe(
         "0px",
@@ -842,6 +854,7 @@ suite.define(() => {
       await expect.poll(() => page.locator(".sidebar-region--expanded").count()).toBe(0);
       await page.locator('.sidebar-region__primary[data-region="main"] .chat-thread').waitFor();
       await page.locator('[data-panel-slot="dashboard"][data-region="side"]').waitFor();
+      await marks.waitFor();
       // Side cards scroll as the widget reports new content height.
       await expect.poll(frameInsets).toMatchObject({ left: 29, right: 29, top: 25 });
       expect(await widget.evaluate((element) => getComputedStyle(element).borderTopWidth)).toBe(

@@ -1,8 +1,8 @@
 import os from "node:os";
-import path from "node:path";
 import { getSupportedThinkingLevels } from "@openclaw/ai/internal/runtime";
 import { projectSessionEntryMessage } from "../../packages/agent-core/src/harness/session/session.js";
 import type { WorkerToolSurface } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
+import type { WorkerModelObserver } from "../../packages/gateway-protocol/src/schema/worker-model-observation.js";
 import type { WorkerTurnAdmissionParams } from "../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import { toToolDefinitions } from "../agents/agent-tool-definition-adapter.js";
 import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
@@ -33,7 +33,7 @@ import { DefaultResourceLoader } from "../agents/sessions/resource-loader.js";
 import { createAgentSession } from "../agents/sessions/sdk.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { SettingsManager } from "../agents/sessions/settings-manager.js";
-import { detectRuntimeShell, getShellConfig } from "../agents/shell-utils.js";
+import { resolveRuntimeShell } from "../agents/shell-utils.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../agents/stream-message-shared.js";
 import { resolveSystemPromptRepoRoot } from "../agents/system-prompt-params.js";
 import { completeSystemPromptRuntime } from "../agents/system-prompt-runtime.js";
@@ -82,8 +82,10 @@ type RunWorkerEmbeddedTurnParams = Omit<
   nodeExecution?: NodeExecutionContext;
   sessionId: string;
   sessionKey: string;
+  observeToolAttempts?: boolean;
   inference: { stream: ReturnType<typeof createWorkerInferenceStreamAdapter> };
   nativeInference?: NativeRuntimeResolved;
+  observeModel?: WorkerModelObserver;
   transcript: WorkerTranscriptClient;
   live: WorkerLiveClient;
   gatewayTools: Parameters<typeof createWorkerGatewayToolProxies>[1];
@@ -343,6 +345,9 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
                 sessionKey: params.sessionKey,
                 sessionId: params.sessionId,
                 runId: params.runId,
+                ...(params.observeToolAttempts
+                  ? { reportToolAttempt: liveRuntime.reportToolAttempt }
+                  : {}),
               }),
               toolSignal,
             ),
@@ -378,7 +383,7 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
           os: resolveRuntimeOsLabel(),
           arch: os.arch(),
           node: process.version,
-          shell: detectRuntimeShell() ?? path.basename((await getShellConfig()).shell),
+          shell: await resolveRuntimeShell(),
           repoRoot: await resolveSystemPromptRepoRoot({
             workspaceDir: params.cwd,
             cwd: params.cwd,
@@ -406,7 +411,7 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
     })();
     session.agent.sessionId = params.sessionId;
     const guardNativeStream = params.nativeInference
-      ? createNativeInferenceStreamGuard(params.nativeInference)
+      ? createNativeInferenceStreamGuard(params.nativeInference, params.observeModel)
       : undefined;
     session.agent.streamFn = async (_model, context, options) => {
       if (params.nativeInference && guardNativeStream) {

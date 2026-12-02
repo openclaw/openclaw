@@ -45,7 +45,7 @@ const { resolveAgentDir } = await import("./isolated-agent/run.runtime.js");
 const { captureCronInferenceBinding } = await import("./inference-binding.runtime.js");
 const { prepareCronRunInference } = await import("./run-inference.js");
 const { captureCronUpdatedInferenceBinding } =
-  await import("../gateway/server-methods/cron-input-validation.js");
+  await import("../gateway/server-methods/cron-inference-account.js");
 const platformId = "openai:platform";
 const subscriptionId = "openai:subscription";
 const claudeProfile = "anthropic:default";
@@ -308,7 +308,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
           "Runtime claude-cli would run openai/gpt-4o with stored account claude-cli:personal",
         );
         expect(result.error).toContain(
-          "openclaw automations edit <jobId> --model openai/gpt-4o@claude-cli:personal",
+          "openclaw automations edit test-job --model openai/gpt-4o@claude-cli:personal",
         );
         expect(result.errorClassification).toEqual({ kind: "permanent" });
         expect(result.failureNotificationDetail).toEqual({ kind: "inference-account-unrecorded" });
@@ -1061,35 +1061,27 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
   );
 
   it.each(["embedded", "cli"] as const)(
-    "fails a %s job whose stored account was removed with one message naming account and runtime",
+    "runs a %s job whose recorded account was removed on the account a chat turn selects",
     async (route) => {
       const cfg =
         route === "cli" ? await claudeCliConfig() : await embeddedAnthropicConfig(claudeToken());
       const binding = await capture(cfg);
-      if (!binding?.runtime) {
-        throw new Error("Expected a binding with its captured runtime");
-      }
       await removeAuthProfilesAcrossOwnerStores({
         profileIds: [claudeProfile],
         agentDir: state.agentDir(),
       });
       clearRuntimeAuthProfileStoreSnapshots();
+      h.runEmbeddedAgentMock.mockResolvedValue({
+        payloads: [{ text: "ok" }],
+        meta: { agentMeta: {} },
+      });
+      h.runCliAgentMock.mockResolvedValue(cliReply(claudeModel));
 
       const result = await runWithConfig(cfg, makeAuthJob({ inferenceBinding: binding }));
 
-      expect(result.status).toBe("error");
-      expect(result.error).toContain(
-        `runs on account ${claudeProfile}, which was removed or signed out`,
-      );
-      expect(result.error).toContain("list accounts: openclaw gateway call models.authStatus");
-      expect(result.error).toContain(
-        "To use a key in the environment or provider config instead: openclaw automations edit test-job --model <provider/model>.",
-      );
-      // The pause decision reads the producer's code, not this text.
-      expect(result.errorClassification).toEqual({ kind: "permanent" });
-      expect(result.failureNotificationDetail).toEqual({ kind: "inference-account-retired" });
-      expect(h.runEmbeddedAgentMock).not.toHaveBeenCalled();
-      expect(h.runCliAgentMock).not.toHaveBeenCalled();
+      expect(result.status, result.error).toBe("ok");
+      const run = route === "cli" ? h.runCliAgentMock : h.runEmbeddedAgentMock;
+      expect(run.mock.calls[0]?.[0]).not.toHaveProperty("authProfileBinding");
     },
   );
 });

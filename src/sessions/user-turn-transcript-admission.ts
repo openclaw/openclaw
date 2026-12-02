@@ -11,6 +11,7 @@ import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
 import type {
+  CreateUserTurnTranscriptRecorderParams,
   UserTurnTranscriptAdmissionReceipt,
   UserTurnTranscriptRecorder,
 } from "./user-turn-transcript.types.js";
@@ -38,6 +39,9 @@ type AdmissionOwner = {
   prepareMentionInvitation?: (
     message: PersistedUserTurnMessage,
   ) => PreparedSessionMentionInvitation | undefined;
+  /** Producer input before transcript hooks, not an execution grant. */
+  inputProvenance?: PersistedUserTurnMessage["provenance"];
+  inputSenderIsOwner?: boolean;
   requesterOrigin: () => RequesterOrigin | undefined;
   promptReactionSource?: UserTurnPromptReactionSource;
   pendingInput: () => SessionPendingInputReceipt | undefined;
@@ -63,12 +67,22 @@ const admissionOwners = new WeakMap<UserTurnTranscriptRecorder, AdmissionOwner>(
 
 export function registerUserTurnTranscriptAdmissionOwner(
   recorder: UserTurnTranscriptRecorder,
+  source: Pick<CreateUserTurnTranscriptRecorderParams, "message" | "input">,
   owner: Omit<
     AdmissionOwner,
-    "captureSubmittedText" | "invalidateSubmittedText" | "declarePromptProjection"
+    | "inputProvenance"
+    | "inputSenderIsOwner"
+    | "captureSubmittedText"
+    | "invalidateSubmittedText"
+    | "declarePromptProjection"
   >,
 ): AdmissionOwner {
   const registered = Object.assign(owner, {
+    inputProvenance:
+      !source.message && source.input?.provenance
+        ? structuredClone(source.input.provenance)
+        : undefined,
+    inputSenderIsOwner: !source.message ? source.input?.senderIsOwner : undefined,
     captureSubmittedText(message: PersistedUserTurnMessage | undefined) {
       if (!message || owner.pendingInput() || owner.receipt()) {
         return;

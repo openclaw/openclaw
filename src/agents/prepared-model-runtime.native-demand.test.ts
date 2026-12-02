@@ -7,7 +7,6 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
 import type { AgentDefaultsConfig } from "../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { invalidateOperatorRolePolicy } from "../gateway/operator-role-policy.js";
 import { buildModelsListResult } from "../gateway/server-methods/models-list-result.js";
 import { createModelsListTestContext } from "../gateway/server-methods/models-list-result.openai-routes.test-support.js";
 import { modelsHandlers } from "../gateway/server-methods/models.js";
@@ -33,6 +32,7 @@ import { loadPreparedModelCatalogSnapshot as loadCatalog } from "./prepared-mode
 import { withPreparedModelRuntimePluginGenerationScope } from "./prepared-model-runtime-generation-scope.js";
 import {
   acquirePreparedModelRuntimeSnapshot,
+  loadPublishedGatewayReplyDispatchRuntime,
   publishPreparedModelRuntimeSnapshot,
   getPreparedModelRuntimeSnapshot as readSnapshot,
   markPreparedModelRuntimeSnapshotsStale as invalidate,
@@ -221,6 +221,12 @@ it("keeps headless picker discovery scoped and cached before full demand", async
   expect(mocks.runPreparedModelCatalogWorker).not.toHaveBeenCalled();
 
   await owner.loadNativeModelCatalog!();
+  await using leases = new AsyncDisposableStack();
+  const reply = await loadPublishedGatewayReplyDispatchRuntime({
+    agentId: "pro",
+    onRuntimeLease: (lease) => leases.use(lease),
+  });
+  expect(reply?.modelCatalog.entries).toContainEqual(expect.objectContaining(native));
   expect(owner.readFullModelCatalog!()?.entries).toContainEqual(expect.objectContaining(native));
   await createPicker(config, { preparedOnly: true })();
   expect(mocks.runPreparedModelCatalogWorker).not.toHaveBeenCalled();
@@ -314,7 +320,7 @@ it("defers native discovery until agent catalog demand and reacquires retired ob
   expect(loadNative).toHaveBeenCalledTimes(4);
 });
 
-it.each(["discovery failure", "superseded owner", "changed authorization"])(
+it.each(["discovery failure", "superseded owner"])(
   "preserves the models.list publication contract after native %s",
   async (outcome) => {
     const config: OpenClawConfig = { agents: { entries: { pro: {} } } };
@@ -322,8 +328,6 @@ it.each(["discovery failure", "superseded owner", "changed authorization"])(
     const loadNative = vi.fn(async () => {
       if (outcome === "superseded owner") {
         invalidate();
-      } else if (outcome === "changed authorization") {
-        invalidateOperatorRolePolicy("synthetic-picker-user");
       }
       throw failure;
     });

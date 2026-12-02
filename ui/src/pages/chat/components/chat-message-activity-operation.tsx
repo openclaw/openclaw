@@ -17,6 +17,7 @@ import type { ActivityOperationProps } from "./chat-message-bubble-options.ts";
 import { SubagentName } from "./chat-subagent-badge.tsx";
 import { ChatToolIcon } from "./chat-tool-card-chrome.tsx";
 import { ChatToolCard } from "./chat-tool-cards.solid.tsx";
+import { preparedAutomationLabel } from "./chat-tool-operation-copy.ts";
 import { ToolOutcomeSummary } from "./chat-tool-outcome-summary.solid.tsx";
 import {
   formatSessionLaunchLimit,
@@ -95,7 +96,8 @@ export function PreparedActivityRow(props: {
         </span>
         <span class="chat-tool-disclosure__content">
           <span class="chat-tool-row__title">
-            {props.activity.title || resolveToolDisplayIdentity(props.activity.name ?? "").label}
+            {preparedAutomationLabel(props.activity.name, props.activity.title) ??
+              (props.activity.title || resolveToolDisplayIdentity(props.activity.name ?? "").label)}
           </span>
         </span>
         <span

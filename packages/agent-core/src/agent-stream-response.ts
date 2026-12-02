@@ -19,7 +19,10 @@ import type {
 import { AssistantRepetitionGuard } from "./assistant-repetition-guard.js";
 import { REPETITIVE_OUTPUT_ERROR_MESSAGE } from "./errors.js";
 import { uuidv7 } from "./harness/session/uuid.js";
-import { copyInternalToolResultState } from "./internal-hooks.js";
+import {
+  copyInternalToolResultState,
+  type ObservedToolResultContentSource,
+} from "./internal-hooks.js";
 import {
   type AgentCoreStreamRuntimeDeps,
   resolveAgentCoreStreamFn,
@@ -39,7 +42,6 @@ import type {
   AgentToolCall,
   AgentToolResult,
   StreamFn,
-  ToolResultContentSource,
 } from "./types.js";
 
 export type AgentEventSink = (event: AgentEvent) => Promise<void> | void;
@@ -61,9 +63,10 @@ export type ExecutedToolCallBatch = {
   fatal?: { error: unknown };
 };
 
-// Argument JSON escapes newlines, so real indentation runs stay far below 4 KiB.
-// Live runaways stream 100-200 whitespace chars/s until the provider's output cap.
-const DEGENERATE_WHITESPACE_RUN_CHARS = 4 * 1024;
+// Argument JSON escapes newlines and tabs, so a legitimate argument carries only short runs of
+// literal spaces. The limit sits well above any run a completed call has needed, and low
+// enough that a runaway stops within seconds.
+const DEGENERATE_WHITESPACE_RUN_CHARS = 1024;
 const DEGENERATE_OUTPUT_ERROR_MESSAGE =
   "Tool-call argument stream exceeded the consecutive whitespace limit";
 
@@ -143,7 +146,7 @@ export async function emitToolResultMessage(
     toolCall: AgentToolCall;
     result: AgentToolResult<unknown>;
     isError: boolean;
-    resultContentSource?: ToolResultContentSource;
+    resultContentSource?: ObservedToolResultContentSource;
   },
   emit: AgentEventSink,
 ): Promise<ToolResultMessage> {
@@ -426,15 +429,11 @@ export async function streamAgentResponse(
             case "toolcall_delta":
             case "toolcall_end":
               if (partialMessage) {
-                // Only updates assembled here prove appends; provider snapshots can correct text.
-                let append: { offset: number; delta: string } | undefined;
-                if (event.type === "text_delta" && event.partial === undefined) {
-                  const priorBlock = partialMessage.content[event.contentIndex];
-                  append = {
-                    offset: priorBlock?.type === "text" ? priorBlock.text.length : 0,
-                    delta: event.delta,
-                  };
-                }
+                // Deltas, not the shared snapshot, give the repetition guard its offsets.
+                const delta =
+                  event.type === "text_delta" || event.type === "thinking_delta"
+                    ? event.delta
+                    : undefined;
                 let message: AssistantMessage = partialMessage;
                 if ("partial" in event && event.partial) {
                   message = event.partial;
@@ -485,7 +484,7 @@ export async function streamAgentResponse(
                   message,
                   committedContentCount,
                   event.type === "toolcall_end" ? undefined : event.contentIndex,
-                  append,
+                  delta,
                 );
                 if (stopped) {
                   modelAbort.abort(new Error(REPETITIVE_OUTPUT_ERROR_MESSAGE));

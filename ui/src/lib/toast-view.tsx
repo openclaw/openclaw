@@ -1,4 +1,6 @@
-import { createMemo, For } from "solid-js";
+import { createMemo, For, onSettled } from "solid-js";
+import { listen } from "./reactive/listener.ts";
+import { observeResize } from "./reactive/observers.ts";
 import { ToastNotice } from "./toast-notice.tsx";
 import { TOAST_LANES, type toastOwnerFor, type ToastEntry, type ToastPlacement } from "./toast.ts";
 
@@ -10,9 +12,33 @@ export function ToastView(props: {
   owner: ToastController;
 }) {
   const anchored = createMemo(() => props.toasts.filter((entry) => entry.lane === "anchored"));
+  let lanes!: HTMLDivElement;
+  onSettled(() => {
+    const stacks = Array.from(lanes.children);
+    let drawer: HTMLElement | null = null;
+    const place = () => {
+      const next = lanes.closest<HTMLElement>(".nav-drawer");
+      if (next !== drawer) {
+        drawer?.style.removeProperty("padding-top");
+        drawer = next;
+      }
+      if (drawer) {
+        const bottom = Math.max(0, ...stacks.map((stack) => stack.getBoundingClientRect().bottom));
+        drawer.style.paddingTop = Math.max(0, bottom - drawer.getBoundingClientRect().top) + "px";
+      }
+    };
+    const stopResize = observeResize(stacks, place);
+    // A popover reopens in its new layer even if the stack did not change size.
+    const stopMove = listen(lanes.parentElement!, "toggle", place);
+    return () => {
+      stopResize();
+      stopMove();
+      drawer?.style.removeProperty("padding-top");
+    };
+  });
   return (
     <>
-      <div class="app-toast-lanes">
+      <div class="app-toast-lanes" ref={(element) => (lanes = element)}>
         <For each={TOAST_LANES}>
           {(lane) => (
             <ToastStack

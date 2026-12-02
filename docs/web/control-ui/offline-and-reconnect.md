@@ -18,6 +18,9 @@ pane header, for example **Reconnecting… · Saved conversation**, without movi
 header controls or the transcript. Resolving a session link or loading
 history does not imply a lost connection.
 
+In an already connected tab, the sidebar's agent switcher can still open the
+selected agent's conversation while the Gateway reconnects.
+
 Returning to a suspended tab or regaining network connectivity can recover a
 stale connection. These signals do not retry a connection that requires a page
 reload, corrected credentials, or a new pairing request. Follow the displayed
@@ -586,6 +589,9 @@ Sign-in failures use the sign-in flow, and a required dashboard refresh uses its
 retrying the connection does not replace either action. Live updates and realtime/session actions pause until the connection
 returns. Chat remains editable without a pre-queue helper. The conversation-specific outbox
 summary appears only after a message is queued, alongside the actual queued message.
+Once a connected chat is ready and idle, it preloads the queue controls. If the
+Gateway then goes offline, you can read and remove the first queued message
+without reloading. This warmup skips hidden tabs and browsers using Save-Data.
 
 Ordinary text and attachment sends require successful admission to the current tab's
 Gateway/session-scoped browser outbox. Eligible messages resume automatically after connection

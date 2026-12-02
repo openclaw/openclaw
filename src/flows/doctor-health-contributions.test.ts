@@ -1421,13 +1421,13 @@ describe("doctor health contributions", () => {
 
   it("runs the web fetch proxy diagnostic after security checks", async () => {
     const ids = resolveDoctorHealthContributions().map((entry) => entry.id);
-    const contribution = requireDoctorContribution("doctor:web-fetch-proxy");
     const cfg = { gateway: { mode: "local" as const } };
     const env = { HTTPS_PROXY: "http://proxy.example:8080" };
     const ctx = createDoctorHealthFlowContext({ cfg, env });
 
+    expect(ids).toContain("doctor:security");
     expect(ids.indexOf("doctor:security")).toBeLessThan(ids.indexOf("doctor:web-fetch-proxy"));
-    await contribution.run(ctx);
+    await requireDoctorContribution("doctor:web-fetch-proxy").run(ctx);
 
     expect(mocks.noteWebFetchProxyDiagnostic).toHaveBeenCalledWith({ cfg, env });
   });

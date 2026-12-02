@@ -32,7 +32,10 @@ the existing hashed service identity, with exact versioned `value_json` and
 reports an error instead of treating them as unpinned. The single-row
 `daemon_runtime_pin_migration` receipt records version 1, the source state path,
 `copied` or `complete`, and its update time. A pending receipt is never unpinned.
-Profile setup and Gateway startup record the completed no-work receipt when shared
+The additive `launchd_operator_disables` table records operator stops by native
+launchd service target. The daemon creates it on the first explicit disable;
+older stores without the table have no recorded operator stops. It shares the
+daemon service lock and local store with runtime selection. Profile setup and Gateway startup record the completed no-work receipt when shared
 state has no legacy runtime pins, before the Gateway serves. They preserve existing
 receipts, including interrupted copies and receipts for another source.
 

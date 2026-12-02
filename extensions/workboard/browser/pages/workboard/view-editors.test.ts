@@ -669,7 +669,11 @@ describe("WorkboardView", () => {
       const card = createWorkboardCard({ title: "Original title", notes: "Original notes" });
       const current = { ...card, priority: "high" as const, updatedAt: 2 };
       const message =
-        operation === "conflict" ? "Card changed. Review and retry." : `${operation} unavailable`;
+        operation === "conflict" ? "Internal card-revision diagnostic" : `${operation} unavailable`;
+      const displayMessage =
+        operation === "conflict"
+          ? "The card changed while you were editing. Review the latest values before saving your edits."
+          : message;
       const error =
         operation === "conflict"
           ? new GatewayProtocolRequestError({
@@ -712,7 +716,7 @@ describe("WorkboardView", () => {
           .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
       };
       submit();
-      await waitForFast(() => expect(state.error).toContain(message));
+      await waitForFast(() => expect(state.error).toBe(displayMessage));
       renderView();
       expect(client.request).toHaveBeenCalledWith(method, expect.anything());
       const errorToast = toast(container.querySelector("[data-test-dialog]")!);
@@ -721,7 +725,7 @@ describe("WorkboardView", () => {
         errorToast?.querySelector<HTMLElement>('[role="alert"]'),
         '[role="alert"]',
       );
-      expect(alert.textContent).toContain(message);
+      expect(alert.textContent).toBe(displayMessage);
       expect(alert.closest('[inert], [aria-hidden="true"]')).toBeNull();
       expect(errorToast.closest('[inert], [aria-hidden="true"]')).toBeNull();
       expect(container.querySelector<HTMLInputElement>(".workboard-draft__title")?.value).toBe(
@@ -731,7 +735,6 @@ describe("WorkboardView", () => {
         "Unsaved notes",
       );
       if (operation === "conflict") {
-        expect(alert.textContent).toContain("Your unsaved edits remain in the form.");
         expect(
           container.querySelector<HTMLInputElement>('input[name="priority"]:checked')?.value,
         ).toBe("high");
@@ -902,43 +905,63 @@ describe("WorkboardView", () => {
     );
   });
 
-  it.each(["available", "missing"] as const)("offers %s linked session choices", (availability) => {
-    const { host, state } = createLoadedWorkboardState();
-    state.draftOpen = true;
-    const missingKey = "agent:main:archived-session";
-    if (availability === "missing") {
-      state.draftSessionKey = missingKey;
-    }
-    const container = document.createElement("div");
-    const props = createWorkboardRenderProps(host, {
-      sessions:
-        availability === "available"
-          ? [
-              {
-                key: "agent:main:dashboard:1",
-                kind: "direct",
-                displayName: "Existing session",
-                updatedAt: 2,
-              },
-              createGatewaySession({ key: "global", kind: "global", agentId: "main" }),
-              createGatewaySession({ key: "unknown", kind: "unknown", agentId: "main" }),
-              createGatewaySession({ key: "agent:writer:unknown", agentId: "writer" }),
-            ]
-          : [],
-    });
-    renderInto(container, props);
-    const picker = sessionPicker(container);
-    if (availability === "available") {
-      expect(picker.options.map((option) => option.label)).toContain("No linked session");
-      expect(picker.options.map((option) => option.label)).toContain("Existing session");
-      expect(picker.options.map((option) => option.value)).toEqual([
-        "",
-        "agent:main:dashboard:1",
-        "agent:writer:unknown",
-      ]);
-    } else {
-      expect(picker.value).toBe(missingKey);
-      expect(picker.options).toContainEqual({ value: missingKey, label: missingKey });
-    }
-  });
+  it.each(["available", "archived", "missing"] as const)(
+    "offers %s linked session choices",
+    (availability) => {
+      const { host, state } = createLoadedWorkboardState();
+      state.draftOpen = true;
+      const missingKey = "agent:main:archived-session";
+      if (availability !== "available") {
+        state.draftSessionKey = missingKey;
+      }
+      const container = document.createElement("div");
+      const props = createWorkboardRenderProps(host, {
+        sessions:
+          availability === "available"
+            ? [
+                {
+                  key: "agent:main:dashboard:1",
+                  kind: "direct",
+                  derivedTitle: "Existing session",
+                  updatedAt: 2,
+                },
+                createGatewaySession({ key: "global", kind: "global", agentId: "main" }),
+                createGatewaySession({ key: "unknown", kind: "unknown", agentId: "main" }),
+                createGatewaySession({ key: "agent:writer:unknown", agentId: "writer" }),
+                createGatewaySession({ key: "agent:main:unnamed", displayName: undefined }),
+                createGatewaySession({ key: missingKey, archived: true }),
+              ]
+            : availability === "archived"
+              ? [
+                  createGatewaySession({
+                    key: missingKey,
+                    archived: true,
+                    displayName: undefined,
+                    derivedTitle: "Previous worker",
+                  }),
+                ]
+              : [],
+      });
+      renderInto(container, props);
+      const picker = sessionPicker(container);
+      if (availability === "available") {
+        expect(picker.options.map((option) => option.label)).toContain("No linked session");
+        expect(picker.options.map((option) => option.label)).toContain("Existing session");
+        expect(picker.options.map((option) => option.label)).toContain("Untitled session");
+        expect(picker.options.map((option) => option.value)).toEqual([
+          "",
+          "agent:main:dashboard:1",
+          "agent:writer:unknown",
+          "agent:main:unnamed",
+        ]);
+      } else {
+        expect(picker.value).toBe(missingKey);
+        expect(picker.options).toContainEqual({
+          value: missingKey,
+          label: availability === "archived" ? "Previous worker (archived)" : "Linked session",
+          description: missingKey,
+        });
+      }
+    },
+  );
 });
