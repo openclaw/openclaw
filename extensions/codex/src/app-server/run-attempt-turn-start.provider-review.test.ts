@@ -70,6 +70,7 @@ function createFixture(acknowledged: boolean) {
         runtime: {
           runtimeParams: {},
           connection: {
+            options: {},
             params: {
               runId: "next-run",
               sessionId: "session-1",
