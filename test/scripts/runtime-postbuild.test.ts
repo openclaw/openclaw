@@ -267,7 +267,7 @@ describe("runtime postbuild static assets", () => {
     for (const id of ["with-manifest", "manifest-only"]) {
       const pluginDir = path.join(rootDir, "extensions", id);
       await fs.mkdir(pluginDir, { recursive: true });
-      await writeText(pluginDir, "openclaw.plugin.json", "not valid JSON");
+      await writeText(pluginDir, "openclaw.plugin.json", JSON.stringify({ id }));
     }
     git(["init", "-q"]);
     git(["add", "extensions"]);
