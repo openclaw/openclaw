@@ -6316,6 +6316,26 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(appModel.pendingExecApprovalPrompt?.id == "approval-a")
     }
 
+    @Test("Reconnect prepares a preview only for an installed Watch companion") @MainActor
+    func preview() async throws {
+        let (watchService, appModel) = makeWatchModel()
+        appModel.enterAppleReviewDemoMode()
+        watchService.currentStatus.reachable = false
+        watchService.currentStatus.paired = false
+        watchService.currentStatus.appInstalled = false
+        await appModel.onNodeGatewayConnected()
+        #expect(watchService.lastSentAppSnapshot == nil)
+
+        watchService.currentStatus.paired = true
+        await appModel.onNodeGatewayConnected()
+        #expect(watchService.lastSentAppSnapshot == nil)
+
+        watchService.currentStatus.appInstalled = true
+        await appModel.onNodeGatewayConnected()
+        let preview = try #require(watchService.lastSentAppSnapshot?.chatItems)
+        #expect(!preview.isEmpty)
+    }
+
     @Test @MainActor func `watch app snapshot request publishes current dashboard state`() async throws {
         NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState()
         defer { NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState() }

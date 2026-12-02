@@ -520,10 +520,13 @@ describe("CI timing sampler provenance", () => {
     expect(new URL(url, "https://api.github.com").searchParams.get("created")).toBe(
       `2026-08-21T12:00:00.000Z..${sampleNow}`,
     );
-  it("retries an upstream 502 and retains the complete timing inventory", () => {
+  it.each([
+    "error: github returned status 502",
+    "stream error: stream ID 1; CANCEL; received from peer",
+  ])("retries %s and retains the complete timing inventory", (message) => {
     const endpoint = "repos/fixture/repo/actions/runs/1/attempts/1/jobs?per_page=100&page=1";
     const fixture = makeFixture({
-      failedRequest: { endpoint, message: "error: github returned status 502", attempts: 1 },
+      failedRequest: { endpoint, message, attempts: 1 },
     });
     invoke(fixture);
     expect(fixture.requestUrls().filter((url) => url === endpoint)).toHaveLength(2);
@@ -575,6 +578,7 @@ describe("CI timing sampler provenance", () => {
     { message: "gh: Forbidden (HTTP 403)", attempts: 1 },
     { message: "gh: Too Many Requests (HTTP 429)", attempts: 4 },
     { message: "read ETIMEDOUT", attempts: 4 },
+    { message: "stream error: stream ID 1; CANCEL; received from peer", attempts: 4 },
     {
       message: "error: github returned status 502\nerror: github returned status 403",
       attempts: 4,
@@ -1412,7 +1416,7 @@ describe("CI timing sampler provenance", () => {
     },
   );
 
-  it("samples exact split extension job names across retry attempts", () => {
+  it("samples exact split extension job names across retry attempts", async () => {
     const log = (runtime: string) =>
       [
         "2026-08-27T23:00:00Z OPENCLAW_CI_TEST_RUNTIME_POLICY: dual-all",
@@ -1438,7 +1442,18 @@ describe("CI timing sampler provenance", () => {
       ]),
       baseline: compactBaseline({ "dual-all:split-extension": 100 }),
     });
-    invoke(fixture);
+    const collected = invoke(fixture, false, 2, [], "capture");
+    const rows = collected.stdout.split("\n").filter((line) => line.startsWith("| main |"));
+    expect(rows).toEqual(
+      [1, 2].map(
+        (id) =>
+          `| main | ${id} | 1-2 | ${"a".repeat(40)} | 2026-08-27T22:00:00Z | success | blacksmith | 2 |`,
+      ),
+    );
+    expect(
+      (await fixture.readCapture()).runs.map((run) => run.logs.map(({ text }) => text)),
+    ).toEqual([1, 2].map(() => [`${log("node")}\n`, `${log("bun")}\n`]));
+    invoke(fixture, false, 2, [], "replay");
     expect(readTimings(fixture).compactGroupSeconds.blacksmith).toEqual({
       "dual-all:split-extension": 100,
       "split-extension": 40,

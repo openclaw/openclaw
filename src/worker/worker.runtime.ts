@@ -6,6 +6,7 @@ import {
   WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_GATEWAY_TOOLS_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
+import { WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-model-observation.js";
 import { WORKER_TURN_ADMISSION_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import { waitForExecScope } from "../agents/bash-process-registry.js";
 import type { ComputerContextEpoch } from "../agents/tools/computer-tool.js";
@@ -383,6 +384,18 @@ export async function runWorkerDescriptor(
             : {}),
           ...(options.browserRuntime ? { browserRuntime: options.browserRuntime } : {}),
           inference: { stream },
+          observeModel:
+            nativeInference &&
+            hello.reportModelCalls &&
+            hello.protocolFeatures.includes(WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE)
+              ? (event) => {
+                  connection.rpc.sendModelObservation({
+                    ...event,
+                    runEpoch: descriptor.admission.ownerEpoch,
+                    occurredAtMs: Date.now(),
+                  });
+                }
+              : undefined,
           admitTurn: hello.protocolFeatures.includes(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE)
             ? async (event) => {
                 const response = await connection.rpc.request(

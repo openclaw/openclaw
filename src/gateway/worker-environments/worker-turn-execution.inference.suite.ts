@@ -1,4 +1,5 @@
-import { expect, it, vi } from "vitest";
+import { channel } from "node:diagnostics_channel";
+import { expect, it, onTestFinished, vi } from "vitest";
 import {
   WORKER_LOCAL_INFERENCE_PROTOCOL_FEATURE,
   WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE,
@@ -10,6 +11,7 @@ import {
   type WorkerLaunchPlan,
 } from "../../worker/launch-descriptor.js";
 import { roundTripWorkerLaunchDescriptor } from "../../worker/launch-descriptor.test-support.js";
+import { getWorkerTurnModelObserver } from "./placement-turn-claim-events.js";
 import { WorkerRunnerCapacityError, type WorkerTunnelHandle } from "./tunnel-contract.js";
 import {
   SESSION_ID,
@@ -108,14 +110,20 @@ export function registerWorkerTurnInferenceTests(): void {
     ...[undefined, "worker"].map((inference) => ({
       providerId: "device",
       inference,
+      observe: true,
+      supported: true,
     })),
     ...["worker"].map((inference) => ({
       providerId: "custom-provider",
       inference,
+      observe: true,
+      supported: true,
     })),
+    { providerId: "device", inference: "worker", observe: false, supported: true },
+    { providerId: "device", inference: "worker", observe: true, supported: false },
   ])(
     "dispatches a registered worker turn with provider-owned inference %j",
-    async ({ providerId, inference }) => {
+    async ({ providerId, inference, observe, supported }) => {
       await seedActivePlacement();
       const environment = attachedEnvironment();
       environment.providerId = providerId;
@@ -123,19 +131,40 @@ export function registerWorkerTurnInferenceTests(): void {
       environment.sshEndpoint = null;
       environment.profileSnapshot = { settings: inference === undefined ? {} : { inference } };
       environment.bootstrapReceipt!.protocolFeatures.push(WORKER_LOCAL_INFERENCE_PROTOCOL_FEATURE);
+      if (supported) {
+        environment.bootstrapReceipt!.protocolFeatures.push("worker-model-observation-v1");
+      }
+      if (observe) {
+        const events = channel("openclaw.worker.model");
+        const subscriber = () => {};
+        events.subscribe(subscriber);
+        onTestFinished(() => {
+          events.unsubscribe(subscriber);
+        });
+      }
       let descriptor: WorkerLaunchPlan | undefined;
-      const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async ({ plan }) => {
-        descriptor = roundTripWorkerLaunchDescriptor(
-          parseWorkerLaunchDescriptor({
-            ...plan,
-            connectionEndpoint: {
-              kind: "unix",
-              socketPath: "/tmp/worker-local-inference.sock",
-            },
-          }),
-        );
-        throw new WorkerRunnerCapacityError();
-      });
+      let hasModelObserver = false;
+      const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(
+        async ({ plan, turnClaim }) => {
+          hasModelObserver = Boolean(
+            getWorkerTurnModelObserver({
+              ...plan.admission,
+              runId: plan.assignment.runId,
+              turnClaim,
+            }),
+          );
+          descriptor = roundTripWorkerLaunchDescriptor(
+            parseWorkerLaunchDescriptor({
+              ...plan,
+              connectionEndpoint: {
+                kind: "unix",
+                socketPath: "/tmp/worker-local-inference.sock",
+              },
+            }),
+          );
+          throw new WorkerRunnerCapacityError();
+        },
+      );
       const tunnel = createWorkerTurnTunnel({
         launchTurn,
         runWorkspaceCommand: vi.fn(),
@@ -202,6 +231,8 @@ export function registerWorkerTurnInferenceTests(): void {
       } else {
         expect(descriptor?.assignment).not.toHaveProperty("inference");
       }
+      expect(hasModelObserver).toBe(workerLocal && observe && supported);
+      expect(descriptor?.assignment).not.toHaveProperty("reportModelCalls");
       expect(descriptor?.assignment).not.toHaveProperty("baseUrl");
       expect(descriptor?.assignment).not.toHaveProperty("apiKey");
       expect(JSON.stringify(descriptor)).not.toContain(baseUrl);
