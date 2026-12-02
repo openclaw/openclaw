@@ -143,6 +143,7 @@ describe("preemptive-compaction", () => {
       api: "openai-chatgpt-responses",
       baseUrl: "https://chatgpt.com/backend-api/codex",
       input: ["text", "image"],
+      imageTokenProfile: "openai-astra-patches",
     });
     const screenshot = makeToolResultMessage();
     // The PNG IHDR describes 1200 x 745 pixels, independent of compressed byte count.
@@ -160,7 +161,7 @@ describe("preemptive-compaction", () => {
         reserveTokens: 0,
       });
     expect(pressure(model).route).toBe("fits");
-    expect(pressure({ ...model, baseUrl: "https://proxy.example/v1" }).route).not.toBe("fits");
+    expect(pressure({ ...model, imageTokenProfile: undefined }).route).not.toBe("fits");
     expect(pressure(model).route).toBe("fits");
   });
 
