@@ -67,7 +67,7 @@ it.each(["button", "message shortcut"] as const)(
       }
       return ctx;
     };
-    registerSlackInteractionEvents({ ctx });
+    registerSlackInteractionEvents({ ctx, handleSlackMessage: vi.fn() });
     const thread = "1700000000.000001";
     const message = { ts: "1700000000.000002", thread_ts: thread };
     const body = {
