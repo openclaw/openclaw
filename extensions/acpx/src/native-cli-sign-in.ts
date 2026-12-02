@@ -91,7 +91,11 @@ export async function runNativeCliSignIn(params: {
     if (url) {
       urlFound.resolve(url);
     }
-    lastLine = output.trim().split("\n").at(-1)?.trim() ?? lastLine;
+    // Error text names the CLI's last message, never a line that carries the sign-in link.
+    const line = output.trim().split("\n").at(-1)?.trim();
+    if (line && !line.includes("://")) {
+      lastLine = line;
+    }
   };
   child.stdout.on("data", onOutput);
   child.stderr.on("data", onOutput);
