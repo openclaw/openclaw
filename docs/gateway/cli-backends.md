@@ -144,6 +144,12 @@ plugin code registered with `api.registerCliBackend(...)`.
 
 Claude CLI startup hook events are consumed in order while initialization completes, so a burst of `SessionStart` hooks does not stall the first turn. Restricted runs continue to disable native hooks.
 
+Tool preparation uses yielding plugin loading when checking for configured web
+search credentials, retaining one provider inventory through auth preparation.
+This avoids a synchronous cold registry load while other loopback MCP clients
+are connecting. Explicit and degraded provider selections retain their existing
+execution errors. This does not retry Claude startup or replay submitted input.
+
 With `tools.fs.workspaceOnly: true`, agent turns use OpenClaw tools through the
 MCP bridge so file access follows the workspace policy. The backend must support
 bundled MCP and exact tool selection; otherwise OpenClaw refuses to start the

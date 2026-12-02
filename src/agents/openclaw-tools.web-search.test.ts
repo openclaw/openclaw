@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { SessionEntryCohortReader } from "../config/sessions/session-entry-read-runtime.types.js";
@@ -23,13 +24,15 @@ import {
 
 // mock-isolation: Exercise real assembly without loading external plugins or credentials.
 vi.mock("./openclaw-plugin-tools.js", () => ({ resolveOpenClawPluginToolsForOptions: () => [] }));
-const { resolveProviders } = vi.hoisted(() => ({
+const { resolveProviders, resolveProvidersAsync } = vi.hoisted(() => ({
   resolveProviders: vi.fn<() => ReturnType<typeof createWebSearchTestProvider>[]>(() => []),
+  resolveProvidersAsync: vi.fn<() => Promise<ReturnType<typeof createWebSearchTestProvider>[]>>(),
 }));
 // mock-isolation: Only fixture providers participate in tool availability, not host credentials.
 vi.mock("../plugins/web-search-providers.runtime.js", () => ({
   resolvePluginWebSearchProviders: resolveProviders,
   resolveRuntimeWebSearchProviders: resolveProviders,
+  resolveRuntimeWebSearchProvidersAsync: resolveProvidersAsync,
 }));
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -62,6 +65,7 @@ async function expectSearch(
 }
 beforeEach(() => {
   resolveProviders.mockReset().mockReturnValue([]);
+  resolveProvidersAsync.mockReset().mockResolvedValue([]);
   vi.spyOn(authStore, "ensureAuthProfileStoreWithoutExternalProfilesAsync").mockImplementation(
     async (agentDir) =>
       getRuntimeAuthProfileStoreSnapshotCore(agentDir) ?? { version: 1, profiles: {} },
@@ -171,6 +175,50 @@ it.each([
   },
 );
 
+it("keeps tool assembly and configuration pending while async provider discovery yields", async () => {
+  const discoveryStarted = Promise.withResolvers<string>();
+  const inventory = Promise.withResolvers<ReturnType<typeof createWebSearchTestProvider>[]>();
+  const onWebSearchConfiguration = vi.fn();
+  const onAssembled = vi.fn();
+  resolveProvidersAsync.mockImplementationOnce(() => {
+    discoveryStarted.resolve("discovery");
+    return inventory.promise;
+  });
+  const pending = createOpenClawToolsAsync({
+    config: {},
+    disableMessageTool: true,
+    disablePluginTools: true,
+    wrapBeforeToolCallHook: false,
+    onWebSearchConfiguration,
+  }).then((tools) => {
+    onAssembled();
+    return tools;
+  });
+
+  try {
+    // Fail on the old assembly path instead of waiting for an async call it never makes.
+    await expect(
+      Promise.race([discoveryStarted.promise, pending.then(() => "assembly")]),
+    ).resolves.toBe("discovery");
+    await nextTurn();
+    expect(onWebSearchConfiguration).not.toHaveBeenCalled();
+    expect(onAssembled).not.toHaveBeenCalled();
+  } finally {
+    inventory.resolve([
+      createWebSearchTestProvider({
+        pluginId: "test-search",
+        id: "test-search",
+        credentialPath: "plugins.entries.test-search.config.webSearch.apiKey",
+        getConfiguredCredentialValue: () => "test-search-key",
+      }),
+    ]);
+  }
+
+  expect((await pending).some((tool) => tool.name === "web_search")).toBe(true);
+  expect(onWebSearchConfiguration).toHaveBeenCalledExactlyOnceWith(true);
+  expect(resolveProviders).not.toHaveBeenCalled();
+});
+
 it.each([true, false])(
   "uses the prepared auth owner (available=%s) without standalone admission",
   async (prepared) => {
@@ -192,7 +240,7 @@ it.each([true, false])(
       refresh: "test-refresh",
     });
     replaceRuntimeAuthProfileStoreSnapshots(prepared ? [{ agentDir, store }] : []);
-    resolveProviders.mockReturnValue([
+    resolveProvidersAsync.mockResolvedValue([
       {
         ...createWebSearchTestProvider({
           pluginId: "test-search",

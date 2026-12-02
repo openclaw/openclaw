@@ -67,6 +67,15 @@ export function resolveRuntimeWebSearchProviders(
   });
 }
 
+export function resolveRuntimeWebSearchProvidersAsync(
+  params: ResolveRuntimeWebProvidersParams,
+): Promise<PluginWebSearchProviderEntry[]> {
+  return resolvePluginWebProvidersAsync(params, {
+    ...providerResolution,
+    resolveBundledRuntimeArtifactProviders: resolveLazyBundledWebSearchProviders,
+  });
+}
+
 export function resolvePluginWebSearchProvidersAsync(
   params: ResolveRuntimeWebProvidersParams,
 ): Promise<PluginWebSearchProviderEntry[]> {

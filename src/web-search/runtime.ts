@@ -21,6 +21,7 @@ import type { PluginWebSearchProviderEntry } from "../plugins/types.js";
 import {
   resolvePluginWebSearchProviders,
   resolveRuntimeWebSearchProviders,
+  resolveRuntimeWebSearchProvidersAsync,
 } from "../plugins/web-search-providers.runtime.js";
 import { getActiveRuntimeWebToolsMetadataFromState } from "../secrets/runtime-web-tools-state.js";
 import type { RuntimeWebSearchMetadata } from "../secrets/runtime-web-tools.types.js";
@@ -380,20 +381,38 @@ export function hasConfiguredWebSearchProvider(
   options: WebSearchConfigurationParams = {},
 ): boolean {
   const context = resolveWebSearchRequestContext(options);
-  const { config, search, runtimeWebSearch } = context;
-  if (
+  return (
+    hasConfiguredWebSearchSelection(context) ||
+    hasConfiguredWebSearchCredential(
+      options,
+      context,
+      loadSortedWebSearchProviders({ ...context, preferRuntimeProviders: true }),
+    )
+  );
+}
+
+function hasConfiguredWebSearchSelection({
+  search,
+  runtimeWebSearch,
+}: WebSearchRequestContext): boolean {
+  // A pinned, missing, or degraded provider must retain its existing actionable
+  // execution error. Do not misdescribe configured-but-unavailable as no setup.
+  return Boolean(
     search?.provider?.trim() ||
     runtimeWebSearch?.selectedProvider ||
     runtimeWebSearch?.providerConfigured ||
     runtimeWebSearch?.diagnostics.some(
       (diagnostic) => diagnostic.code === "WEB_SEARCH_KEY_UNRESOLVED_NO_FALLBACK",
-    )
-  ) {
-    // A pinned, missing, or degraded provider must retain its existing actionable
-    // execution error. Do not misdescribe configured-but-unavailable as no setup.
-    return true;
-  }
-  return loadSortedWebSearchProviders({ ...context, preferRuntimeProviders: true }).some(
+    ),
+  );
+}
+
+function hasConfiguredWebSearchCredential(
+  options: WebSearchConfigurationParams,
+  { config }: WebSearchRequestContext,
+  providers: PluginWebSearchProviderEntry[],
+): boolean {
+  return providers.some(
     (provider) =>
       providerRequiresCredential(provider) &&
       (Boolean(coerceSecretRef(provider.getConfiguredCredentialValue?.(config))) ||
@@ -402,7 +421,7 @@ export function hasConfiguredWebSearchProvider(
   );
 }
 
-/** Prepare the agent-owned store once before synchronous provider selection. */
+/** Prepare provider inventory and the agent-owned store without a synchronous registry load. */
 export async function prepareWebSearchConfiguration(
   options: WebSearchConfigurationParams = {},
   prepareAuthStore: (
@@ -410,8 +429,20 @@ export async function prepareWebSearchConfiguration(
   ) => Promise<AuthProfileStore> = ensureAuthProfileStoreWithoutExternalProfilesAsync,
 ): Promise<boolean> {
   await prepareBundledDiscoveryMode();
+  const context = resolveWebSearchRequestContext(options);
+  if (hasConfiguredWebSearchSelection(context)) {
+    return true;
+  }
+  // CLI tool projection precedes MCP initialization. Use the yielding loader here;
+  // a synchronous cold registry load also blocks other loopback clients' handshakes.
+  const providers = await resolveRuntimeWebSearchProvidersAsync({
+    config: context.config,
+    sandboxed: context.sandboxed,
+  });
+  const isConfigured = (prepared: WebSearchConfigurationParams) =>
+    hasConfiguredWebSearchCredential(prepared, context, providers);
   if (options.authStore) {
-    return hasConfiguredWebSearchProvider(options);
+    return isConfigured(options);
   }
   const agentDir = options.agentDir?.trim() || resolveDefaultAgentDir(options.config ?? {});
   // Published agent snapshots include inherited credentials, including authoritative
@@ -420,10 +451,10 @@ export async function prepareWebSearchConfiguration(
     ? undefined
     : getRuntimeAuthProfileStoreSnapshotCore(agentDir);
   if (authStore) {
-    return hasConfiguredWebSearchProvider({ ...options, agentDir, authStore });
+    return isConfigured({ ...options, agentDir, authStore });
   }
   let needsAuthSource = false;
-  const configured = hasConfiguredWebSearchProvider({
+  const configured = isConfigured({
     ...options,
     onAuthStoreNeeded: () => {
       needsAuthSource = true;
@@ -433,7 +464,7 @@ export async function prepareWebSearchConfiguration(
     return configured;
   }
   const preparedAuthStore = await prepareAuthStore(agentDir);
-  return hasConfiguredWebSearchProvider({
+  return isConfigured({
     ...options,
     agentDir,
     authStore: preparedAuthStore,

@@ -25,13 +25,15 @@ vi.mock("../plugins/bundled-discovery-state.js", () => ({
   readBundledDiscoveryModeMemoized: () => undefined,
 }));
 
-const { providersMock } = vi.hoisted(() => ({
+const { providersMock, asyncProvidersMock } = vi.hoisted(() => ({
   providersMock: vi.fn<() => ReturnType<typeof createWebSearchTestProvider>[]>(() => []),
+  asyncProvidersMock: vi.fn<() => Promise<ReturnType<typeof createWebSearchTestProvider>[]>>(),
 }));
 // mock-isolation: Only local provider descriptors participate in this configuration-presence matrix.
 vi.mock("../plugins/web-search-providers.runtime.js", () => ({
   resolvePluginWebSearchProviders: providersMock,
   resolveRuntimeWebSearchProviders: providersMock,
+  resolveRuntimeWebSearchProvidersAsync: asyncProvidersMock,
 }));
 
 const provider = createWebSearchTestProvider({
@@ -42,8 +44,11 @@ const provider = createWebSearchTestProvider({
     throw new Error("Configuration checks must not construct provider tools");
   },
 });
-const useProvider = (overrides: Partial<typeof provider> = {}) =>
-  providersMock.mockReturnValue([{ ...provider, ...overrides }]);
+function useProvider(overrides: Partial<typeof provider> = {}) {
+  const providers = [{ ...provider, ...overrides }];
+  providersMock.mockReturnValue(providers);
+  asyncProvidersMock.mockResolvedValue(providers);
+}
 
 const emptyStore = (): AuthProfileStore => ({ version: 1, profiles: {} });
 const prepare = (authStore?: AuthProfileStore) => prepareConfiguration({ config: {}, authStore });
@@ -57,6 +62,7 @@ beforeEach(() => {
   clearRuntimeConfigSnapshot();
   clearActiveRuntimeWebToolsMetadata();
   providersMock.mockReset();
+  asyncProvidersMock.mockReset().mockResolvedValue([]);
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -64,23 +70,28 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-it("uses the supplied auth owner only when configuration needs source presence", async () => {
-  vi.spyOn(authProfileSource, "hasAnyAuthProfileStoreSourceAsync").mockRejectedValue(
-    new Error("Unexpected standalone auth admission"),
-  );
-  const prepareAuthSource = vi.fn(async () => emptyStore());
-  const check = (config = {}) => prepareConfiguration({ config }, prepareAuthSource);
-  useProvider({ authProviderId: "xai" });
-  await expect(check()).resolves.toBe(false);
-  expect(prepareAuthSource).toHaveBeenCalledExactlyOnceWith(agentDir());
-  prepareAuthSource.mockClear();
-  await expect(check({ tools: { web: { search: { provider: "custom" } } } })).resolves.toBe(true);
-  expect(prepareAuthSource).not.toHaveBeenCalled();
-});
+it.each([
+  ["empty", emptyStore, false],
+  ["OAuth", oauthStore, true],
+] as const)(
+  "reuses the provider inventory across %s auth preparation",
+  async (_label, store, configured) => {
+    vi.spyOn(authProfileSource, "hasAnyAuthProfileStoreSourceAsync").mockRejectedValue(
+      new Error("Unexpected standalone auth admission"),
+    );
+    const prepareAuthSource = vi.fn(async () => store());
+    useProvider({ authProviderId: "xai", envVars: [] });
+
+    await expect(prepareConfiguration({ config: {} }, prepareAuthSource)).resolves.toBe(configured);
+    expect(prepareAuthSource).toHaveBeenCalledExactlyOnceWith(agentDir());
+    expect(asyncProvidersMock).toHaveBeenCalledOnce();
+    expect(providersMock).not.toHaveBeenCalled();
+  },
+);
 
 it("uses published auth stores without cold admission", async () => {
   const sourceProbe = vi.spyOn(authProfileSource, "hasAnyAuthProfileStoreSourceAsync");
-  useProvider({ authProviderId: "xai" });
+  useProvider({ authProviderId: "xai", envVars: [] });
   publish(oauthStore());
   await expect(prepare()).resolves.toBe(true);
   expect(sourceProbe).not.toHaveBeenCalled();
@@ -99,10 +110,15 @@ it.each([
   ["inline", "test-search-key", true],
   ["unresolved env ref", { source: "env", provider: "default", id: "UNSET_KEY" }, true],
   ["unresolved file ref", { source: "file", provider: "default", id: "/search/key" }, true],
-] as const)("distinguishes %s configuration from provider health", (_name, value, configured) => {
-  useProvider({ getConfiguredCredentialValue: () => value });
-  expect(isConfigured({ config: {}, authStore: emptyStore() })).toBe(configured);
-});
+] as const)(
+  "distinguishes %s configuration from provider health",
+  async (_name, value, configured) => {
+    useProvider({ envVars: [], getConfiguredCredentialValue: () => value });
+    const options = { config: {}, authStore: emptyStore() };
+    expect(isConfigured(options)).toBe(configured);
+    await expect(prepareConfiguration(options)).resolves.toBe(configured);
+  },
+);
 
 it("detects provider-owned env, fallback, and agent OAuth without executing providers", async () => {
   vi.stubEnv("CUSTOM_API_KEY", "test-search-key");
@@ -113,24 +129,58 @@ it("detects provider-owned env, fallback, and agent OAuth without executing prov
     getConfiguredCredentialFallback: () => ({ value: "key", path: "fallback.apiKey" }),
   });
   expect(await prepare()).toBe(true);
-  useProvider({ authProviderId: "xai" });
+  useProvider({ authProviderId: "xai", envVars: [] });
   expect(await prepare(oauthStore())).toBe(true);
 });
 
-it("does not auto-select key-free providers but preserves explicit selection and unavailable setup", () => {
+it("does not auto-select key-free providers", async () => {
   useProvider({ requiresCredential: false });
   expect(isConfigured({ config: {} })).toBe(false);
-  const config = { tools: { web: { search: { provider: "uninstalled-provider" } } } };
-  expect(isConfigured({ config })).toBe(true);
-  expect(
-    isConfigured({
-      config: {},
+  await expect(prepare()).resolves.toBe(false);
+});
+
+type ConfigurationOptions = NonNullable<Parameters<typeof prepareConfiguration>[0]>;
+
+it.each([
+  ["pinned", { config: { tools: { web: { search: { provider: "uninstalled-provider" } } } } }],
+  [
+    "selected",
+    {
+      runtimeWebSearch: {
+        providerSource: "auto-detect",
+        selectedProvider: "custom",
+        diagnostics: [],
+      },
+    },
+  ],
+  [
+    "configured",
+    {
+      runtimeWebSearch: {
+        providerSource: "configured",
+        providerConfigured: "custom",
+        diagnostics: [],
+      },
+    },
+  ],
+  [
+    "degraded",
+    {
       runtimeWebSearch: {
         providerSource: "none",
-        diagnostics: [
-          { code: "WEB_SEARCH_KEY_UNRESOLVED_NO_FALLBACK", message: "private diagnostic" },
-        ],
+        diagnostics: [{ code: "WEB_SEARCH_KEY_UNRESOLVED_NO_FALLBACK", message: "Missing key" }],
       },
-    }),
-  ).toBe(true);
-});
+    },
+  ],
+] satisfies [string, ConfigurationOptions][])(
+  "preserves %s setup without resolving providers or auth",
+  async (_label, options) => {
+    const prepareAuthSource = vi.fn(async () => emptyStore());
+
+    expect(isConfigured(options)).toBe(true);
+    await expect(prepareConfiguration(options, prepareAuthSource)).resolves.toBe(true);
+    expect(providersMock).not.toHaveBeenCalled();
+    expect(asyncProvidersMock).not.toHaveBeenCalled();
+    expect(prepareAuthSource).not.toHaveBeenCalled();
+  },
+);

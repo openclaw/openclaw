@@ -41,6 +41,7 @@ const { loadPluginManifestRegistryMock, loadInstalledPluginManifestRegistryMock 
 let setActivePluginRegistry: RuntimeModule["setActivePluginRegistry"];
 let resolvePluginWebSearchProviders: WebSearchProvidersRuntimeModule["resolvePluginWebSearchProviders"];
 let resolveRuntimeWebSearchProviders: WebSearchProvidersRuntimeModule["resolveRuntimeWebSearchProviders"];
+let resolveRuntimeWebSearchProvidersAsync: WebSearchProvidersRuntimeModule["resolveRuntimeWebSearchProvidersAsync"];
 let loadOpenClawPluginsMock: ReturnType<typeof vi.fn>;
 let loaderModule: typeof import("./loader.js");
 let pluginAutoEnableModule: PluginAutoEnableModule;
@@ -144,6 +145,7 @@ function createManifestRegistryFixture(): PluginManifestRegistry {
 function createWebSearchManifestRecord(params: {
   id: string;
   providerId: string;
+  origin?: PluginManifestRegistry["plugins"][number]["origin"];
 }): PluginManifestRegistry["plugins"][number] {
   return createPluginManifestRecordFixture({
     id: params.id,
@@ -153,6 +155,7 @@ function createWebSearchManifestRecord(params: {
     syntheticAuthRefs: [],
     nonSecretAuthMarkers: [],
     contracts: { webSearchProviders: [params.providerId] },
+    ...(params.origin ? { origin: params.origin } : {}),
   });
 }
 
@@ -225,8 +228,11 @@ describe("resolvePluginWebSearchProviders", () => {
     loaderModule = await import("./loader.js");
     pluginAutoEnableModule = await import("../config/plugin-auto-enable.js");
     ({ resetPluginRuntimeStateForTest, setActivePluginRegistry } = await import("./runtime.js"));
-    ({ resolvePluginWebSearchProviders, resolveRuntimeWebSearchProviders } =
-      await import("./web-search-providers.runtime.js"));
+    ({
+      resolvePluginWebSearchProviders,
+      resolveRuntimeWebSearchProviders,
+      resolveRuntimeWebSearchProvidersAsync,
+    } = await import("./web-search-providers.runtime.js"));
   });
 
   beforeEach(() => {
@@ -252,6 +258,9 @@ describe("resolvePluginWebSearchProviders", () => {
         registry.webSearchProviders = buildMockedWebSearchProviders(params);
         return registry;
       });
+    vi.spyOn(loaderModule, "loadOpenClawPluginsAsync").mockResolvedValue(
+      createEmptyPluginRegistry(),
+    );
     resetPluginRuntimeStateForTest();
     vi.useRealTimers();
   });
@@ -270,65 +279,117 @@ describe("resolvePluginWebSearchProviders", () => {
     expect(loadOpenClawPluginsMock).toHaveBeenCalledTimes(1);
   });
 
-  it("loads only the selected runtime when a bundled search tool is created", () => {
-    loadInstalledPluginManifestRegistryMock.mockReturnValue({
-      plugins: [
-        createWebSearchManifestRecord({ id: "brave", providerId: "brave" }),
-        createWebSearchManifestRecord({ id: "google", providerId: "gemini" }),
-      ],
-      diagnostics: [],
-    });
-    vi.spyOn(
-      publicArtifacts,
-      "resolveBundledExplicitWebSearchProvidersFromPublicArtifacts",
-    ).mockReturnValue([
-      createWebSearchTestProvider({
-        pluginId: "brave",
-        id: "brave",
-        credentialPath: "plugins.entries.brave.config.webSearch.apiKey",
-        createTool: () => null,
-      }),
-      createWebSearchTestProvider({
-        pluginId: "google",
-        id: "gemini",
-        credentialPath: "plugins.entries.google.config.webSearch.apiKey",
-        createTool: () => null,
-      }),
-    ]);
-    const config = {
-      plugins: {
-        allow: ["brave", "google"],
-        entries: { brave: { enabled: true }, google: { enabled: true } },
-      },
-    };
+  it.each(["sync", "async"] as const)(
+    "keeps search tools lazy with %s resolution",
+    async (mode) => {
+      loadInstalledPluginManifestRegistryMock.mockReturnValue({
+        plugins: [
+          createWebSearchManifestRecord({ id: "brave", providerId: "brave" }),
+          createWebSearchManifestRecord({ id: "google", providerId: "gemini" }),
+        ],
+        diagnostics: [],
+      });
+      vi.spyOn(
+        publicArtifacts,
+        "resolveBundledExplicitWebSearchProvidersFromPublicArtifacts",
+      ).mockReturnValue([
+        createWebSearchTestProvider({
+          pluginId: "brave",
+          id: "brave",
+          credentialPath: "plugins.entries.brave.config.webSearch.apiKey",
+          createTool: () => null,
+        }),
+        createWebSearchTestProvider({
+          pluginId: "google",
+          id: "gemini",
+          credentialPath: "plugins.entries.google.config.webSearch.apiKey",
+          createTool: () => null,
+        }),
+      ]);
+      const config = {
+        plugins: {
+          allow: ["brave", "google"],
+          entries: { brave: { enabled: true }, google: { enabled: true } },
+        },
+      };
 
-    const providers = resolveRuntimeWebSearchProviders({
-      config,
+      const resolveProviders =
+        mode === "async" ? resolveRuntimeWebSearchProvidersAsync : resolveRuntimeWebSearchProviders;
+      const providers = await resolveProviders({
+        config,
+        env: createWebSearchEnv(),
+        workspaceDir: DEFAULT_WEB_SEARCH_WORKSPACE,
+      });
+      expect(toRuntimeProviderKeys(providers)).toEqual(["brave:brave", "google:gemini"]);
+      expect(loadOpenClawPluginsMock).toHaveBeenCalledTimes(0);
+      expect(loaderModule.loadOpenClawPluginsAsync).not.toHaveBeenCalled();
+
+      expect(providers[0]?.createTool({ config })?.description).toBe("brave");
+      expect(loadOpenClawPluginsMock).toHaveBeenCalledTimes(1);
+      expect(
+        requireLastCallFirstArg(loadOpenClawPluginsMock, "loadOpenClawPlugins").onlyPluginIds,
+      ).toEqual(["brave"]);
+    },
+  );
+
+  it.each(["sync", "async"] as const)(
+    "excludes disabled bundled providers during %s resolution",
+    async (mode) => {
+      loadInstalledPluginManifestRegistryMock.mockReturnValue({
+        plugins: [createWebSearchManifestRecord({ id: "brave", providerId: "brave" })],
+        diagnostics: [],
+      });
+      const resolveProviders =
+        mode === "async" ? resolveRuntimeWebSearchProvidersAsync : resolveRuntimeWebSearchProviders;
+      const providers = await resolveProviders({
+        config: { plugins: { entries: { brave: { enabled: false } } } },
+        onlyPluginIds: ["brave"],
+      });
+
+      expect(providers).toEqual([]);
+      expect(loadOpenClawPluginsMock).toHaveBeenCalledTimes(0);
+      expect(loaderModule.loadOpenClawPluginsAsync).not.toHaveBeenCalled();
+    },
+  );
+
+  it("scopes async registration to allowed search plugins and excludes untrusted plugins in a sandbox", async () => {
+    const external = createWebSearchManifestRecord({
+      id: "custom",
+      providerId: "custom",
+      origin: "config",
+    });
+    const manifestRecords = [
+      external,
+      createWebSearchManifestRecord({ id: "unlisted", providerId: "unlisted", origin: "config" }),
+    ];
+    const provider = createWebSearchTestProvider({
+      id: "custom",
+      pluginId: "custom",
+      credentialPath: "plugins.entries.custom.config.webSearch.apiKey",
+    });
+    const registry = createEmptyPluginRegistry();
+    registry.webSearchProviders = [
+      { pluginId: "custom", pluginName: "Custom search", source: external.source, provider },
+    ];
+    const loadAsync = vi.mocked(loaderModule.loadOpenClawPluginsAsync);
+    loadAsync.mockResolvedValueOnce(registry);
+    const params = {
+      config: { plugins: { allow: ["custom"], entries: { custom: { enabled: true } } } },
       env: createWebSearchEnv(),
       workspaceDir: DEFAULT_WEB_SEARCH_WORKSPACE,
-    });
-    expect(toRuntimeProviderKeys(providers)).toEqual(["brave:brave", "google:gemini"]);
-    expect(loadOpenClawPluginsMock).toHaveBeenCalledTimes(0);
+      manifestRecords,
+    };
 
-    expect(providers[0]?.createTool({ config })?.description).toBe("brave");
-    expect(loadOpenClawPluginsMock).toHaveBeenCalledTimes(1);
-    expect(
-      requireLastCallFirstArg(loadOpenClawPluginsMock, "loadOpenClawPlugins").onlyPluginIds,
-    ).toEqual(["brave"]);
-  });
-
-  it("does not discover explicitly disabled bundled providers", () => {
-    loadInstalledPluginManifestRegistryMock.mockReturnValue({
-      plugins: [createWebSearchManifestRecord({ id: "brave", providerId: "brave" })],
-      diagnostics: [],
-    });
-    const providers = resolveRuntimeWebSearchProviders({
-      config: { plugins: { entries: { brave: { enabled: false } } } },
-      onlyPluginIds: ["brave"],
-    });
-
-    expect(providers).toEqual([]);
-    expect(loadOpenClawPluginsMock).toHaveBeenCalledTimes(0);
+    const discovered = await resolveRuntimeWebSearchProvidersAsync(params);
+    expect(toRuntimeProviderKeys(discovered)).toEqual(["custom:custom"]);
+    expect(loadAsync).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ onlyPluginIds: ["custom"] }),
+    );
+    await expect(
+      resolveRuntimeWebSearchProvidersAsync({ ...params, sandboxed: true }),
+    ).resolves.toEqual([]);
+    expect(loadAsync).toHaveBeenCalledOnce();
+    expect(loadOpenClawPluginsMock).not.toHaveBeenCalled();
   });
 
   it("loads manifest-declared web-search providers in setup mode", () => {
