@@ -227,7 +227,8 @@ export function isActiveRunSafeCommandTurn(params: {
         )?.command;
   return (
     command?.activeRunSafe === true ||
-    (command?.key === "login" && /^\/login\s+cancel$/iu.test(commandTurn.body?.trim() ?? ""))
+    (command?.key === "login" && /^\/login\s+cancel$/iu.test(commandTurn.body?.trim() ?? "")) ||
+    (command?.key === "acp" && /^\/acp\s+cancel$/iu.test(commandTurn.body?.trim() ?? ""))
   );
 }
 

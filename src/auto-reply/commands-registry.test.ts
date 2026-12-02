@@ -273,6 +273,34 @@ describe("commands registry", () => {
     },
   );
 
+  it.each(["native", "text"] as const)(
+    "keeps only authorized ACP cancellation active-run safe (%s)",
+    (source) => {
+      setActivePluginRegistry(createNativeCommandsRegistry("discord"));
+      for (const [body, expected] of [
+        ["/acp cancel", true],
+        [" /acp CANCEL ", true],
+        ["/acp cancel extra", false],
+        ["/acp steer work", false],
+        ["/acp", false],
+      ] as const) {
+        for (const authorized of [true, false]) {
+          expect(
+            isActiveRunSafeCommandTurn({
+              commandTurn: createCommandTurnContext(source, {
+                authorized,
+                commandName: "acp",
+                body,
+              }),
+              cfg: {},
+              provider: "discord",
+            }),
+          ).toBe(authorized && expected);
+        }
+      }
+    },
+  );
+
   it("exposes /side as a BTW text and native alias", () => {
     const btw = requireChatCommand("btw");
     expect(btw.nativeName).toBe("btw");
