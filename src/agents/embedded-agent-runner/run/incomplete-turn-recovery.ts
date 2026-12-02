@@ -7,6 +7,7 @@ import { formatErrorMessage } from "../../../infra/errors.js";
 import { MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import { hasAcceptedSessionSpawn } from "../../accepted-session-spawn.js";
+import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
 import { isPreDispatchToolCallRejectionMessage } from "../../failover/message-patterns.js";
 import {
   observeReplyDelivery,
@@ -23,7 +24,6 @@ import { isZeroUsageEmptyStopAssistantTurn } from "../empty-assistant-turn.js";
 import { log } from "../logger.js";
 import { assessLastAssistantMessage } from "../thinking.js";
 import type { EmbeddedAgentRunResult } from "../types.js";
-import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 import {
   hasAsyncActivity,
   hasAttemptTerminalState,
@@ -86,7 +86,10 @@ type IncompleteTurnRecoveryParams = {
 
 /** A failed model step can continue only if it still owes the source a reply. */
 export async function needsReplyAfterFailedModelStep(
-  attempt: EmbeddedRunAttemptWithReceiptEvidence,
+  attempt: EmbeddedRunAttemptResult & {
+    answerSegments?: readonly { messageEnd: number }[];
+    keptAnswer?: CompletedAssistantAnswer;
+  },
   observer: ReplyDeliveryObserver | undefined,
 ): Promise<boolean> {
   if (
