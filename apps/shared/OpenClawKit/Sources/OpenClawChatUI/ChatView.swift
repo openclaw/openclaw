@@ -1009,13 +1009,8 @@ extension OpenClawChatView {
             #endif
             #if os(iOS)
             if msg.presentationOwnsFooter {
-                if isAssistant, !self.viewModel.messageReactions(for: msg).isEmpty {
-                    ChatReactionPill(viewModel: self.viewModel, message: msg) {
-                        self.reactionPickerMessage = actionMessage
-                    }
-                    .padding(.leading, -ChatReactionPillLabel.ring)
-                } else if !isAssistant, !isUser {
-                    ChatReactionPill(viewModel: self.viewModel, message: msg) {
+                if !isUser {
+                    ChatReactionPill(viewModel: self.viewModel, message: msg, alignsWithReply: isAssistant) {
                         self.reactionPickerMessage = actionMessage
                     }
                 }
