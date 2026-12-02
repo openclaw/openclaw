@@ -739,6 +739,7 @@ extension OpenClawSnapshotUITests {
             "url": "https://github.com/paper-trail/review-notes/pull/148", "createdAt": date.ISO8601Format(),
         ]])
         let fixture = try [
+            "--openclaw-reset-onboarding",
             "--openclaw-activity-fixture",
             "--openclaw-activity-fixture-pr-only",
             "--pr-reader-fixtures",
@@ -860,6 +861,7 @@ extension OpenClawSnapshotUITests {
     func testHideMergedAndClosedPullRequestPills() throws {
         var missingAction: [String] = []
         let fixture = [
+            "--openclaw-reset-onboarding",
             "--openclaw-activity-fixture",
             "--openclaw-activity-fixture-pr-only",
             "--openclaw-activity-fixture-bulk-prs",
@@ -910,7 +912,7 @@ extension OpenClawSnapshotUITests {
             self.attachScreenshot(named: "bulk-restored-" + style)
         }
         XCTAssertEqual(missingAction, [], "Both PR menus must offer bulk hiding with two eligible pills")
-        self.launchApp(for: Self.activityTarget, additionalArguments: Array(fixture.prefix(2)))
+        self.launchApp(for: Self.activityTarget, additionalArguments: Array(fixture.dropLast()))
         let app = try XCTUnwrap(self.app)
         let open = self.activityPill("pr-paper-trail/review-notes#148", in: app)
         XCTAssertTrue(open.waitForExistence(timeout: 8))
