@@ -5,6 +5,7 @@ import {
   AgentActivityItemSchema,
   type AgentActivityItem,
 } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { readMcpConnectAction } from "../agents/mcp-connect-action.js";
 import type { ChatLog, ChatLogOperations } from "./components/chat-log.js";
 import { formatPrimitiveString } from "./tui-formatters.js";
 import type { AgentEvent } from "./tui-types.js";
@@ -35,6 +36,46 @@ export function renderTuiActivityItem(params: {
     params.event.runId,
     item,
   );
+  return true;
+}
+
+/** Renders one live tool event; returns whether the view changed. */
+export function renderTuiToolEvent(params: {
+  chatLog: Pick<ChatLogOperations, "startTool" | "updateToolResult" | "addSystem">;
+  event: Pick<AgentEvent, "data" | "runId">;
+  verboseLevel: string | undefined;
+}): boolean {
+  const { chatLog } = params;
+  const data = params.event.data ?? {};
+  // The sign-in address is for the human only: show it at every verbose level.
+  const connect = data.phase === "result" ? readMcpConnectAction(data.result) : undefined;
+  if (connect) {
+    chatLog.addSystem(`Sign in to ${connect.serverName}: ${connect.authorizationUrl}`);
+  }
+  const verbose = params.verboseLevel ?? "off";
+  const allowToolOutput = verbose === "full";
+  const phase = formatPrimitiveString(data.phase, "");
+  const toolCallId = formatPrimitiveString(data.toolCallId, "");
+  if (verbose === "off" || !toolCallId) {
+    return connect !== undefined;
+  }
+  if (phase === "start") {
+    chatLog.startTool(
+      toolCallId,
+      formatPrimitiveString(data.name, "tool"),
+      data.args,
+      params.event.runId,
+    );
+  } else if (phase === "update") {
+    if (!allowToolOutput) {
+      return connect !== undefined;
+    }
+    chatLog.updateToolResult(toolCallId, data.partialResult, { partial: true });
+  } else if (phase === "result") {
+    chatLog.updateToolResult(toolCallId, allowToolOutput ? data.result : { content: [] }, {
+      isError: Boolean(data.isError),
+    });
+  }
   return true;
 }
 
