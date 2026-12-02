@@ -209,6 +209,10 @@ describe("scripts/ios-validate-app-store-ipa.sh", () => {
     await expectRejected(options, message);
   });
 
+  it("rejects an export missing its root privacy manifest before signing inspection", async () => {
+    await expectRejected({}, "PrivacyInfo.xcprivacy: missing or invalid plist");
+  });
+
   it("rejects malformed or mismatched embedded build provenance", async () => {
     await expectRejected({ buildCommit: "deadbeef" }, "full lowercase commit SHA");
     await expectRejected({}, "embedded Git commit mismatch", { commit: "a".repeat(40) });

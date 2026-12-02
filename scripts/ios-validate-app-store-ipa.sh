@@ -223,6 +223,7 @@ assert_plist_nonempty_string "${info_plist}" "NSHealthShareUsageDescription" "He
 assert_plist_nonempty_string "${info_plist}" "NSHealthUpdateUsageDescription" "Health update usage description"
 assert_build_provenance
 assert_localized_plists_resolve_build_settings
+python3 "$(dirname "$0")/ios-validate-privacy-manifests.py" "${app_path}"
 assert_plist_empty_or_absent "${info_plist}" "OpenClawPushRelayBaseURL" "push relay URL override"
 assert_plist_key_absent "${info_plist}" "OpenClawPushTransport" "legacy push transport"
 assert_plist_key_absent "${info_plist}" "OpenClawPushDistribution" "legacy push distribution"
