@@ -375,9 +375,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       candidatePackage = await relabelCandidate(build.version, fixtureVersion);
       build = { ...build, version: fixtureVersion };
     }
-    const driverBuild = legacySqlite
-      ? readJson(path.join(packageRoot, "dist/build-info.json"))
-      : undefined;
+    const driverBuild = readJson(path.join(packageRoot, "dist/build-info.json"));
     writeJson("inputs", {
       driverVersion,
       candidate: build,
@@ -673,7 +671,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     assert.equal(recorded.phase, "finished");
     assert.equal(recorded.status, "succeeded");
     assert.equal(result.after?.version, build.version);
-    assert.deepEqual(readJson(path.join(packageRoot, "dist/build-info.json")), build);
     // This driver degrades past the walk cap that 2026.9.x updaters enforce, so check the tree
     // it installed against the release budget those updaters still need. Public update status
     // resolves product-owned release slots; do not import product internals into this harness.
@@ -682,7 +679,11 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     );
     const servingPackageRoot =
       selectedPackageRelease?.path ?? (linkedRoot ? fs.realpathSync(packageRoot) : packageRoot);
-    if (selectedPackageRelease) {
+    assert.deepEqual(readJson(path.join(servingPackageRoot, "dist/build-info.json")), build);
+    if (reportsRun) {
+      assert.equal(selectedPackageRelease?.leased, true, "Selected release is not serving");
+      assert.deepEqual(readJson(path.join(packageRoot, "dist/build-info.json")), driverBuild);
+    } else if (selectedPackageRelease) {
       assert.equal(
         fs.realpathSync(packageRoot),
         servingPackageRoot,
@@ -708,6 +709,8 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     );
     await ready("after-ready", port);
     const target = await probe("running-version", build.version);
+    assert.equal(typeof build.buildId, "string", "Candidate build identity is missing");
+    assert.equal(target.server.buildId, build.buildId);
     for (const session of sessions) {
       const history = await gateway(`${session.kind}-after`, "chat.history", {
         ...session.params,
@@ -722,8 +725,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     }
     inspectIncognito("incognito-artifacts-after");
     if (sqliteBefore) {
-      assert.equal(typeof build.buildId, "string", "Candidate build identity is missing");
-      assert.equal(target.server.buildId, build.buildId);
       const sqliteAfter = inspectPublishedDriverSqlite(state, 2);
       writeJson("sqlite-after-update", sqliteAfter);
       await run("stop-before-repeat", path.join(bin, "systemctl"), [
