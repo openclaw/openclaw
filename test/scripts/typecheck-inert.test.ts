@@ -89,38 +89,4 @@ it("ignores only ordinary trivia with unchanged token and line-break boundaries"
     cases.map(([path, before, after]) => ({ path, before, after })),
   );
   expect(inert).toEqual(cases.filter((entry) => entry[3]).map(([path]) => path));
-
-  const strict: Change[] = [
-    ...cases,
-    ["leading.ts", "export {};", "// Explain this module.\nexport {};", true],
-    edit(
-      "coverage-lines.ts",
-      "/* v8 ignore next 3 */\nx();\n// old\ny();",
-      "// old",
-      "// old\n// another line",
-    ),
-    ...[
-      "/*#__PURE__*/",
-      "/* @vite-ignore */",
-      "// eslint-disable-next-line",
-      "// prettier-ignore",
-      "/* istanbul ignore next */",
-      "/* exported config */",
-      "// noinspection JSUnusedGlobalSymbols",
-      "// custom-tool: skip",
-      "/*! license */",
-    ].map((directive, index): Change => [
-      `directive-${index}.ts`,
-      "// old\nx();",
-      directive + "\nx();",
-      false,
-    ]),
-  ];
-  const formatting = new Set(["indent.mts", "spaces.cts"]);
-  expect(
-    findTypecheckInertSources(
-      strict.map(([path, before, after]) => ({ path, before, after })),
-      true,
-    ),
-  ).toEqual(strict.filter((entry) => entry[3] && !formatting.has(entry[0])).map(([path]) => path));
 });

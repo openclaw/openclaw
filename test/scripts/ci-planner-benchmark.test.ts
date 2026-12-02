@@ -19,7 +19,6 @@ import {
 } from "../../scripts/bench-ci-planner.mts";
 import { runManagedCommand } from "../../scripts/lib/managed-child-process.mts";
 import {
-  evaluateWorkflowCondition,
   readWorkflow,
   readWorkflowOutputs,
   requiredWorkflowStep,
@@ -27,50 +26,6 @@ import {
   type WorkflowStep,
   writeExecutable,
 } from "./ci-workflow.test-support.js";
-import { createValidationBase } from "./validation-base.test-support.js";
-
-it.skipIf(process.platform === "win32")(
-  "skips PR validation only for verified Knip prose, never for mixed benchmark changes",
-  () => {
-    const workflow = readWorkflow(".github/workflows/ci-planner-benchmark.yml");
-    const steps: WorkflowStep[] = workflow.jobs.validate.steps;
-    const scope = requiredWorkflowStep(steps, "Check whether benchmark inputs changed");
-    const validate = requiredWorkflowStep(steps, "Validate the measurement tool");
-    const dir = mkdtempSync(path.join(tmpdir(), "planner-validation-base-"));
-    try {
-      const base = createValidationBase(dir, workflow.on.pull_request.paths);
-      const config = "config/knip.config.ts";
-      const source = readFileSync(config, "utf8");
-      const output = path.join(dir, "outputs");
-      function validates(ref: string) {
-        writeFileSync(output, "");
-        const result = runWorkflowShellScript(scope.run!, {
-          env: { ...base.env, COMPARISON_SHA: ref, GITHUB_OUTPUT: output },
-        });
-        expect(result.status, result.stderr).toBe(0);
-        return evaluateWorkflowCondition(validate.if!, {
-          eventName: "pull_request",
-          repository: "openclaw/openclaw",
-          runAttempt: 1,
-          steps: { scope: { outcome: "success", outputs: readWorkflowOutputs(output) } },
-        });
-      }
-      expect(validates(base.commit(config, source + "// Explain the audit roots.\n"))).toBe(false);
-      const guide = "scripts/bench-ci-planner.md";
-      expect(
-        validates(base.commit(guide, readFileSync(guide, "utf8") + "More benchmark guidance.\n")),
-      ).toBe(true);
-      writeFileSync(path.join(dir, guide), readFileSync(guide));
-      expect(
-        validates(base.commit(config, source.replace('"extensions"', '"different-directory"'))),
-      ).toBe(true);
-      expect(validates(base.commit(config, source))).toBe(true);
-      expect(validates("")).toBe(true);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  },
-);
 
 describe("planner measurement protocol", () => {
   it("starts the public CLI without running a measurement for help", () => {

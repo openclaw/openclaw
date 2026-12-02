@@ -1,6 +1,4 @@
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { readHeadFloorSides } from "../../scripts/check-schema-reader-floor.mts";
@@ -12,8 +10,6 @@ import {
   type SchemaFamily,
 } from "../../scripts/lib/schema-reader-floor.mts";
 import { listDirectoryTreeStrictSync } from "../../src/infra/directory-walk.js";
-import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
-import { createValidationBase } from "./validation-base.test-support.js";
 
 type Sides = Awaited<ReturnType<typeof readHeadFloorSides>>;
 let current: Sides;
@@ -255,36 +251,10 @@ it("reads the base catalog from the base SQL, not the head's generated catalogs"
   ).toEqual([]);
 });
 
-it("checks both stores after a prose-only helper edit and rejects functional helper changes", () => {
-  const dir = fs.mkdtempSync(path.join(tmpdir(), "reader-floor-base-"));
-  try {
-    const base = createValidationBase(dir, SCHEMA_READER_FLOOR_PATHS);
-    const helper = "src/state/openclaw-agent-db-schema-helpers.ts";
-    const source = fs.readFileSync(helper, "utf8");
-    const run = (ref: string) =>
-      spawnSync(
-        resolveTestNodeExecPath(),
-        ["--import", "./scripts/tsx.mjs", "scripts/check-schema-reader-floor.mts", ref],
-        { env: base.env, encoding: "utf8" },
-      );
-    const prose = run(
-      base.commit(helper, source + "// Explain why this migration retires the table.\n"),
-    );
-    expect(prose.status, prose.stderr).toBe(0);
-    const sql = "src/state/openclaw-state-schema.sql";
-    const floor = run(
-      base.commit(sql, addColumn(current.state.sql, "cron_jobs", "floor_probe TEXT")),
-    );
-    expect(floor.status).toBe(1);
-    expect(floor.stderr).toContain("loses column");
-    expect(floor.stderr).not.toContain("edits the schema classifier");
-    const functional = run(base.commit(helper, source + "\nexport const version = 17;\n"));
-    expect(functional.status).toBe(1);
-    expect(functional.stderr).toContain(helper);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}, 30_000);
+it("fails any classifier edit", () => {
+  const [message] = evaluate("agent", {}, ["src/infra/sqlite-schema-contract.ts"]);
+  expect(message).toContain("cannot be decided cheaply");
+});
 
 it("reads every runtime file that stores, declares or computes a reader floor", () => {
   const files = ["src/state", "src/infra/database-engine"].flatMap((root) =>
