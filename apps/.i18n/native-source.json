@@ -3940,6 +3940,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ProviderSignInDialog.kt","kind":"ui-call","surface":"android","id":"native.android.40f8b69f3b633516","source":"If sign-in doesn’t finish, paste the address from your browser."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ProviderSignInDialog.kt","kind":"ui-call","surface":"android","id":"native.android.b870fb51a946da5f","source":"No"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ProviderSignInDialog.kt","kind":"ui-call","surface":"android","id":"native.android.684a9b1b635ad834","source":"No sign-in methods available. Refresh to try again."},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ProviderSignInDialog.kt","kind":"ui-call","surface":"android","id":"native.android.263d77100d57c3bd","source":"Open in browser"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ProviderSignInDialog.kt","kind":"ui-call","surface":"android","id":"native.android.50e2b3cdac8942ec","source":"Open sign-in page"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ProviderSignInDialog.kt","kind":"ui-call","surface":"android","id":"native.android.762f31cc51a61c6a","source":"Refresh"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ProviderSignInDialog.kt","kind":"ui-call","surface":"android","id":"native.android.fd76be98d147ff96","source":"Save API key"},

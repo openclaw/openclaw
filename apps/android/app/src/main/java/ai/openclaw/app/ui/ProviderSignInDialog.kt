@@ -5,12 +5,15 @@ import ai.openclaw.app.ProviderAuthController
 import ai.openclaw.app.authTabBrowser
 import ai.openclaw.app.awaitLoopbackRedirect
 import ai.openclaw.app.bindLoopbackRedirect
+import ai.openclaw.app.canReportBrowserClose
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.providerDisplayName
 import ai.openclaw.app.providerLoopbackRedirect
 import ai.openclaw.app.ui.design.ClawTheme
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.auth.AuthTabIntent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -48,6 +51,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -56,7 +61,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import java.net.ServerSocket
 
 @Composable
 internal fun ProviderSignInDialog(
@@ -68,18 +72,16 @@ internal fun ProviderSignInDialog(
   val context = LocalContext.current
   val step = state.wizard?.get("step")?.jsonObject
   val signInScope = key(controller, step?.get("id")) { rememberCoroutineScope() }
-  var listener by remember(controller, step?.get("id")) { mutableStateOf<ServerSocket?>(null) }
-  var ordinaryBrowserOpen by remember(controller, step?.get("id")) { mutableStateOf(false) }
+  var browserAttempt by remember(controller, step?.get("id")) { mutableStateOf<Job?>(null) }
+  var closeOnResume by remember(controller, step?.get("id")) { mutableStateOf(false) }
   LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-    if (ordinaryBrowserOpen) {
-      listener?.close()
-      listener = null
-      ordinaryBrowserOpen = false
-    }
+    if (closeOnResume) browserAttempt?.cancel()
   }
+  val ordinaryBrowser =
+    rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { browserAttempt?.cancel() }
   val authTab =
     rememberLauncherForActivityResult(AuthTabIntent.AuthenticateUserResultContract()) { result ->
-      if (result.resultCode != AuthTabIntent.RESULT_OK) listener?.close()
+      if (result.resultCode != AuthTabIntent.RESULT_OK) browserAttempt?.cancel()
     }
   var apiKeyProvider by remember(controller) { mutableStateOf<String?>(null) }
   var apiKey by remember(controller) { mutableStateOf("") }
@@ -172,40 +174,52 @@ internal fun ProviderSignInDialog(
             SelectionContainer { Text(code, style = ClawTheme.type.title) }
           }
           it["externalUrl"]?.jsonPrimitive?.content?.let { url ->
-            TextButton(onClick = {
+            TextButton(enabled = browserAttempt == null, onClick = {
               if (loopback == null) {
                 uriHandler.openUri(url)
-              } else {
-                signInScope.launch {
-                  listener?.close()
-                  val browser = authTabBrowser(context)
-                  val socket = bindLoopbackRedirect(loopback.port)
-                  if (socket == null) {
-                    uriHandler.openUri(url)
-                    return@launch
-                  }
-                  listener = socket
-                  try {
-                    if (browser == null) {
-                      ordinaryBrowserOpen = true
-                      uriHandler.openUri(url)
-                    } else {
-                      val tab = AuthTabIntent.Builder().build()
-                      tab.intent.setPackage(browser)
-                      tab.launch(authTab, url.toUri(), AUTH_TAB_DONE_SCHEME)
+              } else if (browserAttempt == null) {
+                val attempt =
+                  signInScope.launch(start = CoroutineStart.LAZY) {
+                    try {
+                      val browser = authTabBrowser(context)
+                      val socket = bindLoopbackRedirect(loopback.port)
+                      if (socket == null) {
+                        uriHandler.openUri(url)
+                        return@launch
+                      }
+                      socket.use {
+                        if (browser != null) {
+                          val tab = AuthTabIntent.Builder().build()
+                          tab.intent.setPackage(browser)
+                          tab.launch(authTab, url.toUri(), AUTH_TAB_DONE_SCHEME)
+                        } else {
+                          val intent = Intent(Intent.ACTION_VIEW, url.toUri()).addCategory(Intent.CATEGORY_BROWSABLE)
+                          if (intent.canReportBrowserClose(context)) {
+                            ordinaryBrowser.launch(intent)
+                          } else {
+                            // A separate-task browser has no finish result. Returning to OpenClaw ends this attempt.
+                            closeOnResume = true
+                            uriHandler.openUri(url)
+                          }
+                        }
+                        socket.awaitLoopbackRedirect(loopback, closeAuthTab = browser != null)?.let { redirect ->
+                          controller.answerAppRedirect(loopback.stepId, redirect)
+                        }
+                      }
+                    } finally {
+                      closeOnResume = false
+                      browserAttempt = null
                     }
-                    socket.awaitLoopbackRedirect(loopback, closeAuthTab = browser != null)?.let { redirect ->
-                      controller.answerAppRedirect(loopback.stepId, redirect)
-                    }
-                  } finally {
-                    socket.close()
-                    if (listener === socket) listener = null
                   }
-                }
+                browserAttempt = attempt
+                attempt.start()
               }
             }) { Text(nativeString("Open sign-in page")) }
+            if (loopback != null) {
+              Text(nativeString("If sign-in doesn’t finish, paste the address from your browser."), style = ClawTheme.type.caption)
+              TextButton(enabled = browserAttempt == null, onClick = { uriHandler.openUri(url) }) { Text(nativeString("Open in browser")) }
+            }
           }
-          if (loopback != null) Text(nativeString("If sign-in doesn’t finish, paste the address from your browser."), style = ClawTheme.type.caption)
           if (it["executor"]?.jsonPrimitive?.content == "gateway") {
             CircularProgressIndicator()
           } else {

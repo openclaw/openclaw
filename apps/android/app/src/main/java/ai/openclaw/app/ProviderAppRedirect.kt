@@ -1,6 +1,8 @@
 package ai.openclaw.app
 
 import android.content.Context
+import android.content.Intent
+import android.content.pm.ActivityInfo
 import androidx.browser.customtabs.CustomTabsClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -24,6 +26,15 @@ internal fun authTabBrowser(context: Context): String? =
   CustomTabsClient
     .getPackageName(context, null)
     ?.takeIf { CustomTabsClient.isAuthTabSupported(context, it) }
+
+/** Android cancels an activity result immediately when the browser launches into a new task. */
+internal fun Intent.canReportBrowserClose(context: Context): Boolean {
+  val activity = resolveActivityInfo(context.packageManager, 0) ?: return false
+  return activity.packageName != "android" &&
+    activity.launchMode <= ActivityInfo.LAUNCH_SINGLE_TOP &&
+    activity.documentLaunchMode != ActivityInfo.DOCUMENT_LAUNCH_ALWAYS &&
+    activity.documentLaunchMode != ActivityInfo.DOCUMENT_LAUNCH_INTO_EXISTING
+}
 
 internal const val AUTH_TAB_DONE_SCHEME = "ai.openclaw.signin"
 

@@ -4,7 +4,16 @@ import ai.openclaw.app.MainActivity
 import ai.openclaw.app.ProviderAuthController
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.ui.design.ClawDesignTheme
+import android.content.Intent
+import android.content.IntentFilter
+import android.view.inspector.WindowInspector
 import androidx.activity.compose.setContent
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
+import androidx.core.view.allViews
 import androidx.lifecycle.lifecycleScope
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -29,7 +38,8 @@ import java.net.URL
 class ProviderSignInBrowserTest {
   @Test
   fun browserBackAndDeniedConsentKeepTheSignInStepUsable() {
-    val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+    val instrumentation = InstrumentationRegistry.getInstrumentation()
+    val device = UiDevice.getInstance(instrumentation)
     val port = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
     val base = "http://127.0.0.1:$port"
     val page = "$base/sign-in?redirect_uri=$base/oauth2callback&state=current"
@@ -68,9 +78,43 @@ class ProviderSignInBrowserTest {
       val button = checkNotNull(device.wait(Until.findObject(open), 5000))
       val fallback = checkNotNull(device.findObject(By.text("If sign-in doesn’t finish, paste the address from your browser.")))
       assertTrue(button.visibleBounds.centerY() < fallback.visibleBounds.centerY())
-      button.click()
+      checkNotNull(device.findObject(By.text("Open in browser"))).click()
       assertTrue(device.wait(Until.gone(open), 5000))
-      assertEquals(404, response())
+      assertThrows(ConnectException::class.java) { response() }
+      device.pressBack()
+      assertTrue(device.wait(Until.hasObject(open), 5000))
+
+      val launches =
+        instrumentation.addMonitor(
+          IntentFilter(Intent.ACTION_VIEW).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+            addDataScheme("http")
+          },
+          null,
+          false,
+        )
+      try {
+        // Deliver both taps in one UI frame, before a recomposition can disable the button.
+        scenario.onActivity {
+          val action =
+            WindowInspector
+              .getGlobalWindowViews()
+              .asSequence()
+              .flatMap { it.allViews }
+              .filterIsInstance<RootForTest>()
+              .flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
+              .first { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "Open sign-in page" } == true }
+              .config[SemanticsActions.OnClick]
+              .action
+          repeat(2) { checkNotNull(action).invoke() }
+        }
+        assertTrue(device.wait(Until.gone(open), 5000))
+        assertEquals(404, response())
+        device.waitForIdle()
+        assertEquals("Two taps should open one browser", 1, launches.hits)
+      } finally {
+        instrumentation.removeMonitor(launches)
+      }
       device.pressBack()
       assertTrue(device.wait(Until.hasObject(open), 5000))
       assertNotNull(device.findObject(By.clazz("android.widget.EditText")))
