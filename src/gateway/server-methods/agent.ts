@@ -74,10 +74,43 @@ export const agentWaitHandler: GatewayRequestHandlers["agent.wait"] = async ({
       },
     );
   };
+  // A completed run's `payloads` are session content: only a caller that can read the session's
+  // history gets them. The run's status and its capped reply preview keep the check above.
+  const readsSessionHistory = async (run: Readonly<AgentJobSession> | undefined) => {
+    if (!gatewayClient || isGatewayAdmin(gatewayClient)) {
+      return true;
+    }
+    const sessionKey = run?.sessionKey;
+    if (!sessionKey) {
+      return false;
+    }
+    const preparedProfiles = await (profiles ??= prepareSessionSharingProfiles(gatewayClient));
+    return withSessionSharingTarget(
+      { cfg: context.getRuntimeConfig(), sessionKey, agentId: run.agentId },
+      ({ target, members, assertCurrent }) => {
+        assertCurrent();
+        return (
+          target !== null &&
+          prepareProjectedSessionSharing({
+            cfg: context.getRuntimeConfig(),
+            client: gatewayClient,
+            profiles: preparedProfiles,
+            isMember: (_target, id) => members.some((member) => member.identityId === id),
+          }).canReadTarget(target)
+        );
+      },
+    );
+  };
   const observation = await prepared.wait((session) => canReadRun(session, { restored: true }));
-  if (
-    !(await canReadRun(observation.session, { publish: () => respond(true, observation.result) }))
-  ) {
+  const full = observation.result;
+  // An omitted (undefined) field is absent on the wire.
+  const result =
+    !("payloads" in full) || full.payloads === undefined
+      ? full
+      : (await readsSessionHistory(observation.session))
+        ? full
+        : { ...full, payloads: undefined };
+  if (!(await canReadRun(observation.session, { publish: () => respond(true, result) }))) {
     respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "agent run was not found"));
   }
 };

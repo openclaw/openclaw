@@ -1,5 +1,7 @@
 // Agent job tracking owns terminal run state and `agent.wait` resolution.
-// Gateway dedupe retains response payloads only for idempotent RPC replay.
+// Gateway dedupe retains response payloads for idempotent RPC replay. A completed run's reply
+// payloads are also kept on its job snapshot (cache bounds below) for agent.wait, which returns
+// them only to callers that can read the session's history (server-methods/agent.ts).
 import { normalizeAgentRunTerminalDeliverySnapshot } from "../../agents/agent-run-terminal-delivery.js";
 import {
   AGENT_RUN_TERMINAL_RETRY_GRACE_MS,
