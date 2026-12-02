@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import { constants as osConstants } from "node:os";
 import path from "node:path";
+import { isSecretEgressProxyEnv } from "../src/secrets/egress-proxy/environment.ts";
 import { assertTestHomeSelection } from "../test/test-home-policy.mts";
 import { agentVitestProjectOwners } from "../test/vitest/vitest.agents-paths.mjs";
 import { toolingIsolatedTestFiles } from "../test/vitest/vitest.tooling-isolated-paths.mjs";
@@ -1106,6 +1107,40 @@ export async function runVitest(
     : config === null && !sourceMode && process.cwd() === repoRoot
       ? "vitest.config.ts"
       : "";
+  if (relativeConfig === "test/vitest/vitest.ui-e2e.config.ts" && !sourceMode) {
+    if (process.platform === "linux" && isSecretEgressProxyEnv(env, "HTTP_PROXY")) {
+      const hostInput = Object.keys(env).find(
+        (key) =>
+          env[key] &&
+          (key.startsWith("OPENCLAW_UI_E2E_") ||
+            key.startsWith("OPENCLAW_CONTROL_UI_E2E_") ||
+            key === "OPENCLAW_VITEST_INCLUDE_FILE" ||
+            key === "OPENCLAW_CAPTURE_UI_PROOF"),
+      );
+      if (hostInput) {
+        throw new Error(
+          `Automatic Control UI isolation cannot preserve ${hostInput}. Use a keyless host for custom test inputs or exported artifacts.`,
+        );
+      }
+      const { runIsolatedVitest } = await import("./lib/vitest-isolated.mts");
+      process.exitCode = await runIsolatedVitest(
+        repoRoot,
+        "mcr.microsoft.com/playwright@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea",
+        vitestArgs,
+        env,
+        (await import("./lib/test-runtime.mts")).resolveTestRuntime(env),
+      );
+      return;
+    }
+    if (env.npm_lifecycle_event === "test:ui:e2e") {
+      const { ensurePlaywrightChromium } = await import("./ensure-playwright-chromium.mts");
+      const status = ensurePlaywrightChromium({ env, ensureFfmpeg: true });
+      if (status !== 0) {
+        process.exitCode = status;
+        return;
+      }
+    }
+  }
   // Custom roots/projects keep their own runtime preparation. Prebuilt UI
   // projects below only partition the known real-Gateway fixture scope.
   const canonicalRootRun =

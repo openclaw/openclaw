@@ -105,9 +105,7 @@ export function admitIsolatedVitestArgs(argv: string[], copied: ReadonlySet<stri
     throw new Error("Isolated Vitest requires explicit run mode without a separator tail.");
   }
   const files = collectVitestFileFilters(argv);
-  if (files.length === 0) {
-    throw new Error("Isolated Vitest requires explicit tracked test files.");
-  }
+  const configs: string[] = [];
   for (const file of files) {
     if (
       !isIsolatedSourcePath(file) ||
@@ -133,6 +131,7 @@ export function admitIsolatedVitestArgs(argv: string[], copied: ReadonlySet<stri
     "--reporter",
     "--pool",
     "--sequence.seed",
+    "--shard",
   ]);
   const booleans = new Set([
     "--run",
@@ -157,11 +156,11 @@ export function admitIsolatedVitestArgs(argv: string[], copied: ReadonlySet<stri
     if (values.has(key) && (!value || value.startsWith("-"))) {
       throw new Error(`Missing value for ${key}`);
     }
-    if (
-      (key === "--config" || key === "-c") &&
-      (!value || !copied.has(value) || !isIsolatedSourcePath(value))
-    ) {
-      throw new Error("Isolated config must be a tracked relative source file.");
+    if (key === "--config" || key === "-c") {
+      if (!value || !copied.has(value) || !isIsolatedSourcePath(value)) {
+        throw new Error("Isolated config must be a tracked relative source file.");
+      }
+      configs.push(value);
     }
     if (key === "--configLoader" && value !== "runner") {
       throw new Error("Isolated Vitest requires the runner config loader.");
@@ -172,6 +171,14 @@ export function admitIsolatedVitestArgs(argv: string[], copied: ReadonlySet<stri
     ) {
       throw new Error("Isolation supports built-in console reporters only.");
     }
+  }
+  if (
+    files.length === 0 &&
+    !(configs.length === 1 && configs[0] === "test/vitest/vitest.ui-e2e.config.ts")
+  ) {
+    throw new Error(
+      "Isolated Vitest requires explicit tracked test files outside the Control UI E2E suite.",
+    );
   }
 }
 
@@ -486,7 +493,7 @@ export async function runIsolatedVitest(
   if (runner.args.length || !path.isAbsolute(runner.command)) {
     throw new Error("Put the pinned native pnpm executable on PATH before isolation.");
   }
-  const pnpm = nativeExecutable(runner.command);
+  let pnpm = nativeExecutable(runner.command);
   const node = nativeExecutable(process.execPath);
   let interrupted: NodeJS.Signals | undefined;
   const onSignal = (signal: NodeJS.Signals) => {
@@ -495,7 +502,7 @@ export async function runIsolatedVitest(
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.on(signal, onSignal);
   }
-  // This is the Podman/Git client's environment, NOT the container's. No remote
+  // This is the host tooling environment, NOT the container's. No remote
   // engine selector, proxy, loader, credential, or arbitrary host environment.
   const hostEnv = {
     PATH: "/usr/bin:/bin",
@@ -538,6 +545,20 @@ export async function runIsolatedVitest(
   let temporary: string | undefined;
   let safeToRemove = true;
   try {
+    if (!env.npm_execpath) {
+      // Bare node may find a version-switching pnpm rather than the project binary.
+      const selected = await invoke(pnpm, [
+        "--offline",
+        "exec",
+        node,
+        "-p",
+        "process.env.npm_execpath",
+      ]);
+      if (selected.code !== 0 || !path.isAbsolute(selected.stdout.trim())) {
+        throw new Error("Could not resolve the project-selected native pnpm offline.");
+      }
+      pnpm = nativeExecutable(selected.stdout.trim());
+    }
     verifyIsolatedVitestHost(
       JSON.parse(await checked(command, ["info", "--format", "{{json .Host.Security}}"])),
     );

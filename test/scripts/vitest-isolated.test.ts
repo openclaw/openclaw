@@ -151,6 +151,33 @@ describe("isolated Vitest admission", () => {
       run.mockRestore();
     }
   });
+  it.skipIf(process.platform !== "linux")(
+    "isolates the ordinary protected UI suite and its CI shards",
+    async () => {
+      const run = vi.spyOn(isolatedVitest, "runIsolatedVitest").mockResolvedValue(0);
+      const previousExit = process.exitCode;
+      const uiConfig = "test/vitest/vitest.ui-e2e.config.ts";
+      const args = ["run", "--config", uiConfig, "--shard", "1/4"];
+      const env = { HTTP_PROXY: "http://openclaw:fixture@127.0.0.1:1234", CI: "true" };
+      try {
+        admitArgs(args, new Set([uiConfig]));
+        await runVitest(vi.fn(), args, env);
+        expect(run).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.stringContaining("@sha256:"),
+          args,
+          env,
+          "node",
+        );
+        await expect(
+          runVitest(vi.fn(), args, { ...env, OPENCLAW_VITEST_INCLUDE_FILE: "host.json" }),
+        ).rejects.toThrow("OPENCLAW_VITEST_INCLUDE_FILE");
+      } finally {
+        process.exitCode = previousExit;
+        run.mockRestore();
+      }
+    },
+  );
   const testName = "literal shell ; $()";
   const originalArgs = ["run", file, "--config", config, "-t", testName, "--maxWorkers=1"];
   type ParseCase = [string[], ReturnType<typeof parseArgs> | string];
