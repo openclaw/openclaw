@@ -484,14 +484,14 @@ export async function runPluginsDoctorCommand(opts: PluginDoctorOptions = {}): P
       const docs = formatDocsLink("/plugin", "docs.openclaw.ai/plugin");
       lines.push("");
       lines.push(`${theme.muted("Docs:")} ${docs}`);
-      return lines.join("\n");
+      return formatPluginDiagnosticText(lines.join("\n"));
     },
   );
   process.exitCode = exitCode;
   if (opts.json) {
     defaultRuntime.writeStdout(output);
   } else {
-    defaultRuntime.log(formatPluginDiagnosticText(output));
+    defaultRuntime.log(output);
   }
 }
 

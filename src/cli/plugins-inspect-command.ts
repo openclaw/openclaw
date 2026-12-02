@@ -45,9 +45,7 @@ function formatGlobalPluginDiagnostics(diagnostics: readonly PluginDiagnostic[])
       ({ level, message }) =>
         `${formatConsoleDiagnosticLine({
           level,
-          message: formatPluginDiagnosticText(
-            sanitizeTerminalText(shortenHomeInString(`${level.toUpperCase()}: ${message}`)),
-          ),
+          message: sanitizeTerminalText(shortenHomeInString(`${level.toUpperCase()}: ${message}`)),
         })}\n`,
     )
     .join("");
@@ -174,11 +172,7 @@ export async function runPluginsInspectCommand(
           { key: "Bundle", header: "Bundle", minWidth: 14, flex: true },
           { key: "Hooks", header: "Hooks", minWidth: 20, flex: true },
         ],
-        rows: rows.map((row) =>
-          Object.fromEntries(
-            Object.entries(row).map(([key, value]) => [key, formatPluginDiagnosticText(value)]),
-          ),
-        ),
+        rows,
       }).trimEnd();
     };
     const output = runtimeInspect
@@ -414,7 +408,7 @@ export async function runPluginsInspectCommand(
           inspect.plugin.status === "error" ? theme.error("Error:") : theme.muted("Reason:");
         lines.push("", `${label} ${terminalText`${inspect.plugin.error}`}`);
       }
-      return lines.join("\n");
+      return formatPluginDiagnosticText(lines.join("\n"));
     }
     return undefined;
   };
@@ -438,6 +432,6 @@ export async function runPluginsInspectCommand(
   } else if (opts.json) {
     defaultRuntime.writeStdout(output);
   } else {
-    defaultRuntime.log(formatPluginDiagnosticText(output));
+    defaultRuntime.log(output);
   }
 }
