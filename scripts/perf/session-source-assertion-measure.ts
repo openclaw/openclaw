@@ -58,7 +58,7 @@ const toolOverrides = {
   mcpToolsDeny: Object.fromEntries(
     Array.from({ length: 24 }, (_, server) => [
       `synthetic-server-${server}`,
-      Array.from({ length: 32 }, (_, tool) => `synthetic-tool-${server}-${tool}`),
+      Array.from({ length: 32 }, (_unused, tool) => `synthetic-tool-${server}-${tool}`),
     ]),
   ),
 };

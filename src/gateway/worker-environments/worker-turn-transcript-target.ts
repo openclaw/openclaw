@@ -127,8 +127,8 @@ async function prepareWorkerTranscript(
           target,
           source,
           readCurrent: ({ expectedWriterRunId }) => {
-            const facts = expectedWriterRunId === undefined ? settlementFacts : currentFacts;
-            return facts.isCurrent() ? facts.readRetainedEntry() : undefined;
+            const reader = expectedWriterRunId === undefined ? settlementFacts : currentFacts;
+            return reader.isCurrent() ? reader.readRetainedEntry() : undefined;
           },
           assertCurrent: () => {
             if (!active) {
