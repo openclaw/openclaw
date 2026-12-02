@@ -1,8 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createRouter } from "@openclaw/uirouter";
 import { createComponent, flush } from "solid-js";
 import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
 import type { EnvironmentSummary } from "../../../../packages/gateway-protocol/src/index.js";
+import { applyMergePatch } from "../../../../src/config/merge-patch.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
@@ -60,9 +62,14 @@ function mountPage(
         return sourceConfigSnapshot(config, "snapshot-config");
       case "crabbox.images.list":
         return result;
-      case "config.patch":
-        config = { ...config, ...JSON.parse(String(params?.raw)) };
+      case "config.patch": {
+        const merged = applyMergePatch(config, JSON.parse(String(params?.raw)));
+        if (!isRecord(merged)) {
+          throw new Error("Expected configuration");
+        }
+        config = merged;
         return { ok: true, config, hash: "snapshot-config-updated" };
+      }
     }
     throw new Error(`Unexpected request ${method}`);
   });
@@ -148,6 +155,27 @@ export function change(
   element.dispatchEvent(
     new Event(element instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }),
   );
+  flush();
+}
+
+/** Types a value and leaves the field, which is what saves it. */
+export function commit(element: HTMLInputElement, value: string) {
+  change(element, value);
+  element.dispatchEvent(new Event("change", { bubbles: true }));
+  flush();
+}
+
+export function profileRow(page: Element, id: string) {
+  return expectDefined(
+    [...page.querySelectorAll<HTMLElement>(".settings-row")].find(
+      (row) => row.querySelector(".settings-row__title")?.textContent === id,
+    ),
+    id,
+  );
+}
+
+export function openProfile(page: Element, id: string) {
+  profileRow(page, id).click();
   flush();
 }
 

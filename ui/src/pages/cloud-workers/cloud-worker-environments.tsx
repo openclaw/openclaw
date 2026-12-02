@@ -23,7 +23,6 @@ import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsDisclosure } from "../../components/solid/settings-disclosure.tsx";
 import {
   DocsLink,
-  SettingsEmpty,
   SettingsPage,
   SettingsSection,
   SettingsRow,
@@ -46,18 +45,18 @@ import {
   cloudEnvironments,
   isUnassignedPreparation,
   showPreparationRow,
+  type CloudEnvironment,
   type SnapshotImage,
   type SnapshotsResult,
 } from "./cloud-worker-environment-model.ts";
-import { CloudWorkerMachinePool } from "./cloud-worker-machine-pool.tsx";
+import { CloudWorkerPoolSettings } from "./cloud-worker-pool-settings.tsx";
 import { readCloudWorkerRepositories } from "./cloud-worker-repositories-config.ts";
-import { CloudWorkerRepositoryList } from "./cloud-worker-repository-list.tsx";
-import { CloudWorkerSnapshotPolicy } from "./cloud-worker-snapshot-policy.tsx";
 import "./cloud-worker-environments.css";
 import {
   CloudWorkerBuildRow,
   CloudWorkerEnvironmentSheet,
   CloudWorkerSnapshotRow,
+  CloudWorkerRepositoryStatus,
 } from "./cloud-worker-snapshot-rows.tsx";
 
 registerEnglishCatalog(registerSettingsEnglish);
@@ -73,8 +72,14 @@ const preparationErrors = new Map([
 
 export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) {
   const context = useApplication();
+  // null follows the initial default; false means the operator closed the row.
+  const [selection, setSelection] = createSignal<{ key: string; label: string } | null | false>(
+    null,
+    {
+      ownedWrite: true,
+    },
+  );
   const runtime = projectRuntimeConfig(context.runtimeConfig);
-  const [selected, setSelected] = createSignal<string | null>(null, { ownedWrite: true });
   const [view, setView] = createStore<{
     result: SnapshotsResult | null;
     inventory: EnvironmentsListResult | null;
@@ -90,7 +95,6 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
   });
   // Keep accepted inventory visible while optional image details are still loading.
   const loading = () => isPending(readPending) || latest(readPending);
-  const [notice, setNotice] = createSignal<string | null>(null);
   const operations: Partial<Record<MutationSlot, GatewayConnectionScope>> = {};
   let presentationLifetime = Promise.withResolvers<void>();
   const [feedback, setFeedback] = createSignal<Promise<void> | null>(null);
@@ -113,7 +117,7 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
   let activeConfirmation: AbortController | null = null;
 
   function clearPresentation() {
-    setSelected(null);
+    setSelection(null);
     dismissed.clear();
     setView((draft) => {
       draft.inventory = null;
@@ -132,7 +136,6 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
     setFeedback(null);
     polling.cancel();
     setLoadRequest(undefined);
-    setNotice(null);
     activeConfirmation?.abort();
   }
 
@@ -243,16 +246,6 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
             ),
           };
         });
-        if (
-          inventory.environments.some(
-            (environment) =>
-              isUnassignedPreparation(environment) &&
-              ["failed", "orphaned"].includes(environment.worker?.state ?? "") &&
-              !dismissed.has(environment.id),
-          )
-        ) {
-          setNotice(null);
-        }
         // Capture settles before worker readiness; read images after that readiness snapshot.
         const result = canCallNow("crabbox.images.list")
           ? await scope.client.request<SnapshotsResult>("crabbox.images.list", {})
@@ -261,9 +254,6 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
           setView((draft) => {
             draft.result = result;
           });
-          if (result?.images.some((image) => image.recipePreparation?.failure)) {
-            setNotice(null);
-          }
         }
       } catch (error) {
         if (gateway.isCurrent(scope)) {
@@ -322,16 +312,20 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
       );
       return;
     }
-    setNotice(null);
     void runSnapshotMutation(scope, "preparing", async () => {
       const result = await scope.client.request<{ reused: boolean }>("environments.prepare", {
         profileId,
         projectPath,
       });
       if (gateway.isCurrent(scope)) {
-        setNotice(
-          i18n.t(`cloudWorkersPage.snapshots.${result.reused ? "buildReused" : "buildStarted"}`),
-        );
+        showToast({
+          severity: "success",
+          message: i18n.t(
+            result.reused
+              ? "cloudWorkersPage.snapshots.buildReused"
+              : "cloudWorkersPage.snapshots.buildStarted",
+          ),
+        });
         await load();
       }
     });
@@ -360,7 +354,6 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
     if (!confirmed || !gateway.isCurrent(scope) || !canCallNow("environments.destroy")) {
       return;
     }
-    setNotice(null);
     await runSnapshotMutation(scope, "destroying", async () => {
       await scope.client.request("environments.destroy", { environmentId });
       if (gateway.isCurrent(scope)) {
@@ -376,9 +369,12 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
             }
           });
         }
-        setNotice(
-          i18n.t(`cloudWorkersPage.snapshots.${dismiss ? "buildDismissed" : "buildCancelled"}`),
-        );
+        showToast({
+          severity: "success",
+          message: i18n.t(
+            `cloudWorkersPage.snapshots.${dismiss ? "buildDismissed" : "buildCancelled"}`,
+          ),
+        });
         await load();
       }
     });
@@ -411,14 +407,13 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
       showFeedback(Promise.reject(new Error(i18n.t("cloudWorkersPage.snapshots.recoveryChanged"))));
       return;
     }
-    setNotice(null);
     await runSnapshotMutation(scope, "recovering", async () => {
       await scope.client.request("crabbox.images.recover", {
         selector,
         acknowledgeProviderCleanup: true,
       });
       if (gateway.isCurrent(scope)) {
-        setNotice(i18n.t("cloudWorkersPage.snapshots.recovered"));
+        showToast({ severity: "success", message: i18n.t("cloudWorkersPage.snapshots.recovered") });
         await load();
       }
     });
@@ -475,13 +470,15 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
       if (!gateway.isCurrent(scope) || !canCallNow(method)) {
         return;
       }
-      let resultNotice: string | null = null;
       if (operation === "delete") {
         const result = await scope.client.request<{ status: "deleted" | "retiring" }>(method, {
           checkpointId,
         });
         if (result.status === "retiring") {
-          resultNotice = i18n.t("cloudWorkersPage.snapshots.deletionRetiring");
+          showToast({
+            severity: "success",
+            message: i18n.t("cloudWorkersPage.snapshots.deletionRetiring"),
+          });
         }
       } else {
         await scope.client.request<SnapshotImage>(method, {
@@ -490,7 +487,6 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
         });
       }
       if (gateway.isCurrent(scope)) {
-        setNotice(resultNotice);
         await load();
       }
     });
@@ -569,148 +565,162 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
         showPreparationRow(environment),
     ),
   );
-  const current = createMemo(() => {
-    const key = selected();
-    return key === null ? environments()[0] : environments().find((entry) => entry.key === key);
-  });
-  // First-load readiness survives credential changes; scoped inventory still clears.
+  const currentKey = () => {
+    const selected = selection();
+    return selected === null ? environments()[0]?.key : selected ? selected.key : undefined;
+  };
+  const unavailable = () => {
+    const selected = selection();
+    return selected && !environments().some((entry) => entry.key === selected.key)
+      ? selected
+      : null;
+  };
+  function RepositoryRow(row: { environment: CloudEnvironment }) {
+    const open = () => row.environment.key === currentKey();
+    return (
+      <SettingsDisclosure
+        info
+        nested
+        class="cloud-environments__repository"
+        summaryClass="cloud-environments__row"
+        title={row.environment.label}
+        open={open()}
+        onSummaryClick={(event) => {
+          event.preventDefault();
+          setSelection(
+            open()
+              ? false
+              : {
+                  key: row.environment.key,
+                  label: row.environment.label,
+                },
+          );
+        }}
+        control={
+          <CloudWorkerRepositoryStatus
+            environment={row.environment}
+            snapshotsKnown={snapshotsKnown()}
+          />
+        }
+      >
+        <Show when={open()}>
+          <CloudWorkerEnvironmentSheet
+            environment={row.environment}
+            profiles={view.result?.profiles ?? []}
+            snapshotsKnown={snapshotsKnown()}
+            busy={presentation().image.read() || presentation().preparing.read() || loading()}
+            canCall={canCall}
+            deleteReason={deleteReason}
+            onRebuild={prepare}
+            onMutate={mutateImage}
+            onRecover={(snapshot) => void recoverCapture(snapshot)}
+            onDestroy={(item, dismiss) => void destroyBuild(item, dismiss)}
+            destroying={presentation().destroying.read()}
+          />
+        </Show>
+      </SettingsDisclosure>
+    );
+  }
   return (
-    <Show
-      when={!canCall("environments.list") || view.initialInventorySettled}
-      fallback={<SettingsPage children={<SettingsEmpty message={t("common.loading")} />} />}
-    >
-      <SettingsPage>
-        <Show
-          when={canCall("environments.list") || view.inventory !== null}
-          fallback={gateway.connected ? <CloudEnvironmentsAdminRequired /> : undefined}
+    <SettingsPage>
+      <Show when={gateway.connected && !canCall("environments.list") && view.inventory === null}>
+        <CloudEnvironmentsAdminRequired />
+      </Show>
+      {props.machines()}
+      <Show when={canCall("environments.list") || view.inventory !== null}>
+        <SettingsSection
+          title={t("cloudWorkersPage.environments.repositories")}
+          notice={
+            <Loading on={feedback()}>
+              <Errored
+                fallback={(err) => (
+                  <InlineAlert tone="warning" role="alert">
+                    {formatUiError(err())}
+                  </InlineAlert>
+                )}
+              >
+                {completion()}
+              </Errored>
+            </Loading>
+          }
         >
-          <Loading on={feedback()}>
-            <Errored
-              fallback={(err) => (
-                <InlineAlert tone="warning" role="alert">
-                  {formatUiError(err())}
-                </InlineAlert>
-              )}
-            >
-              {completion()}
-            </Errored>
-          </Loading>
-          <Show when={notice()}>
-            <div class="callout" role="status">
-              {notice()}
-            </div>
+          <Show when={unavailable()}>
+            {(entry) => (
+              <SettingsUnavailable
+                message={t("cloudWorkersPage.environments.repositoryUnavailable", {
+                  repository: entry().label,
+                })}
+              />
+            )}
           </Show>
-          <Show
-            when={environments().length}
+          <For
+            each={environments()}
+            keyed={(environment) => environment.key}
             fallback={
-              view.inventory && (
-                <SettingsEmpty
-                  message={
-                    <>
-                      {t("cloudWorkersPage.environments.empty")}{" "}
-                      <DocsLink url="https://docs.openclaw.ai/gateway/cloud-workers">
-                        {t("cloudWorkersPage.environments.docs")}
-                      </DocsLink>
-                    </>
+              !unavailable() && (
+                <SettingsRow
+                  info
+                  title={
+                    <span class="cloud-environments__empty">
+                      {!view.initialInventorySettled || loading() ? (
+                        t("common.loading")
+                      ) : view.inventory ? (
+                        <>
+                          {t("cloudWorkersPage.environments.empty")}{" "}
+                          <DocsLink url="https://docs.openclaw.ai/gateway/cloud-workers">
+                            {t("cloudWorkersPage.environments.docs")}
+                          </DocsLink>
+                        </>
+                      ) : null}
+                    </span>
                   }
                 />
               )
             }
           >
-            <div class="cloud-environments">
-              <CloudWorkerRepositoryList
-                environments={environments()}
-                currentKey={current()?.key}
-                snapshotsKnown={snapshotsKnown()}
-                onSelect={setSelected}
+            {(entry) => <RepositoryRow environment={entry()} />}
+          </For>
+        </SettingsSection>
+      </Show>
+      <Show
+        when={
+          unlabeledImages().length || view.result?.legacyLeases.length || unlabeledBuilds().length
+        }
+      >
+        <SettingsSection title={t("cloudWorkersPage.environments.machineImages")}>
+          <For each={unlabeledImages()} keyed={(image) => image.profileKey}>
+            {(image) => (
+              <CloudWorkerSnapshotRow
+                image={image()}
+                label={image().profileId ?? image().profileKey}
+                actions
+                busy={presentation().image.read() || loading()}
+                canCall={canCall}
+                deleteReason={deleteReason}
+                onMutate={mutateImage}
+                onRecover={(snapshot) => void recoverCapture(snapshot)}
               />
-              <Show
-                when={current()}
-                fallback={
-                  <Show when={selected()}>
-                    {(key) => (
-                      <SettingsUnavailable
-                        message={t("cloudWorkersPage.environments.repositoryUnavailable", {
-                          repository: key(),
-                        })}
-                      />
-                    )}
-                  </Show>
-                }
-              >
-                {(environment) => (
-                  <CloudWorkerEnvironmentSheet
-                    environment={environment()}
-                    profiles={view.result?.profiles ?? []}
-                    snapshotsKnown={snapshotsKnown()}
-                    busy={
-                      presentation().image.read() || presentation().preparing.read() || loading()
-                    }
-                    canCall={canCall}
-                    deleteReason={deleteReason}
-                    onRebuild={prepare}
-                    onMutate={mutateImage}
-                    onRecover={(snapshot) => void recoverCapture(snapshot)}
-                    onDestroy={(item, dismiss) => void destroyBuild(item, dismiss)}
-                    destroying={presentation().destroying.read()}
-                  />
-                )}
-              </Show>
-            </div>
-          </Show>
-        </Show>
-      </SettingsPage>
-      <SettingsPage>
-        <SettingsDisclosure
-          sections
-          setting="cloudWorkersPage.advanced"
-          title={t("cloudWorkersPage.environments.advanced")}
-        >
-          {props.machines()}
-          <CloudWorkerMachinePool inventory={view.inventory} />
-          <CloudWorkerSnapshotPolicy />
-          <Show
-            when={
-              unlabeledImages().length ||
-              view.result?.legacyLeases.length ||
-              unlabeledBuilds().length
-            }
-          >
-            <SettingsSection title={t("cloudWorkersPage.environments.machineImages")}>
-              <For each={unlabeledImages()} keyed={(image) => image.profileKey}>
-                {(image) => (
-                  <CloudWorkerSnapshotRow
-                    image={image()}
-                    label={image().profileId ?? image().profileKey}
-                    actions
-                    busy={presentation().image.read() || loading()}
-                    canCall={canCall}
-                    deleteReason={deleteReason}
-                    onMutate={mutateImage}
-                    onRecover={(snapshot) => void recoverCapture(snapshot)}
-                  />
-                )}
-              </For>
-              <For each={unlabeledBuilds()} keyed={(worker) => worker.id}>
-                {(worker) => (
-                  <CloudWorkerBuildRow
-                    environment={worker()}
-                    label={worker().worker?.profileId ?? worker().id}
-                    destroying={presentation().destroying.read()}
-                    canCall={canCall}
-                    onDestroy={(item, dismiss) => void destroyBuild(item, dismiss)}
-                  />
-                )}
-              </For>
-              <For each={view.result?.legacyLeases ?? []} keyed={(lease) => lease.leaseId}>
-                {(lease) => (
-                  <SettingsRow info title={lease().leaseId} description={lease().recoveryHint} />
-                )}
-              </For>
-            </SettingsSection>
-          </Show>
-        </SettingsDisclosure>
-      </SettingsPage>
-    </Show>
+            )}
+          </For>
+          <For each={unlabeledBuilds()} keyed={(worker) => worker.id}>
+            {(worker) => (
+              <CloudWorkerBuildRow
+                environment={worker()}
+                label={worker().worker?.profileId ?? worker().id}
+                destroying={presentation().destroying.read()}
+                canCall={canCall}
+                onDestroy={(item, dismiss) => void destroyBuild(item, dismiss)}
+              />
+            )}
+          </For>
+          <For each={view.result?.legacyLeases ?? []} keyed={(lease) => lease.leaseId}>
+            {(lease) => (
+              <SettingsRow info title={lease().leaseId} description={lease().recoveryHint} />
+            )}
+          </For>
+        </SettingsSection>
+      </Show>
+      <CloudWorkerPoolSettings inventory={view.inventory} />
+    </SettingsPage>
   );
 }

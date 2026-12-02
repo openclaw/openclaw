@@ -75,17 +75,19 @@ export function useCloudWorkerConfig(reset: () => void, onSnapshot?: () => void)
     }
     return yield Promise.race([pending, current.retired.then(() => false)]);
   });
-  const editable = () =>
-    canCallGatewayMethod(gateway.snapshot, "config.patch", "operator.admin") &&
-    Boolean(runtime.read().state.configSnapshot?.hash) &&
-    !runtime.read().state.configSaving &&
-    !busy();
+  const canWrite = () => canCallGatewayMethod(gateway.snapshot, "config.patch", "operator.admin");
+  const writable = () => canWrite() && Boolean(runtime.read().state.configSnapshot?.hash);
+  // An optimistic indicator may outlive its retired request by one render. Only the
+  // config and save owners decide when the next queued write can start.
+  const editable = () => writable() && !runtime.read().state.configSaving && !state().busy;
   return {
     gateway,
     runtime,
     state,
     busy,
     editable,
+    writable,
+    readOnly: () => gateway.connected && !canWrite(),
     loading: () => runtime.read().state.configLoading,
     ensureLoaded: () => context.runtimeConfig.ensureLoaded(),
     config: () => resolveEditableSnapshotConfig(runtime.read().state.configSnapshot),

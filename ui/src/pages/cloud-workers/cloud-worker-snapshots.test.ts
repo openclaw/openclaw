@@ -22,7 +22,9 @@ import {
   configSnapshot,
   waitRequest,
   change,
+  commit,
   makeWorker,
+  openProfile,
   preparedInventory,
   machineProfile,
 } from "./cloud-workers.test-support.ts";
@@ -49,46 +51,69 @@ describe("Cloud environments", () => {
     async (mode) => {
       const pending = createDeferred<unknown>();
       let hold = true;
-      const { page, request, harness, client, runtimeConfig } = mountTestPage(methods, {
+      const { page, request, harness, client } = mountTestPage(methods, {
         response: (method) => (method === "config.patch" && hold ? pending.promise : undefined),
       });
-      await runtimeConfig.ensureLoaded();
-      flush();
-      expect(input(page, "Pool limit").disabled).toBe(false);
-      change(input(page, "Pool limit"), "6");
-      click(page, "Save pool");
+      await waitForSolid(() => expect(input(page, "Pool cap").disabled).toBe(false));
+      commit(input(page, "Pool cap"), "6");
       await configPatch(request);
-      await waitForSolid(() => expect(button(page, "Save pool").disabled).toBe(true));
-      expect(input(page, "Pool limit").value).toBe("6");
-      if (mode !== "rejection") {
-        if (mode === "access loss") {
-          harness.publish(true, client, gatewayHelloForMethods(methods, ["operator.read"]));
-          flush();
-          expect(input(page, "Pool limit").value).not.toBe("6");
-        } else {
-          harness.publish(false, client, null);
-        }
+      const patches = () => request.mock.calls.filter(([method]) => method === "config.patch");
+      // A write in flight leaves the field usable.
+      expect(input(page, "Pool cap").disabled).toBe(false);
+      expect(input(page, "Pool cap").value).toBe("6");
+      hold = false;
+      if (mode === "reconnect") {
+        harness.publish(false, client, null);
         harness.publish(true, client, gatewayHelloForMethods(methods));
-        await waitForSolid(() => expect(button(page, "Save pool").disabled).toBe(false));
+        // The interrupted write may not have landed, so the draft goes out again.
+        await waitForSolid(() => expect(patches()).toHaveLength(2));
         pending.reject(new Error("Synthetic save failure"));
         await pending.promise.catch(() => {});
+      } else if (mode === "access loss") {
+        harness.publish(true, client, gatewayHelloForMethods(methods, ["operator.read"]));
+        await waitForSolid(() =>
+          expect(page.querySelector('input[aria-label="Pool cap"]')).toBeNull(),
+        );
+        pending.reject(new Error("Synthetic save failure"));
+        await pending.promise.catch(() => {});
+        harness.publish(true, client, gatewayHelloForMethods(methods));
+        await waitForSolid(() => expect(input(page, "Pool cap").value).not.toBe("6"));
+        expect(patches()).toHaveLength(1);
       } else {
-        hold = false;
         pending.reject(new Error("Synthetic save failure"));
         await waitText(() => page, "Synthetic save failure");
-        await waitForSolid(() => expect(button(page, "Save pool").disabled).toBe(false));
-        expect(input(page, "Pool limit").value).toBe("6");
-        click(page, "Save pool");
-        await waitForSolid(() =>
-          expect(request.mock.calls.filter(([method]) => method === "config.patch")).toHaveLength(
-            2,
-          ),
-        );
+        expect(input(page, "Pool cap").value).toBe("6");
+        expect(input(page, "Pool cap").getAttribute("aria-invalid")).toBe("true");
+        commit(input(page, "Pool cap"), "6");
+        await waitForSolid(() => expect(patches()).toHaveLength(2));
       }
-      await waitForSolid(() => expect(button(page, "Save pool").disabled).toBe(false));
-      expect(page.textContent).not.toContain("Synthetic save failure");
+      await waitForSolid(() => expect(page.textContent).not.toContain("Synthetic save failure"));
     },
   );
+
+  it("drains a second field after the first pool write settles", async () => {
+    const first = createDeferred<unknown>();
+    let held = true;
+    const { page, request } = mountTestPage(methods, {
+      response: (method) => (method === "config.patch" && held ? first.promise : undefined),
+    });
+    await waitForSolid(() => expect(input(page, "Pool cap").disabled).toBe(false));
+    commit(input(page, "Pool cap"), "6");
+    await configPatch(request);
+    commit(input(page, "Refresh after"), "2h");
+    const patches = () => request.mock.calls.filter(([method]) => method === "config.patch");
+    expect(patches()).toHaveLength(1);
+    held = false;
+    first.resolve({
+      ok: true,
+      config: { cloudWorkers: { preparedPool: { maxTotal: 6 } } },
+      hash: "after-first",
+    });
+    await waitForSolid(() => expect(patches()).toHaveLength(2));
+    expect(JSON.parse(String(patches()[1]?.[1]?.raw))).toEqual({
+      plugins: { entries: { crabbox: { config: { warmImages: { refreshAfter: "2h" } } } } },
+    });
+  });
 
   it("keeps snapshot absence unknown after a pending or failed first image read", async () => {
     const first = createDeferred<unknown>();
@@ -109,7 +134,8 @@ describe("Cloud environments", () => {
           : undefined,
     });
     try {
-      await waitText(() => sheet(page), "github.com/acme/app");
+      await waitText(() => page, "github.com/acme/app");
+      await waitText(() => sheet(page), "Default profile");
       expect
         .soft(page.querySelector(".cloud-environments__row")?.textContent)
         .not.toContain("Cold only");
@@ -147,10 +173,11 @@ describe("Cloud environments", () => {
     });
     try {
       await waitText(() => page, "Loading");
-      expect(page.textContent).not.toContain("Advanced");
+      expect(page.textContent).not.toContain("No cloud devices yet");
       inventory.resolve({ environments: [buildEnvironmentFixture("failed")], profiles: [] });
-      await waitText(() => sheet(page), "github.com/acme/app");
-      expect(page.textContent).toContain("Advanced");
+      await waitText(() => page, "github.com/acme/app");
+      await waitText(() => sheet(page), "Default profile");
+      expect(page.textContent).toContain("Pool and retention");
       expect(page.querySelector(".cloud-environments__row")?.textContent).toContain(
         "Needs attention",
       );
@@ -178,7 +205,7 @@ describe("Cloud environments", () => {
   });
 
   it.each(["empty", "failed"])(
-    "settles the initial %s inventory before showing Advanced",
+    "distinguishes an empty initial inventory from a failed read (%s)",
     async (outcome) => {
       const inventory = createDeferred<unknown>();
       const images = createDeferred<unknown>();
@@ -193,24 +220,25 @@ describe("Cloud environments", () => {
       });
       try {
         await waitText(() => page, "Loading");
-        expect(page.textContent).not.toContain("Advanced");
+        expect(page.textContent).not.toContain("No cloud devices yet");
         if (outcome === "failed") {
           inventory.reject(new Error("Inventory unavailable"));
           await waitText(() => page, "Inventory unavailable");
           expect(page.textContent).not.toContain("No cloud devices yet");
         } else {
           inventory.resolve({ environments: [], profiles: [] });
+          images.resolve(emptyImages);
           await waitText(() => page, "No cloud devices yet");
           expect(page.textContent).not.toContain("Loading");
           expect(
             page.querySelector('a[href="https://docs.openclaw.ai/gateway/cloud-workers"]'),
           ).not.toBeNull();
         }
-        expect(page.textContent).toContain("Advanced");
-        const advanced = page.querySelector("summary");
+        expect(page.textContent).toContain("Pool and retention");
+        const pool = input(page, "Pool cap");
         images.resolve(emptyImages);
         await images.promise;
-        await waitForSolid(() => expect(page.querySelector("summary")).toBe(advanced));
+        await waitForSolid(() => expect(input(page, "Pool cap")).toBe(pool));
       } finally {
         inventory.resolve({ environments: [], profiles: [] });
         images.resolve(emptyImages);
@@ -279,32 +307,29 @@ describe("Cloud environments", () => {
     });
     await waitForSolid(() => expect(input(page, "Refresh after").disabled).toBe(false));
     await waitText(() => page, "github.com/acme/app");
-    change(input(page, "Pool limit"), "7");
+    change(input(page, "Pool cap"), "7");
     change(input(page, "Refresh after"), "6h");
     const hello = gatewayHelloForMethods(methods);
     harness.publish(false, client, null);
     flush();
-    expect(input(page, "Pool limit").value).toBe("7");
+    expect(input(page, "Pool cap").value).toBe("7");
     expect(input(page, "Refresh after").value).toBe("6h");
     expect(page.textContent).toContain("github.com/acme/app");
-    expect(button(page, "Save pool").disabled).toBe(true);
-    expect(button(page, "Save retention policy").disabled).toBe(true);
+    expect(input(page, "Pool cap").disabled).toBe(true);
+    expect(input(page, "Refresh after").disabled).toBe(true);
     harness.publish(true, client, hello);
-    await waitForSolid(() => expect(button(page, "Save pool").disabled).toBe(false));
-    expect(input(page, "Pool limit").value).toBe("7");
+    await waitForSolid(() => expect(input(page, "Pool cap").disabled).toBe(false));
+    expect(input(page, "Pool cap").value).toBe("7");
     expect(input(page, "Refresh after").value).toBe("6h");
-    const advanced = expectDefined(page.querySelector("details"), "Advanced disclosure");
-    advanced.open = true;
     replacing = true;
     harness.publish(true, { request } as unknown as GatewayBrowserClient, hello);
     try {
       await waitForSolid(() => expect(page.textContent).not.toContain("github.com/acme/app"));
-      expect(advanced.isConnected).toBe(true);
-      expect(advanced.open).toBe(true);
+      expect(page.textContent).toContain("Pool and retention");
     } finally {
       replacement.resolve({ environments: [], profiles: [] });
     }
-    await waitForSolid(() => expect(input(page, "Pool limit").value).not.toBe("7"));
+    await waitForSolid(() => expect(input(page, "Pool cap").value).not.toBe("7"));
     expect(input(page, "Refresh after").value).toBe("24h");
   });
 
@@ -360,16 +385,21 @@ describe("Cloud environments", () => {
         row.getAttribute("aria-label"),
       ),
     ).toEqual(["linux-build", "arm-build"]);
-    expect(details.querySelector(".cloud-environments__machine > span")?.textContent).toBe(
-      "aws · standard · linux",
-    );
+    expect(details.textContent).toContain("Default profilelinux-build");
+    expect(details.textContent).not.toContain("Last prepared with linux-build");
     expect(details.textContent).not.toContain("Paused: uncertain");
-    expect(page.querySelector("details")?.open).toBe(false);
-    (rows[2] as HTMLButtonElement).click();
+    // Before an explicit choice, only the initial repository is open.
+    expect(
+      [...page.querySelectorAll<HTMLDetailsElement>(".cloud-environments__repository")].map(
+        (repository) => repository.open,
+      ),
+    ).toEqual([true, false, false, false]);
+    (rows[2] as HTMLElement).click();
     flush();
-    await waitText(() => sheet(page), "Paused: uncertain");
-    expect(button(sheet(page), "Rebuild").disabled).toBe(true);
-    expect(sheet(page).textContent).not.toContain("01234567");
+    const paused = sheet(page);
+    expect(paused.textContent).toContain("Paused: uncertain");
+    expect(button(paused, "Rebuild").disabled).toBe(true);
+    expect(paused.textContent).not.toContain("01234567");
   });
 
   it.each([false, true])(
@@ -464,12 +494,14 @@ describe("Cloud environments", () => {
           },
         },
       });
-      await waitForSolid(() => expect(button(sheet(page), "Change").disabled).toBe(false));
-      click(sheet(page), "Change");
-      const select = expectDefined(
-        sheet(page).querySelector<HTMLSelectElement>('select[aria-label="Default profile"]'),
-        "Default profile selector",
-      );
+      const select = await waitForSolid(() => {
+        const found = expectDefined(
+          sheet(page).querySelector<HTMLSelectElement>('select[aria-label="Default profile"]'),
+          "Default profile selector",
+        );
+        expect(found.disabled).toBe(false);
+        return found;
+      });
       expect(select.value).toBe(current ?? "");
       change(select, next);
       const patch = await configPatch(request);
@@ -481,37 +513,43 @@ describe("Cloud environments", () => {
   );
 
   it.each([0, 1])("validates retention minima and saves keepPrevious=%s", async (keepPrevious) => {
-    const { page, request } = mountTestPage(methods);
+    const { page, request } = mountTestPage(methods, {
+      config: {
+        plugins: {
+          entries: { crabbox: { config: { warmImages: { keepPrevious: 1 - keepPrevious } } } },
+        },
+      },
+    });
     await waitForSolid(() => expect(input(page, "Refresh after").disabled).toBe(false));
     expect(
       page.querySelector('.cloud-environments__sheet input[aria-label="Refresh after"]'),
     ).toBeNull();
-    change(input(page, "Refresh after"), "30m");
-    click(page, "Save retention policy");
-    await waitText(() => page, "Use up to eight digits and m, h, or d; minimum 1h.");
-    expect(request.mock.calls.some(([method]) => method === "config.patch")).toBe(false);
-    change(input(page, "Refresh after"), "2h");
-    change(input(page, "Retain unused"), "3d");
+    const retention = () =>
+      request.mock.calls
+        .filter(([method]) => method === "config.patch")
+        .map(
+          ([, params]) =>
+            JSON.parse(String(params?.raw)).plugins.entries.crabbox.config.warmImages as unknown,
+        );
+    commit(input(page, "Refresh after"), "30m");
+    await waitText(() => page, "Enter a duration of at least 1h");
+    expect(retention()).toEqual([]);
+    commit(input(page, "Refresh after"), "2h");
+    await waitForSolid(() => expect(retention()).toEqual([{ refreshAfter: "2h" }]));
+    expect(page.textContent).not.toContain("Enter a duration of at least 1h");
+    commit(input(page, "Retain unused"), "3d");
+    await waitForSolid(() => expect(retention()).toHaveLength(2));
+    expect(retention()[1]).toEqual({ retainUnused: "3d" });
     const select = expectDefined(
       page.querySelector<HTMLSelectElement>('select[aria-label="Previous generations"]'),
       "Previous generations",
     );
-    expect(select.value).toBe("0");
     change(select, String(keepPrevious));
-    click(page, "Save retention policy");
-    const patch = await configPatch(request);
-    expect(JSON.parse(String(patch?.raw))).toEqual({
-      plugins: {
-        entries: {
-          crabbox: {
-            config: { warmImages: { refreshAfter: "2h", retainUnused: "3d", keepPrevious } },
-          },
-        },
-      },
-    });
+    await waitForSolid(() => expect(retention()).toHaveLength(3));
+    expect(retention()[2]).toEqual({ keepPrevious });
   });
 
-  it("counts only usable pool workers and keeps capacity editable in Advanced", async () => {
+  it("counts only usable pool workers and saves the cap when it is committed", async () => {
     const inventory = [
       makeWorker("ready"),
       ...(["unavailable", "error", "stopping"] as const).map((status) =>
@@ -526,10 +564,9 @@ describe("Cloud environments", () => {
     const { page, request } = mountTestPage(methods, {
       response: preparedInventory(inventory),
     });
-    await waitForSolid(() => expect(input(page, "Pool limit").disabled).toBe(false));
-    await waitText(() => page, "1 ready cloud devices · Pool limit");
-    change(input(page, "Pool limit"), "6");
-    click(page, "Save pool");
+    await waitForSolid(() => expect(input(page, "Pool cap").disabled).toBe(false));
+    await waitText(() => page, "1 ready");
+    commit(input(page, "Pool cap"), "6");
     const patch = await configPatch(request);
     expect(JSON.parse(String(patch?.raw))).toEqual({
       cloudWorkers: { preparedPool: { maxTotal: 6 } },
@@ -636,8 +673,10 @@ it("refreshes rebuild eligibility after a machine save and shows capacity failur
   });
   await waitText(() => sheet(page), "01234567");
   expect(rebuildButton(page).disabled).toBe(true);
-  await waitForSolid(() => expect(button(page, "Edit").disabled).toBe(false));
-  click(page, "Edit");
+  await waitForSolid(() => {
+    openProfile(page, "linux-build");
+    expect(page.querySelector('select[aria-label="Warm images"]')).not.toBeNull();
+  });
   change(
     expectDefined(
       page.querySelector<HTMLSelectElement>('select[aria-label="Warm images"]'),
@@ -702,11 +741,7 @@ it.each([
         return preparedInventory([worker])(method, params);
       },
     });
-    const surface = labeled
-      ? await waitForSolid(() => sheet(page))
-      : await waitForSolid(() =>
-          expectDefined(page.querySelector(".settings-disclosure"), "Advanced"),
-        );
+    const surface = labeled ? await waitForSolid(() => sheet(page)) : page;
     await waitForSolid(() => expect(button(surface, action).disabled).toBe(false));
     if (state !== "provisioning") {
       expect(surface.textContent).toContain("Worker cleanup failed");
@@ -737,7 +772,10 @@ it.each(["creating", "retiring"] as const)("keeps %s snapshot guidance accurate"
     image.retirement = { checkpointId: image.checkpointId! };
   }
   const { page, request } = mountTestPage([...buildMethods, "crabbox.images.delete"], { result });
-  await waitText(() => sheet(page), state === "creating" ? "Building" : "awaiting deletion");
+  await waitText(
+    () => (state === "creating" ? page : sheet(page)),
+    state === "creating" ? "Building" : "awaiting deletion",
+  );
   expect(sheet(page).textContent).not.toContain("Recover");
   if (state === "creating") {
     expectDefined(
