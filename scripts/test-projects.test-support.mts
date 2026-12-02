@@ -80,6 +80,7 @@ import {
   getUnitFastIsolatedTestFiles,
   getUnitFastTestFiles,
   getUnitFastTimerTestFiles,
+  prepareUnitFastTestFileInventory,
   resolveUnitFastIsolatedTestIncludePattern,
   resolveUnitFastTestIncludePattern,
   resolveUnitFastTimerTestIncludePattern,
@@ -1116,9 +1117,9 @@ function listBroadScriptTestTargets(pattern: string, cwd: string) {
 }
 
 function listBroadToolingScriptTestTargets(pattern: string, cwd: string) {
-  return listBroadScriptTestTargets(pattern, cwd).filter(
-    (file) => classifyTarget(file, cwd) === "tooling",
-  );
+  const targets = listBroadScriptTestTargets(pattern, cwd);
+  prepareUnitFastTestFileInventory(targets);
+  return targets.filter((file) => classifyTarget(file, cwd) === "tooling");
 }
 
 let cachedToolingFullSuiteTestTargets: string[] | null = null;
@@ -1130,11 +1131,13 @@ function listToolingFullSuiteTestTargets(cwd: string) {
   }
   // The CLI plans against one process-stable checkout. Reuse its inventory when
   // callers compare full-suite modes instead of walking the tree for every mode.
-  cachedToolingFullSuiteTestTargets = uniqueOrdered(
+  const targets = uniqueOrdered(
     [path.join(cwd, "test"), path.join(cwd, "src", "scripts")].flatMap((root) =>
       fs.existsSync(root) ? listRepoFilesRecursive(root, cwd) : [],
     ),
-  )
+  );
+  prepareUnitFastTestFileInventory(targets);
+  cachedToolingFullSuiteTestTargets = targets
     // Match Vitest's fixture/live exclusions before forming explicit leaf chunks.
     .filter(
       (file) =>
@@ -1219,10 +1222,12 @@ function listAgentsCoreFullSuiteTestTargets(cwd: string) {
 
 function listInfraFullSuiteTestTargets(cwd: string) {
   const infraDir = path.join(cwd, "src/infra");
-  return uniqueOrdered([
+  const targets = uniqueOrdered([
     ...(fs.existsSync(infraDir) ? listRepoFilesRecursive(infraDir, cwd) : []),
     ...databaseWorkerCoreTestFiles.filter((file) => fs.existsSync(path.join(cwd, file))),
-  ])
+  ]);
+  prepareUnitFastTestFileInventory(targets);
+  return targets
     .filter(
       (file) =>
         file.endsWith(".test.ts") &&
@@ -1613,6 +1618,7 @@ function isOrdinaryAgentGlobTarget(relative: string): boolean {
 }
 
 function expandExplicitSourceTestTargets(targetArgs: string[], cwd: string, watchMode: boolean) {
+  prepareUnitFastTestFileInventory(targetArgs.map((target) => toRepoRelativeTarget(target, cwd)));
   const sourceTargetCount = targetArgs.filter((targetArg) => {
     const relative = toRepoRelativeTarget(targetArg, cwd);
     return isExistingFileTarget(targetArg, cwd) && !isTestFileTarget(relative);
@@ -5568,6 +5574,9 @@ export function buildVitestRunPlans(
   }
 
   const nonTargetArgs = changedTargetArgs !== null ? activeForwardedArgs : remainingArgs;
+  prepareUnitFastTestFileInventory(
+    activeTargetArgs.map((target) => toRepoRelativeTarget(target, cwd)),
+  );
   const classifiedTargets = activeTargetArgs.map((targetArg) => ({
     targetArg,
     relative: toRepoRelativeTarget(targetArg, cwd),
@@ -5797,14 +5806,16 @@ export function buildVitestRunPlans(
       const wholeOwner = classifiedTargets.some(({ targetArg }) =>
         shouldUseWholeConfigTarget(previousKind, targetArg, cwd),
       );
+      const workerTests = [...databaseWorkerCoreTestFiles, ...databaseWorkerExtensionTestFiles];
+      if (wholeOwner) {
+        prepareUnitFastTestFileInventory(workerTests);
+      }
       return [
         {
           config: "test/vitest/vitest.database-worker-watch.config.ts",
           databaseWorkerWatchOwner: VITEST_CONFIG_BY_KIND[previousKind] ?? DEFAULT_VITEST_CONFIG,
           databaseWorkerWatchTests: wholeOwner
-            ? [...databaseWorkerCoreTestFiles, ...databaseWorkerExtensionTestFiles].filter(
-                (file) => classifyTarget(file, cwd, true) === previousKind,
-              )
+            ? workerTests.filter((file) => classifyTarget(file, cwd, true) === previousKind)
             : impliedWatchWorkerTargets,
           forwardedArgs: nonTargetArgs,
           includePatterns: wholeOwner
