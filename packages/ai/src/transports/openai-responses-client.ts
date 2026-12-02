@@ -49,6 +49,7 @@ import {
 } from "./openai-responses-params-internal.js";
 import {
   enforceOpenAIResponsesCompactionReplayStorage,
+  normalizeOpenAIServiceTier,
   resolveOpenAIResponsesPayloadPolicy,
 } from "./openai-responses-payload-policy.js";
 import { createResponsesPromptEgressObserver } from "./openai-responses-prompt-observer-internal.js";
@@ -533,11 +534,8 @@ function createResponsesTransportExecutor(config: {
                 ),
               ...config.pricingOptions?.(responsesOptions, model),
               promptCacheTtl: params.prompt_cache_options?.ttl,
-              resolveServiceTier: (responseTier, originalTier) =>
-                responseTier ??
-                (requestedTier === "priority" || requestedTier === "default"
-                  ? requestedTier
-                  : originalTier),
+              resolveServiceTier: (responseTier) =>
+                responseTier ?? normalizeOpenAIServiceTier(requestedTier),
               onServiceTier: (tier, response) =>
                 responsesServiceTierObserver.observe(options, requestedTier, tier, response),
               firstEventTimeoutMs:
