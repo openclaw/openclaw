@@ -172,6 +172,51 @@ enum AutoRestoreBlocker: String, CaseIterable, Sendable {
 }
 
 extension ChatViewModelOutboxTests {
+    @Test @MainActor func `discard receipt retires interrupted video before replay`() async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: false)
+        let video = fileAttachment("clip.mp4", bytes: 12)
+        let command = queuedCommand(id: "clip", text: "one clip", attachments: [video])
+        try #require(await store.enqueueCommand(command))
+        let model = try await loadedModel(store, transport: transport)
+        defer { model.detachTransport() }
+        let messageID = try outboxMessageID(model, text: command.text)
+        let sendGate = OutboxTestGate()
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.socketLossesRemaining = 1
+            $0.sendGate = sendGate
+        }
+        await transport.goOnline()
+        await sendGate.waitUntilStarted()
+        let flush = try #require(model.outboxFlushTask)
+        await sendGate.release()
+        await flush.value
+        let retained = try #require(await store.loadCommands().first)
+        #expect(retained.id == command.id && retained.status == .queued && retained.attachments == [video])
+        #expect(retained.lastError == OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError)
+        #expect(!model.canEditOutboxMessage(messageID))
+
+        // History returns before the reconnect flush. Only an exact receipt exposes this older discard.
+        let history = Data(#"""
+        {"sessionKey":"main","sessionId":"sess-live","messages":[],
+         "inputReceipts":[{"runId":"clip","state":"pending","cancelled":true}]}
+        """#.utf8)
+        await transport.state.update { $0.historyForRequestedInput = (command.id, history) }
+        _ = await model.refreshHistoryAfterRun()
+        try #require(await transport.state.historyForRequestedInput == nil)
+        try await waitForOutboxState { !model.messages.contains { $0.id == messageID } }
+        #expect(await store.loadCommands().isEmpty)
+        await transport.goOnline()
+        try await waitForOutboxState { model.healthOK }
+        await settleOutboxFlushes(model)
+        #expect(await transport.state.socketLossKeys == [command.id])
+        #expect(await transport.state.sentAttachmentFileNames == [[video.fileName]])
+        #expect(await transport.state.sentIdempotencyKeys.isEmpty)
+        #expect(model.messages.isEmpty && model.input.isEmpty && model.attachments.isEmpty)
+    }
+
     @Test @MainActor func `gateway cancellation retires only the matching outbox rows`() async throws {
         let (store, _, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }
