@@ -3,6 +3,7 @@ import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import "../../../components/tooltip.ts";
+import { compileTranscriptSearch } from "../chat-transcript-query.ts";
 import type { TranscriptSearchProps } from "./chat-transcript-search.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
@@ -69,7 +70,7 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
             const query = value.trim();
             const search = props.search;
             const changed = query !== search.snapshot.query.trim();
-            search.setQuery(value);
+            search.setQuery(compileTranscriptSearch(value));
             if (query && changed) {
               void search.resumeEarlierHistory?.();
               // Reveal the first match after its filtered rows commit, not on Escape.

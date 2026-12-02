@@ -18,6 +18,7 @@ import { resolvePluginMetadataSnapshotRequiredRuntime } from "../../plugins/plug
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { iteratePluginRootContributions } from "../../plugins/plugin-root-contributions.js";
 import { isPathInside } from "../../security/scan-paths.js";
+import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
 import type { PluginSkillRoot } from "./plugin-skill-root.js";
 import { resolvePluginSkillsDir } from "./skill-paths.js";
 import { loadSkillRootRecords } from "./skill-root-loader.js";
@@ -350,6 +351,10 @@ function hasPublishableSkillFile(params: { skillDir: string; rootDir: string }):
  * a generated symlink. Cleanup of stale links is therefore safe.
  */
 function publishPluginSkills(skillDirs: string[], directory?: string): void {
+  // Inspection reads the declared roots directly, without reconciling SDK symlinks.
+  if (isArtifactPreservingStateRead()) {
+    return;
+  }
   const pluginSkillsDir = directory ?? resolvePluginSkillsDir();
   const managedTargets = new Map<string, string>();
 

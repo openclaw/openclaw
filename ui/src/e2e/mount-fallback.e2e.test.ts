@@ -104,6 +104,47 @@ const registeredElementSuite = createControlUiE2eSuite({
 });
 
 registeredElementSuite.define(() => {
+  it.each(["dark", "light"] as const)(
+    "uses the saved %s palette for both sidebar surfaces before the app loads",
+    async (themeMode) => {
+      const palette = await readFile(
+        path.join(path.dirname(indexHtmlPath), "public/themes/absolutely.css"),
+      );
+      await registeredElementSuite.withPage(pageOptions, async ({ page }) => {
+        await page.addInitScript((mode) => {
+          localStorage.setItem(
+            "openclaw.control.settings.v1",
+            JSON.stringify({ theme: "absolutely", themeMode: mode }),
+          );
+        }, themeMode);
+        await page.route("**/themes/absolutely.css", (route) =>
+          route.fulfill({ contentType: "text/css", body: palette }),
+        );
+        await page.route("**/src/main.ts", (route) => route.abort());
+        await page.goto(registeredElementSuite.server.baseUrl);
+        const sidebar = page.locator("#openclaw-boot-shell .status-sidebar");
+        const { rail, panel, themeRail, themePanel } = await sidebar.evaluate((element) => {
+          const probe = document.createElement("span");
+          element.append(probe);
+          probe.style.color = "var(--sidebar-rail-surface)";
+          const expectedRail = getComputedStyle(probe).color;
+          probe.style.color = "var(--bg)";
+          const expectedPanel = getComputedStyle(probe).color;
+          probe.remove();
+          return {
+            rail: getComputedStyle(element).backgroundColor,
+            panel: getComputedStyle(element.querySelector(".status-sidebar__panel")!)
+              .backgroundColor,
+            themeRail: expectedRail,
+            themePanel: expectedPanel,
+          };
+        });
+        expect(rail).toBe(themeRail);
+        expect(panel).toBe(themePanel);
+      });
+    },
+  );
+
   it("keeps the desktop rail in place when the download stalls", async () => {
     await registeredElementSuite.withPage(pageOptions, async ({ page }) => {
       await preparePage(page);

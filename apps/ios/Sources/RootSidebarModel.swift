@@ -6,7 +6,7 @@ import OpenClawProtocol
 
 struct ChatSessionRosterSnapshot: Sendable {
     private static let maximumPageCount = 50
-    private static let maximumSessionCount = 10000
+    fileprivate static let maximumSessionCount = 10000
 
     let sessions: [OpenClawChatSessionEntry]
     let isCached: Bool
@@ -99,6 +99,40 @@ struct ChatSessionRosterSnapshot: Sendable {
 }
 
 extension NodeAppModel {
+    fileprivate func loadChatSessionRosterPage(
+        route: GatewayNodeSessionRoute,
+        agentID: String?,
+        limit: Int,
+        offset: Int = 0,
+        search: String? = nil,
+        archived: Bool = false) async throws -> OpenClawChatSessionsListResponse
+    {
+        let base = OpenClawChatGatewayRequests.sessionsList(
+            limit: limit,
+            search: search,
+            archived: archived,
+            agentID: agentID,
+            offset: offset)
+        // ui/src/lib/sessions/session-list-query.ts:54: lists ask for titles derived from the first message.
+        var params = base.params
+        params["includeDerivedTitles"] = AnyCodable(true)
+        let request = OpenClawChatGatewayRequest(
+            method: base.method, params: params, timeoutMs: base.timeoutMs)
+        let data = try await self.operatorSession.request(request, ifCurrentRoute: route)
+        let response: Result<OpenClawChatSessionsListResponse, Error>
+        do {
+            response = try await .success(GatewayPayloadDecoding.decode(
+                OpenClawChatSessionsListResponse.self, from: data))
+        } catch {
+            response = .failure(error)
+        }
+        // Decoding suspends this owner; a retired page or error cannot publish a partial roster.
+        guard await self.operatorSession.currentRoute() == route else {
+            throw CancellationError()
+        }
+        return try response.get()
+    }
+
     func loadChatSessionRoster(
         limit: Int,
         archived: Bool = false,
@@ -133,30 +167,8 @@ extension NodeAppModel {
                 // Every page belongs to one physical authenticated Gateway route;
                 // reconnects and gateway switches must never splice two rosters.
                 snapshot = try await ChatSessionRosterSnapshot.collect { offset in
-                    let base = OpenClawChatGatewayRequests.sessionsList(
-                        limit: limit,
-                        search: nil,
-                        archived: archived,
-                        agentID: sourceAgentID,
-                        offset: offset)
-                    // ui/src/lib/sessions/session-list-query.ts:54: lists ask for titles derived from the first message.
-                    var params = base.params
-                    params["includeDerivedTitles"] = AnyCodable(true)
-                    let request = OpenClawChatGatewayRequest(
-                        method: base.method, params: params, timeoutMs: base.timeoutMs)
-                    let data = try await self.operatorSession.request(request, ifCurrentRoute: route)
-                    let response: Result<OpenClawChatSessionsListResponse, Error>
-                    do {
-                        response = try await .success(GatewayPayloadDecoding.decode(
-                            OpenClawChatSessionsListResponse.self, from: data))
-                    } catch {
-                        response = .failure(error)
-                    }
-                    // Decoding suspends this owner; a retired page or error cannot publish a partial roster.
-                    guard await self.operatorSession.currentRoute(ifGatewayID: sourceGatewayID) == route else {
-                        throw CancellationError()
-                    }
-                    return try response.get()
+                    try await self.loadChatSessionRosterPage(
+                        route: route, agentID: sourceAgentID, limit: limit, offset: offset, archived: archived)
                 }
                 guard GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, sourceGatewayID),
                       self.chatDeliveryAgentId == sourceAgentID
@@ -246,6 +258,7 @@ final class RootSidebarModel {
     private var sessionObserverSync: Task<Void, Never>?
     @ObservationIgnored private var snoozeWakeUpdatesActive = false
     @ObservationIgnored private var snoozeWakeTask: Task<Void, Never>?
+    @ObservationIgnored private var scheduledSnoozeWake: Date?
 
     @ObservationIgnored private let sessionRefreshCoordinator = OpenClawChatSessionRefreshCoordinator()
     private var sessionChangesDuringLoad: [String: OpenClawChatSessionsChangedEvent] = [:]
@@ -309,7 +322,8 @@ final class RootSidebarModel {
             // Empty headers are move targets while browsing, not search results.
             includeEmptyGroups: !isSearching,
             query: query,
-            sessionRoutingContract: sessionRoutingContract)
+            sessionRoutingContract: sessionRoutingContract,
+            placesFamilies: true)
     }
 
     func setSnoozeWakeUpdatesActive(_ active: Bool) {
@@ -318,12 +332,19 @@ final class RootSidebarModel {
     }
 
     private func updateSnoozeWakeDeadline() {
+        // The visible clock only changes when a row crosses from snoozed to visible.
+        let current = Date.now
+        var next = OpenClawChatSessionSnooze.nextWake(in: self.sessions, now: self.now)
+        if let date = next, date <= current {
+            self.now = current
+            next = OpenClawChatSessionSnooze.nextWake(in: self.sessions, now: current)
+        }
+        let target = self.snoozeWakeUpdatesActive ? next : nil
+        guard target != self.scheduledSnoozeWake else { return }
+        self.scheduledSnoozeWake = target
         self.snoozeWakeTask?.cancel()
         self.snoozeWakeTask = nil
-        self.now = .now
-        guard self.snoozeWakeUpdatesActive,
-              let wakeAt = OpenClawChatSessionSnooze.nextWake(in: self.sessions, now: self.now)
-        else { return }
+        guard let wakeAt = target else { return }
 
         self.snoozeWakeTask = Task { @MainActor [weak self] in
             do {
@@ -684,7 +705,7 @@ final class RootSidebarModel {
                       let updated = ChatSessionSidebarModel.applying(
                           sessionChange: change, to: self.sessions, activeAgentId: appModel.chatDeliveryAgentId)
             {
-                self.sessions = updated
+                self.applyEventRows(updated)
                 // Replay rows received after an in-flight roster took its snapshot.
                 if self.isRefreshing, let projected = updated.first(where: { $0.key == row.key }) {
                     // Retain the cumulative projection, not just the latest partial event.
@@ -699,13 +720,15 @@ final class RootSidebarModel {
                 }
             } else {
                 if let key = change.sessionKey { self.sessionChangesDuringLoad[key] = nil }
-                self.scheduleSessionRefresh(appModel: appModel)
+                if await !self.reconcileMissingRow(change, appModel: appModel) {
+                    self.scheduleSessionRefresh(appModel: appModel)
+                }
             }
         case let .sessionObserver(digest):
-            self.sessions = ChatSessionSidebarModel.applying(
+            self.applyEventRows(ChatSessionSidebarModel.applying(
                 observerDigest: digest,
                 to: self.sessions,
-                activeAgentId: appModel.chatDeliveryAgentId)
+                activeAgentId: appModel.chatDeliveryAgentId))
         case .seqGap:
             await self.refreshSessions(appModel: appModel)
             return true
@@ -713,6 +736,58 @@ final class RootSidebarModel {
             return false
         }
         return false
+    }
+
+    /// A readable event (or sessions.describe result) is not proof of membership in sessions.list.
+    /// Ask the same roster for one match; only accept the exact key, never a partial event or a fuzzy hit.
+    private func reconcileMissingRow(_ change: OpenClawChatSessionsChangedEvent, appModel: NodeAppModel) async -> Bool {
+        switch change.reason {
+        case "create", "new", "message", "send", "patch", "chat.title", "lifecycle", "subagent-status": break
+        default: return false
+        }
+        let authority = appModel.operatorAuthorityGeneration
+        let generation = self.rosterGeneration
+        guard !self.isRefreshing, self.isSessionRosterComplete, self.loadedDrawerRosterAuthority == authority,
+              let owner = self.liveDrawerOwner, owner == appModel.sidebarOwner, appModel.isOperatorGatewayConnected,
+              let row = change.session, row.key == change.sessionKey, row.sessionId != nil, row.kind != nil,
+              !row.isArchived, change.parentSessionKey == nil, change.spawnedBy == nil,
+              OpenClawChatSessionKey.agentID(from: row.key) == owner.agentID,
+              change.agentId == nil || change.agentId == owner.agentID,
+              !self.sessions.contains(where: { $0.key == row.key }),
+              self.sessions.count + self.hiddenRunActivity.count < ChatSessionRosterSnapshot.maximumSessionCount,
+              let gatewayID = appModel.chatTranscriptCacheGatewayID,
+              let route = await appModel.operatorSession.currentRoute(ifGatewayID: gatewayID) else { return false }
+        let page: OpenClawChatSessionsListResponse
+        do {
+            page = try await appModel.loadChatSessionRosterPage(
+                route: route, agentID: owner.agentID, limit: 1, search: row.key)
+        } catch is CancellationError {
+            return true
+        } catch {
+            return false
+        }
+        // A newer full load or connection owns reconciliation now. Do not publish or queue work for the old one.
+        guard !Task.isCancelled, generation == self.rosterGeneration, authority == appModel.operatorAuthorityGeneration,
+              owner == appModel.sidebarOwner else { return true }
+        if page.sessions.isEmpty, page.totalCount == 0, page.hasMore == false { return true }
+        guard let member = page.sessions.first, member.key == row.key, member.sessionId == row.sessionId,
+              member.kind != nil,
+              !member.isArchived, member.agentId == nil || member.agentId == owner.agentID,
+              member.parentSessionKey == nil, member.spawnedBy == nil, member.childSessions?.isEmpty != false,
+              member.category == nil else { return false } // Families and groups can change other rows or headers.
+        guard !self.sessions.contains(where: { $0.key == member.key }) else { return true }
+        self.sessions.append(member)
+        if appModel.personalPinsOwner == owner, self.loadedDrawerPinsAuthority == authority {
+            await appModel.storeConfirmedSidebar(self.sessions, pins: appModel.personalSidebarPins, owner: owner)
+        } else {
+            await appModel.storeCachedChatSessions(self.sessions, gatewayID: gatewayID, agentID: owner.agentID)
+        }
+        return true
+    }
+
+    private func applyEventRows(_ rows: [OpenClawChatSessionEntry]) {
+        // A rejected digest or unchanged patch returns the same roster. Keep its snooze timer and selection.
+        if !rows.isTriviallyIdentical(to: self.sessions) { self.sessions = rows }
     }
 
     private func scheduleSessionRefresh(appModel: NodeAppModel) {

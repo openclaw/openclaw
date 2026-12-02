@@ -245,21 +245,23 @@ it.each([false, true])(
       {
         ...child("named"),
         model: "model-a",
-        modelProvider: "fixture",
+        modelProvider: "openai",
         activeModel: "model-a",
-        activeModelProvider: "fixture",
+        activeModelProvider: "openai",
         modelDisplayName: "Model A",
         runtimeMs: 18_000,
       },
       {
         ...child("fallback"),
         model: "model-b",
+        modelProvider: "openai",
         modelDisplayName: "Model B",
         activeModel: "model-c",
       },
       {
         ...child("done"),
         model: "model-d",
+        modelProvider: "google",
         status: "done" as const,
         hasActiveRun: false,
         activeRunIds: [],
@@ -274,10 +276,10 @@ it.each([false, true])(
       {
         ...child("rerouted"),
         model: "shared-id",
-        modelProvider: "first",
+        modelProvider: "openai",
         modelDisplayName: "First provider's model",
         activeModel: "shared-id",
-        activeModelProvider: "second",
+        activeModelProvider: "anthropic",
       },
     ] satisfies [GatewaySessionRow, ...GatewaySessionRow[]];
     const [named, fallback, done, unknown, rerouted] = rows;
@@ -286,6 +288,15 @@ it.each([false, true])(
     const text = (row: GatewaySessionRow) =>
       f.panel.querySelector('[data-session-key="' + row.key + '"] ' + openSelector(mobile))
         ?.textContent;
+    const icon = (row: GatewaySessionRow) =>
+      f.panel.querySelector(
+        `[data-session-key="${row.key}"] .chat-subagents__model .provider-brand-icon`,
+      );
+    expect(icon(named)?.getAttribute("data-provider-icon")).toBe("codex");
+    expect(icon(done)?.getAttribute("data-provider-icon")).toBe("gemini");
+    expect(icon(rerouted)?.getAttribute("data-provider-icon")).toBe("claude");
+    expect(icon(fallback)).toBeNull();
+    expect(icon(unknown)).toBeNull();
     expect(text(named)).toMatch(/18s.*·.*Model A/);
     expect(text(named)?.includes("Working for")).toBe(!mobile);
     expect(text(unknown)).toMatch(/Working for.*12s/);
