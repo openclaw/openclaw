@@ -164,9 +164,9 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
     });
     const steer = (tick: number, text: string, steerTargetRunId: string) =>
       append(tick, { ...makeUserMessage(text, tick * 1000), __openclaw: { steerTargetRunId } });
-    const forkContext = (liveForkRequesterRunId?: string) =>
+    const forkContext = (liveForkRequesterRunId?: string, userEntryId = opening.messageId) =>
       preserved({
-        forkRequesterUserEntryId: opening.messageId,
+        forkRequesterUserEntryId: userEntryId,
         cliSessionBinding: forkBinding,
         liveForkRequesterRunId,
       });
@@ -186,5 +186,12 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
         ...[2, 3, 4, 5, 6, 7, 8].map((i) => ({ role: "user", content: `Use notebook ${i}` })),
       ]),
     );
+    const hidden = await append(43, {
+      ...makeUserMessage("Background maintenance", 43_000),
+      provenance: { kind: "internal_system" },
+    });
+    await steer(44, "Guidance for background maintenance", "background-run");
+    const hiddenFork = await forkContext("background-run", hidden.messageId);
+    expect(hiddenFork ?? "").not.toContain("Guidance for background maintenance");
   }
 });

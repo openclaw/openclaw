@@ -112,7 +112,7 @@ export function selectCliResumeEntries(
   lastOrdinaryReply: number | undefined,
   eligible: ReadonlySet<SessionEntry>,
   requesterUserEntryId?: string,
-  liveForkRequesterRunId?: string,
+  requesterRunId?: string,
 ): SessionEntry[] {
   const start = resolveCliTranscriptResumeStart({
     entries,
@@ -128,17 +128,6 @@ export function selectCliResumeEntries(
     return entries.slice(start);
   }
 
-  const requesterRunId =
-    liveForkRequesterRunId &&
-    entries.some(
-      (entry) =>
-        entry.id === requesterUserEntryId &&
-        entry.type === "message" &&
-        entry.message.role === "user" &&
-        eligible.has(entry),
-    )
-      ? liveForkRequesterRunId
-      : undefined;
   const stoppedInputs = new Set<string>();
   const turns: SessionEntry[] = [];
   // A stopped partial identifies its own prompt, not a queued neighbor.

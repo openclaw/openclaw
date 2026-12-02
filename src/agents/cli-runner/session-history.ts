@@ -479,19 +479,10 @@ function renderCliPreservedTurns(
   const cursor = params.cliSessionBinding?.transcriptCursor;
   const currentUserEntryId = params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId;
   const eligible = new Set(Array.from(iterateSessionContextEntries(entries), ({ entry }) => entry));
-  const candidates = selectCliResumeEntries(
-    entries,
-    params.cliSessionBinding,
-    params.sessionId,
-    replies.findLast((reply) => reply.kind === "ordinary")?.index,
-    eligible,
-    params.forkRequesterUserEntryId,
-    params.liveForkRequesterRunId,
-  );
   const background = new Set(
     replies.filter((reply) => reply.kind === "background").map((reply) => entries[reply.index]),
   );
-  const turns = candidates.flatMap((entry) => {
+  const renderTurn = (entry: SessionEntry) => {
     if (
       entry.type !== "message" ||
       !eligible.has(entry) ||
@@ -499,7 +490,7 @@ function renderCliPreservedTurns(
       entry.id === currentUserEntryId ||
       entry.id === cursor?.userEntryId
     ) {
-      return [];
+      return undefined;
     }
     const { message } = entry;
     const metadata = readTranscriptRunMetadata(message);
@@ -508,17 +499,32 @@ function renderCliPreservedTurns(
       isExcludedFromModelReplay(message) ||
       (cursor && (metadata?.runId === cursor.runId || metadata?.steerTargetRunId === cursor.runId))
     ) {
-      return [];
+      return undefined;
     }
     const provenance = normalizeInputProvenance(
       "provenance" in message ? message.provenance : undefined,
     );
     if (message.role === "user" && provenance?.kind === "internal_system") {
-      return [];
+      return undefined;
     }
     const content = annotateInterSessionPromptText(coerceHistoryText(message.content), provenance);
-    return content ? [{ entry, message: { role: message.role, content } }] : [];
-  });
+    return content ? { entry, message: { role: message.role, content } } : undefined;
+  };
+  const opener = params.liveForkRequesterRunId
+    ? entries.find((entry) => entry.id === params.forkRequesterUserEntryId)
+    : undefined;
+  const candidates = selectCliResumeEntries(
+    entries,
+    params.cliSessionBinding,
+    params.sessionId,
+    replies.findLast((reply) => reply.kind === "ordinary")?.index,
+    eligible,
+    params.forkRequesterUserEntryId,
+    opener && renderTurn(opener)?.message.role === "user"
+      ? params.liveForkRequesterRunId
+      : undefined,
+  );
+  const turns = candidates.flatMap((entry) => renderTurn(entry) ?? []);
   if (!turns.length) {
     return undefined;
   }
