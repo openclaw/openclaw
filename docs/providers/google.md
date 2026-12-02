@@ -160,6 +160,7 @@ You can sign in with your Google Account to use Gemini through your Google AI Ul
 All plan models share one monthly token allowance, with a discount for cache hits.
 This allowance is separate from your limits in AI Studio and Antigravity.
 The plan and a Gemini API key use the same `google/<model>` refs.
+A Gemini API key can also run Gemini 4 Neon and Carbon.
 
 Run `openclaw models auth login --provider google` to sign in.
 OpenClaw prefers the plan when both methods are configured.
