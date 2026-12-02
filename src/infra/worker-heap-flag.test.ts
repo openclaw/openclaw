@@ -99,18 +99,20 @@ describe.skipIf(Boolean(process.versions.bun))("lean worker young generation", (
       .trim()
       .split(",")
       .map(Number);
-  const MiB = 1024 * 1024;
+  // Sampled new-space size runs a few pages over twice the semi-space size.
+  const BOUNDED = 12 * 1024 * 1024;
 
   it("bounds workers started under lean and restores the default for standard", () => {
     const [lean, standard] = run([]);
-    expect(lean).toBeLessThanOrEqual(8 * MiB);
-    expect(standard).toBeGreaterThan(8 * MiB);
+    // Two 4 MiB semi-spaces plus page overhead, against V8's 64 MiB default.
+    expect(lean).toBeLessThan(BOUNDED);
+    expect(standard).toBeGreaterThan(BOUNDED);
   });
 
   it("leaves an operator's semi-space size in place", () => {
     const [lean, standard] = run(["--max-semi-space-size=16"]);
-    // Sampled peaks differ by a page or two between workers; both stay above lean's bound.
-    expect(lean).toBeGreaterThan(8 * MiB);
-    expect(standard).toBeGreaterThan(8 * MiB);
+    // The operator's 16 MiB semi-spaces apply under both profiles.
+    expect(lean).toBeGreaterThan(BOUNDED);
+    expect(standard).toBeGreaterThan(BOUNDED);
   });
 });
