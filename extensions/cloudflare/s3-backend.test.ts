@@ -94,6 +94,65 @@ it("conditionally creates small objects and preserves a conflicting object", asy
   await expect(put(bytes("new"), { sizeBytes: 3 })).rejects.toThrow("use a new object key");
 });
 
+it.each([
+  ["single", 3],
+  ["multipart", undefined],
+] as const)(
+  "finishes a %s upload whose retried publish conflicts with itself",
+  async (_kind, sizeBytes) => {
+    for (const [owner, length, expected] of [
+      ["self", 3, { sizeBytes: 3 }],
+      ["other", 3, "use a new object key"],
+      ["self", 4, "use a new object key"],
+      ["missing", 0, "use a new object key"],
+    ] as const) {
+      const { send, put } = fixture();
+      let token: unknown;
+      send.mockImplementation(async (command) => {
+        if (
+          command instanceof s3.CreateMultipartUploadCommand ||
+          command instanceof s3.PutObjectCommand
+        ) {
+          token = command.input.Metadata?.["openclaw-upload"];
+        }
+        if (command instanceof s3.CreateMultipartUploadCommand) {
+          return { UploadId: "upload" };
+        }
+        if (command instanceof s3.UploadPartCommand) {
+          return { ETag: "part" };
+        }
+        if (
+          command instanceof s3.PutObjectCommand ||
+          command instanceof s3.CompleteMultipartUploadCommand
+        ) {
+          throw serviceError("PreconditionFailed", 412);
+        }
+        if (command instanceof s3.HeadObjectCommand) {
+          if (owner === "missing") {
+            throw serviceError("NotFound", 404);
+          }
+          return {
+            ContentLength: length,
+            Metadata: { "openclaw-upload": owner === "self" ? token : "other" },
+          };
+        }
+        return {};
+      });
+      const result = put(bytes("abc"), { sizeBytes });
+      if (typeof expected === "string") {
+        await expect(result).rejects.toThrow(expected);
+      } else {
+        await expect(result).resolves.toEqual(expected);
+      }
+      expect(token).toEqual(expect.any(String));
+      const aborted = send.mock.calls.some(
+        ([command]) => command instanceof s3.AbortMultipartUploadCommand,
+      );
+      expect(aborted).toBe(sizeBytes === undefined && typeof expected === "string");
+    }
+  },
+);
+
 it("uploads ordered bounded parts for a declared large object", async () => {
   const parts: number[][] = [];
   const { send, put } = multipartFixture((command) => {
