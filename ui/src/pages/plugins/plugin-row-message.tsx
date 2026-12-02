@@ -84,16 +84,17 @@ export function renderPluginRowMessage(
       ) : undefined}
     </div>
   );
-  return message.kind === "error" ? (
-    <InlineAlert tone="danger" class="plugins-row-message plugins-row-message--error">
-      {body}
-    </InlineAlert>
-  ) : (
-    <div
-      class={["plugins-row-message", `plugins-row-message--${message.kind}`, "oc-banner"]}
-      role={message.installPolicyWarning ? "alert" : "status"}
-    >
+  return message.kind === "info" ? (
+    <div class="plugins-row-message plugins-row-message--info oc-banner" role="status">
       {body}
     </div>
+  ) : (
+    <InlineAlert
+      tone={message.kind === "error" ? "danger" : "warning"}
+      role={message.kind === "error" || message.installPolicyWarning ? "alert" : "status"}
+      class={["plugins-row-message", `plugins-row-message--${message.kind}`]}
+    >
+      {body}
+    </InlineAlert>
   );
 }

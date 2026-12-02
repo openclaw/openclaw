@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import fs, { fstatSync, renameSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -250,6 +251,21 @@ it("bounds cold session receipts by bytes without evicting hot receipts or reviv
   expect(database.prepare("SELECT value FROM proof").get()).toEqual({ value: 43 });
   database.close();
   expect(recordsFor(location)).toEqual([]);
+});
+
+it("does not seal an old catalog over a table committed by a peer", () => {
+  using fixture = databaseFixture("sqlite-admission-peer-ddl-");
+  const { database, location } = fixture;
+  recordIntegrity(database);
+  using seal = prepareCleanClose(database);
+  execFileSync(process.execPath, [
+    "-e",
+    'const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync(process.argv[1]); db.exec("CREATE TABLE update_runs(run_id TEXT)"); db.close();',
+    location,
+  ]);
+  database.close();
+  expect(seal.publish()).toBe(false);
+  expect(fs.existsSync(`${location}.seal`)).toBe(false);
 });
 
 it("retires the final closed handle's facts while preserving open siblings and descriptor custody", async () => {

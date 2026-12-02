@@ -3,7 +3,9 @@ import type { ProgressContinuationDraft } from "../../../channels/progress-conti
 import { onAgentEventForRun, type AgentEventPayload } from "../../../infra/agent-events.js";
 import type { AcceptedSessionSpawn } from "../../accepted-session-spawn.js";
 import { formatSubagentProgressReference } from "../../agent-activity-presentation.js";
+import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import { isSubagentDeliveryClosed } from "./subagent-delivery-state.js";
+import { subagentWorkerOutcomeStatus } from "./subagent-lifecycle-events.js";
 import { getSubagentRunsForChildSession } from "./subagent-registry-memory.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -82,7 +84,9 @@ function projectActivity(event: AgentEventPayload, itemId: string): ProgressItem
 function projectChild(entry: SubagentRunRecord): ProgressItem {
   const paused = isSubagentPausedByYield(entry);
   const ended = entry.execution.status === "terminal" && !paused;
-  const outcome = ended ? entry.execution.outcome?.status : undefined;
+  const outcome = ended
+    ? subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome)
+    : undefined;
   return {
     itemId: taskId(entry),
     kind: "subagent",
@@ -98,10 +102,14 @@ function projectChild(entry: SubagentRunRecord): ProgressItem {
         ? "completed"
         : outcome === "error" || outcome === "timeout"
           ? "failed"
-          : ended || paused
-            ? undefined
-            : "running",
-    summary: paused ? "waiting" : ended && !outcome ? "outcome unknown" : undefined,
+          : outcome === "killed"
+            ? "stopped"
+            : outcome === "interrupted"
+              ? "interrupted"
+              : ended || paused
+                ? undefined
+                : "running",
+    summary: paused ? "waiting" : outcome === "unknown" ? "outcome unknown" : undefined,
   };
 }
 
@@ -189,8 +197,7 @@ export function adoptSubagentProgressDraft(
     entries.some(
       (entry) =>
         liveByTask.has(taskId(entry)) ||
-        entry.killIntent ||
-        entry.killReconciliation ||
+        hasSubagentKill(entry) ||
         // A wake that already started cannot report a re-yield to this draft.
         entry.requesterSettleWake?.status === "dispatching",
     )

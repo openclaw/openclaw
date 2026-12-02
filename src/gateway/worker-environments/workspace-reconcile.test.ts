@@ -495,7 +495,13 @@ it("disables workspace repository hooks while publishing result refs", async () 
   const fixture = await resultFixture("disabled-hooks");
   await gitInit(local);
   const hook = path.join(local, ".git", "hooks", "reference-transaction");
+  await fs.mkdir(path.dirname(hook), { recursive: true });
   await fs.writeFile(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const configured = await runCommandWithTimeout(
+    ["git", "-C", local, "config", "--local", "core.hooksPath", path.dirname(hook)],
+    { timeoutMs: 10_000 },
+  );
+  expect(configured.code).toBe(0);
 
   await stageResult(fixture);
   await expect(hasRef(fixture.ref)).resolves.toBe(true);

@@ -192,6 +192,7 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
     notify,
     archiveProvenance,
   );
+  const groupsCreate = vi.fn<SessionCapability["groupsCreate"]>(async () => "completed");
   const groupsPut = vi.fn(() => Promise.resolve<SessionGroupMutationResult>("completed"));
   const groupsRename = vi.fn(() => Promise.resolve<SessionGroupMutationResult>("completed"));
   const groupsDelete = vi.fn(() => Promise.resolve<SessionGroupMutationResult>("completed"));
@@ -305,6 +306,7 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
     groupsLoad: () => Promise.resolve(),
     groupsStatus: () => "ready",
     groupsInvalidate: () => undefined,
+    groupsCreate,
     groupsPut,
     groupsRename,
     groupsDelete,
@@ -449,6 +451,7 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
       );
     },
     sessions,
+    groupsCreate,
     groupsPut,
     groupsRename,
     groupsDelete,

@@ -172,6 +172,17 @@ suite.define(() => {
           const sessionKey = "agent:main:composer-width-panels";
           await installMockGateway(page, {
             sessionKey,
+            sessions: [
+              {
+                key: sessionKey,
+                kind: "direct",
+                worktree: {
+                  id: "composer-width",
+                  branch: "feature/composer-width",
+                  repoRoot: "/workspace/openclaw",
+                },
+              },
+            ],
             historyMessages: [{ role: "assistant", content: "Panels keep their space." }],
             workspace: "/workspace/openclaw",
             workspaceGit: true,

@@ -23,6 +23,14 @@ public struct OpenClawNativeStateError: Error, LocalizedError, Sendable {
     }
 }
 
+public struct VersionedCredentialSource: LocalizedError {
+    public let databaseURL: URL
+
+    public var errorDescription: String? {
+        "Versioned credential sources require the matching OpenClaw Doctor."
+    }
+}
+
 public enum OpenClawNativeStateCanonicalTable: Sendable {
     case deviceAuthTokens
     case deviceIdentities
@@ -200,15 +208,15 @@ public final class OpenClawNativeStateSQLite: @unchecked Sendable {
     public static func readOnlyCredentialSource(databaseURL: URL) throws -> OpenClawNativeStateSQLite {
         let file = try FileHandle(forReadingFrom: databaseURL)
         defer { try? file.close() }
+        let unsupported = OpenClawNativeStateError(
+            "Native credentials require a version-zero DELETE-mode source; " +
+                "export or restore it with the previous OpenClaw version before retrying")
         guard let header = try file.read(upToCount: 100), header.count == 100,
-              header.prefix(16) == Data("SQLite format 3\0".utf8),
-              header[18] == 1, header[19] == 1,
-              header[60..<64].allSatisfy({ $0 == 0 })
-        else {
-            throw OpenClawNativeStateError(
-                "Native credentials require a version-zero DELETE-mode source; " +
-                    "export or restore it with the previous OpenClaw version before retrying")
+              header.prefix(16) == Data("SQLite format 3\0".utf8) else { throw unsupported }
+        if !header[60..<64].allSatisfy({ $0 == 0 }) {
+            throw VersionedCredentialSource(databaseURL: databaseURL)
         }
+        guard header[18] == 1, header[19] == 1 else { throw unsupported }
         return try self.init(
             databaseURL: databaseURL,
             busyTimeoutMilliseconds: 5000,

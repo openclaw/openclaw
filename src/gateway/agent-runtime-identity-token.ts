@@ -58,6 +58,8 @@ export type AgentRuntimeIdentity = {
   /** Host-prepared tool posture; absent or false never bypasses operator approval. */
   fullPermission?: boolean;
   approvalOwnerPluginId?: string;
+  /** A single host-issued node invocation. This is attribution only. */
+  nodeInvokeToolCallId?: string;
   /** Signed host-admission provenance for approval visibility, never public request input. */
   approvalRequesterProfileId?: string;
   executionIdentity?: ExecutionIdentityAdmissionToken;
@@ -160,6 +162,14 @@ const sessionSpawnContextSchema = z
       .optional(),
     inheritedToolPolicy: z.object({
       version: z.literal(1),
+      telegramPostingRestrictions: z
+        .array(
+          z.object({
+            accountId: normalizedRequiredStringSchema,
+            conversations: z.record(z.string(), z.boolean()).optional(),
+          }),
+        )
+        .optional(),
       allow: stringListSchema,
       deny: stringListSchema,
       delegatedToolPolicy: z
@@ -247,6 +257,7 @@ const agentRuntimeIdentityTokenPayloadSchema = z.object({
   delegatedAuthority: delegatedAuthoritySchema,
   fullPermission: z.literal(true).optional(),
   approvalOwnerPluginId: z.string().optional().catch(undefined),
+  nodeInvokeToolCallId: normalizedRequiredStringSchema.optional().catch(undefined),
   executionIdentity: z.unknown().optional(),
   turnSourceChannel: z.string().optional().catch(undefined),
   turnSourceLocal: z.literal(true).optional(),
@@ -431,6 +442,7 @@ function parsePayload(value: unknown, nowMs: number): AgentRuntimeIdentityTokenP
       delegatedAuthority,
       ...(raw.fullPermission === true ? { fullPermission: true as const } : {}),
       ...(approvalOwnerPluginId ? { approvalOwnerPluginId } : {}),
+      ...(raw.nodeInvokeToolCallId ? { nodeInvokeToolCallId: raw.nodeInvokeToolCallId } : {}),
       ...(turnSourceChannel ? { turnSourceChannel } : {}),
       ...(turnSourceLocal ? { turnSourceLocal } : {}),
       ...(turnSourceTo ? { turnSourceTo } : {}),
@@ -569,6 +581,7 @@ function prepareAgentRuntimeIdentityTokenPayload(
         expiresAtMs: Date.now() + CRON_SELF_MANAGEMENT_TOKEN_TTL_MS,
       }
     : undefined;
+  const nodeInvokeToolCallId = normalizeOptionalString(params.nodeInvokeToolCallId);
   return {
     kind: AGENT_RUNTIME_IDENTITY_TOKEN_KIND,
     agentId: normalizeAgentId(params.agentId),
@@ -579,6 +592,7 @@ function prepareAgentRuntimeIdentityTokenPayload(
     },
     delegatedAuthority,
     ...(params.fullPermission === true ? { fullPermission: true as const } : {}),
+    ...(nodeInvokeToolCallId ? { nodeInvokeToolCallId } : {}),
     ...(normalizeOptionalString(params.approvalOwnerPluginId)
       ? { approvalOwnerPluginId: normalizeOptionalString(params.approvalOwnerPluginId) }
       : {}),

@@ -356,6 +356,7 @@ async function resolveAgentRuntimeIdentityForGatewayTool(params: {
   required?: boolean;
   signal?: AbortSignal;
   inProcess: boolean;
+  nodeInvokeToolCallId?: string;
 }): Promise<string | AgentRuntimeIdentity | undefined> {
   const optionalLocalIdentity = OPTIONAL_LOCAL_AGENT_RUNTIME_IDENTITY_METHODS.has(params.method);
   if (
@@ -374,6 +375,7 @@ async function resolveAgentRuntimeIdentityForGatewayTool(params: {
   }
   const hasGatewayUrlOverride = trimToUndefined(params.opts.gatewayUrl) !== undefined;
   const hasGatewayTokenOverride = trimToUndefined(params.opts.gatewayToken) !== undefined;
+  const nodeInvokeToolCallId = normalizeOptionalString(params.nodeInvokeToolCallId);
   if (hasGatewayUrlOverride || hasGatewayTokenOverride || params.target !== "local") {
     // Optional provenance must never turn a supported remote call into an auth failure.
     if (optionalLocalIdentity && !params.required) {
@@ -391,7 +393,9 @@ async function resolveAgentRuntimeIdentityForGatewayTool(params: {
     if (!verified) {
       throw new Error("invalid agent runtime identity token");
     }
-    return verified;
+    // The current host knows this exact invocation. A worker's opaque run token
+    // cannot attest to a specific call and is never rewritten for a wire request.
+    return nodeInvokeToolCallId ? { ...verified, nodeInvokeToolCallId } : verified;
   }
   // Independent CLI runs have local claims, not authority in the target Gateway.
   if (optionalLocalIdentity && !params.required && !identity.gatewayContextResolver) {
@@ -463,6 +467,7 @@ async function resolveAgentRuntimeIdentityForGatewayTool(params: {
     const prepared: AgentRuntimeIdentityTokenParams = {
       ...identity,
       operationalRunInstance: identity.operationalRunInstance,
+      ...(nodeInvokeToolCallId ? { nodeInvokeToolCallId } : {}),
       approvalAuthority,
       fullPermission: params.method === "openclaw.chat" && identity.fullPermission === true,
       ...(lineageHandoff ? { executionIdentityToken: undefined } : {}),
@@ -614,6 +619,8 @@ export async function callGatewayTool<T = Record<string, unknown>>(
     expectFinal?: boolean;
     scopes?: OperatorScope[];
     requireAgentRuntimeIdentity?: boolean;
+    /** Host-owned provenance. Never copy this value from node.invoke params. */
+    nodeInvokeToolCallId?: string;
     signal?: AbortSignal;
     onHelloOk?: CallGatewayOptions["onHelloOk"];
     dispatchAuthority?: Parameters<typeof prepareQuestionGatewayDispatch>[0];
@@ -639,6 +646,7 @@ export async function callGatewayTool<T = Record<string, unknown>>(
     opts,
     target: inProcess ? "local" : gateway.target,
     required: extra?.requireAgentRuntimeIdentity,
+    nodeInvokeToolCallId: method === "node.invoke" ? extra?.nodeInvokeToolCallId : undefined,
     signal: extra?.signal,
     inProcess,
   });

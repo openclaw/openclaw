@@ -464,12 +464,14 @@ A liveness check sent to your own number can therefore become agent input with `
 
 `channels.whatsapp.replyToMode` controls native reply quoting (outbound replies visibly quote the inbound message):
 
-| Value             | Behavior                                                       |
-| ----------------- | -------------------------------------------------------------- |
-| `"off"` (default) | Never quote; send as a plain message                           |
-| `"first"`         | Quote only the first outbound reply chunk                      |
-| `"all"`           | Quote every outbound reply chunk                               |
-| `"batched"`       | Quote queued batched replies; leave immediate replies unquoted |
+| Value       | Behavior                                                       |
+| ----------- | -------------------------------------------------------------- |
+| `"off"`     | Never quote, even when the sender used Reply                   |
+| `"first"`   | Quote only the first outbound reply chunk                      |
+| `"all"`     | Quote every outbound reply chunk                               |
+| `"batched"` | Quote queued batched replies; leave immediate replies unquoted |
+
+When the setting is omitted, ordinary replies are plain. If the sender uses WhatsApp’s Reply action on an earlier message, a final text answer can quote the sender’s new message, not the older one. Set `"off"` explicitly to disable that quote too.
 
 If the original message text and media details are no longer cached, OpenClaw sends the reply as a plain message. The reply body is preserved, but its visual link to the original message is lost.
 

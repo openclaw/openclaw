@@ -1,4 +1,4 @@
-import { existsSync, lstatSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { pluginContractPatterns } from "../../test/vitest/vitest.contracts-paths.mjs";
 import { tuiPtyTestFiles } from "../../test/vitest/vitest.test-shards.mjs";
@@ -47,6 +47,7 @@ import {
 import {
   hasSharedUiE2eInput,
   createSelectedNodeTestShardBundles,
+  estimateParallelToolingSeconds,
   prepareNodeTestVolumes,
   packNodeTestGroups,
   normalizeSingletonNodeTestJob,
@@ -90,7 +91,6 @@ import {
 import {
   createCompactSplitTimingGeneration,
   estimateVitestTestFileSeconds,
-  estimateVitestToolingFileSeconds,
   VITEST_PRETEST_BUILD_SECONDS,
 } from "./vitest-shard-metadata.mts";
 
@@ -137,6 +137,34 @@ const CHANGED_FILE_SECONDS_HINTS = new Map<string, number>([
 
 const BROWSER_EXTENSION_E2E_TEST_FILE =
   "extensions/browser/chrome-extension/bootstrap.chromium.test.ts";
+
+/** Only unshared E2E entries can omit the unrelated whole-UI unit owner. */
+export function hasOnlyUnsharedUiE2eTestChanges(changedPaths: string[], options: CwdOptions = {}) {
+  if (
+    changedPaths.length === 0 ||
+    changedPaths.some(
+      (file) =>
+        !/^ui\/src\/.+\.e2e\.test\.tsx?$/u.test(file) || path.posix.normalize(file) !== file,
+    )
+  ) {
+    return false;
+  }
+  const cwd = options.cwd ?? process.cwd();
+  try {
+    const root = realpathSync(cwd);
+    if (
+      changedPaths.some((file) => {
+        const absolute = path.resolve(root, file);
+        return !lstatSync(absolute).isFile() || realpathSync(absolute) !== absolute;
+      })
+    ) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  return !hasImportGraphConsumers(changedPaths, cwd, { tooling: true, resolveAliases: true });
+}
 
 /** Ordinary UI unit entries retain their unit owner; fixtures and their consumers retain E2E. */
 export function hasUiE2eAffectingChange(
@@ -673,12 +701,18 @@ function createChangedTargetShards(
   targets: NonNullable<ReturnType<typeof resolvePreciseChangedTargets>>,
   names: { checkName: string; shardName: string },
   rowBudget?: number,
+  runnerBackend?: string,
 ) {
-  const timings = { ...readRepoE2eFileTimings(), ...readToolingFileTimings("blacksmith") };
+  const fallbackTimings = readToolingFileTimings("blacksmith");
+  const toolingTimings =
+    runnerBackend === "github" ? readToolingFileTimings("github") : fallbackTimings;
+  const timings = { ...readRepoE2eFileTimings(), ...fallbackTimings };
   // Fixed hourly reservations retain their existing weights; these hints own PR packing.
   const costOf = (target: string) =>
     Math.max(
-      timings[target] ?? 20,
+      toolingTimings[target] !== undefined || fallbackTimings[target] !== undefined
+        ? estimateParallelToolingSeconds({}, [target], runnerBackend, toolingTimings)
+        : (timings[target] ?? 20),
       rowBudget === undefined ? (CHANGED_FILE_SECONDS_HINTS.get(target) ?? 0) : 0,
     );
   // Target children use source routing, even when selection remaps their canonical owner.
@@ -986,10 +1020,9 @@ function boundChangedNodeRows(
         Math.max(
           groupFileSeconds,
           CHANGED_FILE_SECONDS_HINTS.get(file) ?? 0,
-          fileTimings[file] ??
-            (group.configs[0] === "test/vitest/vitest.tooling.config.ts"
-              ? estimateVitestToolingFileSeconds(file)
-              : estimateVitestTestFileSeconds(file)),
+          group.configs[0] === "test/vitest/vitest.tooling.config.ts"
+            ? estimateParallelToolingSeconds(group, [file], runnerBackend)
+            : (fileTimings[file] ?? estimateVitestTestFileSeconds(file)),
         );
       // An atomic group keeps its complete process owner, but does not make
       // unrelated groups in the same canonical row indivisible.
@@ -1457,7 +1490,7 @@ export function createChangedNodeTestShards(
   const names = { checkName: "checks-node-changed", shardName: "changed" };
   const shards = [
     ...otherShards,
-    ...createChangedTargetShards(changedTargets, names),
+    ...createChangedTargetShards(changedTargets, names, undefined, options.runnerBackend),
     ...boundaryShards,
   ];
   // Covered source targets keep build-artifacts ownership even with no Node rows.
@@ -1532,7 +1565,12 @@ export function createChangedNodeTestShards(
   // keep their compact execution envelopes and the workflow owns final admission.
   return withVolumes([
     ...otherShards,
-    ...createChangedTargetShards(changedTargets, names, cap - otherNonDistRows),
+    ...createChangedTargetShards(
+      changedTargets,
+      names,
+      cap - otherNonDistRows,
+      options.runnerBackend,
+    ),
     ...boundaryShards,
   ]);
 }

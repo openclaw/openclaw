@@ -725,10 +725,9 @@ export class CodexCatalogIndex {
     this.liveStatus.invalidate();
     this.liveSettings.invalidate();
     this.unsubscribe();
-    this.rolloutScanner?.close();
     // close() joins the running scan after retirement has fenced its publications.
     this.stopCurrency();
-    return this.persistence.retire();
+    return Promise.all([this.persistence.retire(), this.rolloutScanner?.close()]).then(() => {});
   }
 
   async close(): Promise<void> {

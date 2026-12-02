@@ -3,6 +3,7 @@ import type {
   AdmittedRunOperatorAuthority,
   OperationalRunInstanceRef,
 } from "../agents/admitted-run-context.js";
+import type { ProgressPost } from "../agents/embedded-agent-helpers/messaging-dedupe.js";
 import type { MessagingToolSend } from "../agents/embedded-agent-messaging.types.js";
 import type { ReplyCompletion, ReplyExpectation } from "../agents/reply-completion.types.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
@@ -291,7 +292,8 @@ export type ReplyOperation = {
     code: Exclude<Extract<ReplyOperationResult, { kind: "failed" }>["code"], "aborted_by_user">,
     cause?: unknown,
   ): void;
-  abort(reason?: unknown): boolean;
+  /** The reason names its cause (`createAgentRunDirectAbortError` or a typed abort). */
+  abort(reason: unknown): boolean;
   abortByUser(): boolean;
   abortForRestart(): boolean;
   /** Watchdog-only terminal attribution; committed outcomes require cleanup, not Stop. */
@@ -300,6 +302,24 @@ export type ReplyOperation = {
 };
 
 export const REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS = 15_000;
+
+export class AmbiguousSessionControllerError extends Error {
+  readonly #workSessionKeys: string[];
+
+  constructor(matches: readonly SessionControllerEntry[]) {
+    super(
+      "OpenClaw found conflicting session records and couldn’t tell which session to use. Try again in a moment.",
+    );
+    // An owner's original key can outlive its work. Capture the effects' own targets instead.
+    this.#workSessionKeys = matches.flatMap(({ lifecycle }) =>
+      Array.from(lifecycle?.effects ?? [], (effect) => effect.ref.target.sessionKey),
+    );
+  }
+
+  hasWorkFor(sessionKey: string): boolean {
+    return this.#workSessionKeys.includes(sessionKey);
+  }
+}
 
 export class ReplyRunAlreadyActiveError extends Error {
   constructor(sessionKey: string) {
@@ -351,6 +371,14 @@ export type SessionControllerOperation = ReplyOperation & {
     bindAttemptToolAuthoritySnapshot(snapshot: ReplyToolAuthoritySnapshot): Promise<() => void>;
   };
 };
+
+export type LiveSessionControllerOperation = SessionControllerOperation & {
+  readonly [sessionControllerOperationState]: { readonly sourceReplyProgress: ProgressPost[] };
+};
+
+export function readSourceReplyProgress(operation?: Partial<LiveSessionControllerOperation>) {
+  return operation?.[sessionControllerOperationState]?.sourceReplyProgress;
+}
 
 export type ReplyRunWaiter = {
   finish: (ended: boolean) => void;
@@ -592,8 +620,6 @@ export type SessionControllerMailboxClaim = {
   retryBeforeExecution?: boolean;
 };
 
-type FollowupSummaryEntry = { source: FollowupRun; line: string };
-
 /** All runnable inputs, including direct native producers, share this ordered owner. */
 export type SessionControllerMailbox = {
   readonly key: string;
@@ -618,13 +644,8 @@ export type SessionControllerMailbox = {
   cap: number;
   dropPolicy: "old" | "new" | "summarize";
   droppedCount: number;
-  summaryEntries: FollowupSummaryEntry[];
-  activeSummarySources: Set<FollowupRun>;
-  summaryElisions: Array<{
-    contextKey: string;
-    entries: FollowupSummaryEntry[];
-    sourceRefs: Map<FollowupRun, FollowupRun>;
-  }>;
+  /** Overflowed sources that run together as one combined turn, each with its full text. */
+  summarySources: FollowupRun[];
   lastRun?: FollowupRun["run"];
   // Redelivery records outlive runs; retain only the exact input identity.
   recentSources: Map<
@@ -657,7 +678,8 @@ export type SessionControllerSourceAdapter = {
 
 export type SessionControllerSourceInjection = {
   admit(): Promise<boolean>;
-  accepted(accepted: boolean): void;
+  /** Acceptance may record the steer's control, so its pending row can report the wait. */
+  accepted(accepted: boolean, steerNow?: SessionControllerInput["steerNow"]): void;
   /** Authoritative final custody; only proven withdrawal can undo native acceptance. */
   finish(consumed: boolean): void;
 };
@@ -867,7 +889,12 @@ export type DetachedEmbeddedRunAttachment = EmbeddedRunRegistration & {
 export type ActiveEmbeddedRunAttachment = EmbeddedRunAttachment | DetachedEmbeddedRunAttachment;
 
 export const SESSION_CONTROLLER_DRAIN_TIMEOUT_MS = 15_000;
-export type SessionStopChildrenResult = Readonly<{ stopped: number; failed: number }>;
+/** `execAborted`: a stopped child's command was cancelled, even when no child run was live. */
+export type SessionStopChildrenResult = Readonly<{
+  stopped: number;
+  failed: number;
+  execAborted?: boolean;
+}>;
 
 export type CapturedSessionControllerEffect = Readonly<{
   effect: Effect;

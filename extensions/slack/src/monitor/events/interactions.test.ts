@@ -690,9 +690,9 @@ describe("registerSlackInteractionEvents", () => {
   it.each([
     { name: "message update fails", updateFails: true, text: "Approval resolved: Allowed once." },
     {
-      name: "approval is no longer pending",
+      name: "the Gateway does not resolve the clicked approval",
       updateFails: false,
-      text: "This approval is no longer pending.",
+      text: "OpenClaw couldn't apply this decision. Open the Control UI to see pending approvals.",
     },
   ])("reports canonical approval truth when $name", async ({ updateFails, text }) => {
     const { app, approve } = setupInteractions();
