@@ -9167,7 +9167,8 @@ extension NodeAppModel {
             approvalId: terminal.id,
             outcome: ExecApprovalOutcome(
                 text: Self.execApprovalTerminalText(
-                    terminal, alreadyResolved: source == .anotherReviewer,
+                    terminal,
+                    alreadyResolved: source == .anotherReviewer,
                     decisionInProgress: self.pendingExecApprovalPromptResolving),
                 tone: tone))
     }
