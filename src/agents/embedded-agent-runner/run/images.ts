@@ -179,7 +179,7 @@ const MEDIA_LOAD_REASON_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 function describeMediaLoadFailure(error: unknown): string {
   let current: unknown = error;
   for (let depth = 0; current instanceof Error && depth < 4; depth++) {
-    const code = (current as { code?: unknown }).code;
+    const code = "code" in current ? current.code : undefined;
     if (typeof code === "string" && MEDIA_LOAD_REASON_PATTERN.test(code)) {
       return code;
     }
