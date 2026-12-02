@@ -187,6 +187,11 @@ another model. Changing providers cannot repair stale session state.
 The `model-fallback/decision` logger records `local_runtime_coordination` for
 these stops and `transcript_not_continuable` when the transcript cannot continue.
 
+When a turn needs to resume from recorded tool results, OpenClaw skips CLI
+backends and native runtimes that can only start a new turn. It tries the remaining
+configured candidates in order and reports the runtime's continuation error if
+the chain runs out without a successful continuation.
+
 Fallback requests reuse the original user turn and its attachments exactly once.
 Fresh plugin context for the fallback model is added separately, preserving the
 user turn and the prompt prefix already sent to the primary model.
