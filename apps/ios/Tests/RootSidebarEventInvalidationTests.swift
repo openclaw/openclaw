@@ -17,7 +17,7 @@ final class RootSidebarEventInvalidationTests: XCTestCase {
             var count = 0
             for frame in frames {
                 let changed = Mutex(false)
-                withObservationTracking { _ = model.now } onChange: { changed.withLock { $0 = true } }
+                withObservationTracking { _ = model.sessions } onChange: { changed.withLock { $0 = true } }
                 _ = await model.handleSessionEvent(frame, appModel: appModel)
                 if changed.withLock({ $0 }) { count += 1 }
             }
