@@ -94,9 +94,9 @@ it("enforces an older cooldown without attributing its deadline to a provider", 
 
 it("names the first account reset only when every admitted account has its own", () => {
   const work = "anthropic:work";
-  const now = Date.now();
-  const soon = now + 600_000;
-  const last = now + 3_600_000;
+  const startedAt = Date.now();
+  const soon = startedAt + 600_000;
+  const last = startedAt + 3_600_000;
   const limited = (at: number, extra: Partial<Stats> = {}): Stats => ({
     ...cooldown("rate_limit", sonnet, { cooldownUntil: at }),
     rateLimitReset: { at, model: sonnet },
