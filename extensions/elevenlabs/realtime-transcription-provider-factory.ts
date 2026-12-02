@@ -1,5 +1,4 @@
 import type { PluginCapabilityCatalogHostContext } from "openclaw/plugin-sdk/plugin-entry";
-import { createFiniteRealtimeTranscriptionSession } from "openclaw/plugin-sdk/realtime-transcription-session";
 import type {
   RealtimeTranscriptionProviderConfig,
   RealtimeTranscriptionProviderPlugin,
@@ -145,6 +144,7 @@ function createElevenLabsUtteranceSession(
   req: RealtimeTranscriptionSessionCreateRequest,
   config: ReturnType<typeof normalizeProviderConfig>,
   headers: () => Promise<Record<string, string>>,
+  createFiniteRealtimeTranscriptionSession: PluginCapabilityCatalogHostContext["createFiniteRealtimeTranscriptionSession"],
   createWebSocketSession: PluginCapabilityCatalogHostContext["createRealtimeTranscriptionWebSocketSession"],
 ): RealtimeTranscriptionSession {
   const utterance = req.utterance;
@@ -251,11 +251,13 @@ function resolveElevenLabsRealtimeApiKey(
 }
 
 export function buildElevenLabsRealtimeTranscriptionProvider({
+  createFiniteRealtimeTranscriptionSession,
   createRealtimeTranscriptionWebSocketSession,
   isProviderAuthProfileConfiguredAsync,
   resolveProviderAuthProfileApiKey,
 }: Pick<
   PluginCapabilityCatalogHostContext,
+  | "createFiniteRealtimeTranscriptionSession"
   | "createRealtimeTranscriptionWebSocketSession"
   | "isProviderAuthProfileConfiguredAsync"
   | "resolveProviderAuthProfileApiKey"
@@ -309,6 +311,7 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
           req,
           config,
           headers,
+          createFiniteRealtimeTranscriptionSession,
           createRealtimeTranscriptionWebSocketSession,
         );
       }

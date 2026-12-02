@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import { promisify } from "node:util";
 import {
+  createFiniteRealtimeTranscriptionSession,
   createRealtimeTranscriptionWebSocketSession,
   type RealtimeTranscriptionSessionCreateRequest,
 } from "openclaw/plugin-sdk/realtime-transcription-session";
@@ -21,6 +22,7 @@ import { buildElevenLabsRealtimeTranscriptionProvider } from "./realtime-transcr
 // The saved-key store is fixture-owned; no test reads real credentials.
 const savedKey = vi.fn<(lookup: object) => Promise<string | undefined>>();
 const provider = buildElevenLabsRealtimeTranscriptionProvider({
+  createFiniteRealtimeTranscriptionSession,
   createRealtimeTranscriptionWebSocketSession,
   isProviderAuthProfileConfiguredAsync: async (lookup) => (await savedKey(lookup)) !== undefined,
   resolveProviderAuthProfileApiKey: savedKey,
