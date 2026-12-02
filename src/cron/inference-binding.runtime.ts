@@ -293,9 +293,10 @@ export async function captureCronInferenceBinding(params: {
 }
 
 /**
- * Reacquire the same owner, including its live revocation and replacement checks. Returns
- * nothing when the recorded account was removed, signed out or signed in again: the run then
- * selects its account the way a chat turn does. Other refusals, such as a state database
+ * Reacquire the recorded account's current owner, including its live revocation checks. A
+ * profile signed in again keeps the job: its new authorization serves the run. Returns nothing
+ * when the profile is gone (removed, signed out, or expired with nothing to refresh): the run
+ * then selects its account the way a chat turn does. Other refusals, such as a state database
  * lifecycle change, can pass at the next occurrence and are thrown.
  */
 export async function acquireCronInferenceAuthorization(params: {
@@ -311,10 +312,6 @@ export async function acquireCronInferenceAuthorization(params: {
       cfg: params.cfg,
       assertCurrent() {},
     });
-    if (authority.authorizationId !== params.binding.authorizationId) {
-      authority.dispose();
-      return undefined;
-    }
     authority.assertCurrent();
     return authority;
   } catch (error) {

@@ -337,7 +337,7 @@ it("recovers only an old upgrade's path-bound jobs, without rerunning or reenabl
     expect(broken).not.toEqual(current);
     const store = state.statePath("cron", "jobs.json");
     const job = { ...legacyJob("missed"), enabled: false, inferenceBinding: broken };
-    // The stale authorization no longer pins the run; its provider selects live.
+    // The account still exists, so the run stays on it under its current authorization.
     const stale = await prepareCronRunInference({
       job,
       cfg,
@@ -345,7 +345,7 @@ it("recovers only an old upgrade's path-bound jobs, without rerunning or reenabl
       binding: broken,
     });
     try {
-      expect(stale?.runParams("openai")).toMatchObject({ scheduledLiveProviderAuth: true });
+      expect(stale?.runParams("openai")).toMatchObject({ authProfileId: profileId });
     } finally {
       stale?.dispose();
     }

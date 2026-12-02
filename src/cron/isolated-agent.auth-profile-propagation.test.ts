@@ -1060,13 +1060,9 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     },
   );
 
-  it.each([
-    ["embedded", "removed"],
-    ["embedded", "signed in again"],
-    ["cli", "removed"],
-  ] as const)(
-    "runs a %s job whose recorded account was %s on the account a chat turn selects",
-    async (route, change) => {
+  it.each(["embedded", "cli"] as const)(
+    "runs a %s job whose recorded account was removed on the account a chat turn selects",
+    async (route) => {
       const cfg =
         route === "cli" ? await claudeCliConfig() : await embeddedAnthropicConfig(claudeToken());
       const binding = await capture(cfg);
@@ -1074,9 +1070,6 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
         profileIds: [claudeProfile],
         agentDir: state.agentDir(),
       });
-      if (change === "signed in again") {
-        await saveProfiles({ [claudeProfile]: claudeToken() });
-      }
       clearRuntimeAuthProfileStoreSnapshots();
       h.runEmbeddedAgentMock.mockResolvedValue({
         payloads: [{ text: "ok" }],
