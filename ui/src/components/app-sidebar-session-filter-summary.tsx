@@ -1,4 +1,4 @@
-import { createMemo, lazy, Show } from "solid-js";
+import { createMemo, createSignal, lazy, onSettled, Show } from "solid-js";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
 import { sessionParticipantIdentityKey } from "../lib/chat/sender-label.ts";
@@ -6,13 +6,91 @@ import { getLocale, t } from "../lib/reactive/i18n.ts";
 import { SidebarPanelFilter } from "./app-sidebar-panel-headers.tsx";
 import { SidebarNewSessionAction } from "./app-sidebar-render.tsx";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
+import {
+  pickerKeyboardIntent,
+  pickerTriggerAttributes,
+  PickerTriggerContent,
+} from "./select-picker-trigger.tsx";
+import type { PickerOpenIntent, PickerOption, PickerParams } from "./select-picker-types.ts";
 import { SidebarViewBoundary } from "./sidebar-view-boundary.tsx";
 import { InlineAlert } from "./solid/inline-alert.tsx";
 import { renderSessionOwnerAvatar } from "./solid/session-presentation.tsx";
 
-/** The Sessions title owns the sidebar owner choice. */
 const OwnerPicker = lazy(() => import("./solid/select-picker.tsx"), { export: "Picker" });
 
+function OwnerFilterControl(props: { params: PickerParams<PickerOption> }) {
+  const [interactive, setInteractive] = createSignal(false);
+  const selected = () => props.params.options.find((option) => option.value === props.params.value);
+  let opening: HTMLButtonElement | undefined;
+  let intent: PickerOpenIntent = {};
+  onSettled(() => {
+    // An unavailable menu must not replace the Sessions header before it is opened.
+    void OwnerPicker.preload().catch(() => {});
+  });
+  function activate(button: HTMLButtonElement, next: PickerOpenIntent = {}) {
+    if (opening === button) {
+      if (next.query) intent.query = (intent.query ?? "") + next.query;
+      return;
+    }
+    opening = button;
+    intent = next;
+    const mount = () => {
+      if (opening === button && button.isConnected) {
+        setInteractive(true);
+      }
+    };
+    void OwnerPicker.preload().then(mount, mount);
+  }
+  return (
+    <Show
+      when={interactive()}
+      fallback={
+        <span
+          data-chat-autotype-exempt
+          class={[
+            "settings-select picker-select sidebar-session-owner-filter",
+            { "picker-select--sheet": props.params.sheet },
+          ]}
+        >
+          <PickerTriggerContent
+            params={props.params}
+            selected={selected}
+            attributes={() => ({
+              ...pickerTriggerAttributes(props.params, selected()),
+              onClick: (event) => activate(event.currentTarget),
+              onBlur: () => (opening = undefined),
+              onKeyDown: (event) => {
+                if (event.key === "Escape") {
+                  opening = undefined;
+                  return;
+                }
+                const next = pickerKeyboardIntent(event);
+                if (next) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  activate(event.currentTarget, next);
+                }
+              },
+            })}
+          />
+        </span>
+      }
+    >
+      <SidebarViewBoundary>
+        <OwnerPicker
+          {...props.params}
+          class="sidebar-session-owner-filter"
+          focusRef={({ trigger, open }) => {
+            trigger.focus({ preventScroll: true });
+            open(intent);
+          }}
+        />
+      </SidebarViewBoundary>
+    </Show>
+  );
+}
+
+/** The Sessions title owns the sidebar owner choice. */
 function SidebarOwnerPicker(props: { host: SessionListHost }) {
   const owners = createMemo(() => {
     // The row projection resolves the owner facet before its visibility is read.
@@ -65,7 +143,6 @@ function SidebarOwnerPicker(props: { host: SessionListHost }) {
         ],
         params: {
           id: "sidebar-session-owner-title",
-          class: "sidebar-session-owner-filter",
           label: t("sessionsView.owners"),
           value: props.host.sessionInvolvingMeFilterActive
             ? "involving-me"
@@ -100,9 +177,7 @@ function SidebarOwnerPicker(props: { host: SessionListHost }) {
       when={owners().length > 0 || ownerId() !== null || props.host.sessionInvolvingMeFilterActive}
       fallback={<span class="sidebar-panel-header__title">{t("chat.sidebar.threads")}</span>}
     >
-      <SidebarViewBoundary fallback={<span class="sidebar-panel-header__title">{label()}</span>}>
-        <OwnerPicker {...picker().params} />
-      </SidebarViewBoundary>
+      <OwnerFilterControl params={picker().params} />
     </Show>
   );
 }

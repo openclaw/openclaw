@@ -271,7 +271,16 @@ export function createSidebarNarrationSubscriptions(onRelease: (key: string) => 
     return null;
   }
 
-  return { sync, disconnect, matchingDesiredKey, hasKey: (key: string) => desiredKeys.has(key) };
+  return {
+    sync,
+    disconnect,
+    matchingDesiredKey,
+    hasKey: (key: string) => desiredKeys.has(key),
+    matchesInput: (input: SidebarNarrationSyncInput) =>
+      currentSource === input.source &&
+      currentConnectionIdentity === input.connectionIdentity &&
+      currentAgentId === normalizeAgentId(input.agentId),
+  };
 }
 
 export type SidebarNarrationSubscriptions = ReturnType<typeof createSidebarNarrationSubscriptions>;

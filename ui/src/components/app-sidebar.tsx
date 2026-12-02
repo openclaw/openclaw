@@ -245,12 +245,11 @@ function AppSidebarContent(
     const loaded = createMemo(owner.narrationLoader.load, { loadingValue: null });
     return loaded;
   });
-  const narrationProjection = createMemo(() => {
-    const source = narration()?.();
-    return source ? projectOwner(source, (current) => current.read()) : null;
-  });
+  const narrationProjection = projectOwner(owner.narrationLoader.state, (current) =>
+    current.read(),
+  );
   const narrationState = createParkedProjection(
-    () => narrationProjection()?.read(),
+    () => narrationProjection.read(),
     () => {
       projection.revision();
       // Preserve live narration for reactivation without preparing hidden previews.

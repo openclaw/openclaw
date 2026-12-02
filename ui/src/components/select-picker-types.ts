@@ -12,8 +12,10 @@ export type PickerOption = {
 };
 
 export type PickerGroup = { id: string; label: string; leading?: JSX.Element };
+export type PickerOpenIntent = { keyboard?: boolean; last?: boolean; query?: string };
 export type PickerFocusHandle = {
   trigger: HTMLButtonElement;
+  open(intent: PickerOpenIntent): void;
   elements(): readonly HTMLElement[];
 };
 export type PickerParams<Option extends PickerOption> = {
