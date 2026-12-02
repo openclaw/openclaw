@@ -293,23 +293,23 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertTrue(waiting.waitForNonExistence(timeout: 5))
     }
 
-    func testFinishedTurnShowsWaitingHelperAndOpensItsSession() throws {
-        self.launchApp(
-            for: Self.chatScreenshotTarget,
-            additionalArguments: ["--openclaw-subagent-wait-fixture"])
-        let app = try XCTUnwrap(self.app)
-        XCTAssertTrue(app.otherElements["chat-composer-surface"].waitForExistence(timeout: 8))
-        let waiting = app.staticTexts["Waiting on subagents"]
-        let isWaiting = waiting.waitForExistence(timeout: 5)
-        self.attachScreenshot(named: "subagent-wait-parent")
-        XCTAssertTrue(isWaiting, "Finished turn has no Waiting on subagents line")
-        let child = app.buttons["chat-subagent-wait-child"]
-        XCTAssertTrue(child.exists)
-        XCTAssertEqual(child.label, "Project helper")
-        child.tap()
-        XCTAssertTrue(waiting.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["OPENCLAW_HELPER_SESSION"].waitForExistence(timeout: 5))
-        self.attachScreenshot(named: "subagent-wait-child")
+    func testIdleParentShowsRunningSubagentOnlyAboveComposer() throws {
+        for appearance in ["light", "dark"] {
+            self.launchApp(for: Self.chatScreenshotTarget, appearance: appearance, additionalArguments: [
+                "--openclaw-reset-onboarding", "--openclaw-activity-fixture",
+                "--openclaw-activity-fixture-status-marks", "--openclaw-activity-fixture-working", "1",
+            ])
+            let app = try XCTUnwrap(self.app)
+            let subagents = app.buttons["chat-activity-pill-subagents"]
+            XCTAssertTrue(subagents.waitForExistence(timeout: 8))
+            XCTAssertFalse(app.buttons["Stop response"].exists)
+            self.attachScreenshot(named: "idle-parent-subagent-" + appearance)
+            XCTAssertFalse(app.staticTexts["Waiting on subagents"].exists)
+            XCTAssertFalse(app.buttons["chat-subagent-wait-child"].exists)
+            subagents.tap()
+            XCTAssertTrue(app.buttons["chat-activity-child-agent:main:subagent:activity-working-0"]
+                .waitForExistence(timeout: 5))
+        }
     }
 
     func testAssistantRepliesNameTheSpeakerWhenTheAvatarIsHidden() throws {
