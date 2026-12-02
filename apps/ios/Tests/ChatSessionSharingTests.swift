@@ -56,4 +56,12 @@ final class ChatSessionSharingTests: XCTestCase {
             canArchive: false, canShare: true)
         XCTAssertEqual(draft.first, [.newChat])
     }
+
+    func testChangingAccessNeverOffersRemoval() throws {
+        let model = try self.model()
+        defer { model.detachTransport() }
+        // The levels a person may be given are the only choices; removal is not one of them.
+        XCTAssertFalse(model.sessionAccessOptions(for: "obviyus").contains(.owner))
+        XCTAssertEqual(Set(model.sessionAccessOptions(for: "sam").map(\.rawValue)), ["read", "suggest", "send"])
+    }
 }

@@ -18,6 +18,7 @@ extension LocalFixtureChatStore {
             "users.mentionable": Self.mentionable,
             "session.members.listEvidence": { _ in Data(Self.sharedChatMembers.utf8) },
             "session.members.add": Self.memberChange,
+            "session.members.setAccess": Self.memberChange,
         ]
     }
 
