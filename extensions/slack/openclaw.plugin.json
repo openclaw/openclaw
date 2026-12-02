@@ -41,6 +41,7 @@
         "panel": "detail",
         "channelId": "slack"
       }
-    ]
+    ],
+    "navigationIcon": "assets/navigation-icon.svg"
   }
 }
