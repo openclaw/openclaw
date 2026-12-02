@@ -44,7 +44,10 @@ import {
   withoutAgentToolUsage,
 } from "./openclaw-agent-tool-usage-schema.js";
 import { withoutTrajectoryPayloadColumns } from "./openclaw-agent-trajectory-storage-migration.js";
-import { AGENT_ARCHIVE_UNDO_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
+import {
+  AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
+  AGENT_TRANSCRIPT_METADATA_INDEX_SCHEMA_VERSION,
+} from "./openclaw-schema-versions.js";
 
 // Schema 21–24 kept every raw writer observable through this required trigger group.
 export const LEGACY_ENTRY_VALIDITY_TRIGGERS_SQL = `
@@ -348,12 +351,15 @@ const AGENT_SCHEMA_BEFORE_CREATION_OPERATIONS = withoutAgentCreationOperations(
   AGENT_SCHEMA_BEFORE_ACTIVE_EVENT_FACTS,
 );
 
-// Same-version schema-39 additions must not rewrite earlier admission contracts.
+const TRANSCRIPT_METADATA_INDEX_SQL =
+  /\n-- Metadata-only transcript reads[\s\S]*?CREATE INDEX IF NOT EXISTS idx_agent_transcript_events_session_metadata\b[^;]*;\n/u;
+
+// Same-version additive indexes must not rewrite earlier admission contracts.
 const AGENT_SCHEMA_BEFORE_SESSION_DELETION_INDEXES =
   AGENT_SCHEMA_BEFORE_CREATION_OPERATIONS.replace(
     /\nCREATE INDEX IF NOT EXISTS idx_agent_(?:session_input_completions_session_key|conversation_deliveries_source_session)\b[^;]*;\n/gu,
     "",
-  );
+  ).replace(TRANSCRIPT_METADATA_INDEX_SQL, "");
 
 /** Compare historical migration targets against only the representation they support. */
 export function getOpenClawAgentMigrationSchema(targetVersion: number): string {
@@ -417,11 +423,16 @@ export function getOpenClawAgentMigrationSchema(targetVersion: number): string {
     targetVersion < AGENT_STORAGE_SCHEMA_VERSION
       ? withLegacyAgentStorageSchema(sessionSchemaSql, targetVersion)
       : sessionSchemaSql;
-  return targetVersion < 18
-    ? withLegacySessionParticipantsSchema(targetSchemaSql)
-    : targetVersion < CANONICAL_SESSION_VALIDATION_SCHEMA_VERSION
-      ? withoutCanonicalSessionValidationSchema(targetSchemaSql)
+  // Same-version schema-45 addition: older stores do not have event_utf8_bytes.
+  const transcriptMetadataIndexSchemaSql =
+    targetVersion < AGENT_TRANSCRIPT_METADATA_INDEX_SCHEMA_VERSION
+      ? targetSchemaSql.replace(TRANSCRIPT_METADATA_INDEX_SQL, "")
       : targetSchemaSql;
+  return targetVersion < 18
+    ? withLegacySessionParticipantsSchema(transcriptMetadataIndexSchemaSql)
+    : targetVersion < CANONICAL_SESSION_VALIDATION_SCHEMA_VERSION
+      ? withoutCanonicalSessionValidationSchema(transcriptMetadataIndexSchemaSql)
+      : transcriptMetadataIndexSchemaSql;
 }
 
 export const OPENCLAW_AGENT_BOARD_SCHEMA_SQL = extractSqliteTableSchema(

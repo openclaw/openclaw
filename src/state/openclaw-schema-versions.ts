@@ -5,6 +5,8 @@ export const AGENT_TOOL_USAGE_SCHEMA_VERSION = 42;
 export const AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION = 43;
 export const AGENT_MEMBER_ACCESS_SCHEMA_VERSION = 44;
 export const AGENT_ARCHIVE_UNDO_SCHEMA_VERSION = 45;
+// Same-version additive index; older stores lack the coalesced transcript read-byte expression.
+export const AGENT_TRANSCRIPT_METADATA_INDEX_SCHEMA_VERSION = 45;
 
 // v45 reserves a private archive occurrence marker without inferring authority for existing rows.
 // v44 stores optional per-session invitation levels.
