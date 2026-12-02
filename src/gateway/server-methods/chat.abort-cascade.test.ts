@@ -39,6 +39,7 @@ import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { stopWorkStartedBy } from "../chat-abort-stop-work.js";
+import { loadSessionEntryAsync } from "../session-entry-load.test-support.js";
 import { createWorkerInferenceCancellationService } from "../worker-environments/inference-control.test-helpers.js";
 import { handleChatAbortRequestWithLifecycle } from "./chat-abort-handler.js";
 import * as transcriptInject from "./chat-transcript-inject.js";
@@ -565,10 +566,11 @@ describe("descendant cascade ownership", () => {
 
   it("keeps foreign, protected, and side-run native work during session-wide Stop", async () => {
     const sessionKey = "agent:main:main";
-    const storePath = await writeSession(sessionKey, "main-session");
+    await writeSession(sessionKey, "main-session");
+    const session = await loadSessionEntryAsync(sessionKey);
     const identity: ExecRequestIdentity = {
       ...mainIdentity,
-      storePath,
+      storePath: expectDefined(session.readSource, "native request store").path,
       ownerConnId: "request-owner",
     };
     const requests = requestIdentities(identity, {
