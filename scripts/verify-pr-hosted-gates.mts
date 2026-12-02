@@ -13,6 +13,7 @@ import {
   stringFlag,
 } from "./lib/arg-utils.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
+import { loadHostedWorkflowRunsFromChecks } from "./lib/hosted-workflow-discovery.mts";
 import { execGhApiRead, execGhRead, plainGhEnv } from "./lib/plain-gh.mjs";
 
 const SCHEDULED_HOSTED_WORKFLOW_PATHS = new Map([
@@ -1136,7 +1137,42 @@ export function main(argv = process.argv.slice(2), observation?: unknown) {
   }
   // Paths, membership and patch IDs share one snapshot; a newer API base may not exist locally.
   const changedPaths = loadPullRequestChangedPaths(args.mainSha, headSha);
-  const workflowRuns = loadWorkflowRuns(args.repo, args.sha, args.recentSha, headBranch);
+  const workflowRunsById = new Map(
+    loadWorkflowRuns(args.repo, args.sha, args.recentSha, headBranch).map((run) => [run.id, run]),
+  );
+  // Lists can omit a completed run. Read every hinted outcome before selection,
+  // including newer failures and reruns that must defeat older successful proof.
+  const discoveredRuns = args.changelogOnly
+    ? []
+    : loadHostedWorkflowRunsFromChecks(
+        {
+          repo: args.repo,
+          sha: args.sha,
+          pr: args.pr,
+          headBranch,
+          headRepository,
+          workflows: new Map([
+            [CI_WORKFLOW_PATH, "CI"],
+            ...[...SCHEDULED_HOSTED_WORKFLOW_PATHS].map(
+              ([name, workflowPath]) => [workflowPath, name] as const,
+            ),
+          ]),
+        },
+        (endpoint) =>
+          JSON.parse(
+            stripAnsi(
+              execGhApiRead(endpoint, {
+                encoding: "utf8",
+                stdio: ["ignore", "pipe", "pipe"],
+              }),
+            ),
+          ),
+      );
+  for (const run of discoveredRuns) {
+    const normalized = toWorkflowRun(run);
+    workflowRunsById.set(normalized.id, normalized);
+  }
+  const workflowRuns = [...workflowRunsById.values()];
   const evidence = collectHostedGateEvidence({
     sha: args.sha,
     mainSha: args.mainSha,
