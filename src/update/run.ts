@@ -13,7 +13,7 @@ import {
 } from "../cli/update-cli/shared.js";
 import type { PostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
@@ -93,6 +93,7 @@ export async function prepareUpdate(params: {
 }): Promise<UpdateRunOutcome> {
   const timeoutMs = params.timeoutMs ?? PREPARE_DEADLINE_MS;
   const deadline = Date.now() + timeoutMs;
+  const remainingMs = () => Math.max(1, deadline - Date.now());
   const env = params.env ?? process.env;
   const prefix = resolvePrefix(env);
   const node = params.node ?? process.execPath;
@@ -106,7 +107,7 @@ export async function prepareUpdate(params: {
       node,
       env,
       channel: params.channel,
-      timeoutMs: Math.max(1, deadline - Date.now()),
+      timeoutMs: remainingMs(),
       acceptCapabilities: params.acceptCapabilities,
     });
     await recordUpdateRunStepAsync(params.runId, step, { env });
@@ -205,7 +206,7 @@ export async function prepareUpdate(params: {
         }
       }
       const missingGit = await describeUnavailableMacosSystemGit(runCommandWithTimeout, {
-        timeoutMs: Math.min(10_000, Math.max(1, deadline - Date.now())),
+        timeoutMs: Math.min(10_000, remainingMs()),
       });
       const install = missingGit
         ? ({ kind: "package" } as const)
@@ -224,7 +225,7 @@ export async function prepareUpdate(params: {
         const ownership = {
           root: runningRoot,
           installKind: install.kind,
-          timeoutMs: Math.max(1, deadline - Date.now()),
+          timeoutMs: remainingMs(),
         };
         await assertGlobalUpdateOwner(ownership);
         if (missingGit) {
@@ -249,7 +250,7 @@ export async function prepareUpdate(params: {
           checkout: gitCheckout,
           tag: params.tag,
           sha: params.sha,
-          timeoutMs: Math.max(1, deadline - Date.now()),
+          timeoutMs: remainingMs(),
           staging: staging.path,
           onReplaySkipped: async (detail) => {
             await recordUpdateRunStepAsync(
@@ -291,26 +292,18 @@ export async function prepareUpdate(params: {
       }
       // The serving build decides, not the checkout HEAD: a pull without a rebuild still runs the
       // old code. An unknown build commit prepares a release.
-      if (
-        target.kind === "git" &&
-        (await gitTargetIsCurrent(target, serving.sha, Math.max(1, deadline - Date.now())))
-      ) {
+      if (target.kind === "git" && (await gitTargetIsCurrent(target, serving.sha, remainingMs()))) {
         return await current(target.version);
       }
       // System-level services can keep their definition: both package entry points already
       // forward through this marker. Refuse an unwritable global package before preparing.
-      if (
-        install.kind === "package" &&
-        !runningRoot.startsWith(path.join(prefix, "releases") + path.sep)
-      ) {
+      const releases = path.join(prefix, "releases");
+      const globalPackage =
+        install.kind === "package" && !runningRoot.startsWith(releases + path.sep);
+      if (globalPackage) {
         const marker = path.join(runningRoot, ".openclaw-launcher");
         try {
-          const exists = await fs.stat(marker).catch((error: unknown) => {
-            if (!hasErrnoCode(error, "ENOENT")) {
-              throw error;
-            }
-            return null;
-          });
+          const exists = await fs.stat(marker).catch(ignoreMissingPath);
           await fs.access(exists ? marker : runningRoot, fsConstants.W_OK);
         } catch {
           return await fail(
@@ -321,19 +314,8 @@ export async function prepareUpdate(params: {
       }
       const releaseAwareGit =
         target.kind !== "git" ||
-        (await gitTargetSupportsReleaseUpdates(
-          target.checkout,
-          target.sha,
-          Math.max(1, deadline - Date.now()),
-        ));
-      const checked = await preflight({
-        kind: install.kind,
-        target,
-        runningRoot,
-        prefix,
-        node,
-        env,
-      });
+        (await gitTargetSupportsReleaseUpdates(target.checkout, target.sha, remainingMs()));
+      const checked = await preflight({ target, runningRoot, prefix, node, env });
       if (!checked.ok) {
         return await fail(checked.reason, checked.message);
       }
@@ -363,7 +345,7 @@ export async function prepareUpdate(params: {
               replayedRoot: target.replayedRoot,
               staging: staging.path,
               node,
-              timeoutMs: Math.max(1, deadline - Date.now()),
+              timeoutMs: remainingMs(),
               onStep,
             })
           : await preparePackage({
@@ -375,7 +357,7 @@ export async function prepareUpdate(params: {
                   ? resolveNpmCommand([])
                   : [npmBesideNode(node)],
               node,
-              timeoutMs: Math.max(1, deadline - Date.now()),
+              timeoutMs: remainingMs(),
               env,
               onStep,
             });
@@ -475,10 +457,7 @@ export async function prepareUpdate(params: {
         }
         previous = await fs.readlink(slot);
       }
-      if (
-        install.kind === "package" &&
-        !runningRoot.startsWith(path.join(prefix, "releases") + path.sep)
-      ) {
+      if (globalPackage) {
         const warnings: string[] = [];
         await stageReleaseService({
           runningRoot,
@@ -512,7 +491,7 @@ export async function prepareUpdate(params: {
             node,
             env,
             channel: params.channel,
-            timeoutMs: Math.max(1, deadline - Date.now()),
+            timeoutMs: remainingMs(),
             acceptCapabilities: params.acceptCapabilities,
           });
           await recordUpdateRunStepAsync(params.runId, step, { env });

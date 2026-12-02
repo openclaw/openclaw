@@ -193,6 +193,27 @@ it.each([
   });
 });
 
+it("prices the discovered Ergo routes separately and inherits their text and reasoning limits", async () => {
+  const id = "amazon.ergo-1.0";
+  const models = await discoverFixture(
+    [foundation(id, { modelName: "Ergo-1.0", inferenceTypesSupported: ["INFERENCE_PROFILE"] })],
+    [profile(`global.${id}`, [id]), profile(`us.${id}`, [id])],
+  );
+  expect(models.map((model) => model.id)).toEqual([`global.${id}`, `us.${id}`]);
+  for (const [route, cost] of [
+    ["global", { input: 1, output: 3, cacheRead: 0.03, cacheWrite: 1.25 }],
+    ["us", { input: 1.1, output: 3.3, cacheRead: 0.033, cacheWrite: 1.375 }],
+  ] as const) {
+    expectModel(models, `${route}.${id}`, {
+      input: ["text"],
+      reasoning: true,
+      contextWindow: 1_048_568,
+      maxTokens: 131_072,
+      cost,
+    });
+  }
+});
+
 it("skips Mythos Preview inference profiles because Mantle owns that route", async () => {
   const models = await discoverFixture(
     [],

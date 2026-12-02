@@ -4047,7 +4047,7 @@ server.listen(0, "127.0.0.1", () => {
     }
   });
 
-  it("retains and publishes source workers from hosted cache warming", () => {
+  it("retains and publishes full and runtime source workers from hosted cache warming", () => {
     const steps = readWorkflow(".github/workflows/vitest-cache-warm.yml").jobs.warm
       .steps as WorkflowStep[];
     const setup = requiredWorkflowStep(steps, "Setup Node environment");
@@ -4058,6 +4058,53 @@ server.listen(0, "127.0.0.1", () => {
     expect(steps.indexOf(save)).toBeGreaterThan(steps.indexOf(warm));
     expect(save.uses).toBe(CACHE_SAVE_V5);
     expect(save.with).toEqual(requiredWorkflowStep(steps, "Save compiled Vitest workers").with);
+    const prepareRuntime = requiredWorkflowStep(
+      steps,
+      "Prepare hosted runtime compiled Vitest workers",
+    );
+    const saveRuntime = requiredWorkflowStep(steps, "Save hosted runtime compiled Vitest workers");
+    expect(steps.indexOf(prepareRuntime)).toBeGreaterThan(steps.indexOf(warm));
+    expect(steps.indexOf(saveRuntime)).toBeGreaterThan(steps.indexOf(prepareRuntime));
+    expect(prepareRuntime.env).toEqual({
+      NODE_OPTIONS: "--max-old-space-size=8192",
+      OPENCLAW_VITEST_WORKER_CACHE: "1",
+    });
+    expect(prepareRuntime.run).toContain("await prepareVitestWorkerCache('runtime')");
+    expect(saveRuntime.uses).toBe(CACHE_SAVE_V5);
+    expect(saveRuntime.with).toEqual(
+      requiredWorkflowStep(steps, "Save runtime compiled Vitest workers").with,
+    );
+    for (const [platform, mode, outcome, prepared, prefix, shouldPrepare, shouldSave] of [
+      ["linux-hosted", "read-write", "success", "success", "worker-prefix", true, true],
+      ["linux", "read-write", "success", "success", "worker-prefix", false, false],
+      ["linux-hosted", "read-only", "success", "success", "worker-prefix", false, false],
+      ["linux-hosted", "read-write", "failure", "success", "worker-prefix", false, false],
+      ["linux-hosted", "read-write", "success", "failure", "worker-prefix", true, false],
+      ["linux-hosted", "read-write", "success", "success", "", false, false],
+    ] as const) {
+      const context = {
+        matrix: { platform },
+        steps: {
+          "setup-node-env": {
+            outputs: { "cache-mode": mode, "vitest-worker-cache-prefix": prefix },
+          },
+          "warm-caches": { outputs: {}, outcome },
+          "hosted-runtime-workers": { outputs: {}, outcome: prepared },
+        },
+      };
+      expect(
+        evaluateWorkflowExpression(
+          expectDefined(saveRuntime.if, "runtime worker publication"),
+          context,
+        ),
+      ).toBe(shouldSave);
+      expect(
+        evaluateWorkflowExpression(
+          expectDefined(prepareRuntime.if, "runtime worker preparation"),
+          context,
+        ),
+      ).toBe(shouldPrepare);
+    }
     for (const [platform, mode, outcome, expected] of [
       ["linux-hosted", "read-write", "success", true],
       ["linux", "read-write", "success", false],

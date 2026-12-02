@@ -9,6 +9,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import * as diagnostics from "../../infra/diagnostic-events.js";
 import * as gitWorker from "../../infra/git-worker.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import {
@@ -392,7 +393,18 @@ describe("managed worktree cap eviction", () => {
     await fs.writeFile(path.join(first.path, "settings.local"), "unique synthetic source bytes\n");
     await fs.writeFile(path.join(first.path, "README.md"), "unsaved source edit\n");
     const original = registry(first.id);
+    const emitPhase = vi.fn();
+    vi.spyOn(diagnostics, "createQueuedDiagnosticPhaseEmitter").mockReturnValue(emitPhase);
     await expect(create("copy", first.path)).rejects.toThrow(/cap 1.*live owners/);
+    expect(emitPhase).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "worktree.preparation",
+        details: expect.objectContaining({
+          errorPhase: "capacityReclamation",
+          capacityReclamation: expect.any(Number),
+        }),
+      }),
+    );
     expect(registry(first.id)).toEqual(original);
     expect(await read(first.path)).toBe("unsaved source edit\n");
     expect(await read(first.path, "settings.local")).toBe("unique synthetic source bytes\n");

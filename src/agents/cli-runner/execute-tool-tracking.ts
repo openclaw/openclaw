@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { getInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import {
   beginMcpLoopbackToolCallCapture,
@@ -41,6 +40,7 @@ import {
   extractToolResultMediaArtifact,
   filterToolResultMediaUrls,
 } from "../embedded-agent-tool-media.js";
+import type { McpConnectAction } from "../mcp-connect-action.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { readToolResultDetails } from "../tool-result-error.js";
 import { closeCliLiveSession } from "./cli-live-session-registry.js";
@@ -49,6 +49,7 @@ import {
   projectCliMessagingDeliveryEvidence,
 } from "./delivery-evidence.js";
 import * as Deadline from "./execute-ask-user-deadline.js";
+import { matchesCliLoopbackCall } from "./execute-ask-user-deadline.js";
 import {
   appendUniqueCliMessagingEvidence,
   recordCliMessagingTarget,
@@ -119,13 +120,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   let toolAudioAsVoice = false;
   let toolTrustedLocalMedia = false;
   const acceptedSessionSpawns: AcceptedSessionSpawn[] = [];
-  const matchesCliLoopbackCall = (
-    toolName: string,
-    toolArgs: Record<string, unknown>,
-    call: McpLoopbackToolCallStart,
-  ) =>
-    stripOpenClawMcpToolPrefix(toolName) === call.toolName &&
-    isDeepStrictEqual(toolArgs, call.args);
+  let latestMcpConnectAction: McpConnectAction | undefined;
   const markCliLoopbackCallsAmbiguous = (
     calls: CliLoopbackCall[],
     activeEntries = Array.from(activeCliTools.entries()).filter(
@@ -448,10 +443,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         if (candidates.length === 1 && candidates[0]) {
           const candidate = candidates[0];
           candidate.outcome = terminalOutcome;
-          candidate.browserTab =
-            !candidate.ambiguous && toolName === "browser" && call.outcome === "completed"
-              ? readToolResultDetails(call.result)?.browserTab
-              : undefined;
+          Deadline.recordCliLoopbackPresentation(candidate, toolName, call);
         } else if (candidates.length > 1) {
           markCliLoopbackCallsAmbiguous(candidates);
         }
@@ -471,6 +463,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         const candidate = candidates.length === 1 ? candidates[0] : undefined;
         const isLatestToolResult = observeToolResult(candidate, candidate?.boundToolCallId);
         yieldTurnEnd.observe(toolName, call);
+        latestMcpConnectAction = Deadline.readCliCallMcpConnect(call) ?? latestMcpConnectAction;
         if (isMessagingToolDeliveryAction(toolName, call.args)) {
           commitMessagingToolResult({
             toolName,
@@ -709,10 +702,11 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     handleCliToolUseStart,
     handleCliToolResult,
     resolveCliLoopbackTerminalOutcome,
-    resolveCliLoopbackBrowserTab(toolCallId: string): unknown {
+    /** The loopback call behind a CLI tool result, when correlation is unambiguous. */
+    resolveCliLoopbackCall(toolCallId: string): Deadline.CliLoopbackCall | undefined {
       const activeTool = activeCliTools.get(toolCallId);
       const call = activeTool?.loopbackCall;
-      return activeTool?.loopbackAmbiguous || call?.ambiguous ? undefined : call?.browserTab;
+      return activeTool?.loopbackAmbiguous || call?.ambiguous ? undefined : call;
     },
     finishDeliveryTracking,
     finalizeCapture,
@@ -734,6 +728,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         ...(current.acceptedSessionSpawns.length > 0
           ? { acceptedSessionSpawns: current.acceptedSessionSpawns.slice() }
           : {}),
+        ...(latestMcpConnectAction ? { latestMcpConnectAction } : {}),
       };
     },
     attachDeliveryEvidence(error: unknown) {

@@ -136,12 +136,13 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
         return OpenClawChildStopAction(target: target) { try await self.store.stopChild(target) }
     }
 
-    func pullRequestOverview(url: String, sessionKey _: String) async throws -> Data? {
+    func pullRequestOverview(url: String, sessionKey _: String, refresh _: Bool) async throws -> Data? {
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
         guard ActivityPillsFixture.isEnabled, let i = args.firstIndex(of: "--pr-reader-fixtures"), i + 1 < args.count,
               let docs = try JSONSerialization.jsonObject(with: Data(args[i + 1].utf8)) as? [[String: Any]],
               let doc = docs.first(where: { $0["url"] as? String == url }) else { return nil }
+        if ActivityPillsFixture.holdsReads { try await Task.sleep(for: .seconds(3)) }
         return try JSONSerialization.data(withJSONObject: doc)
         #else
         return nil
@@ -208,7 +209,7 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
                 stopped: state.stopped,
                 liveText: state.liveText) { return child }
         } else if let child = try await ActivityPillsFixture.history(sessionKey: sessionKey) { return child }
-        return try await self.store.history(sessionKey: sessionKey)
+        return try await self.store.historyWithParticipation(sessionKey: sessionKey)
     }
 
     func watchSessionPullRequests(sessionKeys: [String]) async throws -> Bool? {
@@ -224,43 +225,6 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
                     : ActivityPillsFixture.pullRequests()])))
         }
         return true
-    }
-
-    func gatewayAdvertisesMethod(_ method: String) async -> Bool? {
-        guard ScreenshotFixtureMode.progressCardEnabled || ActivityPillsFixture.isEnabled,
-              ["progressCard.get", "progressCard.refresh"].contains(method)
-        else { return nil }
-        return true
-    }
-
-    /// The activity fixture's agent takes its time with a refresh, so the plan's working state stays on screen.
-    func refreshProgressCard(
-        sessionKey _: String,
-        agentID _: String?,
-        idempotencyKey _: String) async throws -> OpenClawChatProgressCardRefreshResult
-    {
-        guard ActivityPillsFixture.isEnabled else { throw CancellationError() }
-        try await Task.sleep(for: .seconds(60))
-        throw CancellationError()
-    }
-
-    func fetchProgressCard(sessionKey: String, agentID _: String?) async throws -> ProgressCard? {
-        if let card = ActivityPillsFixture.progressCard(sessionKey: sessionKey) { return card }
-        guard ScreenshotFixtureMode.progressCardEnabled || ScreenshotFixtureMode.progressBarEnabled else { return nil }
-        return ProgressCard(
-            sessionkey: sessionKey,
-            revision: 1,
-            updatedat: 0,
-            markdown: ScreenshotFixtureMode.progressCardEnabled ? nil : """
-            <progress aria-label="Sample tasks · 3/5" value="3" max="5"></progress>
-
-            Now: reading the sample diff.
-            """,
-            steps: ScreenshotFixtureMode.progressCardEnabled ? [
-                ProgressCardStep(step: "Collect the sample data", status: .completed),
-                ProgressCardStep(step: "Draft the summary", status: .inProgress),
-                ProgressCardStep(step: "Share the result", status: .pending),
-            ] : [])
     }
 
     func acquireReactionsRouteLease() async -> OpenClawChatReactionsRouteLease? {
@@ -286,6 +250,19 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
                     emoji: emoji,
                     remove: remove)
             })
+    }
+
+    func acquireCollaborationRouteLease() async -> OpenClawChatCollaborationRouteLease? {
+        guard LocalFixtureChatStore.sharedChatFixture else { return nil }
+        let store = self.store
+        return OpenClawChatCollaborationRouteLease(
+            routeID: self.reactionsRouteID,
+            methods: LocalFixtureChatStore.collaborationMethods,
+            userID: "fixture-you",
+            connectionID: "fixture-conn",
+            hasMultiplePeople: !LocalFixtureChatStore.sharedChatSingleUser,
+            isCurrent: { true },
+            send: { request in try await store.collaborationResponse(request) })
     }
 
     func acquireModelSignInContext(agentID: String?) async -> OpenClawChatModelSignInContext? {
@@ -336,6 +313,9 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
                 contextWindow: 128_000,
                 supportsFastMode: true),
         ] + self.fixture.additionalModels
+        if let marks = ScreenshotFixtureMode.providerMarksModels {
+            choices += marks
+        }
         if ScreenshotFixtureMode.composerModelLayout {
             choices += [
                 OpenClawChatModelChoice(
@@ -427,6 +407,7 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
         await ActivityPillsFixture.decorate(sessions: &sessions, stoppedAt: self.store.stoppedChildAt)
         if ScreenshotFixtureMode.groupControlsEnabled { sessions += await DrawerGroupFixture.store.sessions() }
         if ScreenshotFixtureMode.sessionStatesEnabled { sessions += ScreenshotFixtureMode.sessionStateRows() }
+        if ScreenshotFixtureMode.sessionFamiliesEnabled { sessions += ScreenshotFixtureMode.sessionFamilyRows() }
         if ScreenshotFixtureMode.toolFailuresEnabled {
             sessions += ScreenshotFixtureMode.toolFailureChats.map { chat in
                 var entry = OpenClawChatSessionEntry(key: chat.key, parentSessionKey: self.fixture.sessionKey)
@@ -841,10 +822,13 @@ actor LocalFixtureChatStore {
                 self.finishExternalRunTool()
             }
         }
+        self.startSharedChatTyping()
         continuation.onTermination = { [weak self] _ in
             Task { await self?.removeEventContinuation(id) }
         }
     }
+
+    var sharedChatTypingStarted = false
 
     var importedToolRows: [AnyCodable] = []
     var toolRunReplayStarted = false
@@ -1170,6 +1154,16 @@ actor LocalFixtureChatStore {
                 ]),
             ]
         }
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-reaction-people-fixture") {
+            if message.transcriptMessageID == "screenshot-fixture-seed-0" {
+                return [.init(emoji: "👍", count: 2, identities: [casey, .init(id: "agent:main", label: "Molty")])]
+            }
+            // Casey used both emoji on the other reply.
+            return [
+                OpenClawChatReactionSummary(emoji: "🎉", count: 1, identities: [casey]),
+                OpenClawChatReactionSummary(emoji: "👀", count: 1, identities: [casey]),
+            ]
+        }
         return [OpenClawChatReactionSummary(emoji: "🎉", count: 1, identities: [casey])]
     }
 
@@ -1188,6 +1182,9 @@ actor LocalFixtureChatStore {
 
     private static func seedMessages(fixture: LocalChatFixture) -> [OpenClawChatMessage] {
         let now = Date().timeIntervalSince1970 * 1000
+        if Self.sharedChatFixture {
+            return Self.sharedChatMessages(now: now) + Self.mentionMessages(now: now)
+        }
         if ProcessInfo.processInfo.arguments.contains("--openclaw-reaction-tool-fixture") {
             return Self.reactionToolMessages(now: now)
         }
