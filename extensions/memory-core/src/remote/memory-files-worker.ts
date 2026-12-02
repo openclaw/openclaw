@@ -8,7 +8,6 @@ import { createFileWatchNotifier, root } from "openclaw/plugin-sdk/file-access-r
 import {
   buildFileEntry,
   buildMultimodalChunkForIndexing,
-  captureMemoryReadSource,
   listMemoryFiles,
   readMemoryFile,
 } from "openclaw/plugin-sdk/memory-core-host-engine-fs";
@@ -48,10 +47,7 @@ type FileCommand =
       filePath: string;
       multimodal?: Parameters<MemoryWorkspaceFiles["inspectFile"]>[2];
     }
-  | {
-      operation: "read" | "readForRecall";
-      params: Omit<Parameters<typeof readMemoryFile>[0], "workspaceDir">;
-    }
+  | { operation: "read"; params: Omit<Parameters<typeof readMemoryFile>[0], "workspaceDir"> }
   | { operation: "readForIndexing"; filePath: string }
   | {
       operation: "multimodal";
@@ -172,16 +168,6 @@ export async function serveMemoryFiles(options: {
       case "read":
         result = await readMemoryFile({ ...request.params, workspaceDir: workspace });
         break;
-      case "readForRecall": {
-        const { result: excerpt, source } = await captureMemoryReadSource(() =>
-          readMemoryFile({ ...request.params, workspaceDir: workspace }),
-        );
-        result = {
-          result: excerpt,
-          source: source && { relativePath: source.relativePath, fileHash: source.fileHash },
-        };
-        break;
-      }
       case "readForIndexing": {
         // Keep source identity attached to the opened file, including parent aliases.
         const parent = await root(path.dirname(request.filePath), {

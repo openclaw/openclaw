@@ -3,8 +3,10 @@ import { t } from "../i18n/index.ts";
 import type { ChatAttachment, ChatQueueItem } from "../lib/chat/chat-types.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
-import { sessionPlacementRecoveryExactStorageKeys } from "../lib/sessions/session-placement-recovery-storage-key.ts";
-import { listSessionPlacementRecoveryStorageKeys } from "../lib/sessions/session-placement-recovery-storage-scope.ts";
+import {
+  listSessionPlacementRecoveryStorageKeys,
+  sessionPlacementRecoveryExactStorageKeys,
+} from "../lib/sessions/session-placement-recovery-storage-key.ts";
 import type {
   SessionPlacementRecovery,
   SessionPlacementStartMode,

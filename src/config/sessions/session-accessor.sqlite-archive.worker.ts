@@ -18,6 +18,7 @@ import {
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
+import type { EngineConnection } from "../../infra/sql-connection.js";
 import { withSqliteDatabaseAdmissionExchange } from "../../infra/sqlite-database-admission.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import {
@@ -29,7 +30,6 @@ import { cancelWorkerIdleGc, scheduleWorkerIdleGc } from "../../infra/worker-idl
 import { serveWorkerMemorySamples } from "../../infra/worker-memory.js";
 import { encodeNativeWorkerFailure } from "../../infra/worker-native-error.js";
 import { routeLogsToStderr } from "../../logging/console.js";
-import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { withFreshOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly-open.js";
 import { OpenClawAgentDatabaseReadOnlyScope } from "../../state/openclaw-agent-db-readonly-scope.js";
@@ -67,8 +67,6 @@ import {
 } from "./session-accessor.sqlite-delete-snapshot.js";
 import { isRecentHistoricalSessionId } from "./session-accessor.sqlite-history-recency.js";
 import type { SqliteSessionReclamationPlan } from "./session-accessor.sqlite-lifecycle-types.js";
-import { iterateSessionColdRecords } from "./session-cold-storage-chunks.js";
-import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import type { SqliteArchiveMutationRequest } from "./session-cold-storage-worker.js";
 import { transcriptEventJsonSql } from "./transcript-payload-read.js";
 
@@ -79,32 +77,8 @@ type TranscriptArchiveDatabase = Pick<
 
 const TRANSCRIPT_ARCHIVE_WRITE_BUFFER_BYTES = 64 * 1024;
 
-function* readTranscriptArchiveRows(
-  database: Pick<OpenClawAgentDatabase, "db" | "path">,
-  sessionId: string,
-  cold: ReturnType<typeof readSessionColdTranscript> | null,
-) {
-  if (cold) {
-    for (const record of iterateSessionColdRecords(database.db, database.path, cold)) {
-      if (record.kind === "event") {
-        yield record.row;
-      }
-    }
-    return;
-  }
-  const db = getNodeSqliteKysely<TranscriptArchiveDatabase>(database.db);
-  yield* iterateSqliteQuerySync(
-    database.db,
-    db
-      .selectFrom("transcript_events")
-      .select(transcriptEventJsonSql(database.db).as("event_json"))
-      .where("session_id", "=", sessionId)
-      .orderBy("seq", "asc"),
-  );
-}
-
 function stageTranscriptArchiveContent(
-  rows: Iterable<{ event_json: string | null }>,
+  database: EngineConnection,
   sessionId: string,
   stagedPath: string,
 ): number {
@@ -121,7 +95,15 @@ function stageTranscriptArchiveContent(
     bufferedBytes = 0;
   };
   try {
-    for (const row of rows) {
+    const db = getNodeSqliteKysely<TranscriptArchiveDatabase>(database);
+    for (const row of iterateSqliteQuerySync(
+      database,
+      db
+        .selectFrom("transcript_events")
+        .select(transcriptEventJsonSql(database).as("event_json"))
+        .where("session_id", "=", sessionId)
+        .orderBy("seq", "asc"),
+    )) {
       if (typeof row.event_json !== "string") {
         throw new Error(`Invalid transcript event row for ${sessionId}`);
       }
@@ -261,14 +243,10 @@ export async function materializeTranscriptArchiveInWorker(
             if (!plan) {
               return null;
             }
-            const cold =
-              plan.snapshot.coldArchiveSha256 !== undefined
-                ? (readSessionColdTranscript(database.db, input.sessionId) ?? null)
-                : undefined;
             if (
               "snapshot" in input &&
               !sqliteSessionStateDeleteSnapshotsEqual(
-                readSessionStateDeleteSnapshot(database.db, input.sessionId, cold),
+                readSessionStateDeleteSnapshot(database.db, input.sessionId),
                 input.snapshot,
               )
             ) {
@@ -279,11 +257,7 @@ export async function materializeTranscriptArchiveInWorker(
             let rows = 0;
             if (plan.snapshot.lastSeq !== null) {
               fs.mkdirSync(input.archiveDirectory, { recursive: true, mode: 0o700 });
-              rows = stageTranscriptArchiveContent(
-                readTranscriptArchiveRows(database, input.sessionId, cold),
-                input.sessionId,
-                stagedPath,
-              );
+              rows = stageTranscriptArchiveContent(database.db, input.sessionId, stagedPath);
             }
             return { plan, rows, preparedPlan };
           },

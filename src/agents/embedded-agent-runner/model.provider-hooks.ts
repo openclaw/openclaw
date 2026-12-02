@@ -209,11 +209,7 @@ export function normalizeResolvedModel(params: {
       ? "tools"
       : undefined);
   // Capture the final route's preference once; tool construction must not reload provider policy.
-  const modelWithToolSearch = {
-    ...modelWithProviderTimeout,
-    toolSearchMode,
-    ...(providerConfig?.remote ? { remote: true as const } : {}),
-  };
+  const modelWithToolSearch = { ...modelWithProviderTimeout, toolSearchMode };
   const canonicalModelId = canonicalizeOpenAIModelId(params.provider, modelWithToolSearch.id);
   return inheritModelProviderRequestRouteFacts(
     params.model,

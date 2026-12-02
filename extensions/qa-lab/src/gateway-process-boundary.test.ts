@@ -43,10 +43,8 @@ async function fixture() {
   return { tempRoot, evidenceDir, launcherPath, create, prepare };
 }
 
-const writeJson = async (file: string, value: unknown, mode = 0o600) => {
-  await fs.writeFile(file, `${JSON.stringify(value)}\n`, { mode });
-  await fs.chmod(file, mode);
-};
+const writeJson = (file: string, value: unknown, mode?: number) =>
+  fs.writeFile(file, `${JSON.stringify(value)}\n`, { mode });
 const boundaryEnv = (evidenceDir: string) => ({
   OPENCLAW_QA_TELEGRAM_SUT_PROCESS_BOUNDARY_DIR: evidenceDir,
 });

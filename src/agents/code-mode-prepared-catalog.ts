@@ -51,17 +51,7 @@ export function getPreparedCodeModeCatalog(entries: readonly ToolSearchCatalogEn
   if (!catalog.execution) {
     // The MCP namespace and virtual files depend only on MCP descriptors. The
     // same bounded descriptor owner can retain them across unrelated tool changes.
-    const mcpEntries = entries
-      .filter((entry) => entry.source === "mcp")
-      .map(({ id, source, name, description, parameters, mcp, tool }) => ({
-        id,
-        source,
-        name,
-        description,
-        parameters,
-        mcp,
-        tool,
-      }));
+    const mcpEntries = entries.filter((entry) => entry.source === "mcp");
     let namespaceRuntime = emptyNamespaceRuntime;
     if (mcpEntries.length > 0) {
       const { descriptors } = getToolSearchCatalogDescriptors(mcpEntries);

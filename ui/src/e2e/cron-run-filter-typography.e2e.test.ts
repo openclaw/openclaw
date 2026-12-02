@@ -55,7 +55,7 @@ suite.define(() => {
             );
           }),
         ).toBe(true);
-        await header.and(page.locator(":not(:active)")).press("Space");
+        await header.press("Space");
         await note.waitFor({ state: "hidden" });
       },
     );

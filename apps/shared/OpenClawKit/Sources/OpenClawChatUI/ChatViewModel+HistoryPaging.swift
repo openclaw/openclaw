@@ -68,9 +68,7 @@ extension OpenClawChatViewModel {
             guard !Task.isCancelled, self.ownsOlderHistoryBoundary(cursor, session: session) else { return .stopped }
             self.historyOlderCursor = next
             let prepended = self.prependOlderHistory(older)
-            await self.confirmOutboxCommandsNow(
-                in: older,
-                cancelledRunIDs: payload.cancelledInputRunIDs.intersection(self.outboxMessageIDsByCommandID.keys))
+            await self.confirmOutboxCommandsNow(in: older)
             return prepended ? .prepended : (next == nil ? .stopped : .empty)
         } catch {
             guard !Task.isCancelled, self.ownsOlderHistoryBoundary(cursor, session: session) else { return .stopped }

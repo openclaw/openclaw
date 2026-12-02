@@ -83,7 +83,7 @@ afterEach(async () => {
 });
 
 describe("Code Mode MCP namespace", () => {
-  it("reuses MCP declarations across plugin and listing changes", () => {
+  it("reuses MCP declarations when unrelated plugin descriptions change", () => {
     const prepare = (pluginDescription: string, field: string) => {
       const schema = publishRuntimeToolInputSchema({
         type: "object",
@@ -111,11 +111,6 @@ describe("Code Mode MCP namespace", () => {
           })),
         ),
         namespace: getPreparedCodeModeCatalog(entries).namespaceRuntime,
-        directNamespace: getPreparedCodeModeCatalog(
-          entries.map((entry) =>
-            entry.source === "mcp" ? Object.assign({}, entry, { directVisible: true }) : entry,
-          ),
-        ).namespaceRuntime,
       };
     };
     const first = prepare("First plugin description", "query");
@@ -126,7 +121,6 @@ describe("Code Mode MCP namespace", () => {
     expect(same.tools).toBe(first.tools);
     expect(differentPlugin.namespace.apiFiles).toEqual(first.namespace.apiFiles);
     expect(differentPlugin.namespace).toBe(first.namespace);
-    expect(same.directNamespace).toBe(first.namespace);
     const header = (run: typeof first) =>
       run.namespace.apiFiles.find((file) => file.path === "mcp/fixture.d.ts")?.content;
     expect(header(refreshedMcp)).toContain("id: string");

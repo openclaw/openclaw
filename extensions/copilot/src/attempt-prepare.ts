@@ -29,7 +29,6 @@ export function prepareCopilotAttemptContext(
       ? {
           ...capabilityFreeParams,
           disableTools: true,
-          userTurnTranscriptRecorder: undefined,
           images: [],
           imageOrder: [],
           extraSystemPrompt: undefined,

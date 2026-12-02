@@ -3,7 +3,6 @@ import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helper
 import type { createChannelInteractiveDispatcher } from "openclaw/plugin-sdk/plugin-runtime";
 import { beforeAll, beforeEach, vi } from "vitest";
 import type { SlackInteractiveHandlerContext } from "../../interactive-dispatch.js";
-import type { SlackMessageHandler } from "../message-handler.js";
 import { createContext } from "./interactions.test-support.js";
 
 const enqueueSessionEventMock = vi.hoisted(() =>
@@ -174,10 +173,9 @@ beforeEach(() => {
 
 export function setupInteractions(options?: Parameters<typeof createContext>[0]) {
   const context = createContext(options);
-  const handleSlackMessage = vi.fn<SlackMessageHandler>(async () => false);
   // SAFETY: createContext supplies the listener registration, policy, routing, and runtime fields exercised by these handlers; unrelated monitor services stay absent.
-  registerSlackInteractionEvents({ ctx: context.ctx as never, handleSlackMessage });
-  return { ...context, handleSlackMessage };
+  registerSlackInteractionEvents({ ctx: context.ctx as never });
+  return context;
 }
 
 export function getSlackInteractionMocks() {

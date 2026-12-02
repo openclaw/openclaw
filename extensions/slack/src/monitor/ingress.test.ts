@@ -289,17 +289,13 @@ describe("Slack durable ingress", () => {
           key: "logical-message",
           onWaiting: () => lifecycle.onDispatchWaiting?.(),
         });
-        const signal = lifecycle.abortSignal;
-        if (!signal) {
-          throw new Error("Durable ingress always supplies its cancellation signal.");
-        }
-        retrySignal = signal;
+        retrySignal = lifecycle.abortSignal;
         // A newly admitted owner must still be covered while routing stalls.
         await new Promise<void>((resolve) => {
-          signal.addEventListener("abort", () => resolve(), { once: true });
+          lifecycle.abortSignal.addEventListener("abort", () => resolve(), { once: true });
         });
         handle.release();
-        signal.throwIfAborted();
+        lifecycle.abortSignal.throwIfAborted();
       });
       const { ingress, receive } = attachIngress(queue, processEvent, {
         adoptionStallTimeoutMs: 160,

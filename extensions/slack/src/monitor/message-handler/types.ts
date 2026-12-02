@@ -11,8 +11,7 @@ import type { SlackMonitorContext } from "../context.js";
 import type { SlackEventScope } from "../event-scope.js";
 
 export type SlackMessageSourceOptions = {
-  /** `block_action`: an agent-button tap, admitted as the tapper's message. */
-  source: "message" | "app_mention" | "block_action";
+  source: "message" | "app_mention";
   wasMentioned?: boolean;
   relayIdentity?: SlackSendIdentity;
   senderAuthentication?: "verified" | "asserted";

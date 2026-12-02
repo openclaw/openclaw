@@ -854,15 +854,13 @@ extension GatewayNodeSession {
     public func request(
         _ request: OpenClawChatGatewayRequest,
         ifCurrentRoute expectedRoute: GatewayNodeSessionRoute? = nil,
-        distinguishPreDispatchRouteChange: Bool = false,
-        reportSocketLoss: Bool = false) async throws -> Data
+        distinguishPreDispatchRouteChange: Bool = false) async throws -> Data
     {
         try await self.request(
             method: request.method,
             params: request.params,
             timeoutMs: request.timeoutMs,
             ifCurrentRoute: expectedRoute,
-            distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange,
-            reportSocketLoss: reportSocketLoss)
+            distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange)
     }
 }

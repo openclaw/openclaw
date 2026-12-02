@@ -12,7 +12,6 @@ import {
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   type ToolProgressDetailMode,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import type { getInternalToolResultContentSource } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import {
   asNonArrayRecord,
   readStringField as readString,
@@ -81,7 +80,7 @@ export type ToolTranscriptResultInput = {
   outcomeUnknown?: true;
   captureTruncated?: true;
   details?: unknown;
-  resultContentSource?: ReturnType<typeof getInternalToolResultContentSource>;
+  resultContentSource?: "network";
 };
 
 type ToolProgressRawSignature = { length: number; prefix: string };
@@ -185,8 +184,6 @@ export class CodexToolProgressProjection {
     terminalType?: "blocked" | "completed" | "error";
     sideEffectEvidence?: boolean;
     contentItems: CodexDynamicToolCallOutputContentItem[];
-    details?: unknown;
-    resultContentSource?: ToolTranscriptResultInput["resultContentSource"];
   }): void {
     const resultText = collectDynamicToolContentText(params.contentItems);
     const existing = this.metas.get(params.callId);

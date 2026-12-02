@@ -48,12 +48,8 @@ beforeEach(() => {
   appendTranscriptMessage.mockResolvedValue({ appended: true, message: {}, messageId: "m" });
 });
 
-const recallCases = ["wrapped", "bare-array", "quarantined", "ambiguous"] as const;
-it.each(recallCases)("mirrors %s recall and its provenance", async (shape) => {
+it.each(["wrapped", "bare-array"])("mirrors %s recall results and network taint", async (shape) => {
   const recorder = createRecorder();
-  if (shape === "ambiguous") {
-    recorder.noteToolResultTaint();
-  }
   const details = shape === "wrapped" ? recallDetails : undefined;
   const result = shape === "wrapped" ? { content: recallContent, details } : recallContent;
   recorder.noteToolEvent({
@@ -66,8 +62,7 @@ it.each(recallCases)("mirrors %s recall and its provenance", async (shape) => {
     ...recallCall,
     result,
     isError: false,
-    resultContentSource:
-      shape === "wrapped" ? "network" : shape === "quarantined" ? "untrusted-memory" : undefined,
+    resultContentSource: shape === "wrapped" ? "network" : undefined,
   });
   await recorder.finalize("Lemon pepper.");
 
@@ -99,14 +94,10 @@ it.each(recallCases)("mirrors %s recall and its provenance", async (shape) => {
     },
     assistantMessage("Lemon pepper.", "stop"),
   ]);
-  const metadata = messages()
-    .slice(1)
-    .map((message) => message["__openclaw"]);
-  expect(metadata).toEqual([
-    undefined,
-    shape === "wrapped" ? { resultContentSource: "network" } : undefined,
-    shape === "bare-array" ? undefined : { turnTainted: true },
-  ]);
+  if (shape === "wrapped") {
+    expect(messages()[2]?.["__openclaw"]).toEqual({ resultContentSource: "network" });
+    expect(messages()[3]?.["__openclaw"]).toEqual({ turnTainted: true });
+  }
 });
 
 it("survives a failed append and publishes later tool records before finalization", async () => {
@@ -136,18 +127,9 @@ it.each([
   const recorder = createRecorder();
   recorder.noteAssistantText("partial before kill");
   recorder.flushAssistantSnapshot();
-  recorder.noteToolEvent({
-    phase: "result",
-    ...recallCall,
-    resultContentSource: "untrusted-memory",
-  });
   await vi.waitFor(() => expect(assistants()).toHaveLength(1));
   await recorder.finalize(finalText);
   expect(assistants()).toHaveLength(count);
-  expect(assistants()[0]?.message["__openclaw"]).toBeUndefined();
-  if (finalText) {
-    expect(assistants().at(-1)?.message["__openclaw"]).toEqual({ turnTainted: true });
-  }
   expect(assistants()[0]?.message).toMatchObject(
     assistantMessage("partial before kill", "aborted"),
   );

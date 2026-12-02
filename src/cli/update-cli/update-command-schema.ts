@@ -112,7 +112,6 @@ export async function previewUpdateCommand(params: {
     }
     if (
       target.packageInstallTarget &&
-      !target.previewFrontend &&
       !target.packageAlreadyCurrent &&
       preflight.preflightFailures.length === 0
     ) {
@@ -138,7 +137,6 @@ export async function previewUpdateCommand(params: {
         ? "git"
         : (target.packageInstallTarget?.manager ?? "unknown");
 
-    const currentRelease = target.previewFrontend && target.packageAlreadyCurrent;
     const actions: string[] = [];
     if (prepared.requestedChannel && prepared.requestedChannel !== target.storedChannel) {
       actions.push(`Persist update.channel=${prepared.requestedChannel} in config`);
@@ -149,14 +147,6 @@ export async function previewUpdateCommand(params: {
       actions.push(`Switch install mode from git to package manager (${mode})`);
     } else if (target.updateInstallKind === "git") {
       actions.push(`Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`);
-    } else if (currentRelease) {
-      actions.push(
-        `Core ${target.currentVersion} is already current; check for plugin updates on the serving release`,
-      );
-    } else if (target.previewFrontend) {
-      actions.push(
-        `Prepare package release ${target.packageInstallSpec ?? target.tag} beside the serving release`,
-      );
     } else if (target.packageAlreadyCurrent) {
       actions.push(
         `Refresh package install with spec ${target.packageInstallSpec ?? target.tag}; current version already matches ${target.targetVersion}`,
@@ -166,17 +156,12 @@ export async function previewUpdateCommand(params: {
         `Run global package manager update with spec ${target.packageInstallSpec ?? target.tag}`,
       );
     }
-    if (!currentRelease) {
-      actions.push(
-        "Run plugin update sync after core update",
-        "Refresh shell completion cache (if needed)",
-      );
-    }
-    const restartAction = currentRelease
-      ? "Restart the running Gateway only if plugins change"
-      : "Restart gateway service and run doctor checks";
+    actions.push("Run plugin update sync after core update");
+    actions.push("Refresh shell completion cache (if needed)");
     actions.push(
-      prepared.shouldRestart ? restartAction : "Skip restart (because --no-restart is set)",
+      prepared.shouldRestart
+        ? "Restart gateway service and run doctor checks"
+        : "Skip restart (because --no-restart is set)",
     );
 
     const notes: string[] = [...(preflight.preflightNotes ?? [])];

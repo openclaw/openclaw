@@ -10,15 +10,19 @@ export function isJson5Warm(): boolean {
 }
 
 export function warmJson5(): Promise<Json5Module> {
-  return (json5Loading ??= import("json5").then(
-    (mod) => (json5 = mod.default),
+  json5Loading ??= import("json5").then(
+    (mod) => {
+      json5 = mod.default;
+      return json5;
+    },
     (error: unknown) => {
       // Transient chunk-load failures must not pin a rejected loader forever;
       // the next warm retries the import.
       json5Loading = null;
       throw error;
     },
-  ));
+  );
+  return json5Loading;
 }
 
 /**

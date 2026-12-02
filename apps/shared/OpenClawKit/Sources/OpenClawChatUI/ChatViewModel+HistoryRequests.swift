@@ -9,7 +9,6 @@ extension OpenClawChatViewModel {
         var id: UInt64
         var session: SessionSnapshot
         var pendingRunIDs: Set<String>
-        var outboxReceiptIDs: [String] = []
         var visibleMessagesByID: [UUID: OpenClawChatMessage]
         var historyMutationGeneration: UInt64
         var progressCardGeneration: UInt64
@@ -163,8 +162,7 @@ extension OpenClawChatViewModel {
     }
 
     private func canShareHistoryRefresh(_ lhs: HistoryRequest, with rhs: HistoryRequest) -> Bool {
-        lhs.session == rhs.session && lhs.cursorGeneration == rhs.cursorGeneration && lhs.outboxReceiptIDs == rhs
-            .outboxReceiptIDs &&
+        lhs.session == rhs.session && lhs.cursorGeneration == rhs.cursorGeneration &&
             lhs.historyMutationGeneration == rhs.historyMutationGeneration &&
             lhs.runOwnershipGeneration == rhs.runOwnershipGeneration &&
             lhs.progressCardGeneration == rhs.progressCardGeneration && lhs.latestUserTurn == rhs.latestUserTurn
@@ -215,24 +213,15 @@ extension OpenClawChatViewModel {
                 decodedMessages = canonical.messages
             } else if let cursor = request.deltaCursor {
                 do {
-                    payload = try await transport.requestHistory(
-                        sessionKey: request.session.key,
-                        cursor: cursor,
-                        inputRunIDs: request.outboxReceiptIDs)
+                    payload = try await transport.requestHistory(sessionKey: request.session.key, cursor: cursor)
                 } catch is DecodingError {
                     guard self.canApplyHistory(request) else { return nil }
                     if request.deltaCursor != self.historyDeltaCursor { continue }
-                    payload = try await transport.requestHistory(
-                        sessionKey: request.session.key,
-                        cursor: nil,
-                        inputRunIDs: request.outboxReceiptIDs)
+                    payload = try await transport.requestHistory(sessionKey: request.session.key)
                     malformedCursorPayload = true
                 }
             } else {
-                payload = try await transport.requestHistory(
-                    sessionKey: request.session.key,
-                    cursor: nil,
-                    inputRunIDs: request.outboxReceiptIDs)
+                payload = try await transport.requestHistory(sessionKey: request.session.key)
             }
             guard self.canApplyHistory(request) else { return nil }
             // Request IDs order callers, not server projections. Retry from the accepted cursor
@@ -254,10 +243,7 @@ extension OpenClawChatViewModel {
                     payload = canonical.payload
                     decodedMessages = canonical.messages
                 } else {
-                    payload = try await transport.requestHistory(
-                        sessionKey: request.session.key,
-                        cursor: nil,
-                        inputRunIDs: request.outboxReceiptIDs)
+                    payload = try await transport.requestHistory(sessionKey: request.session.key)
                 }
                 guard self.canApplyHistory(request) else { return nil }
                 if request.deltaCursor != self.historyDeltaCursor { continue }

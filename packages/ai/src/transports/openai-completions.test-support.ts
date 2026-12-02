@@ -1,6 +1,5 @@
 import type { ChatCompletionChunk } from "openai/resources/chat/completions.js";
 import { expect } from "vitest";
-import { isLocalGenerationModel } from "../../../../src/agents/model-provider-local.js";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
 import { resolveTestOpenAIProviderCapabilities as resolveTestCapabilities } from "../providers/openai-provider.test-support.js";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
@@ -44,7 +43,6 @@ configureAiTransportHost({
     });
   },
   resolveProviderRequestCapabilities: resolveTestCapabilities,
-  isLocalGenerationModel,
   resolveModelRequestTimeoutMs: (model) => {
     const value = (model as { requestTimeoutMs?: unknown }).requestTimeoutMs;
     return typeof value === "number" && Number.isFinite(value) && value > 0

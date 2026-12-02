@@ -132,7 +132,6 @@ export function createGatewayToolPolicyAssertion(
 export function applyGatewayToolPolicy<T extends GatewayToolPolicyTarget>(
   tools: T[],
   config: OpenClawConfig | undefined = getRuntimeConfigSnapshot() ?? undefined,
-  bind: (tool: T, schemaChanged: boolean) => T = (tool) => tool,
 ): T[] {
   const policy = config?.tools?.gatewayPolicy;
   if (!policy) {
@@ -140,7 +139,7 @@ export function applyGatewayToolPolicy<T extends GatewayToolPolicyTarget>(
   }
   return tools.flatMap((tool) => {
     if (isGatewayToolPolicyControl(tool) || isCodeModeControlTool(tool)) {
-      return [bind(tool, false)];
+      return [tool];
     }
     const name = normalizeToolPolicyName(tool.name);
     if (!toolAllowed(policy, name)) {
@@ -151,7 +150,7 @@ export function applyGatewayToolPolicy<T extends GatewayToolPolicyTarget>(
       throw new Error(`Gateway tool policy requires tools.gatewayPolicy.actions.${name}.`);
     }
     if (actions === undefined) {
-      return [bind(tool, false)];
+      return [tool];
     }
     if (!actions.length) {
       return [];
@@ -161,12 +160,9 @@ export function applyGatewayToolPolicy<T extends GatewayToolPolicyTarget>(
       return [];
     }
     return [
-      bind(
-        isExecutableTool(tool)
-          ? copyAgentToolMetadata(tool, { ...tool, parameters })
-          : { ...tool, parameters },
-        true,
-      ),
+      isExecutableTool(tool)
+        ? copyAgentToolMetadata(tool, { ...tool, parameters })
+        : { ...tool, parameters },
     ];
   });
 }

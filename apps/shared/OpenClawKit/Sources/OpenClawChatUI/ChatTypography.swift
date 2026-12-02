@@ -7,12 +7,7 @@ import CoreText
 import UIKit
 #endif
 
-public enum OpenClawChatTypography {
-    /// Initials and overflow counts are artwork inside fixed-size discs, not Dynamic Type labels.
-    public static func avatarMark(diameter: CGFloat, fraction: CGFloat = 0.4) -> Font {
-        .system(size: diameter * fraction, weight: .semibold)
-    }
-
+enum OpenClawChatTypography {
     static let composerGlyph = Font.system(size: 15, weight: .medium)
     static let composerChevronGlyph = Font.system(size: 8, weight: .medium)
     static let composerAttachmentGlyph = Font.system(size: 17, weight: .medium)
@@ -62,7 +57,7 @@ public enum OpenClawChatTypography {
     }
     #endif
 
-    public static var headline: Font {
+    static var headline: Font {
         display(size: 17, weight: .semibold, relativeTo: .headline)
     }
 
@@ -119,7 +114,7 @@ public enum OpenClawChatTypography {
         body(size: 13, weight: .semibold, relativeTo: .footnote)
     }
 
-    public static var caption: Font {
+    static var caption: Font {
         body(size: 12, weight: .regular, relativeTo: .caption)
     }
 

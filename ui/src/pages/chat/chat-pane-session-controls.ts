@@ -4,7 +4,6 @@ import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
-import { formatUiError } from "../../lib/format-error.ts";
 import {
   readSessionMethodAccess,
   readSessionMethodScopeAccess,
@@ -17,7 +16,6 @@ import {
   scopedAgentParamsForSession,
 } from "../../lib/sessions/navigation.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
-import { showToast } from "../../lib/toast.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
 import { getAcceptedChatHistorySession, isChatSessionProvenAbsent } from "./chat-history-state.ts";
@@ -372,13 +370,11 @@ export function renderChatPaneComposerControls(params: {
             targetSessionKey,
           );
           if (confirmed && ownsRoute()) {
-            try {
-              await state.rememberAccessProgram?.(preferenceAgentId ?? "main", next, ownsRoute);
-            } catch (error) {
-              if (ownsRoute()) {
-                showToast({ severity: "error", message: formatUiError(error) });
-              }
-            }
+            await state.accessPreferences?.persistPreference(
+              preferenceAgentId ?? "main",
+              undefined,
+              { cyberAccessProgram: next },
+            );
           }
           return confirmed;
         },

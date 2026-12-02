@@ -9,29 +9,22 @@ function needsStringDetachment(value: unknown): value is string {
   return typeof value === "string" && value.length >= MIN_DETACH_STRING_LENGTH;
 }
 
-type TranscriptJsonAdmission = {
-  objects: Map<object, object>;
-  sourceText: string;
-  detachedText: string;
-};
-
 /** Preserve ordinary transcript objects while admitting their JSON storage shape. */
 export function normalizeTranscriptJsonValue(value: unknown, key: string): unknown {
-  const objects = new Map<object, object>();
-  const admission = { objects, sourceText: "", detachedText: "" };
-  if (requiresNativeJson(value, objects)) {
+  const visited = new Set<object>();
+  if (requiresNativeJson(value, visited)) {
     // SDK v2026.9.8 accepts arbitrary custom data. Finish its observable serialization
     // before changing any sibling that a getter or toJSON could inspect.
     // oxlint-disable-next-line unicorn/prefer-structured-clone -- Preserve native JSON/toJSON semantics.
     const projected: unknown = JSON.parse(JSON.stringify({ __proto__: null, [key]: value }));
     const normalized =
       isRecord(projected) && Object.hasOwn(projected, key) ? projected[key] : undefined;
-    return normalizePlainJson(normalized, admission, false);
+    return normalizePlainJson(normalized, visited, false);
   }
-  return normalizePlainJson(value, admission);
+  return normalizePlainJson(value, visited);
 }
 
-function requiresNativeJson(value: unknown, ancestors: Map<object, object>): boolean {
+function requiresNativeJson(value: unknown, ancestors: Set<object>): boolean {
   if (value === null || typeof value !== "object") {
     return typeof value === "bigint" || typeof value === "function";
   }
@@ -51,7 +44,7 @@ function requiresNativeJson(value: unknown, ancestors: Map<object, object>): boo
   ) {
     return true;
   }
-  ancestors.set(value, value);
+  ancestors.add(value);
   try {
     for (const member of Reflect.ownKeys(value)) {
       if (array && member === "length") {
@@ -83,19 +76,14 @@ function requiresNativeJson(value: unknown, ancestors: Map<object, object>): boo
 
 function normalizePlainJson(
   value: unknown,
-  admitted: TranscriptJsonAdmission,
+  admitted: Set<object>,
   copyStrings = true,
   retainRoots = true,
 ): unknown {
   if (value === null || typeof value !== "object") {
     if (copyStrings && needsStringDetachment(value)) {
       // A small slice can otherwise pin an entire tool output. Preserve lone surrogates.
-      // Tool output can be mirrored in details. Reuse it without hashing large strings.
-      if (value !== admitted.sourceText) {
-        admitted.sourceText = value;
-        admitted.detachedText = Buffer.from(value, "utf16le").toString("utf16le");
-      }
-      return admitted.detachedText;
+      return Buffer.from(value, "utf16le").toString("utf16le");
     }
     return typeof value === "number"
       ? Number.isFinite(value)
@@ -105,12 +93,8 @@ function normalizePlainJson(
         ? undefined
         : value;
   }
-  if (isOwnedTranscriptPayload(value)) {
+  if (isOwnedTranscriptPayload(value) || admitted.has(value)) {
     return value;
-  }
-  const previous = admitted.objects.get(value);
-  if (previous !== undefined) {
-    return previous;
   }
   const array = Array.isArray(value);
   const keys = array ? undefined : Object.keys(value);
@@ -125,6 +109,7 @@ function normalizePlainJson(
     const retained = array && next === undefined ? null : next;
     if (retained && typeof retained === "object") {
       Object.freeze(retained);
+      admitted.add(retained);
       if (retainRoots) {
         retainOwnedTranscriptPayload(retained);
       }
@@ -154,7 +139,5 @@ function normalizePlainJson(
       });
     }
   }
-  // Key by the source so aliases into frozen containers share the same replacement.
-  admitted.objects.set(value, normalized);
   return normalized;
 }

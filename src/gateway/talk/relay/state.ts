@@ -212,7 +212,7 @@ export class TalkRealtimeRelayOutputOwnership {
 
   bind(
     provider: RealtimeVoiceProviderPlugin,
-    runAgentConsult: RealtimeVoiceAgentConsultRunner | undefined,
+    runAgentConsult: RealtimeVoiceAgentConsultRunner,
   ): RealtimeVoiceProviderPlugin {
     return {
       ...provider,
@@ -335,7 +335,7 @@ export type CreateTalkRealtimeRelaySessionParams = {
   runAuthority?: TalkClientRunAuthority;
   provider: RealtimeVoiceProviderPlugin;
   providerConfig: RealtimeVoiceProviderConfig;
-  controlSource: "delegation" | "transcript" | "none";
+  controlSource: "delegation" | "transcript";
   capabilities?: InternalRealtimeVoiceProviderCapabilities;
   clientCapabilities?: readonly "voice-selection"[];
   voiceChangeId?: string;

@@ -36,7 +36,6 @@ import { operatorScopeSatisfied } from "../../../shared/operator-scope-compat.js
 import { resolveTalkSessionAgentId } from "../../../talk/agent-target.js";
 import {
   readInternalRealtimeVoiceProviderApi,
-  resolveRealtimeVoiceProviderBrain,
   type InternalRealtimeVoiceProviderCapabilities,
 } from "../../../talk/provider-internal.js";
 import {
@@ -397,7 +396,10 @@ async function buildTalkCatalog(
                   surface: realtimeSurface,
                 }).catch(onReadinessError))),
             modes: ["realtime"],
-            brains: [resolveRealtimeVoiceProviderBrain(capabilities)],
+            brains:
+              capabilities?.supportsToolCalls === false && capabilities.handlesAgentConsult !== true
+                ? ["none"]
+                : ["agent-consult"],
             supportsBrowserSession: Boolean(
               capabilities?.supportsBrowserSession ?? provider.createBrowserSession,
             ),

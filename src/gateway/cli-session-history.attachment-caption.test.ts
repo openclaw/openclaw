@@ -46,9 +46,7 @@ describe("Claude CLI attachment captions without an admission marker", () => {
         ? `${prefix}${file} (image/png) "shape.png"]`
         : `${prefix}${file} (image/png) | ${file}]`;
     });
-    if (count > 1) {
-      notes.unshift("[media attached: " + count + " files]");
-    }
+    if (count > 1) notes.unshift("[media attached: " + count + " files]");
     const prompt = [
       ...notes,
       caption,

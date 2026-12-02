@@ -282,7 +282,6 @@ export async function clearMemoryArtifactProvenance(params: {
 export async function readMemoryArtifactProvenance(params: {
   workspaceDir: string;
   relativePath: string;
-  fileHash?: string;
 }): Promise<MemoryArtifactProvenance | undefined> {
   const address = resolveAddress(params);
   if (!address) {
@@ -294,14 +293,11 @@ export async function readMemoryArtifactProvenance(params: {
   }
   if (isCuratedMemoryArtifactPath(address.relativePath)) {
     // An unreadable file keeps its recorded class.
-    const currentHash =
-      params.fileHash ??
-      (await readCurrentBytes(params.workspaceDir, address.relativePath).then(
-        sha256Hex,
-        () => undefined,
-      ));
+    const current = await readCurrentBytes(params.workspaceDir, address.relativePath).catch(
+      () => undefined,
+    );
     // The record certifies only the bytes it hashed; other bytes are owner-controlled.
-    if (currentHash && currentHash !== stored.fileHash) {
+    if (current && sha256Hex(current) !== stored.fileHash) {
       return undefined;
     }
   }

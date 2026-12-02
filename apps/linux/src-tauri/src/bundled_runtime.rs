@@ -97,6 +97,7 @@ pub(crate) fn expected_executable_path() -> Result<PathBuf, String> {
     })?;
     validate_manifest(&manifest)?;
     let prefix = crate::cli::openclaw_home().map_err(|error| error.to_string())?;
+    let prefix = resolve_home(&prefix).map_err(|error| error.to_string())?;
     let path = runtime_directory(&prefix, MANIFEST, &manifest).join(&manifest.runtime.executable);
     #[cfg(target_os = "windows")]
     let path = match fs::canonicalize(&path) {
@@ -166,13 +167,7 @@ fn seed_at(
     manifest_bytes: &str,
     probe: &dyn Fn(&Path, &Manifest) -> Result<(), String>,
 ) -> RuntimeResult<BundledRuntime> {
-    if !prefix.is_absolute()
-        || prefix
-            .components()
-            .any(|part| part == std::path::Component::ParentDir)
-    {
-        return Err("The OpenClaw home must be an absolute, non-traversing path.".into());
-    }
+    let prefix = &resolve_home(prefix)?;
     let manifest: Manifest =
         serde_json::from_str(manifest_bytes).map_err(|_| missing_runtime_message().to_string())?;
     validate_manifest(&manifest)?;
@@ -346,6 +341,21 @@ fn validate_manifest(manifest: &Manifest) -> Result<(), String> {
         return Err("Embedded runtime identity does not match this app platform.".into());
     }
     Ok(())
+}
+
+/// Resolves the OS-owned directories above the OpenClaw home once, such as Fedora
+/// Atomic's /home -> var/home. Runtime admission compares canonical paths, and
+/// links at or below the OpenClaw home remain redirects.
+fn resolve_home(prefix: &Path) -> RuntimeResult<PathBuf> {
+    let traversing = prefix
+        .components()
+        .any(|part| part == std::path::Component::ParentDir);
+    match (prefix.parent(), prefix.file_name()) {
+        (Some(parent), Some(name)) if prefix.is_absolute() && !traversing => {
+            Ok(fs::canonicalize(parent)?.join(name))
+        }
+        _ => Err("The OpenClaw home must be an absolute, non-traversing path.".into()),
+    }
 }
 
 fn ensure_directory(path: &Path) -> RuntimeResult<()> {

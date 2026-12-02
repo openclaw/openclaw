@@ -5,7 +5,6 @@ import SwiftUI
 /// Never what they type.
 struct ChatTypingRow: View {
     let viewModel: OpenClawChatViewModel
-    private static let face: CGFloat = 16
 
     var body: some View {
         let typists = self.viewModel.sessionTypists
@@ -15,9 +14,9 @@ struct ChatTypingRow: View {
                 HStack(spacing: -3) {
                     ForEach(typists.prefix(2)) { typist in
                         Text(verbatim: typist.name.first.map { String($0).uppercased() } ?? "?")
-                            .font(OpenClawChatTypography.avatarMark(diameter: Self.face, fraction: 0.5))
+                            .font(.system(size: 8, weight: .semibold))
                             .foregroundStyle(.white)
-                            .frame(width: Self.face, height: Self.face)
+                            .frame(width: 16, height: 16)
                             .background(Circle().fill(OpenClawChatTheme.muted))
                     }
                 }

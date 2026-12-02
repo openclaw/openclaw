@@ -86,7 +86,6 @@ export async function withSlackIngressIdentityTestHarness(
       contexts.push(result.ctxPayload);
       onPrepared?.();
     }
-    return !result;
   };
   registerSlackMessageEvents({ ctx, handleSlackMessage });
   ingress.attachRelayDispatch(async (inbound) => {

@@ -213,11 +213,7 @@ export function registerSlackCommonEvents(params: {
   }
   registerSlackMemberEvents({ ctx, trackEvent });
   registerSlackChannelEvents({ ctx, trackEvent });
-  registerSlackInteractionEvents({
-    ctx,
-    handleSlackMessage: params.handleSlackMessage,
-    trackEvent,
-  });
+  registerSlackInteractionEvents({ ctx, trackEvent });
 }
 
 export function registerSlackWorkspaceEvents(params: {

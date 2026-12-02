@@ -52,7 +52,6 @@ import type { WorkspaceResultConflict } from "./workspace-conflict.ts";
 export type ChatProps = Omit<
   ChatThreadProps,
   | "pendingInputs"
-  | "canResend"
   | "runActive"
   | "runWorking"
   | "runFinalizing"
@@ -288,7 +287,6 @@ export function createChatViewFrame(
     queue,
     initialTurnId: props.placementStartup?.initialTurn?.id,
     pendingInputs: displayedPendingInputs,
-    canResend: props.canSend && !props.suggestionComposer,
     runActive: props.runActive === true,
     runWorking,
     runFinalizing: !isSessionRunVisuallyActive(true, props.startupStatus?.phase),

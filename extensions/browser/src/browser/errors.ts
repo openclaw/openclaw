@@ -59,9 +59,6 @@ export type BrowserErrorPayload = WithBrowserErrorMetadata<{
   unrecognizedCode?: true;
 }>;
 
-/** The HTTP transport could not reach the browser control service. */
-export class BrowserControlUnavailableError extends Error {}
-
 export class BrowserError extends Error {
   status: number;
 

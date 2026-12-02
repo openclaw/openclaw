@@ -401,16 +401,10 @@ function accountingEvents(olderCount: number, textSuffix = "", repeat = 256) {
       __openclaw: { turnTainted: true },
     }),
   );
-  const call = {
-    type: "toolCall",
-    id: "synthetic-tool",
-    name: "read",
-    arguments: { path: "output.txt" },
-  };
   const trailing = {
     role: "toolResult",
-    toolCallId: call.id,
-    toolName: call.name,
+    toolCallId: "synthetic-tool",
+    toolName: "exec",
     content: [{ type: "text", text: "tool result ".repeat(repeat) + textSuffix }],
     isError: false,
     timestamp: 1,
@@ -425,8 +419,7 @@ function accountingEvents(olderCount: number, textSuffix = "", repeat = 256) {
       }),
       messageEvent("current-answer", "current-user", {
         role: "assistant",
-        content: [{ type: "text", text: "current answer ".repeat(repeat) + textSuffix }, call],
-        stopReason: "toolUse",
+        content: "current answer ".repeat(repeat) + textSuffix,
         usage: { input: 200, output: 7 },
       }),
       messageEvent("current-tool", "current-answer", trailing),

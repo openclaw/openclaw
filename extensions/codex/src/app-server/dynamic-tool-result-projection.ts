@@ -1,4 +1,3 @@
-import { getInternalToolResultContentSource } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import type { CodexDynamicToolRuntimeResponse } from "./dynamic-tool-response-state.js";
 import type { CodexAppServerEventProjector } from "./event-projector.js";
 import type { CodexDynamicToolCallParams, CodexDynamicToolCallResponse } from "./protocol.js";
@@ -14,7 +13,6 @@ export function recordCodexDynamicToolResult(
     callId: call.callId,
     tool: call.tool,
     asyncStarted: response.asyncStarted === true,
-    resultContentSource: getInternalToolResultContentSource(response),
     terminalResolution: response.terminalResolution,
     success: protocolResponse.success,
     terminalType:

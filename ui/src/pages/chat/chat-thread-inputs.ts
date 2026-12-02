@@ -2,7 +2,6 @@ import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { compareChatQueueOrder } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import type { PendingInputDisplayOptions } from "./chat-pending-input-display.ts";
 import { buildPendingInputItems } from "./chat-pending-input-presentation.ts";
 import { isQueuedSendInlineState, shouldRenderQueuedSendInThread } from "./chat-progress.ts";
 import {
@@ -26,10 +25,12 @@ type InputBlock = {
 
 export type ChatInputOrderState = { keys: string[] };
 
-export type ChatInputPlacementProps = PendingInputDisplayOptions & {
+export type ChatInputPlacementProps = {
   queue?: ChatQueueItem[];
   initialTurnId?: string;
   pendingInputs?: ChatPendingInputsPage["items"];
+  workspaceSyncPendingRunIds?: readonly string[];
+  workerSetupPending?: boolean;
 };
 
 /** Canonical history, accepted custody, then local delivery are representations of one input. */
@@ -53,7 +54,11 @@ export function placeChatInputs(
   let activeInputKey: string | undefined;
   let previousStoppedKey: string | undefined;
   for (const input of pendingInputs) {
-    const inputItems = buildPendingInputItems([input], props);
+    const inputItems = buildPendingInputItems(
+      [input],
+      props.workspaceSyncPendingRunIds,
+      props.workerSetupPending,
+    );
     const first = inputItems[0];
     if (!first) {
       continue;

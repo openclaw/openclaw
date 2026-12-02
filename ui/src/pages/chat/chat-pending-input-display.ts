@@ -106,16 +106,11 @@ function isDismissablePendingInput(input: ChatPendingInputsPage["items"][number]
   );
 }
 
-export type PendingInputDisplayOptions = {
-  workspaceSyncPendingRunIds?: readonly string[];
-  workerSetupPending?: boolean;
-  canResend?: boolean;
-};
-
 export function preparePendingInputItems(
   inputs: ChatPendingInputsPage["items"],
   preparation: PendingInputPreparation,
-  { workspaceSyncPendingRunIds = [], workerSetupPending, canResend }: PendingInputDisplayOptions,
+  workspaceSyncPendingRunIds: readonly string[] = [],
+  workerSetupPending = false,
 ): ChatItem[] {
   // Custody records stay outside active-run ordering until the writer promotes them.
   const items: ChatItem[] = [];
@@ -146,7 +141,6 @@ export function preparePendingInputItems(
       ).flatMap((item) =>
         preparation.projectChatSystemNotice({ ...item, startsTurn: true }, undefined, {
           status: pendingStatus,
-          canResend,
           key: `pending-input:${input.id}:state`,
           timestamp: input.acceptedAt,
           endCause: input.endCause,

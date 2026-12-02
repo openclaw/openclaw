@@ -337,17 +337,16 @@ it("recovers only an old upgrade's path-bound jobs, without rerunning or reenabl
     expect(broken).not.toEqual(current);
     const store = state.statePath("cron", "jobs.json");
     const job = { ...legacyJob("missed"), enabled: false, inferenceBinding: broken };
-    // The account still exists, so the run stays on it under its current authorization.
-    const stale = await prepareCronRunInference({
+    const refused = await prepareCronRunInference({
       job,
       cfg,
       agentDir: state.agentDir(),
       binding: broken,
     });
     try {
-      expect(stale?.runParams("openai")).toMatchObject({ authProfileId: profileId });
+      expect(() => refused?.assertCandidate("openai", false)).toThrow(/replaced/);
     } finally {
-      stale?.dispose();
+      refused?.dispose();
     }
     await saveJobs(
       store,

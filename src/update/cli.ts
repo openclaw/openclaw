@@ -366,14 +366,11 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   let request =
     opts.restart && !opts.tag ? await requestGatewayUpdate(target, opts, deadline) : null;
   let record: UpdateRunRecord | undefined;
-  let followedActivation = request !== null;
-  let expiredBeforeRestart = false;
   try {
     record = request
       ? await followRun(request.runId, request.connection, opts.json, deadline)
       : await updateWithoutGateway(opts, deadline);
     if (opts.tag && opts.restart && record && isPendingActivation(record)) {
-      expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
       const connection = await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
         // Publication already succeeded; its pending trial remains valid for the
         // launcher's next start even when this client's restart budget expires.
@@ -383,7 +380,6 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         throw error;
       });
       if (connection) {
-        followedActivation = true;
         const releaseAdmission = opts.json ? record.origin.releaseAdmission : undefined;
         record = (await followRun(record.runId, connection, opts.json, deadline)) ?? record;
         // The local preparer recorded admission; the Gateway follow-up carries only wire fields.
@@ -415,30 +411,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     recordCliGatewayRunFailure(error, request?.runId);
     throw error;
   }
-  if (opts.json) {
-    defaultRuntime.writeJson(
-      record ?? { status: "unknown", ...(request?.runId ? { runId: request.runId } : {}) },
-    );
-  } else if (!record || (record.status === "running" && !isPendingActivation(record))) {
-    defaultRuntime.error(UPDATE_TIMEOUT_MESSAGE);
-  } else if (isPendingActivation(record)) {
-    defaultRuntime.log(
-      !opts.restart
-        ? `OpenClaw ${record.after?.version} is ready and starts the next time the Gateway starts.`
-        : followedActivation
-          ? "The CLI's update time limit ended, but the update is still switching to the new release and continues without the CLI. Run `openclaw update status` to see the result."
-          : expiredBeforeRestart
-            ? "The CLI's update time limit ended before requesting the Gateway restart; the update did not finish and the current version keeps serving. Run `openclaw update status` to see the result."
-            : "The release is prepared, but the Gateway restart could not be confirmed. Run `openclaw update status` to see the result.",
-    );
-  } else {
-    const summary = renderUpdateRunSummary(record);
-    if (record.status === "failed" || record.status === "rolled-back") {
-      defaultRuntime.error(summary);
-    } else {
-      defaultRuntime.log(summary);
-    }
-  }
+  report(record, opts.json, request?.runId);
   process.exitCode =
     record?.status === "succeeded" || record?.status === "skipped" || isPendingActivation(record)
       ? 0
@@ -601,7 +574,7 @@ async function followRun(
     }
     if (record) {
       const step = record.steps.at(-1)?.step ?? record.phase;
-      const line = step.startsWith("notice:") ? record.phase : `${record.phase}: ${step}`;
+      const line = `${record.phase}: ${step}`;
       if (!json && line !== lastLine) {
         defaultRuntime.log(line);
         lastLine = line;
@@ -658,9 +631,36 @@ async function updateWithoutGateway(
       throw error;
     });
   }
+  if (outcome.status === "pending" && !opts.json) {
+    defaultRuntime.log(
+      `OpenClaw ${outcome.target.version} is ready and starts the next time the Gateway starts.`,
+    );
+  }
   return await getUpdateRunAsync(run.runId);
 }
 
+/** Prepared and published; the Gateway's next start activates it. */
 function isPendingActivation(record: UpdateRunRecord | undefined) {
   return record?.status === "running" && record.phase === "activating";
+}
+
+function report(record: UpdateRunRecord | undefined, json: boolean, runId?: string) {
+  if (json) {
+    defaultRuntime.writeJson(record ?? { status: "unknown", ...(runId ? { runId } : {}) });
+    return;
+  }
+  // The CLI stopped following before the run finished (its --timeout budget); the run goes on.
+  if (!record || (record.status === "running" && !isPendingActivation(record))) {
+    defaultRuntime.error(UPDATE_TIMEOUT_MESSAGE);
+    return;
+  }
+  if (isPendingActivation(record)) {
+    return;
+  }
+  const summary = renderUpdateRunSummary(record);
+  if (record.status === "failed" || record.status === "rolled-back") {
+    defaultRuntime.error(summary);
+  } else {
+    defaultRuntime.log(summary);
+  }
 }

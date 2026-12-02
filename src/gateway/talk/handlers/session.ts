@@ -20,7 +20,6 @@ import { ensureClientVoiceAgentSessionEntry } from "../../../talk/client-voice-s
 import {
   projectInternalRealtimeVoicePublicConfig,
   resolveInternalRealtimeVoiceGatewayRelayLaunchError,
-  resolveRealtimeVoiceProviderBrain,
 } from "../../../talk/provider-internal.js";
 import { resolveConfiguredRealtimeVoiceProviderAsync } from "../../../talk/provider-resolver.js";
 import { prepareGatewayOperatorRunAuthority } from "../../operator-run-authority.js";
@@ -213,10 +212,10 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
       }
 
       if (mode === "realtime") {
-        if (transport !== "gateway-relay" || brain === "direct-tools") {
+        if (transport !== "gateway-relay" || brain !== "agent-consult") {
           return respondInvalidRequest(
             respond,
-            'realtime talk.session.create requires transport="gateway-relay" and brain="agent-consult" or "none"',
+            `realtime talk.session.create requires transport="gateway-relay" and brain="agent-consult"`,
           );
         }
         const replacement = prepareTalkVoiceReplacement({
@@ -278,27 +277,8 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           return respondInvalidRequest(respond, launchError);
         }
         const capabilities = resolution.capabilities;
-        const effectiveBrain = resolveRealtimeVoiceProviderBrain(capabilities);
-        if (brain === "none" && effectiveBrain !== "none") {
-          return respondInvalidRequest(
-            respond,
-            'This realtime provider requires brain="agent-consult"',
-          );
-        }
-        if (effectiveBrain === "none" && forceAgentConsultOnFinalTranscript) {
-          return respondInvalidRequest(
-            respond,
-            "This realtime provider does not support forced agent consult routing",
-          );
-        }
-        // Existing clients send agent-consult for every realtime relay. For a
-        // direct provider, keep accepting it but report the actual brain used.
         const controlSource =
-          effectiveBrain === "none"
-            ? "none"
-            : capabilities?.handlesAgentConsult === true
-              ? "delegation"
-              : "transcript";
+          capabilities?.handlesAgentConsult === true ? "delegation" : "transcript";
         const providerInstructions = await resolveTalkRealtimeProviderInstructions({
           config: runtimeConfig,
           agentId,
@@ -380,12 +360,12 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
               initialItems,
               voiceSelectionVoices: voices,
               instructions:
-                (controlSource !== "transcript"
+                (controlSource === "delegation"
                   ? (providerInstructions ?? "")
                   : buildRealtimeInstructions(providerInstructions)) +
                 buildTalkRealtimeHistoryInstructions(initialItems),
               tools:
-                controlSource !== "transcript"
+                controlSource === "delegation"
                   ? []
                   : [REALTIME_VOICE_AGENT_CONSULT_TOOL, REALTIME_VOICE_AGENT_CONTROL_TOOL],
               model: launchOptions.model,
@@ -415,7 +395,7 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           sessionId: session.relaySessionId,
           voiceSessionId: session.relaySessionId,
           mode,
-          brain: effectiveBrain,
+          brain,
         });
       }
 

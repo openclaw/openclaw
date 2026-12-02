@@ -68,7 +68,6 @@ export type SessionEntryDeletionPlanResult =
         current: SqliteLifecycleTargetSnapshot[number];
         entryPlans: SessionStateDeletePlan[];
         historicalGenerationIds: string[];
-        admissionSessionIds: string[];
         targetSnapshot: SqliteLifecycleTargetSnapshot;
       };
     };

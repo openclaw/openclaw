@@ -800,10 +800,8 @@ it.for([
             expect(job.state.nextRunAtMs).toBe(endedAt + (reason === "restart" ? 2_000 : 30_000));
             expect(job.state.autoDisabled).toBeUndefined();
           }
-          // Only a sign-in failure tells the agent session of a job with no alert route.
-          expect(deferredNotifications.map((notice) => notice.kind)).toEqual(
-            reason === "auth-revoked" ? ["auto-disabled"] : [],
-          );
+          // A run failure records no auto-disable notice; this job has no alert route.
+          expect(deferredNotifications).toEqual([]);
         } finally {
           await drainGlobalSingletonLifecycleState("restart");
           resetSystemEventsForTest();

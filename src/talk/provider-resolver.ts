@@ -18,11 +18,7 @@ import {
   readInternalRealtimeVoiceProviderApi,
   type InternalRealtimeVoiceProviderCapabilities,
 } from "./provider-internal.js";
-import {
-  getRealtimeVoiceProvider,
-  listRealtimeVoiceProviders,
-  resolveNamedRealtimeVoiceProvider,
-} from "./provider-registry.js";
+import { getRealtimeVoiceProvider, listRealtimeVoiceProviders } from "./provider-registry.js";
 import type { RealtimeVoiceProviderConfig } from "./provider-types.js";
 
 /** Resolved realtime voice provider plus provider-normalized config. */
@@ -204,23 +200,17 @@ export async function isRealtimeVoiceProviderConfiguredAsync(
 function prepareRealtimeVoiceProviderSelection(
   params: ResolveConfiguredRealtimeVoiceProviderParams,
 ) {
-  const providerConfigs = params.providerConfigs ?? {};
-  const findInjectedProvider = (id: string) =>
-    params.providers?.find((entry) => entry.id === id) ??
-    params.providers?.find((entry) => entry.aliases?.includes(id));
   return {
     configuredProviderId: params.configuredProviderId,
     providerConfigs: params.providerConfigs,
     cfg: params.cfg,
     cfgForResolve: params.cfgForResolve ?? params.cfg ?? {},
     getConfiguredProvider: (providerId: string | undefined) =>
-      (providerId && params.providers
-        ? (findInjectedProvider(providerId) ??
-          resolveNamedRealtimeVoiceProvider(providerId, providerConfigs, findInjectedProvider))
-        : undefined) ?? getRealtimeVoiceProvider(providerId, params.cfg, providerConfigs),
+      params.providers?.find((entry) => entry.id === providerId) ??
+      getRealtimeVoiceProvider(providerId, params.cfg),
     listProviders: () =>
       params.providers ??
-      listRealtimeVoiceProviders(params.cfg, Object.keys(providerConfigs), providerConfigs),
+      listRealtimeVoiceProviders(params.cfg, Object.keys(params.providerConfigs ?? {})),
     isProviderAvailable: params.isProviderAvailable
       ? ({ provider }: { provider: RealtimeVoiceProviderPlugin }) =>
           params.isProviderAvailable?.(provider) === true

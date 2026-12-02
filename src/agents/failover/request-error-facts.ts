@@ -50,9 +50,8 @@ export function resolveReplyFailoverFacts(
   const storageCopy = renderAssistantRequestFailureCopy({
     storageFailure: classifyGatewayStorageFailure(error),
   });
-  const providerDeadline = reason === "rate_limit" || reason === "overloaded";
   const retryAfterMs =
-    providerDeadline && described.rateLimitResetAt === undefined
+    reason === "rate_limit" && described.rateLimitResetAt === undefined
       ? resolveRetryAfterMs(rawError, Date.now(), error)
       : undefined;
   const rateLimitResetAt =
@@ -69,11 +68,10 @@ export function resolveReplyFailoverFacts(
     rateLimitRetriesExhausted: described.rateLimitRetriesExhausted,
     requestFailureText:
       storageCopy ??
-      (providerDeadline
+      (reason === "rate_limit"
         ? renderRateLimitResetCopy({
             ...described,
             rateLimitResetAt,
-            overloaded: reason === "overloaded",
             locale: config?.ui?.prefs?.locale,
             timeZone: config?.agents?.defaults?.userTimezone,
           })

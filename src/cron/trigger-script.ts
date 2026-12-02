@@ -305,9 +305,7 @@ async function prepareTriggerRuntime(
               requireExplicitMessageTarget: authority ? true : undefined,
               abortSignal: signal,
               prepareHostFileMutation: assertSource?.prepareSessionSourceStorageEffect,
-              // A short yieldMs still waits: no later turn collects that handle.
-              // With the process tool, explicit background: true stays detached and survives
-              // this script's abort.
+              // No conversation collects a backgrounded command, so exec waits for its result.
               exec: { config, allowBackground: false },
               sandbox,
               sessionKey,

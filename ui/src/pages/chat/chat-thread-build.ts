@@ -60,7 +60,6 @@ import { placeChatInputs, type ChatInputOrderState } from "./chat-thread-inputs.
 import {
   appendCanvasBlockToAssistantMessage,
   appendActiveRunItem,
-  buildActivityBoundary,
   buildMessageItems,
   canvasPreviewBaseIdentity,
   createCanvasAssistantMessage,
@@ -187,10 +186,10 @@ export function buildChatItems(
   const compactionRunIdentity = createCompactionRunLookup(history, props.runId);
   let hasPersistedCompaction = false;
   let latestResetAt: number | undefined;
-  let lastModelTransition: string | undefined;
   const projectSubmittedModel = createSubmittedModelNoticeProjector();
   for (const [i, item] of historyItems.entries()) {
-    const { message: msg, key: itemKey } = item;
+    const msg = item.message;
+    const itemKey = item.key;
     for (const card of automation?.cards.get(msg) ?? []) {
       hideSearchMiss(card.message, card.key);
       items.push(card);
@@ -202,35 +201,26 @@ export function buildChatItems(
       !props.revealedMessageKeys?.has(itemKey) &&
       isHiddenChatCommentary(props, msg, activeCommentaryRunId)
     ) {
-      items.push(buildActivityBoundary(item));
+      items.push({
+        kind: "notice",
+        key: `activity-boundary:${itemKey}`,
+        text: "",
+        timestamp: rawMessageTimestamp(msg) ?? 0,
+        activityBoundary: true,
+      });
       continue;
     }
     const raw = asRecord(msg) ?? {};
     const marker = asRecord(raw["__openclaw"]);
     if (facts && msg === facts.probe) {
       facts.modelBefore = projectSubmittedModel.state();
-      facts.fallbackBefore = lastModelTransition;
     }
     const modelNotice = projectSubmittedModel(item);
     if (modelNotice) {
       items.push(modelNotice);
     }
-    if (
-      modelNotice ||
-      marker?.kind === "reset" ||
-      (raw.role === "custom" && raw.customType === "session-model-change")
-    ) {
-      lastModelTransition = undefined;
-    }
     const fallback = readModelFallbackNotice(msg);
     if (fallback) {
-      const transition = `${fallback.phase ?? "fallback"}:${fallback.toModel}`;
-      if (transition === lastModelTransition) {
-        // Preserve separate command rows without repeating their intervening status.
-        items.push(buildActivityBoundary(item));
-        continue;
-      }
-      lastModelTransition = transition;
       items.push({
         kind: "divider",
         key: `divider:model-fallback:${itemKey}`,

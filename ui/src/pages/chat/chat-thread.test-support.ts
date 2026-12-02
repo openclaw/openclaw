@@ -19,7 +19,6 @@ export function createProps(overrides: Partial<CachedChatItemsProps> = {}): Chat
     stream: null,
     streamStartedAt: null,
     showToolCalls: true,
-    canResend: true,
     ...overrides,
     searchQuery:
       typeof overrides.searchQuery === "string"

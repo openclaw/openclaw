@@ -126,17 +126,10 @@ function processIdentity(pid) {
 
 function service(pidFile, logFile, output) {
   const supervisorPid = Number(fs.readFileSync(pidFile, "utf8").trim());
-  const lock = readJson(
-    path.join(
-      process.env.OPENCLAW_STATE_DIR,
-      "tmp",
-      `openclaw-${process.getuid()}`,
-      "gateway.state.lock",
-    ),
-  );
   writeJson(output, {
     supervisor: processIdentity(supervisorPid),
-    gateway: processIdentity(gatewayListenerPid(supervisorPid, 18789, lock.pid)),
+    // The socket owner is authoritative even if a CLI respawn adds a wrapper.
+    gateway: processIdentity(gatewayListenerPid(supervisorPid)),
     operations: fs.readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean),
     callers: fs
       .readFileSync(`${logFile}.callers`, "utf8")

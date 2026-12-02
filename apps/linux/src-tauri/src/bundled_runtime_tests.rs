@@ -478,6 +478,43 @@ fn rejects_redirected_install_directory_and_source_file() {
 }
 
 #[cfg(unix)]
+#[test]
+fn seeds_through_an_os_link_above_the_openclaw_home() {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::new();
+    // Fedora Atomic ships /home -> var/home while passwd keeps the /home spelling.
+    let homes = fixture.root.join("var/home");
+    fs::create_dir_all(homes.join("user")).unwrap();
+    symlink("var/home", fixture.root.join("home")).unwrap();
+    let prefix = fixture.root.join("home/user/.openclaw");
+    let runtime = seed_at(&fixture.source, &prefix, &fixture.manifest, &|_, _| Ok(())).unwrap();
+    // Runtime admission accepts only canonical paths, so the alias is resolved here.
+    assert!(runtime
+        .executable
+        .starts_with(homes.join("user/.openclaw/tools/desktop-runtime")));
+    assert_eq!(
+        fs::canonicalize(&runtime.executable).unwrap(),
+        runtime.executable
+    );
+    retention::collect(&prefix, &[runtime.executable.clone()], &|_| Ok(vec![])).unwrap();
+    assert!(runtime.executable.is_file());
+
+    // A link at the OpenClaw home itself is still a redirect.
+    let elsewhere = fixture.root.join("elsewhere");
+    fs::create_dir_all(homes.join("other")).unwrap();
+    fs::create_dir(&elsewhere).unwrap();
+    symlink(&elsewhere, homes.join("other/.openclaw")).unwrap();
+    assert!(seed_at(
+        &fixture.source,
+        &fixture.root.join("home/other/.openclaw"),
+        &fixture.manifest,
+        &|_, _| Ok(())
+    )
+    .is_err());
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
 fn aot_fixture() -> Fixture {
     let mut fixture = Fixture::new();
     fs::remove_dir_all(&fixture.source).unwrap();

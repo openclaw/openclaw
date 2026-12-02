@@ -68,10 +68,8 @@ export function projectUpdateRun(
   serving?: UpdateRunServingIdentity,
 ) {
   const terminal = run.status !== "running";
-  // Delivery and machine lint receipts stay in saved diagnostics, not user-facing output.
-  const visibleSteps = run.steps.filter(
-    ({ step }) => !step.startsWith("notice:") && !step.startsWith("finalize:doctor-lint:"),
-  );
+  // Machine lint receipts stay in saved diagnostics, not user-facing steps or output.
+  const visibleSteps = run.steps.filter(({ step }) => !step.startsWith("finalize:doctor-lint:"));
   const repairRun = isUpdateRepairRun(run);
   const managedByOcm = run.target.installationMethod === "ocm";
   const historical = connected ? projectUpdateRunHistory(run, serving) : null;
@@ -128,6 +126,7 @@ export function projectUpdateRun(
   // Supplemental receipts share the ledger but do not represent installation steps.
   const steps = visibleSteps.filter(
     (step) =>
+      !step.step.startsWith("notice:") &&
       !step.step.startsWith("diagnostic:") &&
       !UPDATE_RUN_PHASES.some((phase) => phase === step.step),
   );

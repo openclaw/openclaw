@@ -318,8 +318,7 @@ extension IOSGatewayChatTransport {
             let res = try await gateway.request(
                 request,
                 ifCurrentRoute: expectedRoute,
-                distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange,
-                reportSocketLoss: true)
+                distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange)
             let response = try JSONDecoder().decode(OpenClawChatSendResponse.self, from: res)
             // Only a newly admitted user send to Home represents a new interaction. Queueing a draft,
             // opening Chat, and replaying an idempotent response must not seed the system suggestions.

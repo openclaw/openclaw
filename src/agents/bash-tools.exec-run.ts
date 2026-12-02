@@ -125,8 +125,8 @@ export function createExecTool(defaults?: ExecToolDefaults) {
     MAX_EXEC_YIELD_MS,
   );
   // An owner that has no later turn to collect a handle turns continuation off for good.
-  const processToolAvailable = defaults?.processToolAvailabilityRef?.value ?? true;
-  const backgroundAvailable = defaults?.allowBackground !== false && processToolAvailable;
+  const backgroundAvailable =
+    defaults?.allowBackground !== false && (defaults?.processToolAvailabilityRef?.value ?? true);
   const [defaultTimeoutSec, serviceTimeoutSec] = resolveExecTimeoutDefaults(defaults);
   const defaultPathPrepend = normalizePathPrepend(defaults?.pathPrepend);
   let safeBinPolicy: ReturnType<typeof resolveExecSafeBinRuntimePolicy> | undefined;
@@ -211,16 +211,9 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         return reviewCommand(transcript ? { ...input, transcript } : input);
       };
       let params = requestPreparation.normalizeParams(args);
-      const host = resolveExecHost(params, defaults);
       // A required command remains an owned tool call until its terminal result is collected.
-      // Continuation (yield, approval and timeout guidance) follows this owner: one with no
-      // later turn gets none. An explicit background: true still launches a detached process
-      // on gateway and sandbox that survives that owner's abort, when the process tool can
-      // poll or stop it. host=node stays synchronous.
+      // Explicit detached services retain their existing independent process lifetime.
       const allowBackground = backgroundAvailable && params.awaitResults !== true;
-      const explicitDetachedBackground =
-        params.background === true && host !== "node" && processToolAvailable;
-      const launchesBackground = allowBackground || explicitDetachedBackground;
       const resolveExecEnvPrepared = requestPreparation.isResolveExecEnvPrepared(
         args as ExecToolArgs,
       );
@@ -237,7 +230,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       let execCommandOverride: string | undefined;
       let gatewayApproval: GatewayApprovalResult | undefined;
       let approvalReview: ExecToolApprovalReview | undefined;
-      const yieldWindow = launchesBackground
+      const yieldWindow = allowBackground
         ? params.background === true
           ? 0
           : clampWithDefault(
@@ -279,13 +272,14 @@ export function createExecTool(defaults?: ExecToolDefaults) {
             .join("\n"),
         );
       }
+      const host = resolveExecHost(params, defaults);
       assertDurableExecAvailable(params, host, allowBackground);
       // host=node ignores background and runs synchronously: it keeps ordinary timeouts.
-      const startsService = launchesBackground && params.background === true && host !== "node";
+      const startsService = allowBackground && params.background === true && host !== "node";
       // Hold a service slot through approval and startup; a running session then counts itself.
       using _ = reserveServiceSlot(defaults?.scopeKey, startsService);
       const foregroundFallbackWarning =
-        (host === "node" || (!backgroundAvailable && !explicitDetachedBackground)) &&
+        (host === "node" || !backgroundAvailable) &&
         (params.background === true || typeof params.yieldMs === "number")
           ? host === "node"
             ? "Warning: continuation options are unavailable for host=node; running synchronously via remote system.run without a process session."
@@ -711,7 +705,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       };
 
       try {
-        if (!toolAborted && launchesBackground && yieldWindow !== null) {
+        if (!toolAborted && allowBackground && yieldWindow !== null) {
           if (yieldWindow === 0) {
             onYieldNow();
           } else {

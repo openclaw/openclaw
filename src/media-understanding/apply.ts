@@ -285,25 +285,17 @@ export async function applyMediaUnderstanding(params: {
     const contextBlocks = applyAttachmentMarkerBudget([...fileContext.blocks, ...mediaMarkers]);
     if (outputs.length > 0 || contextBlocks.length > 0) {
       const fileSuffix = contextBlocks.length > 0 ? contextBlocks.join("\n\n").trim() : undefined;
-      const enrich = (body?: string, suffix = fileSuffix) => {
+      const enrich = (body?: string) => {
         const formatted = formatMediaUnderstandingBody({ body, outputs });
-        if (!suffix) {
+        if (fileSuffix === undefined) {
           return formatted;
         }
         const base = typeof formatted === "string" ? formatted.trim() : "";
-        return base ? `${base}\n\n${suffix}`.trim() : suffix;
+        return base ? `${base}\n\n${fileSuffix}`.trim() : fileSuffix;
       };
       // Channels may carry preflight transcripts only in prepared agent text.
       // Enrich that base before changing the separate transport envelope.
-      const agentBody = ctx.agentText ?? ctx.BodyForAgent ?? ctx.Body;
-      if (mediaMarkers.length > 0) {
-        // Capture provenance here, not by matching bracketed text in the reader.
-        ctx.MediaUnderstandingTranscriptText = enrich(
-          ctx.MediaUnderstandingTranscriptText ?? agentBody,
-          applyAttachmentMarkerBudget(fileContext.blocks).join("\n\n"),
-        );
-      }
-      ctx.agentText = enrich(agentBody);
+      ctx.agentText = enrich(ctx.agentText ?? ctx.BodyForAgent ?? ctx.Body);
       ctx.Body = enrich(ctx.Body);
       finalizeInboundContext(ctx, { forceBodyForCommands: true });
     }

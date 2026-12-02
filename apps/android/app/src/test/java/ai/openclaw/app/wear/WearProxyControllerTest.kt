@@ -874,7 +874,7 @@ class WearProxyControllerTest {
     }
 
   @Test
-  fun sessionsListReturnsTheNewAgentsChatsWhenTheWatchStillHasTheOldKey() =
+  fun sessionsListBuildsFixedGatewayScopeAndProjectsRows() =
     runTest {
       var requestedMethod: String? = null
       var requestedParams: JsonObject? = null
@@ -883,9 +883,6 @@ class WearProxyControllerTest {
           requestGateway = { method, params, _ ->
             requestedMethod = method
             requestedParams = params
-            if (method == "sessions.resolve") {
-              throw WearProxyGatewayException("INVALID_REQUEST", "agent \"main\" does not match session key agent \"work\"")
-            }
             json.parseToJsonElement(
               """{"sessions":[{"key":"agent:main","displayName":"Main","updatedAt":7,"modelProvider":"openai","model":"gpt-test","lastMessage":"hidden"}],"hasMore":true,"nextOffset":10,"totalCount":9}""",
             )
@@ -893,7 +890,6 @@ class WearProxyControllerTest {
           isGatewayConnected = { true },
           gatewayStatusText = { "Connected" },
           activeAgentId = { "main" },
-          gatewayRoute = "gateway-a",
         )
 
       val response =
@@ -904,13 +900,10 @@ class WearProxyControllerTest {
               put("limit", 5)
               put("offset", 5)
               put("search", "older")
-              put("gatewayRoute", "gateway-a")
-              put("selectedSessionKey", "agent:work:chat")
             },
           ),
         )
 
-      assertTrue(response.error.toString(), response.ok)
       assertEquals("sessions.list", requestedMethod)
       assertEquals(
         json
@@ -919,7 +912,6 @@ class WearProxyControllerTest {
         requestedParams,
       )
       val result = checkNotNull(response.result).jsonObject
-      assertFalse(result["selectedSessionValid"]?.jsonPrimitive?.content.toBoolean())
       val session =
         result
           .getValue("sessions")

@@ -619,24 +619,15 @@ export function applyToolCatalogCompaction(
     : hasGatewayPolicy
       ? { config }
       : undefined;
-  const hookFields = toolHookContext ? Object.entries(toolHookContext) : [];
-  const bindHook = (tool: AnyAgentTool, force: boolean) => {
-    const bound = getBeforeToolCallHookContext(tool);
-    if (
-      !toolHookContext ||
-      (!force &&
-        getBeforeToolCallSourceTool(tool) &&
-        bound &&
-        (bound === toolHookContext ||
-          hookFields.every(([key, value]) => Object.is(Reflect.get(bound, key), value))))
-    ) {
+  const tools = applyGatewayToolPolicy(params.tools, config).map((tool) => {
+    if (!hasGatewayPolicy || !toolHookContext) {
       return tool;
     }
-    return rewrapToolWithBeforeToolCallHook(tool, { ...bound, ...toolHookContext });
-  };
-  const tools = applyGatewayToolPolicy(params.tools, config, (tool, schemaChanged) =>
-    bindHook(tool, schemaChanged || Boolean(getAgentToolAvailabilityBinding(tool))),
-  );
+    return rewrapToolWithBeforeToolCallHook(tool, {
+      ...getBeforeToolCallHookContext(tool),
+      ...toolHookContext,
+    });
+  });
   const hasControlTool = params.enabled && tools.some((tool) => params.isVisibleControlTool(tool));
   const catalogRef = params.catalogRef;
   if (!hasControlTool || !catalogRef) {
@@ -654,6 +645,7 @@ export function applyToolCatalogCompaction(
   const visible: AnyAgentTool[] = [];
   const directTools: AnyAgentTool[] = [];
   const catalog: ToolSearchCatalogEntry[] = [];
+  const hookFields = toolHookContext ? Object.entries(toolHookContext) : [];
   const selected = createToolSearchSelectionMatcher(params.selection);
   // An on-demand tool stays direct unless this runner can load it on its first direct call.
   const keepOnDemandDirect = (tool: AnyAgentTool) =>
@@ -686,9 +678,18 @@ export function applyToolCatalogCompaction(
       const directVisible = isDirectVisible(tool);
       const entry = toCatalogEntry(tool);
       if (entry.source !== "client" && toolHookContext) {
+        const bound = getBeforeToolCallHookContext(tool);
         // Availability owners can mutate the catalog view. Keep it independent
         // of the already-published tool when the owner needs that projection.
-        entry.tool = bindHook(tool, Boolean(getAgentToolAvailabilityBinding(tool)));
+        if (
+          getAgentToolAvailabilityBinding(tool) ||
+          !getBeforeToolCallSourceTool(tool) ||
+          !bound ||
+          (bound !== toolHookContext &&
+            !hookFields.every(([key, value]) => Object.is(Reflect.get(bound, key), value)))
+        ) {
+          entry.tool = rewrapToolWithBeforeToolCallHook(tool, { ...bound, ...toolHookContext });
+        }
       }
       entry.directVisible = directVisible;
       catalog.push(entry);

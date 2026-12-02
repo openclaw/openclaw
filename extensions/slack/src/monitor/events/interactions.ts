@@ -4,7 +4,6 @@ import { authorizeSlackSystemEventSender } from "../auth.js";
 import type { SlackMonitorContext } from "../context.js";
 import { resolveSlackDeferredActionTarget } from "../deferred-action-routing.js";
 import { resolveSlackInteractionEventScope } from "../event-scope.js";
-import type { SlackMessageHandler } from "../message-handler.js";
 import {
   captureSlackInteractionEventRoute,
   enqueueSlackInteractionEvent,
@@ -17,7 +16,6 @@ type SlackShortcutHandlerArgs = SlackShortcutMiddlewareArgs &
 
 export function registerSlackInteractionEvents(params: {
   ctx: SlackMonitorContext;
-  handleSlackMessage: SlackMessageHandler;
   trackEvent?: () => void;
 }) {
   const { ctx, trackEvent } = params;

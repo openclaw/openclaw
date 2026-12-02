@@ -24,7 +24,6 @@ func gatewayIntValue(_ value: Any?) -> Int? {
 extension GatewayChannelActor {
     struct PendingRequest {
         let continuation: CheckedContinuation<ResponseFrame, Error>
-        let reportSocketLoss: Bool
         var timeoutTask: Task<Void, Never>?
         let transportLifetime = WebSocketRequestLifetime()
     }

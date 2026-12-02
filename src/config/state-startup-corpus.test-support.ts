@@ -278,10 +278,7 @@ export function createStateStartupCorpusFixture() {
                 try {
                   signal.throwIfAborted();
                   if (configName === "generic-github-token.json") {
-                    // The saved OpenAI login restores the legacy primary; the GitHub token adds nothing.
-                    expect(lease.snapshot.modelCatalog.entries).toEqual([
-                      expect.objectContaining({ provider: "openai", id: "gpt-6-astra" }),
-                    ]);
+                    expect(lease.snapshot.modelCatalog.entries).toEqual([]);
                   } else {
                     expect(lease.snapshot.modelCatalog.entries.length).toBeGreaterThan(0);
                   }

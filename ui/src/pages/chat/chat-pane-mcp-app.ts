@@ -6,6 +6,10 @@ import {
   type McpAppOpenDetail,
 } from "../../components/mcp-app-launch.ts";
 import {
+  MCP_APP_RESOURCE_MENTION_EVENT,
+  type McpAppResourceMentionDetail,
+} from "../../components/mcp-app-resource-mention.ts";
+import {
   WIDGET_PROMPT_EVENT,
   MCP_APP_CONTEXT_EVENT,
   MCP_APP_MESSAGE_EVENT,
@@ -14,11 +18,7 @@ import {
   type McpAppFileOpenEventDetail,
   type McpAppContextEventDetail,
   type WidgetPromptEventDetail,
-} from "../../components/mcp-app-pane-events.ts";
-import {
-  MCP_APP_RESOURCE_MENTION_EVENT,
-  type McpAppResourceMentionDetail,
-} from "../../components/mcp-app-resource-mention.ts";
+} from "../../components/mcp-app-security.ts";
 import { t } from "../../i18n/index.ts";
 import { registerMcpAppEnglish } from "../../i18n/locales/en-mcp-app.ts";
 import type { ChatComposerScope } from "../../lib/chat/outbox-store.ts";

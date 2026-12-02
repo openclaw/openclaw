@@ -6,7 +6,7 @@ import {
   getGatewaySuspendAdmissionPhase,
   isGatewayRestartDraining,
   onGatewaySuspendAdmissionChange,
-  tryBeginGatewayIndependentRootWorkAdmission as tryBeginRootWork,
+  tryBeginGatewayIndependentRootWorkAdmission,
   waitForGatewayRestartFenceSettlement,
 } from "../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -659,8 +659,7 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
     /** Admit a fresh transport delivery without persisting it or waiting for the durable lane. */
     dispatchDirect: async (dispatch: () => Promise<void>): Promise<void> => {
       assertAdmissionOpen("direct");
-      // Acknowledged work outlives its transport request (an HTTP webhook closing after ack).
-      const root = tryBeginRootWork("channel:ingress", { detachedWork: true });
+      const root = tryBeginGatewayIndependentRootWorkAdmission("channel:ingress");
       if (!root) {
         throw new GatewayDrainingError();
       }
