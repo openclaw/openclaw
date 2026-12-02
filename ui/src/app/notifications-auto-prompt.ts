@@ -40,24 +40,24 @@ export function promptComposerNotifications(
     candidate.isCommand ||
     (!candidate.message.trim() && !candidate.hasAttachments)
   ) {
-    return;
+    return undefined;
   }
 
   let storage: Storage;
   try {
     storage = localStorage;
     if (storage.getItem(NOTIFICATIONS_AUTO_PROMPT_KEY) !== null) {
-      return;
+      return undefined;
     }
   } catch {
-    return;
+    return undefined;
   }
 
   const nativeNotifications = context.nativeNotifications;
   if (nativeNotifications) {
     // Denied is terminal for auto-asks; the manual path may open System Settings.
     if (nativeNotifications.snapshot.permission !== "notDetermined") {
-      return;
+      return undefined;
     }
     markAutoPrompted(storage);
     const request = () => {
@@ -69,7 +69,7 @@ export function promptComposerNotifications(
     };
     if (!afterReply) {
       request();
-      return;
+      return undefined;
     }
     return (admission) => {
       // sessions.create assigns the run on the Gateway. Its final can cross the create reply,
@@ -104,7 +104,9 @@ export function promptComposerNotifications(
         );
       });
       void submitted.then((run) => {
-        if (!run) stop();
+        if (!run) {
+          stop();
+        }
       }, stop);
     };
   }
@@ -119,7 +121,7 @@ export function promptComposerNotifications(
     snapshot.loading
   ) {
     // Denied and granted permissions are terminal for automatic prompts.
-    return;
+    return undefined;
   }
   markAutoPrompted(storage);
   try {
