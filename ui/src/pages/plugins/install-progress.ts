@@ -94,7 +94,7 @@ class PluginInstallOperations {
     });
   }
 
-  reconcileInstalled(catalogId: string, pluginId?: string) {
+  retireFinishedForPlugin(catalogId: string, pluginId?: string) {
     // A newer installation fact supersedes a finished attempt, never an admitted one.
     for (const identity of ["install:" + catalogId, ...(pluginId ? ["plugin:" + pluginId] : [])]) {
       if (this.entries.get(identity)?.finishedAt !== undefined) {

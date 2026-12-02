@@ -135,11 +135,17 @@ or saving anything. Setup must pass a live AI test before you can continue.
 See [AI connection options](/start/onboarding#ai-connection-options) below for login reuse,
 local models, and custom endpoints.
 </Step>
-<Step title="Continue in the dashboard">
-A newly verified model opens guided setup for your workspace, Gateway,
-channels, and optional features, then agent chat. An already configured model
-opens the normal dashboard.
+<Step title="Start chatting">
+After verifying a primary model, OpenClaw opens your agent's chat so you can
+send your first message. A utility-only model cannot run the agent, so **Ask
+OpenClaw** opens to help you add one. If you already had a model configured,
+the normal dashboard opens instead. If the chat window cannot open, your setup
+is still saved; click the OpenClaw menu bar icon to continue without
+reconnecting your AI.
 
+You can set up optional features later:
+
+- **Connect channels:** open **Settings → Channels**.
 - **Import memory (optional):** setup never asks. When you want it, open
   **Settings → Memory → Import memory**. Local Gateways can import Claude Code, Codex,
   and Hermes memories into `memory/imports/`; previously imported files are skipped.

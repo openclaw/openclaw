@@ -77,18 +77,20 @@ else if (args[0] === 'pack') {
   try {
     openOpenClawStateDatabase({ env: process.env });
     const run = await createUpdateRunAsync({ trigger: "cli" });
-    expect(
-      await prepareUpdate({
-        runId: run.runId,
-        runningRoot,
-        runningVersion: "2026.11.20",
-        channel: "stable",
-        node,
-      }),
-    ).toEqual({
+    const outcome = await prepareUpdate({
+      runId: run.runId,
+      runningRoot,
+      runningVersion: "2026.11.20",
+      channel: "stable",
+      node,
+    });
+    const record = await getUpdateRunAsync(run.runId);
+    expect(record).toMatchObject({ status: "failed", phase: "finished", reason: "update-failed" });
+    expect(outcome).toEqual({
       status: "failed",
       reason: "update-failed",
       message: "The update failed before anything changed. The current version is still running.",
+      record,
     });
     expect(serviceConversion.stageReleaseService).toHaveBeenCalledOnce();
     expect(await readTrial()).toBeNull();
