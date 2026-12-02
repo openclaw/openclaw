@@ -33,6 +33,9 @@ follow-up thread.
 </Note>
 
 The Control UI shows the assigned task without model-only subagent instructions.
+When a Claude CLI session spawns a child with forked context, the child can use
+the message that requested the spawn. It receives that message as history
+alongside its delegated task.
 Named subagent sessions use their task title without an automatic “Subagent:”
 prefix; their parent relationship and view-only state still identify the run.
 
