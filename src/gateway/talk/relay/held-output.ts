@@ -16,11 +16,19 @@ type HeldOutput = { deliver: () => void; audio?: true };
 export class TalkRealtimeRelayHeldOutput {
   private held: HeldOutput[] | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private replying = false;
+  private requested = false;
 
-  /** Hold provider output for at most `maxMs`; output of an earlier hold is delivered first. */
+  /**
+   * `replyStartHoldMs` holds the start of a reply nobody asked for, because the
+   * transcript of the speech it answers can trail its first audio.
+   */
+  constructor(private readonly replyStartHoldMs = 0) {}
+
+  /** Hold provider output for at most `maxMs` from now; output already held stays held. */
   hold(maxMs: number): void {
-    this.release();
-    this.held = [];
+    this.held ??= [];
+    clearTimeout(this.timer);
     this.timer = setTimeout(() => this.release(), maxMs);
     this.timer.unref?.();
   }
@@ -32,8 +40,9 @@ export class TalkRealtimeRelayHeldOutput {
     }
   }
 
-  /** Stop holding when nothing is held, so output the relay requests next is not delayed. */
+  /** The relay asked the provider to speak: that reply is not delayed unless output is held. */
   settle(): void {
+    this.requested = true;
     if (this.held?.length === 0) {
       this.take();
     }
@@ -51,8 +60,16 @@ export class TalkRealtimeRelayHeldOutput {
           };
         return provider.createBridge({
           ...request,
-          onAudio: (audio, metadata) =>
-            this.defer({ audio: true, deliver: () => request.onAudio(audio, metadata) }),
+          onAudio: (audio, metadata) => {
+            if (!this.replying && !this.held) {
+              if (!this.requested && this.replyStartHoldMs > 0) {
+                this.hold(this.replyStartHoldMs);
+              }
+              this.requested = false;
+            }
+            this.replying = true;
+            this.defer({ audio: true, deliver: () => request.onAudio(audio, metadata) });
+          },
           onMark: (markName, acknowledge) =>
             this.defer({ deliver: () => request.onMark?.(markName, acknowledge) }),
           onTranscript: (role, ...transcript) => {
@@ -60,7 +77,7 @@ export class TalkRealtimeRelayHeldOutput {
               this.defer({ deliver: () => request.onTranscript?.(role, ...transcript) });
               return;
             }
-            this.release();
+            // The person's words pass held output: they decide whether it stays held.
             request.onTranscript?.(role, ...transcript);
           },
           onClearAudio: (reason) => {
@@ -69,10 +86,14 @@ export class TalkRealtimeRelayHeldOutput {
                 output.deliver();
               }
             }
+            this.replying = false;
             request.onClearAudio(reason);
           },
           onEvent: deliverBefore(request.onEvent),
-          onResponseDone: deliverBefore(request.onResponseDone),
+          onResponseDone: deliverBefore((outcome) => {
+            this.replying = false;
+            request.onResponseDone?.(outcome);
+          }),
           onToolCall: deliverBefore(request.onToolCall),
           onReady: deliverBefore(request.onReady),
           onError: deliverBefore(request.onError),

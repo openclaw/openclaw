@@ -12,8 +12,8 @@ afterEach(() => {
 });
 
 /** A provider behind the hold, and a log of what reaches the relay in which order. */
-function createHeldProvider() {
-  const heldOutput = new TalkRealtimeRelayHeldOutput();
+function createHeldProvider(replyStartHoldMs?: number) {
+  const heldOutput = new TalkRealtimeRelayHeldOutput(replyStartHoldMs);
   const log: string[] = [];
   const bridge = makeRelayTransport();
   let provider: RealtimeVoiceBridgeCreateRequest | undefined;
@@ -57,7 +57,6 @@ const otherProviderSignals: Array<
     (p) => p.onEvent?.({ direction: "server", type: "session.created" }),
     "event:session.created",
   ],
-  ["user transcript", (p) => p.onTranscript?.("user", "next", true), "user:next"],
   ["ready", (p) => p.onReady?.(), "ready"],
   ["error", (p) => p.onError?.(new Error("lost")), "error:lost"],
   ["close", (p) => p.onClose?.("completed"), "close:completed"],
@@ -115,17 +114,20 @@ it("drops only held audio when the provider clears playback; its transcripts and
   expect(log.slice(5)).toEqual(delivered("next"));
 });
 
-it("drops nothing by itself: settle keeps held output and a new hold delivers it first", () => {
-  const { heldOutput, log, reply, delivered } = createHeldProvider();
+it("drops nothing by itself: settle and a later hold keep held output until the later deadline", () => {
+  const { heldOutput, log, provider, reply, delivered } = createHeldProvider();
   heldOutput.hold(1_000);
   reply("first");
   heldOutput.settle();
-  expect(log).toEqual([]);
+  vi.advanceTimersByTime(500);
   heldOutput.hold(1_000);
-  expect(log).toEqual(delivered("first"));
   reply("second");
-  vi.advanceTimersByTime(1_000);
-  expect(log).toEqual([...delivered("first"), ...delivered("second")]);
+  // The person's words pass held output: they decide whether it stays held.
+  provider.onTranscript?.("user", "next", true);
+  vi.advanceTimersByTime(999);
+  expect(log).toEqual(["user:next"]);
+  vi.advanceTimersByTime(1);
+  expect(log.slice(1)).toEqual([...delivered("first"), ...delivered("second")]);
 });
 
 it("stops an empty hold on settle so requested output is not delayed", () => {
@@ -134,4 +136,40 @@ it("stops an empty hold on settle so requested output is not delayed", () => {
   heldOutput.settle();
   reply("requested");
   expect(log).toEqual(delivered("requested"));
+});
+
+it("holds the start of a reply nobody asked for, so a trailing transcript can keep it held", () => {
+  const { heldOutput, log, provider, reply, delivered } = createHeldProvider(200);
+  reply("automatic");
+  expect(log).toEqual([]);
+  // The forced consult for the transcript that arrives now extends the hold.
+  heldOutput.hold(1_000);
+  vi.advanceTimersByTime(999);
+  expect(log).toEqual([]);
+  provider.onClearAudio("barge-in");
+  expect(log).toEqual(["mark:mark-automatic", "assistant:automatic", "clear"]);
+
+  // Without a transcript the reply is only that much late, and only at its start.
+  reply("unprompted");
+  vi.advanceTimersByTime(199);
+  expect(log).toHaveLength(3);
+  vi.advanceTimersByTime(1);
+  reply("and more");
+  expect(log.slice(3)).toEqual([...delivered("unprompted"), ...delivered("and more")]);
+});
+
+it("does not hold the start of a reply the relay asked for", () => {
+  const { heldOutput, log, provider, reply, delivered } = createHeldProvider(200);
+  heldOutput.settle();
+  reply("requested");
+  expect(log).toEqual(delivered("requested"));
+  // The request covers one reply; the next one starts after this one ended.
+  reply("still requested");
+  provider.onResponseDone?.({ status: "completed" });
+  reply("automatic");
+  expect(log).toEqual([
+    ...delivered("requested"),
+    ...delivered("still requested"),
+    "done:completed",
+  ]);
 });

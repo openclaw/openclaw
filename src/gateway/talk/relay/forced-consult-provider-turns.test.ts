@@ -144,7 +144,7 @@ it("delivers a held answer when the consult result arrives before the provider s
   expect(relay.heard()).toEqual(["Sure.", "It is checked."]);
 });
 
-it("holds per transcript: earlier output goes out, a second question holds anew", async () => {
+it("holds per transcript: earlier output goes out, later transcripts keep what is held", async () => {
   const relay = await createForcedRelay();
   const first = await relay.ask("What is on my calendar today?");
   await relay.submit(first, working, true);
@@ -152,17 +152,41 @@ it("holds per transcript: earlier output goes out, a second question holds anew"
   relay.speak("Let me check.");
   relay.say("What is the capital of France?");
   relay.speak("Paris.");
-  expect(relay.heard()).toEqual(["Let me check."]);
-  // The next transcript replaces the pending consult, as before, and holds anew.
+  // The next transcript replaces the pending consult, as before, and restarts the deadline.
   const third = await relay.ask("And how high is the Zugspitze?", "2962 metres.");
-  expect(relay.heard()).toEqual(["Let me check.", "Paris."]);
+  await vi.advanceTimersByTimeAsync(700);
+  expect(relay.heard()).toEqual(["Let me check."]);
   expect(relay.forcedCalls().map(({ args }) => (args as { question: string }).question)).toEqual([
     "What is on my calendar today?",
     "And how high is the Zugspitze?",
   ]);
   await relay.submit(third, working, true);
   relay.provider().onClearAudio("barge-in");
-  expect(relay.heard()).toEqual(["Let me check.", "Paris."]);
+  expect(relay.heard()).toEqual(["Let me check."]);
+});
+
+it("holds an automatic reply whose first audio precedes the person's transcript", async () => {
+  const relay = await createForcedRelay();
+  relay.provider().onTranscript?.("user", "What is", false);
+  relay.speak("Paris.");
+  await vi.advanceTimersByTimeAsync(150);
+  const callId = await relay.ask("What is the capital of France?");
+  expect(relay.heard()).toEqual([]);
+  await relay.submit(callId, working, true);
+  relay.provider().onClearAudio("barge-in");
+  relay.speak("Let me check.");
+  expect(relay.heard()).toEqual(["Let me check."]);
+});
+
+it("delays a reply nobody asked for only at its start when no final transcript follows", async () => {
+  const relay = await createForcedRelay();
+  relay.provider().onTranscript?.("user", "Hi", false);
+  relay.speak("Hello");
+  await vi.advanceTimersByTimeAsync(199);
+  expect(relay.heard()).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1);
+  relay.speak("there.");
+  expect(relay.heard()).toEqual(["Hello", "there."]);
 });
 
 it.each([

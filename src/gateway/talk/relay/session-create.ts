@@ -24,6 +24,7 @@ import { markTalkVoiceSessionReady } from "../voice-selection.js";
 import { bindTalkRealtimeRelayAgentConsult } from "./agent-consult.js";
 import {
   buildAlreadyDeliveredToolResult,
+  FORCED_CONSULT_REPLY_START_HOLD_MS,
   scheduleForcedAgentConsult,
   startForcedAgentConsult,
   submitRealtimeAgentConsultWorkingResponse,
@@ -238,7 +239,9 @@ export function createTalkRealtimeRelaySession(
       }
     },
   });
-  const heldOutput = new TalkRealtimeRelayHeldOutput();
+  const heldOutput = new TalkRealtimeRelayHeldOutput(
+    params.forceAgentConsultOnFinalTranscript ? FORCED_CONSULT_REPLY_START_HOLD_MS : 0,
+  );
   const bridgeRequest: Parameters<typeof harness.createBridge>[0] = {
     provider: outputOwnership.bind(heldOutput.bind(params.provider), runAgentConsult),
     capabilities: params.capabilities,

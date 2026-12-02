@@ -32,6 +32,9 @@ const FORCED_CONSULT_FALLBACK_DELAY_MS = 200;
 // Covers the fallback delay plus the client's working result and the provider's reaction to
 // the checking prompt, which is what interrupts an automatic reply.
 const FORCED_CONSULT_OUTPUT_HOLD_MS = 1_000;
+// A provider that answers audio by itself can send the reply's first audio before the
+// transcript it answers; measured up to 40 ms with Google Live.
+export const FORCED_CONSULT_REPLY_START_HOLD_MS = 200;
 const FORCED_CONSULT_RESULT_MAX_CHARS = 1_800;
 
 const FORCED_CONSULT_CHECKING_PROMPT = [
