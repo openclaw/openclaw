@@ -15,7 +15,7 @@ who contributed, with links to the source changes.
 
 <CardGroup cols={2}>
   <Card title="v2026.12.2" href="/releases/2026.12.2">
-    This patch helps updates finish, keeps long chats moving, improves model sign-in, and adds Google Antigravity to the chat model picker.
+    Reliability fixes across updates, long chats, memory, and model sign-ins, plus expanded Gemini, Z.AI, and Antigravity model support.
   </Card>
   <Card title="v2026.12.1" href="/releases/2026.12.1">
     OpenClaw v2026.12.1 makes multi-step tasks faster, keeps chats lighter as you connect more apps and plugins, and brings ready-made agents with Templates.
