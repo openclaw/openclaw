@@ -3,6 +3,7 @@ import { normalizePluginsConfig, resolveEffectiveEnableState } from "../plugins/
 import type { PluginCandidate } from "../plugins/discovery.js";
 import { resolvePluginDoctorContractArtifact } from "../plugins/doctor-contract-artifact.js";
 import { loadPluginManifest } from "../plugins/manifest.js";
+import { configuredPackEntryId } from "../plugins/package-entry-resolution.js";
 import { inspectPluginSourceDependencies } from "../plugins/plugin-generation-source-inspection.js";
 import { inspectPluginSourceDependenciesAsync } from "../plugins/plugin-generation-worker.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "./update-run-limits.js";
@@ -65,7 +66,8 @@ export function resolveUpdateCandidatePluginSourceEntries(
     }
     const manifest = loadPluginManifest(candidate.rootDir);
     const pluginId =
-      candidate.effectivePluginId ?? (manifest.ok ? manifest.manifest.id : candidate.idHint);
+      configuredPackEntryId(candidate, plugins) ??
+      (manifest.ok ? manifest.manifest.id : candidate.idHint);
     const enabled = resolveEffectiveEnableState({
       id: pluginId,
       origin: candidate.origin,

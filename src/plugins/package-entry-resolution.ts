@@ -4,6 +4,8 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
 import { matchRootFileOpenFailure, openRootFile } from "../infra/boundary-file-read.js";
 import { resolveRootPath } from "../infra/boundary-path.js";
+import type { NormalizedPluginsConfig } from "./config-normalization-shared.js";
+import type { PluginCandidate } from "./discovery.types.js";
 import type { PluginDiagnostic } from "./manifest-types.js";
 import { getPackageManifestMetadata, type PackageManifest } from "./manifest.js";
 import {
@@ -12,6 +14,7 @@ import {
 } from "./package-entrypoints.js";
 import { checkPluginCacheEntry, pluginCacheExistsSync } from "./plugin-cache-files.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
+import { groupPluginRecords } from "./record-groups.js";
 
 type ExtensionEntryValidation = { ok: true; exists: boolean } | { ok: false; error: string };
 
@@ -450,4 +453,38 @@ export function resolvePackageRuntimeExtensions(params: {
     });
     return source ? [{ entryPath, source }] : [];
   });
+}
+
+/** Keep a configured released spelling only for the entry that declared its runtime file. */
+export function configuredPackEntryId(candidate: PluginCandidate, config: NormalizedPluginsConfig) {
+  if (!candidate.runtimeIdHint) {
+    return candidate.effectivePluginId;
+  }
+  const named = (id: string) =>
+    Object.hasOwn(config.entries, id) || config.allow.includes(id) || config.deny.includes(id);
+  return named(candidate.runtimeIdHint.toLowerCase()) && !named(candidate.idHint.toLowerCase())
+    ? candidate.runtimeIdHint
+    : candidate.effectivePluginId;
+}
+
+export function preparePackEntryIds(
+  packageId: string,
+  extensions: readonly string[],
+  runtimeIds: Iterable<string>,
+) {
+  const declared = groupPluginRecords(extensions, (file) =>
+    path.win32.parse(file).name.toLowerCase(),
+  );
+  const released = groupPluginRecords(runtimeIds, (id) => id.toLowerCase());
+  return (entry: string, runtimeId: string) => {
+    const name = path.win32.parse(entry).name;
+    const idHint = packageId + "/" + name;
+    // Keep the released ids when a declaration would take a sibling's name.
+    return extensions.length > 1 &&
+      declared.get(name.toLowerCase())?.length === 1 &&
+      released.get(runtimeId.toLowerCase())?.length === 1 &&
+      !released.has(idHint.toLowerCase())
+      ? { idHint, runtimeIdHint: runtimeId }
+      : { idHint: runtimeId };
+  };
 }

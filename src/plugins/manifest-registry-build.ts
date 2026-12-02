@@ -40,6 +40,7 @@ import {
   type PluginManifest,
 } from "./manifest.js";
 import { checkOpenClawPackageCompatibility } from "./package-compat.js";
+import { configuredPackEntryId } from "./package-entry-resolution.js";
 import {
   pluginCacheExistsSync,
   pluginCacheRealpathSync,
@@ -250,7 +251,12 @@ export function buildPluginManifestRegistry(
       .map((loadPath) => path.resolve(loadPath)),
   );
 
-  for (const candidate of candidates) {
+  for (const discoveredCandidate of candidates) {
+    const selectedId = configuredPackEntryId(discoveredCandidate, normalized);
+    const candidate =
+      selectedId && selectedId !== discoveredCandidate.effectivePluginId
+        ? { ...discoveredCandidate, idHint: selectedId, effectivePluginId: selectedId }
+        : discoveredCandidate;
     const rejectHardlinks = shouldRejectHardlinkedPluginFiles({
       origin: candidate.origin,
       rootDir: candidate.rootDir,

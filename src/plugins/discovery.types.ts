@@ -13,6 +13,8 @@ export type PluginCandidate = {
   idHint: string;
   /** Discovery-owned identity for one entry in a multi-entry package pack. */
   effectivePluginId?: string;
+  /** Entry id releases derived from the runtime file, kept for config that still names it. */
+  runtimeIdHint?: string;
   diagnosticIdHint?: string;
   source: string;
   setupSource?: string;
