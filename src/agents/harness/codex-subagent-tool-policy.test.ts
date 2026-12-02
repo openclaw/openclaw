@@ -22,7 +22,11 @@ const codex = await loadBundledPluginFacade<{
       pluginHarnessToolPolicySafeDeniedTools?: readonly string[];
     },
     config: Record<string, unknown> | undefined,
-    options: { nativeCodeModeEnabled: boolean; hostSystemAgentActive: boolean },
+    options: {
+      nativeCodeModeEnabled: boolean;
+      hostSystemAgentActive: boolean;
+      webSearchAllowed?: boolean;
+    },
   ) => Record<string, unknown>;
 }>({ pluginId: "codex", artifactBasename: "test-api.js" });
 const tempDirs = useSessionStoreTempDirs(afterAll, "codex-child-policy-");
@@ -35,18 +39,22 @@ const prepare = (
     safeDenyToolNames,
     codex.CODEX_NATIVE_TOOL_REQUIREMENTS,
   );
-const threadConfig = (policy: {
-  toolPolicyRestricted: boolean;
-  safeDeniedToolNames?: readonly string[];
-}) =>
+const threadConfig = (
+  policy: {
+    toolPolicyRestricted: boolean;
+    safeDeniedToolNames?: readonly string[];
+  },
+  config: Record<string, unknown> = { "features.apps": true },
+  options: { webSearchAllowed?: boolean } = {},
+) =>
   codex.buildCodexRuntimeThreadConfigForRun(
     {
       modelId: "test-model",
       pluginHarnessToolPolicyRestricted: policy.toolPolicyRestricted,
       pluginHarnessToolPolicySafeDeniedTools: policy.safeDeniedToolNames,
     },
-    { "features.apps": true },
-    { nativeCodeModeEnabled: true, hostSystemAgentActive: false },
+    config,
+    { nativeCodeModeEnabled: true, hostSystemAgentActive: false, ...options },
   );
 
 describe("Codex subagent native tool policy", () => {
@@ -154,15 +162,67 @@ describe("Codex subagent native tool policy", () => {
     expect(config["agents.enabled"]).toBe(false);
   });
 
-  it("restricts the whole native surface for an unaudited denial", async () => {
+  it("preserves native tools when denying audited OpenClaw-only, goal, plugin, and session tools", async () => {
+    const deny = [
+      "agents_wait",
+      "code_execution",
+      "create_goal",
+      "dismiss_task",
+      "get_goal",
+      "github_identity_status",
+      "github_publish",
+      "plugins",
+      "portal",
+      "screen",
+      "secrets",
+      "sessions",
+      "sessions_yield",
+      "suggest_task",
+      "terminal",
+      "theme",
+      "update_goal",
+    ];
     const policy = await prepare({
       sessionKey: "agent:main:main",
-      sessionId: "policy-unaudited",
-      config: { tools: { deny: ["nodes"] } },
+      sessionId: "policy-audited-core",
+      config: { agents: { entries: { main: { tools: { profile: "coding", deny } } } } },
     });
-    expect(policy.toolPolicyRestricted).toBe(true);
-    expect(threadConfig(policy)["features.code_mode"]).toBe(false);
+    expect(policy.toolPolicyRestricted).toBe(false);
+    expect(policy.safeDeniedToolNames).toEqual(deny.toSorted());
+    for (const tool of deny) {
+      expect(isToolAllowedByPolicies(tool, policy.runtimePolicies), tool).toBe(false);
+    }
+    for (const tool of codex.CODEX_NATIVE_TOOL_REQUIREMENTS) {
+      expect(isToolAllowedByPolicies(tool, policy.runtimePolicies), tool).toBe(true);
+    }
+    const config = threadConfig(policy);
+    expect(config["features.code_mode"]).toBe(true);
+    expect(config["features.shell_tool"]).toBe(true);
+    expect(config["features.unified_exec"]).not.toBe(false);
+    expect(config["features.view_image"]).not.toBe(false);
+    expect(config["features.apps"]).toBe(true);
+    expect(config["features.goals"]).toBe(false);
+    expect(config["features.tool_suggest"]).toBe(false);
+    expect(config["features.recommended_plugins"]).toBe(false);
+    expect(config["agents.enabled"]).toBe(false);
   });
+
+  it.each(["nodes", "computer", "browser", "mobile_ui", "view_image", "exec", "sessions_*"])(
+    "restricts the whole native surface for unaudited or indivisible denial %s",
+    async (deniedTool) => {
+      const policy = await prepare({
+        sessionKey: "agent:main:main",
+        sessionId: `policy-unaudited-${deniedTool}`,
+        config: { tools: { deny: [deniedTool] } },
+      });
+      expect(policy.toolPolicyRestricted).toBe(true);
+      const config = threadConfig(policy);
+      expect(config["features.code_mode"]).toBe(false);
+      expect(config["features.shell_tool"]).toBe(false);
+      expect(config["features.unified_exec"]).toBe(false);
+      expect(config["features.view_image"]).toBe(false);
+    },
+  );
 
   it.each([
     { name: "hidden child", key: "subagent", config: {} },

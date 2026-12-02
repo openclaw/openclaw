@@ -25,6 +25,13 @@ const legacy = (features: Record<string, unknown>, originKeys: string[], name = 
   origins: Object.fromEntries(originKeys.map((key) => [key, { name, version: "sha256:x" }])),
   layers: [],
 });
+// An active managed layer as config/read lists it with includeLayers.
+const managedLayer = (config: Record<string, unknown>) => ({
+  name: LEGACY_FILE,
+  version: "sha256:x",
+  config,
+  disabledReason: null,
+});
 const LEGACY_PINS = {
   // [features] multi_agent_v2 = true reports its origin on the enabled field.
   boolean: legacy({ multi_agent_v2: true }, ["features.multi_agent_v2.enabled"]),
@@ -71,6 +78,15 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
     { denied: "sessions_send", feature: "multi_agent" },
     { denied: "sessions_send", feature: "multi_agent_v2" },
     { denied: "sessions_send", feature: "collab" },
+    { denied: "agents_wait", feature: "multi_agent" },
+    { denied: "sessions", feature: "multi_agent_v2" },
+    { denied: "sessions_yield", feature: "collab" },
+    // Goal and plugin-management denies fail closed when managed policy pins Codex counterparts on.
+    { denied: "get_goal", feature: "goals" },
+    { denied: "create_goal", feature: "goals" },
+    { denied: "update_goal", feature: "goals" },
+    { denied: "plugins", feature: "tool_suggest" },
+    { denied: "plugins", feature: "recommended_plugins" },
   ])(
     "fails closed when requirements pin $feature on for a $denied deny",
     async ({ denied, feature }) => {
@@ -95,13 +111,68 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
     },
   );
 
-  it("admits a delegation-denied turn when only a session-overridable layer enables V2", async () => {
+  it.each([
+    { denied: "create_goal", feature: "goals" },
+    { denied: "plugins", feature: "tool_suggest" },
+    { denied: "plugins", feature: "recommended_plugins" },
+  ])(
+    "fails closed when a legacy managed layer pins $feature on for a $denied deny",
+    async ({ denied, feature }) => {
+      const { request, result } = run(
+        denied,
+        legacy({ [feature]: true }, [`features.${feature}`]),
+        {},
+      );
+      await expect(result).rejects.toThrow(`cannot override managed feature ${feature}`);
+      expect(request.mock.calls.map(([method]) => method)).toEqual([...fixtures.preflightMethods]);
+    },
+  );
+
+  it("fails closed when a managed layer enables tool_suggest that Codex reports without an origin", async () => {
     const { request, result } = run(
-      "sessions_send",
-      legacy({ multi_agent_v2: { enabled: true } }, ["features.multi_agent_v2.enabled"], USER_FILE),
+      "plugins",
+      {
+        config: { features: { tool_suggest: true } },
+        origins: {},
+        layers: [managedLayer({ features: { tool_suggest: true } })],
+      },
       {},
     );
-    await expect(result).rejects.toThrow("admitted");
-    expect(request.mock.calls.map(([method]) => method)).toContain("thread/start");
+    await expect(result).rejects.toThrow("cannot override managed feature tool_suggest");
+    expect(request.mock.calls.map(([method]) => method)).toEqual([...fixtures.preflightMethods]);
   });
+
+  it.each([
+    {
+      name: "session-overridable V2 delegation layer",
+      denied: "sessions_send",
+      configRead: legacy(
+        { multi_agent_v2: { enabled: true } },
+        ["features.multi_agent_v2.enabled"],
+        USER_FILE,
+      ),
+    },
+    {
+      // Codex 0.172.0 emits built-in feature defaults (such as tool_suggest: true) with no origin.
+      name: "built-in default tool_suggest without an origin",
+      denied: "plugins",
+      configRead: { config: { features: { tool_suggest: true } }, origins: {}, layers: [] },
+    },
+    {
+      name: "built-in default tool_suggest beside an unrelated managed layer",
+      denied: "plugins",
+      configRead: {
+        config: { features: { tool_suggest: true }, file_opener: "none" },
+        origins: { file_opener: { name: LEGACY_FILE, version: "sha256:x" } },
+        layers: [managedLayer({ file_opener: "none" })],
+      },
+    },
+  ])(
+    "admits a $denied deny when only a $name enables the feature",
+    async ({ denied, configRead }) => {
+      const { request, result } = run(denied, configRead, {});
+      await expect(result).rejects.toThrow("admitted");
+      expect(request.mock.calls.map(([method]) => method)).toContain("thread/start");
+    },
+  );
 }
