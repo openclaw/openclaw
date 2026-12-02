@@ -83,6 +83,7 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
           codeModeControlsEnabled: presentation.codeMode.enabled,
           toolSearchControlsEnabled: presentation.toolSearch.enabled,
           toolSearchConfig: boundPreparedToolSearchConfig(presentation.toolSearch),
+          toolSearchProfileDefaults: undefined,
           toolSearchRuntimeConfig: params.config,
         }
       : resolveAgentToolSurfacePlan({

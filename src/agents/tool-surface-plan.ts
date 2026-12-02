@@ -130,6 +130,7 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
     codeModeControlsEnabled,
     toolSearchControlsEnabled,
     toolSearchConfig,
+    toolSearchProfileDefaults: toolSearch.defaults,
     toolSearchRuntimeConfig,
     toolSearchOrigins,
     toolSearchLimitAdjustments,
