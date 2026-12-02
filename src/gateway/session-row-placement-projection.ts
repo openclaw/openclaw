@@ -38,7 +38,7 @@ const MAX_COALESCED_PLACEMENT_BYTES = 64 * 1024;
 type PlacementReadKind = "resident" | "exact";
 type PlacementReadBatch = {
   kind: PlacementReadKind;
-  ids: Set<string>;
+  ids: Map<string, SessionRowPlacementFacts | undefined>;
   inputBytes: number;
   started: boolean;
   settled: boolean;
@@ -85,7 +85,7 @@ export function createSessionRowPlacementProjection(
       if (disposed || !reader) {
         throw new Error("Session row projection is no longer active");
       }
-      batch.snapshot = await inOwnerContext(() => reader.readProjection([...batch.ids]));
+      batch.snapshot = await inOwnerContext(() => reader.readProjection([...batch.ids.keys()]));
       batch.completion.resolve(batch.snapshot);
     } catch (error) {
       batch.completion.reject(error);
@@ -144,7 +144,7 @@ export function createSessionRowPlacementProjection(
     if (!read) {
       const batch: PlacementReadBatch = {
         kind,
-        ids: new Set(),
+        ids: new Map(),
         inputBytes: 0,
         started: false,
         settled: false,
@@ -158,13 +158,14 @@ export function createSessionRowPlacementProjection(
     }
     if (!read.started) {
       for (const id of ids) {
-        read.ids.add(id);
+        read.ids.set(id, undefined);
       }
       read.inputBytes += addedBytes;
       retainedInputBytes += addedBytes;
     }
     read.readers++;
     return {
+      ids: read.ids,
       result: read.completion.promise,
       release() {
         read.readers--;
@@ -208,7 +209,7 @@ export function createSessionRowPlacementProjection(
         // Row preparation can yield after its exact placement read has settled.
         for (const read of reads) {
           if (read.snapshot && read.ids.has(id)) {
-            prepared = select(read.snapshot, id);
+            prepared = read.ids.get(id) ?? select(read.snapshot, id);
             break;
           }
         }
@@ -226,10 +227,25 @@ export function createSessionRowPlacementProjection(
     },
     publish(id: string, change: SessionRowChange): boolean {
       const published = reader?.readPublishedProjection?.(change);
-      if (!published?.placements.has(id) || !registered.has(id)) {
+      if (!published) {
         return false;
       }
-      resident.set(id, select(published, id));
+      // Receipts use normalized placement IDs; pending reads and resident rows use stored IDs.
+      const placementId = id.trim();
+      if (!published.placements.has(placementId)) {
+        return false;
+      }
+      const facts = select(published, placementId);
+      // Store rediscovery can clear resident rows before an older dispatched read is consumed.
+      for (const read of reads) {
+        if (read.started && read.ids.has(id)) {
+          read.ids.set(id, facts);
+        }
+      }
+      if (!registered.has(id)) {
+        return false;
+      }
+      resident.set(id, facts);
       dirty.delete(id);
       return true;
     },
@@ -485,7 +501,10 @@ export function createSessionRowPlacementProjection(
             assertActive();
           }
           const prepared = new Map(
-            requested.map((id) => [id, resident.get(id) ?? select(snapshot, id)]),
+            requested.map((id) => [
+              id,
+              resident.get(id) ?? read.ids.get(id) ?? select(snapshot, id),
+            ]),
           );
           if (selectedIds.some((id) => !resident.has(id) && !prepared.has(id))) {
             continue;
@@ -524,7 +543,7 @@ export function createSessionRowPlacementProjection(
         }
         for (const id of requested) {
           if (registered.has(id) && !dirty.has(id)) {
-            resident.set(id, resident.get(id) ?? select(snapshot, id));
+            resident.set(id, resident.get(id) ?? read.ids.get(id) ?? select(snapshot, id));
           }
         }
       } catch (error) {

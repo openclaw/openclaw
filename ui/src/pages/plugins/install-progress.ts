@@ -3,6 +3,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { Check } from "typebox/value";
 import {
   PluginsInstallProgressEventSchema,
+  PluginsReloadResultSchema,
   type PluginInstallActivity,
 } from "../../../../packages/gateway-protocol/src/schema/plugins.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
@@ -14,39 +15,106 @@ import type { PluginInstallRequest, PluginMutationResult } from "../../lib/plugi
 import { t } from "../../lib/reactive/i18n.ts";
 import { readPluginInstallPolicyWarning } from "./install-policy-warning.ts";
 
+export type PluginInstallRetry =
+  | { kind: "install"; request: PluginInstallRequest }
+  | { kind: "reload"; pluginId: string };
+
 export type PluginInstallProgress = {
   startedAt: number;
   activities: readonly PluginInstallActivity[];
   finishedAt?: number;
-  canRetry?: boolean;
+  retry?: PluginInstallRetry;
+  savedPluginId?: string;
+  operation?: "reload";
   failure?: { title: string; recovery: string; detail: string };
 };
 
-export function describePluginInstallFailure(error: unknown) {
+function freshInstallIntent(original: PluginInstallRequest): PluginInstallRetry {
+  // A new install obtains new policy/capability acknowledgements; don't retain old
+  // review tokens in an application-scoped receipt across navigation or reconnect.
+  const {
+    acknowledgeInstallPolicyWarning: _policy,
+    acknowledgeCapabilities: _capabilities,
+    ...request
+  } = original;
+  return { kind: "install", request };
+}
+
+function isRetryableLeaseRefusal(error: unknown) {
+  if (
+    !isGatewayProtocolResponseError(error) ||
+    error.gatewayCode !== "UNAVAILABLE" ||
+    !error.retryable
+  ) {
+    return false;
+  }
+  const details = asOptionalRecord(error.details);
+  // Pre-admission contention carries only this marker, never a persistence or runtime outcome.
+  return details?.mutationAccepted === false && Object.keys(details).length === 1;
+}
+
+function canRetryActivation(error: unknown) {
+  if (!isGatewayProtocolResponseError(error)) {
+    return false;
+  }
+  const details = asOptionalRecord(error.details);
+  const runtime = asOptionalRecord(details?.runtime);
+  // Only the runtime owner can distinguish a drain timeout from other failures
+  // during the same phase. Never infer the action from the phase or error text.
+  return (
+    error.gatewayCode === "UNAVAILABLE" &&
+    details?.retryActivation === true &&
+    details.mutationAccepted !== false &&
+    details.runtimeAttempt === undefined &&
+    runtime?.committed === false &&
+    runtime.runtimeRestorationFailed !== true &&
+    runtime.phase === "drain"
+  );
+}
+
+export function describePluginInstallFailure(error: unknown, request: PluginInstallRequest) {
   const details =
     error instanceof GatewayRequestError ? asOptionalRecord(error.details) : undefined;
   const persistence = asOptionalRecord(details?.persistence);
   const policyWarning = readPluginInstallPolicyWarning(error);
-  const canRetry = isGatewayProtocolResponseError(error) && !persistence && !policyWarning;
   const savedInstall =
     persistence?.operation === "install" &&
     typeof persistence.pluginId === "string" &&
-    persistence.pluginId.trim()
+    persistence.pluginId.trim() &&
+    persistence.pluginId === persistence.pluginId.trim()
       ? persistence.pluginId
       : undefined;
-  const failureState = savedInstall
-    ? "saved"
-    : details?.pluginInstallRejected === true
-      ? "rejected"
-      : canRetry
-        ? "retry"
-        : "unknown";
+  const rejected = details?.pluginInstallRejected === true;
+  // A correlated response is not itself a persistence fact. Only a refusal by the
+  // install owner (or a retryable lease refusal before admission) permits replay.
+  const retryableInstall =
+    isRetryableLeaseRefusal(error) ||
+    (rejected &&
+      isGatewayProtocolResponseError(error) &&
+      error.gatewayCode === "UNAVAILABLE" &&
+      !policyWarning &&
+      details.persistence === undefined &&
+      details.runtime === undefined &&
+      details.runtimeAttempt === undefined &&
+      details.capabilityConsentCode === undefined &&
+      details.installPolicyCode === undefined &&
+      (details.pluginInstallCode === undefined ||
+        details.pluginInstallCode === "artifact_unavailable" ||
+        details.pluginInstallCode === "artifact_download_unavailable" ||
+        details.pluginInstallCode === "clawhub_security_unavailable"));
+  const retry: PluginInstallRetry | undefined =
+    savedInstall && !policyWarning && canRetryActivation(error)
+      ? { kind: "reload", pluginId: savedInstall }
+      : retryableInstall
+        ? freshInstallIntent(request)
+        : undefined;
+  const failureState = savedInstall ? "saved" : rejected ? "rejected" : retry ? "retry" : "unknown";
   const failure = {
     title: t(`pluginsPage.installProgress.${failureState}.title`),
-    recovery: t(`pluginsPage.installProgress.${failureState}.recovery`),
+    recovery: rejected && !retry ? "" : t(`pluginsPage.installProgress.${failureState}.recovery`),
     detail: formatUiError(error),
   };
-  return { details, policyWarning, canRetry, savedInstall, failure };
+  return { details, policyWarning, retry, savedInstall, failure };
 }
 
 const owners = new WeakMap<ApplicationGateway, PluginInstallOperations>();
@@ -94,10 +162,15 @@ class PluginInstallOperations {
     });
   }
 
-  retireFinishedForPlugin(catalogId: string, pluginId?: string) {
-    // A newer installation fact supersedes a finished attempt, never an admitted one.
-    for (const identity of ["install:" + catalogId, ...(pluginId ? ["plugin:" + pluginId] : [])]) {
-      if (this.entries.get(identity)?.finishedAt !== undefined) {
+  reconcilePluginInventory(fact: "installed" | "removed", catalogId: string, pluginId?: string) {
+    // Installed inventory confirms persistence only; removal retires saved activation work too.
+    for (const [identity, progress] of this.entries) {
+      if (
+        progress.finishedAt !== undefined &&
+        (fact === "removed" || !progress.savedPluginId) &&
+        (identity === "install:" + catalogId ||
+          (pluginId && (identity === "plugin:" + pluginId || progress.savedPluginId === pluginId)))
+      ) {
         this.entries.delete(identity);
         // The reader already has authoritative state; do not trigger another read.
         this.publish(identity);
@@ -123,7 +196,79 @@ class PluginInstallOperations {
     }
   }
 
+  async reload(client: GatewayBrowserClient, identity: string, receipt: PluginInstallProgress) {
+    const retry = receipt.retry;
+    if (
+      retry?.kind !== "reload" ||
+      this.entries.get(identity) !== receipt ||
+      this.gateway.snapshot.client !== client
+    ) {
+      throw new Error(t("pluginsPage.installAvailabilityChanged"));
+    }
+    const { pluginId } = retry;
+    // Reload has no installer progress stream. Retain completed file work and show
+    // only the runtime action we are actually performing as in progress.
+    const runtime = { activityId: "reload", stage: "runtime", status: "started" } as const;
+    const previousSteps = receipt.activities.filter(
+      (step) => step.stage !== "runtime" && step.status === "completed",
+    );
+    const progress: PluginInstallProgress = {
+      startedAt: Date.now(),
+      savedPluginId: pluginId,
+      operation: "reload",
+      activities: [...previousSteps, runtime],
+    };
+    this.entries.set(identity, progress);
+    this.publish(identity);
+    const current = () =>
+      this.gateway.snapshot.client === client && this.entries.get(identity) === progress;
+    try {
+      const result = await client.request("plugins.reload", { plugins: [{ pluginId }] });
+      if (
+        !Check(PluginsReloadResultSchema, result) ||
+        result.pluginIds.length !== 1 ||
+        result.pluginIds[0] !== pluginId
+      ) {
+        throw new Error(t("pluginsPage.installProgress.runtime.failed"));
+      }
+      if (current()) {
+        this.entries.delete(identity);
+        this.publish(identity, true);
+      }
+      return result;
+    } catch (error) {
+      if (current()) {
+        this.entries.set(identity, {
+          ...progress,
+          finishedAt: Date.now(),
+          activities: [...previousSteps, { ...runtime, status: "failed" }],
+          retry: isRetryableLeaseRefusal(error) || canRetryActivation(error) ? retry : undefined,
+          failure: {
+            title: t("pluginsPage.installProgress.saved.title"),
+            recovery: t("pluginsPage.installProgress.saved.recovery"),
+            detail: formatUiError(error),
+          },
+        });
+        this.publish(identity, true);
+      }
+      throw error;
+    }
+  }
+
   async run(client: GatewayBrowserClient, request: PluginInstallRequest, identity: string) {
+    const previous = this.entries.get(identity);
+    if (
+      this.gateway.snapshot.client !== client ||
+      (previous &&
+        (previous.finishedAt === undefined ||
+          (previous.failure
+            ? previous.retry?.kind !== "install"
+            : !request.acknowledgeInstallPolicyWarning)))
+    ) {
+      // Other surfaces (including chat cards) share this owner and may queue before
+      // a newer attempt settles. Never replace a pending or uncertain saved receipt.
+      throw new Error(t("pluginsPage.installAvailabilityChanged"));
+    }
     let progress: PluginInstallProgress = { startedAt: Date.now(), activities: [] };
     this.entries.set(identity, progress);
     this.publish(identity);
@@ -164,12 +309,15 @@ class PluginInstallOperations {
       return result;
     } catch (error) {
       if (current()) {
-        const { canRetry, failure, policyWarning, savedInstall } =
-          describePluginInstallFailure(error);
+        const { retry, failure, policyWarning, savedInstall } = describePluginInstallFailure(
+          error,
+          request,
+        );
         progress = {
           ...progress,
           finishedAt: Date.now(),
-          canRetry,
+          retry,
+          savedPluginId: savedInstall,
           ...(!policyWarning || savedInstall ? { failure } : {}),
         };
         this.entries.set(identity, progress);

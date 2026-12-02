@@ -34,6 +34,8 @@ struct ChatProTab: View {
     @Environment(\.dismiss) private var dismiss
     @State private var compactToolbarInset: CGFloat = 0
     @State private var infoVisit: ChatInfoVisit?
+    @State private var showsPeople = false
+    @State private var showsShare = false
     @State private var linkedAutomation: AutomationLinkTarget?
     @State private var linkedSession: OpenClawChatSessionLink?
     var selectLinkedSession: ((OpenClawChatSessionEntry) -> Void)?
@@ -164,6 +166,14 @@ struct ChatProTab: View {
                     .environment(catalog)
                     .id(catalog.id)
             }
+            .task(id: self.viewModel.map(ObjectIdentifier.init)) {
+                // Screenshots start with text in the composer: `--openclaw-composer-text <text>`.
+                let arguments = ProcessInfo.processInfo.arguments
+                guard let flag = arguments.firstIndex(of: "--openclaw-composer-text"), flag + 1 < arguments.count
+                else { return }
+                try? await Task.sleep(for: .seconds(3))
+                self.viewModel?.input = arguments[flag + 1]
+            }
             .task(id: self.checkoutRead) {
                 self.checkoutChanges = nil
                 guard let read = self.checkoutRead, let changes = await read.changes(in: self.appModel),
@@ -175,6 +185,28 @@ struct ChatProTab: View {
             }
             .onChange(of: self.appModel.chatPresentation.presentationID) { _, _ in
                 if let visit = self.infoVisit, self.viewModel !== visit.model { self.infoVisit = nil }
+            }
+            .sheet(isPresented: self.$showsPeople) {
+                if let viewModel { ChatPeopleSheet(viewModel: viewModel) }
+            }
+            .task(id: self.viewModel?.sessionViewers.isEmpty) {
+                // Screenshots open People without a tap once someone else has the chat open.
+                guard ProcessInfo.processInfo.arguments.contains("--openclaw-open-people-sheet"),
+                      self.viewModel?.sessionViewers.isEmpty == false else { return }
+                self.showsPeople = true
+            }
+            .sheet(isPresented: self.$showsShare) {
+                if let viewModel { ChatShareSheet(viewModel: viewModel) }
+            }
+            .task(id: self.viewModel?.gatewayHasMultiplePeople) {
+                // Screenshots open Share without a tap: `--openclaw-open-share-sheet`.
+                guard ProcessInfo.processInfo.arguments.contains("--openclaw-open-share-sheet"),
+                      self.viewModel?.gatewayHasMultiplePeople == true else { return }
+                self.showsShare = true
+            }
+            .onChange(of: self.viewModel?.currentSessionTarget) { _, _ in
+                self.showsPeople = false
+                self.showsShare = false
             }
             .sheet(isPresented: self.$showsNewSessionOptions) {
                 if let viewModel {
@@ -212,6 +244,9 @@ struct ChatProTab: View {
                 }
                 self.headerAgentIdentity
                     .frame(maxWidth: .infinity, alignment: self.isMainChat ? .center : .leading)
+                    // Over the identity's frame, so the main chat's agent stays centered.
+                    .overlay(alignment: .topTrailing) { if self.isMainChat { self.peoplePill } }
+                if !self.isMainChat { self.peoplePill }
                 self.chatActionsMenu
             }
             .padding(.horizontal, OpenClawProMetric.pagePadding)
@@ -230,6 +265,12 @@ struct ChatProTab: View {
         }
         .axisBehavior(.horizontalOnly)
         .sharedBackgroundVisibility(.hidden)
+        if self.viewModel?.sessionViewers.isEmpty == false {
+            ToolbarItem(placement: .topBarTrailing) {
+                self.peoplePill
+            }
+            .sharedBackgroundVisibility(.hidden)
+        }
         ToolbarItem(placement: .topBarTrailing) {
             self.chatActionsMenu
         }
@@ -478,7 +519,7 @@ struct ChatProTab: View {
                         .transition(.opacity)
                 } else {
                     self.sessionHeaderText(
-                        title: self.headerSessionTitle ?? self.agentDisplayName,
+                        title: self.headerSessionTitle,
                         subtitle: self.headerProjectName)
                         .transition(.opacity)
                 }
@@ -499,8 +540,9 @@ struct ChatProTab: View {
         return !viewModel.isNewChatDraft && !viewModel.hasLoadedLiveHistory
     }
 
-    private func sessionHeaderText(title: String, subtitle: String?) -> some View {
-        let name = Text(verbatim: title).font(OpenClawType.subheadSemiBold)
+    private func sessionHeaderText(title: String?, subtitle: String?) -> some View {
+        let name = Text(verbatim: title ?? self.agentDisplayName)
+            .font(title == nil ? OpenClawType.subheadSemiBold : OpenClawType.subheadSemiBold(growingBelowDefaultBy: 1))
         return ZStack(alignment: .leading) {
             if self.childKey != nil, !self.usesSideToolbar {
                 // At large text sizes the two-line name can be taller than either glass control.
@@ -648,6 +690,16 @@ struct ChatProTab: View {
             isTalkActive: self.appModel.isTalkCaptureActive)
     }
 
+    /// Who else has this chat open; nothing on a Gateway only one person signs in to.
+    @ViewBuilder
+    private var peoplePill: some View {
+        if let viewers = self.viewModel?.sessionViewers, !viewers.isEmpty {
+            Button { self.showsPeople = true } label: { ChatPeoplePill(viewers: viewers) }
+                .buttonStyle(.plain)
+                .accessibilityHint(Text("Shows everyone in this chat"))
+        }
+    }
+
     private var chatActionsMenu: some View {
         ChatActionsMenu(
             viewModel: self.viewModel,
@@ -657,7 +709,9 @@ struct ChatProTab: View {
             newChat: {
                 guard !self.areSessionActionsDisabled else { return }
                 self.appModel.requestNewChat()
-            })
+            },
+            // Sharing needs someone to share with: a Gateway several people sign in to.
+            share: self.viewModel?.gatewayHasMultiplePeople == true ? { self.showsShare = true } : nil)
     }
 
     /// Chat follows the operator session; buildChat reports connected only when it can serve chat.

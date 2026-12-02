@@ -45,6 +45,7 @@ export async function recoverTerminalReply(params: {
     sessionKey: scope.sessionKey,
     ...(scope.agentId ? { agentId: scope.agentId } : {}),
   };
+  const userTurnKey = `${runId}:user`;
   let offset: number | undefined;
   let sessionId = expectedSessionId;
   const pages: Record<string, unknown>[][] = [];
@@ -67,8 +68,13 @@ export async function recoverTerminalReply(params: {
         sessionId = page.sessionId;
       }
       const messages = Array.isArray(page.messages) ? page.messages.map(asRecord) : [];
-      pages.unshift(messages.filter(matches));
-      if (page.hasMore !== true) {
+      // The submitted user turn precedes every assistant item for this run.
+      const inputIndex = messages.findIndex(
+        (message) =>
+          message.role === "user" && asRecord(message["__openclaw"]).idempotencyKey === userTurnKey,
+      );
+      pages.unshift(messages.filter((message, index) => index > inputIndex && matches(message)));
+      if (inputIndex !== -1 || page.hasMore !== true) {
         complete = true;
         break;
       }

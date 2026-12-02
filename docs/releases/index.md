@@ -11,6 +11,14 @@ who contributed, with links to the source changes.
 
 <!-- Keep releases newest first, with a short summary on every card. -->
 
+### December 2026
+
+<CardGroup cols={2}>
+  <Card title="v2026.12.1" href="/releases/2026.12.1">
+    OpenClaw v2026.12.1 makes multi-step tasks faster, keeps chats lighter as you connect more apps and plugins, and brings ready-made agents with Templates.
+  </Card>
+</CardGroup>
+
 ### November 2026
 
 <CardGroup cols={2}>
