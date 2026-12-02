@@ -271,7 +271,7 @@ async function startModel(markerPath: string, ending: Revocation) {
 }
 
 /** Resolves once the observed registry state is published. */
-function untilPublished<T>(find: () => T | undefined): Promise<T> {
+async function untilPublished<T>(signal: AbortSignal, find: () => T | undefined): Promise<T> {
   const found = createDeferred<T>();
   const check = () => {
     const value = find();
@@ -280,8 +280,12 @@ function untilPublished<T>(find: () => T | undefined): Promise<T> {
     }
   };
   const stop = subscribeSubagentRunChanges("persistence", check);
-  check();
-  return found.promise.finally(stop);
+  try {
+    check();
+    return await withinTest(found.promise, signal);
+  } finally {
+    stop();
+  }
 }
 
 afterEach(() => resetSubagentRegistryForTests({ persist: false }));
@@ -329,16 +333,14 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
       await wait((await send(ROOT)).runId);
       const runner = await within(model.runnerSpawned);
       const leaves = await within(model.leafSpawned);
-      await within(
-        untilPublished(() => {
-          const row = getSubagentRunByRunId(runner.runId);
-          return row?.pauseReason === "sessions_yield" ? row : undefined;
-        }),
-      );
+      await untilPublished(signal, () => {
+        const row = getSubagentRunByRunId(runner.runId);
+        return row?.pauseReason === "sessions_yield" ? row : undefined;
+      });
       model.control.beforeEffect = async () => {
         // Reset and Stop must leave even a later wake's already-finished leaf successful.
         for (const leaf of leaves) {
-          await within(untilPublished(() => getSubagentRunByRunId(leaf.runId)?.execution.outcome));
+          await untilPublished(signal, () => getSubagentRunByRunId(leaf.runId)?.execution.outcome);
         }
         if (revocation === "requester reset") {
           await gateway.client.request("sessions.reset", {
@@ -361,13 +363,11 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
       );
       model.releaseLeaf();
       // The settle wake replaces the yielded run while the follow-up still runs.
-      const settleRun = await within(
-        untilPublished(() =>
-          [...subagentRuns.values()].find(
-            (run) =>
-              run.childSessionKey === runner.childSessionKey &&
-              run.runId.startsWith("announce:requester-settle:"),
-          ),
+      const settleRun = await untilPublished(signal, () =>
+        [...subagentRuns.values()].find(
+          (run) =>
+            run.childSessionKey === runner.childSessionKey &&
+            run.runId.startsWith("announce:requester-settle:"),
         ),
       );
       model.firstSettleQueued();
@@ -379,30 +379,28 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
       });
       // Only the first wake's leaves can already name its blocker. Other results
       // may be delivered in a later wake, after the busy requester replies.
-      model.control.firstWake = await within(
-        untilPublished(() => {
-          const batch = leaves.flatMap((leaf, index) => {
-            const row = getSubagentRunByRunId(leaf.runId);
-            const delivery = row?.delivery?.requesterDelivery;
-            const prepared = row?.requesterSettleWake?.privateInput;
-            return delivery?.state === "waiting" &&
-              delivery.runId === settleRun.runId &&
-              delivery.blockingRunId &&
-              prepared?.runId === settleRun.runId
-              ? [{ prepared, answer: LEAF_ANSWERS[index]! }]
-              : [];
-          });
-          const first = batch[0];
-          return first
-            ? {
-                runId: first.prepared.runId,
-                message: first.prepared.message,
-                sessionKey: runner.childSessionKey,
-                answers: batch.map((item) => item.answer),
-              }
-            : undefined;
-        }),
-      );
+      model.control.firstWake = await untilPublished(signal, () => {
+        const batch = leaves.flatMap((leaf, index) => {
+          const row = getSubagentRunByRunId(leaf.runId);
+          const delivery = row?.delivery?.requesterDelivery;
+          const prepared = row?.requesterSettleWake?.privateInput;
+          return delivery?.state === "waiting" &&
+            delivery.runId === settleRun.runId &&
+            delivery.blockingRunId &&
+            prepared?.runId === settleRun.runId
+            ? [{ prepared, answer: LEAF_ANSWERS[index]! }]
+            : [];
+        });
+        const first = batch[0];
+        return first
+          ? {
+              runId: first.prepared.runId,
+              message: first.prepared.message,
+              sessionKey: runner.childSessionKey,
+              answers: batch.map((item) => item.answer),
+            }
+          : undefined;
+      });
       model.allowFollowupReply();
       await wait(followup.runId);
 
@@ -413,14 +411,12 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
       const requiresDelivery = revocation === "none" || revocation === "model error";
       const expectedAnswers: typeof model.receivedAnswers = [];
       for (const [index, leaf] of leaves.entries()) {
-        const row = await within(
-          untilPublished(() => {
-            const current = getSubagentRunByRunId(leaf.runId);
-            return current && (!current.requesterSettleWake || !requiresDelivery)
-              ? current
-              : undefined;
-          }),
-        );
+        const row = await untilPublished(signal, () => {
+          const current = getSubagentRunByRunId(leaf.runId);
+          return current && (!current.requesterSettleWake || !requiresDelivery)
+            ? current
+            : undefined;
+        });
         expect(row.execution.outcome).toMatchObject({ status: "ok" });
         if (requiresDelivery) {
           const delivery = row.delivery?.requesterDelivery;
