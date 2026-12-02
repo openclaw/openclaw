@@ -291,7 +291,7 @@ src/agents/cli-runner/execute-plugin.ts	3
 src/agents/cli-runner/execute.ts	3
 src/agents/cli-runner/history-boundary.ts	6
 src/agents/cli-runner/prepare.ts	3
-src/agents/cli-runner/session-history.ts	8
+src/agents/cli-runner/session-history.ts	4
 src/agents/cli-runner/types.ts	1
 src/agents/cli-session-store.ts	17
 src/agents/cli-session.ts	1

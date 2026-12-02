@@ -152,6 +152,7 @@ export type ActivateSetupInferenceResult =
     })
   | (Extract<VerifySetupInferenceResult, { ok: false }> & {
       disposition?: SetupInferenceActivationRejection["disposition"];
+      activationRecovery?: "claude-code-sign-in";
     });
 
 /**
