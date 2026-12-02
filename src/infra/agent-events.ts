@@ -1,14 +1,13 @@
 import { isDefinitiveRunLifecycle } from "@openclaw/normalization-core/agent-run-terminal-outcome";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { notifyListeners, registerListener } from "../shared/listeners.js";
 import {
   getAgentEventExecutionContext,
   recordAgentEventRouting,
 } from "./agent-event-execution-context.js";
 import { hasInvalidLifecycleStartTimestamp } from "./agent-event-lifecycle.js";
-import { resolveAgentEventRouting } from "./agent-event-routing.js";
+import { getAgentEventState, resolveAgentEventRouting } from "./agent-event-routing.js";
 import type {
   AgentAssistantProjection,
   AgentAssistantSourceReceipt,
@@ -52,17 +51,6 @@ const AGENT_EVENT_ROUTING_FIELDS = [
   ["verboseLevel", "verboseLevel"],
   ["registeredAt", "registeredAt"],
 ] as const;
-
-function getAgentEventState(): AgentEventState {
-  // Lifecycle owners can register before an importing runtime chunk finishes initialization.
-  return resolveGlobalSingleton<AgentEventState>(Symbol.for("openclaw.agentEvents.state"), () => ({
-    runs: new Map(),
-    listeners: { registrations: [] },
-    runListeners: new Map(),
-    nextListenerId: 0,
-    auditListeners: { lifecycle: new Set(), exec: new Set() },
-  }));
-}
 
 /** Correlate copied model frames with their occurrence without changing transcript bytes. */
 export function bindAgentAssistantSource(
@@ -733,11 +721,6 @@ function registerAgentEventListener(
 /** Subscribes to private run lifecycle events for durable audit. */
 export function onAgentAuditEvent(listener: (evt: AgentEventPayload) => void) {
   return registerListener(getAgentEventState().auditListeners.lifecycle, listener);
-}
-
-/** Subscribes the plugin bridge to private tool attempt and review events. */
-export function onAgentExecAuditEvent(listener: (evt: AgentEventPayload) => void) {
-  return registerListener(getAgentEventState().auditListeners.exec, listener);
 }
 
 /** Clears agent event state; test suites with a live Gateway can preserve its listeners. */

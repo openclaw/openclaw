@@ -1,11 +1,29 @@
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { registerListener } from "../shared/listeners.js";
 import { getAgentEventExecutionContext } from "./agent-event-execution-context.js";
-import type { AgentEventPayload } from "./agent-events.types.js";
+import type { AgentEventPayload, AgentEventState } from "./agent-events.types.js";
 import {
   getAgentRunContext,
   getAgentRunContextOwnership,
   getAgentRunLifecycleGeneration,
 } from "./agent-run-registry.js";
 import type { AgentRunContext } from "./agent-run-registry.types.js";
+
+export function getAgentEventState(): AgentEventState {
+  // Lifecycle owners can register before an importing runtime chunk finishes initialization.
+  return resolveGlobalSingleton<AgentEventState>(Symbol.for("openclaw.agentEvents.state"), () => ({
+    runs: new Map(),
+    listeners: { registrations: [] },
+    runListeners: new Map(),
+    nextListenerId: 0,
+    auditListeners: { lifecycle: new Set(), exec: new Set() },
+  }));
+}
+
+/** Subscribes the plugin bridge to private tool attempt and review events. */
+export function onAgentExecAuditEvent(listener: (evt: AgentEventPayload) => void) {
+  return registerListener(getAgentEventState().auditListeners.exec, listener);
+}
 
 export function resolveAgentEventRouting(
   event: Pick<AgentEventPayload, "runId" | "lifecycleGeneration">,

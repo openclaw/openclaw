@@ -1,10 +1,7 @@
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  onAgentEvent,
-  onAgentExecAuditEvent,
-  type AgentEventPayload,
-} from "../infra/agent-events.js";
+import { onAgentExecAuditEvent } from "../infra/agent-event-routing.js";
+import { onAgentEvent, type AgentEventPayload } from "../infra/agent-events.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   AsyncWorkScope,

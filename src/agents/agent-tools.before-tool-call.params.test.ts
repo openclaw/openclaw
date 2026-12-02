@@ -141,7 +141,7 @@ it("pairs overlapping attempts by attemptId, skips vetoes, and excludes params/e
   initializeGlobalHookRunner(audit.registry);
   const first = Promise.withResolvers<void>();
   const started = Promise.withResolvers<void>();
-  const details = Object.defineProperty({}, "errorCode", { get: expect.fail });
+  const details = Object.defineProperty({}, "errorCode", { get: () => expect.fail("unreadable") });
   const tool = wrapToolWithBeforeToolCallHook(
     {
       name: "read",
