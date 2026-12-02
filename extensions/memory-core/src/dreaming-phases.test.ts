@@ -663,9 +663,7 @@ describe("memory-core dreaming phases", () => {
     const sessionIngestion = await dreamingTestState.readSessionIngestionState(workspaceDir);
     expect(firstSessionIngestion).toStrictEqual(sessionIngestion);
     expect(Object.keys(sessionIngestion.files)).toContain(`main:sessions/main/${transcriptName}`);
-    expect(Object.keys(sessionIngestion.seenMessages)).toContain(
-      `main:sessions/main/${transcriptName}`,
-    );
+    expect(Object.keys(sessionIngestion.seenMessages)).toContain(`main:${transcriptName}`);
     const corpus = await fs.readFile(corpusPath(), "utf-8");
     expect(corpus).toContain("Move backups to S3 Glacier.");
     expect(corpus).toContain("OPENAI_API_KEY=sk-1234567890abcdef");
@@ -740,7 +738,7 @@ describe("memory-core dreaming phases", () => {
       lineCount: 0,
       excludedReason: "hookExternalContentSource:gmail",
     });
-    expect(excludedState.seenMessages).not.toHaveProperty("main:sessions/main/gmail-session");
+    expect(excludedState.seenMessages).not.toHaveProperty("main:gmail-session");
     const excludedCorpus = await fs.readFile(corpusFile, "utf-8");
     expect(excludedCorpus).toContain("Keep this trusted interactive claim.");
     expect(excludedCorpus).not.toContain("Never retain this imported Gmail claim.");
@@ -770,7 +768,7 @@ describe("memory-core dreaming phases", () => {
       lineCount: 0,
       excludedReason: "forgotten",
     });
-    expect(forgottenState.seenMessages).not.toHaveProperty("main:sessions/main/gmail-session");
+    expect(forgottenState.seenMessages).not.toHaveProperty("main:gmail-session");
     const forgottenCorpus = await fs.readFile(corpusFile, "utf-8");
     expect(forgottenCorpus).not.toContain("Never retain this imported Gmail claim.");
     expect(forgottenCorpus).toContain("Keep this trusted interactive claim.");

@@ -1,4 +1,3 @@
-import assert from "node:assert/strict";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect } from "vitest";
@@ -28,7 +27,7 @@ export async function expectSessionStreamFanout({
 }) {
   const collect = (ws: WebSocket) => {
     const seq: number[] = [];
-    const runs = new Map<string, string[]>();
+    const runs = new Map<string, [string, unknown][]>();
     ws.on("message", (data: RawData) => {
       const frame = JSON.parse(rawDataToString(data));
       if (frame.type !== "event") {
@@ -43,9 +42,7 @@ export async function expectSessionStreamFanout({
         typeof payload?.runId === "string"
       ) {
         const events = runs.get(payload.runId) ?? [];
-        const eventState = frame.event === "chat" ? payload.state : payload.stream;
-        assert(typeof eventState === "string");
-        events.push(`${frame.event}:${eventState}`);
+        events.push([frame.event, frame.event === "chat" ? payload.state : payload.stream]);
         runs.set(payload.runId, events);
       }
     });
@@ -102,10 +99,15 @@ export async function expectSessionStreamFanout({
       if (!visible) {
         expect((await list(scoped)).ok).toBe(true);
       }
-      const expected = ["agent:assistant", "chat:delta", "agent:lifecycle", "chat:final"];
+      const expected = [
+        ["agent", "assistant"],
+        ["chat", "delta"],
+        ["agent", "lifecycle"],
+        ["chat", "final"],
+      ];
       expect(all.runs.get(runId)).toEqual(expected);
       expect(selected.runs.get(runId)).toEqual(visible ? expected : undefined);
-      expect(stream.runs.get(runId)).toEqual(visible ? expected : ["chat:final"]);
+      expect(stream.runs.get(runId)).toEqual(visible ? expected : [["chat", "final"]]);
     } finally {
       clearAgentRunContext(runId);
     }

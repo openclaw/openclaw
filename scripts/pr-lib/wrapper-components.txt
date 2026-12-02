@@ -29,7 +29,9 @@ packages/agent-core/src/harness/session/tool-pairing-facts.ts
 packages/agent-core/src/harness/session/tool-result-pairing.ts
 packages/agent-core/src/harness/session/transcript-model.ts
 packages/agent-core/src/harness/utils/truncate.ts
+packages/agent-core/src/internal-hooks.ts
 packages/agent-core/src/operator-messages.ts
+packages/agent-core/src/turn-taint.ts
 packages/gateway-client/package.json
 packages/gateway-client/src/timeouts.ts
 packages/gateway-protocol/package.json
@@ -216,6 +218,7 @@ scripts/changed-lanes.mts
 scripts/check-changelog-attributions.mjs
 scripts/check-changelog-attributions.mts
 scripts/check-file-utils.ts
+scripts/crabbox-routing-policy.mts
 scripts/crabbox-untrusted-bootstrap.sh
 scripts/generate-kysely-types.mts
 scripts/lib/arg-utils.mts
@@ -280,6 +283,7 @@ scripts/lib/vitest-runtime-selection.mts
 scripts/lib/vitest-shard-metadata.mts
 scripts/lib/vitest-test-runtime.mts
 scripts/lib/vitest-unhandled-errors.mts
+scripts/lib/vitest-work-progress.mts
 scripts/lib/vitest-worker-artifacts.mts
 scripts/lib/vitest-worker-cache-policy.mts
 scripts/lib/vitest-worker-declarations.mts
