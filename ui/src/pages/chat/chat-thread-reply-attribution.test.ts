@@ -10,7 +10,7 @@ import { buildCachedChatItems, resetChatThreadState } from "./chat-thread.ts";
 
 type Props = Parameters<typeof buildCachedChatItems>[0];
 type Fields = Record<string, unknown>;
-function makeMessage(role: string, content: unknown, timestamp: number, fields: Fields = {}) {
+function makeMessage(role: string, content: unknown, timestamp: number, fields: Fields) {
   return { role, content, timestamp, ...fields };
 }
 const userMessage = (content: string, timestamp: number, fields: Fields = {}) =>

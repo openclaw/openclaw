@@ -140,8 +140,80 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     public let sizeBytes: Int?
     public internal(set) var durationSeconds: Double?
     public internal(set) var playback: OpenClawChatPlaybackMode?
-    public internal(set) var content: AnyCodable?
+    private var payload: ContentPayload?
+    public internal(set) var content: AnyCodable? {
+        get { self.payload?.wireValue }
+        set { self.payload = newValue.map(ContentPayload.wire) }
+    }
+
     public internal(set) var preview: OpenClawChatCanvasPreview?
+
+    private enum ContentPayload: Encodable, Hashable, Sendable {
+        case wire(AnyCodable)
+        #if os(iOS)
+        case localImage(Data)
+        #endif
+
+        var wireValue: AnyCodable {
+            switch self {
+            case let .wire(value): value
+            #if os(iOS)
+            case let .localImage(bytes): AnyCodable(bytes.base64EncodedString())
+            #endif
+            }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            try self.wireValue.encode(to: encoder)
+        }
+    }
+
+    #if os(iOS)
+    var localImageData: Data? {
+        if case let .localImage(bytes) = self.payload { return bytes }
+        return nil
+    }
+
+    var hasInlineImagePayload: Bool {
+        switch self.payload {
+        case .localImage: true
+        case let .wire(value): value.stringValue?.isEmpty == false
+        case nil: false
+        }
+    }
+
+    fileprivate mutating func prepareLocalImage() {
+        guard self.mediaKind == .image, OpenClawChatInboundMedia.canonicalSource(self.url) == nil,
+              case let .wire(value) = self.payload, let text = value.stringValue, !text.isEmpty,
+              let bytes = Data(base64Encoded: text)
+        else { return }
+        self.payload = .localImage(bytes)
+    }
+    #endif
+
+    static func sentAttachment(
+        type: String,
+        mimeType: String,
+        fileName: String,
+        data: Data,
+        durationSeconds: Double?,
+        encoded: String? = nil) -> Self
+    {
+        var block = Self(
+            type: type,
+            mimeType: mimeType,
+            fileName: fileName,
+            sizeBytes: data.count,
+            durationSeconds: durationSeconds)
+        #if os(iOS)
+        if block.mediaKind == .image, !data.isEmpty {
+            block.payload = .localImage(data)
+            return block
+        }
+        #endif
+        block.payload = .wire(AnyCodable(encoded ?? data.base64EncodedString()))
+        return block
+    }
 
     // Tool-call fields (when `type == "toolCall"` or similar)
     public internal(set) var runId: String?
@@ -233,7 +305,7 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
         self.sizeBytes = sizeBytes
         self.durationSeconds = durationSeconds
         self.playback = playback
-        self.content = content
+        self.payload = content.map(ContentPayload.wire)
         self.preview = preview
         self.id = id
         self.name = name
@@ -249,6 +321,13 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
         let mimeType: String?
         let sizeBytes: Int?
         let url: String?
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case type, text, textSignature, thinking, thinkingSignature, mimeType, fileName, artifactId, url, openUrl
+        case alt, width, height, sizeBytes, durationSeconds, playback, preview, runId, id, name, arguments, details
+        case isError, exitCode, parentToolCallId
+        case payload = "content"
     }
 
     private enum DecodingKeys: String, CodingKey {
@@ -338,7 +417,7 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
         self.parentToolCallId = ChatPayloadDecoding.trimmedNonEmptyString(
             try? container.decode(String.self, forKey: .parentToolCallId))
 
-        self.content = try container.decodeIfPresent(AnyCodable.self, forKey: .content)
+        self.payload = try container.decodeIfPresent(AnyCodable.self, forKey: .content).map(ContentPayload.wire)
     }
 
     /// Integer `exitCode`/`exit_code` of a tool result's details record.
@@ -697,7 +776,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         self.steerTargetRunID = steerTargetRunID
         self.streamFallback = streamFallback
         self.activity = activity
-        self.content = content
+        self.content = Self.preparingLocalImages(content, for: role)
         self.timestamp = timestamp
         self.idempotencyKey = idempotencyKey
         self.toolCallId = toolCallId
@@ -817,10 +896,25 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
                     mimeType: mimeType,
                     fileName: (mediaPath as NSString).lastPathComponent)
             }
-        self.content = decodedContent + mediaAttachments + audioAttachments
+        self.content = Self.preparingLocalImages(decodedContent + mediaAttachments + audioAttachments, for: self.role)
         self.isTruncated = decodedOpenClaw?.truncated == true || decodedContent.contains { content in
             content.text?.contains(Self.transcriptTruncationMarker) == true
         }
+    }
+
+    private static func preparingLocalImages(
+        _ content: [OpenClawChatMessageContent], for role: String) -> [OpenClawChatMessageContent]
+    {
+        #if os(iOS)
+        if role.lowercased() == "user" {
+            return content.map { item in
+                var item = item
+                item.prepareLocalImage()
+                return item
+            }
+        }
+        #endif
+        return content
     }
 
     static func displayText(

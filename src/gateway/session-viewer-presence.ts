@@ -71,6 +71,25 @@ export function createSessionViewerPresenceDeclarations(
     return false;
   };
 
+  /** True while any open connection signed in as this profile currently renders the session. */
+  const isViewedByProfile = (profileId: string, sessionKey: string): boolean => {
+    if (stopped) {
+      return false;
+    }
+    for (const client of deps.clients) {
+      if (
+        client.watchedSessions?.includes(sessionKey) &&
+        !client.invalidated &&
+        !client.connectionSignal?.aborted &&
+        client.socket.readyState === WEBSOCKET_OPEN_READY_STATE &&
+        client.authenticatedUserProfile?.profileId === profileId
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   const stop = () => {
     stopped = true;
     for (const client of deps.clients) {
@@ -78,7 +97,7 @@ export function createSessionViewerPresenceDeclarations(
     }
   };
 
-  return { replace, unsubscribe, isViewedOnDevice, stop };
+  return { replace, unsubscribe, isViewedOnDevice, isViewedByProfile, stop };
 }
 
 export type SessionViewerPresenceDeclarations = ReturnType<

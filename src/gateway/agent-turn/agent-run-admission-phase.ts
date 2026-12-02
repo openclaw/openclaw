@@ -183,6 +183,7 @@ export async function prepareAgentRunDispatch(
           void abortChatRunById(createChatAbortOps(params.context), {
             runId: params.runId,
             stopReason: "timeout",
+            diagnosticReason: "timeout",
             expectedEntry: entry,
           }),
       });
