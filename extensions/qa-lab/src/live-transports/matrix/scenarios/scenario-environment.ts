@@ -434,22 +434,21 @@ export function createMatrixQaScenarioEnvironment(params: MatrixQaScenarioEnviro
         if (!configPath) {
           throw new Error("Matrix E2EE scenario requires the Gateway config path");
         }
-        await scenarioContext.restartGatewayAfterStateMutation(async () => {
-          // Once stopped, let the Gateway boot even if the scenario no longer needs the room.
-          if (input.signal?.aborted) {
-            return;
-          }
-          groupsBeforeE2eeIsolation ??= getAccount(gatewayConfig)?.groups ?? {};
-          await patchMatrixQaGatewayMatrixAccount({
-            accountId: params.accountId,
-            accountPatch: {
-              groupAllowFrom: [driverUserId],
-              groupPolicy: "allowlist",
-              groups: { [roomId]: { enabled: true, requireMention: true } },
-            },
-            configPath,
-          });
+        // This is a policy-only change; reserve process restarts for the flow under test.
+        const afterStartAt =
+          (await scenarioContext.readGatewayAccountStartAt(params.accountId)) ?? Date.now() - 1;
+        input.signal?.throwIfAborted();
+        groupsBeforeE2eeIsolation ??= getAccount(gatewayConfig)?.groups ?? {};
+        await patchMatrixQaGatewayMatrixAccount({
+          accountId: params.accountId,
+          accountPatch: {
+            groupAllowFrom: [driverUserId],
+            groupPolicy: "allowlist",
+            groups: { [roomId]: { enabled: true, requireMention: true } },
+          },
+          configPath,
         });
+        await waitGatewayAccountReady(params.accountId, { afterStartAt });
         input.signal?.throwIfAborted();
       },
       interruptTransport: async () => {
