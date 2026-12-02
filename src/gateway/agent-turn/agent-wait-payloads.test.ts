@@ -76,5 +76,14 @@ it("returns a completed run's payloads only to a caller that can read the sessio
     expect(otherOk).toBe(true);
     expect(otherResult).toMatchObject({ status: "ok" });
     expect(otherResult.payloads).toBeUndefined();
+
+    // A readable session that replaces the draft at the same key does not open the draft's reply.
+    await upsertSessionEntryCore(
+      { agentId: session.agentId, sessionKey: session.sessionKey },
+      { sessionId: "payloads-replacement-session", updatedAt: Date.now(), visibility: "shared" },
+    );
+    const [, replacedResult] = expectDefined(await wait(other), "reply after replacement");
+    expect(replacedResult).toMatchObject({ status: "ok" });
+    expect(replacedResult.payloads).toBeUndefined();
   });
 });
