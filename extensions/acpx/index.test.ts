@@ -237,7 +237,11 @@ describe("acpx plugin", () => {
       ...config,
       plugins: { entries: { acpx: { config: pluginConfig } } },
     };
-    expect(opencode.supports(selection).supported).toBe(false);
+    expect(opencode.supports(selection)).toEqual({
+      supported: false,
+      reason: "OpenCode is disabled in Models settings.",
+      userMessage: "OpenCode is disabled. Enable it in Models settings or choose another model.",
+    });
     await expect(opencode.loadModelCatalog(catalogInput(undefined, config))).resolves.toEqual({
       entries: [],
     });

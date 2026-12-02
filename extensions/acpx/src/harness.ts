@@ -1,4 +1,7 @@
-import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  AgentHarnessPreflightError,
+  type AgentHarnessV2,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
 import { finiteSecondsToTimerSafeMilliseconds } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi, OpenClawPluginServiceContext } from "../runtime-api.js";
 import { resolveAcpxPluginConfig } from "./config.js";
@@ -158,7 +161,11 @@ export function createAcpAgentHarness(params: {
     conversationToolPolicyNativeTools: NATIVE_TOOL_REQUIREMENTS[params.agent],
     supports: ({ requestedRuntime, modelProvider }) => {
       if (!params.isEnabled()) {
-        return { supported: false, reason: `${params.label} is disabled in Models settings.` };
+        return {
+          supported: false,
+          reason: `${params.label} is disabled in Models settings.`,
+          userMessage: `${params.label} is disabled. Enable it in Models settings or choose another model.`,
+        };
       }
       if (requestedRuntime !== id) {
         return { supported: false, reason: `Choose ${params.label} explicitly` };
@@ -243,8 +250,12 @@ export function createAcpAgentHarness(params: {
     async runAttempt(input) {
       generation.signal.throwIfAborted();
       if (!params.isEnabled()) {
-        throw new Error(
+        throw new AgentHarnessPreflightError(
           `${params.label} is disabled. Enable it in Models settings to start a turn.`,
+          {
+            scope: "harness",
+            userMessage: `${params.label} is disabled. Enable it in Models settings or choose another model.`,
+          },
         );
       }
       const inspection = inspectAgent();

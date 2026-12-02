@@ -893,4 +893,108 @@ describe("createChatSendDispatchErrorLifecycle", () => {
       persistLifecycleEvent.mockRestore();
     }
   });
+
+  it("projects disabled-agent preflight userMessage into durable and desktop notices", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      setRuntimeConfigSnapshot({});
+      const target = {
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        sessionId: "disabled-harness-session",
+        storePath: path.join(state.sessionsDir(), "sessions.json"),
+      };
+      const runId = "disabled-harness-run";
+      await upsertSessionEntryCore(target, {
+        sessionId: target.sessionId,
+        updatedAt: 1_000,
+        startedAt: 1_000,
+        lifecycleRunId: runId,
+      });
+      const persistUserTurnTranscript = async () => {
+        await appendTranscriptMessage(target, {
+          message: { role: "user", content: "Please continue." },
+        });
+      };
+      const chatRunState = createChatRunState();
+      const broadcast = vi.fn();
+      const agentRunSeq = new Map<string, number>();
+      rpcSourceTesting.clear();
+      const lifecycle = createChatSendDispatchErrorLifecycle({
+        admission: {
+          activeRunAbort: registerRpcSourceForTest({
+            runId,
+            ...target,
+            storeScope: target.storePath,
+          }),
+          cleanupAdmittedRun: vi.fn(),
+          lifecycleGeneration: "test-generation",
+        },
+        context: {
+          agentRunSeq,
+          broadcast,
+          broadcastToConnIds: vi.fn(),
+          chatRunState,
+          dedupe: new Map(),
+          getRuntimeConfig: () => ({}),
+          getSessionEventSubscriberConnIds: () => new Set<string>(),
+          logGateway: { warn: vi.fn() },
+          nodeSendToSession: vi.fn(),
+          removeChatRun: vi.fn(),
+        } as never,
+        isQueuedFollowupEnqueued: () => false,
+        isAgentRunStarted: () => false,
+        persistUserTurnTranscript,
+        session: {
+          agentId: target.agentId,
+          storePath: target.storePath,
+          cfg: {},
+          clientRunId: runId,
+          now: 1_000,
+          rawSessionKey: target.sessionKey,
+          sessionKey: target.sessionKey,
+        },
+        userTurnRecorder: { hasPersisted: () => false, isBlocked: () => false },
+      });
+
+      const userMessage =
+        "OpenCode is disabled. Enable it in Models settings or choose another model.";
+      const diagnostic =
+        'Requested agent harness "acp-opencode" does not support acp-opencode/opencode/big-pickle (OpenCode is disabled in Models settings.).';
+      await lifecycle.handleError(
+        new AgentHarnessPreflightError(diagnostic, { scope: "harness", userMessage }),
+      );
+      await lifecycle.finalize();
+
+      expect(loadSessionEntry(target)?.lastRunError).toBe(userMessage);
+      expect(broadcast).toHaveBeenLastCalledWith(
+        "chat",
+        expect.objectContaining({ state: "error", errorMessage: userMessage }),
+        expect.anything(),
+      );
+      const notices = (await loadTranscriptEvents(target)).filter(
+        (entry) =>
+          isRecord(entry) &&
+          entry.type === "custom_message" &&
+          entry.customType === "run-failed-before-reply",
+      );
+      expect(notices).toEqual([
+        expect.objectContaining({
+          customType: "run-failed-before-reply",
+          content: userMessage,
+          details: expect.objectContaining({
+            runId,
+            desktopNotice: "OpenCode is disabled.",
+          }),
+        }),
+      ]);
+      const projected = projectChatDisplayMessages([{ role: "custom", ...notices[0] }]);
+      expect(projected[0]).toMatchObject({
+        openclawRunError: {
+          runId,
+          summary: userMessage,
+          desktopSummary: "OpenCode is disabled.",
+        },
+      });
+    });
+  });
 });

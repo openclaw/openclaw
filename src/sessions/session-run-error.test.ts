@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { AgentHarnessPreflightError } from "../agents/harness/errors.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
 import { SessionTranscriptWriterClaimReboundError } from "../config/sessions/session-transcript-writer-claim-error.js";
 import { resolveSessionRunError } from "./session-run-error-format.js";
@@ -104,6 +105,37 @@ it("keeps the update-required code and its instructions in the failure notice", 
     runId: "failed-run",
     error: message,
     errorObservation: { provider: "openai", providerErrorCode: "harness_update_required" },
+  });
+});
+
+it("keeps AgentHarnessPreflightError userMessage as recorded failure notice content", async () => {
+  expect.hasAssertions();
+  const diagnostic =
+    'Requested agent harness "acp-opencode" does not support acp-opencode/opencode/big-pickle (OpenCode is disabled in Models settings.).';
+  const userMessage = "OpenCode is disabled. Enable it in Models settings or choose another model.";
+  vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+    if (report.kind !== "custom") {
+      throw new Error("Expected a custom run-failure notice");
+    }
+    expect(report.selectReport(undefined)).toMatchObject({
+      customType: "run-failed-before-reply",
+      content: userMessage,
+      display: true,
+      excludeFromContext: true,
+      details: { runId: "failed-run", error: diagnostic },
+    });
+    return { ok: true, value: undefined };
+  });
+
+  await recordGatewaySessionRunFailure({
+    target: {
+      agentId: "main",
+      storePath: "/synthetic/sessions.json",
+      sessionKey: "agent:main:disabled-harness",
+      sessionId: "disabled-harness",
+    },
+    runId: "failed-run",
+    error: new AgentHarnessPreflightError(diagnostic, { scope: "harness", userMessage }),
   });
 });
 

@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { renderAgentHarnessPreflightUserMessage } from "../agents/embedded-agent-helpers/user-facing-text.js";
 import {
   renderAssistantRequestFailureCopy,
   renderRecordedAssistantFailureCopy,
@@ -55,6 +56,7 @@ export async function recordGatewaySessionRunFailure(
     (sanitized === PROVIDER_CYBER_POLICY_NOTICE ? sanitized : undefined);
   const error = truncateSessionRunError(sanitized, 512);
   const cause = readRunFailureCause(params.errorObservation);
+  const preflightNotice = renderAgentHarnessPreflightUserMessage(params.error);
   const content =
     params.errorKind === "state_contention"
       ? STATE_CONTENTION_SUMMARY
@@ -63,6 +65,7 @@ export async function recordGatewaySessionRunFailure(
         cyberPolicyNotice ??
         // A host-created update error's message is the instruction the user needs.
         (cause?.code === HARNESS_UPDATE_REQUIRED_CODE ? sanitized : undefined) ??
+        preflightNotice ??
         renderCodexAppServerFailureCopy(sanitized) ??
         (isProviderRefusalNoticeText(sanitized)
           ? `Your request couldn't be completed: ${sanitized}`
