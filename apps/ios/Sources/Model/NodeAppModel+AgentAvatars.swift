@@ -228,6 +228,7 @@ extension NodeAppModel {
                 ownerID: request.ownerID, agents: identities, images: images)
             await store.storeAgentIdentities(identities)
         }
+        self.updateShareRelayRouteIfConfigured()
         self.chatPresentation.sync(appModel: self)
     }
 }

@@ -48,7 +48,7 @@ import {
   type ModelFallbackStepHandler,
   recordFailedCandidateAttempt,
   resolveFallbackAuthScope,
-  resolveFallbackSoonestCooldownExpiry,
+  resolveFallbackCooldownSummary,
   resolveHarnessPreflightFallbackIndex,
   resolveLiveSessionModelSwitchRedirectIndex,
   resolveModelFallbackCandidateHarnessAuthPrecheck,
@@ -315,7 +315,7 @@ async function runWithModelFallbackInternal<T>(
     ) => observeDecision({ decision, ...candObs, ...extra });
     const pushSkippedAttempt = (
       reason: FailoverReason,
-      details: Pick<FallbackAttempt, "error" | "authMode" | "rateLimitResetAt">,
+      details: Omit<FallbackAttempt, "provider" | "model" | "reason" | "code">,
     ) => attempts.push({ ...candidateRef, ...details, reason, code: MODEL_FALLBACK_SKIPPED_CODE });
     const recordFailure = async (error: unknown, next: ModelFallbackCandidate | undefined) => {
       await observeFailedCandidate({ attempts, ...candObs, error, nextCandidate: next });
@@ -434,11 +434,11 @@ async function runWithModelFallbackInternal<T>(
             decision.type === "skip"
               ? decision.error
               : `Provider ${candidate.provider} is in cooldown`;
-          const rateLimitResetAt =
+          const rateLimitReset =
             !hasFallbackCandidates && decision.reason === "rate_limit"
-              ? authRuntime.getStoredRateLimitResetAt(authStore, profileIds, candidate.model)
+              ? rateLimit.cooldownReset(candidate, authStore)
               : undefined;
-          pushSkippedAttempt(decision.reason, { error, authMode, rateLimitResetAt });
+          pushSkippedAttempt(decision.reason, { error, authMode, ...rateLimitReset });
 
           // Only record terminal session suspension when no remaining candidate
           // can serve the turn. Provider cooldown state prevents repeat probes.
@@ -723,23 +723,23 @@ async function runWithModelFallbackInternal<T>(
   if (operatorAuthority?.modelPolicy && attempts.length === 0) {
     assertOperatorModelAllowed(operatorAuthority, undefined);
   }
+  const scope = { cfg: params.cfg, agentDir: params.agentDir, agentId: params.agentId };
   return throwFallbackFailureSummary({
+    ...scope,
     attempts,
     candidates,
     lastError,
     label: "models",
     formatAttempt: ({ provider, model, error, reason }) =>
       `${provider}/${model}: ${error}${reason ? ` (${reason})` : ""}`,
-    soonestCooldownExpiry: await resolveFallbackSoonestCooldownExpiry({
+    ...(await resolveFallbackCooldownSummary({
+      singleModelError: candidates.length === 1 ? lastError : undefined,
+      accountReset: rateLimit.cooldownReset,
       authRuntime,
       userLockedAuthProfileId,
-      agentDir: params.agentDir,
-      cfg: params.cfg,
+      ...scope,
       profileIdsByCandidate,
-    }),
-    attribution: { sessionId: params.sessionId, lane: params.lane },
-    cfg: params.cfg,
-    agentId: params.agentId,
-    agentDir: params.agentDir,
+    })),
+    attribution: runAttribution,
   });
 }
