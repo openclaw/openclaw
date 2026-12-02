@@ -50,10 +50,14 @@ final class ChatPRReader {
     struct Entry {
         let overview: ChatPRReaderOverview
         let details: OpenClawSessionPullRequestSnapshot.PullRequest?
+        /// The PR as the reader describes it, for a link to a PR the chat doesn't link.
+        let pullRequest: ChatActivityPullRequest?
         let received: ContinuousClock.Instant
     }
 
     private(set) var entries: [String: Entry] = [:]
+    /// URLs whose last read returned nothing usable. A new read clears its URL.
+    private(set) var failures: Set<String> = []
     @ObservationIgnored private var reads: [String: (
         details: OpenClawSessionPullRequestSnapshot.PullRequest?, task: Task<Void, Never>)] = [:]
 
@@ -73,16 +77,24 @@ final class ChatPRReader {
         // The Gateway also keeps a successful overview for five minutes. A changed push wins immediately.
         if let last, last.details == pr.details, now - last.received < .seconds(300) { return nil }
         let changed = last.map { $0.details != pr.details } ?? false
+        self.failures.remove(pr.url)
         let task = Task { [weak self] in
             guard !Task.isCancelled else { return }
             let data = try? await transport.pullRequestOverview(url: pr.url, sessionKey: sessionKey, refresh: changed)
             guard !Task.isCancelled, let self else { return }
             self.reads[pr.url] = nil
-            guard let data, let overview = ChatPRReaderOverview.decode(data, for: pr.url) else { return }
+            guard let data, let overview = ChatPRReaderOverview.decode(data, for: pr.url) else {
+                self.failures.insert(pr.url)
+                return
+            }
             if self.entries[pr.url] == nil, self.entries.count >= 16,
                let oldest = self.entries.min(by: { $0.value.received < $1.value.received })?.key
             { self.entries[oldest] = nil }
-            self.entries[pr.url] = Entry(overview: overview, details: pr.details, received: .now)
+            self.entries[pr.url] = Entry(
+                overview: overview,
+                details: pr.details,
+                pullRequest: ChatPRReaderPullRequest.decode(data, for: pr.url)?.pullRequest(for: pr),
+                received: .now)
         }
         self.reads[pr.url] = (pr.details, task)
         return task
@@ -94,6 +106,7 @@ final class ChatPRReader {
         }
         self.reads.removeAll()
         self.entries.removeAll()
+        self.failures.removeAll()
     }
 }
 #endif

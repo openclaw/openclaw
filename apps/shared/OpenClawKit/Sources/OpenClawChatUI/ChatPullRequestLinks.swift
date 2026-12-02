@@ -1,0 +1,246 @@
+import Foundation
+import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
+
+/// Where this device opens a pull request: the chat's PR sheet, the GitHub app, or the browser.
+/// Settings › Coding sets it. Links in messages and the PR pills above the composer follow it.
+public enum OpenClawPullRequestOpenTarget: String, CaseIterable, Sendable {
+    case openClaw = "openclaw"
+    case gitHubApp = "github"
+    case browser
+
+    public static let defaultsKey = "openclaw.coding.openPullRequestsIn"
+
+    /// An unset or unknown value opens the sheet.
+    public static func stored(in defaults: UserDefaults = .standard) -> Self {
+        defaults.string(forKey: self.defaultsKey).flatMap(Self.init(rawValue:)) ?? .openClaw
+    }
+}
+
+/// The pull request a link in the chat names, keyed like the PR pills ("owner/repo#number").
+struct ChatPullRequestLink: Equatable {
+    let id: String
+    let url: URL
+
+    /// A GitHub pull request link. An issue-shaped link counts only when it names a PR already linked to the
+    /// chat: GitHub numbers issues and PRs together, and a bare "owner/repo#123" reference renders as an issue.
+    static func resolve(_ url: URL, linked: [ChatActivityPullRequest]) -> Self? {
+        guard let item = ChatMarkdownInlineChips.githubItem(url) else { return nil }
+        if let pr = linked.first(where: { $0.id.caseInsensitiveCompare(item.reference) == .orderedSame }) {
+            return Self(id: pr.id, url: URL(string: pr.url) ?? item.url)
+        }
+        guard item.kind == .pullRequest else { return nil }
+        return Self(id: item.reference, url: item.url)
+    }
+
+    /// Safari's own scheme for a web link. An installed GitHub app claims github.com links opened normally.
+    static func safariURL(_ url: URL) -> URL? {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let scheme = components.scheme?.lowercased(), scheme == "https" || scheme == "http"
+        else { return nil }
+        components.scheme = "x-safari-" + scheme
+        return components.url
+    }
+}
+
+extension ChatActivityPullRequest {
+    /// A PR the chat doesn't link, named by its pill-style ID. Its details come from the GitHub reader.
+    static func unlinked(id: String) -> Self? {
+        guard let hash = id.lastIndex(of: "#"), let number = Int(id[id.index(after: hash)...]), number > 0
+        else { return nil }
+        let parts = id[..<hash].split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2,
+              let url = URL(string: "https://github.com/\(parts[0])/\(parts[1])/pull/\(number)"),
+              let item = ChatMarkdownInlineChips.githubItem(url), item.kind == .pullRequest
+        else { return nil }
+        return Self(
+            number: item.number,
+            owner: item.owner,
+            repo: item.repo,
+            url: item.url.absoluteString,
+            title: nil,
+            branch: "",
+            details: nil)
+    }
+}
+
+/// The parts of a GitHub reader overview ("github.detail", section "overview") that describe a pull request
+/// the chat doesn't link, so its sheet shows what a linked PR's sheet would.
+struct ChatPRReaderPullRequest: Decodable {
+    struct Badge: Decodable {
+        let label: String
+    }
+
+    struct Metadata: Decodable {
+        let label: String
+        let value: String
+    }
+
+    struct Checks: Decodable {
+        struct Item: Decodable {
+            let state: String
+        }
+
+        let state: String?
+        let items: [Item]
+    }
+
+    let url: String
+    let title: String?
+    let author: String?
+    let badge: Badge?
+    let metadata: [Metadata]?
+    let filesTotal: Int?
+    let checks: Checks?
+
+    static func decode(_ data: Data, for url: String) -> Self? {
+        guard let result = try? JSONDecoder().decode(Self.self, from: data), result.url == url else { return nil }
+        return result
+    }
+
+    /// The reader's badge names the state as GitHub shows it: Open, Draft, Merged or Closed.
+    var state: String? {
+        guard let label = self.badge?.label.lowercased() else { return nil }
+        return ["open", "draft", "merged", "closed"].contains(label) ? label : nil
+    }
+
+    /// The head branch from the reader's "head → base" row.
+    var branch: String? {
+        guard let value = self.metadata?.first(where: { $0.label == "Branch" })?.value else { return nil }
+        let head = value.components(separatedBy: " → ").first?.trimmingCharacters(in: .whitespaces) ?? ""
+        return head.isEmpty ? nil : head
+    }
+
+    private func lines(_ label: String) -> Int? {
+        guard let value = self.metadata?.first(where: { $0.label == label })?.value else { return nil }
+        return Int(value.trimmingCharacters(in: CharacterSet(charactersIn: "+−-")))
+    }
+
+    /// Counts in the pills' terms: success passed, failure failed, pending running, neutral skipped.
+    var checkCounts: OpenClawSessionPullRequestSnapshot.Checks? {
+        guard let checks, checks.state != "unavailable", !checks.items.isEmpty else { return nil }
+        func count(_ state: String) -> Int {
+            checks.items.count(where: { $0.state == state })
+        }
+        let failed = count("failure")
+        let running = count("pending")
+        return .init(
+            state: failed > 0 ? "failing" : running > 0 ? "pending" : "passing",
+            passed: count("success"),
+            failed: failed,
+            skipped: count("neutral"),
+            running: running)
+    }
+
+    /// The sheet's PR for "request" (an "unlinked(id:)" PR) once the reader answered for it.
+    func pullRequest(for request: ChatActivityPullRequest) -> ChatActivityPullRequest? {
+        guard self.url == request.url, let state = self.state else { return nil }
+        let branch = self.branch ?? ""
+        return ChatActivityPullRequest(
+            number: request.number,
+            owner: request.owner,
+            repo: request.repo,
+            url: request.url,
+            title: self.title,
+            branch: branch,
+            details: .init(
+                number: request.number,
+                owner: request.owner,
+                repo: request.repo,
+                branch: branch,
+                title: self.title ?? "",
+                url: request.url,
+                state: state,
+                additions: self.lines("Additions"),
+                deletions: self.lines("Deletions"),
+                changedFiles: self.filesTotal,
+                checks: self.checkCounts,
+                author: self.author.map { .init(login: $0) }))
+    }
+}
+
+extension View {
+    /// On iPhone and iPad, links to pull requests inside this view open where Settings › Coding says.
+    @ViewBuilder
+    func chatPullRequestLinks(_ viewModel: OpenClawChatViewModel) -> some View {
+        #if os(iOS)
+        self.modifier(ChatPullRequestLinkSheet(viewModel: viewModel))
+        #else
+        self
+        #endif
+    }
+}
+
+#if os(iOS)
+/// Opens a pull request link from a message. False leaves the link to the next handler.
+struct ChatPullRequestLinkAction {
+    let handle: @MainActor (URL) -> Bool
+
+    @MainActor func callAsFunction(_ url: URL) -> Bool {
+        self.handle(url)
+    }
+}
+
+extension EnvironmentValues {
+    /// Set by the chat on its transcript, so links to pull requests open where Settings › Coding says.
+    @Entry var openClawChatPullRequestLink: ChatPullRequestLinkAction?
+}
+
+/// A link to a GitHub pull request in the chat opens the same sheet as the PR pills, unless Settings › Coding sends
+/// pull requests to the GitHub app or the browser. Other links keep their usual handling.
+struct ChatPullRequestLinkSheet: ViewModifier {
+    let viewModel: OpenClawChatViewModel
+    @State private var sheet: ChatActivitySheet?
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.openClawChatPullRequestLink, ChatPullRequestLinkAction { self.open($0) })
+            .sheet(item: self.$sheet) { sheet in
+                ChatActivitySheetView(
+                    viewModel: self.viewModel,
+                    sheet: sheet,
+                    onOpenChild: { _, _ in },
+                    onHideProgress: {})
+                    .openClawSheetHeaderEdge()
+                    .environment(\.openClawChatPullRequestLink, nil)
+            }
+            .onChange(of: self.viewModel.sessionKey) { _, _ in self.sheet = nil }
+    }
+
+    private func open(_ url: URL) -> Bool {
+        guard self.sheet == nil,
+              let link = ChatPullRequestLink.resolve(url, linked: self.viewModel.linkedPullRequests)
+        else { return false }
+        if ChatPullRequestOpener.openOutside(url) { return true }
+        self.sheet = .pullRequest(link.id)
+        return true
+    }
+}
+
+@MainActor
+enum ChatPullRequestOpener {
+    /// Opens "url" outside the app when the device's choice is the GitHub app or the browser. Returns false
+    /// when the choice is OpenClaw, so the caller presents the PR sheet.
+    static func openOutside(_ url: URL, target: OpenClawPullRequestOpenTarget = .stored()) -> Bool {
+        switch target {
+        case .openClaw:
+            return false
+        case .gitHubApp:
+            Task {
+                // Without the GitHub app no app claims the link, so it opens in the browser.
+                if await !UIApplication.shared.open(url, options: [.universalLinksOnly: true]) {
+                    await UIApplication.shared.open(url)
+                }
+            }
+        case .browser:
+            Task {
+                if let safari = ChatPullRequestLink.safariURL(url), await UIApplication.shared.open(safari) { return }
+                await UIApplication.shared.open(url)
+            }
+        }
+        return true
+    }
+}
+#endif

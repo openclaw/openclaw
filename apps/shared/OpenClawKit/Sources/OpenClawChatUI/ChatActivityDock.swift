@@ -91,6 +91,10 @@ struct ChatActivityDock: View {
                     case .goal: self.sheet = .goal
                     case .progress: self.sheet = .progress
                     case let .pullRequest(id):
+                        // Settings › Coding can send pull requests to the GitHub app or the browser instead.
+                        let url = self.viewModel.linkedPullRequests.first { $0.id == id }
+                            .flatMap { URL(string: $0.url) }
+                        if let url, ChatPullRequestOpener.openOutside(url) { break }
                         self.sheet = .pullRequest(id, showsList: self.viewModel.linkedPullRequests.count > 1)
                     case let .suggestion(id): self.sheet = .suggestion(id)
                     case .approvalWaiting: break
@@ -118,6 +122,8 @@ struct ChatActivityDock: View {
                     },
                     onHideProgress: { if let signature { self.dismissedProgressCards.insert(signature) } })
                     .openClawSheetHeaderEdge()
+                    // The chat can't present a PR sheet over this one, so links in it open outside the app.
+                    .environment(\.openClawChatPullRequestLink, nil)
             }
             .onChange(of: self.viewModel.sessionKey) { _, _ in self.sheet = nil }
             .task(id: pills.first { !$0.isPassive && $0.kind.isSuggestion }?.kind) {
