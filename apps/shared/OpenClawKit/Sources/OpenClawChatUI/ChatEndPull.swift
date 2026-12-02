@@ -104,12 +104,19 @@ final class ChatEndPullTracker {
 }
 
 #if os(iOS)
-/// Feeds the tracker from the transcript's scroll position and drag phase. Reads the destination
-/// from the environment directly, so the transcript body does not depend on it.
+/// Feeds the tracker from the transcript's scroll position and drag phase, and draws the ring over the
+/// transcript. Owns the tracker and reads the destination from the environment directly, so the
+/// transcript body does not depend on either.
 struct ChatEndPullTracking: ViewModifier {
-    let tracker: ChatEndPullTracker
-    let isEnabled: Bool
+    /// True while typing or loading; disabled chat interactions turn the pull off as well.
+    let isPaused: Bool
+    @State private var tracker = ChatEndPullTracker()
     @Environment(\.openClawChatEndPull) private var endPull
+    @Environment(\.openClawChatInteractionsDisabled) private var interactionsDisabled
+
+    private var isEnabled: Bool {
+        !self.isPaused && !self.interactionsDisabled
+    }
 
     func body(content: Content) -> some View {
         // The overscroll is clamped at the end, so ordinary scrolling above it never reaches the tracker.
@@ -135,6 +142,7 @@ struct ChatEndPullTracking: ViewModifier {
             .onChange(of: self.isEnabled) { _, isEnabled in
                 if !isEnabled { self.tracker.update { $0.cancel() } }
             }
+            .overlay { ChatEndPullIndicator(tracker: self.tracker) }
     }
 
     private static func overscroll(_ geometry: ScrollGeometry) -> CGFloat {
