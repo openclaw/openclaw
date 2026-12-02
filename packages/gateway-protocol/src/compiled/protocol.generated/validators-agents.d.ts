@@ -3,6 +3,7 @@ export {
   isAgentParams,
   isAgentIdentityParams,
   isAgentWaitParams,
+  isAgentWaitResult,
   isAgentsListParams,
   isAgentsCreateParams,
   isAgentsUpdateParams,

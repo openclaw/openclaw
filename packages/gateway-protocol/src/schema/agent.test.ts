@@ -1,5 +1,6 @@
 import { Value } from "typebox/value";
 import { describe, expect, it } from "vitest";
+import { validateAgentWaitResult } from "../validators/agents.js";
 import * as S from "./agent.js";
 import { schemaValidation, withOverrides } from "./protocol-validation.test-support.js";
 import { accepts, rejects } from "./schema.test-support.js";
@@ -22,6 +23,23 @@ describe("AgentParamsSchema", () => {
       expectedExistingSessionLifecycleRevision: undefined,
       idempotencyKey: "recovery-1",
     });
+  });
+});
+
+describe("AgentWaitResultSchema", () => {
+  it("still accepts a result from before payloads, and typed payloads beside it", () => {
+    const olderShape = {
+      runId: "run-1",
+      status: "ok",
+      startedAt: 1,
+      endedAt: 2,
+      yielded: false,
+      terminalReceipt: { runId: "run-1" },
+      terminalReply: { disposition: "visible", text: "Done." },
+    };
+    expect(validateAgentWaitResult(olderShape)).toBe(true);
+    expect(validateAgentWaitResult({ ...olderShape, payloads: [{ text: "Done." }] })).toBe(true);
+    expect(validateAgentWaitResult({ ...olderShape, payloads: "Done." })).toBe(false);
   });
 });
 

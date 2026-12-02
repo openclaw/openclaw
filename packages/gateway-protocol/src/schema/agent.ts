@@ -361,6 +361,18 @@ export const AgentWaitParamsSchema = closedObject({
   timeoutMs: Type.Optional(Type.Integer({ minimum: 0 })),
 });
 
+/**
+ * Result of `agent.wait`. Open: the Gateway projects its run observation fields (status, timing,
+ * error, terminal reply and delivery) beside the one typed here. Added in v4; additive.
+ */
+export const AgentWaitResultSchema = Type.Object(
+  {
+    /** Final payloads of a run that completed (`status: "ok"`), in the `agent` result shape. */
+    payloads: Type.Optional(Type.Array(Type.Object({}, { additionalProperties: true }))),
+  },
+  { additionalProperties: true },
+);
+
 /** Wake request from external schedulers or devices into an agent session. */
 export const WakeParamsSchema = Type.Object(
   {
@@ -397,4 +409,5 @@ export type ConversationTurnResult = Static<typeof ConversationTurnResultSchema>
 export type MessageActionParams = Static<typeof MessageActionParamsSchema>;
 export type PollParams = Static<typeof PollParamsSchema>;
 export type AgentWaitParams = Static<typeof AgentWaitParamsSchema>;
+export type AgentWaitResult = Static<typeof AgentWaitResultSchema>;
 export type WakeParams = Static<typeof WakeParamsSchema>;

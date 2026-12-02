@@ -15,6 +15,10 @@ export const validateAgentWaitParams = createProtocolValidator(
   S.AgentWaitParamsSchema,
   Checks.isAgentWaitParams,
 );
+export const validateAgentWaitResult = createProtocolValidator(
+  S.AgentWaitResultSchema,
+  Checks.isAgentWaitResult,
+);
 export const validateAgentsListParams = createProtocolValidator(
   S.AgentsListParamsSchema,
   Checks.isAgentsListParams,
