@@ -74,17 +74,17 @@ function toolOutput(body: unknown, name: string): string | undefined {
   return output === undefined ? undefined : strings(output).join("");
 }
 
-function newInputText(all: Item[], failedInput?: Item[]): string[] {
+function newInputText(all: Item[], previousInput?: Item[]): string[] {
   const last = all.findLastIndex(
     (item) => item?.type === "function_call_output" || item?.role === "assistant",
   );
-  // After a model error there is no assistant item. An extended request can
-  // still carry the exact previous input, followed by this turn's new messages.
+  // A stopped or failed turn can leave its input in history without an assistant reply.
+  // When the request extends that exact input, only the appended messages are new.
   const retained =
-    failedInput &&
-    failedInput.length < all.length &&
-    failedInput.every((item, i) => isDeepStrictEqual(item, all[i]))
-      ? failedInput.length
+    previousInput &&
+    previousInput.length < all.length &&
+    previousInput.every((item, i) => isDeepStrictEqual(item, all[i]))
+      ? previousInput.length
       : 0;
   const start = Math.max(last + 1, retained);
   return all.slice(start).map((item) => strings(item).join("\n"));
@@ -136,7 +136,7 @@ async function startModel(markerPath: string, ending: Revocation) {
   } = {};
   const receivedAnswers: Array<{ answer: string; runId: string | undefined }> = [];
   let turnoverWakes = 0;
-  let failedRunnerInput: Item[] | undefined;
+  let acceptedWakeInput: Item[] | undefined;
   async function handle(request: IncomingMessage, response: ServerResponse) {
     const raw = await readRequestText(request);
     const body = JSON.parse(raw) as unknown;
@@ -172,7 +172,7 @@ async function startModel(markerPath: string, ending: Revocation) {
       return;
     }
     if (raw.includes(RUNNER)) {
-      const added = newInputText(input, failedRunnerInput);
+      const added = newInputText(input, acceptedWakeInput);
       const answers = deliveredLeafAnswers(added, leaves);
       const firstWake = control.firstWake;
       const operation = firstWake && getSessionControllerOperation(firstWake.sessionKey);
@@ -189,9 +189,9 @@ async function startModel(markerPath: string, ending: Revocation) {
           return;
         }
         turnoverWakes += 1;
+        acceptedWakeInput = input;
         await control.beforeEffect?.();
         if (ending === "model error") {
-          failedRunnerInput = input;
           response.writeHead(400, { "Content-Type": "application/json" });
           response.end(
             JSON.stringify({
