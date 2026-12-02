@@ -93,7 +93,6 @@ it.skipIf(process.platform === "win32").each([
     const dreamingJob = {
       id: dreamingId,
       name: "Memory Dreaming Promotion",
-      agentId: null,
       effectiveAgentId: null,
     };
     writeJson(join(root, "legacy-operator-baseline-cron.out"), {

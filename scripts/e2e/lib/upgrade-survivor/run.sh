@@ -1319,8 +1319,9 @@ if (process.argv[7] === "2026.12.1" && findings.length === 2 && otherFindings.le
   const readJobs = (stage) => JSON.parse(fs.readFileSync(
     `${process.argv[6]}/legacy-operator-${stage}-cron.out`, "utf8",
   )).jobs;
+  // Cron omits the stored agentId and reports an unresolved effective agent as null.
   const isOwnerlessDreamingJob = (job) => job.name === "Memory Dreaming Promotion" &&
-    job.agentId === null && job.effectiveAgentId === null;
+    (job.agentId ?? null) === null && job.effectiveAgentId === null;
   const candidateJobs = readJobs("candidate");
   exactLegacyWarnings = readJobs("baseline").some((job) => {
     if (!isOwnerlessDreamingJob(job) ||
