@@ -89,6 +89,16 @@ async function ciState(review) {
     }
   }
   const root = `/repos/${owner}/${repo}/actions`;
+  async function readRun(id) {
+    try {
+      return await api.request(`${root}/runs/${id}`);
+    } catch (error) {
+      if (id === completedRunId && error?.status === 404) {
+        throw new GitHubDiffDataError("The completed CI run is missing from its exact endpoint.");
+      }
+      throw error;
+    }
+  }
   const response = await api.request(
     `${root}/workflows/ci.yml/runs?head_sha=${pullRequest.head.sha}&per_page=100`,
   );
@@ -97,16 +107,15 @@ async function ciState(review) {
   }
   // A same-named status alone must never stand in for absent or unfinished CI.
   // Use the latest real CI run, not arbitrary checks posted under its job name.
-  const candidates = response.workflow_runs.filter(
-    (candidate) =>
-      (candidate.event === "pull_request" ||
-        (candidate.event === "workflow_dispatch" &&
-          candidate.display_title === `CI release gate ${pullRequest.head.sha}`)) &&
-      candidate.path === ".github/workflows/ci.yml" &&
-      candidate.head_sha === pullRequest.head.sha &&
-      candidate.head_branch === pullRequest.head.ref &&
-      candidate.repository?.id === pullRequest.base.repo.id,
-  );
+  const matchesPullRequest = (candidate) =>
+    (candidate.event === "pull_request" ||
+      (candidate.event === "workflow_dispatch" &&
+        candidate.display_title === `CI release gate ${pullRequest.head.sha}`)) &&
+    candidate.path === ".github/workflows/ci.yml" &&
+    candidate.head_sha === pullRequest.head.sha &&
+    candidate.head_branch === pullRequest.head.ref &&
+    candidate.repository?.id === pullRequest.base.repo.id;
+  const candidates = response.workflow_runs.filter(matchesPullRequest);
   // Invalid IDs make latest-run ordering untrustworthy, even if an older run passed.
   for (const candidate of candidates) {
     ciRunState(candidate);
@@ -123,7 +132,7 @@ async function ciState(review) {
     }
     // Completion events can precede the run-list projection. Refresh the exact
     // run before waiting; skipped entries can also already have a new attempt.
-    const current = await api.request(`${root}/runs/${candidate.id}`);
+    const current = await readRun(candidate.id);
     const currentState = ciRunState(current);
     assertCiRunIdentity(current, candidate);
     if (
@@ -134,6 +143,35 @@ async function ciState(review) {
       run = current;
       break;
     }
+  }
+  if (completedRunId && (!run || run.id < completedRunId)) {
+    // Listings can omit a completed run even when its exact endpoint is current.
+    // Reconcile only after selecting listed CI so newer runs retain precedence.
+    const completed = await readRun(completedRunId);
+    const workflow = await api.request(`${root}/workflows/ci.yml`);
+    ciRunState(completed);
+    if (
+      completed.id !== completedRunId ||
+      !matchesPullRequest(completed) ||
+      completed.head_repository?.id !== pullRequest.head.repo.id ||
+      !Number.isSafeInteger(workflow.id) ||
+      workflow.id <= 0 ||
+      completed.workflow_id !== workflow.id ||
+      workflow.path !== ".github/workflows/ci.yml"
+    ) {
+      throw new Error("The completed CI run does not match the pull request's CI workflow.");
+    }
+    assertCompletedRunObserved(completed);
+    if (completed.event === "pull_request" && completed.conclusion === "skipped") {
+      throw new GitHubDiffDataError("The completed CI run was skipped.");
+    }
+    // The exact run can fill its own omitted row, but cannot explain other gaps.
+    const observedIds = new Set(response.workflow_runs.map((candidate) => candidate.id));
+    observedIds.add(completed.id);
+    if (observedIds.size < response.total_count) {
+      throw new GitHubDiffDataError("The CI run list remains incomplete after reconciliation.");
+    }
+    run = completed;
   }
   assertCompletedRunObserved(run);
   if (!run || run.status !== "completed") {
@@ -171,7 +209,7 @@ async function ciState(review) {
       throw new Error("CI did not return the complete job list.");
     }
   }
-  const current = await api.request(`${root}/runs/${run.id}`);
+  const current = await readRun(run.id);
   const currentState = ciRunState(current);
   assertCiRunIdentity(current, run);
   assertCompletedRunObserved(current);

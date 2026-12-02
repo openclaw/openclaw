@@ -40,12 +40,14 @@ const rollout = {
 };
 const run = {
   id: 10,
+  workflow_id: 20,
   run_attempt: 1,
   event: "pull_request",
   path: ".github/workflows/ci.yml",
   head_sha: head,
   head_branch: "change",
   repository: { id: 1 },
+  head_repository: { id: 2 },
   status: "completed",
 };
 const jobs = {
@@ -123,6 +125,7 @@ function evaluate(
         [rolePath]: { role_name: "admin" },
         "GET /orgs/openclaw/teams/openclaw-secops/memberships/maintainer": { httpError: 404 },
         [runsPath]: { total_count: 1, workflow_runs: [run] },
+        [`GET ${actions}/workflows/ci.yml`]: { id: 20, path: ".github/workflows/ci.yml" },
         [jobsPath]: jobs,
         [`GET ${actions}/runs/10`]: run,
         ...routes,
@@ -1136,33 +1139,129 @@ describe("combined security review entry point", () => {
     const reconcile = (routes: Record<string, unknown>) =>
       evaluate(routes, "enforce", undefined, completedCi);
     const pending = { ...run, status: "in_progress" };
-    const listed = (workflow_runs: object[]) => ({
-      total_count: workflow_runs.length,
-      workflow_runs,
-    });
-    it.each([
-      {
-        name: "missing completed run",
-        routes: {
-          [runsPath]: { responses: [listed([]), listed([run])] },
-        },
-      },
-      {
-        name: "stale live attempt",
-        routes: {
-          [`GET ${actions}/runs/10`]: { responses: [pending, run] },
-        },
-      },
-    ])("retries a $name before reporting success", ({ routes }) => {
-      const result = reconcile(routes);
+    it("retries a stale live attempt before reporting success", () => {
+      const result = reconcile({
+        [`GET ${actions}/runs/10`]: { responses: [pending, run] },
+      });
       expectReview(result, "success");
       expect(result.waits.reduce((sum, delay) => sum + delay, 0)).toBe(60_000);
     });
 
-    it("fails the pass when the completed run remains missing", () => {
-      const result = reconcile(listedRuns([]));
+    it.each([
+      { name: "empty list", listed: [] },
+      { name: "older run", listed: [{ ...run, id: 9 }] },
+    ])("settles a completed run omitted from an $name without retrying", ({ listed }) => {
+      const result = reconcile(listedRuns(listed));
+      expectReview(result, ["pending", "success"], 0, []);
+    });
+
+    it("accounts for the omitted run in the reported total", () => {
+      const result = reconcile({
+        [runsPath]: { total_count: 2, workflow_runs: [{ ...run, id: 9 }] },
+      });
+      expectReview(result, ["pending", "success"], 0, []);
+    });
+
+    it.each([
+      { name: "missing rows", total_count: 2, listed: [] },
+      {
+        name: "duplicate rows",
+        total_count: 3,
+        listed: [
+          { ...run, id: 9 },
+          { ...run, id: 9 },
+        ],
+      },
+    ])("keeps reported but unobserved runs unsettled with $name", ({ listed, total_count }) => {
+      const result = reconcile({
+        [runsPath]: { total_count, workflow_runs: listed },
+      });
       expectReview(result, "failure", 1);
-      expect(result.stderr).toContain("completed CI run is missing");
+      expect(result.stderr).toContain("remains incomplete after reconciliation");
+      expect(
+        result.requests.some((entry) => entry.method === "GET" && entry.path.endsWith("/jobs")),
+      ).toBe(false);
+    });
+
+    it("recovers when an omitted completed run is temporarily missing by ID", () => {
+      const result = reconcile({
+        ...listedRuns([]),
+        [`GET ${actions}/runs/10`]: { responses: [{ httpError: 404 }, run] },
+      });
+      expectReview(result, "success");
+      expect(result.waits.reduce((sum, delay) => sum + delay, 0)).toBe(60_000);
+    });
+
+    it("exhausts existing recovery when the completed run remains missing by ID", () => {
+      const result = reconcile({
+        ...listedRuns([]),
+        [`GET ${actions}/runs/10`]: { httpError: 404 },
+      });
+      expectReview(result, "failure", 1);
+      expect(result.stderr).toContain("recovery budget exhausted");
+      expect(result.stderr).toContain("missing from its exact endpoint");
+      expect(result.waits.reduce((sum, delay) => sum + delay, 0)).toBe(420_000);
+    });
+
+    it("recovers a missing known run during the final verification", () => {
+      const result = reconcile({
+        ...listedRuns([]),
+        [`GET ${actions}/runs/10`]: { responses: [run, { httpError: 404 }, run] },
+      });
+      expectReview(result, "success");
+      expect(result.waits.reduce((sum, delay) => sum + delay, 0)).toBe(60_000);
+    });
+
+    it("keeps an unrelated newer run's missing endpoint fatal", () => {
+      const result = reconcile({
+        ...listedRuns([{ ...run, id: 11 }]),
+        [`GET ${actions}/runs/11`]: { httpError: 404 },
+        [`GET ${actions}/runs/11/attempts/1/jobs`]: jobs,
+      });
+      expectReview(result, ["pending", "failure"], 1, []);
+    });
+
+    it.each([
+      { id: 11 },
+      { head_sha: "d".repeat(40) },
+      { head_branch: "other" },
+      { repository: { id: 3 } },
+      { head_repository: { id: 3 } },
+      { path: ".github/workflows/other.yml" },
+      { workflow_id: 21 },
+      { event: "push" },
+      { event: "workflow_dispatch", display_title: "CI" },
+      { run_attempt: 0 },
+    ])("rejects a mismatched omitted run %j", (changed) => {
+      const result = reconcile({
+        ...listedRuns([]),
+        [`GET ${actions}/runs/10`]: { ...run, ...changed },
+      });
+      expectReview(result, ["pending", "failure"], 1, []);
+      expect(result.requests.some((entry) => entry.path.endsWith("/jobs"))).toBe(false);
+    });
+
+    it("does not use a stale attempt from the exact endpoint", () => {
+      const result = evaluate(listedRuns([]), "enforce", undefined, { id: 10, attempt: 2 });
+      expectReview(result, "failure", 1);
+      expect(result.stderr).toContain("completed CI run is missing or stale");
+      expect(
+        result.requests.some((entry) => entry.method === "GET" && entry.path.endsWith("/jobs")),
+      ).toBe(false);
+    });
+
+    it("keeps an omitted run's failed gate result", () => {
+      const result = reconcile({
+        ...listedRuns([]),
+        [jobsPath]: { ...jobs, jobs: [{ ...jobs.jobs[0], conclusion: "failure" }] },
+      });
+      expectReview(result, ["pending", "failure"], 0, []);
+    });
+
+    it("does not waive security approval when the run is omitted", () => {
+      const result = reconcile({ ...listedRuns([]), [rolePath]: { role_name: "read" } });
+      expectReview(result, ["pending", "failure"], 0, []);
+      expect(result.requests.some((entry) => entry.path.endsWith("/jobs"))).toBe(false);
     });
 
     it("settles a completed run without waiting for the pending listing to refresh", () => {
@@ -1187,6 +1286,27 @@ describe("combined security review entry point", () => {
         0,
         [],
       );
+    });
+
+    it("uses a newer failed run instead of the omitted successful run", () => {
+      const newer = { ...run, id: 11 };
+      const result = reconcile({
+        ...listedRuns([newer]),
+        [`GET ${actions}/runs/11`]: newer,
+        [`GET ${actions}/runs/11/attempts/1/jobs`]: {
+          ...jobs,
+          jobs: [{ ...jobs.jobs[0], conclusion: "failure" }],
+        },
+      });
+      expectReview(result, ["pending", "failure"], 0, []);
+    });
+
+    it("keeps an omitted run's newer active attempt pending", () => {
+      const result = reconcile({
+        ...listedRuns([]),
+        [`GET ${actions}/runs/10`]: { ...pending, run_attempt: 2 },
+      });
+      expectReview(result, ["pending", "pending"], 0, []);
     });
   });
 
