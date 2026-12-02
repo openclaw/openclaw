@@ -781,11 +781,26 @@ extension OpenClawChatSQLiteTranscriptCache {
     }
 
     public func cancelCommand(id: String) async -> OpenClawChatOutboxUpdateResult {
+        await self.cancelCommand(id: id, confirmedAttempt: nil)
+    }
+
+    public func confirmCancellation(id: String, attemptVersion: Int) async -> OpenClawChatOutboxUpdateResult {
+        await self.cancelCommand(id: id, confirmedAttempt: attemptVersion)
+    }
+
+    private func cancelCommand(id: String, confirmedAttempt: Int?) async -> OpenClawChatOutboxUpdateResult {
         guard !self.isRetired else { return .unavailable }
         let gatewayID = self.gatewayID
         do {
             let (deleted, isProven) = try await self.decideAgainstCanonicalProof(commandID: id) { db, _ in
-                try Self.deleteRemovableCommand(db, gatewayID: gatewayID, id: id)
+                if let confirmedAttempt {
+                    return try Self.deleteConfirmedAttempt(
+                        db,
+                        gatewayID: gatewayID,
+                        id: id,
+                        attemptVersion: confirmedAttempt)
+                }
+                return try Self.deleteRemovableCommand(db, gatewayID: gatewayID, id: id)
             }
             guard deleted else { return isProven ? .confirmed : .missing }
             if isProven {
@@ -832,6 +847,18 @@ extension OpenClawChatSQLiteTranscriptCache {
         return db.changesCount > 0
     }
 
+    private nonisolated static func deleteConfirmedAttempt(
+        _ db: Database, gatewayID: String, id: String, attemptVersion: Int) throws -> Bool
+    {
+        try db.execute(
+            sql: """
+            DELETE FROM outbox_commands
+            WHERE gateway_id = ? AND client_uuid = ? AND attempt_version = ?
+            """,
+            arguments: [gatewayID, id, attemptVersion])
+        return db.changesCount > 0
+    }
+
     public func confirmCommand(
         id: String,
         attemptVersion: Int) async -> OpenClawChatOutboxUpdateResult
@@ -840,13 +867,7 @@ extension OpenClawChatSQLiteTranscriptCache {
         let gatewayID = self.gatewayID
         do {
             let deleted = try await databases.stateQueue.write { db in
-                try db.execute(
-                    sql: """
-                    DELETE FROM outbox_commands
-                    WHERE gateway_id = ? AND client_uuid = ? AND attempt_version = ?
-                    """,
-                    arguments: [gatewayID, id, attemptVersion])
-                return db.changesCount > 0
+                try Self.deleteConfirmedAttempt(db, gatewayID: gatewayID, id: id, attemptVersion: attemptVersion)
             }
             guard deleted else { return .missing }
             self.outboxChangeHub.yield(.confirmed(gatewayID: gatewayID, id: id))

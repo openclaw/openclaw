@@ -172,6 +172,38 @@ enum AutoRestoreBlocker: String, CaseIterable, Sendable {
 }
 
 extension ChatViewModelOutboxTests {
+    @Test @MainActor func `gateway cancellation retires only the matching outbox rows`() async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let unconfirmed = OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError
+        for command in [
+            queuedCommand(id: "acked", text: "same text", status: .awaitingConfirmation),
+            queuedCommand(id: "lost-ack", text: "same text", status: .failed, lastError: unconfirmed),
+            queuedCommand(id: "unsent", text: "same text", status: .failed, lastError: "settings_changed"),
+        ] {
+            try #require(await store.enqueueCommand(command))
+        }
+        let transport = OutboxTestTransport(healthy: true)
+        let model = try await loadedModel(store, transport: transport)
+        defer { model.detachTransport() }
+        // The display page contains only the newer cancellation. The older one needs its exact receipt.
+        let history = Data(#"""
+        {"sessionKey":"main","sessionId":"sess-live","messages":[],
+         "pendingInputs":{"items":[{"runId":"lost-ack","state":"cancelled"}],"total":2},
+         "inputReceipts":[{"runId":"acked","state":"pending","cancelled":true}]}
+        """#.utf8)
+        await transport.state.update { $0.historyForRequestedInput = ("acked", history) }
+        _ = await model.refreshHistoryAfterRun()
+        try #require(
+            await transport.state.historyForRequestedInput == nil,
+            "History did not request the acknowledged outbox ID")
+        try await waitForOutboxState { model.messages.count == 1 }
+        #expect(await store.loadCommands().map(\.id) == ["unsent"])
+        let retained = try #require(model.messages.first)
+        #expect(retained.idempotencyKey == "unsent:user")
+        #expect(model.outboxState(for: retained.id)?.isFailed == true)
+    }
+
     @Test @MainActor func `edit moves a queued message into the composer and drops both bubbles`() async throws {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
