@@ -5,6 +5,7 @@ import {
   captureSessionEventTargetForHost,
 } from "../auto-reply/reply/session-event-handoff.js";
 import { prepareSessionEventTargetForHost } from "../auto-reply/reply/session-event-target.js";
+import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../cron/execution-error-constants.js";
 import type { CronServiceDeps } from "../cron/service/state.js";
 import type { CronStoredJob } from "../cron/types.js";
@@ -73,9 +74,15 @@ export function createScheduledNoticeOwner(
       notice.jobCreatedAtMs === job.createdAtMs &&
       notice.agentId === target.agentId &&
       notice.sessionKey === target.sessionKey &&
-      notice.sessionId === target.sessionId &&
       notice.storePath === target.storePath &&
-      notice.lifecycleRevision === target.lifecycleRevision &&
+      matchesSessionGeneration(
+        {
+          sessionId: notice.sessionId || null,
+          lifecycleRevision: notice.lifecycleRevision,
+          exact: notice.lifecycleRevision === undefined ? "transcript" : "lifecycle",
+        },
+        target.sessionId ? target : undefined,
+      ) &&
       (lastRunAtMs === undefined ||
         lastRunAtMs < notice.notBeforeRunAtMs ||
         (lastRunAtMs <= (notice.retainedThroughRunAtMs ?? -1) &&

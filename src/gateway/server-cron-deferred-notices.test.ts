@@ -1,4 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
+import { acceptCompactionSuccessor } from "../agents/embedded-agent-runner/compaction-successor.js";
+import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../cron/execution-error-constants.js";
 import { cronTestDeps, cronTestJob } from "../cron/service.fixture-builders.test-support.js";
@@ -144,6 +147,34 @@ it("preserves the reminder result when post-adoption cleanup fails", async () =>
     { jobId: job.id, error: "Error: disk full" },
     "cron: adopted notices await cleanup",
   );
+});
+
+it("keeps the notice when compaction rotates the transcript before restart", async () => {
+  const { job, slot } = await deferNotice();
+  const target = await captureSessionEventTargetForHost("main", SESSION, { env: process.env });
+  const successorId = randomUUID();
+  const successor = await acceptCompactionSuccessor({
+    currentTarget: {
+      agentId: "main",
+      sessionKey: SESSION,
+      sessionId: target.sessionId,
+      storePath: target.storePath!,
+    },
+    expectedEntry: {
+      sessionId: target.sessionId,
+      lifecycleRevision: target.lifecycleRevision,
+      activeWriterRunId: undefined,
+    },
+    assertActive: () => {},
+    result: {
+      ok: true,
+      compacted: true,
+      result: { tokensBefore: 1, sessionTarget: { sessionId: successorId } },
+    },
+  });
+  expect(successor.entry.sessionId).toBe(successorId);
+  restart();
+  expect(await occurrenceNotices(job, slot)).toEqual([NOTICE]);
 });
 
 it("does not hand a saved notice to a replacement conversation", async () => {
