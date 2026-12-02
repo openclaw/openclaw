@@ -1356,6 +1356,7 @@ const schemaReaderFloorPaths = [
   "scripts/lib/schema-reader-floor.mts",
   "scripts/lib/schema-reader-floor-files.mjs",
   "scripts/lib/sqlite-schema-catalog.mts",
+  "src/infra/database-engine/schema-floor.ts",
 ];
 const runSchemaReaderFloor =
   existsSync("scripts/check-schema-reader-floor.mts") &&

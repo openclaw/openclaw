@@ -1,6 +1,7 @@
 // Decides whether a change to the SQLite or PostgreSQL schema raises a store's reader floor.
 // The floor rules come from the store owners; this file only compares base and head facts.
 import { DatabaseSync } from "node:sqlite";
+import { isValidSchemaMinReader } from "../../src/infra/database-engine/schema-floor.ts";
 import { parseSqliteTableDefinition } from "../../src/infra/sqlite-schema-contract-assembly.ts";
 import {
   collectSqliteSchemaIssues,
@@ -224,6 +225,17 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
     // The base store's PostgreSQL floor is the one its newest step declares.
     const oldFloor = baseFloors.get(before.version) ?? before.version;
     for (const { version, minReader } of after.postgresSteps) {
+      // The migration adapter records a floor below the version; the runtime refuses to read an invalid one.
+      if (
+        minReader !== undefined &&
+        minReader < version &&
+        !isValidSchemaMinReader(version, minReader)
+      ) {
+        messages.push(
+          `schema-reader-floor: the ${store.postgres} migration to schema ${version} declares floor ${minReader}, which the runtime rejects (a floor is a whole number from 1 to the step's version), so no build could open a store that took this step. ${LANDING}`,
+        );
+        continue;
+      }
       if (version <= before.version) {
         const old = baseFloors.get(version);
         const floor = minReader ?? version;

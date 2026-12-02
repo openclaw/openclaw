@@ -17,6 +17,7 @@ export const SCHEMA_READER_FLOOR_GUARD_FILES = [
   "src/infra/sqlite-schema-fingerprint.ts",
   "src/infra/sqlite-schema-issues.ts",
   "src/infra/sqlite-schema-sql.ts",
+  "src/infra/database-engine/schema-floor.ts",
   "scripts/check-schema-reader-floor.mts",
   "scripts/lib/schema-reader-floor.mts",
   "scripts/lib/schema-reader-floor-files.mjs",

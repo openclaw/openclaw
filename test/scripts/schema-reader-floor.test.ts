@@ -166,6 +166,19 @@ it("fails a new PostgreSQL step whose floor is above the base step's floor", () 
   expect(message).toContain(`floor rises from ${floor} to ${agent}`);
 });
 
+it.each([0, -1, 1.5])("fails a declared floor %s that the runtime rejects", (minReader) => {
+  const agent = current.agent.version;
+  const [message, ...rest] = evaluate("agent", {
+    bump: 1,
+    sql: (sql) => addColumn(sql, "session_windows", "floor_probe TEXT"),
+    postgresSteps: [{ version: agent + 1, minReader }],
+  });
+  expect(rest).toEqual([]);
+  expect(message).toContain(
+    `migration to schema ${agent + 1} declares floor ${minReader}, which the runtime rejects`,
+  );
+});
+
 it("fails a raised floor on an existing PostgreSQL step and names it", () => {
   const steps = current.agent.postgresSteps;
   const target = steps.findLast(
