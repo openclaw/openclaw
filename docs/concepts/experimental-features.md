@@ -514,7 +514,7 @@ to restart the Gateway to finish turning on member roles. See [Named operator ro
 Labs only switches the feature on or off. Everything else lives outside Labs:
 
 - **Account menu** (your avatar, bottom left of the sidebar): **Sign in with
-  OpenClaw ID**, **Turn on remote access**, **Your devices**, **Copy claw link**,
+  OpenClaw ID**, **Turn on remote access**, **Signed-in devices**, **Copy claw link**,
   **Unlink from OpenClaw ID** and **Sign out of OpenClaw ID**, depending on your
   connection and setup state.
 - **Access**, under **Pages**: the **Remote access** page from the bundled
@@ -551,7 +551,7 @@ Labs only switches the feature on or off. Everything else lives outside Labs:
   name. Their first visit opens a new session, which asks for a name and photo
   before it offers a composer; they can skip it and set both later in
   **Settings → Profile**. Both are stored only in this Gateway's profile.
-- **Your devices**, in the account menu: view approved owner browsers and choose
+- **Signed-in devices**, in the account menu: view approved owner browsers and choose
   **Remove access** for a browser. The confirmation lists any other devices that
   will also lose access. They disconnect immediately; use another approved owner
   browser or your recovery kit to restore access.
@@ -568,7 +568,7 @@ Labs only switches the feature on or off. Everything else lives outside Labs:
 - **Settings → Devices** and `openclaw devices list` mark browsers that connect
   through OpenClaw ID and link to **Access**. They can't be removed or have
   their tokens revoked as devices. To end someone's access, remove them on
-  **Access**; to remove one of your own owner browsers, use **Your devices** in
+  **Access**; to remove one of your own owner browsers, use **Signed-in devices** in
   the account menu. Nodes and other devices are managed as before.
 - There is no owner reset in this version: a claw keeps the recovery kit it was
   linked with, so store the kit safely.
