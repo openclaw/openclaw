@@ -144,6 +144,7 @@ private struct ChatActivityPillButton: View {
         case .progress: "chat-activity-pill-progress"
         case let .pullRequest(id): "chat-activity-pill-pr-\(id)"
         case .approvalWaiting: "chat-activity-pill-approval-waiting"
+        case let .suggestion(id): "chat-activity-pill-suggestion-\(id)"
         }
     }
 
@@ -333,10 +334,17 @@ private struct ChatActivityVisibleMotion<Content: View>: View {
 private struct ChatActivityPillNotice: View {
     let pill: ChatActivityPill
     @ScaledMetric(relativeTo: .subheadline) private var height = ChatActivityPillMetrics.height
+    @ScaledMetric(relativeTo: .subheadline) private var initialSize: CGFloat = 20
 
     var body: some View {
         HStack(spacing: 8) {
-            if let symbol = self.pill.symbol {
+            if let initial = self.pill.personInitial {
+                Text(verbatim: initial)
+                    .font(OpenClawChatTypography.avatar(size: 10))
+                    .foregroundStyle(.white)
+                    .frame(width: self.initialSize, height: self.initialSize)
+                    .background(Circle().fill(OpenClawChatTheme.muted))
+            } else if let symbol = self.pill.symbol {
                 Image(systemName: symbol)
                     .font(OpenClawChatTypography.body(size: 15, weight: .medium, relativeTo: .subheadline))
                     .foregroundStyle(OpenClawChatTheme.muted)

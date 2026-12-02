@@ -1,10 +1,15 @@
 import Foundation
 import OpenClawChatUI
 
-/// `--openclaw-participant-approval-fixture`: your turn waits for the creator. Screenshots only.
+/// `--openclaw-participant-approval-fixture` (your turn waits for the creator) and
+/// `--openclaw-suggestion-fixture` (obviyus's suggestion waits for you). Screenshots only.
 extension LocalFixtureChatStore {
     static var participantApprovalFixture: Bool {
         ProcessInfo.processInfo.arguments.contains("--openclaw-participant-approval-fixture")
+    }
+
+    static var suggestionFixture: Bool {
+        ProcessInfo.processInfo.arguments.contains("--openclaw-suggestion-fixture")
     }
 
     func publishParticipationFixture(sessionKey: String) {
@@ -28,5 +33,20 @@ extension LocalFixtureChatStore {
             }
         }
         return history
+    }
+
+    /// obviyus's suggestion, in the given state.
+    private static func suggestion(sessionKey: String, state: String) -> String {
+        #"{"id":"fixture-suggestion","sessionKey":"\#(sessionKey)","agentId":"main","#
+            + #""author":{"type":"human","id":"mock-user-obviyus","label":"obviyus"},"#
+            + #""text":"Clear the cache, rerun the build, and post the log link here.","#
+            + #""createdAt":1,"state":"\#(state)"}"#
+    }
+
+    static func suggestionsList(_ request: OpenClawChatGatewayRequest) throws -> Data {
+        let sessionKey = request.params["sessionKey"]?.value as? String ?? "main"
+        let pending = self.suggestion(sessionKey: sessionKey, state: "pending")
+        let suggestions = Self.suggestionFixture ? "[" + pending + "]" : "[]"
+        return Data(#"{"suggestions":\#(suggestions),"role":"owner"}"#.utf8)
     }
 }

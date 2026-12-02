@@ -33,6 +33,7 @@ public enum OpenClawChatTransportEvent: Sendable {
     case presence(Data)
     case sessionTyping(OpenClawSessionTypingEvent)
     case sessionParticipantApproval(OpenClawSessionParticipantApproval)
+    case sessionSuggestion(OpenClawSessionSuggestionEvent)
     case routeChanged
     case reconnected
     case seqGap
