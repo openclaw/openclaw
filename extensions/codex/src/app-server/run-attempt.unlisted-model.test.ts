@@ -53,5 +53,7 @@ it.each([
       : codeMode,
   ).toBe(listed);
   expect(startParams?.config?.["features.shell_tool"]).toBe(true);
-  expect(tools.find((tool) => tool.name === "cron")?.deferLoading === true).toBe(listed);
+  const cron = tools.find((tool) => tool.name === "cron");
+  expect(cron).toBeDefined();
+  expect(cron?.deferLoading === true).toBe(listed);
 });
