@@ -144,6 +144,7 @@ describe("resolveAgentToolSurfacePlan", () => {
       profileId: "openclaw/base",
     });
     expect(baseline.toolSearchRuntimeConfig).toBe(config);
+    expect(baseline.toolSearchLimitAdjustments).toEqual([]);
 
     const model = { ...params.model, toolSearchMode: "tools" as const };
     const compact = resolveAgentToolSurfacePlan({ ...params, model });
@@ -160,6 +161,38 @@ describe("resolveAgentToolSurfacePlan", () => {
     const memory = resolveAgentToolSurfacePlan({ ...params, model, trigger: "memory" });
     expect(memory.toolSearchControlsEnabled).toBe(false);
     expect(memory.toolSearchOrigins.enabled).toEqual({ kind: "runtime-override" });
+  });
+
+  it("explains why the configured maximum lowers the default from the base profile", () => {
+    const plan = resolveAgentToolSurfacePlan({
+      ...basePlanParams,
+      config: { tools: { toolSearch: { maxSearchLimit: 2 } } },
+    });
+
+    expect(plan.toolSearchConfig).toMatchObject({ searchDefaultLimit: 2, maxSearchLimit: 2 });
+    expect(plan.toolSearchOrigins.searchDefaultLimit).toMatchObject({
+      kind: "base",
+      profileId: "openclaw/base",
+    });
+    expect(plan.toolSearchOrigins.maxSearchLimit).toEqual({ kind: "configuration" });
+    expect(plan.toolSearchLimitAdjustments).toEqual([
+      { field: "searchDefaultLimit", requested: 8, effective: 2, reason: "max-search-limit" },
+    ]);
+  });
+
+  it("records the protocol cap and its effect on an explicitly requested default", () => {
+    const plan = resolveAgentToolSurfacePlan({
+      ...basePlanParams,
+      config: { tools: { toolSearch: { searchDefaultLimit: 90, maxSearchLimit: 100 } } },
+    });
+
+    expect(plan.toolSearchConfig).toMatchObject({ searchDefaultLimit: 50, maxSearchLimit: 50 });
+    expect(plan.toolSearchOrigins.searchDefaultLimit).toEqual({ kind: "configuration" });
+    expect(plan.toolSearchOrigins.maxSearchLimit).toEqual({ kind: "configuration" });
+    expect(plan.toolSearchLimitAdjustments).toEqual([
+      { field: "maxSearchLimit", requested: 100, effective: 50, reason: "protocol-cap" },
+      { field: "searchDefaultLimit", requested: 90, effective: 50, reason: "max-search-limit" },
+    ]);
   });
 
   it("keeps structured search across sibling agents and fallback models without changing config", () => {

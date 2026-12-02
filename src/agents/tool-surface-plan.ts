@@ -11,12 +11,9 @@ import { isLocalModelLeanEnabled } from "./local-model-lean.js";
 import { resolveBuiltInModelProfile } from "./model-profile.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
 import { normalizeToolPolicyName, readToolAllowlistIntersection } from "./tool-policy-shared.js";
+import { resolveToolSearchConfig, type ToolSearchLimitAdjustment } from "./tool-search-config.js";
 import type { ToolSearchConfig } from "./tool-search-protocol.js";
-import {
-  applyToolSchemaDirectoryCatalog,
-  applyToolSearchCatalog,
-  resolveToolSearchConfig,
-} from "./tool-search.js";
+import { applyToolSchemaDirectoryCatalog, applyToolSearchCatalog } from "./tool-search.js";
 
 export type AgentToolSurfacePlanParams = {
   config?: OpenClawConfig;
@@ -87,7 +84,12 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
     runtime: "embedded",
     task: "chat",
   });
-  const toolSearchConfig = resolveToolSearchConfig(toolSearchRuntimeConfig, toolSearch.defaults);
+  const toolSearchLimitAdjustments: ToolSearchLimitAdjustment[] = [];
+  const toolSearchConfig = resolveToolSearchConfig(
+    toolSearchRuntimeConfig,
+    toolSearch.defaults,
+    (adjustment) => toolSearchLimitAdjustments.push(adjustment),
+  );
   const setting = toolSearchRuntimeConfig?.tools?.toolSearch;
   const authored = typeof setting === "object" ? setting : undefined;
   const settingOrigin = {
@@ -126,6 +128,7 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
     toolSearchConfig,
     toolSearchRuntimeConfig,
     toolSearchOrigins,
+    toolSearchLimitAdjustments,
   };
 }
 
