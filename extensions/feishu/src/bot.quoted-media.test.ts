@@ -15,16 +15,19 @@ import {
 } from "./bot.test-support.js";
 import { setFeishuRuntime } from "./runtime.js";
 
-const { dispatch, getMessage, resolveRoute, saveMessageResource } = vi.hoisted(() => ({
-  dispatch: vi
-    .fn<PluginRuntime["channel"]["reply"]["dispatchReplyWithBufferedBlockDispatcher"]>()
-    .mockResolvedValue({ queuedFinal: false, counts: { block: 0, tool: 0, final: 1 } }),
-  getMessage: vi.fn<typeof import("./send.js").getMessageFeishu>(),
-  resolveRoute: vi.fn<PluginRuntime["channel"]["routing"]["resolveAgentRoute"]>(() =>
-    createFeishuTestRoute(),
-  ),
-  saveMessageResource: vi.fn<typeof import("./media.js").saveMessageResourceFeishu>(),
-}));
+const { dispatch, getMessage, resolveRoute, saveMessageResource, transcribeFirstAudio } =
+  vi.hoisted(() => ({
+    dispatch: vi
+      .fn<PluginRuntime["channel"]["reply"]["dispatchReplyWithBufferedBlockDispatcher"]>()
+      .mockResolvedValue({ queuedFinal: false, counts: { block: 0, tool: 0, final: 1 } }),
+    getMessage: vi.fn<typeof import("./send.js").getMessageFeishu>(),
+    resolveRoute: vi.fn<PluginRuntime["channel"]["routing"]["resolveAgentRoute"]>(() =>
+      createFeishuTestRoute(),
+    ),
+    saveMessageResource: vi.fn<typeof import("./media.js").saveMessageResourceFeishu>(),
+    transcribeFirstAudio:
+      vi.fn<typeof import("openclaw/plugin-sdk/media-runtime").transcribeFirstAudio>(),
+  }));
 
 // mock-isolation: Fixture quoted messages replace Feishu network requests.
 vi.mock("./send.js", () => ({
@@ -34,6 +37,12 @@ vi.mock("./send.js", () => ({
 }));
 // mock-isolation: Fixture saved media avoids downloads and attachment writes.
 vi.mock("./media.js", () => ({ saveMessageResourceFeishu: saveMessageResource }));
+vi.mock("openclaw/plugin-sdk/media-runtime", async () => {
+  const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/media-runtime")>(
+    "openclaw/plugin-sdk/media-runtime",
+  );
+  return { ...actual, transcribeFirstAudio };
+});
 // mock-isolation: Capture delivery without constructing a live transport dispatcher.
 vi.mock("./reply-dispatcher.js", () => ({
   createFeishuReplyDispatcher: vi.fn(() => replyDispatcher()),
@@ -83,13 +92,18 @@ describe("Feishu quoted media handler context", () => {
     });
   }
 
-  function event(messageId: string) {
+  function event(
+    messageId: string,
+    options: { messageType?: "text" | "audio"; content?: string } = {},
+  ) {
     return createFeishuTestEvent({
       messageId,
       senderOpenId: "ou-requester",
       chatId: "oc-group",
       chatType: "group",
+      messageType: options.messageType,
       text: "@_bot describe this image",
+      content: options.content,
       message: {
         parent_id: parentId,
         mentions: [{ key: "@_bot", id: { open_id: "ou-bot" }, name: "Bot" }],
@@ -97,12 +111,16 @@ describe("Feishu quoted media handler context", () => {
     });
   }
 
-  async function receive(contextVisibility: "open" | "allowlist", messageId: string) {
+  async function receive(
+    contextVisibility: "open" | "allowlist",
+    messageId: string,
+    options?: { messageType?: "text" | "audio"; content?: string },
+  ) {
     const cfg = config(contextVisibility);
     runtimeConfig = withFeishuRuntimeDefaults(cfg);
     await handleFeishuMessage({
       cfg,
-      event: event(messageId),
+      event: event(messageId, options),
       botOpenId: "ou-bot",
       runtime: createRuntimeEnv(),
     });
@@ -117,6 +135,7 @@ describe("Feishu quoted media handler context", () => {
       size: 12,
       contentType: "image/png",
     });
+    transcribeFirstAudio.mockReset().mockResolvedValue("quoted parent transcript");
     setFeishuRuntime(
       createPluginRuntimeMock({
         config: { current: () => runtimeConfig },
@@ -164,5 +183,70 @@ describe("Feishu quoted media handler context", () => {
 
     expect(saveMessageResource).not.toHaveBeenCalled();
     expect(dispatch.mock.calls[0]?.[0].ctx.ReplyToBody).toBeUndefined();
+  });
+
+  it("marks quoted audio as quote media in the inbound handler context", async () => {
+    getMessage.mockResolvedValueOnce(
+      fetchedMessage(parentId, "[audio message]", {
+        senderId: "ou-audio-sender",
+        senderType: "user",
+        contentType: "audio",
+        rawContent: JSON.stringify({ file_key: "audio_quoted" }),
+      }),
+    );
+    saveMessageResource.mockResolvedValueOnce({
+      id: "quoted-audio.ogg",
+      path: "/tmp/quoted-audio.ogg",
+      size: 12,
+      contentType: "audio/ogg",
+    });
+
+    await receive("open", "msg-visible-audio-quote");
+
+    expect(dispatch.mock.calls[0]?.[0].ctx.media).toEqual([
+      expect.objectContaining({
+        path: "/tmp/quoted-audio.ogg",
+        contentType: "audio/ogg",
+        kind: "audio",
+        source: "quote",
+      }),
+    ]);
+  });
+
+  it("does not use quoted audio for failed current-message audio preflight", async () => {
+    getMessage.mockResolvedValueOnce(
+      fetchedMessage(parentId, "[audio message]", {
+        senderId: "ou-audio-sender",
+        senderType: "user",
+        contentType: "audio",
+        rawContent: JSON.stringify({ file_key: "audio_quoted" }),
+      }),
+    );
+    saveMessageResource
+      .mockRejectedValueOnce(new Error("current audio unavailable"))
+      .mockResolvedValueOnce({
+        id: "quoted-audio.ogg",
+        path: "/tmp/quoted-audio.ogg",
+        size: 12,
+        contentType: "audio/ogg",
+      });
+
+    await receive("open", "msg-current-audio-failed", {
+      messageType: "audio",
+      content: JSON.stringify({ file_key: "audio_current", speech_to_text: "" }),
+    });
+
+    const context = dispatch.mock.calls[0]?.[0].ctx;
+    expect(context.BodyForAgent).toContain("[feishu attachment unavailable]");
+    expect(transcribeFirstAudio).not.toHaveBeenCalled();
+    expect(context.media).toEqual([
+      expect.objectContaining({ kind: "audio", path: undefined }),
+      expect.objectContaining({
+        path: "/tmp/quoted-audio.ogg",
+        contentType: "audio/ogg",
+        kind: "audio",
+        source: "quote",
+      }),
+    ]);
   });
 });

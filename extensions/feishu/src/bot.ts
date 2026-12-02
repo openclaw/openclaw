@@ -44,7 +44,7 @@ import {
 import { resolveFeishuGroupSession, resolveFeishuMediaList } from "./bot-content.js";
 import { resolveGroupName } from "./bot-group-name.js";
 import { resolveFeishuBotName } from "./bot-name.js";
-import { resolveFeishuQuotedContext } from "./bot-quoted-context.js";
+import { buildFeishuQuote, resolveFeishuQuotedContext } from "./bot-quoted-context.js";
 import { resolveFeishuSenderName, type FeishuPermissionError } from "./bot-sender-name.js";
 import { prepareFeishuThreadRoot } from "./bot-thread-mentions.js";
 import { createFeishuClient } from "./client.js";
@@ -757,7 +757,6 @@ export async function handleFeishuMessage(params: {
       accountId: account.accountId,
     });
     const quotedContent = quoted.content;
-    mediaList.push(...quoted.media);
 
     const unavailableMediaCount = mediaList.filter((media) => !media.path).length;
     const mediaFailureContent =
@@ -1109,7 +1108,7 @@ export async function handleFeishuMessage(params: {
         channelIngress: boundChannelIngress,
         channel: "feishu",
         supplemental: {
-          quote: quotedContent ? { id: ctx.parentId, body: quotedContent } : undefined,
+          quote: await buildFeishuQuote(ctx.parentId, quotedContent, quoted.media),
           thread: {
             starterBody: threadContext.threadStarterBody,
             historyBody: threadContext.threadHistoryBody,

@@ -1,3 +1,4 @@
+import { toInboundMediaFactsWithMetadata } from "openclaw/plugin-sdk/channel-inbound";
 import type { ClawdbotConfig } from "../runtime-api.js";
 import { resolveFeishuMediaList } from "./bot-content.js";
 import { shouldIncludeFetchedGroupContextMessage } from "./policy.js";
@@ -8,6 +9,15 @@ type FetchedContextPolicy = Omit<
   Parameters<typeof shouldIncludeFetchedGroupContextMessage>[0],
   "kind" | "senderId" | "senderType"
 >;
+
+export async function buildFeishuQuote(
+  id: string | undefined,
+  body: string | undefined,
+  media: FeishuMediaInfo[],
+) {
+  const inboundMedia = await toInboundMediaFactsWithMetadata(media);
+  return body || inboundMedia.length > 0 ? { id, body, media: inboundMedia } : undefined;
+}
 
 export async function resolveFeishuQuotedContext(params: {
   cfg: ClawdbotConfig;
