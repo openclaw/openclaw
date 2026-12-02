@@ -774,6 +774,7 @@ describe("MemoryImportPage", () => {
             candidates: 3,
             staged: 2,
             perDay: [{ day: "2026-07-01", candidateCount: 3, sample: [] }],
+            legacyProgress: [{ source: "older-session", firstLine: 1, count: 1 }],
             cursor: { advanced: true, exhausted: false, hasMore: true },
           };
         }
@@ -800,8 +801,9 @@ describe("MemoryImportPage", () => {
     findButton(page, "backfill-apply")?.click();
 
     await waitForMemoryImport(() =>
-      expect(page.textContent).toContain("3 staged; promotion happens via dreaming"),
+      expect(page.textContent).toContain("Added to short-term memory: 3"),
     );
+    expect(page.textContent).toContain("left out to avoid duplicates");
     expect(applyCalls).toBe(3);
     expect(page.textContent).toContain("4 session candidates processed");
     expect(page.textContent).toContain("1 day processed");
@@ -814,7 +816,7 @@ describe("MemoryImportPage", () => {
     }
     setDate(from, "2026-07-01");
     flush();
-    expect(page.textContent).not.toContain("3 staged; promotion happens via dreaming");
+    expect(page.textContent).not.toContain("Added to short-term memory: 3");
   });
 
   it("confirms rollback and surfaces gateway errors", async () => {
