@@ -566,10 +566,12 @@ extension OpenClawSnapshotUITests {
         let paste = app.menuItems["Paste"]
         XCTAssertTrue(paste.waitForExistence(timeout: 5), "PASTE_MENU_MISSING")
         paste.tap()
-        // Staging transcodes to JPEG, so the chip shows the converted name.
-        let attachment = app.staticTexts.matching(NSPredicate(
-            format: "label BEGINSWITH %@", "pasted-image-1")).firstMatch
+        // A pasted photo is a thumbnail, not a text chip. Its remove button names the staged file.
+        let attachment = app.buttons.matching(NSPredicate(
+            format: "label BEGINSWITH %@", "Remove pasted-image-1.")).firstMatch
         XCTAssertTrue(attachment.waitForExistence(timeout: 5), "PASTED_IMAGE_MISSING")
+        XCTAssertTrue(app.buttons["chat-send-message"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["chat-realtime-control"].exists, "An attachment-only draft uses Send, not Talk")
         self.attachScreenshot(named: "chat-composer-paste-image")
     }
 

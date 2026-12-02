@@ -557,15 +557,10 @@ extension OpenClawChatComposer {
                 visualSize: self.cleanIconControlSize)
         }
 
-        #if os(iOS)
-        let usesPhonePrimaryControl = true
-        #else
-        let usesPhonePrimaryControl = false
-        #endif
+        #if !os(iOS)
         if let talkControl,
            Self.showsSeparateActiveTalkControl(
                isTalkEnabled: talkControl.isEnabled,
-               usesPhonePrimaryControl: usesPhonePrimaryControl,
                hasDraftToSend: self.viewModel.hasDraftToSend,
                hasBlockingRunActivity: self.viewModel.hasBlockingRunActivity,
                isLocalVoiceCaptureActive: self.isLocalVoiceCaptureActive)
@@ -578,6 +573,7 @@ extension OpenClawChatComposer {
                     controlHeight: self.cleanControlHeight,
                     iconControlSize: self.cleanIconControlSize))
         }
+        #endif
 
         self.cleanTrailingControl
     }
