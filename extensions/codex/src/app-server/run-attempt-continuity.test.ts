@@ -195,7 +195,12 @@ it.each(["absent at admission", "lost before dispatch"] as const)(
       const accepted = continuation.waitForTurnAccepted();
       const settled = Promise.allSettled([continuation, accepted]);
       await expect(accepted).rejects.toThrow("requires a current parent-local inference relay");
-      expect((await settled)[0]).toMatchObject({ status: "rejected" });
+      expect((await settled)[0]).toMatchObject({
+        status: "rejected",
+        reason: {
+          userMessage: "Codex preserved your active work. Wait for it to finish, then try again.",
+        },
+      });
       expect(withdrewRelay).toBe(managed);
       const protectedMethods = new Set([
         "thread/start",

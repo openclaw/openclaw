@@ -268,7 +268,10 @@ export function createGatewayCronTargetResolver(
           if (result.status === "skipped") {
             // The ordinary event turn follows a chat by key. Do not give a replacement the
             // notice as visible fallback input when the writer rejected the captured generation.
-            return { ok: false as const, error: "Cron notice session changed before posting" };
+            return {
+              ok: false as const,
+              error: "The notice writer could not post to the original conversation.",
+            };
           }
           if (result.status === "failed") {
             throw new Error(`${result.stage}: ${result.error}`);

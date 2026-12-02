@@ -84,6 +84,7 @@ export function assertCodexNativeContextFallbackAllowed(
   if (turnContext && threadId && isCodexAppServerLiveThreadProtected(client, threadId)) {
     throw new AgentHarnessPreflightError(
       "Protected Codex continuation requires a current parent-local inference relay; the native thread is claimed by active work.",
+      { userMessage: "Codex preserved your active work. Wait for it to finish, then try again." },
     );
   }
 }
