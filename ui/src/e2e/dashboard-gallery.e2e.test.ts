@@ -28,6 +28,7 @@ const selectedResolution = {
   boardPresentation: "expanded",
 } satisfies SessionsResolveResult;
 const capacityKey = "agent:main:dashboard:capacity";
+const dashboardListMatch = { hasBoard: true };
 const agesSeconds = [3, 8, 18, 42, 75, 130, 160, 190, 220, 250, 280, 310];
 const dashboardRows = agesSeconds.map((age, index) => ({
   key:
@@ -190,7 +191,7 @@ suite.define(() => {
         const gateway = await installMockGateway(page, {
           sessions: rows,
           featureMethods: ["board.get"],
-          deferredRequests: [{ method: "sessions.list", match: { hasBoard: true } }],
+          deferredRequests: [{ method: "sessions.list", match: dashboardListMatch }],
           methodResponses: {
             "config.get": themeConfigResponse("dash", mode),
             "sessions.list": { cases: [responseCase({ hasBoard: true }, list(rows))] },
@@ -210,7 +211,8 @@ suite.define(() => {
         const header = gallery.locator(".dashboards-header");
         await gallery.locator(".dashboards-loading").waitFor();
         const loadingHeader = await header.boundingBox();
-        await gateway.resolveDeferred("sessions.list");
+        await gateway.waitForRequest("sessions.list", { match: dashboardListMatch });
+        await gateway.resolveDeferred("sessions.list", undefined, { match: dashboardListMatch });
         await gallery.locator("[data-dashboard-session]").first().waitFor();
         const loadedHeader = await header.boundingBox();
         expect(loadedHeader!.y).toBeCloseTo(loadingHeader!.y, 0);
@@ -290,7 +292,8 @@ suite.define(() => {
         });
         await page.reload();
         await gallery.locator(".dashboards-loading").waitFor();
-        await gateway.resolveDeferred("sessions.list");
+        await gateway.waitForRequest("sessions.list", { match: dashboardListMatch });
+        await gateway.resolveDeferred("sessions.list", undefined, { match: dashboardListMatch });
         await gallery.locator("[data-dashboards-empty]").waitFor();
         expect(await gallery.locator("[data-dashboards-no-results]").count()).toBe(0);
         await saveFrame("catalog-empty", gallery.locator("[data-dashboards-empty]"));
@@ -330,7 +333,7 @@ suite.define(() => {
           const gateway = await installMockGateway(page, {
             sessions: rows,
             featureMethods: ["board.get"],
-            deferredRequests: [{ method: "sessions.list", match: { hasBoard: true } }],
+            deferredRequests: [{ method: "sessions.list", match: dashboardListMatch }],
             methodResponses: {
               "board.get": boardSnapshots[0],
               "sessions.list": {
@@ -366,7 +369,8 @@ suite.define(() => {
               path: path.join(suite.artifactDir, `phone-${view}-loading.png`),
             });
           }
-          await gateway.resolveDeferred("sessions.list");
+          await gateway.waitForRequest("sessions.list", { match: dashboardListMatch });
+          await gateway.resolveDeferred("sessions.list", undefined, { match: dashboardListMatch });
           await gallery.locator("[data-dashboard-session]").first().waitFor();
           await gallery.locator("[data-dashboard-session]").waitFor();
           const loaded = await geometry();
