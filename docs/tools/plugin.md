@@ -303,6 +303,30 @@ mode, hook policy changes hot-reload the plugin runtime. Inspect registration wi
 the running process. See [Plugin hooks](/plugins/hooks#quick-start) for a complete
 example.
 
+`api.on()` returns `void`, so a plugin cannot tell that the host refused one of
+its hook registrations. Refusals are recorded instead: they appear as
+`Blocked hooks` in `openclaw plugins inspect <id> --runtime` and as
+`Blocked plugin hooks` in `/status plugins`. The CLI command performs a fresh,
+non-activating evaluation of the current files and config; `/status plugins`
+reports the refusals retained by the running Gateway for its lifetime. A refusal the operator
+never asked for — a non-bundled plugin registering a conversation hook with no
+`allowConversationAccess` setting and no approved conversation-access capability —
+is logged at `error`, because it silently disables a handler nobody chose to disable. Refusals that follow an
+explicit `false` are logged at `warn`. An installed plugin with approved
+`contracts.conversationAccess` needs no additional config grant; explicit `false`
+still denies access. The separate `before_model_request` opt-in remains off by
+default and reports a warning before the other gates are evaluated.
+
+`allowPromptModification` is evaluated before `allowConversationAccess`, and
+`agent_turn_prepare`, `before_prompt_build`, and `before_model_request` are both
+prompt-injection and conversation hooks. Once the model-request opt-in is satisfied,
+with `allowPromptModification: false`, a refused
+registration of one of those hooks is reported against
+`plugins.entries.<id>.hooks.allowPromptModification` at `warn` — not as an
+unset-`allowConversationAccess` `error` — because the operator did ask for that
+refusal. `heartbeat_prompt_contribution` is a prompt-injection hook only, so it
+is never subject to the conversation-access rule.
+
 ## Verify the active Gateway
 
 `openclaw plugins list` and plain `openclaw plugins inspect` read cold config,
@@ -325,15 +349,16 @@ compiled bundled code and cleanup limitations.
 
 ## Troubleshooting
 
-| Symptom                                                        | Check                                                                                                                                      | Fix                                                                                                                              |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| Plugin appears in `plugins list` but runtime hooks do not run  | Use `openclaw plugins inspect <id> --runtime --json` and confirm the active Gateway with `gateway status --deep --require-rpc`             | Check activation errors; reload after source edits or repairs. For config changes, check reload mode and plugin restart prefixes |
-| Duplicate channel or tool ownership diagnostics appear         | Run `openclaw plugins list --enabled --verbose`, inspect each suspected plugin with `--runtime --json`, and compare channel/tool ownership | Disable one owner, remove stale installs, or use manifest `preferOver` for intentional replacement                               |
-| Config says a plugin is missing                                | Check [Plugin inventory](/plugins/plugin-inventory) for whether it is bundled, official external, or source-only                           | Install the external package, enable the bundled plugin, or remove stale config                                                  |
-| Config is invalid during install                               | Read the validation message and run `openclaw doctor --fix` if it points to stale plugin state                                             | Doctor can quarantine invalid plugin config by disabling the entry and removing the invalid payload                              |
-| Plugin path is blocked for suspicious ownership or permissions | Inspect the diagnostic before the config error                                                                                             | Fix filesystem ownership/permissions, then run `openclaw plugins registry --refresh`                                             |
-| `OPENCLAW_NIX_MODE=1` blocks lifecycle commands                | Confirm the install is managed by Nix                                                                                                      | Change plugin selection in the Nix source instead of using plugin mutator commands                                               |
-| Dependency import fails at runtime                             | Check whether the plugin was installed through npm/git/ClawHub or loaded from a local path                                                 | Run `openclaw plugins update <id>`, reinstall the source, or install local plugin dependencies yourself                          |
+| Symptom                                                         | Check                                                                                                                                      | Fix                                                                                                                                                                          |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Plugin appears in `plugins list` but runtime hooks do not run   | Use `openclaw plugins inspect <id> --runtime --json` and confirm the active Gateway with `gateway status --deep --require-rpc`             | Check activation errors; reload after source edits or repairs. For config changes, check reload mode and plugin restart prefixes                                             |
+| A registered typed hook never fires and the plugin logs nothing | Read the `Blocked hooks` section of `openclaw plugins inspect <id> --runtime`, or `Blocked plugin hooks` in `/status plugins`              | Approve the declared conversation-access capability, or set the named key; hybrid reload applies config changes live, or run `openclaw plugins reload <id>` if reload is off |
+| Duplicate channel or tool ownership diagnostics appear          | Run `openclaw plugins list --enabled --verbose`, inspect each suspected plugin with `--runtime --json`, and compare channel/tool ownership | Disable one owner, remove stale installs, or use manifest `preferOver` for intentional replacement                                                                           |
+| Config says a plugin is missing                                 | Check [Plugin inventory](/plugins/plugin-inventory) for whether it is bundled, official external, or source-only                           | Install the external package, enable the bundled plugin, or remove stale config                                                                                              |
+| Config is invalid during install                                | Read the validation message and run `openclaw doctor --fix` if it points to stale plugin state                                             | Doctor can quarantine invalid plugin config by disabling the entry and removing the invalid payload                                                                          |
+| Plugin path is blocked for suspicious ownership or permissions  | Inspect the diagnostic before the config error                                                                                             | Fix filesystem ownership/permissions, then run `openclaw plugins registry --refresh`                                                                                         |
+| `OPENCLAW_NIX_MODE=1` blocks lifecycle commands                 | Confirm the install is managed by Nix                                                                                                      | Change plugin selection in the Nix source instead of using plugin mutator commands                                                                                           |
+| Dependency import fails at runtime                              | Check whether the plugin was installed through npm/git/ClawHub or loaded from a local path                                                 | Run `openclaw plugins update <id>`, reinstall the source, or install local plugin dependencies yourself                                                                      |
 
 When an enabled managed plugin fails payload verification during Gateway
 startup, OpenClaw quarantines that exact installed plugin root for the boot and

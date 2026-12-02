@@ -73,6 +73,7 @@ it.each([
       cache: false,
     });
     expect(registry.plugins.find(({ id }) => id === plugin.id)?.status).toBe("loaded");
+    expect(registry.blockedHooks).toHaveLength(granted ? 0 : 1);
     expect(registry.typedHooks.map((entry) => entry.hookName)).toEqual(
       granted ? ["agent_end"] : [],
     );

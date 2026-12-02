@@ -149,6 +149,27 @@ export type PluginAgentToolResultMiddlewareRegistration = PluginRegistrationOwne
   runtimes: AgentToolResultMiddlewareRuntime[];
   scopes?: AgentToolResultMiddlewareScope[];
 };
+/** Missing conversation access is implicit. Other refusals are explicit or default-off. */
+export type PluginBlockedHookReason =
+  | "conversation-access-missing"
+  | "conversation-access-denied"
+  | "prompt-injection-denied"
+  | "model-request-disabled";
+
+/** api.on() returns void. Refusals remain visible in runtime inspection and /status plugins. */
+type PluginBlockedHookRegistration = {
+  pluginId: string;
+  hookName: import("./types.js").PluginHookName;
+  reason: PluginBlockedHookReason;
+  /** Implicit refusal: error. Explicit/default-off: warn. */
+  severity: "warn" | "error";
+  /** Operator configuration key. */
+  configPath: string;
+  /** Emitted actionable diagnostic. */
+  message: string;
+  source: string;
+};
+
 export type PluginServiceRegistration = PluginRegistrationOwner & {
   readonly id: string;
   service:
@@ -436,6 +457,8 @@ export type PluginRegistry = {
     ) => void | Promise<void>;
   })[];
   diagnostics: PluginDiagnostic[];
+  /** Inactive refusals. Skip in live-registration/owner scans, as with diagnostics. */
+  blockedHooks: PluginBlockedHookRegistration[];
 };
 
 export type PluginRegistryParams = {
