@@ -8,8 +8,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerGooglePlanChatPaste } from "./plan-chat-paste.js";
 import { googlePlanAuthMethod, refreshGooglePlanCredential } from "./plan-oauth.js";
 
-// Plugin state is host-brokered; tests keep the plugin's keyed store in memory.
 const pluginState = vi.hoisted(() => new Map<string, unknown>());
+// mock-isolation: the real keyed store opens only on the host main thread, not in test workers.
 vi.mock("openclaw/plugin-sdk/plugin-state-store-runtime", () => ({
   createPluginStateKeyedStore: (pluginId: string, { namespace }: { namespace: string }) => {
     const id = (key: string) => `${pluginId}/${namespace}/${key}`;
