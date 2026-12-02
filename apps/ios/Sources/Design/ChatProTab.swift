@@ -6,6 +6,8 @@ import SwiftUI
 
 struct ChatProTab: View {
     @Environment(NodeAppModel.self) private var appModel
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openClawChatIsObscured) private var isChatObscured
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -31,6 +33,12 @@ struct ChatProTab: View {
         self.appModel.chatPresentation.viewModel
     }
 
+    @State private var desktopHandoff: OpenClawQuestionDesktopHandoff?
+    @State private var desktopOwnerID: UUID?
+    @State private var desktopCommand: NodeAppModel.DesktopCommandPresentation?
+    @State private var lastAutomaticallyPresentedDesktop: OpenClawQuestionDesktopHandoff?
+    @State private var showsQuestionDesktop = false
+    @State private var isChatVisible = false
     @Environment(\.dismiss) private var dismiss
     @State private var compactToolbarInset: CGFloat = 0
     @State private var infoVisit: ChatInfoVisit?
@@ -57,6 +65,7 @@ struct ChatProTab: View {
 
     @State private var showsNewSessionOptions = false
     @State private var speech: OpenClawChatSpeechController?
+    var isCurrentRoute = true
     var childKey: String?
     var childName: String?
     let headerSidebarAction: OpenClawSidebarHeaderAction?
@@ -64,15 +73,169 @@ struct ChatProTab: View {
     let startFirstGatewaySetup: (() -> Void)?
 
     var body: some View {
-        self.content
-            .task {
-                if self.speech == nil {
-                    let gateway = self.appModel.operatorSession
-                    self.speech = OpenClawChatSpeechController { text in
-                        try await ChatMessageSpeechClient.synthesize(text: text, gateway: gateway)
-                    }
+        GeometryReader { proxy in
+            ZStack(alignment: .top) {
+                self.content
+                    .environment(\.openClawOpenQuestionDesktop, self.openQuestionDesktop)
+                    .environment(\.openClawChatIsObscured, self.isChatObscured || self.isQuestionDesktopVisible)
+                    .accessibilityHidden(self.isQuestionDesktopVisible)
+                self.questionDesktop
+            }
+            // Retained Chat can exceed the keyboard-safe height; keep the viewer's
+            // return header anchored to the available region instead of centering overflow.
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
+        }
+        .onAppear {
+            self.isChatVisible = true
+            self.presentPendingDesktopIfNeeded()
+        }
+        .onDisappear { self.isChatVisible = false }
+        .onChange(of: self.viewModel?.activeDesktopHandoffs ?? [], initial: true) { _, handoffs in
+            if let desktopHandoff, !handoffs.contains(desktopHandoff) {
+                self.desktopHandoff = nil
+                self.showsQuestionDesktop = false
+            }
+            self.presentPendingDesktopIfNeeded()
+        }
+        .onChange(of: self.appModel.pendingDesktopCommand) { _, intent in
+            guard self.isCurrentRoute, let intent else { return }
+            self.appModel.pendingDesktopCommand = nil
+            guard self.canPresentQuestionDesktop, let model = self.viewModel,
+                  model.matchesCurrentSessionKey(incoming: intent.sessionKey, current: model.sessionKey),
+                  intent.authorityGeneration == self.appModel.operatorAuthorityGeneration
+            else { return }
+            guard intent.open else {
+                self.showsQuestionDesktop = false
+                return
+            }
+            self.desktopHandoff = nil
+            self.desktopCommand = intent
+            self.desktopOwnerID = self.appModel.chatPresentation.presentationID
+            self.showsQuestionDesktop = true
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
+        .onChange(of: self.appModel.chatPresentation.presentationID) { _, _ in
+            self.desktopCommand = nil
+            self.desktopHandoff = nil
+            self.showsQuestionDesktop = false
+            self.lastAutomaticallyPresentedDesktop = nil
+            self.presentPendingDesktopIfNeeded()
+        }
+        .onChange(of: self.canPresentQuestionDesktop) { _, canPresent in
+            if canPresent { self.presentPendingDesktopIfNeeded() }
+        }
+        .task {
+            if self.speech == nil {
+                let gateway = self.appModel.operatorSession
+                self.speech = OpenClawChatSpeechController { text in
+                    try await ChatMessageSpeechClient.synthesize(text: text, gateway: gateway)
                 }
             }
+        }
+    }
+
+    private var hasCurrentQuestionDesktop: Bool {
+        if let desktopCommand {
+            guard let model = self.viewModel else { return false }
+            return self.desktopOwnerID == self.appModel.chatPresentation.presentationID &&
+                self.appModel.chatPresentation.isCurrent(appModel: self.appModel) &&
+                desktopCommand.authorityGeneration == self.appModel.operatorAuthorityGeneration &&
+                model.matchesCurrentSessionKey(incoming: desktopCommand.sessionKey, current: model.sessionKey)
+        }
+        guard let desktopHandoff else { return false }
+        // Do not rebind a retained viewer to replacement Gateway credentials before reconciliation renders.
+        return self.desktopOwnerID == self.appModel.chatPresentation.presentationID &&
+            self.appModel.chatPresentation.isCurrent(appModel: self.appModel) &&
+            self.viewModel?.activeDesktopHandoffs.contains(desktopHandoff) == true
+    }
+
+    private var isQuestionDesktopVisible: Bool {
+        self.isCurrentRoute && self.showsQuestionDesktop && self.hasCurrentQuestionDesktop
+    }
+
+    private var pendingDesktopHandoffs: [OpenClawQuestionDesktopHandoff] {
+        self.viewModel?.pendingDesktopHandoffs ?? []
+    }
+
+    private var canPresentQuestionDesktop: Bool {
+        self.isCurrentRoute && self.isChatVisible && !self.isChatObscured &&
+            self.scenePhase == .active && self.gatewayConnected && !self.isGatewayTransitionPending &&
+            self.infoVisit == nil && self.linkedAutomation == nil && self.linkedSession == nil &&
+            !self.showsNewSessionOptions
+    }
+
+    private func presentPendingDesktopIfNeeded() {
+        guard self.canPresentQuestionDesktop, !self.showsQuestionDesktop,
+              let handoff = self.pendingDesktopHandoffs.first,
+              handoff != self.lastAutomaticallyPresentedDesktop
+        else { return }
+        self.openQuestionDesktop(handoff)
+        if self.showsQuestionDesktop { self.lastAutomaticallyPresentedDesktop = handoff }
+    }
+
+    private func openQuestionDesktop(_ handoff: OpenClawQuestionDesktopHandoff) {
+        guard self.canPresentQuestionDesktop,
+              self.appModel.chatPresentation.isCurrent(appModel: self.appModel),
+              self.pendingDesktopHandoffs.contains(handoff)
+        else { return }
+        self.desktopCommand = nil
+        self.desktopHandoff = handoff
+        self.desktopOwnerID = self.appModel.chatPresentation.presentationID
+        self.showsQuestionDesktop = true
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    @ViewBuilder
+    private var questionDesktop: some View {
+        if self.hasCurrentQuestionDesktop,
+           let sourceID = self.desktopCommand?.sourceID ?? self.desktopHandoff?.sourceID,
+           let sessionKey = self.desktopCommand?.sessionKey ?? self.desktopHandoff?.sessionKey
+        {
+            let page = ControlUIHubPage.desktop(source: sourceID, session: sessionKey)
+            let compact = self.verticalSizeClass == .compact
+            // Change only layout, retaining the authenticated web view across rotation.
+            let layout = compact
+                ? AnyLayout(HStackLayout(alignment: .top, spacing: 0))
+                : AnyLayout(VStackLayout(spacing: 0))
+            // Hide, rather than remove, this request's viewer when returning to chat.
+            // This preserves page authentication and does not answer the question.
+            NavigationStack {
+                layout {
+                    // A nested toolbar can disappear with Chat's navigation bar. Ordinary
+                    // native content keeps the return action visible and accessible.
+                    HStack(spacing: 16) {
+                        OpenClawRoundNavigationButton {
+                            self.showsQuestionDesktop = false
+                            UIApplication.shared.sendAction(
+                                #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        } glyph: {
+                            Image(systemName: "chevron.backward")
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundStyle(.primary)
+                        }
+                        .accessibilityLabel("Return to Chat")
+                        .accessibilityIdentifier("QuestionDesktop.ReturnToChat")
+                        if !compact {
+                            page.title
+                                .font(OpenClawType.headline)
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                    .padding(.horizontal, compact ? 4 : 16)
+                    .padding(.vertical, 4)
+                    .frame(width: compact ? 52 : nil)
+                    .frame(maxHeight: compact ? .infinity : nil, alignment: .top)
+                    .background { OpenClawProBackground() }
+                    ControlUIHubScreen(page: page)
+                }
+            }
+            // A new request for the same environment must still start a new, view-only viewer.
+            .id(self.desktopCommand?.id.uuidString ?? self.desktopHandoff?.id)
+            .ignoresSafeArea(.container, edges: .bottom)
+            .opacity(self.isQuestionDesktopVisible ? 1 : 0)
+            .allowsHitTesting(self.isQuestionDesktopVisible)
+            .accessibilityHidden(!self.isQuestionDesktopVisible)
+        }
     }
 
     private var isGatewayTransitionPending: Bool {
@@ -123,7 +286,7 @@ struct ChatProTab: View {
             .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(
                 self.childKey != nil && self.usesSideToolbar && self.isAttachmentOwnerPinned)
-            .toolbar(self.usesSideToolbar ? .visible : .hidden, for: .navigationBar)
+            .toolbar(self.usesSideToolbar && !self.isQuestionDesktopVisible ? .visible : .hidden, for: .navigationBar)
             .toolbar {
                 if #available(iOS 27.1, *), self.usesSideToolbar {
                     self.chatToolbar
@@ -968,7 +1131,8 @@ struct ChatVoiceAvatar<Avatar: View>: View {
 /// The tab's own model, environment, and state reads still invalidate it directly.
 extension ChatProTab: @MainActor Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.childKey == rhs.childKey && lhs.childName == rhs.childName &&
+        lhs.isCurrentRoute == rhs.isCurrentRoute &&
+            lhs.childKey == rhs.childKey && lhs.childName == rhs.childName &&
             lhs.headerSidebarAction?.systemName == rhs.headerSidebarAction?.systemName &&
             lhs.headerSidebarAction?.accessibilityIdentifier == rhs.headerSidebarAction?.accessibilityIdentifier &&
             lhs.headerSidebarAction?.drawerPresentation === rhs.headerSidebarAction?.drawerPresentation &&

@@ -628,6 +628,7 @@ private func pendingHandoffDiagnostic(
         #expect(withoutApprovalScope.scopes.contains("operator.talk.secrets"))
         #expect(!withoutApprovalScope.scopesAreExplicit)
         #expect(withoutApprovalScope.caps == [
+            "ui-desktop-commands",
             OpenClawGatewayClientCapability.agentKind,
             OpenClawGatewayClientCapability.approvals,
             OpenClawGatewayClientCapability.inlineWidgets,
