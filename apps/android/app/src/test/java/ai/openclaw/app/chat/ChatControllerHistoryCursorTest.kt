@@ -288,19 +288,23 @@ class ChatControllerHistoryCursorTest {
   fun refreshBatchesImportedRowsBetweenAdjacentLocalPositions() = checkMixedPageRefresh(listOf(201, 302), appended = 101, firstLoaded = 201)
 
   @Test
-  fun refreshKeepsTheOlderCursorAfterABackdatedImport() = checkMixedPageRefresh(listOf(101, 103, 202), appended = 101, firstLoaded = 101, initialSize = 500, backdatedAfter = 150, expectedReads = 3)
+  fun refreshKeepsTheOlderCursorAfterABackdatedImport() = checkMixedPageRefresh(listOf(101, 103, 202), appended = 101, firstLoaded = 101, initialSize = 500, expectedReads = 3) { add(150, "backdated") }
 
   @Test
-  fun byteLimitedImportedBatchesKeepTheOldBoundary() = checkMixedPageRefresh(listOf(2, 4, 5, 15), appended = 5, firstLoaded = 2, initialSize = 17, backdatedAfter = 5, pageCap = 8, expectedReads = 4)
+  fun byteLimitedImportedBatchesKeepTheOldBoundary() = checkMixedPageRefresh(listOf(2, 4, 5, 15), appended = 5, firstLoaded = 2, initialSize = 17, pageCap = 8, expectedReads = 4) { add(5, "backdated") }
+
+  @Test
+  fun rewrittenImportedPrefixLeavesTheNextOlderPageAvailable() =
+    checkMixedPageRefresh(listOf(100, 201), appended = 101, firstLoaded = 100, initialSize = 499, expectedReads = 3) { subList(100, 199).clear() }
 
   private fun checkMixedPageRefresh(
     localNotes: List<Int>,
     appended: Int,
     firstLoaded: Int,
     initialSize: Int = 600,
-    backdatedAfter: Int? = null,
     pageCap: Int = Int.MAX_VALUE,
     expectedReads: Int = 2,
+    rewrite: MutableList<String>.() -> Unit = {},
   ) = runTest {
     val ids = (1..initialSize).map { "note-$it" }.toMutableList()
     val positions = localNotes.mapIndexed { index, note -> "note-$note" to index + 1 }.toMap()
@@ -316,7 +320,7 @@ class ChatControllerHistoryCursorTest {
       }
     assertEquals(ids.takeLast(2 * minOf(200, pageCap)), controller.messages.value.map { it.entryId })
     olderReads = 0
-    backdatedAfter?.let { ids.add(it, "backdated") }
+    ids.rewrite()
     ids.addAll((initialSize + 1..initialSize + appended).map { "note-$it" })
     controller.refresh()
     runCurrent()

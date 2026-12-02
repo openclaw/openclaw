@@ -8140,8 +8140,18 @@ class ChatController internal constructor(
           else -> visibleRemaining
         }
       val count = pageSize.coerceIn(1L, CHAT_HISTORY_MAX_ENTRIES.toLong()).toInt()
-      page = readPage(cursor, count, null)
-      if (page.sessionId != tail.sessionId || page.isDelta || page.olderCursor in seen) throw InvalidHistoryCursor()
+      suspend fun readOlder(limit: Int): ChatHistory =
+        readPage(cursor, limit, null).also {
+          if (it.sessionId != tail.sessionId || it.isDelta || it.olderCursor in seen) throw InvalidHistoryCursor()
+        }
+      page = readOlder(count)
+      if (batchVisiblePrefix && !throughBeginning && oldestId != null && count > remaining) {
+        val boundaryIndex = page.messages.indexOfFirst { it.entryId == oldestId }
+        if (boundaryIndex > 0) {
+          // A rewrite shortened the batch. Re-read the ordinary page to keep its matching older cursor.
+          page = readOlder(remaining.toInt())
+        }
+      }
       visibleRemaining -= page.messages.size
       val next = page.oldestPagingRow()?.displayPosition
       if (positioned && next != null) {
