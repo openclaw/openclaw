@@ -31,20 +31,34 @@ export async function isQaOpenClawCodexRouteComparable(
   if (overrides(modelId) === "present") {
     return false;
   }
-  const { buildAgentHarnessSupportContext } = await import("../agents/harness/support.js");
-  const { modelProvider } = buildAgentHarnessSupportContext({
-    config,
-    provider,
-    modelId,
-    requestedRuntime: "codex",
-    contextManagement: "native",
-    agentId: "qa",
+  const { resolveProviderModelRoutes } = await import("../plugins/provider-model-routes.js");
+  const { resolveModelRouteIntent } = await import("../agents/model-runtime-policy.js");
+  // Each cell authors its own model runtime. Either eligible auth route can
+  // satisfy that cell, including a subscription route selected by the Codex pin.
+  return (["openclaw", "codex"] as const).every((runtimeId) => {
+    const decision = resolveProviderModelRoutes({
+      config,
+      provider,
+      modelId,
+      env: process.env,
+      requestTransportOverrides: "none",
+      routeIntent: resolveModelRouteIntent({
+        config,
+        provider,
+        modelId,
+        runtimePolicy: { policy: { id: runtimeId }, source: "model" },
+      }),
+    });
+    if (decision?.kind === "incompatible") {
+      return false;
+    }
+    return (
+      decision?.kind !== "routes" ||
+      decision.routes.some(
+        (route) => !route.runtimePolicy || route.runtimePolicy.compatibleIds.includes(runtimeId),
+      )
+    );
   });
-  const compatibleIds = modelProvider?.runtimePolicy?.compatibleIds;
-  return (
-    modelProvider?.requestTransportOverrides !== "present" &&
-    (!compatibleIds || (compatibleIds.includes("openclaw") && compatibleIds.includes("codex")))
-  );
 }
 
 export { mergeAttemptToolMediaPayloads } from "../agents/embedded-agent-runner/run/tool-media-payloads.js";

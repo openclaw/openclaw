@@ -892,6 +892,7 @@ describe("qa cli", () => {
 
   it.each([
     ["openai", { headers: { "X-QA": "fixture" } }],
+    ["openai", { api: "openai-chatgpt-responses" }],
     ["custom", { auth: "native-command" }],
   ] as const)("rejects a route that cannot serve both runtimes (%s)", async (provider, route) => {
     const model = `${provider}/qa-model`;
@@ -915,6 +916,45 @@ describe("qa cli", () => {
       }),
     ).rejects.toThrow(`cannot compare ${model}`);
     expect(runQaSuite).not.toHaveBeenCalled();
+  });
+
+  it("checks an environment-only OpenAI endpoint before the benchmark", async () => {
+    vi.stubEnv("OPENAI_BASE_URL", "https://example.test/v1");
+    await expect(
+      runSuite({
+        tokenEfficiency: true,
+        providerMode: "live-frontier",
+        primaryModel: "openai/gpt-5.5",
+        scenarioIds: ["channel-chat-baseline"],
+      }),
+    ).rejects.toThrow("cannot compare openai/gpt-5.5");
+    expect(runQaSuite).not.toHaveBeenCalled();
+  });
+
+  it("checks the provider route for each configured runtime", async () => {
+    const model = "openai/gpt-5.4-mini";
+    await writeJson(path.join(suiteArtifactsDir, "provider-config.json"), {
+      models: {
+        providers: {
+          openai: {
+            api: "openai-completions",
+            baseUrl: "https://api.openai.com/v1",
+            models: [{ id: "gpt-5.4-mini" }],
+          },
+        },
+      },
+    });
+    await runSuite({
+      tokenEfficiency: true,
+      providerMode: "live-frontier",
+      primaryModel: model,
+      alternateModel: model,
+      scenarioIds: ["channel-chat-baseline"],
+    });
+    expectFields(mockFirstObjectArg(runQaSuite), {
+      primaryModel: model,
+      runtimeSelection: "configured",
+    });
   });
 
   it("keeps a scenario's default mock provider for an efficiency run", async () => {

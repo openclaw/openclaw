@@ -66,7 +66,7 @@ export async function resolveQaEfficiencyBenchmarkModels(
     // Native-command auth is Codex-only. Both cells must be able to run this model.
     let comparable =
       (id === "openai" || id === "codex") && providers[provider]?.auth !== "native-command";
-    if (comparable && (providers[provider] || id === "codex")) {
+    if (comparable) {
       const { isQaOpenClawCodexRouteComparable } = await import("openclaw/plugin-sdk/qa-runtime");
       comparable = await isQaOpenClawCodexRouteComparable(
         { models: { providers } },
