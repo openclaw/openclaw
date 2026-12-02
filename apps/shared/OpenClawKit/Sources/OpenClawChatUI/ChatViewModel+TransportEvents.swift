@@ -61,8 +61,11 @@ extension OpenClawChatViewModel {
             return self.handleActivityEvent(evt)
         case .questionRequested, .questionResolved:
             return self.handleQuestionEvent(evt)
+        case let .presence(data):
+            self.handlePresenceEvent(data)
         case .routeChanged, .reconnected, .seqGap:
             self.forgetActivityChildrenOnRouteChange(evt)
+            self.resetSessionPresence()
             self.resetSessionReactions()
             self.invalidateSessionMetadataReadiness()
             self.syncSessionReactions(refreshMetadata: true)
