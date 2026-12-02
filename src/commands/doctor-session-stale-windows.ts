@@ -45,22 +45,17 @@ async function countStaleWindows(options: StaleWindowOptions, cutoff: number): P
 }
 
 function endStaleWindows(options: StaleWindowOptions, cutoff: number, now: number) {
-  return withOpenClawAgentDatabaseWrite(options, (database) => {
-    const ids = executeSqliteQuerySync(
-      database.db,
-      staleInvalidEntryWindowQuery(database, cutoff),
-    ).rows.map((row) => row.session_id);
-    if (ids.length > 0) {
+  return withOpenClawAgentDatabaseWrite(options, (database) =>
+    Number(
       executeSqliteQuerySync(
         database.db,
         getSessionKysely(database.db)
           .updateTable("session_windows")
           .set({ status: "killed", ended_at: now })
-          .where("session_id", "in", ids),
-      );
-    }
-    return ids.length;
-  });
+          .where("session_id", "in", staleInvalidEntryWindowQuery(database, cutoff)),
+      ).numAffectedRows,
+    ),
+  );
 }
 
 /** End running windows whose session entry was cleared and can no longer complete them. */

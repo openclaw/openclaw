@@ -115,6 +115,42 @@ describe("doctor stale invalid-entry session windows", () => {
     ).toEqual({ entry_valid: -1 });
   });
 
+  it("ends more stale windows than SQLite allows bound variables in one statement", async () => {
+    const windowCount = 33_000;
+    state = await createOpenClawTestState({ prefix: "openclaw-doctor-stale-windows-" });
+    const fixture = createCanonicalRepairFixture(state.stateDir);
+    fixture.insert("agent:main:cleared", { sessionId: "seed", updatedAt: 1 });
+    const database = fixture.database();
+    database.db
+      .prepare("UPDATE session_nodes SET entry_json = '{}', entry_valid = -1 WHERE session_key = ?")
+      .run("agent:main:cleared");
+    database.db
+      .prepare(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+         INSERT INTO session_windows (session_id, session_key, created_at, updated_at, status)
+         SELECT 'bulk-' || i, 'agent:main:cleared', 1, ?, 'running' FROM n`,
+      )
+      .run(windowCount, NOW - 2 * DAY_MS);
+    const targets = listExistingAgentDatabaseTargets(fixture.cfg, fixture.env);
+
+    const fixed = await repairStaleInvalidEntryWindows({
+      apply: true,
+      env: fixture.env,
+      targets,
+      now: NOW,
+    });
+    await closeOpenClawAgentDatabasesAsync();
+    closeOpenClawAgentDatabasesForTest();
+
+    expect(fixed.repaired).toBeGreaterThanOrEqual(windowCount);
+    expect(
+      fixture
+        .database()
+        .db.prepare("SELECT COUNT(*) AS running FROM session_windows WHERE status = 'running'")
+        .get(),
+    ).toEqual({ running: 0 });
+  });
+
   it.each([false, true])("leaves a database it opened closed again (apply: %s)", async (apply) => {
     state = await createOpenClawTestState({ prefix: "openclaw-doctor-stale-windows-" });
     const fixture = createCanonicalRepairFixture(state.stateDir);
