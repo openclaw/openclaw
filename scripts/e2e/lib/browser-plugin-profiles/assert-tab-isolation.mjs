@@ -11,22 +11,29 @@ assert(
 );
 const run = promisify(execFile);
 const submissions = [];
-const fixture = createServer(async (request, response) => {
-  if (request.url !== "/first" && request.url !== "/second") {
+const fixture = createServer((request, response) => {
+  const path = request.url;
+  if (path !== "/first" && path !== "/second") {
     response.writeHead(404).end();
     return;
   }
   if (request.method === "POST") {
     let body = "";
-    for await (const chunk of request) {
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => {
       body += chunk;
-    }
-    submissions.push({ path: request.url, name: new URLSearchParams(body).get("name") });
-    response.writeHead(204).end();
+    });
+    request.once("end", () => {
+      submissions.push({ path, name: new URLSearchParams(body).get("name") });
+      response.writeHead(204).end();
+    });
+    request.once("error", () => {
+      response.destroy();
+    });
     return;
   }
   response.setHeader("content-type", "text/html; charset=utf-8");
-  response.end(`<!doctype html><title>Form fixture ${request.url}</title>
+  response.end(`<!doctype html><title>Form fixture</title>
     <label>Name <input id="name"></label><button id="save">Save</button>
     <p role="status" id="result">Waiting</p>
     <script>
@@ -96,5 +103,5 @@ try {
   await browser("close", second.tab);
   console.log("Browser tab isolation: two targeted forms submitted their own values exactly once");
 } finally {
-  await new Promise((resolve) => fixture.close(resolve));
+  await fixture[Symbol.asyncDispose]();
 }
