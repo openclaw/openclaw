@@ -381,6 +381,7 @@ async function prepareModelWithCredentialsCore(
   } catch (err) {
     return {
       error: `Auth lookup failed for provider "${initialModel.provider}": ${formatErrorMessage(err)}`,
+      cause: err,
     };
   }
   assertCurrent?.();

@@ -28,6 +28,7 @@ import {
   AUTH_PROFILE_COOLDOWN_ERROR_CODE,
   AUTH_ROUTE_INCOMPATIBLE_ERROR_CODE,
 } from "../failover/error.js";
+import { renderAuthProfileFailoverCopy } from "../failover/user-copy.js";
 import { resolveProviderDirectAuthPlanningEvidence } from "../model-auth-env.js";
 import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import {
@@ -67,32 +68,33 @@ import type {
   PreparedAgentRuntimeAuthAttempt,
 } from "./types.js";
 
-function createAuthProfileCooldownError(
-  params: PrepareAgentRuntimeAuthPlanParams,
-  profileId: string,
-): FailoverError {
-  const reason =
-    (params.authProfileStore &&
-      resolveProfilesUnavailableReason({
-        store: params.authProfileStore,
-        profileIds: [profileId],
-      })) ??
-    "unknown";
+/**
+ * The only way to refuse a turn because its auth profiles are in cooldown. It carries the
+ * stored cooldown reason (billing, rate limit, auth) so every surface names the real cause.
+ * A new cooldown refusal site calls this instead of throwing its own error.
+ */
+export function createAuthProfileCooldownError(params: {
+  store: AuthProfileStore | undefined;
+  provider: string;
+  modelId: string;
+  profileIds: string[];
+}): FailoverError {
+  const { store, profileIds, provider } = params;
+  const reason = (store && resolveProfilesUnavailableReason({ store, profileIds })) ?? "unknown";
+  const copy = renderAuthProfileFailoverCopy({ reason, provider, allInCooldown: true });
   return new FailoverError(
-    `Auth profile "${profileId}" is temporarily unavailable for ${params.provider}/${params.modelId}.`,
+    `Auth profile "${profileIds[0] ?? "(none)"}" is temporarily unavailable for ${provider}/${params.modelId}.${reason === "unknown" ? "" : ` ${copy}`}`,
     {
       reason,
       status: resolveFailoverStatus(reason),
       code: AUTH_PROFILE_COOLDOWN_ERROR_CODE,
       rateLimitResetAt:
-        reason === "rate_limit" && params.authProfileStore
-          ? (getSoonestCooldownExpiry(params.authProfileStore, [profileId], {
-              forModel: params.modelId,
-            }) ?? undefined)
+        reason === "rate_limit" && store
+          ? (getSoonestCooldownExpiry(store, profileIds, { forModel: params.modelId }) ?? undefined)
           : undefined,
       provider: params.provider,
       model: params.modelId,
-      profileId,
+      profileId: profileIds[0],
     },
   );
 }
@@ -238,10 +240,12 @@ function resolvePreparedProviderEntryApiKeyProfileReference(
     );
   }
   if (isProfileInCooldown(params.store, reference.profileId, undefined, params.modelId)) {
-    throw createAuthProfileCooldownError(
-      { ...params, authProfileStore: params.store },
-      reference.profileId,
-    );
+    throw createAuthProfileCooldownError({
+      store: params.store,
+      provider: params.provider,
+      modelId: params.modelId,
+      profileIds: [reference.profileId],
+    });
   }
   return reference;
 }
@@ -627,7 +631,12 @@ export function prepareAgentRuntimeAuth(
     decision: Extract<ProviderModelRouteAuthDecision, { kind: "rejected" }>,
   ) => {
     if (decision.reason === "all-cooldown" && decision.source) {
-      return createAuthProfileCooldownError(params, decision.source.profileId);
+      return createAuthProfileCooldownError({
+        store: params.authProfileStore,
+        provider: params.provider,
+        modelId: params.modelId,
+        profileIds: [decision.source.profileId],
+      });
     }
     const fenceError = resolveProviderModelRouteFenceError({
       resolution,
