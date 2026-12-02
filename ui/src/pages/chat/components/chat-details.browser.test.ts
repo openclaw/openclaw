@@ -141,6 +141,53 @@ afterEach(() => {
 });
 
 describe("chat Details presentation", () => {
+  it.each(["machine", "People"] as const)(
+    "shows known %s in automatically docked Details while history is pending",
+    async (section) => {
+      await page.viewport(1700, 900);
+      const { panel } = await fixture(
+        props({
+          progressCard: undefined,
+          desktopPresentation: {
+            peopleLabel: "People",
+            outputsLabel: "Outputs",
+            subagentsWorkingLabel: "Working",
+          },
+          selectedSession: {
+            key: card.sessionKey,
+            kind: "direct",
+            ...(section === "machine"
+              ? {
+                  placement: createActiveSessionPlacement({
+                    runner: { kind: "device", status: "offline" },
+                  }),
+                }
+              : {
+                  participants: [
+                    { identity: { type: "profile", id: "alex" }, label: "Alex" },
+                    { identity: { type: "profile", id: "sam" }, label: "Sam" },
+                  ],
+                }),
+          },
+        }),
+        1320,
+        false,
+        "desktop",
+        true,
+      );
+
+      await expect.poll(() => panel.classList.contains("chat-details--docked")).toBe(true);
+      const selector =
+        section === "machine"
+          ? ".chat-environment__row"
+          : '[data-details-group="people"] > summary';
+      await expect
+        .poll(() => panel.querySelector(selector)?.textContent ?? "")
+        .toContain(section === "machine" ? "worker:device" : "People: 2.");
+      expect(getComputedStyle(panel).visibility).toBe("visible");
+    },
+  );
+
   it("opens a read-only machine row while session content is pending", async () => {
     const view = await fixture(
       props({
