@@ -22,8 +22,8 @@ struct ChatEndPullShortcutTests {
         #expect(ChatEndPullShortcut.resolved(stored: stored, connectionCount: 2) == .switchConnection)
     }
 
-    @Test func `Sessions and Main chat replace the chat in place, the others open a sheet`() {
-        #expect(ChatEndPullShortcut.allCases.filter(\.opensInPlace) == [.sessions, .mainChat])
+    @Test func `only Switch connection opens a sheet, the others take the chat's place`() {
+        #expect(ChatEndPullShortcut.allCases.filter { !$0.opensInPlace } == [.switchConnection])
     }
 
     @Test func `the Reduce Motion frame shows the ring full, before anything opens`() {
@@ -37,6 +37,7 @@ struct ChatEndPullShortcutTests {
     @Test func `in the preview the chat leaves before the destination comes in`() {
         let leaving = ChatEndPullPreviewPhase(time: 1.96)
         #expect(leaving.exit > 0.5 && leaving.reveal == 0)
+        #expect(!leaving.isResetting && ChatEndPullPreviewPhase(time: 3.7).isResetting)
     }
 
     @Test func `a choice with nothing to open from this chat goes to Sessions`() {

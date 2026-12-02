@@ -35,11 +35,11 @@ enum ChatEndPullShortcut: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Sessions and Main chat replace the chat in place; Chat info and Switch connection open a sheet.
+    /// Sessions, Main chat and Chat info take the chat's place in the same column; Switch connection opens a sheet.
     var opensInPlace: Bool {
         switch self {
-        case .sessions, .mainChat: true
-        case .chatInfo, .switchConnection: false
+        case .sessions, .mainChat, .chatInfo: true
+        case .switchConnection: false
         }
     }
 

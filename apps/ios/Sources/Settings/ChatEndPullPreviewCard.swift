@@ -23,7 +23,9 @@ struct ChatEndPullPreview: View {
             let index = Int(time / Self.period) % destinations.count
             ChatEndPullPreviewScreen(
                 destination: destinations[index],
-                phase: ChatEndPullPreviewPhase(time: time.truncatingRemainder(dividingBy: Self.period)),
+                phase: ChatEndPullPreviewPhase(
+                    time: time.truncatingRemainder(dividingBy: Self.period),
+                    opensInPlace: destinations[index].opensInPlace),
                 avatar: self.avatar,
                 userAccent: self.userAccent)
         }
@@ -48,13 +50,19 @@ struct ChatEndPullPreviewPhase: Equatable {
     var fingerTravel: CGFloat = 0
     var exit: CGFloat = 0
     var reveal: CGFloat = 0
+    /// The loop going back to the start: a plain fade, so the preview never shows the movement reversed.
+    var isResetting = false
 
-    init(time t: TimeInterval) {
+    init(time t: TimeInterval, opensInPlace: Bool = true) {
         func progress(_ start: TimeInterval, _ end: TimeInterval) -> CGFloat {
             CGFloat(min(max((t - start) / (end - start), 0), 1))
         }
         func ease(_ x: CGFloat) -> CGFloat {
             x * x * (3 - 2 * x)
+        }
+        // Fast start, slow finish, like the app's spring without bounce.
+        func out(_ x: CGFloat) -> CGFloat {
+            1 - pow(1 - x, 3)
         }
         let pullIn = ease(progress(0.5, 1.6))
         let settle = ease(progress(1.9, 2.25))
@@ -64,8 +72,13 @@ struct ChatEndPullPreviewPhase: Equatable {
         self.finger = t < 1.9 ? ease(progress(0.35, 0.55)) : 1 - ease(progress(1.9, 2.05))
         self.fingerTravel = pullIn
         // The same beats as the app: the chat leaves first, then the destination rises in.
-        self.exit = t < 3.6 ? ease(progress(1.9, 2.0)) : 1 - ease(progress(3.6, 3.95))
-        self.reveal = t < 3.6 ? ease(progress(1.96, 2.24)) : 1 - ease(progress(3.6, 3.95))
+        // A sheet takes a little longer, as it does in the app.
+        let reset = 1 - ease(progress(3.6, 3.95))
+        self.exit = t < 3.6 ? out(progress(1.9, 2.0)) : reset
+        self.reveal = t < 3.6
+            ? (opensInPlace ? out(progress(2.0, 2.26)) : out(progress(1.92, 2.34)))
+            : reset
+        self.isResetting = t >= 3.6
     }
 }
 
@@ -88,10 +101,10 @@ private struct ChatEndPullPreviewScreen: View {
             if self.destination.opensInPlace {
                 // Everything moves up, with the finger: the chat lifts as it fades, the page rises in.
                 self.chat
-                    .offset(y: Self.exitLift * self.phase.exit)
+                    .offset(y: self.phase.isResetting ? 0 : Self.exitLift * self.phase.exit)
                     .opacity(1 - self.phase.exit)
                 self.page
-                    .offset(y: Self.entryRise * (1 - self.phase.reveal))
+                    .offset(y: self.phase.isResetting ? 0 : Self.entryRise * (1 - self.phase.reveal))
                     .opacity(self.phase.reveal)
             } else {
                 self.chat
@@ -226,7 +239,9 @@ private struct ChatEndPullPreviewScreen: View {
                     .padding(.top, 14)
                 }
                 .frame(maxWidth: .infinity)
-            case .chatInfo, .switchConnection:
+            case .chatInfo:
+                self.infoPageContent
+            case .switchConnection:
                 EmptyView()
             }
             Spacer(minLength: 0)
@@ -238,25 +253,22 @@ private struct ChatEndPullPreviewScreen: View {
         .background(self.screenColor)
     }
 
-    /// Chat info opens as a tall sheet with the agent's portrait centered; Switch connection as a short list.
+    /// Switch connection opens a short list in a sheet.
     private var sheet: some View {
         VStack(spacing: 0) {
             Capsule().fill(OpenClawBrand.textTertiary.opacity(0.5)).frame(width: 24, height: 3)
                 .padding(.top, 6)
-            if self.destination == .chatInfo {
-                self.infoSheetContent
-            } else {
-                self.connectionSheetContent
-            }
+            self.connectionSheetContent
             Spacer(minLength: 10)
         }
-        .frame(width: Self.size.width, height: self.destination == .chatInfo ? Self.size.height - 16 : 128)
+        .frame(width: Self.size.width, height: 128)
         .background(self.sheetColor, in: UnevenRoundedRectangle(topLeadingRadius: 16, topTrailingRadius: 16))
     }
 
-    private var infoSheetContent: some View {
+    /// The info page, with the agent's portrait centered.
+    private var infoPageContent: some View {
         VStack(spacing: 8) {
-            self.avatarBadge(size: 40).padding(.top, 10)
+            self.avatarBadge(size: 44).padding(.top, 18)
             self.bar(width: 64, height: 7)
             VStack(spacing: 0) {
                 ForEach(0..<3, id: \.self) { row in
@@ -302,7 +314,7 @@ private struct ChatEndPullPreviewScreen: View {
     }
 
     private var groupColor: Color {
-        self.colorScheme == .dark ? OpenClawBrand.surfaceMuted : Color(uiColor: .systemBackground)
+        self.colorScheme == .dark ? OpenClawBrand.surfaceMuted : Color(uiColor: .secondarySystemBackground)
     }
 
     private var sheetColor: Color {

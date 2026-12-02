@@ -275,12 +275,7 @@ struct ChatProTab: View {
             return sessions
         case .mainChat:
             return OpenClawChatEndPull(title: shortcut.title, systemImage: shortcut.systemImage) {
-                let openMain = { self.appModel.openChat(sessionKey: nil) }
-                if let handoff = self.endPullHandoff {
-                    handoff.open(reduceMotion: self.reduceMotion, openMain)
-                } else {
-                    openMain()
-                }
+                self.handOff { self.appModel.openChat(sessionKey: nil) }
             }
         case .switchConnection:
             return OpenClawChatEndPull(title: shortcut.title, systemImage: shortcut.systemImage) {
@@ -290,9 +285,15 @@ struct ChatProTab: View {
             // The main chat's page is the agent's profile.
             let title = self.isMainChat ? String(localized: "Agent info") : shortcut.title
             return OpenClawChatEndPull(title: title, systemImage: shortcut.systemImage) {
-                self.openInfo()
+                self.handOff { self.openInfo() }
             }
         }
+    }
+
+    /// Lifts the chat out and brings the destination up, the way RootTabs opens Sessions.
+    private func handOff(_ open: @escaping @MainActor () -> Void) {
+        guard let handoff = self.endPullHandoff else { return open() }
+        handoff.open(reduceMotion: self.reduceMotion, open)
     }
 
     private var chatHeader: some View {

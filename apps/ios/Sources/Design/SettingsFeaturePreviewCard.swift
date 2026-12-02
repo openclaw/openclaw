@@ -11,7 +11,6 @@ struct SettingsFeaturePreview<Stage: View>: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var startDate = Date()
     @State private var isOnScreen = false
-    @State private var pausedTime: TimeInterval = 0
 
     let height: CGFloat
     let stillTime: TimeInterval
@@ -38,10 +37,8 @@ struct SettingsFeaturePreview<Stage: View>: View {
             if self.reduceMotion {
                 self.stage(self.stillTime)
             } else {
-                TimelineView(.animation(minimumInterval: nil, paused: !self.isRunning)) { context in
-                    self
-                        .stage(self.isRunning ? max(0, context.date.timeIntervalSince(self.startDate)) : self
-                            .pausedTime)
+                TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !self.isRunning)) { context in
+                    self.stage(self.isRunning ? max(0, context.date.timeIntervalSince(self.startDate)) : 0)
                 }
             }
         }
@@ -52,11 +49,7 @@ struct SettingsFeaturePreview<Stage: View>: View {
         .onAppear { self.isOnScreen = true }
         .onDisappear { self.isOnScreen = false }
         .onChange(of: self.isRunning) { _, running in
-            if running {
-                self.startDate = Date()
-            } else {
-                self.pausedTime = 0
-            }
+            if running { self.startDate = Date() }
         }
         .onChange(of: self.restartKey) { _, _ in self.startDate = Date() }
         .accessibilityElement(children: .ignore)
