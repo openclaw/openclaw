@@ -730,32 +730,25 @@ extension ChatMessageBubble {
     }
 
     private func messageContent(text: String, textColor: Color) -> some View {
-        #if os(iOS)
-        // A user's attachments sit above the bubble; the bubble keeps only the text.
-        let album = self.isUser ? nil : ChatMessagePhotoAlbum(self.inlineAttachments, sentPhotos: false)
-        let attachments = self.isUser ? [] : album == nil ? self.visibleInlineAttachments : self.inlineAttachments
-            .filter {
-                !AttachmentRow.rendersImage($0, sentPhotos: false)
-            }
-        let omittedImageAttachmentCount = self.isUser || album != nil ? 0 : self.omittedImageAttachmentCount
-        #else
+        #if !os(iOS)
         let attachments = self.visibleInlineAttachments
         let omittedImageAttachmentCount = self.omittedImageAttachmentCount
         #endif
         return VStack(alignment: .leading, spacing: 10) {
-            #if os(iOS)
-            if let album { self.photoStack(album) }
-            #endif
             if self.isUser {
                 VStack(alignment: .leading, spacing: 4) {
                     self.userMessageText(text: text, textColor: textColor)
                 }
             } else {
-                ChatAssistantTextBody(
-                    text: text,
-                    markdownVariant: self.markdownVariant,
-                    includesThinking: self.displayOptions.contains(.reasoning),
-                    textColor: textColor)
+                #if os(iOS)
+                if self.message.content.contains(where: \.isInlineAttachment) {
+                    self.assistantMediaContent(text: text, color: textColor)
+                } else {
+                    self.assistantText(text, color: textColor)
+                }
+                #else
+                self.assistantText(text, color: textColor)
+                #endif
             }
 
             if !self.sourcePreviews.isEmpty {
@@ -768,6 +761,7 @@ extension ChatMessageBubble {
             }
             #endif
 
+            #if !os(iOS)
             if !attachments.isEmpty {
                 let imageGallery = ChatImageViewerItem.gallery(in: attachments)
                 ForEach(attachments.indices, id: \.self) { idx in
@@ -786,6 +780,8 @@ extension ChatMessageBubble {
                     .foregroundStyle(.secondary)
             }
 
+            #endif
+
             ForEach(self.inlineWidgets.indices, id: \.self) { idx in
                 ChatInlineWidgetView(preview: self.inlineWidgets[idx])
                     // A retained row must not lend its browser or callbacks to another chat owner.
@@ -799,9 +795,46 @@ extension ChatMessageBubble {
         .textSelection(.enabled)
         .foregroundStyle(textColor)
         #if os(iOS)
-        .modifier(ChatClockAnchor(clock: self.clock, isMediaOnly: text.isEmpty && !attachments.isEmpty))
+        .modifier(ChatClockAnchor(clock: self.clock, isMediaOnly: text.isEmpty && !self.inlineAttachments.isEmpty))
         #endif
     }
+
+    private func assistantText(_ text: String, color: Color) -> some View {
+        ChatAssistantTextBody(
+            text: text,
+            markdownVariant: self.markdownVariant,
+            includesThinking: self.displayOptions.contains(.reasoning),
+            textColor: color)
+    }
+
+    #if os(iOS)
+    private func assistantMediaContent(text: String, color: Color) -> some View {
+        let parts = ChatAssistantMediaContent.ordered(
+            in: self.message, text: text, includeThinking: self.displayOptions.contains(.reasoning))
+        let gallery = ChatImageViewerItem.gallery(in: self.message.content)
+        return ForEach(parts.indices, id: \.self) { index in
+            switch parts[index] {
+            case let .text(prose):
+                self.assistantText(prose, color: color)
+            case let .attachments(range):
+                if let album = ChatMessagePhotoAlbum(Array(self.message.content[range]), sentPhotos: false),
+                   album.pages.count == range.count
+                {
+                    self.photoStack(album)
+                } else {
+                    ForEach(range, id: \.self) { index in
+                        AttachmentRow(
+                            att: self.message.content[index],
+                            imageGallery: gallery,
+                            isUser: false,
+                            textColor: color,
+                            playbackAllowed: self.mediaPlaybackAllowed)
+                    }
+                }
+            }
+        }
+    }
+    #endif
 
     @ViewBuilder
     private func userMessageText(text: String, textColor: Color) -> some View {

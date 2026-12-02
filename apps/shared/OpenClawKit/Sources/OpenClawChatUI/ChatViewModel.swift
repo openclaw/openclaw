@@ -710,6 +710,7 @@ public final class OpenClawChatViewModel {
         self.retireQuestionAuthority()
         self.resetSessionReactions()
         self.isTransportDetached = true
+        self.resetSessionPullRequests()
         self.invalidateProgressCardTarget()
         self.historyRefresh?.task.cancel()
         self.historyRefresh = nil
@@ -1033,11 +1034,9 @@ extension OpenClawChatViewModel {
         Task { [weak self] in await self?.refreshQuestions() }
         Task { [weak self] in await self?.refreshSwarmCapability(sessionSnapshot: context.session) }
 
-        let history = await self.refreshHistory(
+        let history = await self.refreshHistoryOnOpen(
             request: context.historyRequest,
-            policy: HistoryRefreshPolicy(
-                preservingOptimisticLocalMessages: context.preservingHeldHistory,
-                syncThinkingOptions: true))
+            preservingHeldHistory: context.preservingHeldHistory)
         guard self.isCurrentBootstrap(context) else { return }
         guard history.applied else {
             if let errorDescription = history.errorDescription { self.reportChatLoadFailure(errorDescription) }
@@ -1311,6 +1310,7 @@ extension OpenClawChatViewModel {
 
     /// Clears state owned by the current session/agent before a new identity can consume events.
     func clearSessionOwnedState(preservingTranscriptPresentation: Bool = false) {
+        self.resetSessionPullRequests()
         self.activityChildren = ChatActivityChildren()
         self.goalActivity = ChatGoalActivity()
         let retained = preservingTranscriptPresentation ? self.retainedTranscriptPresentation : []

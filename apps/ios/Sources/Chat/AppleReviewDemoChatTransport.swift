@@ -136,12 +136,13 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
         return OpenClawChildStopAction(target: target) { try await self.store.stopChild(target) }
     }
 
-    func pullRequestOverview(url: String, sessionKey _: String) async throws -> Data? {
+    func pullRequestOverview(url: String, sessionKey _: String, refresh _: Bool) async throws -> Data? {
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
         guard ActivityPillsFixture.isEnabled, let i = args.firstIndex(of: "--pr-reader-fixtures"), i + 1 < args.count,
               let docs = try JSONSerialization.jsonObject(with: Data(args[i + 1].utf8)) as? [[String: Any]],
               let doc = docs.first(where: { $0["url"] as? String == url }) else { return nil }
+        if ActivityPillsFixture.holdsReads { try await Task.sleep(for: .seconds(3)) }
         return try JSONSerialization.data(withJSONObject: doc)
         #else
         return nil
@@ -336,6 +337,9 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
                 contextWindow: 128_000,
                 supportsFastMode: true),
         ] + self.fixture.additionalModels
+        if let marks = ScreenshotFixtureMode.providerMarksModels {
+            choices += marks
+        }
         if ScreenshotFixtureMode.composerModelLayout {
             choices += [
                 OpenClawChatModelChoice(
@@ -427,6 +431,7 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
         await ActivityPillsFixture.decorate(sessions: &sessions, stoppedAt: self.store.stoppedChildAt)
         if ScreenshotFixtureMode.groupControlsEnabled { sessions += await DrawerGroupFixture.store.sessions() }
         if ScreenshotFixtureMode.sessionStatesEnabled { sessions += ScreenshotFixtureMode.sessionStateRows() }
+        if ScreenshotFixtureMode.sessionFamiliesEnabled { sessions += ScreenshotFixtureMode.sessionFamilyRows() }
         if ScreenshotFixtureMode.toolFailuresEnabled {
             sessions += ScreenshotFixtureMode.toolFailureChats.map { chat in
                 var entry = OpenClawChatSessionEntry(key: chat.key, parentSessionKey: self.fixture.sessionKey)
@@ -1168,6 +1173,16 @@ actor LocalFixtureChatStore {
                 OpenClawChatReactionSummary(emoji: "🚀", count: 1, identities: [
                     OpenClawChatReactionIdentity(id: "fixture-morgan", label: "Morgan"),
                 ]),
+            ]
+        }
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-reaction-people-fixture") {
+            if message.transcriptMessageID == "screenshot-fixture-seed-0" {
+                return [.init(emoji: "👍", count: 2, identities: [casey, .init(id: "agent:main", label: "Molty")])]
+            }
+            // Casey used both emoji on the other reply.
+            return [
+                OpenClawChatReactionSummary(emoji: "🎉", count: 1, identities: [casey]),
+                OpenClawChatReactionSummary(emoji: "👀", count: 1, identities: [casey]),
             ]
         }
         return [OpenClawChatReactionSummary(emoji: "🎉", count: 1, identities: [casey])]

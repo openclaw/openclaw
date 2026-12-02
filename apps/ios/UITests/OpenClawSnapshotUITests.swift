@@ -871,6 +871,25 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertTrue(self.app?.keyboards.firstMatch.waitForNonExistence(timeout: 3) == true)
     }
 
+    func testClearingADraftRestoresTalkInTheSameSlot() throws {
+        self.launchApp(for: Self.chatScreenshotTarget)
+        let app = try XCTUnwrap(self.app)
+        let input = self.chatMessageInput(in: app)
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        input.tap()
+        let talk = app.buttons["chat-realtime-control"]
+        let send = app.buttons["chat-send-message"]
+        XCTAssertTrue(talk.waitForExistence(timeout: 3))
+        input.typeText("x")
+        XCTAssertTrue(send.waitForExistence(timeout: 3))
+        XCTAssertFalse(talk.exists)
+        let primaryX = send.frame.midX
+        input.typeText(XCUIKeyboardKey.delete.rawValue)
+        XCTAssertTrue(talk.waitForExistence(timeout: 3))
+        XCTAssertFalse(send.exists)
+        XCTAssertEqual(talk.frame.midX, primaryX, accuracy: 1)
+    }
+
     func testChatComposerBlankDraftAreaFocusesInput() throws {
         self.launchApp(for: ScreenshotTarget(
             initialTab: "chat", initialDestination: "chat", name: "blank-draft-focus"))
