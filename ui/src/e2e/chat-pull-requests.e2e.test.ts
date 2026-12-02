@@ -392,7 +392,7 @@ suite.define(() => {
         ? page.locator(
             '.chat-mobile-details-page[data-details-page="root"]:visible [data-details-group="pull-requests"] .chat-details-mobile-root__group',
           )
-        : page.locator(".chat-prs");
+        : page.locator(".chat-prs:has(.chat-pr[data-state])");
       const chips = stack.locator(mobile ? ".chat-pr-mobile__row" : ".chat-pr");
       for (const count of [1, 2, 3]) {
         await emitPullRequests(gateway, watchedKey, {
