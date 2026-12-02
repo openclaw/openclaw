@@ -2,15 +2,17 @@
 import contextlib
 import io
 import json
+import os
 import runpy
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 class GPUTraceExportTest(unittest.TestCase):
@@ -33,6 +35,29 @@ class GPUTraceExportTest(unittest.TestCase):
                  patch.object(shutil,'disk_usage',return_value=shutil.disk_usage(out)._replace(free=40<<30)):
                 self.assertEqual(guard(out, '--smoke', lock), 0)
             self.assertEqual(list(shared.iterdir()), [existing]); self.assertEqual(list(out.iterdir()), [])
+
+    def test_attached_simulator_recording_can_finish_a_slow_save(self):
+        start = runpy.run_path(str(Path(__file__).resolve().parents[2]/'scripts/ios-gpu-scheduler.py'))['start']
+        udid = 'DEADBEEF-1234-4567-89AB-1234567890AB'; pid = os.getpid()
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder); status = root/'scheduler-status.jsonl'; native = subprocess.Popen
+            def recorder(args, **kw):
+                self.assertEqual(args[args.index('--device')+1], udid)
+                self.assertEqual(args[args.index('--attach')+1], str(pid))
+                self.assertEqual(args[args.index('--time-limit')+1], '2s')
+                script = "import os,sys,time; os.mkdir(sys.argv[1]); print('Recording completed. Saving output file...',flush=True); time.sleep(.4)"
+                return native([sys.executable,'-c',script,args[args.index('--output')+1]], **kw)
+            clock = Mock(wraps=time)
+            clock.monotonic.side_effect = lambda: time.monotonic() + (96 if '"event":"saving"' in status.read_text() else 0)
+            notify = Mock(); notify.notify_register_check.return_value = notify.notify_check.return_value = 0
+            with patch.dict(start.__globals__,time=clock,require_xcode=lambda:None), patch.object(signal,'signal'), \
+                 patch.dict(os.environ,OPENCLAW_THREAD_INSTRUMENT='Thread Activity',OPENCLAW_GPU_TRACE_DIR=folder), \
+                 patch.object(start.__globals__['ctypes'],'CDLL',return_value=notify), \
+                 patch.object(subprocess,'check_output',return_value=folder), patch.object(subprocess,'Popen',recorder), \
+                 patch.object(shutil,'disk_usage',return_value=shutil.disk_usage(root)._replace(free=40<<30)):
+                self.assertEqual(start(root, udid, pid, 2), 0)
+            stopped = next(r for r in map(json.loads,status.read_text().splitlines()) if r['event']=='stopped')
+            self.assertEqual((stopped['reason'],stopped['code']), ('recorder-exit',0))
 
     def test_smoke_requires_both_off_cpu_states_on_one_thread(self):
         api = runpy.run_path(str(Path(__file__).resolve().parents[2]/'scripts/ios-gpu-scheduler.py'))

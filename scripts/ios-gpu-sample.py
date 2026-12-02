@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host-only scoped GPU observer: python3 ios-gpu-sample.py launchdSimPID tmpDir newJSONL
+"""Host-only scoped GPU observer: python3 ios-gpu-sample.py launchdSimPID tmpDir newJSONL simulatorUDID
 
 at is Unix UTC seconds; mono is the host monotonic clock. TH_STATE_RUNNING
 includes runnable; no snapshot proves run-queue delay or continuous residency.
@@ -274,7 +274,7 @@ class Chunk:
                 self.err.close(); self.raw.unlink(missing_ok=True)
 
 
-def observe(root, tmp, emit):
+def observe(root, tmp, emit, udid):
     native = Native(tmp)
     anchor, err = native.ident(root)
     if anchor is None or b'launchd_sim' not in (anchor.name, anchor.comm) and os.path.basename(native.path(root)) != 'launchd_sim':
@@ -342,7 +342,7 @@ def observe(root, tmp, emit):
                     del tracked[pid]; continue
                 if recorder is None and len(tracked) == 1 and (tmp.parent/'chat-active').exists():
                     recorder = sp.Popen([sys.executable, pathlib.Path(__file__).with_name('ios-gpu-scheduler.py'),
-                                         'start', tmp.parent, str(pid)])
+                                         'start', tmp.parent, udid, str(pid)])
                 if pid not in chunks and now >= t['nextChunk'] and len(chunks) < MAX_TARGETS:
                     try:
                         seq += 1; chunks[pid] = Chunk(tmp, pid, seq); chunks[pid].birth = t['birth']
@@ -429,8 +429,8 @@ def stop(*_):
 
 
 def main(argv):
-    if len(argv) != 4 or not argv[1].isdigit() or not 1 < int(argv[1]) <= 2147483647:
-        print('usage: ios-gpu-sample.py launchdSimPID tmpDir newJSONL', file=sys.stderr); return 2
+    if len(argv) != 5 or not argv[1].isdigit() or not 1 < int(argv[1]) <= 2147483647:
+        print('usage: ios-gpu-sample.py launchdSimPID tmpDir newJSONL simulatorUDID', file=sys.stderr); return 2
     os.umask(0o077)
     signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGINT, stop)
     with open(argv[3], 'x', encoding='utf-8') as f:
@@ -438,7 +438,7 @@ def main(argv):
         if sys.platform != 'darwin': emit('gap', reason='requires-darwin'); return 2
         try:
             with tempfile.TemporaryDirectory(prefix='scoped-gpu-', dir=argv[2]) as tmp:
-                return observe(int(argv[1]), pathlib.Path(tmp), emit)
+                return observe(int(argv[1]), pathlib.Path(tmp), emit, argv[4])
         except (sp.CalledProcessError, sp.TimeoutExpired) as e:
             # ps failures are already handled in the observer; setup uses xcrun.
             emit('gap', reason='native-sdk-build-failed', errorClass=type(e).__name__, exit=getattr(e, 'returncode', None)); return 2

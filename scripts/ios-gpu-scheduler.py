@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Disposable host (not device) observer. Never upload scheduler-private/.
 
-start TMP PID: attach to one simulator workload PID, no prompt/elevation. TERM -> SIGINT to our recorder.
+start TMP UDID PID: attach to one simulator workload PID, no prompt/elevation. TERM -> SIGINT to our recorder.
 Watch TMP/scheduler-status.jsonl for ready (Darwin notification) or error.
 export TMP GPU_JSONL NEW_RESULT: scheduling-only JSON Lines; final summary
 is authoritative about gaps, caps and exit status. Keep the private capture
@@ -30,7 +30,7 @@ from collections import Counter, OrderedDict, deque
 MIB = 1 << 20
 TRACE_BUDGET = 1536 * MIB
 FREE_FLOOR = 16 * 1024 * MIB
-RECORD_SEC, EXPORT_SEC = 12, 90
+RECORD_SEC, SAVE_SEC, EXPORT_SEC = 12, 300, 90
 PID_CAP, FIRST, LAST = 16, 256, 1792
 SCHEMAS = ('thread-state', 'thread-states', 'thread-state-interval', 'thread-state-transition')
 XCRUN = '/usr/bin/xcrun'
@@ -127,7 +127,7 @@ def retire_raw(journal):
     journal.unlink()
 
 
-def start(tmp, pid, seconds=RECORD_SEC):
+def start(tmp, udid, pid, seconds=RECORD_SEC):
     stop = []
     def request_stop(sig, _frame): stop.append(sig)
     signal.signal(signal.SIGTERM, request_stop)
@@ -155,28 +155,35 @@ def start(tmp, pid, seconds=RECORD_SEC):
             notified()
             trace = private/'host.trace'
             instrument = os.environ['OPENCLAW_THREAD_INSTRUMENT']
-            args = [XCRUN,'xctrace','record','--instrument',instrument,'--attach',str(pid),'--no-prompt',
+            args = [XCRUN,'xctrace','record','--instrument',instrument,'--device',udid,'--attach',str(pid),'--no-prompt',
                     '--notify-tracing-started',name,'--time-limit',f'{seconds}s','--output',str(trace)]
-            status('starting', targetPid=pid, instrument=instrument, timeLimitSec=seconds, softPrivateBytes=TRACE_BUDGET, freeFloorBytes=FREE_FLOOR,
+            status('starting', device=udid, targetPid=pid, instrument=instrument, timeLimitSec=seconds, saveLimitSec=SAVE_SEC, softPrivateBytes=TRACE_BUDGET, freeFloorBytes=FREE_FLOOR,
                    monotonicIsMachAbsolute='mach_absolute_time' in time.get_clock_info('monotonic').implementation)
             # xctrace stages large intermediates, not just the visible .trace.
             p = sp.Popen(args, cwd=private, env=xctrace_env(private), start_new_session=True,
                          stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT, preexec_fn=cap_record_file)
             born = time.monotonic(); disk_check = born; ready = False; diagnostic = None; reason = 'recorder-exit'
+            deadline = born + 35; saving = False; tail = b''
+            marker = b'saving output file'
             with selectors.DefaultSelector() as sel:
                 sel.register(p.stdout, selectors.EVENT_READ)
                 while p.poll() is None:
                     for key, _ in sel.select(.25):
                         b = os.read(key.fd, 8192)
-                        if b: diagnostic = classify(b) or diagnostic
+                        if b:
+                            diagnostic = classify(b) or diagnostic
+                            message = tail + b.lower()
+                            if not saving and marker in message:
+                                saving = True; deadline = time.monotonic() + SAVE_SEC
+                                status('saving', saveLimitSec=SAVE_SEC)
+                                print(f'Instruments is saving the trace (up to {SAVE_SEC}s); resource guards remain active.', flush=True)
+                            tail = message[-(len(marker)-1):]
                         else: sel.unregister(key.fd)
                     now = time.monotonic()
-                    if not ready and notified():
+                    if not ready and (saving or notified()):
                         ready = True
-                        # --time-limit starts with recording. Allow the existing save
-                        # grace after that, including on a slow Instruments startup.
-                        save_deadline = now + seconds + 30
-                        status('ready', source='darwin-notification')
+                        if not saving: deadline = now + seconds + SAVE_SEC
+                        status('ready', source='xctrace-saving' if saving else 'darwin-notification')
                     stopping = stop or (Path(os.environ['OPENCLAW_GPU_TRACE_DIR'])/'STOP').exists()
                     if stopping or now >= disk_check:
                         disk_check = now+.5
@@ -187,8 +194,7 @@ def start(tmp, pid, seconds=RECORD_SEC):
                                f.stat().st_size for f in owned if f.exists()) >= TRACE_BUDGET:
                             reason = 'storage-limit'; break
                     if stopping: reason = 'signal'; break
-                    if not ready and now-born > 35: reason = 'ready-timeout'; break
-                    if ready and now > save_deadline: reason = 'time-limit'; break
+                    if now >= deadline: reason = 'finalize-timeout' if ready else 'ready-timeout'; break
             # Drain residual diagnostic bytes during finalization without ever
             # persisting tool text. A reader prevents a full pipe blocking save.
             import threading
@@ -209,7 +215,8 @@ def start(tmp, pid, seconds=RECORD_SEC):
             status('error', code=str(e) if isinstance(e,Gap) else type(e).__name__, errno=getattr(e,'errno',None))
             return 2
         finally:
-            if p is not None: finish(p, signal.SIGINT, 8)
+            if p is not None:
+                finish(p, signal.SIGINT, 8); p.stdout.close()
             if lib is not None and token.value >= 0: lib.notify_cancel(token)
             if p is not None:
                 remaining = raw_files(shared) - before - owned.keys()
@@ -426,7 +433,7 @@ def export(tmp,sampler,result,match=None):
                    if r.get('event') in ('starting','ready','stopped') and all(type(r.get(k)) is int for k in ('wallNs','monotonicNs','readSpanNs'))]
             known={'access-denied','template-unavailable','option-unsupported','disk-full','tool-unavailable','free-space-floor',
                    'notify-check-failed','notify-register-failed','macos-xcrun-required','ready-timeout','storage-limit',
-                   'time-limit','recorder-not-finalized','signal','child-unreaped','OSError','AttributeError','FileExistsError','PermissionError'}
+                   'finalize-timeout','recorder-not-finalized','signal','child-unreaped','OSError','AttributeError','FileExistsError','PermissionError'}
             errors=[r.get('code') for r in facts if r.get('event')=='error']
             stopped=next((r for r in facts if r.get('event')=='stopped'),{})
             emit(out,'capture',ready=any(r.get('event')=='ready' for r in facts),
@@ -531,18 +538,19 @@ def smoke(out):
         try:
             sp.run([XCRUN,'--sdk','iphonesimulator','clang','-target','arm64-apple-ios27.2-simulator',
                     '-x','c','-','-o',str(exe)], check=True, timeout=30, text=True,
-                   input='#include <stdio.h>\n#include <unistd.h>\nint main(int argc,char **argv){printf("%d\\n",getpid());fflush(stdout);for(int i=0;i<6000 && !access(argv[1],F_OK);i++)usleep(10000);}')
-            udid = sp.check_output(simctl+['create','OpenClaw GPU export probe','com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max',
-                                           'com.apple.CoreSimulator.SimRuntime.iOS-27-2'],text=True,timeout=30).strip()
-            uuid.UUID(udid)
+                   input='#include <stdio.h>\n#include <unistd.h>\nint main(int argc,char **argv){printf("%d\\n",getpid());fflush(stdout);alarm(600);while(!access(argv[1],F_OK))usleep(10000);}')
+            created = sp.check_output(simctl+['create','OpenClaw GPU export probe','com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max',
+                                              'com.apple.CoreSimulator.SimRuntime.iOS-27-2'],text=True,timeout=30).strip()
+            uuid.UUID(created); udid = created
+            sp.run(simctl+['bootstatus',udid,'-b'],check=True,timeout=180)
             alive = tmp/'alive'; alive.touch()
-            target = sp.Popen(simctl+['spawn','--standalone',udid,str(exe),str(alive)],stdout=sp.PIPE,start_new_session=True)
+            target = sp.Popen(simctl+['spawn',udid,str(exe),str(alive)],stdout=sp.PIPE,start_new_session=True)
             with selectors.DefaultSelector() as sel:
                 sel.register(target.stdout,selectors.EVENT_READ)
                 if not sel.select(15): raise Gap('smoke-target-timeout')
                 pid = number(target.stdout.readline(32).decode().strip())
             if not pid or pid<=1: raise Gap('smoke-target-not-started')
-            recorder = sp.Popen([sys.executable,__file__,'smoke-record',str(tmp),str(pid)])
+            recorder = sp.Popen([sys.executable,__file__,'smoke-record',str(tmp),udid,str(pid)])
             if recorder.wait()!=0: raise Gap('smoke-record-failed')
             result = out/'smoke-sched.log'; code = export(tmp,None,result)
             print(result.read_text().splitlines()[-1],flush=True)
@@ -557,7 +565,9 @@ def smoke(out):
             if (tmp/'scheduler-status.jsonl').exists(): shutil.copyfile(tmp/'scheduler-status.jsonl',out/'smoke-recorder.log')
             try: retire_raw(out/'raw-files.jsonl')
             finally:
-                if udid: sp.run(simctl+['delete',udid],check=True,timeout=30)
+                if udid:
+                    try: sp.run(simctl+['shutdown',udid],timeout=45)
+                    finally: sp.run(simctl+['delete',udid],check=True,timeout=30)
     print('SCHEDULER_EXPORT_OK',flush=True)
     return 0
 
@@ -565,16 +575,17 @@ def smoke(out):
 if __name__=='__main__':
     os.umask(0o077)
     try:
-        cmd=sys.argv[1:2]; args=[Path(s).resolve() for s in sys.argv[2:]]
-        if cmd==['retire'] and len(args)==1: retire_raw(args[0]); sys.exit(0)
-        if cmd==['smoke'] and len(args)==1: sys.exit(smoke(args[0]))
-        if cmd in (['start'], ['smoke-record']) and len(args)==2 and sys.argv[3].isdigit() and int(sys.argv[3])>1:
-            sys.exit(start(args[0],int(sys.argv[3]),2 if cmd==['smoke-record'] else RECORD_SEC))
+        cmd=sys.argv[1:2]; args=sys.argv[2:]
+        if cmd==['retire'] and len(args)==1: retire_raw(Path(args[0]).resolve()); sys.exit(0)
+        if cmd==['smoke'] and len(args)==1: sys.exit(smoke(Path(args[0]).resolve()))
+        if cmd in (['start'], ['smoke-record']) and len(args)==3 and args[2].isdigit() and int(args[2])>1:
+            uuid.UUID(args[1])
+            sys.exit(start(Path(args[0]).resolve(),args[1],int(args[2]),2 if cmd==['smoke-record'] else RECORD_SEC))
         if cmd==['export'] and len(args) in (3,4):
             def interrupted(*_): raise KeyboardInterrupt
             signal.signal(signal.SIGTERM,interrupted)
-            try: sys.exit(export(*args))
+            try: sys.exit(export(*(Path(s).resolve() for s in args)))
             finally: retire_raw(Path(os.environ['OPENCLAW_GPU_TRACE_DIR'])/'raw-files.jsonl')
-        sys.exit('usage: ios-gpu-scheduler.py start TMP PID | export TMP GPU_JSONL NEW_RESULT')
+        sys.exit('usage: ios-gpu-scheduler.py start TMP UDID PID | export TMP GPU_JSONL NEW_RESULT')
     except (Gap,OSError) as e:
         emit(sys.stderr,'error',code=str(e) if isinstance(e,Gap) else type(e).__name__,errno=getattr(e,'errno',None));sys.exit(2)

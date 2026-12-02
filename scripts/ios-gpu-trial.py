@@ -1,12 +1,6 @@
 import datetime, json, os, pathlib, re, shutil, signal, subprocess, sys, time
 
 def emit(kind, **kw): print(json.dumps(dict(at=time.time(),event=kind,**kw)),flush=True)
-def halt(p):
-    if p.poll() is not None: return
-    p.terminate()
-    try: p.wait(90)
-    except subprocess.TimeoutExpired:
-        p.kill(); p.wait();emit('observer-timeout',pid=p.pid)
 
 def observe(udid,folder,threads,live):
     done=False
@@ -20,7 +14,7 @@ def observe(udid,folder,threads,live):
     parent=pids[0];emit('scope',udid=udid,launchd=parent)
     script=pathlib.Path(__file__).with_name('ios-gpu-sample.py')
     with open(pathlib.Path(folder)/'sample.stderr','wb') as out:
-        sample=subprocess.Popen(['python3',script,str(parent),folder,threads],stdout=out,stderr=subprocess.STDOUT)
+        sample=subprocess.Popen(['python3',script,str(parent),folder,threads,udid],stdout=out,stderr=subprocess.STDOUT)
     try:
         begun=time.monotonic(); chat=pathlib.Path(folder)/'chat-active'
         while not done and sample.poll() is None and time.monotonic()-begun<240:
@@ -31,7 +25,9 @@ def observe(udid,folder,threads,live):
                 if not chat.exists() and b"testReleaseChatScreenshot]' started." in buf: chat.touch()
             time.sleep(.2)
     finally:
-        halt(sample)
+        # Stop collecting stacks, then let the sampler reap the bounded recorder save.
+        if sample.poll() is None: sample.terminate()
+        sample.wait()
         emit('observer-exits',sample=sample.returncode)
     return 0
 
