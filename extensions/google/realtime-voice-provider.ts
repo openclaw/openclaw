@@ -71,7 +71,13 @@ import {
   supportsClientContentInterrupt,
 } from "./realtime-voice-model-contract.js";
 import { GoogleLiveOutputAudio } from "./realtime-voice-output-audio.js";
-import { GoogleLiveToolResponseOutbox } from "./realtime-voice-tool-calls.js";
+import {
+  findRepeatedGoogleLiveCall,
+  type GoogleLivePendingCall,
+  type GoogleLiveWorkingCall,
+  GoogleLiveToolResponseOutbox,
+  releaseGoogleLiveCallId,
+} from "./realtime-voice-tool-calls.js";
 import {
   buildGoogleLiveFunctionResponse,
   type GoogleLiveSerializedFunctionResponse,
@@ -366,7 +372,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
   // The model turn in progress. A tool call keeps the turn that issued it, so `spoke`
   // also reflects audio that follows the call in the same turn.
   private modelTurn = { spoke: false };
-  private pendingFunctionCalls = new Map<string, { name: string; turn: { spoke: boolean } }>();
+  private pendingFunctionCalls = new Map<string, GoogleLivePendingCall>();
   private seenFunctionCallIds = new Set<string>();
   private toolResponses = new GoogleLiveToolResponseOutbox();
   private readonly audioFormat: RealtimeVoiceAudioFormat;
@@ -654,29 +660,36 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
       );
     }
 
-    let response: GoogleLiveSerializedFunctionResponse;
+    let responses: GoogleLiveSerializedFunctionResponse[];
     try {
-      response = buildGoogleLiveFunctionResponse({
-        callId,
-        name,
-        result,
-        consult: schedulesConsult ? { interim, spokeInCallingTurn: call.turn.spoke } : undefined,
-      });
+      // Only the first id is asked for a filler; a repeat of the call gets none of its own.
+      responses = call.ids.map((id, index) =>
+        buildGoogleLiveFunctionResponse({
+          callId: id,
+          name,
+          result,
+          consult: schedulesConsult
+            ? { interim, spokeInCallingTurn: index > 0 || call.turn.spoke }
+            : undefined,
+        }),
+      );
     } catch (cause) {
       this.rejectToolResult(
         new Error("Google Live function response result is not JSON-serializable", { cause }),
       );
     }
 
-    const consultAnswer = schedulesConsult && !interim && isRecord(result) ? result : undefined;
+    // One answer, whichever ids it goes to: the host's result object, or this call.
+    const consultAnswer =
+      schedulesConsult && !interim ? (isRecord(result) ? result : call) : undefined;
+    call.answered ||= !interim;
     try {
-      const session = this.session;
-      if (session && (!this.resumingSession || this.sessionConfigured)) {
-        this.toolResponses.send(session, response.payload, consultAnswer);
-      } else {
-        this.toolResponses.queue(response.payload, response.serialized, consultAnswer);
+      for (const response of responses) {
+        this.deliverToolResponse(response, consultAnswer);
       }
-      if (!interim) {
+      if (interim) {
+        call.working = { result, atMs: Date.now() };
+      } else {
         this.pendingFunctionCalls.delete(callId);
       }
     } catch (error) {
@@ -970,13 +983,47 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
         return;
       }
       this.seenFunctionCallIds.add(callId);
-      this.pendingFunctionCalls.set(callId, { name, turn: this.modelTurn });
-      this.config.onToolCall?.({
-        itemId: callId,
-        callId,
-        name,
-        args: call.args ?? {},
-      });
+      const args = call.args ?? {};
+      // Only a consult has working results, and only on a model that can answer a repeat silently.
+      const repeated = findRepeatedGoogleLiveCall(this.pendingFunctionCalls, name, args);
+      if (repeated) {
+        this.joinRepeatedConsultCall(repeated, callId);
+        continue;
+      }
+      this.pendingFunctionCalls.set(callId, { name, args, turn: this.modelTurn, ids: [callId] });
+      this.config.onToolCall?.({ itemId: callId, callId, name, args });
+    }
+  }
+
+  /** Lets a repeated consult call wait for the result of the call it repeats. */
+  private joinRepeatedConsultCall(call: GoogleLiveWorkingCall, callId: string): void {
+    call.ids.push(callId);
+    this.toolResponses.markRepeated(callId);
+    try {
+      this.deliverToolResponse(
+        buildGoogleLiveFunctionResponse({
+          callId,
+          name: call.name,
+          result: call.working.result,
+          consult: { interim: true, spokeInCallingTurn: true },
+        }),
+        undefined,
+      );
+    } catch (error) {
+      // The repeat still receives the final result with the call it joined.
+      this.config.onError?.(error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  private deliverToolResponse(
+    response: GoogleLiveSerializedFunctionResponse,
+    consultAnswer: object | undefined,
+  ): void {
+    const session = this.session;
+    if (session && (!this.resumingSession || this.sessionConfigured)) {
+      this.toolResponses.send(session, response.payload, consultAnswer);
+    } else {
+      this.toolResponses.queue(response.payload, response.serialized, consultAnswer);
     }
   }
 
@@ -986,16 +1033,16 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
       if (!callId) {
         continue;
       }
-      const removedPendingCall = this.pendingFunctionCalls.delete(callId);
+      const released = releaseGoogleLiveCallId(this.pendingFunctionCalls, callId);
       const removedQueuedResponse = this.toolResponses.removeQueued(callId);
-      if (!removedPendingCall && !removedQueuedResponse) {
+      if (released ? !released.cancelled : !removedQueuedResponse) {
         continue;
       }
       // Provider cancellation invalidates any late consumer result for this call ID.
       this.config.onEvent?.({
         direction: "server",
         type: "tool.call.cancelled",
-        itemId: callId,
+        itemId: released?.hostCallId ?? callId,
       });
     }
   }
