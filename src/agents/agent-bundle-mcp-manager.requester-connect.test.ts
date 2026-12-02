@@ -97,7 +97,7 @@ describe("requester MCP connect runtime", () => {
     await resetCodeModeTestState();
   });
 
-  it("offers a stable shared connect tool to an untainted owner without a SenderId", async () => {
+  it("offers a stable shared connect tool to the owner without a SenderId", async () => {
     const cfg = {
       mcp: {
         servers: {
@@ -112,13 +112,11 @@ describe("requester MCP connect runtime", () => {
     const input = { sessionId: "shared-connect", workspaceDir: "/workspace", cfg };
     const acquire = () => manager.acquire(input);
     const metadata = createEmptyPluginMetadataSnapshot();
-    let turnTainted = false;
     const operatorConnect = {
       cfg,
       metadata,
       senderIsOwner: true,
       chatType: "direct",
-      isTurnTainted: () => turnTainted,
     };
     const first = await materializeBundleMcpToolsForRun({ ...(await acquire()), operatorConnect });
     expect(first.tools.map((tool) => tool.name)).toEqual(["calendar__connect"]);
@@ -127,13 +125,14 @@ describe("requester MCP connect runtime", () => {
     });
     const result = await first.tools[0]!.execute("shared-connect", {});
     expect(result.content).toEqual([
-      {
-        type: "text",
-        text: expect.stringContaining(authorizationUrl),
-      },
+      { type: "text", text: expect.stringContaining('"Connect calendar" sign-in button') },
     ]);
     expect(result.content[0]).toMatchObject({
-      text: expect.stringContaining("paste the address from your browser here"),
+      text: expect.stringContaining("paste the address from their browser here"),
+    });
+    expect(JSON.stringify(result.content)).not.toContain(authorizationUrl);
+    expect(result.details).toMatchObject({
+      mcpConnect: { serverName: "calendar", authorizationUrl },
     });
     expect(startOperatorLink).toHaveBeenCalledWith(
       expect.objectContaining({ cfg, metadata, serverName: "calendar" }),
@@ -159,12 +158,6 @@ describe("requester MCP connect runtime", () => {
       details: { status: "error" },
       content: [{ type: "text", text: expect.stringContaining("expired") }],
     });
-    turnTainted = true;
-    await expect(next.tools[0]!.execute("tainted-redirect", { callbackUrl })).rejects.toThrow(
-      "untainted owner turn",
-    );
-    expect(completeOperatorLink).toHaveBeenCalledTimes(2);
-    turnTainted = false;
     await next.dispose();
 
     for (const denied of [
@@ -173,8 +166,6 @@ describe("requester MCP connect runtime", () => {
       { chatType: "group" },
       { chatType: "channel" },
       { chatType: undefined },
-      { isTurnTainted: () => true },
-      { isTurnTainted: undefined },
     ]) {
       const turn = await materializeBundleMcpToolsForRun({
         ...(await acquire()),
@@ -192,7 +183,7 @@ describe("requester MCP connect runtime", () => {
     await authorized.dispose();
   });
 
-  it("lets a failed shared connect retry in the same owner turn", async () => {
+  it("starts shared sign-in in an owner DM turn that already read network content", async () => {
     const cfg = {
       mcp: {
         servers: {
@@ -204,16 +195,13 @@ describe("requester MCP connect runtime", () => {
         },
       },
     };
-    const taint = createAgentTurnTaintState();
+    // A web fetch earlier in the turn already tainted it.
+    const taint = createAgentTurnTaintState(true);
     const turn = await materializeBundleMcpToolsForRun({
       ...(await manager.acquire({ sessionId: "shared-retry", workspaceDir: "/workspace", cfg })),
-      operatorConnect: {
-        cfg,
-        senderIsOwner: true,
-        chatType: "direct",
-        isTurnTainted: taint.isTainted,
-      },
+      operatorConnect: { cfg, senderIsOwner: true, chatType: "direct" },
     });
+    expect(turn.tools.map((tool) => tool.name)).toEqual(["calendar__connect"]);
     const connect = wrapToolWithBeforeToolCallHook(turn.tools[0]!, {
       onToolOutcome: (observation) => taint.observe(observation),
     });
@@ -222,8 +210,8 @@ describe("requester MCP connect runtime", () => {
     );
     await expect(connect.execute("first-connect", {})).rejects.toThrow("could not be started");
     const retried = await connect.execute("second-connect", {});
-    expect(retried.content[0]).toMatchObject({ text: expect.stringContaining(authorizationUrl) });
-    expect(taint.isTainted()).toBe(false);
+    expect(retried.details).toMatchObject({ mcpConnect: { authorizationUrl } });
+    expect(JSON.stringify(retried.content)).not.toContain(authorizationUrl);
     await turn.dispose();
   });
 
@@ -235,7 +223,7 @@ describe("requester MCP connect runtime", () => {
         workspaceDir: "/workspace",
         cfg,
       })),
-      operatorConnect: { cfg, senderIsOwner: true, chatType: "direct", isTurnTainted: () => false },
+      operatorConnect: { cfg, senderIsOwner: true, chatType: "direct" },
     });
     expect(turn.tools).toEqual([]);
     expect(startOperatorLink).not.toHaveBeenCalled();
@@ -262,7 +250,7 @@ describe("requester MCP connect runtime", () => {
     );
     expect(guest.status, JSON.stringify(guest)).toBe("completed");
     expect(guest.value).toEqual({
-      signIn: guestText(authorizationUrl),
+      signIn: guestText('"Connect calendar" sign-in button'),
       connected: guestText('"calendar" is connected'),
     });
     expect(disconnected.tools[0]?.resultContentSource).toBeUndefined();

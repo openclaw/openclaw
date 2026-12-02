@@ -25,13 +25,10 @@ function buildSignInResult(serverName: string, url: string): AgentToolResult<unk
 
 /**
  * A server's URL sign-in request (elicitation or -32042) becomes the reply's Connect
- * card, only for the owner in an untainted direct chat. The address never enters model text.
+ * card, only for the owner in a direct chat. The address never enters model text.
  * Tools are wrapped in place so their plugin metadata stays attached.
  */
-export function withMcpSignInCards(
-  tools: AnyAgentTool[],
-  canOfferSignIn: () => boolean,
-): AnyAgentTool[] {
+export function withMcpSignInCards(tools: AnyAgentTool[], canOfferSignIn: boolean): AnyAgentTool[] {
   for (const tool of tools) {
     const mcp = getPluginToolMeta(tool)?.mcp;
     if (mcp?.operation !== "tool") {
@@ -41,13 +38,13 @@ export function withMcpSignInCards(
     tool.execute = async (...args) => {
       let url: string | undefined;
       const present = (requested: string) => {
-        if (canOfferSignIn()) {
+        if (canOfferSignIn) {
           url = requested;
         }
       };
       try {
         const result = await runWithMcpUrlPresenter(present, () => execute(...args));
-        if (url && canOfferSignIn()) {
+        if (url) {
           result.details = {
             ...asOptionalRecord(result.details),
             mcpConnect: { serverName: mcp.serverName, authorizationUrl: url },
@@ -71,7 +68,7 @@ export function withMcpSignInCards(
         });
         const signInUrl =
           input.kind === "ready" && input.plan.kind === "url" ? input.plan.question.url : undefined;
-        if (!signInUrl || !canOfferSignIn()) {
+        if (!signInUrl || !canOfferSignIn) {
           throw error;
         }
         return buildSignInResult(mcp.serverName, signInUrl);

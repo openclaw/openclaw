@@ -44,18 +44,20 @@ async function connectRequesterOAuthServer(params: {
     };
   }
   return {
-    content: [
-      {
-        type: "text",
-        text:
-          `Connect MCP server "${params.serverName}" at ${result.authorizationUrl}\n` +
-          "After sign-in completes, the server's tools become available on the next message.",
-      },
-    ],
+    content: [{ type: "text", text: connectButtonText(params.serverName) }],
     details: {
       mcpConnect: { serverName: params.serverName, authorizationUrl: result.authorizationUrl },
     },
   };
+}
+
+/** The sign-in address reaches the human only as a button; model text never carries it. */
+function connectButtonText(serverName: string): string {
+  return (
+    `The user now sees a "Connect ${serverName}" sign-in button with your reply. ` +
+    "Ask them to tap it; do not write a sign-in link yourself. " +
+    `After the page says they're connected, ${serverName} works on their next message.`
+  );
 }
 
 export function buildRequesterConnectCatalog(
@@ -128,11 +130,10 @@ export function formatOperatorMcpOAuthLinkResult(
   const text =
     result.status === "authorized"
       ? `MCP server "${result.serverName}" is connected. Send any message and I'll use ${result.serverName}.`
-      : `Connect MCP server "${result.serverName}" at ${result.authorizationUrl}\n` +
-        `After the page says you're connected, send any message and I'll use ${result.serverName}.` +
+      : connectButtonText(result.serverName) +
         (result.usesPublicOrigin
           ? ""
-          : "\nIf the page doesn't load because you're on another device, paste the address from your browser here.");
+          : "\nIf the page doesn't load because they're on another device, they can paste the address from their browser here.");
   return {
     content: [{ type: "text", text }],
     details: {
