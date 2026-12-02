@@ -298,6 +298,7 @@ extension OpenClawChatView {
                 #if os(iOS)
                 ChatTypingRow(viewModel: self.viewModel).chatColumn(column)
                 ChatReplyPill(viewModel: self.viewModel).chatColumn(column)
+                ChatMentionPickerList(viewModel: self.viewModel).chatColumn(column)
                 #endif
                 let inset = OpenClawChatComposer.surfaceInset(style: self.style, chrome: self.composerChrome)
                 self.composer

@@ -384,6 +384,8 @@ public struct OpenClawChatSendTarget: Hashable, Sendable {
     public let queueMode: OpenClawChatQueueMode?
     /// The recorded message this one replies to; only a live send carries the link.
     public internal(set) var replyToId: String?
+    /// People the message names, picked in the composer; only a live send carries them.
+    public internal(set) var mentions: [OpenClawChatHumanMention] = []
 
     public init(
         agentID: String?,

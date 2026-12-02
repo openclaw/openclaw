@@ -24,6 +24,10 @@ final class ChatSessionPresence {
     @ObservationIgnored var typingSentAt: Date?
     /// Your own turn waiting for approval, and suggestions waiting for the owner.
     let participation = ChatSessionParticipationState()
+    /// People matching the composer's "@" query, and who has been picked for this message.
+    var mentionCandidates: [OpenClawChatMentionCandidate] = []
+    @ObservationIgnored var mentionTask: Task<Void, Never>?
+    @ObservationIgnored var mentionPicks: [ChatMentionPick] = []
     /// Nil until the first declaration; then the chat last declared, nil once it stopped.
     @ObservationIgnored var declared: OpenClawChatSessionTarget??
 

@@ -164,6 +164,14 @@ struct ChatProTab: View {
                     .environment(catalog)
                     .id(catalog.id)
             }
+            .task(id: self.viewModel.map(ObjectIdentifier.init)) {
+                // Screenshots start with text in the composer: `--openclaw-composer-text <text>`.
+                let arguments = ProcessInfo.processInfo.arguments
+                guard let flag = arguments.firstIndex(of: "--openclaw-composer-text"), flag + 1 < arguments.count
+                else { return }
+                try? await Task.sleep(for: .seconds(3))
+                self.viewModel?.input = arguments[flag + 1]
+            }
             .task(id: self.checkoutRead) {
                 self.checkoutChanges = nil
                 guard let read = self.checkoutRead, let changes = await read.changes(in: self.appModel),
