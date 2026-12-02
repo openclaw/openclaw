@@ -236,7 +236,7 @@ suite.define(() => {
           const blockquote = page.locator(".chat-bubble blockquote");
           await blockquote.waitFor();
           // The quoted passage keeps all lines literal; the comment follows as ordinary message text.
-          expect((await blockquote.locator("p").innerText()).trim()).toBe(prose);
+          expect((await blockquote.locator("p").textContent())?.trim()).toBe(prose);
           expect((await blockquote.locator("pre code").textContent())?.trimEnd()).toBe(code);
           const bubble = page.locator(".chat-bubble").filter({ has: page.locator("blockquote") });
           expect(await bubble.textContent()).toContain(
