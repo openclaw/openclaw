@@ -129,7 +129,7 @@ async function startModel(markerPath: string, ending: Revocation) {
     firstWake?: { sessionKey: string; runId: string; message: string; answers: string[] };
     beforeEffect?: () => Promise<void>;
   } = {};
-  const receivedAnswers: string[] = [];
+  const receivedAnswers: Array<{ answer: string; runId: string | undefined }> = [];
   let turnoverWakes = 0;
   let failedRunnerInput: Item[] | undefined;
   async function handle(request: IncomingMessage, response: ServerResponse) {
@@ -166,15 +166,15 @@ async function startModel(markerPath: string, ending: Revocation) {
     if (raw.includes(RUNNER)) {
       const added = newInputText(input, failedRunnerInput);
       const answers = deliveredLeafAnswers(added, leaves);
-      receivedAnswers.push(...answers);
       const firstWake = control.firstWake;
+      const operation = firstWake && getSessionControllerOperation(firstWake.sessionKey);
+      const runId = operation && getAttachedBackend(operation)?.runId;
+      receivedAnswers.push(...answers.map((answer) => ({ answer, runId })));
       if (
         firstWake &&
         added.some((text) => text.includes(firstWake.message)) &&
         firstWake.answers.every((answer) => answers.includes(answer))
       ) {
-        const operation = getSessionControllerOperation(firstWake.sessionKey);
-        const runId = operation && getAttachedBackend(operation)?.runId;
         settleAccepted.resolve(runId);
         if (runId !== firstWake.runId) {
           reply("RUNNER-DONE");
@@ -395,7 +395,7 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
       );
       expect(["ok", "error"]).toContain((await wait(settleRun.runId)).status);
       const requiresDelivery = revocation === "none" || revocation === "model error";
-      for (const leaf of leaves) {
+      for (const [index, leaf] of leaves.entries()) {
         const row = await within(
           untilPublished(() => {
             const current = getSubagentRunByRunId(leaf.runId);
@@ -406,16 +406,28 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
         );
         expect(row.execution.outcome).toMatchObject({ status: "ok" });
         if (requiresDelivery) {
-          expect(row.delivery).toMatchObject({ status: "delivered" });
+          const delivery = row.delivery?.requesterDelivery;
+          expect(row.delivery).toMatchObject({
+            status: "delivered",
+            requesterDelivery: {
+              state: "consumed",
+              runId: expect.stringMatching(/^announce:requester-settle:/),
+            },
+          });
+          const answer = LEAF_ANSWERS[index]!;
+          if (revocation === "none" && index === leaves.length - 1) {
+            expect(delivery?.runId).not.toBe(settleRun.runId);
+          }
+          expect(
+            model.receivedAnswers.filter((entry) => entry.answer === answer),
+            `provider delivery for ${answer}`,
+          ).toEqual([{ answer, runId: delivery?.runId }]);
         }
       }
       const history = await gateway.client.request<{ messages: Array<{ customType?: string }> }>(
         "chat.history",
         { sessionKey: runner.childSessionKey },
       );
-      if (requiresDelivery) {
-        expect(model.receivedAnswers.toSorted()).toEqual(LEAF_ANSWERS);
-      }
       expect({
         turnoverWakes: model.turnoverWakes(),
         effectWritten: existsSync(markerPath),
