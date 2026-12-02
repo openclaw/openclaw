@@ -394,6 +394,7 @@ export function resetChatHistoryProjection(
   agentId?: string,
   retainedHistory: unknown[] = [],
 ): void {
+  state.resetChatInputHistoryNavigation?.();
   retireChatHistoryRead(state);
   retireInitialChatSnapshot(state);
   retirePullRequestRefreshes(state);

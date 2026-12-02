@@ -1,7 +1,7 @@
-import { For } from "solid-js";
+import { For, createMemo, createSignal } from "solid-js";
 import { expect, it, onTestFinished } from "vitest";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
-import { flush } from "../../../test-helpers/solid-settle.ts";
+import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import "../../../styles.css";
 import "../../../styles/chat.ts";
 import { ChatPositionRail } from "./chat-position-rail-solid.tsx";
@@ -88,4 +88,52 @@ it("seeds the native observer's zero-area, edge-touching, and horizontal clippin
     expect(actual).toEqual(expect.arrayContaining(expected));
     expect(actual).toHaveLength(expected.length);
   }
+});
+
+it("reveals the transcript when its rail mounts during a pending session update", async () => {
+  const session = new ChatSessionVirtualizerHost(() => {});
+  const details = Promise.withResolvers<string>();
+  const [messageId, setMessageId] = createSignal("first");
+  const [revealed, setRevealed] = createSignal(false);
+  const view = mountSolid(() => {
+    const title = createMemo(() =>
+      messageId() === "first" ? "First conversation" : details.promise,
+    );
+    const positions = () => {
+      const id = messageId();
+      return {
+        markers: [{ id, anchorId: id, role: "user" as const, message: {} }],
+        markerIdsByMessageId: new Map([[id, id]]),
+      };
+    };
+    return (
+      <div class="chat-thread">
+        <span>{title()}</span>
+        {revealed() ? (
+          <>
+            <p>Transcript message</p>
+            <ChatPositionRail positions={positions()} transcript={session} />
+          </>
+        ) : (
+          <p>Loading conversation</p>
+        )}
+      </div>
+    );
+  });
+  onTestFinished(() => {
+    view.unmount();
+    session.dispose();
+  });
+
+  setMessageId("second");
+  flush();
+  setRevealed(true);
+  flush();
+  details.resolve("Second conversation");
+
+  await waitForSolid(() => {
+    expect(view.queryByText("Loading conversation")).toBeNull();
+    expect(view.getByText("Transcript message")).toBeTruthy();
+    expect(view.container.querySelector('[data-position-marker-id="second"]')).not.toBeNull();
+  });
 });
