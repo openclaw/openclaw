@@ -352,12 +352,13 @@ it.skipIf(process.platform === "win32")(
         signal: new AbortController().signal,
         assertCurrent: () => {},
       });
-      git(
-        projection,
-        "config",
-        `url.${pathToFileURL(origin).href}.insteadOf`,
+      // The projection registers both spellings as promisor remotes.
+      for (const url of [
+        "https://github.com/fixture/base",
         "https://github.com/fixture/base.git",
-      );
+      ]) {
+        git(projection, "config", "--add", `url.${pathToFileURL(origin).href}.insteadOf`, url);
+      }
       for (const content of ["obsolete fork content", "current fork content"]) {
         await fs.writeFile(path.join(fork, "fork.txt"), content);
         git(fork, "add", ".");

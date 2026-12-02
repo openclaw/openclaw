@@ -243,6 +243,23 @@ it("preserves a newer disconnect deadline during reconciliation", async () => {
   await expect(prompt.result).rejects.toThrow("Gateway disconnected: 1006: second disconnect");
 });
 
+it("recovers the saved reply when a second disconnect interrupts the history read", async () => {
+  const history = vi.fn((): unknown => ({
+    messages: [{ role: "assistant", content: "saved reply", __openclaw: { runId: h.runIds[0] } }],
+  }));
+  const h = timedHarness({ send: () => ({}), wait: () => visibleReply("summary"), history });
+  history.mockImplementationOnce(() => {
+    h.agent.handleGatewayDisconnect("1006: second disconnect");
+    throw closeError();
+  });
+  const prompt = await start(h);
+  reconnect(h.agent);
+  await vi.advanceTimersByTimeAsync(4_999);
+  h.agent.handleGatewayReconnect();
+  await expect(prompt.result).resolves.toEqual({ stopReason: "end_turn" });
+  expect(textChunks(h.sessionUpdate.mock.calls.map(([n]) => n))).toEqual(["saved reply"]);
+});
+
 it("isolates replacement disconnect handling from a cancelled send's late success", async () => {
   const firstSend = createDeferred();
   const send = vi.fn().mockReturnValueOnce(firstSend.promise).mockImplementation(throwClose);
@@ -619,6 +636,22 @@ it.each([null, "saved partial"])(
     expect(h.chunks()).toEqual(text ? [text] : []);
   },
 );
+
+it("keeps streamed progress when a reconnected turn ends silently", async () => {
+  const h = await recoveryHarness({ status: "ok", terminalReply: { disposition: "silent" } });
+  const progress = "Checking the workspace.";
+  await h.chat(progress);
+  h.reconnect();
+  await expect(h.promptPromise).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.chunks()).toEqual([progress]);
+});
+
+it("rejects a visible reply whose recovered history lost the streamed prefix", async () => {
+  const h = await recoveryHarness(visibleReply("answer"), "");
+  await h.chat("Checking the workspace.");
+  h.reconnect();
+  await expect(h.promptPromise).rejects.toThrow("reply-rewritten");
+});
 
 it("reports missing authoritative history instead of settling with the terminal summary", async () => {
   const h = await recoveryHarness(visibleReply("summary"), null);

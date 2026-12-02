@@ -201,7 +201,7 @@ Native dependency policy:
     - Changed core test checks run the shards that own changed test roots before their other selected consumers. Both groups keep their canonical order, and CI stripe membership stays unchanged. Source-only changes keep the normal order. The boundary inventory is reused for selection and ordering.
     - Live Docker ACP harness edits run focused checks: shell syntax for the live Docker auth scripts and a live Docker scheduler dry-run. `package.json` changes are included only when the diff is limited to `scripts["test:docker:live-*"]`; dependency, export, version, and other package-surface edits still use the broader guards.
     - Import-light unit tests from agents, commands, plugins, auto-reply helpers, `plugin-sdk`, and similar pure utility areas route through the `unit-fast` lane, which skips `test/setup-openclaw-runtime.ts`; stateful/runtime-heavy files stay on the existing lanes.
-    - Selected `plugin-sdk` and `commands` helper source files also map changed-mode runs to explicit sibling tests in those light lanes, so helper edits avoid rerunning the full heavy suite for that directory.
+    - Selected `plugin-sdk` and `commands` helper source files also map changed-mode runs to explicit sibling tests in those light lanes, so helper edits avoid rerunning the full heavy suite for that directory. An explicit `*.test.ts` target keeps its own lane instead of looking for a `*.test.test.ts` sibling.
     - `auto-reply` has dedicated buckets for top-level core helpers, top-level `reply.*` integration tests, and the `src/auto-reply/reply/**` subtree. CI further splits the reply subtree into agent-runner, dispatch, and commands/state-routing shards so one import-heavy bucket does not own the full Node tail.
     - Normal PR/main CI intentionally skips the bundled plugin batch sweep and release-only `agentic-plugins` shard. Full Release Validation dispatches the separate `Plugin Prerelease` child workflow for those plugin-heavy suites on release candidates.
 
@@ -253,10 +253,11 @@ Native dependency policy:
       processes by default to reduce V8 compile churn during big local runs.
       Set `OPENCLAW_VITEST_ENABLE_MAGLEV=1` to compare against stock V8
       behavior.
-    - `scripts/run-vitest.mjs` terminates explicit non-watch Vitest runs
-      when their configured no-output deadline expires. Expiry fails the run
-      without retrying the shard, even when the child shuts down with exit code zero. Set
-      `OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS=0` to disable the watchdog for
+    - `scripts/run-vitest.mjs` measures silence from the last child output or
+      advancing progress count it receives. Module transforms, worker compilation,
+      and artifact verification report completed work. When the deadline expires,
+      the runner terminates the process group and fails the run without retrying,
+      even if the child exits zero. Set `OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS=0` for
       an intentionally silent investigation.
     - `scripts/run-tsgo.mjs` (`pnpm tsgo*`) type checks with tsrs on
       Linux and Apple Silicon macOS, and with tsgo on Windows and Intel macOS,

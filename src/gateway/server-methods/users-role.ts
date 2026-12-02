@@ -49,7 +49,6 @@ export async function handleUsersSetRole(
   }
   holdGatewayPolicyResponse(respond);
   let recorded: Promise<void> | undefined;
-  let lostAccess: string | undefined;
   const write = setCanonicalUserProfileRole(profileId, role, {
     assertCurrent: () => {
       assertCurrent();
@@ -68,7 +67,10 @@ export async function handleUsersSetRole(
     onRoleChanged: (change) => {
       recorded = recordRoleAssignmentChange(change, options.client, context.logGateway);
       if (roleChangeLosesAccess(context.getRuntimeConfig(), change, target)) {
-        lostAccess = change.profileId;
+        recorded = Promise.all([
+          recorded,
+          stopWorkStartedBy(context, { profileId: change.profileId, stopReason: "access-reduced" }),
+        ]).then(() => undefined);
       }
     },
   });
@@ -77,10 +79,6 @@ export async function handleUsersSetRole(
     () => recorded,
     () => recorded,
   );
-  // The new role is committed, so the person's next message is admitted against it.
-  if (lostAccess) {
-    await stopWorkStartedBy(context, { profileId: lostAccess, stopReason: "access-reduced" });
-  }
   respond(true, { profile: await write });
 }
 
