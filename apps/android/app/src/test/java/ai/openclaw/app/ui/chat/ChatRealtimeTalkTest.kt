@@ -22,7 +22,6 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -79,7 +78,7 @@ class ChatRealtimeTalkTest {
     gateway.respond = { request ->
       if (request.method == "talk.session.create") """{"relaySessionId":"late-grant"}""" else null
     }
-    runBlocking { gateway.connect(methods = setOf("agents.list", "talk.session.create")) }
+    runBlocking { gateway.connect(methods = setOf("agents.list", "talk.session.create", "talk.session.appendAudio")) }
     requestMicrophone()
     composeRule.mainClock.advanceTimeBy(25_000)
     composeRule.runOnUiThread {
@@ -89,9 +88,8 @@ class ChatRealtimeTalkTest {
       deliverMicrophoneResult(PackageManager.PERMISSION_GRANTED)
     }
     composeRule.waitUntil(timeoutMillis = 5_000) {
-      runtime.talkModeListening.value || runtime.talkFailureNotice.value != null
+      gateway.requests.any { it.method == "talk.session.appendAudio" }
     }
-    assertTrue(runtime.talkFailureNotice.value?.text, runtime.talkModeListening.value)
     assertEquals(VoiceCaptureMode.TalkMode, runtime.voiceCaptureMode.value)
   }
 
