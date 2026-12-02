@@ -14,11 +14,36 @@ For [cloud sessions](/gateway/cloud-sessions#desktop-and-computer-control), the 
 
 A conversation can also attach a temporary Crabbox while its agent stays on the Gateway. Select the `environmentId` returned by the environment tool on the first `computer` call; later calls retain that desktop. The agent sees and controls the same desktop shown in the chat sidebar. The environment must belong to the current conversation, and its lease, connection, and admitted agent run must remain current. A missing or stopped attachment never redirects input to the Gateway or another computer. See [Cloud Worker Desktop](/gateway/cloud-workers/desktop) for the complete “open in Crabbox and show me” workflow.
 
-Taking control of a cloud environment in the Desktop panel pauses agent input and cancels pending input. The agent can still observe the screen. When asked to resume, it can call `computer` with `action: "take_control"` to switch the controlling viewer to view-only and capture a fresh screenshot. This explicit handoff uses the admitted run’s existing computer-control authority; it does not require a separate viewer-issued handoff token. You can take control again at any time, or release control yourself. Ordinary input never takes over automatically, and interrupted actions are not replayed. Takeover invalidates earlier coordinate and window/browser observations; use the returned screenshot or take a fresh targeted observation before input. This arbitration applies to cloud environment desktops, including conversation attachments and cloud sessions, not ordinary Gateway or paired-node desktops.
+Taking control in the Desktop panel pauses ordinary agent input to that source. Cloud environments also cancel pending input. The agent can still observe the screen. When asked to resume, it can call `computer` with `action: "take_control"` to switch the controlling viewer to view-only and capture a fresh screenshot. This explicit handoff uses the admitted run’s existing computer-control authority; it does not require a separate viewer-issued handoff token. You can take control again at any time, or release control yourself. Ordinary input never takes over automatically, and interrupted actions are not replayed. Takeover invalidates earlier coordinate and window/browser observations; use the returned screenshot or take a fresh targeted observation before input. This arbitration uses the existing desktop session owner for cloud environments, Gateway hosts, and paired nodes. For an ordinary Gateway or paired node, input already dispatched to the platform may finish; later input is refused while the human controls the viewer.
 
 The agent emits one uniform command, `computer.act`; it cannot choose how a node fulfills it. On macOS, **Dashboard → Settings → This Mac → Capabilities** selects the node-local provider: Peekaboo is the default and preserves the existing in-process coordinate-action path, while CUA uses a driver daemon embedded in `OpenClaw.app`. The app spawns that daemon directly so it inherits OpenClaw's Accessibility and Screen Recording grants, and the app-owned node worker connects through a private socket. Windows and Linux can use the optional, experimental `cua-computer` plugin, which calls the packaged CUA Driver SDK directly.
 
 Provider selection never falls back per action. Switching providers closes the active execution surface, rotates the provider generation, and re-advertises the node commands. A CUA failure therefore becomes an unavailable result instead of silently running the same action through Peekaboo.
+
+## Show the desktop on a phone
+
+On iOS and Android, ask the agent to show the selected desktop. The agent uses
+`screen` with `action: "desktop_show"` and an exact `environmentId`: `gateway`,
+`node:<nodeId>`, or the task's cloud environment ID. The native viewer opens
+view-only in the requesting foreground conversation. **Take control** explicitly
+enables human input. Hiding or reopening the viewer never answers a question.
+A real human-only blocker can instead use the same source in an
+[`ask_user` manual-step handoff](/tools/ask-user#required-manual-steps).
+
+This reuses existing authenticated desktop streaming on macOS, Windows, and
+Linux. Configure the existing Screen Sharing/VNC service and computer provider
+for the **same interactive desktop**. macOS Screen Sharing, Windows TightVNC,
+and Linux TigerVNC remain platform setup prerequisites; the mobile handoff does
+not install them, grant OS permissions, unlock a machine, or create a desktop.
+A Gateway running as a service outside the graphical session may have no usable
+desktop. Windows secure/UAC screens and locked sessions can be unavailable.
+Managed desktop creation remains Linux-only.
+
+External VNC and native computer providers do not inherently identify the same
+framebuffer. Verify that alignment before claiming a human-to-agent recheck;
+the managed Gateway route continues to refuse an external-VNC mismatch. Android
+connections saved with a TLS fingerprint continue to refuse embedded pages;
+use a separately authorized supported trust route for positive viewer tests.
 
 ## Requirements
 

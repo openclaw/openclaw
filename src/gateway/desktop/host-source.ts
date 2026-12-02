@@ -366,6 +366,7 @@ export function createHostDesktopService(params: {
     controller: AbortController;
     source: ReturnType<typeof createHostDesktopSource>;
     stopping?: Promise<void>;
+    takeovers: Set<string>;
   };
   let current: HostDesktopRuntime | undefined;
   let nextOwnerEpoch = 0;
@@ -428,6 +429,7 @@ export function createHostDesktopService(params: {
         config: snapshot,
         ownerEpoch,
         controller: new AbortController(),
+        takeovers: new Set(),
         source: createHostDesktopSource({
           config: snapshot,
           ...(managedDesktop ? { managedDesktop } : {}),
@@ -453,7 +455,42 @@ export function createHostDesktopService(params: {
     assertCurrent(runtime);
     return { acquired, runtime };
   };
+  const assertComputerInputAllowed = () => {
+    const runtime = current;
+    if (
+      runtime &&
+      isCurrent(runtime) &&
+      params.registry.hasController("host", runtime.ownerEpoch)
+    ) {
+      throw new Error(
+        "Computer input paused while the operator has control; use take_control to resume",
+      );
+    }
+  };
+  const assertAvailable = () => {
+    if (params.getConfig()?.enabled !== true) {
+      throw new Error("Gateway host desktop is disabled; enable the Desktop lab first");
+    }
+  };
   return {
+    assertAvailable,
+    assertComputerInputAllowed,
+    takeControl(this: void, idempotencyKey: string) {
+      assertAvailable();
+      const runtime = current;
+      if (!runtime) {
+        return;
+      }
+      if (!isCurrent(runtime) && !params.registry.hasController("host", runtime.ownerEpoch)) {
+        return;
+      }
+      assertCurrent(runtime);
+      if (!runtime.takeovers.has(idempotencyKey)) {
+        params.registry.takeControl("host", runtime.ownerEpoch);
+        runtime.takeovers.add(idempotencyKey);
+      }
+      assertComputerInputAllowed();
+    },
     async observe(observeParams: {
       control: boolean;
       requester?: DesktopObserveRequester;

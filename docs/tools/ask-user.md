@@ -115,10 +115,34 @@ permissions without Goal Resume. Do not wait in `ask_user` for Goal Resume or
 any native session control that requires an idle session. If such a control is
 genuinely needed, explain it and finish the current turn so the user can use it.
 
-Opening the link does not answer the question. **Ready to recheck** returns
+For a step on a desktop already observed by `computer` in this run, the agent includes
+`requiredAction.desktop.source` with its exact source:
+
+- Gateway host: `{ kind: "host" }`.
+- Paired node: `{ kind: "node", nodeId }` using the observed node ID.
+- Cloud desktop: `{ kind: "environment", environmentId }`. The Gateway admits only
+  an environment attached to or running that task.
+
+Host and node handoffs require the existing desktop source to be enabled and
+available; metadata grants no desktop or computer-control permission. The
+question retains its existing request ID, session, and run identity. **Open
+desktop** shows that exact source view-only; use **Take control** for the manual
+step. A new required step starts view-only even when an earlier step used the
+same desktop. A request simply to see a desktop uses
+[`screen.desktop_show`](/tools/screen#native-desktop-presentation) without
+inventing a manual prerequisite.
+
+Opening the desktop, reconnecting it, or opening the link does not answer the question. **Ready to recheck** returns
 `status: "ready_to_verify"`: the agent must re-observe the original target through
 its owning tool. The OpenClaw agent runtime refreshes its tool catalog before
-continuing so a completed sign-in can make its tools available. The answer is not proof of authentication, permission, or
+continuing so a completed sign-in can make its tools available. For a desktop
+step, it uses `computer` with `action: "take_control"` on the same desktop:
+use `target: "gateway"` for the Gateway host, `target: "node"` with the exact
+`node` ID for a paired node, or `environmentId` for a conversation attachment.
+Omit selectors only when the computer is already bound to the worker/remote-exec session. This returns the
+human viewer to view-only and obtains a fresh observation before proceeding.
+Never switch to another desktop when that bound target is unavailable.
+The answer is not proof of authentication, permission, or
 successful completion, and it grants no additional authority. The agent
 continues from the conversation's recorded progress only when the prerequisite
 is actually satisfied, without repeating completed or uncertain side effects.

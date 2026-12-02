@@ -1,6 +1,7 @@
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
+import { DesktopSourceSchema } from "./desktop.js";
 import { NonEmptyString } from "./primitives.js";
 import { withSince } from "./since.js";
 // Gateway Protocol schema module defines transient operator questions.
@@ -73,6 +74,16 @@ const QuestionInputFields = {
   questionId: QuestionIdSchema,
   header: QuestionHeaderSchema,
   question: NonEmptyString,
+  // The enclosing request id/session/run binds this human step; the source is
+  // presentation only and never grants desktop access or control.
+  desktop: Type.Optional(
+    withSince(
+      "2026.11",
+      closedObject({
+        source: DesktopSourceSchema,
+      }),
+    ),
+  ),
   // Opening an external page is separate from submitting the question's answer.
   url: Type.Optional(withSince("2026.8", Type.String({ minLength: 1, maxLength: 2048 }))),
   options: Type.Array(QuestionOptionSchema, { maxItems: 64 }),
