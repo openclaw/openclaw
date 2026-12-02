@@ -2820,6 +2820,11 @@ export function isFsListDirResult(
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").FsListDirResultSchema
 >;
+export function isTemplatesAddStatusParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").TemplatesAddStatusParamsSchema
+>;
 export function isWorkerAdmissionResponseFrame(
   value: unknown,
 ): value is import("typebox").Static<

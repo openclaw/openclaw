@@ -55,6 +55,8 @@ export type GatewayWsClient = PluginNodeCapabilityClient & {
   pairedClientId?: string;
   usesSharedGatewayAuth: boolean;
   sharedGatewaySessionGeneration?: string;
+  /** Opaque operator recovery identity issued in this connection's hello; never read from RPC params. */
+  recoveryScope?: string;
   authPolicy?: GatewayAuthPolicy;
   presenceKey?: string;
   /** Last projected roster handed to this transport; absent after a drop or reset request. */

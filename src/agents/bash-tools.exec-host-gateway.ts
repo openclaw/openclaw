@@ -56,6 +56,8 @@ import {
   buildExecApprovalFollowupTarget,
   buildExecApprovalDeniedToolResult,
   buildExecAutoReviewDeniedToolResult,
+  beginExecAutoReview,
+  recordExecAutoReview,
 } from "./bash-tools.exec-approval-output.js";
 import {
   buildExecApprovalTurnSourceContext,
@@ -625,7 +627,6 @@ export async function processGatewayAllowlist(
       requiresHeredocApproval;
     if (canAutoReviewApprovalMiss) {
       const reviewer = params.autoReviewer ?? defaultExecAutoReviewer;
-      publishGatewayGuardianReview(params, "in_progress");
       bindApprovalExecution(approvedEnforcedCommand);
       const reviewInput = {
         command: params.command,
@@ -650,33 +651,30 @@ export async function processGatewayAllowlist(
           inlineEval: requiresInlineEvalApproval,
           heredoc: hasHeredocSegment,
         },
-        agent: {
-          id: params.agentId,
-          sessionKey: params.sessionKey,
-        },
+        agent: { id: params.agentId, sessionKey: params.sessionKey },
       } satisfies Parameters<typeof reviewer>[0];
-      const pendingDecision = params.approvalTransport
-        ? params.approvalTransport.review(reviewInput)
-        : resolveExecAutoReviewDecision(reviewer, reviewInput);
-      let decision: Awaited<typeof pendingDecision>;
+      const startedReview = beginExecAutoReview(params);
+      publishGatewayGuardianReview(params, startedReview);
+      let decision: Awaited<ReturnType<typeof reviewer>>;
       try {
+        const pendingDecision = params.approvalTransport
+          ? params.approvalTransport.review(reviewInput, startedReview?.id)
+          : resolveExecAutoReviewDecision(reviewer, reviewInput);
         // Custom reviewers may never settle; cancellation must not retain approval authority.
         decision = params.signal
           ? await abortable(params.signal, pendingDecision)
           : await pendingDecision;
         params.signal?.throwIfAborted();
       } catch (error) {
-        publishGatewayGuardianReview(params, "aborted");
+        const aborted = recordExecAutoReview(params, startedReview, reviewInput.reason, "aborted");
+        publishGatewayGuardianReview(params, aborted);
         throw error;
       }
       const denialEscalated =
         decision.decision === "deny" &&
         recordAutoReviewDenial(params.sessionKey) >= MAX_CONSECUTIVE_AUTO_REVIEW_DENIALS;
-      publishGatewayGuardianReview(
-        params,
-        decision.decision === "allow-once" ? "approved" : "denied",
-        decision,
-      );
+      const review = recordExecAutoReview(params, startedReview, reviewInput.reason, decision);
+      publishGatewayGuardianReview(params, review);
       switch (decision.decision) {
         case "allow-once": {
           // Custom reviewers still have to satisfy the runtime risk contract.
@@ -732,7 +730,7 @@ export async function processGatewayAllowlist(
               command: params.command,
               cwd: params.workdir,
               decision,
-              toolCallId: params.toolCallId,
+              review,
             }),
           };
         }

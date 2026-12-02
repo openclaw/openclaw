@@ -158,10 +158,15 @@ suite.define(() => {
           expect(readerRequests, "Opening the installed list still does not load its reader").toBe(
             0,
           );
+          await page.locator(".skill-discovery input[type=search]").fill("");
+          await page.waitForFunction(() =>
+            document.querySelector('.skill-discovery [aria-setsize="1000"]'),
+          );
+          expect(readerRequests).toBe(0);
           const held = await holdModuleResponse(page, reader);
           try {
             await page
-              .getByRole("button", { name: "Open Data skill 0999 details", exact: true })
+              .getByRole("link", { name: "Open Data skill 0999 details", exact: true })
               .click();
             await held.request;
             expect(held.requests()).toBeGreaterThan(0);

@@ -166,7 +166,9 @@ private struct ChatActivityPillButton: View {
             .lineLimit(1)
             .fixedSize()
         if self.pill.shimmers {
-            text.chatTextShimmer(true)
+            ChatActivityVisibleMotion { visible in
+                text.chatTextShimmer(visible)
+            }
         } else if self.pill.kind == .progress, self.pill.count != nil {
             let text = text.foregroundStyle(Self.color(self.pill.labelTone))
             // A step title is a label, not a sentence; past its width it fades into the pill, never "…".
@@ -284,16 +286,40 @@ private struct ChatActivityCutoutGlyph<Glyph: View>: View {
                 }
                 .overlay {
                     GeometryReader { proxy in
-                        ChatActivityStatusMark(badge: badge, size: Metrics.mark)
-                            .position(
-                                x: proxy.size.width + Metrics.inset.width,
-                                y: proxy.size.height + Metrics.inset.height)
+                        Group {
+                            if badge.mark == .spinner {
+                                ChatActivityVisibleMotion { visible in
+                                    Color.clear
+                                        .frame(width: Metrics.mark, height: Metrics.mark)
+                                        .overlay {
+                                            if visible { ChatActivityStatusMark(badge: badge, size: Metrics.mark) }
+                                        }
+                                }
+                            } else {
+                                ChatActivityStatusMark(badge: badge, size: Metrics.mark)
+                            }
+                        }
+                        .position(
+                            x: proxy.size.width + Metrics.inset.width,
+                            y: proxy.size.height + Metrics.inset.height)
                     }
                 }
                 .padding(.trailing, 3)
         } else {
             self.glyph()
         }
+    }
+}
+
+/// The horizontal stack retains clipped pills; the effort bar also hides the whole strip.
+private struct ChatActivityVisibleMotion<Content: View>: View {
+    @Environment(\.openClawChatComposerPanels) private var panels
+    @State private var inViewport = false
+    @ViewBuilder let content: (Bool) -> Content
+
+    var body: some View {
+        self.content(self.inViewport && self.panels?.panel != .effort)
+            .onScrollVisibilityChange(threshold: 0.01) { self.inViewport = $0 }
     }
 }
 

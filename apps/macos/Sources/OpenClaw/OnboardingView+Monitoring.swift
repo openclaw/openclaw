@@ -23,7 +23,7 @@ extension OnboardingView {
     }
 
     func updateDiscoveryMonitoring(for pageIndex: Int) {
-        if pageIndex == connectionPageIndex {
+        if pageIndex == welcomePageIndex {
             // Checking this Mac's Gateway port stays on this Mac; it needs no Local Network access.
             Task { @MainActor in await self.refreshLocalGatewayProbe() }
         }
