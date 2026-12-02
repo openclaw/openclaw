@@ -577,6 +577,25 @@ export function ModelSetupView(props: ModelSetupViewProps): JSX.Element {
     <>
       {InlineCatalog ? <InlineCatalog {...props} /> : undefined}
       <Show when={props.inlineCatalog && !props.discoveryOpen}>
+        <Show keyed when={props.detectionIdentity()}>
+          <Errored
+            fallback={(error) => (
+              <InlineAlert tone="danger" role="alert">
+                {formatModelSetupError(error())}{" "}
+                <button
+                  type="button"
+                  class="btn btn--sm"
+                  disabled={props.detecting || props.actionsDisabled}
+                  onClick={() => props.onDetect()}
+                >
+                  {t("modelSetup.retry")}
+                </button>
+              </InlineAlert>
+            )}
+          >
+            <Loading>{detection()}</Loading>
+          </Errored>
+        </Show>
         <ActivationNotices {...props} />
       </Show>
       <Show when={props.firstRun}>

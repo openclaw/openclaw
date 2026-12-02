@@ -36,6 +36,7 @@ import { createInstalledAgents } from "./installed-agents.tsx";
 import { EMPTY_MODEL_PROVIDERS_DATA } from "./load.ts";
 import { createModelProviderLogin } from "./login-controller.ts";
 import { connectAction, pendingModelConnection } from "./login-providers.ts";
+import { openModelProviderSettings } from "./navigation.ts";
 import type { ModelProvidersState } from "./page-state.ts";
 import { createModelProviderProfileActions } from "./profile-actions-controller.ts";
 import { updateRecordEntry } from "./record-state.ts";
@@ -629,6 +630,7 @@ export function createModelProviders(
       error: rosterError ?? (noSelectableAgents ? t("agents.noAgents") : data.error),
       providerUsageFailed: data.providerUsageFailed,
       updatedAt: data.updatedAt,
+      onManageProvider: (providerId: string) => openModelProviderSettings(context, providerId),
       onOpenAgent: (agentId: string) => navigateToAgent(context, agentId, null, "overview"),
       basePath: context.basePath,
       credentialAgentLabel: agentLabel,

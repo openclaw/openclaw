@@ -50,10 +50,13 @@ suite.define(() => {
       const localCard = page.locator('[data-models-catalog-provider="local-extra"]');
       const remoteCard = page.locator('[data-models-catalog-provider="openrouter"]');
       await localCard.getByText("Detected", { exact: true }).waitFor();
-      await remoteCard.waitFor();
+      expect(await remoteCard.isVisible()).toBe(false);
       await expect
         .poll(() => search.evaluate((input) => input === document.activeElement))
         .toBe(true);
+      await search.fill("openrouter");
+      await remoteCard.waitFor();
+      await search.clear();
       await localGroup.click();
       expect(await localCard.isVisible()).toBe(false);
       await search.fill("local extra");

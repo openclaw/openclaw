@@ -96,6 +96,7 @@ export function props(overrides: Partial<ModelProvidersViewProps> = {}): ModelPr
     onCatalogRetry: () => undefined,
     catalogProviders: [],
     agentModelRef: null,
+    onManageProvider: () => undefined,
     onCatalogConnect: () => undefined,
     onDiscover: () => undefined,
     discoverDisabled: false,

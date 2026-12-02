@@ -222,6 +222,17 @@ export function ModelProviders(props: ModelProvidersViewProps) {
         loading={props.loading}
         providerQuery={props.providerQuery}
         searchRef={props.catalogSearchRef}
+        onManage={(id) => {
+          const target = canonicalModelAuthProviderId(id);
+          const card = props.cards.find(
+            (card) =>
+              isProviderUsable(card) &&
+              [card.id, ...card.credentialProviderIds].some(
+                (id) => canonicalModelAuthProviderId(id) === target,
+              ),
+          );
+          if (card) props.onManageProvider(card.id);
+        }}
         onConnect={props.onCatalogConnect}
         onDiscover={props.onDiscover}
         discoverDisabled={props.discoverDisabled}

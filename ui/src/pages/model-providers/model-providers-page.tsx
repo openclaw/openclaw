@@ -17,7 +17,7 @@ import { modelCatalogRef } from "./data.ts";
 import { buildLoginProviders } from "./login-providers.ts";
 import { ModelProviderAccountRecovery, ModelProviderLoginView } from "./login-view.tsx";
 import { createModelProviders, type ModelProvidersOwner } from "./model-providers-controller.ts";
-import { ProviderCatalog } from "./provider-catalog.tsx";
+import { LocalCatalog, ProviderCatalog } from "./provider-catalog.tsx";
 import type { ModelProvidersRouteData } from "./route.ts";
 import {
   ModelProviders,
@@ -67,62 +67,84 @@ export function ModelProvidersContent(props: {
   const [firstRunDiscovery, setFirstRunDiscovery] = createSignal(false);
   const [advancedOpen, setAdvancedOpen] = createSignal(false);
   const InlineCatalog = (catalog: ComponentProps<typeof ProviderCatalog>) => (
-    <Errored fallback={() => <ProviderCatalog {...catalog} discoverDisabled />}>
-      <Loading>
-        <ModelSetup
-          routeData={settingsSetupRoute}
-          agentLabel={discoveryData().agentLabel}
-          credentialChoices={discoveryData().credentialChoices}
-          discoveryOpen={advancedOpen()}
-          onClose={() => {
-            setAdvancedOpen(false);
-            current().props.onRefresh();
-          }}
-          inlineCatalog={(setup) => {
-            const result = createMemo(() =>
-              setup.page.phase === "ready" ? setup.page.result : undefined,
-            );
-            const providers = createMemo(() => {
-              const detection = result();
-              if (!detection) {
-                return [];
-              }
-              return (detection.prepareOptions ?? [])
-                .map((option) => ({
-                  id: option.id,
-                  brandId: option.brandId ?? option.id,
-                  label: option.label,
-                  description: formatUiExternalText(option.hint ?? ""),
-                  detected: Boolean(
-                    findPreparedModelCandidate(detection, option.id) ||
-                    detection.unavailableCandidates?.some(
-                      (candidate) => candidate.id === option.id,
-                    ),
-                  ),
-                  actionLabel: option.actionLabel ?? t("modelProviders.catalog.connect"),
-                  onConnect: () => setup.onStartPrepare(option),
-                }))
-                .toSorted((a, b) => a.label.localeCompare(b.label));
-            });
-            return (
-              <ProviderCatalog
-                {...catalog}
-                onDiscover={() => setAdvancedOpen(true)}
-                local={{
-                  providers: providers(),
-                  scanning: setup.detecting === true || setup.page.phase === "loading",
-                  disabled:
-                    !setup.canPrepare ||
-                    setup.actionsDisabled ||
-                    setup.activationUnresolved === true,
-                  scan: setup.onDetect,
-                }}
-              />
-            );
-          }}
-        />
-      </Loading>
-    </Errored>
+    <ProviderCatalog
+      {...catalog}
+      onDiscover={() => setAdvancedOpen(true)}
+      renderLocal={(search) => (
+        <Errored fallback={() => <p role="alert">{t("modelProviders.catalog.localLoadError")}</p>}>
+          <Loading>
+            <ModelSetup
+              routeData={settingsSetupRoute}
+              agentLabel={discoveryData().agentLabel}
+              credentialChoices={discoveryData().credentialChoices}
+              discoveryOpen={advancedOpen()}
+              onClose={() => {
+                setAdvancedOpen(false);
+                current().props.onRefresh();
+              }}
+              inlineCatalog={(setup) => {
+                const result = createMemo(() =>
+                  setup.page.phase === "ready" ? setup.page.result : undefined,
+                );
+                const providers = createMemo(() => {
+                  const detection = result();
+                  if (!detection) {
+                    return [];
+                  }
+                  return (detection.prepareOptions ?? [])
+                    .map((option) => ({
+                      id: option.id,
+                      brandId: option.brandId ?? option.id,
+                      label: option.label,
+                      description: formatUiExternalText(option.hint ?? ""),
+                      detected: Boolean(
+                        findPreparedModelCandidate(detection, option.id) ||
+                        detection.unavailableCandidates?.some(
+                          (candidate) => candidate.id === option.id,
+                        ),
+                      ),
+                      actionLabel: option.actionLabel ?? t("modelProviders.catalog.connect"),
+                      onConnect: () => setup.onStartPrepare(option),
+                    }))
+                    .toSorted((a, b) => a.label.localeCompare(b.label));
+                });
+                return (
+                  <Show
+                    when={setup.canAdmin && !setup.gatewayTooOld}
+                    fallback={
+                      <p role="note">
+                        {t(
+                          setup.canAdmin
+                            ? "modelSetup.access.gatewayTooOld"
+                            : "modelSetup.access.adminRequired",
+                        )}
+                      </p>
+                    }
+                  >
+                    <LocalCatalog
+                      query={search.query}
+                      connected={catalog.connected}
+                      onManage={catalog.onManage}
+                      providers={providers()}
+                      scanning={setup.detecting === true || setup.page.phase === "loading"}
+                      disabled={
+                        catalog.disabled ||
+                        !setup.canPrepare ||
+                        setup.actionsDisabled ||
+                        setup.activationUnresolved === true
+                      }
+                      scanDisabled={setup.actionsDisabled}
+                      failed={setup.page.phase === "detect-error"}
+                      scan={setup.onDetect}
+                    />
+                  </Show>
+                );
+              }}
+            />
+          </Loading>
+        </Errored>
+      )}
+    />
   );
   // First-run state: an unresolved activation may still commit, so no catalog attempt may
   // replace it; detection finishing after the catalog paints sends its results below.

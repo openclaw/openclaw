@@ -35,6 +35,7 @@ import {
   modelCatalogEventInvalidation,
   publishModelCatalogResult,
 } from "../../lib/model-catalog-cache.ts";
+import { ApplicationProvider } from "../../lib/reactive/context.ts";
 import { createApplicationGatewaySnapshot } from "../../test-helpers/application-context-fixtures.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -523,7 +524,11 @@ export function createPage(context: ApplicationContext): ModelProvidersPageTestE
               return loaderPending;
             },
           });
-          return <ModelProvidersContent controller={owner} />;
+          return (
+            <ApplicationProvider value={page.context}>
+              <ModelProvidersContent controller={owner} />
+            </ApplicationProvider>
+          );
         },
         { container: root },
       );

@@ -626,7 +626,16 @@ describe("ModelProvidersPage agent scope", () => {
     });
     const page = appendPage(context);
     await waitForProviders(page);
-    await openApiKeyProvider(page, "anthropic");
+    if (ownStatus === "ready") {
+      // Already-connected providers add another account from their management row.
+      const row = await expandProvider(page, "anthropic");
+      row.querySelector<HTMLButtonElement>('[data-models-connect-provider="anthropic"]')!.click();
+      await page.updateComplete;
+      page.querySelector<HTMLButtonElement>("[data-models-login-api-key]")?.click();
+      await page.updateComplete;
+    } else {
+      await openApiKeyProvider(page, "anthropic");
+    }
     page.view.props.onAddProviderKeyChange("new-provider-key");
     await page.updateComplete;
     page.querySelector<HTMLButtonElement>("[data-models-key-dialog] button.primary")!.click();
