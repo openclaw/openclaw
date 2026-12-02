@@ -719,7 +719,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       assert.deepEqual(
         readPublishedDriverConfigBackup({
           configPath: env.OPENCLAW_CONFIG_PATH,
-          packageRoot: servingPackageRoot,
+          packageRoot: selectedPackageRelease?.path,
           reportsRun,
         }).plugins.entries["memory-wiki"].config,
         legacyWikiConfig,
