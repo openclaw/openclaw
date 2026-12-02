@@ -851,7 +851,8 @@ final class NodeAppModel {
             mediaArtifactLoader: IOSMediaArtifactLoader(connectionProvider: connectionProvider),
             sourceResourceLoader: IOSSourceResourceLoader(
                 gateway: self.operatorSession, connectionProvider: connectionProvider),
-            subscriptions: self.chatMessageSubscriptions)
+            subscriptions: self.chatMessageSubscriptions,
+            viewers: self.chatSessionViewers)
     }
 
     /// Gateway identity the transcript cache is scoped to: the active
@@ -879,6 +880,7 @@ final class NodeAppModel {
     /// Chat and the persistent sidebar consume the same Gateway-scoped request lifecycle.
     let chatPresentation = IOSChatViewModelOwner()
     private let chatMessageSubscriptions = IOSChatMessageSubscriptions()
+    private let chatSessionViewers = IOSChatSessionViewers()
     var liveSettingsAccount: SettingsAccount?
     @ObservationIgnored var settingsAccountDiskMemo: SettingsAccount?
     var agentAvatarImages: [String: UIImage] = [:]
@@ -1195,6 +1197,7 @@ final class NodeAppModel {
     var activeGatewayConnectConfig: GatewayConnectConfig? {
         didSet {
             if oldValue?.controlUIInputs != self.activeGatewayConnectConfig?.controlUIInputs {
+                self.chatPresentation.viewModel?.resetSessionPullRequests()
                 self.sidebarProfileID = nil
                 // The restored route can arrive after the disk read on cold launch.
                 if self.cachedSidebarOwner != nil,
@@ -5207,6 +5210,9 @@ extension NodeAppModel {
         guard previous != current else { return }
         self.operatorAuthorityGeneration &+= 1
         if let current {
+            if let previousProfile = self.sidebarProfileID, previousProfile != current.profileID {
+                self.chatPresentation.viewModel?.resetSessionPullRequests(resubscribe: true)
+            }
             self.sidebarProfileID = current.profileID
             if self.cachedSidebarOwner?.profileID != current.profileID { self.cachedSidebarOwner = nil }
             if self.sidebarOwner == nil || self.personalPinsOwner != self.sidebarOwner {

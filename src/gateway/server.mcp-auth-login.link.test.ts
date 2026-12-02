@@ -58,7 +58,7 @@ describe("registered mcp.authLogin shared links", () => {
       redirect.searchParams.set("code", "fixture-code");
       const response = await fetch(redirect);
       expect(response.status).toBe(200);
-      expect(await response.text()).toContain("Return to the chat.");
+      expect(await response.text()).toContain("You can close this tab and return to the chat.");
       const saved = await store();
       expect(saved.tokens?.access_token).toBe("fixture-access");
       expect((await fetch(redirect)).status).toBe(404);

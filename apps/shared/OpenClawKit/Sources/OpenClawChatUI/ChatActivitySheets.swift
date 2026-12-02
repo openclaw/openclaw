@@ -19,6 +19,10 @@ struct ChatActivitySheetView: View {
     var body: some View {
         if self.sheet == .goal {
             ChatActivityGoalPage(viewModel: self.viewModel)
+        } else if case let .suggestion(id) = self.sheet {
+            if #available(iOS 26.0, *) {
+                ChatSuggestionSheet(viewModel: self.viewModel, suggestionID: id)
+            }
         } else {
             self.listSheet
         }
@@ -76,8 +80,8 @@ struct ChatActivitySheetView: View {
     @ViewBuilder
     private var root: some View {
         switch self.sheet {
-        case .goal:
-            EmptyView() // The Goal owns its content-fitted presentation.
+        case .goal, .suggestion:
+            EmptyView() // The Goal and a suggestion own their presentations.
         case .progress:
             ChatActivityProgressPage(
                 viewModel: self.viewModel,

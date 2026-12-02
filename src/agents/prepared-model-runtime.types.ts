@@ -43,6 +43,8 @@ export type PreparedModelCatalogRefreshOptions = {
   providerIds?: readonly string[];
   /** Lifecycle publication renews changed providers; native harnesses wait for demand. */
   changedOnly?: boolean;
+  /** Replacement may resume declared native scopes, never probe unknown harnesses. */
+  requireNativeProviderOwnership?: boolean;
   /** Await acquisition instead of returning published rows after the foreground deadline. */
   wait?: boolean;
 };
@@ -99,6 +101,8 @@ export type PreparedModelRuntimeSnapshot = Omit<PublishedModelCatalogOwnerCandid
     allowGatewaySubagentBinding: boolean;
     /** Reads accepted inventory without scheduling discovery or expiry renewal. */
     readFullModelCatalog?: () => ModelCatalogSnapshot | undefined;
+    /** Explicit provider-scoped native discovery still running on this catalog owner. */
+    readPendingScopedNativeRefresh?: () => readonly string[] | undefined;
     /** Admission facts travel with run projections; never reread live inventory for a started turn. */
     capturedModelCatalog?: Readonly<{
       admitted: ModelCatalogSnapshot;

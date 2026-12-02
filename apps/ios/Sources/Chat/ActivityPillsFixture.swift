@@ -552,6 +552,22 @@ enum ActivityPillsFixture {
                     checks: checks,
                     author: .init(login: "paperbird"))
             }
+            if ProcessInfo.processInfo.arguments.contains("--openclaw-activity-fixture-bulk-prs") {
+                return .init(pullRequests: [
+                    pr(11, "open", "docs/reader", "Document the review flow"),
+                    pr(12, "draft", "fix/preview", "Keep the preview visible"),
+                    pr(13, "merged", "fix/links", "Restore the original review link"),
+                    pr(14, "closed", "refactor/labels", "Shorten review labels"),
+                ], taskPullRequests: [
+                    .init(
+                        url: "https://github.com/\(owner)/\(repo)/pull/15",
+                        owner: owner,
+                        repo: repo,
+                        number: 15,
+                        branch: "topic/notes",
+                        title: "Update review notes"),
+                ])
+            }
             return .init(pullRequests: [
                 pr(
                     148,
