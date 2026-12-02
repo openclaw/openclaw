@@ -57,6 +57,7 @@ export function residentPackageManifestBytes(packedBytes) {
 // npm owns dependency reification. Compare the immutable application payload,
 // including its complete dist inventory, separately from installed node_modules.
 export function readWorkerCellPackageIdentity(packageRoot) {
+  /** @type {Record<string, { symlink: string, sha256?: never } | { sha256: string, size: number }>} */
   const files = {};
   const visit = (relative) => {
     const file = path.join(packageRoot, relative);
