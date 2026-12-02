@@ -119,10 +119,13 @@
             "contextWindow": 1048576,
             "maxTokens": 65536,
             "thinkingLevelMap": {
-              "minimal": null
+              "minimal": null,
+              "xhigh": "xhigh"
             },
             "compat": {
-              "codeMode": "preferred"
+              "codeMode": "preferred",
+              "defaultThinkingLevel": "high",
+              "adaptiveThinking": true
             }
           },
           {
@@ -142,10 +145,13 @@
             "contextWindow": 1048576,
             "maxTokens": 65536,
             "thinkingLevelMap": {
-              "minimal": null
+              "minimal": null,
+              "xhigh": "xhigh"
             },
             "compat": {
-              "codeMode": "preferred"
+              "codeMode": "preferred",
+              "defaultThinkingLevel": "high",
+              "adaptiveThinking": true
             }
           },
           {
@@ -169,7 +175,9 @@
               "xhigh": null
             },
             "compat": {
-              "codeMode": "preferred"
+              "codeMode": "preferred",
+              "defaultThinkingLevel": "medium",
+              "adaptiveThinking": true
             }
           },
           {
@@ -192,7 +200,9 @@
               "xhigh": null
             },
             "compat": {
-              "codeMode": "preferred"
+              "codeMode": "preferred",
+              "defaultThinkingLevel": "low",
+              "adaptiveThinking": true
             }
           },
           {
@@ -353,7 +363,9 @@
             "contextWindow": 1048576,
             "maxTokens": 65536,
             "compat": {
-              "codeMode": "preferred"
+              "codeMode": "preferred",
+              "defaultThinkingLevel": "low",
+              "adaptiveThinking": true
             }
           },
           {

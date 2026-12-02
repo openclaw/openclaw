@@ -15,6 +15,14 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
   "deepseek/deepseek-v4-flash": deepSeekV4(),
   "deepseek/deepseek-v4-flash-vision-exp": deepSeekV4(),
   "deepseek/deepseek-v4-pro": deepSeekV4(),
+  "google/gemini-4-hydrogen": googleGemini4Xhigh(),
+  "google/gemini-4-neon": googleGemini4Xhigh(),
+  "google/gemini-4-carbon": {
+    levels: ["off", "low", "medium", "adaptive", "high"],
+    defaultLevel: "medium",
+  },
+  "google/gemini-flash-lite-latest": googleFlashLite(),
+  "google/gemini-3.5-flash-lite": googleFlashLite(),
   "kimi/k3": kimiK3(true),
   "kimi/k3-256k": kimiK3(true),
   "kimi/k3.1-pro": kimiK3(false),
@@ -64,6 +72,15 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
   "xai/grok-4.20-0309-reasoning": { levels: ["off"], defaultLevel: "off" },
   "zai/glm-5.4": { levels: ["off", "low", "high", "max"], defaultLevel: "max" },
 };
+
+// Google's recommended default per model; xhigh only on Gemini 4 Hydrogen and Neon.
+function googleGemini4Xhigh() {
+  return { levels: ["off", "low", "medium", "adaptive", "high", "xhigh"], defaultLevel: "high" };
+}
+
+function googleFlashLite() {
+  return { levels: ["off", "minimal", "low", "medium", "adaptive", "high"], defaultLevel: "low" };
+}
 
 function kimiK3(off: boolean) {
   const levels = ["minimal", "low", "medium", "adaptive", "high", "xhigh", "max"];

@@ -957,4 +957,50 @@ describe("google-interactions provider", () => {
       expect(request).toHaveProperty("generation_config", { ...expected, top_p: 0.4, seed: 7 });
     },
   );
+
+  // Catalog rows: xhigh is a wire level on Gemini 4 Hydrogen and Neon only.
+  it.each([
+    {
+      modelId: "gemini-4-hydrogen",
+      thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+      reasoning: "xhigh" as const,
+      expected: "xhigh",
+    },
+    {
+      modelId: "gemini-4-neon",
+      thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+      reasoning: "max" as const,
+      expected: "xhigh",
+    },
+    {
+      modelId: "gemini-4-hydrogen",
+      thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+      reasoning: "adaptive" as never,
+      expected: undefined,
+    },
+    {
+      modelId: "gemini-4-carbon",
+      thinkingLevelMap: { minimal: null, xhigh: null },
+      reasoning: "xhigh" as const,
+      expected: "high",
+    },
+  ])(
+    "sends thinking_level=$expected for $modelId reasoning=$reasoning",
+    async ({ modelId, thinkingLevelMap, reasoning, expected }) => {
+      const fetchMock = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValue(sseResponse(completedSse() + "data: [DONE]\n\n"));
+
+      await streamSimpleGoogleInteractions(
+        { ...makeInteractionsModel(), id: modelId, reasoning: true, thinkingLevelMap },
+        basicContext,
+        { apiKey: "test-api-key", reasoning },
+      ).result();
+
+      const request = requestJson(fetchMock.mock.calls[0]?.[1]?.body) as {
+        generation_config?: { thinking_level?: string };
+      };
+      expect(request.generation_config?.thinking_level).toBe(expected);
+    },
+  );
 });
