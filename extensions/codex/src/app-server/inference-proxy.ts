@@ -27,6 +27,7 @@ import {
   type CodexInferenceModelExecution,
   type CodexInferenceModelRequest,
 } from "./inference-dispatch.js";
+import { splitCacheRoute } from "./inference-provider-config.js";
 import {
   OVERLOAD_BODY,
   OVERLOAD_HEADERS,
@@ -187,7 +188,7 @@ export async function createCodexInferenceProxy(
       throw new Error(FAILURE);
     }
     // Raw prefix comparison authenticates the private route; URL normalization never broadens it.
-    const suffix = request.url.slice(pathPrefix.length);
+    const { suffix, cacheRoute } = splitCacheRoute(request.url.slice(pathPrefix.length));
     const rawPath = suffix.split("?", 1)[0] ?? suffix;
     if (
       rawPath.startsWith("//") ||
@@ -209,6 +210,7 @@ export async function createCodexInferenceProxy(
       target,
       path: incoming.pathname,
       query: incoming.searchParams,
+      cacheRoute,
     };
   };
   const { prepare, prepareHttp } = createCodexInferenceDispatch({
@@ -236,7 +238,7 @@ export async function createCodexInferenceProxy(
     // A fresh request owns its admission, not the listener's closed startup lease.
     void runInDetachedAsyncContext(async () => {
       try {
-        const { target, path, query } = resolveTarget(req);
+        const { target, path, query, cacheRoute } = resolveTarget(req);
         // Discovery uses native account headers, but has no model execution or turn body.
         // Keep it separate from inference admission and host-held OAuth funding.
         const catalog = !params.oauth && isCodexCatalogRequest(req, path, query);
@@ -271,7 +273,7 @@ export async function createCodexInferenceProxy(
         let body = upload.body;
         for (let attempt = 0; attempt < (params.oauth ? 2 : 1); attempt++) {
           const headers: Record<string, string> = {
-            ...relayHeaders(req.headers, context),
+            ...relayHeaders(req.headers, cacheRoute),
             "content-length": String(upload.length),
           };
           stage = "authorization";
@@ -422,7 +424,7 @@ export async function createCodexInferenceProxy(
       const close = () => finish();
       const failHandshake = () => finish(performance.now() >= deadlineAtMonotonicMs ? 504 : 502);
       try {
-        const { target, path } = resolveTarget(req);
+        const { target, path, cacheRoute } = resolveTarget(req);
         if (params.oauth) {
           throw new Error(FAILURE);
         }
@@ -486,7 +488,7 @@ export async function createCodexInferenceProxy(
             ).lookup;
         assertHandshakeCurrent();
         target.protocol = "wss:";
-        const headers = relayHeaders(req.headers, context);
+        const headers = relayHeaders(req.headers, cacheRoute);
         for (const key of Object.keys(headers)) {
           if (key.startsWith("sec-websocket-")) {
             delete headers[key];

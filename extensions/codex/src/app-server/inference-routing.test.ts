@@ -174,6 +174,39 @@ it("keeps proxy restarts equivalent without losing inference policy identity", a
   expect(await fingerprint(false)).not.toBe(enforced);
 });
 
+it("projects a run's cache route onto its own relay handle and nothing else", async () => {
+  const prepared = async (cacheKey?: string) => {
+    const h = owned(accountHarness());
+    return { h, ...required(await prepareThread(h.client, snapshot(), { cacheKey })) };
+  };
+  const plain = await prepared();
+  const keyed = await prepared("openclaw-cron-job");
+  const handle = keyed.route.baseUrl;
+  const url = keyed.config.openai_base_url as string;
+  expect(url.startsWith(handle)).toBe(true);
+  expect(url.slice(handle.length)).toMatch(/^\/c-[0-9a-f]{32}$/);
+  const fingerprint = (entry: typeof plain, config: JsonObject) =>
+    fingerprintCodexThreadConfig({ config }, undefined, undefined, undefined, {
+      inferenceRoute: entry.route,
+      inferenceProviderRoutes: entry.providers,
+    });
+  // A keyed thread keeps the route identity of its unkeyed equivalent.
+  expect(fingerprint(keyed, keyed.config)).toBe(fingerprint(keyed, { openai_base_url: handle }));
+  const check = routeCheck(keyed.h.client, keyed.route);
+  expect(check(keyed.config)).not.toThrow();
+  expect(check({ openai_base_url: handle })).not.toThrow();
+  for (const forged of [
+    `${url}/c-${"0".repeat(32)}`,
+    `${handle}/c-${"0".repeat(31)}`,
+    `${handle}/c-${"G".repeat(32)}`,
+    `${handle}/other`,
+    `${handle}x/c-${"0".repeat(32)}`,
+    plain.route.baseUrl.replace(/\/[^/]*$/, `/c-${"0".repeat(32)}`),
+  ]) {
+    expect(check({ openai_base_url: forged }), forged).toThrow();
+  }
+});
+
 it.each(["thread/closed", "thread/archived", "thread/deleted"] as const)(
   "releases bounded provenance on %s, preserving peers",
   async (method) => {

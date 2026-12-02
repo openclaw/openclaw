@@ -319,7 +319,6 @@ export async function prepareCodexAttemptTurnRequest(
       const registration = await inferenceRoute.context.register({
         threadId: resourceState.thread.threadId,
         text: inferenceInstructions,
-        cacheKey: params.promptCacheKey?.trim() || undefined,
         signal: runAbortController.signal,
         assertCurrent: () => {
           params.hostCapabilities.assertActive();

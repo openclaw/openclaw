@@ -15,7 +15,9 @@ import {
   providerKind,
   readProviderBaseUrl,
   readProviderField,
+  withCacheRoute,
   withProviderBaseUrl,
+  isRouteBaseUrl,
   type ProviderKind,
 } from "./inference-provider-config.js";
 import type { CodexInferenceProxy } from "./inference-proxy.js";
@@ -423,6 +425,8 @@ export async function prepareCodexInferenceThreadConfig(params: {
   operatorBacked?: boolean;
   /** Parent context still uses this transport when optional native model hooks are unavailable. */
   modelPolicyEnforced?: boolean;
+  /** The run's own prompt-cache key; its digest routes ChatGPT's cache (inference-proxy-http). */
+  cacheKey?: string;
   signal?: AbortSignal;
   assertCurrent: () => void;
   authority?: CodexBindingAuthority;
@@ -496,8 +500,9 @@ export async function prepareCodexInferenceThreadConfig(params: {
       },
     };
   }
+  const baseUrl = withCacheRoute(route.baseUrl, params.cacheKey);
   if (!params.operatorBacked) {
-    return { route, config: withProviderBaseUrl(params.config, provider, route.baseUrl) };
+    return { route, config: withProviderBaseUrl(params.config, provider, baseUrl) };
   }
   const providers = new Map(retained?.providers ?? [[provider, route]]);
   // Restoring native work can select any stored provider from this parent configuration.
@@ -516,7 +521,8 @@ export async function prepareCodexInferenceThreadConfig(params: {
       providers.set(candidate, sibling);
     }
   }
-  return { route, config: projectProviderRoutes(params.config, providers), providers };
+  const config = projectProviderRoutes(params.config, providers);
+  return { route, config: withProviderBaseUrl(config, provider, baseUrl), providers };
 }
 
 function responsesOAuthProvider(route: CodexInferenceProxy): JsonObject {
@@ -553,7 +559,7 @@ export function assertCodexInferenceRouteConfig(
     !provider ||
     selectedProvider !== provider ||
     systemProxy === true ||
-    readProviderBaseUrl(config, provider) !== route.baseUrl
+    !isRouteBaseUrl(readProviderBaseUrl(config, provider), route.baseUrl)
   ) {
     throw new Error("Codex parent-local inference route was overridden; no turn was sent");
   }
@@ -578,7 +584,7 @@ export function assertCodexInferenceRouteConfig(
     const wireApi = readProviderField(config, candidate, "wire_api");
     if (
       siblingDefinition?.provider !== candidate ||
-      readProviderBaseUrl(config, candidate) !== sibling.baseUrl ||
+      !isRouteBaseUrl(readProviderBaseUrl(config, candidate), sibling.baseUrl) ||
       (candidate !== "openai" &&
         ((name !== undefined && providerKind(name) !== siblingDefinition.kind) ||
           (wireApi !== undefined && wireApi !== "responses") ||

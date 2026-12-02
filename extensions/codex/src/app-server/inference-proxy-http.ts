@@ -59,13 +59,13 @@ export function rejectBusyUpgrade(socket: Duplex) {
 }
 
 /**
- * Relays headers without hop-by-hop ones. Given a thread's cache routes, a run's own cache key
+ * Relays headers without hop-by-hop ones. A thread URL's cache route (inference-provider-config)
  * replaces the session-id header, which ChatGPT routes prompt-cache affinity by; native turn
  * metadata keeps the thread's real identity. Without an account to scope it to, routing stays native.
  */
 export function relayHeaders(
   input: IncomingHttpHeaders,
-  routes?: { cacheKey(threadId: string): string | undefined },
+  cacheRoute?: string,
 ): Record<string, string> {
   const excluded = new Set(HOP_HEADERS);
   for (const token of (input.connection ?? "").split(",")) {
@@ -77,19 +77,17 @@ export function relayHeaders(
       output[key.toLowerCase()] = Array.isArray(value) ? value.join(", ") : value;
     }
   }
-  const threadId = output["thread-id"];
   const accountId = output["chatgpt-account-id"];
-  const cacheKey = threadId && accountId ? routes?.cacheKey(threadId) : undefined;
-  if (accountId && cacheKey) {
-    output["session-id"] = cacheRouteId(accountId, cacheKey);
+  if (accountId && cacheRoute) {
+    output["session-id"] = cacheRouteId(accountId, cacheRoute);
   }
   return output;
 }
 
 /** Scoped to the account, so equal keys on different accounts never share a cache route. */
-function cacheRouteId(accountId: string, cacheKey: string): string {
+function cacheRouteId(accountId: string, cacheRoute: string): string {
   const hex = createHash("sha256")
-    .update(JSON.stringify([accountId, cacheKey]))
+    .update(JSON.stringify([accountId, cacheRoute]))
     .digest("hex");
   // UUID-shaped (version 8), like the native thread ids this header carries.
   const variant = ((Number.parseInt(hex[16] ?? "0", 16) & 3) | 8).toString(16);

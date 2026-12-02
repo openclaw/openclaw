@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { CodexInferenceProxy } from "./inference-proxy.js";
 import { isJsonObject, type JsonObject } from "./protocol.js";
 
@@ -20,11 +21,38 @@ export function resolveCodexThreadFingerprintConfig(
   let normalized = config;
   for (const provider of configuredProviders(config)) {
     const route = inference.inferenceProviderRoutes?.get(provider) ?? inference.inferenceRoute;
-    if (route && readProviderBaseUrl(config, provider) === route.baseUrl) {
+    if (route && isRouteBaseUrl(readProviderBaseUrl(config, provider), route.baseUrl)) {
       normalized = withProviderBaseUrl(normalized, provider, route.configurationIdentity);
     }
   }
   return normalized;
+}
+
+const CACHE_ROUTE = /^\/c-([0-9a-f]{32})(?=\/|$)/;
+
+/**
+ * A run's own prompt-cache key rides in its thread's relay URL as a one-way digest: the URL is the
+ * only route value Codex presents on every connection, including startup prewarm.
+ */
+export function withCacheRoute(baseUrl: string, cacheKey: string | undefined): string {
+  return cacheKey
+    ? baseUrl + "/c-" + createHash("sha256").update(cacheKey).digest("hex").slice(0, 32)
+    : baseUrl;
+}
+
+/** The exact private relay handle, optionally with one cache-route segment; never another URL. */
+export function isRouteBaseUrl(value: unknown, baseUrl: string): boolean {
+  if (typeof value !== "string" || !value.startsWith(baseUrl)) {
+    return false;
+  }
+  const rest = value.slice(baseUrl.length);
+  return rest === "" || CACHE_ROUTE.exec(rest)?.[0] === rest;
+}
+
+/** Splits a relay path into its cache route and the native request path. */
+export function splitCacheRoute(suffix: string): { suffix: string; cacheRoute?: string } {
+  const match = CACHE_ROUTE.exec(suffix);
+  return match ? { suffix: suffix.slice(match[0].length), cacheRoute: match[1] } : { suffix };
 }
 
 export function providerKind(name: unknown): ProviderKind | undefined {
