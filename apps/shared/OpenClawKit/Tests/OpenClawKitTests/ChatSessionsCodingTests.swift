@@ -72,6 +72,17 @@ extension ChatSessionsCodingTests {
                 messageSeq: index + 1)))
             expected += ["Checking " + id, id]
             #expect(model.transcriptMessages.map { $0.content.first?.id ?? $0.rawText } == expected)
+            #if os(iOS)
+            // The working line now says “Thinking”. The finished call already belongs in the visible list.
+            model.handleTransportEvent(.agent(.init(runId: "run", seq: seq + 4, stream: "item", ts: ts + 20, data: [
+                "kind": .init("tool"), "phase": .init("end"), "status": .init("completed"),
+                "itemId": .init("tool:" + id), "toolCallId": .init(id), "title": .init("Checked"),
+            ])))
+            let shown = ChatTranscriptPresentation.Inputs(
+                model.transcriptMessages, model: model, displayOptions: .assistantTrace,
+                searchActive: false, collapsesWork: true, streamingTextRunID: nil).project()
+            #expect(shown.rows.compactMap(\.workMessage).map { $0.content.first?.id ?? $0.rawText } == expected)
+            #endif
         }
     }
 

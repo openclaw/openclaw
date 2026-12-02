@@ -42,53 +42,35 @@ struct ChatReadingSentTurnTests {
     /// The sent turn, 80 pt tall, with 7 pt of list padding under it.
     private static let turn = ChatReadingRow(key: .cell(.row(id)), frame: CGRect(x: 0, y: 913, width: 390, height: 80))
 
-    @Test func `keyboard down, the sent turn rests above the composer with room for the reply's first row`() {
-        var policy = ChatReadingPolicy()
-        policy.turnSent(Self.id, rest: .aboveComposer(reserve: 52), follows: false, glides: false)
-        // Composer: 100 pt. The turn's bottom 52 pt above the composer, including the list padding.
-        let first = Self.pass(&policy, offset: 400, content: 1000, bottom: 100, turn: Self.turn)
-        #expect(first.write == ChatReadingWrite(y: 545, reason: .turn))
-        #expect(first.floor == 45)
-    }
-
-    @Test func `keyboard down, the turn holds while the reply starts, rises with it up to the anchor, then stays`() {
-        var policy = ChatReadingPolicy()
-        policy.turnSent(Self.id, rest: .aboveComposer(reserve: 52), follows: false, glides: false)
-        _ = Self.pass(&policy, offset: 400, content: 1000, bottom: 100, turn: Self.turn)
-        // The reply's first row, 44 pt, fills the room: nothing moves.
-        let working = Self.pass(&policy, offset: 545, content: 1044, bottom: 100, turn: Self.turn)
-        #expect(working.write == nil)
-        #expect(working.floor == 1)
-        // Released: the turn rises with the reply's end...
-        let growing = Self.pass(&policy, offset: 545, content: 1200, bottom: 100, turn: Self.turn)
-        #expect(growing.write == ChatReadingWrite(y: 700, reason: .turn))
-        // ...only up to the turn anchor (913 - (500 - 80) * 0.18); the rest of a long reply reads from
-        // its start, below the fold, with Jump to latest.
-        let long = Self.pass(&policy, offset: 700, content: 3000, bottom: 100, turn: Self.turn)
-        #expect(long.write?.reason == .turn)
-        #expect(abs((long.write?.y ?? 0) - 837.4) < 0.001)
-        #expect(Self.pass(&policy, offset: 837.4, content: 3400, bottom: 100, turn: Self.turn).write == nil)
-        #expect(policy.mode == .turn(Self.id))
-    }
-
-    @Test func `keyboard up, the sent turn rests above the composer and follows once the reply outgrows its room`() {
-        var policy = ChatReadingPolicy()
-        policy.turnSent(Self.id, rest: .aboveComposer(reserve: 52), follows: true, glides: false)
-        // Keyboard and composer: 300 pt.
-        let rest = Self.pass(&policy, offset: 700, content: 1000, bottom: 300, turn: Self.turn)
-        #expect(rest.write == ChatReadingWrite(y: 745, reason: .follow))
-        let working = Self.pass(&policy, offset: 745, content: 1044, bottom: 300, turn: Self.turn)
-        #expect(working.write == nil)
-        #expect(working.floor == 1)
-        // Past the room the transcript follows the reply's end again.
-        let reply = Self.pass(&policy, offset: 745, content: 1200, bottom: 300, turn: Self.turn)
-        #expect(reply.floor == 0)
-        #expect(reply.write == ChatReadingWrite(y: 900, reason: .follow))
+    @Test func sentTurnKeepsItsPositionAsTheReplyGrows() throws {
+        for (keyboardUp, bottom, start, expected) in [
+            (false, CGFloat(100), CGFloat(400), CGFloat(545)),
+            (true, 300, 700, 745),
+        ] {
+            var policy = ChatReadingPolicy()
+            policy.turnSent(Self.id, rest: .aboveComposer(reserve: 52), alignsAtBottom: keyboardUp, glides: false)
+            let landing = Self.pass(&policy, offset: start, content: 1000, bottom: bottom, turn: Self.turn)
+            let write = try #require(landing.write)
+            #expect(write.reason == .turn)
+            #expect(abs(write.y - expected) < 0.01)
+            for height: CGFloat in [1044, 1200, 3000, 3400] {
+                let step = Self.pass(&policy, offset: write.y, content: height, bottom: bottom, turn: Self.turn)
+                #expect(step.write == nil)
+            }
+            // A list replacement can briefly remove the sent row's marker after it landed.
+            // Its absence must not turn a finished send into a new trip to the end.
+            for _ in 0...ChatReadingPolicy.Glide.rowPassLimit {
+                #expect(policy.layout(
+                    Self.geometry(offset: write.y, content: 3400, bottom: bottom),
+                    interacting: false, row: { _ in nil }, topRow: { nil }) == nil)
+            }
+            #expect(policy.mode == .turn(Self.id))
+        }
     }
 
     @Test func `keyboard up, a working row left under the finished reply neither lifts nor drops the turn`() {
         var policy = ChatReadingPolicy()
-        policy.turnSent(Self.id, rest: .aboveComposer(reserve: 52), follows: true, glides: false)
+        policy.turnSent(Self.id, rest: .aboveComposer(reserve: 52), alignsAtBottom: true, glides: false)
         _ = Self.pass(&policy, offset: 700, content: 1000, bottom: 300, turn: Self.turn)
         // A finished reply lands while the run has not cleared: the working row is still under it.
         let reply = ChatReadingRow(key: .cell(.row(UUID())), frame: CGRect(x: 0, y: 993, width: 390, height: 140))
@@ -97,9 +79,9 @@ struct ChatReadingSentTurnTests {
         let tail = ChatReadingPolicy.settlingTail(turn: Self.turn, rows: rows, workingRowOnly: true)
         #expect(tail == 50)
         let both = Self.pass(&policy, offset: 745, content: 1190 - tail, bottom: 300, turn: Self.turn)
-        #expect(both.write == ChatReadingWrite(y: 840, reason: .follow))
+        #expect(both.write == nil)
         // The run clears and the working row goes: nothing moves.
-        #expect(Self.pass(&policy, offset: 840, content: 1140, bottom: 300, turn: Self.turn).write == nil)
+        #expect(Self.pass(&policy, offset: 745, content: 1140, bottom: 300, turn: Self.turn).write == nil)
         // The reply row's marker can register a pass late: the gap above the working row is the reply.
         #expect(ChatReadingPolicy.settlingTail(turn: Self.turn, rows: [Self.turn, working], workingRowOnly: true) == 50)
         // Words in the live cell, or the working row straight under the turn: the live cell counts.
@@ -110,7 +92,7 @@ struct ChatReadingSentTurnTests {
 
     @Test func `the glide leaves from where the transcript was and lands on the rest on the spring`() {
         var policy = ChatReadingPolicy()
-        policy.turnSent(Self.id, rest: .aboveComposer(reserve: 52), follows: false, glides: true)
+        policy.turnSent(Self.id, rest: .aboveComposer(reserve: 52), alignsAtBottom: true, glides: true)
         // The pass that lays the turn out keeps the old offset; the frames carry it to the rest.
         #expect(Self.pass(&policy, offset: 400, content: 1000, bottom: 100, turn: Self.turn).write == nil)
         let geometry = Self.geometry(offset: 400, content: 1000, bottom: 100, floor: 45)
@@ -124,7 +106,7 @@ struct ChatReadingSentTurnTests {
 
     @Test func `the reader's touch during the glide gives the scroll back to them`() {
         var policy = ChatReadingPolicy()
-        policy.turnSent(Self.id, rest: .aboveComposer(reserve: 52), follows: false, glides: true)
+        policy.turnSent(Self.id, rest: .aboveComposer(reserve: 52), alignsAtBottom: true, glides: true)
         _ = Self.pass(&policy, offset: 400, content: 1000, bottom: 100, turn: Self.turn)
         #expect(Self.pass(&policy, offset: 450, content: 1000, bottom: 100, turn: Self.turn, interacting: true)
             .write == nil)

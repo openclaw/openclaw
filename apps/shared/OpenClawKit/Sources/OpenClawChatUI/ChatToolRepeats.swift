@@ -462,7 +462,20 @@ extension ChatTranscriptPresentation.Inputs {
                 liveToolRunIDs: liveToolRunIDs,
                 narratedRunID: state.narratedRunID,
                 runDurations: runDurations,
-                onNarratedStretch: { run, messages in narratedStretch = (run, Set(messages.map(\.id))) })
+                narrateStretch: { run, messages in
+                    narratedStretch = (run, Set(messages.map(\.id)))
+                    #if os(iOS)
+                    // “Thinking” names no command. Keep the receipts in place unless the activity line
+                    // actually narrates a pending tool in this stretch.
+                    return messages.contains { message in
+                        ChatToolActivity.items(message: message, liveTools: self.history.calls.filter {
+                            $0.runID == message.workRunID
+                        }).contains { $0.isVisible && $0.isPending }
+                    }
+                    #else
+                    return true
+                    #endif
+                })
         }
         rows = rows.compactMap { row in
             switch row {

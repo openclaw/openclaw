@@ -203,20 +203,19 @@ struct ChatReadingPolicy {
         var floor: CGFloat = 0
         /// A keyboard-up send places unused viewport space above a short transcript, not below it.
         var alignsAtBottom: Bool
-        /// Passes without the turn's row: sent while reading far up, it is not in the list yet.
-        var missingPasses = 0
+        /// Count only until the sent row first lays out. Recycling it later is not another send.
+        var missingPasses: Int? = 0
     }
 
     /// A send's glide from where the transcript was to the turn's rest, on `ChatSendMotion.rise`.
     struct Glide: Equatable {
-        /// Passes the glide waits for the turn's row before following goes on without it.
+        /// Layout passes allowed for the sent row to become visible.
         static let rowPassLimit = 4
         /// From farther away the glide starts this many viewports from the rest (as `Jump`).
         static let maxViewports: CGFloat = 1.5
         /// Rest minus the offset when the turn's row first laid out; nil until then.
         var distance: CGFloat?
         var elapsed: TimeInterval = 0
-        var rowPasses = 0
     }
 
     private(set) var mode: ScrollFollowTarget? = .latest
@@ -245,14 +244,12 @@ struct ChatReadingPolicy {
         self.glide = nil
     }
 
-    /// A send: the turn rests at once (`glides` false) or glides there, and keeps the reply's room
-    /// under it, which holds it still until the reply outgrows the room. Then `follows` (keyboard
-    /// up) keeps the reply's end in view; otherwise the turn rises with the reply only up to the
-    /// turn anchor and stays there, so the reply reads from its start with Jump to latest below.
-    mutating func turnSent(_ id: UUID, rest: ChatSentTurnRest, follows: Bool, glides: Bool) {
-        self.setMode(follows ? .latest : .turn(id))
+    /// A send positions the input once. The reply fills the room under it and then grows
+    /// past the viewport; only the reader decides when to move on.
+    mutating func turnSent(_ id: UUID, rest: ChatSentTurnRest, alignsAtBottom: Bool, glides: Bool) {
+        self.setMode(.turn(id))
         self.jump = nil
-        self.sentTurn = SentTurn(key: .cell(.row(id)), rest: rest, alignsAtBottom: follows)
+        self.sentTurn = SentTurn(key: .cell(.row(id)), rest: rest, alignsAtBottom: alignsAtBottom)
         self.glide = glides ? Glide() : nil
     }
 
@@ -312,15 +309,11 @@ struct ChatReadingPolicy {
         return self.layout(geometry, interacting: interacting, row: row, topRow: { nil })
     }
 
-    /// Only reaching the actual bottom resumes following. A short drag away is still a reading position.
+    /// Coming to rest, even at the bottom, holds the row the reader chose.
     mutating func readerSettled(_ geometry: ChatReadingGeometry, topRow: @autoclosure () -> ChatReadingRow?) {
-        if geometry.isAtBottom {
-            self.setMode(.latest)
-        } else {
-            self.mode = nil
-            self.disclosure = nil
-            self.anchor = topRow().map { Anchor($0, offsetY: geometry.offsetY) }
-        }
+        self.setMode(nil)
+        self.disclosure = nil
+        self.anchor = topRow().map { Anchor($0, offsetY: geometry.offsetY) }
     }
 
     /// A disclosure is a user content edit: the rows above the tapped header, and so the header,
@@ -392,29 +385,27 @@ struct ChatReadingPolicy {
             if interacting { self.glide = nil }
             // The glide owns the offset until it lands; a follow write would cut it short.
             guard !interacting, self.jump == nil else { return nil }
-            // A send's glide starts from where the reader was once the turn's row and room exist.
-            if var glide = self.glide, glide.distance == nil, let sent = self.sentTurn, row(sent.key) == nil {
-                glide.rowPasses += 1
-                guard glide.rowPasses > Glide.rowPassLimit else {
-                    self.glide = glide
-                    return nil
-                }
-                self.glide = nil
+            // Opening history is navigation. Once it lands, the reader owns the position,
+            // even at the bottom: a growing or settling reply is not another jump.
+            if geometry.isAtBottom, let top = topRow() {
+                self.readerSettled(geometry, topRow: top)
+                return nil
             }
-            return self.glided(geometry.bottomOffset, .follow, from: geometry)
+            return Self.write(geometry.bottomOffset, .follow, from: geometry)
         case let .turn(id):
             if interacting { self.glide = nil }
             guard !interacting else { return nil }
             guard let turn = row(.cell(.row(id))) else {
                 // Sent from far up: its row comes into the list at the end, where the turn is.
-                guard var sent = self.sentTurn, sent.key == .cell(.row(id)) else { return nil }
-                sent.missingPasses += 1
-                self.sentTurn = sent
-                guard sent.missingPasses > Glide.rowPassLimit else { return nil }
+                guard let sent = self.sentTurn, sent.key == .cell(.row(id)),
+                      let passes = sent.missingPasses else { return nil }
+                self.sentTurn?.missingPasses = passes + 1
+                guard passes >= Glide.rowPassLimit else { return nil }
                 self.glide = nil
                 return Self.write(geometry.bottomOffset, .turn, from: geometry)
             }
-            let desired = Self.restOffset(.anchor, turn: turn.frame, geometry: geometry)
+            self.sentTurn?.missingPasses = nil
+            let desired = Self.restOffset(self.sentTurn?.rest ?? .anchor, turn: turn.frame, geometry: geometry)
             return self.glided(geometry.clamped(desired), .turn, from: geometry)
         case nil:
             if interacting { self.disclosure = nil }
@@ -540,8 +531,6 @@ final class ChatReadingPosition {
     private var blocks: [ObjectIdentifier: WeakMarker] = [:]
     private var reconciling = false
     private var jumpClock: JumpClock?
-    private var replyClock: JumpClock?
-    private var previousLayout: (geometry: ChatReadingGeometry, working: Bool)?
     private var prependSignpost = ChatScrollSignpostInterval("OlderPagePrepend")
     /// Space owned by the sent turn. SwiftUI owns the rest of each inset (header, keyboard and dock).
     private var room = UIEdgeInsets.zero
@@ -656,9 +645,6 @@ final class ChatReadingPosition {
     }
 
     func reset() {
-        self.replyClock?.stop()
-        self.replyClock = nil
-        self.previousLayout = nil
         self.jumpClock?.stop()
         self.jumpClock = nil
         self.finishEntrance()
@@ -686,16 +672,16 @@ final class ChatReadingPosition {
         self.turnSent(
             id,
             rest: .aboveComposer(reserve: Self.replyRoom),
-            follows: keyboardUp,
+            alignsAtBottom: keyboardUp,
             travels: ChatSendEntrance.takeComposerSend())
     }
 
-    func turnSent(_ id: UUID, rest: ChatSentTurnRest, follows: Bool, travels: Bool) {
+    func turnSent(_ id: UUID, rest: ChatSentTurnRest, alignsAtBottom: Bool, travels: Bool) {
         self.jumpClock?.stop()
         self.jumpClock = nil
         self.finishEntrance()
         let reduceMotion = UIAccessibility.isReduceMotionEnabled
-        self.policy.turnSent(id, rest: rest, follows: follows, glides: !reduceMotion)
+        self.policy.turnSent(id, rest: rest, alignsAtBottom: alignsAtBottom, glides: !reduceMotion)
         self.entrance = reduceMotion ? nil : Entrance(key: .cell(.row(id)), travels: travels)
         self.sentinel?.setNeedsLayout()
     }
@@ -1028,7 +1014,6 @@ final class ChatReadingPosition {
         self.setRoom(.zero)
         ChatScrollWriter.watch(collection)
         self.scroller = collection
-        self.previousLayout = nil
         // A horizontal-dominant swipe (drawer, back-swipe, sideways) must not scroll the transcript vertically.
         collection.isDirectionalLockEnabled = true
         self.sentinel?.removeFromSuperview()
@@ -1099,64 +1084,14 @@ final class ChatReadingPosition {
             }
             let interacting = collection.isTracking || collection.isDragging || collection.isDecelerating ||
                 self.follow?.isUserScrolling == true
-            let previous = self.previousLayout
-            self.previousLayout = (geometry, self.workingRowOnly)
             guard let write = self.policy.layout(
                 geometry,
                 interacting: interacting,
                 row: { self.row($0, in: collection) },
                 topRow: { self.topRow(in: collection, geometry) }) else { return }
-            if write.reason == .follow, self.policy.glide == nil, self.follow?.isKeyboardTransitioning != true,
-               let previous, previous.geometry.viewportHeight == geometry.viewportHeight,
-               previous.geometry.baseInsetBottom == geometry.baseInsetBottom, !UIAccessibility.isReduceMotionEnabled
-            {
-                if self.replyClock != nil { return }
-                // A whole paragraph can arrive in one layout pass. Keep following, but distribute
-                // its travel across frames. Opening history and keyboard avoidance still settle now.
-                if self.workingRowOnly || previous.working || self.policy.sentTurn != nil,
-                   geometry.contentHeight > previous.geometry.contentHeight, write.y - geometry.offsetY > Self.replyRoom
-                {
-                    // Make room for the activity row in this commit. The next display-link tick
-                    // can be delayed by layout of the incoming text, leaving the row under the composer.
-                    guard self.advanceReply(by: 1.0 / 30) else { return }
-                    var priorElapsed: TimeInterval = 0
-                    self.replyClock = JumpClock { [weak self] elapsed in
-                        defer { priorElapsed = elapsed }
-                        return self?.advanceReply(by: elapsed - priorElapsed) ?? false
-                    }
-                    return
-                }
-            }
             self.apply(write, to: collection)
             collection.layoutIfNeeded()
         }
-    }
-
-    /// Follow the remaining distance, not the original target: a second block or a List sizing
-    /// compensation can move the end again between display frames.
-    private func advanceReply(by interval: TimeInterval) -> Bool {
-        guard let collection = self.scroller, var geometry = self.geometry(collection), self.mode == .latest,
-              self.policy.jump == nil, self.policy.glide == nil, !collection.isTracking, !collection.isDragging,
-              !collection.isDecelerating, self.follow?.isUserScrolling != true,
-              self.follow?.isKeyboardTransitioning != true, !UIAccessibility.isReduceMotionEnabled
-        else {
-            self.replyClock = nil
-            self.sentinel?.setNeedsLayout()
-            return false
-        }
-        geometry.contentHeight -= self.settlingTail(in: collection)
-        let gap = geometry.bottomOffset - geometry.offsetY
-        // A late frame must not catch up in a single jump, even for a multi-screen reply.
-        let dt = min(interval, 1.0 / 30)
-        let visibleHeight = geometry.viewportHeight - geometry.insetTop - geometry.baseInsetBottom
-        let limit = max(1, visibleHeight) * dt
-        let step = min(limit, max(-limit, gap * (1 - exp(-12 * dt))))
-        let settled = abs(gap) <= 1
-        self.apply(ChatReadingWrite(
-            y: settled ? geometry.bottomOffset : geometry.offsetY + step,
-            reason: .follow), to: collection)
-        if settled { self.replyClock = nil }
-        return !settled
     }
 
     private func apply(_ write: ChatReadingWrite?, to scroll: UIScrollView) {

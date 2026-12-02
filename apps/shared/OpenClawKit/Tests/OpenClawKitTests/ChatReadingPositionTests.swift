@@ -33,11 +33,11 @@ struct ChatReadingPositionTests {
 
     // MARK: Streaming
 
-    @Test func `streaming while following pins the bottom edge in the same pass`() {
+    @Test func openingHistoryAtTheBottomDoesNotFollowTheNextReply() {
         var policy = ChatReadingPolicy()
-        #expect(Self.layout(&policy, Self.geometry(offset: 400, content: 1000)) == nil)
-        #expect(Self.layout(&policy, Self.geometry(offset: 400, content: 1100)) ==
-            ChatReadingWrite(y: 500, reason: .follow))
+        let row = Self.row(Self.key(), y: 400)
+        #expect(Self.layout(&policy, Self.geometry(offset: 400, content: 1000), top: row) == nil)
+        #expect(Self.layout(&policy, Self.geometry(offset: 400, content: 1100), rows: [row]) == nil)
     }
 
     @Test func `streaming while reading moves nothing`() {
