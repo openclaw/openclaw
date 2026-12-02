@@ -43,7 +43,7 @@ import {
   resolveInstalledPackageFrontend,
 } from "./installation-identity.js";
 import { writeLauncher } from "./launcher.js";
-import { pinnedServiceRecovery, preflight } from "./preflight.js";
+import { preflight } from "./preflight.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
 import {
@@ -425,10 +425,6 @@ export async function prepareUpdate(params: {
           `The new version failed its checks: ${verdict.reason ?? "unknown"}. The current version is still running.`,
           verdict.detail,
         );
-      }
-      const recovery = await pinnedServiceRecovery(prefix, env);
-      if (recovery) {
-        return await fail("service-pins-release", recovery);
       }
       await verifyServingRelease(serving);
       releaseRoot = await publishStaging(staging);

@@ -272,7 +272,7 @@ describe("preparing the selected Git release", () => {
   );
 
   it.runIf(process.platform === "linux")(
-    "refuses a release-pinned systemd ExecStart until the launcher is restored",
+    "refuses a release-pinned systemd ExecStart before preparing until the launcher is restored",
     async () => {
       const { prefix, serving, updater, targetSha } = await selectedRelease();
       const stateAlias = path.join(root, "state-alias");
@@ -292,6 +292,8 @@ describe("preparing the selected Git release", () => {
         attempts: 1,
       });
       const previousTrial = await readTrial();
+      const releases = path.join(prefix, "releases");
+      const previousReleases = await fs.readdir(releases);
       const pinned = path.join(serving, "dist", "index.js");
       await fs.writeFile(pinned, "");
       const alias = path.join(root, "gateway-entry");
@@ -332,6 +334,8 @@ describe("preparing the selected Git release", () => {
         "~/state-alias/git-install/openclaw-launcher.mjs",
       );
       expect(blocked.record?.origin.nextAction).toContain("drop-in");
+      expect(blocked.record?.steps.filter(({ step }) => step.startsWith("prepare:"))).toEqual([]);
+      expect(await fs.readdir(releases)).toEqual(previousReleases);
       expect(await readTrial()).toEqual(previousTrial);
       expect(await fs.readFile(sourcePath, "utf8")).toBe(baseUnit);
       expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(serving);

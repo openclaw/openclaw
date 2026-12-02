@@ -42,24 +42,6 @@ async function existingAncestor(file: string): Promise<string> {
   }
 }
 
-/** Only refuse a positive pin: a missing manager or opaque launcher is not evidence. */
-export async function pinnedServiceRecovery(prefix: string, env: NodeJS.ProcessEnv) {
-  if (process.platform !== "linux") {
-    return undefined;
-  }
-  const location = await readSystemdServiceCommandLocation(env).catch(ignoreNonCleanupCommandError);
-  if (location?.kind === "command") {
-    const pinned = await findPinnedGatewayReleaseEntry(
-      location.command,
-      path.join(prefix, "releases"),
-    );
-    if (pinned) {
-      return `The effective ExecStart of ${location.command.sourcePath ?? "the Gateway unit"} starts ${pinned} directly. In the unit or its drop-in, restore the absolute path to ${path.join(prefix, "openclaw-launcher.mjs")} (expand ~ if shown). Keep the runtime and Gateway arguments. Reload the systemd manager and retry the update. No restart was requested.`;
-    }
-  }
-  return undefined;
-}
-
 export async function preflight(params: {
   target: UpdateTarget;
   runningRoot: string;
@@ -87,6 +69,25 @@ export async function preflight(params: {
         "homebrew-install",
         "This installation belongs to Homebrew. Run brew upgrade openclaw instead.",
       );
+    }
+    if (process.platform === "linux") {
+      // Only a positive pin refuses: a missing manager or opaque launcher is not evidence.
+      reason = "service-pins-release";
+      const location = await readSystemdServiceCommandLocation(env).catch(
+        ignoreNonCleanupCommandError,
+      );
+      if (location?.kind === "command") {
+        const pinned = await findPinnedGatewayReleaseEntry(
+          location.command,
+          path.join(params.prefix, "releases"),
+        );
+        if (pinned) {
+          return refuse(
+            reason,
+            `The effective ExecStart of ${location.command.sourcePath ?? "the Gateway unit"} starts ${pinned} directly. In the unit or its drop-in, restore the absolute path to ${path.join(params.prefix, "openclaw-launcher.mjs")} (expand ~ if shown). Keep the runtime and Gateway arguments. Reload the systemd manager and retry the update. Nothing was staged and no restart was requested.`,
+          );
+        }
+      }
     }
     reason = "prefix-not-writable";
     await fs.access(ancestor, constants.W_OK);
