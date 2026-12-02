@@ -95,15 +95,15 @@ describe("harness prompt failure presentation", () => {
     },
   );
 
-  it("names a used-up Codex quota instead of a short break", async () => {
+  it.each(["codex", "other-harness"])("limits quota guidance to Codex: %s", async (id) => {
     const error = Object.assign(
       new Error(
-        "Codex reported a usage or quota limit. Your weekly Codex usage limit is reached. Next reset in 2 days, Wed, Dec 2 at 12:50 AM. Wait until the reset time, use another Codex account if available, or switch to another configured model/provider.",
+        "Codex reported a usage or quota limit. You’ve reached your weekly Codex limit. Next reset in 2 days, Wed, Dec 2 at 12:50 AM. You can switch Codex accounts or choose another model.",
       ),
       { status: 429 },
     );
     registerAgentHarness({
-      id: "usage-limit-fixture",
+      id,
       label: "Usage limit fixture",
       supports: () => ({ supported: true }),
       runAttempt: async () =>
@@ -118,13 +118,14 @@ describe("harness prompt failure presentation", () => {
       ...session.runParams,
       provider: "openai",
       model: "gpt-5.5",
-      agentHarnessId: "usage-limit-fixture",
+      agentHarnessId: id,
       terminalReplyExpectation: "result-required",
     });
 
     const text = result.payloads?.[0]?.text;
-    expect(text).toContain("Your weekly Codex usage limit is reached. Next reset in 2 days,");
+    expect(text).toContain(
+      id === "codex" ? "weekly Codex limit. Next reset in 2 days" : "short break",
+    );
     expect(text).toContain("some tool actions may have already been executed");
-    expect(text).not.toContain("short break");
   });
 });

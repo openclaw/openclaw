@@ -43,11 +43,11 @@ describe("failover user copy", () => {
     ).toBe(`⚠️ ${message}`);
   });
 
-  it("keeps rendered reset guidance unchanged when rendered again", () => {
-    const copy = rate(
-      "Your weekly usage limit is reached. Next reset in 2 days, Dec 2 at 12:50 AM.",
-    );
-    expect(rate(copy)).toBe(copy);
+  it("preserves a Codex quota notice across reply normalization", () => {
+    const message =
+      "Codex reported a usage or quota limit. Quota exceeded. Check your plan and billing details.";
+    const copy = sanitizedCopy(message, { errorContext: true });
+    expect(copy).toBe(`⚠️ ${message}`);
     expect(sanitizedCopy(copy, { errorContext: true })).toBe(copy);
   });
 

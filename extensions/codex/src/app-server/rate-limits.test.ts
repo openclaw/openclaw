@@ -49,7 +49,7 @@ describe("formatCodexUsageLimitErrorMessage", () => {
         rateLimits: { rateLimits: bucket({ primary: window(100, null) }) },
         nowMs: Date.UTC(2026, 4, 10, 23),
       },
-      expected: /Codex says to try again at May 11th, 2026 9:00 AM/,
+      expected: /5-hour Codex limit\. Codex says to try again at May 11th, 2026 9:00 AM/,
       rejected: /could not determine a reset time/,
     },
     {
@@ -68,7 +68,7 @@ describe("formatCodexUsageLimitErrorMessage", () => {
       },
       // Short enough that reply rendering keeps it instead of generic retry copy.
       expected:
-        /^Codex reported a usage or quota limit\. Codex says to try again at Dec 2nd, 2026 12:50 AM\. Wait until the retry time,/,
+        /^Codex reported a usage or quota limit\. Codex says to try again at Dec 2nd, 2026 12:50 AM\./,
       rejected: /Next reset|chatgpt\.com/,
     },
     {
@@ -83,8 +83,24 @@ describe("formatCodexUsageLimitErrorMessage", () => {
         },
         nowMs,
       },
-      expected: /Your weekly Codex usage limit is reached\. Next reset in 2 days,/,
+      expected: /You’ve reached your weekly Codex limit\. Next reset in 2 days,/,
       rejected: /Next reset in 4 hours|Codex says to try again|You've hit/,
+    },
+    {
+      name: "names the 5-hour limit when its window is exhausted",
+      options: { rateLimits: bucket({ primary: window(100, nowSeconds + 3600) }), nowMs },
+      expected: /You’ve reached your 5-hour Codex limit\. Next reset in 1 hour/,
+      rejected: /short-term/,
+    },
+    {
+      name: "keeps the billing cause when cached windows still have capacity",
+      options: {
+        message: "Quota exceeded. Check your plan and billing details.",
+        rateLimits: bucket({ primary: window(17, nowSeconds + 3 * 3600) }),
+        nowMs,
+      },
+      expected: /Quota exceeded\. Check your plan and billing details\./,
+      rejected: /Next reset|Wait until/,
     },
     {
       name: "names an exhausted model-specific limit",
@@ -99,8 +115,8 @@ describe("formatCodexUsageLimitErrorMessage", () => {
         }),
         nowMs,
       },
-      expected: /Your weekly Codex Spark usage limit is reached\. Next reset in 2 days,/,
-      rejected: /Next reset in 4 hours|weekly Codex usage/,
+      expected: /You’ve reached your weekly Codex Spark limit\. Next reset in 2 days,/,
+      rejected: /Next reset in 4 hours|weekly Codex limit/,
     },
     {
       name: "does not borrow a sibling bucket's reset",

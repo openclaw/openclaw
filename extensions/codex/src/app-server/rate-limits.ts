@@ -111,15 +111,11 @@ export function formatCodexUsageLimitErrorMessage(params: {
   const ordinaryUsageAllowed = readOrdinaryUsageAllowed(params.rateLimits);
   const allSnapshots = collectCodexRateLimitSnapshots(params.rateLimits);
   const snapshots = allSnapshots.filter(snapshotHasDisplayableData);
-  const usageSnapshot = snapshots.find(isCodexLimitSnapshot) ?? snapshots[0];
   const blockingSnapshot = selectBlockingRateLimitSnapshot(snapshots, ordinaryUsageAllowed);
-  const usageSummary = usageSnapshot
-    ? summarizeRateLimitUsage(usageSnapshot, blockingSnapshot, nowMs)
-    : undefined;
   if (
     params.rateLimitsAuthoritative &&
-    ((ordinaryUsageAllowed === true && !blockingSnapshot) ||
-      (ordinaryUsageAllowed === undefined && usageSummary?.blocked === false))
+    !blockingSnapshot &&
+    (ordinaryUsageAllowed === true || (ordinaryUsageAllowed === undefined && snapshots.length > 0))
   ) {
     return [
       CODEX_USAGE_LIMIT_STATE_MISMATCH_MESSAGE,
@@ -127,47 +123,41 @@ export function formatCodexUsageLimitErrorMessage(params: {
       "Retry the request, use another Codex account if available, or switch to another configured model/provider.",
     ].join(" ");
   }
-  const blockingReset = blockingSnapshot
-    ? selectSnapshotBlockingReset(blockingSnapshot, nowMs)
-    : undefined;
-  const nextReset =
-    blockingReset ??
-    (ordinaryUsageAllowed === undefined && !usageSummary?.blocked
-      ? selectRateLimitWindowEntry(allSnapshots.flatMap(readWindowEntries), nowMs, "next")?.window
-      : undefined);
-  // Codex's own prose repeats the retry time around upgrade links. With a reset to name,
-  // the notice keeps only the facts so reply rendering keeps it instead of generic copy.
+  const entries = blockingSnapshot
+    ? readWindowEntries(blockingSnapshot)
+    : ordinaryUsageAllowed === undefined
+      ? allSnapshots.flatMap(readWindowEntries)
+      : [];
+  const exhausted = selectRateLimitWindowEntry(
+    entries.filter(({ window }) => (window.usedPercent ?? 0) >= 100),
+    nowMs,
+  );
   const parts = [CODEX_USAGE_LIMIT_MESSAGE_PREFIX];
-  let recoveryAction = "Check the active account's usage and billing details";
+  if (exhausted && blockingSnapshot) {
+    const period =
+      exhausted.window.windowDurationMins === 5 * 60
+        ? "5-hour"
+        : formatBlockingLimitPeriod(exhausted, entries);
+    const limit = [period, formatLimitLabel(blockingSnapshot)].filter(Boolean).join(" ");
+    parts.push(`You’ve reached your ${limit} limit.`);
+  }
+  // A window with capacity can belong to a different limit. Prefer the native
+  // retry time or billing explanation over that window's next reset.
+  const nextReset =
+    exhausted?.window ??
+    (message ? undefined : selectRateLimitWindowEntry(entries, nowMs, "next")?.window);
   const codexRetryHint = extractCodexRetryHint(message);
-  // A window below 100% is only the soonest reset of a possibly stale snapshot;
-  // Codex's own retry time then names the reset of the limit that is used up.
-  const resetIsExhausted = nextReset?.usedPercent !== undefined && nextReset.usedPercent >= 100;
-  if (nextReset && (resetIsExhausted || !codexRetryHint)) {
-    if (resetIsExhausted && blockingSnapshot && usageSummary?.blockingPeriod) {
-      parts.push(
-        `Your ${usageSummary.blockingPeriod} ${formatLimitLabel(blockingSnapshot)} usage limit is reached.`,
-      );
-    }
+  if (nextReset && nextReset.resetsAtMs > nowMs) {
     parts.push(
       `Next reset in ${formatRelativeDuration(nextReset.resetsAtMs - nowMs)}, ${formatCalendarResetTime(nextReset.resetsAtMs, nowMs)}.`,
     );
-    recoveryAction = "Wait until the reset time";
   } else if (codexRetryHint) {
     parts.push(`Codex says to try again ${codexRetryHint}.`);
-    recoveryAction = "Wait until the retry time";
   } else {
-    if (message) {
-      parts.push(message);
-    }
-    if (usageSummary?.blockingPeriod && usageSummary.blockingReason) {
-      parts.push(`Your ${usageSummary.blockingReason}.`);
-    }
+    parts.push(message ?? "Check your plan and billing details.");
     parts.push("OpenClaw could not determine a reset time from Codex.");
   }
-  parts.push(
-    `${recoveryAction}, use another Codex account if available, or switch to another configured model/provider.`,
-  );
+  parts.push("You can switch Codex accounts or choose another model.");
   return parts.join(" ");
 }
 

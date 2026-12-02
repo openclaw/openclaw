@@ -21,7 +21,7 @@ import { renderAssistantRequestFailureCopy } from "../../failover/assistant-requ
 import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
 import {
   renderAuthProfileFailoverCopy,
-  renderRateLimitOrOverloadedCopy,
+  renderCodexUsageLimitCopy,
 } from "../../failover/user-copy.js";
 import { buildProviderAuthRecoveryHint } from "../../provider-auth-recovery-hint.js";
 import {
@@ -53,6 +53,7 @@ type RunLivenessAttempt = Pick<
 >;
 
 type TerminalFailureContext = {
+  agentHarnessId?: string;
   assistantProfileFailureReason?: AuthProfileFailureReason | null;
   provider: string;
   runParams: Pick<Parameters<typeof buildProviderAuthRecoveryHint>[0], "config" | "workspaceDir">;
@@ -206,11 +207,8 @@ export function resolveIncompleteTurnPayloadText(params: {
     (failureFacts
       ? (failureFacts.requestFailureText ??
         failureFacts.providerRequestError?.userMessage ??
-        (failureFacts.reason === "rate_limit"
-          ? renderRateLimitOrOverloadedCopy({
-              reason: failureFacts.reason,
-              raw: formatErrorMessage(promptError),
-            })
+        (params.terminalFailure?.agentHarnessId === "codex"
+          ? renderCodexUsageLimitCopy(formatErrorMessage(promptError))
           : undefined) ??
         renderAssistantRequestFailureCopy({
           reason: failureFacts.reason,

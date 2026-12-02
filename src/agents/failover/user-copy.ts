@@ -84,10 +84,7 @@ const NON_ERROR_PROVIDER_PAYLOAD_MAX_LENGTH = 16_384;
 const NON_ERROR_PROVIDER_PAYLOAD_PREFIX_RE = /^codex\s*error(?:\s+\d{3})?[:\s-]+/i;
 
 function extractProviderRateLimitMessage(raw: string): string | undefined {
-  const withoutPrefix = raw
-    .replace(/^⚠️\s*/u, "")
-    .replace(ERROR_PREFIX_RE, "")
-    .trim();
+  const withoutPrefix = raw.replace(ERROR_PREFIX_RE, "").trim();
   const info = parseApiErrorInfo(raw) ?? parseApiErrorInfo(withoutPrefix);
   const candidate =
     info?.message ?? (extractLeadingHttpStatus(withoutPrefix)?.rest || withoutPrefix);
@@ -106,6 +103,15 @@ function extractProviderRateLimitMessage(raw: string): string | undefined {
     return undefined;
   }
   return `⚠️ ${trimmed}`;
+}
+
+/** Only the Codex harness formats these usage-limit notices. */
+export function renderCodexUsageLimitCopy(raw: string): string | undefined {
+  const text = raw.replace(/^⚠️\s*/u, "");
+  return text.startsWith("Codex reported a usage or quota limit.") ||
+    text.startsWith("Codex rejected the request with a usage-limit error,")
+    ? extractProviderRateLimitMessage(text)
+    : undefined;
 }
 
 function renderProviderPromptSizeLimitCopy(raw: string): string | undefined {
@@ -310,6 +316,7 @@ export function renderSanitizedUserFacingText(
     return trimmed;
   }
   for (const format of [
+    renderCodexUsageLimitCopy,
     renderCodexCredentialPlaceholderCopy,
     formatCommandErrorForUser,
     formatExecDeniedUserMessage,
