@@ -442,6 +442,10 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
           model.receivedAnswers.toSorted((a, b) => a.answer.localeCompare(b.answer)),
           "complete provider deliveries after runner settlement",
         ).toEqual(expectedAnswers);
+      } else {
+        // Revocation can leave a child undelivered. Each answer that reached the runner counts once.
+        const answers = model.receivedAnswers.map(({ answer }) => answer);
+        expect(answers, "duplicate child delivery after revocation").toEqual([...new Set(answers)]);
       }
       const history = await gateway.client.request<{ messages: Array<{ customType?: string }> }>(
         "chat.history",
