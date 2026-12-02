@@ -2285,7 +2285,8 @@ repair_update_restart_auth() {
     if [ "${last_update_restart_route:-}" = resident ]; then
       # A resident Gateway finishes the core run before its watcher records plugin
       # maintenance; the plugin assertions below read that terminal result.
-      phase await-recovery-plugin-maintenance await_recovery_plugin_maintenance || return "$?"
+      phase await-recovery-plugin-maintenance await_update_plugin_maintenance \
+        "$ARTIFACT_ROOT/recovery-update.json" "$ARTIFACT_ROOT/recovery-plugin-status" "recovery update" || return "$?"
     fi
     if [ "$membership_mode" = absent ] && [ "${last_update_restart_route:-}" != resident ]; then
       phase recovery-membership-warning assert_managed_membership_warning || return "$?"
@@ -2303,21 +2304,22 @@ repair_update_restart_auth() {
   fi
 }
 
-await_recovery_plugin_maintenance() {
-  local status_json="$ARTIFACT_ROOT/recovery-plugin-status.json" state
+await_update_plugin_maintenance() {
+  local receipt="$1" status_path="$2" label="$3" state
+  local status_json="$status_path.json"
   local deadline=$((SECONDS + ${RECOVERY_PLUGIN_MAINTENANCE_TIMEOUT_SECONDS:-720}))
   while :; do
     state=pending
     if openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw update status --json \
-      >"$status_json" 2>"$ARTIFACT_ROOT/recovery-plugin-status.err"; then
-      state="$(node --input-type=module - "$ARTIFACT_ROOT/recovery-update.json" "$status_json" <<'NODE'
+      >"$status_json" 2>"$status_path.err"; then
+      state="$(node --input-type=module - "$receipt" "$status_json" "$label" <<'NODE'
 import fs from "node:fs";
 const read = (file) => {
   const text = fs.readFileSync(file, "utf8");
   return JSON.parse(text.slice(text.indexOf("{")));
 };
 const { runId } = read(process.argv[2]);
-if (!runId) throw new Error("recovery update receipt has no runId");
+if (!runId) throw new Error(process.argv[4] + " receipt has no runId");
 let status;
 try {
   status = read(process.argv[3]);
@@ -2328,7 +2330,7 @@ try {
 const step = status.lastRun?.runId === runId
   ? status.lastRun.steps?.find((entry) => entry.step === "plugins")
   : undefined;
-if (step?.detail) console.error(`recovery plugin maintenance: ${step.detail}`);
+if (step?.detail) console.error(process.argv[4] + " plugin maintenance: " + step.detail);
 process.stdout.write(step?.status === "completed" || step?.status === "failed" ? step.status : "pending");
 NODE
 )" || return "$?"
@@ -2336,12 +2338,12 @@ NODE
     case "$state" in
       completed) return 0 ;;
       failed)
-        echo "Resident plugin maintenance failed for the recovery update" >&2
+        echo "Resident plugin maintenance failed for the $label" >&2
         return 1
         ;;
     esac
     if [ "$SECONDS" -ge "$deadline" ]; then
-      echo "Resident plugin maintenance did not finish for the recovery update" >&2
+      echo "Resident plugin maintenance did not finish for the $label" >&2
       openclaw_e2e_print_log "$status_json" >&2
       return 1
     fi
@@ -3192,6 +3194,12 @@ if [ "$SCENARIO" = "legacy-operator-state" ] && [ "$UPDATE_RESTART_MODE" = "manu
 fi
 run_missing_load_path_fixture post-update
 if [ "$SCENARIO" = "legacy-operator-state" ]; then
+  if [ "$UPDATE_RESTART_MODE" = auto-auth ] && [ "$last_update_restart_route" = resident ]; then
+    # The update receipt only proves the new core is ready. The serving Gateway
+    # records configured external plugin installs from its post-ready watcher.
+    phase await-legacy-plugin-maintenance await_update_plugin_maintenance \
+      "$UPDATE_JSON" "$ARTIFACT_ROOT/legacy-plugin-status" "legacy operator update"
+  fi
   phase assert-formerly-bundled-plugin node scripts/e2e/lib/upgrade-survivor/assertions.mjs \
     assert-npm-plugin-install duckduckgo @openclaw/duckduckgo-plugin "$candidate_version" 1
   phase assert-formerly-bundled-plugin-config node scripts/e2e/lib/upgrade-survivor/assertions.mjs \
