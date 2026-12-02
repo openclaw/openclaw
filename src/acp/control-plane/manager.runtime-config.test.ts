@@ -73,6 +73,36 @@ describe("AcpSessionManager runtime config", () => {
     });
   });
 
+  it.each(["completed", "failed to close"])(
+    "cleans up a oneshot that %s without launching a replacement runtime",
+    async (finalization) => {
+      const f = fixture({ mode: "oneshot" });
+      const finalIds = { backendSessionId: "final-session", agentSessionId: "final-agent" };
+      f.getStatus.mockResolvedValue(finalIds);
+      if (finalization === "failed to close") {
+        f.close.mockRejectedValueOnce(new Error("record is read-only"));
+      }
+      await f.run();
+      // Reset and delete cancel first, then discard; the turn already evicted its handle.
+      await f.manager.cancelSession({ ...f.target, reason: "session-reset" });
+      await f.manager.closeSession({
+        ...f.target,
+        reason: "session-reset",
+        discardPersistentState: true,
+        requireAcpSession: false,
+        allowBackendUnavailable: true,
+      });
+      expect(f.ensureSession).toHaveBeenCalledOnce();
+      expect(f.cancel).not.toHaveBeenCalled();
+      expect(f.close).toHaveBeenLastCalledWith({
+        handle: expect.objectContaining(finalIds),
+        reason: "session-reset",
+        discardPersistentState: true,
+      });
+      expect(f.persisted.currentMeta.identity?.state).toBe("pending");
+    },
+  );
+
   it("continues after an optional timeout control rejection", async () => {
     const f = fixture({ agent: "opencode", runtimeOptions: { timeoutSeconds: 120 } });
     f.setConfigOption.mockImplementation(async (input) => {

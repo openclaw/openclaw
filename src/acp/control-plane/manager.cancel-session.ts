@@ -194,6 +194,11 @@ async function cancelIdleManagerSession(
       const resolvedMeta = requireReadySessionMeta(resolution);
       const { entry, constraint } = await readCurrentOwner(control);
       assertAdmission();
+      // A oneshot runtime lives only for its turn. With no cached handle there is nothing
+      // to cancel, and ensuring one would launch a replacement agent (#210850).
+      if (resolvedMeta.mode === "oneshot" && !params.runtimeHandles.get(target)) {
+        return;
+      }
       const ownerKey = resolveAcpSessionControlOwner(entry);
       const { runtime, handle } = await params.ensureRuntimeHandle({
         ...target,

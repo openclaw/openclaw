@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import path from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, expect, test, vi } from "vitest";
 import {
   awaitGateBeforeSettlement,
@@ -654,6 +655,57 @@ test("sessions.reset closes child ACP runtimes concurrently so stuck children do
     }
     await resetPromise.catch(() => {});
   }
+});
+
+test("sessions.reset bounds child ACP cleanup fan-out for a parent with many children", async () => {
+  installAcpRuntimeBackendWithFreshSession();
+  const children = Array.from({ length: 32 }, (_, index) => `acp-child-${index}`);
+  await seedMainSession(
+    Object.fromEntries(
+      children.map((child) => [
+        child,
+        sessionStoreEntry(`sess-${child}`, { spawnedBy: "agent:main:main" }),
+      ]),
+    ),
+  );
+  for (const sessionKey of ["main", ...children]) {
+    seedAcp(`agent:main:${sessionKey}`, { mode: "oneshot" });
+  }
+  // Hold every child cancellation until the cleanup has filled all of its slots.
+  let active = 0;
+  let peak = 0;
+  const releaseBatch: Array<() => void> = [];
+  acpManagerMocks.cancelSession.mockImplementation(async (...args: unknown[]) => {
+    if ((args[0] as { sessionKey?: string }).sessionKey === "agent:main:main") {
+      return;
+    }
+    active += 1;
+    peak = Math.max(peak, active);
+    const released = new Promise<void>((resolve) => {
+      releaseBatch.push(resolve);
+    });
+    if (active === 8) {
+      // Give an unbounded cleanup time to start more children before releasing.
+      for (let turn = 0; turn < 50; turn += 1) {
+        await nextTurn();
+      }
+      for (const release of releaseBatch.splice(0)) {
+        release();
+      }
+    }
+    await released;
+    active -= 1;
+  });
+  try {
+    expect((await resetMainSession()).ok).toBe(true);
+  } finally {
+    acpManagerMocks.cancelSession.mockImplementation(async () => {});
+    releaseBatch.forEach((release) => release());
+  }
+  expect(peak).toBe(8);
+  expect(closedAcpKeys()).toEqual(
+    expect.arrayContaining(children.map((child) => `agent:main:${child}`)),
+  );
 });
 
 test("sessions.reset directly unbinds thread bindings when hooks are unavailable", async () => {

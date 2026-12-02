@@ -15,7 +15,9 @@ import type { SessionAcpMeta } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logVerbose } from "../globals.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
 const ACP_RUNTIME_CLEANUP_TIMEOUT_MS = 15_000;
+const ACP_CHILD_CLEANUP_CONCURRENCY = 8;
 async function runAcpCleanupStep(
   op: () => Promise<void>,
 ): Promise<{ status: "ok" } | { status: "timeout" } | { status: "error"; error: unknown }> {
@@ -225,26 +227,27 @@ export async function closeChildAcpRuntimesForParent(params: {
   // Close only direct ACP-backed children of the session being mutated; the
   // parent itself is closed separately by the caller. Without this, child ACP
   // sessions spawned via sessions_spawn are orphaned on parent reset/delete.
-  // Close children concurrently so total latency is bounded by a single ACP
-  // cleanup timeout window rather than scaling with the number of stuck
-  // children; per-child failures are logged best-effort and never propagated,
-  // so a stuck child cannot block or fail the parent mutation.
+  // Close children concurrently so one stuck child cannot serialize cleanup; per-child
+  // failures are logged best-effort and never propagated, so a stuck child cannot block
+  // or fail the parent mutation. The cap keeps a parent with many children from starting
+  // every runtime operation at once (#210850); a stuck child frees its slot after one
+  // cleanup timeout.
   params.assertCurrent?.();
-  await Promise.allSettled(
-    children.map(({ sessionKey, agentId }) =>
-      closeAcpRuntimeForSession({
+  await runTasksWithConcurrency({
+    limit: ACP_CHILD_CLEANUP_CONCURRENCY,
+    tasks: children.map(({ sessionKey, agentId }) => async () => {
+      const childError = await closeAcpRuntimeForSession({
         cfg: params.cfg,
         sessionKey,
         agentId,
         reason: params.reason,
         assertCurrent: params.assertCurrent,
-      }).then((childError) => {
-        if (childError) {
-          logVerbose(`sessions.${params.reason}: child ACP cleanup incomplete for ${sessionKey}`);
-        }
-      }),
-    ),
-  );
+      });
+      if (childError) {
+        logVerbose(`sessions.${params.reason}: child ACP cleanup incomplete for ${sessionKey}`);
+      }
+    }),
+  });
   params.assertCurrent?.();
 }
 

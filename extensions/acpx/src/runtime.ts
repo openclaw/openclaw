@@ -1272,7 +1272,15 @@ export class AcpxRuntime implements CompleteAcpRuntime {
           throw error;
         });
         try {
-          if (intent === "prepare-fresh") {
+          if (
+            intent === "prepare-fresh" ||
+            // A oneshot handle this runtime did not ensure has no live agent. Discarding it
+            // through the backend would launch one only to close it, so reset it locally,
+            // which also closes a record left open by a failed finalization (#210850).
+            (input.discardPersistentState &&
+              !(input.handle as GenerationHandle)[acpxGenerationKey] &&
+              decodeAcpxRuntimeHandleState(input.handle.runtimeSessionName)?.mode === "oneshot")
+          ) {
             // Native reset retires local ownership without closing native history.
             await delegate.prepareFreshSession(toAcpxResourceInput(input));
           } else {

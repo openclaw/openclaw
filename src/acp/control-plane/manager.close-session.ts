@@ -2,11 +2,16 @@ import {
   identityHasStableSessionId,
   resolveSessionIdentityFromMeta,
 } from "@openclaw/acp-core/runtime/session-identity";
+import type { AcpRuntime, AcpRuntimeHandle } from "@openclaw/acp-core/runtime/types";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { toAcpRuntimeError } from "../runtime/errors.js";
 import { matchesAcpSessionControlBinding } from "../runtime/session-control-owner.js";
 import type { ManagerRuntimeHandleCache } from "./manager.runtime-handle-cache.js";
-import { isAcpOwnerRepairRequired } from "./manager.runtime-owner.js";
+import {
+  assertAcpRuntimeOwnerSupport,
+  isAcpOwnerRepairRequired,
+  persistedAcpRuntimeHandle,
+} from "./manager.runtime-owner.js";
 import {
   discardPersistedManagerRuntimeState,
   isRecoverableManagerAcpxExitError,
@@ -32,7 +37,7 @@ export async function runManagerCloseSession(params: {
   input: AcpCloseSessionInput;
   sessionKey: string;
   agentId: string;
-  deps: Pick<AcpSessionManagerDeps, "getRuntimeBackend">;
+  deps: Pick<AcpSessionManagerDeps, "getRuntimeBackend" | "requireRuntimeBackend">;
   runtimeHandles: ManagerRuntimeHandleCache;
   resolveSession: ResolveManagerSessionAsync;
   ensureRuntimeHandle: EnsureManagerRuntimeHandle;
@@ -102,15 +107,27 @@ export async function runManagerCloseSession(params: {
     params.runtimeHandles.clear(params);
   } else {
     try {
-      const { runtime: ensuredRuntime, handle } = await params.ensureRuntimeHandle({
-        assertActive: assertCurrent,
-        expectedControlBinding,
-        cfg: input.cfg,
-        sessionKey,
-        agentId,
-        meta,
-        isCurrentActor: params.isCurrentActor,
-      });
+      let ensuredRuntime: AcpRuntime;
+      let handle: AcpRuntimeHandle;
+      if (meta.mode === "oneshot" && !params.runtimeHandles.get(params)) {
+        // A finished oneshot has no live runtime. Close its persisted record directly:
+        // ensuring a handle would launch a replacement agent just to close it (#210850).
+        ensuredRuntime = params.deps.requireRuntimeBackend(
+          (meta.backend || input.cfg.acp?.backend || "").trim() || undefined,
+        ).runtime;
+        assertAcpRuntimeOwnerSupport(ensuredRuntime, params);
+        handle = persistedAcpRuntimeHandle(params, meta);
+      } else {
+        ({ runtime: ensuredRuntime, handle } = await params.ensureRuntimeHandle({
+          assertActive: assertCurrent,
+          expectedControlBinding,
+          cfg: input.cfg,
+          sessionKey,
+          agentId,
+          meta,
+          isCurrentActor: params.isCurrentActor,
+        }));
+      }
       assertCurrentAcpActor(params.isCurrentActor(), sessionKey);
       input.assertActive?.();
       if (expectedControlBinding) {

@@ -23,7 +23,7 @@ export const CODEX_ACP_WRAPPER_COMMAND = 'node "/tmp/openclaw/acpx/codex-acp-wra
 type RuntimeDelegate = {
   shutdown(): Promise<void>;
 } & Pick<AcpRuntime, "cancel" | "close" | "ensureSession"> &
-  Pick<UpstreamRuntime, "getCapabilities"> & {
+  Pick<UpstreamRuntime, "getCapabilities" | "prepareFreshSession"> & {
     [K in "startTurn" | "getStatus" | "setMode" | "setConfigOption"]-?: NonNullable<AcpRuntime[K]>;
   };
 

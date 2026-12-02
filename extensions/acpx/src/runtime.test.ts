@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { RequestedModelUnsupportedError } from "acpx/runtime";
+import { encodeAcpxRuntimeHandleState, RequestedModelUnsupportedError } from "acpx/runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -671,6 +671,49 @@ describe("AcpxRuntime fresh reset wrapper", () => {
     expect(leaseStore.store.markState.mock.calls).toEqual([
       ["current", "closing"],
       ["current", "closed"],
+    ]);
+  });
+
+  it.each([
+    ["resets a finished oneshot locally", true, false, "prepareFreshSession"],
+    [
+      "resets a oneshot left open by a failed finalization locally",
+      false,
+      false,
+      "prepareFreshSession",
+    ],
+    ["closes a live oneshot through the backend", false, true, "close"],
+  ] as const)("%s when its state is discarded", async (_name, closed, live, expected) => {
+    const { runtime, delegate } = makeRuntime(
+      sessionStore(savedSession({ acpxRecordId: "record-1", acpSessionId: "session-1", closed })),
+    );
+    const persistedHandle = {
+      ...testHandle,
+      acpxRecordId: "record-1",
+      runtimeSessionName: encodeAcpxRuntimeHandleState({
+        name: sessionKey,
+        agent: "codex",
+        cwd: "/tmp",
+        mode: "oneshot",
+        acpxRecordId: "record-1",
+      }),
+    };
+    vi.spyOn(delegate, "ensureSession").mockResolvedValue(persistedHandle);
+    const calls = {
+      prepareFreshSession: vi.spyOn(delegate, "prepareFreshSession").mockResolvedValue(undefined),
+      close: vi.spyOn(delegate, "close").mockResolvedValue(undefined),
+    };
+    await runtime.close({
+      // Only a handle this runtime ensured can have a live agent behind it.
+      handle: live
+        ? await runtime.ensureSession({ ...ensureInput, mode: "oneshot" })
+        : persistedHandle,
+      reason: "session-reset",
+      discardPersistentState: true,
+    });
+    // Discarding through the backend would launch the agent just to close it.
+    expect(Object.entries(calls).filter(([, call]) => call.mock.calls.length > 0)).toEqual([
+      [expected, calls[expected]],
     ]);
   });
 
