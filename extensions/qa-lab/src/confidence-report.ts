@@ -405,19 +405,18 @@ function evaluateTokenEfficiencySummary(
         : `token summary has no ${expectedTokenUsageSource ?? "usage"} rows`,
     };
   }
+  if (
+    payload.runtimeSelection !== "configured" &&
+    rows.some((row) => isRecord(row) && row.usageSource === "live-usage")
+  ) {
+    return { passed: false, details: "live token summary lacks configured runtime selection" };
+  }
   if (!expectedTokenUsageSource) {
     return base;
   }
   const mismatched = rows.filter(
     (row) => !isRecord(row) || row.usageSource !== expectedTokenUsageSource,
   );
-  if (
-    !mismatched.length &&
-    expectedTokenUsageSource === "live-usage" &&
-    payload.runtimeSelection !== "configured"
-  ) {
-    return { passed: false, details: "live token summary lacks configured runtime selection" };
-  }
   return {
     passed: mismatched.length === 0,
     details:

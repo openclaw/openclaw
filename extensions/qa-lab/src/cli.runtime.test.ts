@@ -878,9 +878,10 @@ describe("qa cli", () => {
     },
   );
 
-  it("keeps runtime-pair lane selection on flow scenarios and reports exclusions", async () => {
+  it("keeps benchmark lane selection on paired flow scenarios and reports exclusions", async () => {
     await runSuite({
-      runtimePair: "openclaw,codex",
+      runtimePair: " ",
+      tokenEfficiency: true,
       runtimePairLane: ["core"],
       parityPack: "agentic",
     });
@@ -894,6 +895,7 @@ describe("qa cli", () => {
     expect(scenarioIds).not.toContain("hosted-video-generation-providers-live");
     expectFields(mockFirstObjectArg(runQaSuite), {
       runtimePair: ["openclaw", "codex"],
+      runtimeSelection: "configured",
     });
     expectWriteContains(
       stderrWrite,

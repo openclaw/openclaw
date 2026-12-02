@@ -729,7 +729,7 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
     throw new Error("--token-efficiency requires a suite run, not a bootstrap preflight.");
   }
   const runtimePair = parseQaRuntimePair(
-    opts.runtimePair ?? (opts.tokenEfficiency ? "openclaw,codex" : undefined),
+    opts.runtimePair?.trim() || (opts.tokenEfficiency ? "openclaw,codex" : undefined),
   );
   const providerMode = normalizeQaProviderMode(opts.providerMode);
   const claudeCliAuthMode = parseQaCliBackendAuthMode(opts.cliAuthMode);

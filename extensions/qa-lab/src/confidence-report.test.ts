@@ -399,7 +399,7 @@ describe("qa confidence report", () => {
       "legacy",
       "evaluated",
       [{ usageSource: "live-usage" }],
-      "live-usage",
+      undefined,
       false,
       "live token summary lacks configured runtime selection",
     ],
