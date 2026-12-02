@@ -5,11 +5,7 @@ import {
 } from "../../app/command-client-presentation.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { createGatewayControlUiReloadOptions } from "../../app/gateway-control-ui-reload.ts";
-import {
-  autoPromptNotificationsOnSend,
-  hasActiveNotificationPromptGesture,
-  shouldAutoPromptNotificationsOnSend,
-} from "../../app/notifications-auto-prompt.ts";
+import { promptComposerNotifications } from "../../app/notifications-auto-prompt.ts";
 import { loadLocalUserIdentity, loadSettings, patchSettings } from "../../app/settings.ts";
 import { retryStaleChunkReloadWhenReachable } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
@@ -343,21 +339,23 @@ export function createPageState(
     const isCommand =
       parseSlashCommand(message) !== null ||
       (isChatStopCommand(message) && hasAbortableSessionRun(state));
-    if (
-      shouldAutoPromptNotificationsOnSend({
+    const onOutboxAdmitted = promptComposerNotifications(
+      context,
+      {
         connected: state.connected,
-        directComposerSend:
-          messageOverride === undefined &&
-          options === undefined &&
-          hasActiveNotificationPromptGesture(),
+        directComposerSend: messageOverride === undefined && options === undefined,
         message,
         hasAttachments: state.chatAttachments.length > 0,
         isCommand,
-      })
-    ) {
-      autoPromptNotificationsOnSend(context);
-    }
-    return handleSendChat(state, messageOverride, options, submissionAction);
+      },
+      true,
+    );
+    return handleSendChat(
+      state,
+      messageOverride,
+      onOutboxAdmitted ? { onOutboxAdmitted } : options,
+      submissionAction,
+    );
   };
   state.handleAbortChat = (options) => handleAbortChat(state, options);
   state.removeQueuedMessage = (id, source = "remove") => {

@@ -149,6 +149,7 @@ public final class OpenClawChatViewModel {
     var sessionPullRequests: (key: String, snapshot: OpenClawSessionPullRequestSnapshot)?
     var activityChildren = ChatActivityChildren()
     var goalActivity = ChatGoalActivity()
+    let sessionPresence = ChatSessionPresence()
     @ObservationIgnored var pullRequestWatch = ChatPullRequestWatch()
     var progressCardStoreAvailable: Bool?
     var progressCardRefreshAvailable = false
@@ -717,6 +718,7 @@ public final class OpenClawChatViewModel {
         self.sidebarData?.invalidate(clear: true)
         let transport = self.transport
         Task { await transport.releaseActiveSessionSubscription() }
+        self.retireSessionPresence()
         self.sourcePreviewState.invalidate()
         self.endPendingToolActivities()
         self.eventTask?.cancel()
