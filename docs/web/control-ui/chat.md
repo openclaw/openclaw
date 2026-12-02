@@ -643,7 +643,7 @@ Select **+** beside the chat composer to open attachments and session capabiliti
 - **Web search** enables or disables managed web search plus native OpenAI and Codex search for this session.
 - **Plugins → Manage plugins** opens the Plugins page.
 
-These controls are sparse session overrides, like the model and thinking settings in the chat header. A capability with no override inherits the current agent or global configuration, and OpenClaw applies the resolved values when the next run materializes its tools and skills. When overrides are set, open **+** and select **Reset** at the bottom of the menu to clear all capability overrides for this session and return to inherited settings.
+These controls are sparse session overrides, like the model and thinking settings in the chat header. A capability with no override inherits the current agent or global configuration, and OpenClaw applies the resolved values when the next run materializes its tools and skills. When you customize a tool setting, open **+ → Tools for this session** to see your saved choices. Select **Restore tool defaults** to clear them all for this session.
 
 When `tools.web.search.enabled` is `false`, **Web search** stays off in Chat and New session. The disabled control explains the global setting. If a session has an older enable override, selecting the control clears that override while search stays off. An explicit session disable remains saved.
 
