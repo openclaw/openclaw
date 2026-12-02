@@ -67,6 +67,17 @@ describe("convertMarkdownTables", () => {
     expect(styles).toEqual([{ style: "bold", start: 0, end: visible.length }]);
   });
 
+  it("keeps a trailing backslash inside the bold row label", () => {
+    const rendered = convertMarkdownTables(
+      "| Путь | Тип |\n| --- | --- |\n| C:\\Temp\\ | Файлы |",
+      "bullets",
+    );
+    const html = toHtml(rendered);
+
+    expect(html.match(/<strong>.*?<\/strong>/gu)).toEqual(["<strong>C:\\Temp\\</strong>"]);
+    expect(html).toContain("• Тип: Файлы");
+  });
+
   it("preserves neighboring emphasis, code, escaped stars, and reference keys in a bold label", () => {
     const references = "\n\n[a**b**]: https://example.org/guide";
     const input =

@@ -296,6 +296,11 @@ export function convertMarkdownTables(markdown: string, mode: MarkdownTableMode)
         (cell, rowLabel) => {
           let value = cell.markdown ?? cell.text;
           if (rowLabel) {
+            // Preserve a literal trailing backslash before adding the closing bold marker.
+            const trailingBackslashes = /\\+$/u.exec(value)?.[0].length ?? 0;
+            if (trailingBackslashes % 2 !== 0) {
+              value += "\\";
+            }
             // Adding the outer bold markers changes how adjacent star runs parse.
             if (value.includes("**")) {
               const parser = (rowLabelParser ??= makeRowLabelParser());
