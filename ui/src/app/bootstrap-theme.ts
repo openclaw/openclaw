@@ -69,9 +69,8 @@ function applyThemePresentation(settings: UiPreferences, catalogTheme?: CatalogT
     for (const [key, value] of Object.entries(native.variables)) {
       root.style.setProperty(key, value);
     }
-  } else {
-    applyControlUiAccent(settings.accent);
   }
+  applyControlUiAccent(settings.accent);
   // Custom palette CSS can change while the theme ID and inline styles stay the same.
   syncControlUiSystemChrome(true);
 }

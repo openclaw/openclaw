@@ -180,7 +180,7 @@ suite.define(() => {
           await expect.poll(appearance).toMatchObject({
             mode: device.mode,
             theme: device.mode,
-            background: device.mode === "dark" ? "#0b0c11" : "#f6f7f9",
+            background: device.mode === "dark" ? "#1b1b1a" : "#f7f6f5",
           });
           expect((await appearance()).font).not.toContain("Lora");
           expect(await page.evaluate(() => window.nativeAppearanceFrames)).toEqual([device.mode]);
