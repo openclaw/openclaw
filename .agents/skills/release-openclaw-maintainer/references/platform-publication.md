@@ -207,10 +207,10 @@ workflow and publisher code require release-manager review.
 
 Land packaging's `request_store_publication` input and completion adapter before
 this core caller; an older packaging workflow rejects the new input. Enable only
-after [packaging beta support](https://github.com/openclaw/openclaw-windows-packaging/pull/246),
-[current-attempt Store artifacts](https://github.com/openclaw/openclaw-windows-packaging/pull/247),
-[packaging's request-only cutover](https://github.com/openclaw/openclaw-windows-packaging/pull/212),
-and the [central publisher](https://github.com/openclaw/releases/pull/48) plus its
+after packaging beta support,
+current-attempt Store artifacts,
+packaging's request-only cutover,
+and the central publisher plus its
 administrative setup are ready. Configure central
 protection and exclusive Store federation and revoke the old repository's Store
 federation. Cut updated protected release tooling for both core release entry

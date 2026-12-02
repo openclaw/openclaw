@@ -6,11 +6,11 @@ runner before applying provider-specific guidance. The
 owns Boat's rollout, physical labels, and hosted fallbacks. Boat uses the hybrid
 logical plan; a logical Blacksmith label alone does not identify the actual VM.
 
-The [owner rollout](https://github.com/openclaw/openclaw/pull/198149) admits only
+The CI workflow admits only
 the documented human source authors and starters on same-repository first
 attempts. Boat's public-user allowlist is a separate provider check; allowing a
 bot there does not admit bot-started ordinary CI through the workflow.
-[Fork PRs use GitHub-hosted runners](https://github.com/openclaw/openclaw/pull/198140),
+Fork PRs use GitHub-hosted runners,
 including first attempts without repository variables. Preserve their coverage.
 The Blacksmith measurements in this skill apply when a job actually selects Blacksmith.
 

@@ -79,8 +79,7 @@ or clone/import/plugin inventory reveals any absolute plugin install or source
 path outside the target environment, do not build, upgrade, or start the
 candidate. Do not normalize or copy the path manually. State that OCM isolation
 could not be proven and offer the tester the mode choice again, including the
-explicit in-place lane. This protects against the unresolved source-state escape
-tracked in `openclaw/ocm#98`.
+explicit in-place lane. A copied setup can still affect source state.
 
 Before activating copied channel credentials, obtain explicit per-task
 approval to stop their current owner unless already authorized. Stop that owner

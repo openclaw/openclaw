@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Keep this file under 20,000 characters, the size OpenClaw loads whole. Put long rules in the owning guide and leave a one-line pointer here. A new rule cites an incident; see [instruction rules](.agents/skills/openclaw-writing/references/agent-instructions.md#instruction-rules).
+Keep this file under 20,000 characters, the size OpenClaw loads whole. Put long rules in their guide; link it here. Cite a new rule’s motivating PR, issue or commit in the PR body, not the rule; see [instruction rules](.agents/skills/openclaw-writing/references/agent-instructions.md#instruction-rules).
 
 ## Decide authority once
 
@@ -8,7 +8,7 @@ Keep this file under 20,000 characters, the size OpenClaw loads whole. Put long 
 
 - Without explicit maintainer buy-in, never add: role, owner, scope, source or policy re-reads after start; `assertCurrent()`-style re-checks; revocation generations; tool-time owner checks (`senderIsOwner`, `ownerAllowFrom`, socket scopes); refusal text outside `src/gateway/operator-refusal.ts`.
 - Allowed after start: data fences (revision, `expectedHead`, `requestId`, CAS) and the run's abort signal. Check authority one time, when work starts. A writer that removes a named person's access stops the work that person started. All other changes apply to the next request.
-- Why: a person got different answers by entry or timing (#203464, #206665).
+- Why: a person got different answers by entry or timing.
 - Details, new permissions, lint: [Gateway admission](src/gateway/AGENTS.md#operator-admission).
 
 ## Choose good compromises
