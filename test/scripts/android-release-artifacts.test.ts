@@ -106,7 +106,7 @@ it.each(["third-party", "all", "store"])("plans the signed archive outputs for %
   );
 });
 
-it("validates merged store manifests through the release validator CLI", () => {
+it("validates merged manifests and final store bundles through the release validator CLIs", () => {
   const result = spawnSync(
     "python3",
     [
@@ -116,7 +116,7 @@ it("validates merged store manifests through the release validator CLI", () => {
       "-s",
       "apps/android/scripts",
       "-p",
-      "test_validate_store_manifest.py",
+      "test_validate_store*.py",
       "-v",
     ],
     { encoding: "utf8" },

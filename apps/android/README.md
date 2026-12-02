@@ -629,7 +629,8 @@ Reference links:
 
 The signed archive tasks `:app:bundlePlayRelease` and `:wear:bundleRelease`
 validate AGP's merged release manifest, including library contributions, before
-returning an AAB to the archive/upload caller. The gate rejects sideload-only
+returning an AAB to the archive/upload caller. The gate enforces OpenClaw's
+store-flavor policy by rejecting
 SMS, Call Log, photo-library, background-location, broad storage/package access,
 package-install permissions, and accessibility services (even disabled ones).
 `thirdParty` and debug builds are not gated; their declared capabilities are
@@ -650,15 +651,40 @@ cd apps/android
   :app:validatePlayReleaseStoreManifest :wear:validateReleaseStoreManifest
 ```
 
-This validates merged manifests, not the final AAB's protobuf manifest, delivered
-splits, ELF alignment, or native runtime behavior. It does not certify Play
-Console declarations or policy approval. Before qualifying native dependencies
-for [16 KB page sizes](https://developer.android.com/guide/practices/page-sizes),
-inspect the release AAB's native libraries, check their ELF load alignment,
+The merged-manifest task alone is not final-artifact qualification. The archive
+owner (`apps/android/scripts/build-release-artifacts.ts`, also called by Fastlane)
+additionally validates each final Play/Wear AAB before copying it to release
+outputs and writing its checksum. This gate requires Java, Python 3, and
+`BUNDLETOOL_JAR` pointing to a release-owner-provisioned
+[bundletool JAR](https://github.com/google/bundletool). No tool is downloaded by
+the archive script. The release runner must provision and qualify that tool;
+missing configuration fails the store archive before Gradle starts. Third-party
+APK builds do not require bundletool and keep their existing capabilities.
+
+To inspect an already-built bundle without signing or uploading:
+
+```bash
+BUNDLETOOL_JAR=/path/to/bundletool.jar python3 apps/android/scripts/validate-store-bundle.py \
+  --bundle /path/to/phone-release.aab --form-factor phone
+# Use --form-factor wear for the Wear bundle.
+```
+
+The gate runs `bundletool validate`, dumps every module's final protobuf manifest
+through bundletool, and applies the same store policy (the base must declare the
+target SDK; feature modules may inherit it). It inventories packaged `.so` files,
+checks 64-bit ARM/x86 ELF load-segment alignment for 16 KB pages, and checks the
+bundle's requested APK page alignment when uncompressed libraries are enabled.
+32-bit libraries are inventoried but not 16 KB qualified. A bundle with no native
+libraries reports that explicitly. It does not check AAB ZIP offsets as though
+they were delivered APK offsets.
+
+These are static prerequisites, not Play Console approval or native runtime
+proof. Before qualifying dependencies for
+[16 KB page sizes](https://developer.android.com/guide/practices/page-sizes),
 generate/install the actual delivered APKs, run `zipalign -c -P 16 -v 4` on them,
-and exercise the release app on a 16 KB device/emulator. The existing signature
-and checksum checks do not prove those conditions. Keep this artifact/runtime
-qualification separate from the Debug release E2E gate below.
+and exercise voice and other native-library paths on a 16 KB device/emulator.
+Record the signed AAB hash, bundletool version, delivered APKs and device proof.
+Keep artifact/runtime qualification separate from the Debug release E2E gate below.
 
 ## Release validation
 

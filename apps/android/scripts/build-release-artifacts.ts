@@ -407,6 +407,12 @@ function main() {
     return;
   }
 
+  if (
+    artifacts.some((artifact) => artifact.kind === "aab") &&
+    (!process.env.BUNDLETOOL_JAR || !existsSync(process.env.BUNDLETOOL_JAR))
+  ) {
+    throw new Error("Set BUNDLETOOL_JAR to a release-owner-provisioned bundletool JAR");
+  }
   verifyAndroidReleaseSource(buildMetadata.commit);
   mkdirSync(releaseOutputDir, { recursive: true });
   execFileSync(
@@ -429,6 +435,19 @@ function main() {
 
     if (!existsSync(artifact.sourcePath)) {
       throw new Error(`Signed release artifact missing at ${artifact.sourcePath}`);
+    }
+    if (artifact.kind === "aab") {
+      execFileSync(
+        "python3",
+        [
+          join(scriptDir, "validate-store-bundle.py"),
+          "--bundle",
+          artifact.sourcePath,
+          "--form-factor",
+          artifact.flavorName === "wear" ? "wear" : "phone",
+        ],
+        { stdio: "inherit" },
+      );
     }
     copyFileSync(artifact.sourcePath, outputPath);
     verifyArtifactSignature(artifact.kind, outputPath, expectedCertificateSha256);
