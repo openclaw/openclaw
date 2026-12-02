@@ -29,31 +29,31 @@ Prefer the native route unless you explicitly need ACP/acpx behavior.
 
 Built-in acpx harness aliases (from the pinned `acpx` dependency):
 
-| Alias         | Wraps                                                                                                                  |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `antigravity` | [Google Antigravity CLI](https://antigravity.google/docs/cli/install/) (`agy acp`; falls back to `agy_acp_server.par`) |
-| `claude`      | [Claude Code](https://claude.ai/code)                                                                                  |
-| `codex`       | [Codex CLI](https://developers.openai.com/codex/cli)                                                                   |
-| `copilot`     | [GitHub Copilot CLI](https://docs.github.com/en/copilot/concepts/agents/copilot-cli/about-copilot-cli)                 |
-| `cursor`      | [Cursor CLI](https://cursor.com/docs/cli/acp) (`cursor-agent acp`)                                                     |
-| `droid`       | [Factory Droid](https://www.factory.ai)                                                                                |
-| `fast-agent`  | [fast-agent](https://fast-agent.ai)                                                                                    |
-| `gemini`      | [Gemini CLI](https://github.com/google-gemini/gemini-cli)                                                              |
-| `grok-build`  | [Grok Build](https://docs.x.ai/build/overview) (`grok agent stdio`)                                                    |
-| `iflow`       | [iFlow CLI](https://github.com/iflow-ai/iflow-cli)                                                                     |
-| `kilocode`    | [Kilocode](https://kilocode.ai)                                                                                        |
-| `kimi`        | [Kimi CLI](https://github.com/MoonshotAI/kimi-cli)                                                                     |
-| `kiro`        | [Kiro CLI](https://kiro.dev)                                                                                           |
-| `mcode`       | MiniMax Code (`mcode acp`; install and authenticate its CLI on the Gateway host)                                       |
-| `mux`         | [Mux](https://mux.coder.com)                                                                                           |
-| `opencode`    | [OpenCode](https://opencode.ai)                                                                                        |
-| `openclaw`    | OpenClaw ACP bridge (native `openclaw acp`)                                                                            |
-| `pi`          | [Pi Coding Agent](https://github.com/earendil-works/pi)                                                                |
-| `pool`        | Pool (`pool acp`)                                                                                                      |
-| `qoder`       | [Qoder CLI](https://docs.qoder.com/cli/acp)                                                                            |
-| `qwen`        | [Qwen Code](https://github.com/QwenLM/qwen-code)                                                                       |
-| `trae`        | [Trae CLI](https://docs.trae.cn/cli)                                                                                   |
-| `zeroclaw`    | ZeroClaw (`zeroclaw acp`)                                                                                              |
+| Alias         | Wraps                                                                                                                    |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `antigravity` | [Google Antigravity CLI](https://antigravity.google/docs/cli/install/) (`agy acp`), or an installed `agy_acp_server.par` |
+| `claude`      | [Claude Code](https://claude.ai/code)                                                                                    |
+| `codex`       | [Codex CLI](https://developers.openai.com/codex/cli)                                                                     |
+| `copilot`     | [GitHub Copilot CLI](https://docs.github.com/en/copilot/concepts/agents/copilot-cli/about-copilot-cli)                   |
+| `cursor`      | [Cursor CLI](https://cursor.com/docs/cli/acp) (`cursor-agent acp`)                                                       |
+| `droid`       | [Factory Droid](https://www.factory.ai)                                                                                  |
+| `fast-agent`  | [fast-agent](https://fast-agent.ai)                                                                                      |
+| `gemini`      | [Gemini CLI](https://github.com/google-gemini/gemini-cli)                                                                |
+| `grok-build`  | [Grok Build](https://docs.x.ai/build/overview) (`grok agent stdio`)                                                      |
+| `iflow`       | [iFlow CLI](https://github.com/iflow-ai/iflow-cli)                                                                       |
+| `kilocode`    | [Kilocode](https://kilocode.ai)                                                                                          |
+| `kimi`        | [Kimi CLI](https://github.com/MoonshotAI/kimi-cli)                                                                       |
+| `kiro`        | [Kiro CLI](https://kiro.dev)                                                                                             |
+| `mcode`       | MiniMax Code (`mcode acp`; install and authenticate its CLI on the Gateway host)                                         |
+| `mux`         | [Mux](https://mux.coder.com)                                                                                             |
+| `opencode`    | [OpenCode](https://opencode.ai)                                                                                          |
+| `openclaw`    | OpenClaw ACP bridge (native `openclaw acp`)                                                                              |
+| `pi`          | [Pi Coding Agent](https://github.com/earendil-works/pi)                                                                  |
+| `pool`        | Pool (`pool acp`)                                                                                                        |
+| `qoder`       | [Qoder CLI](https://docs.qoder.com/cli/acp)                                                                              |
+| `qwen`        | [Qwen Code](https://github.com/QwenLM/qwen-code)                                                                         |
+| `trae`        | [Trae CLI](https://docs.trae.cn/cli)                                                                                     |
+| `zeroclaw`    | ZeroClaw (`zeroclaw acp`)                                                                                                |
 
 `factory-droid` and `factorydroid` also resolve to the built-in `droid` adapter.
 
@@ -190,10 +190,11 @@ report **Checking native agent** without requiring an OpenClaw API key. If
 availability is unconfirmed, check the native app on the Gateway host and run
 `/models` again.
 
-### Registry runtime fallback
+### Registry runtime
 
-Without the CLI, OpenClaw falls back to Antigravity's standalone ACP runtime
-from the
+An installed standalone ACP runtime keeps priority over the CLI, so a working
+setup does not change. To move to the CLI, remove `agy_acp_server.par` from the
+Gateway account's `PATH`. The runtime comes from the
 [ACP registry entry](https://github.com/agentclientprotocol/registry/blob/main/antigravity-acp/agent.json).
 Keep `agy_acp_server.par` (`agy_acp_server.exe` on Windows) and its
 `localharness_external` helper in one directory on `PATH` for the OS account

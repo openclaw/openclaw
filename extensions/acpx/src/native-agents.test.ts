@@ -46,14 +46,16 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
-  "keeps the registry runtime detection without the CLI",
+  "keeps an installed registry runtime, with or without the CLI",
   () => {
-    hostPath({ "agy_acp_server.par": "process.exit(0);" });
-
-    expect(resolveAcpxPluginConfig({ rawConfig: {} }).agents).toStrictEqual({});
-    const [agent] = listAcpxNativeAgents({}, antigravity);
-    expect(agent).toMatchObject({ installation: "installed" });
-    expect(agent).not.toHaveProperty("signInCommand");
+    const registryRuntime: Record<string, string> = { "agy_acp_server.par": "process.exit(0);" };
+    for (const files of [registryRuntime, { ...registryRuntime, agy: agyBody }]) {
+      hostPath(files);
+      expect(resolveAcpxPluginConfig({ rawConfig: {} }).agents).toStrictEqual({});
+      const [agent] = listAcpxNativeAgents({}, antigravity);
+      expect(agent).toMatchObject({ installation: "installed" });
+      expect(agent).not.toHaveProperty("signInCommand");
+    }
 
     hostPath({});
     expect(listAcpxNativeAgents({}, antigravity)).toEqual([

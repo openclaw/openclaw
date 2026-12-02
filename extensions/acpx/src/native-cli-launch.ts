@@ -8,18 +8,19 @@ type NativeCliLaunch = {
 };
 
 // Antigravity CLI 1.5+ serves ACP itself (`agy acp`) with the CLI's own sign-in, so it
-// needs no separate registry runtime, harness helper, or settings file. Like every other
-// native agent, presence on PATH selects it; ACP discovery reports a CLI that cannot serve.
+// needs no separate registry runtime, harness helper, or settings file. Presence on PATH
+// selects it, like every other native agent, unless the agent's own registry launch is
+// already installed: an existing standalone runtime keeps its separate sign-in.
 const NATIVE_CLI_LAUNCHES: Partial<Record<AcpxNativeAgentId, NativeCliLaunch>> = {
   antigravity: { argv: ["agy", "acp"], signInArgs: ["--login"] },
 };
 
-/** Resolves a native agent's own CLI launch when the CLI is on PATH. */
+/** Resolves a native agent's own CLI launch when the CLI is on PATH and the registry launch is not. */
 export function resolveNativeCliLaunch(
   agentId: string,
 ): { argv: string[]; signInCommand: string[] } | undefined {
   const launch = NATIVE_CLI_LAUNCHES[agentId as AcpxNativeAgentId];
-  if (!launch) {
+  if (!launch || createAgentRegistry().inspect(agentId)?.launch.kind === "installed") {
     return undefined;
   }
   const inspected = createAgentRegistry({ overrides: { [agentId]: [...launch.argv] } }).inspect(
