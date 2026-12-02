@@ -189,6 +189,12 @@ $7.50 output (thinking tokens included), and $0.075 cached input. See
 [Google's model documentation](https://ai.google.dev/gemini-api/docs/models/gemini-4-hydrogen)
 and [pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-4-hydrogen).
 
+With a Gemini API key, the catalog prices `google/gemini-4-neon` at $3 input,
+$15 output, and $0.15 cached input per million tokens, and
+`google/gemini-4-carbon` at $4 input, $20 output, and $0.20 cached input
+([pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-4-neon)). On the
+Google AI Ultra plan, their requests cost $0 in usage reports.
+
 The bundled catalog also includes the stable `google/gemini-3.8-flash`, with a
 1,048,576-token context window and up to 65,536 output tokens. The built-in
 `gemini-flash` alias selects this model; `gemini-flash-lite` selects
