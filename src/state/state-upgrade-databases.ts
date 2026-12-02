@@ -22,7 +22,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { readEngineAnchorIdentity } from "../infra/database-engine/physical-store-inspection.js";
 import { hasErrnoCode } from "../infra/errno.js";
-import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { listLegacyPairingStoreFiles } from "../infra/pairing-files.js";
 import { retainSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
@@ -82,12 +81,10 @@ import {
 } from "./openclaw-schema-versions.js";
 import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
-import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import {
-  readStateSchemaContentVersionRow,
+  readStateSchemaVersionMetadata,
   readStateSchemaMinReader,
 } from "./openclaw-state-db-schema-version.js";
-import type { DB } from "./openclaw-state-db.generated.js";
 import { resolveOpenClawRegisteredAgentDatabasePath } from "./openclaw-state-db.paths.js";
 
 export type DatabaseTarget = {
@@ -106,16 +103,22 @@ export type StateUpgradeInventory = {
   stateAppVersion?: string;
 };
 
-function readVersion(db: DatabaseSync, kind: DatabaseTarget["kind"]): number {
+function readVersion(
+  db: DatabaseSync,
+  kind: DatabaseTarget["kind"],
+): { version: number; appVersion?: string } {
   const user = readSqliteUserVersion(db);
   if (kind !== "state") {
-    return user;
+    return { version: user };
   }
   try {
-    const row = readStateSchemaContentVersionRow(db);
-    return Math.max(user, Number(row?.value_json ?? 0) || 0);
+    const row = readStateSchemaVersionMetadata(db);
+    return {
+      version: Math.max(user, Number(row?.value_json ?? 0) || 0),
+      appVersion: row?.app_version ?? undefined,
+    };
   } catch {
-    return user;
+    return { version: user };
   }
 }
 
@@ -151,9 +154,10 @@ export async function discoverDatabases(
     }
     const inspect = (readable: string) => {
       using db = openNodeSqliteDatabase(readable, { readOnly: true });
+      const version = readVersion(db, kind);
       return {
         engine: readEngineAnchorIdentity(db, pathname).engine,
-        version: readVersion(db, kind),
+        version: version.version,
         minReader:
           kind === "state"
             ? readStateSchemaMinReader(db)
@@ -161,15 +165,7 @@ export async function discoverDatabases(
         state:
           kind === "state"
             ? {
-                appVersion: tableExists(db, "schema_meta")
-                  ? (executeSqliteQueryTakeFirstSync(
-                      db,
-                      getNodeSqliteKysely<Pick<DB, "schema_meta">>(db)
-                        .selectFrom("schema_meta")
-                        .select("app_version")
-                        .where("meta_key", "=", "primary"),
-                    )?.app_version ?? undefined)
-                  : undefined,
+                appVersion: version.appVersion,
                 metadataRows: readPluginMetadataStateRowsInDatabase(db, [
                   "plugins.installedIndex",
                   "plugins.bundledDiscovery",

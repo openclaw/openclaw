@@ -39,17 +39,40 @@ export function requireStatePostgresPhysicalFacts(database: EngineConnection) {
   return facts;
 }
 
-type StateSchemaVersionDatabase = Pick<DB, "config_machine_state">;
+type StateSchemaVersionDatabase = Pick<DB, "config_machine_state" | "schema_meta">;
+type StateSchemaVersionMetadataRow = {
+  state_key?: string | null;
+  value_json?: string | null;
+  min_reader?: unknown;
+  app_version?: string | null;
+};
 export type StateSchemaContentVersionRowReader = (
   db: EngineConnection,
-) => { value_json: string | null; min_reader?: unknown } | undefined;
+) => { value_json?: string | null; min_reader?: unknown } | undefined;
 const contentVersionQuery = createSqliteQueryCache((db) =>
-  prepareSqliteQuerySync<void, DB["config_machine_state"] & { min_reader?: unknown }>(db, () =>
-    getNodeSqliteKysely<StateSchemaVersionDatabase>(db)
+  prepareSqliteQuerySync<void, StateSchemaVersionMetadataRow>(db, () => {
+    const query = getNodeSqliteKysely<StateSchemaVersionDatabase>(db);
+    const writer = query
+      .selectFrom("schema_meta")
+      .select("app_version")
+      .where("meta_key", "=", "primary")
+      .as("writer");
+    if (!tableExists(db, "config_machine_state")) {
+      return query.selectFrom(writer).selectAll();
+    }
+    const content = query
       .selectFrom("config_machine_state")
       .selectAll()
-      .where("state_key", "=", CONTENT_VERSION_KEY),
-  ),
+      .where("state_key", "=", CONTENT_VERSION_KEY)
+      .as("content");
+    return tableExists(db, "schema_meta")
+      ? query
+          .selectFrom(content)
+          .fullJoin(writer, (join) => join.onTrue())
+          .selectAll("content")
+          .select("writer.app_version")
+      : query.selectFrom(content).selectAll();
+  }),
 );
 
 /** Content and its marker commit together, even while older readers retain their version floor. */
@@ -122,6 +145,12 @@ function readStateSchemaVersionFacts(
 }
 
 export function readStateSchemaContentVersionRow(db: EngineConnection) {
+  const row = readStateSchemaVersionMetadata(db);
+  return row?.state_key === CONTENT_VERSION_KEY ? row : undefined;
+}
+
+/** Read content version and the previous writer together, even without a content marker. */
+export function readStateSchemaVersionMetadata(db: EngineConnection) {
   return contentVersionQuery(db)().rows[0];
 }
 
