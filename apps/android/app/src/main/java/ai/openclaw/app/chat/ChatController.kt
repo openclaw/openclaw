@@ -4736,19 +4736,39 @@ class ChatController internal constructor(
           try {
             history =
               try {
+                // A rejected hint stays spent even if cursor recovery reopens the tail.
+                var canStartRange = true
+                var nextRangeCursor: String? = null
+
                 suspend fun readHistory(
                   cursor: String?,
                   limit: Int? = null,
                   directional: Boolean = false,
-                  messageId: String? = null,
+                  boundaryId: String? = null,
                 ): ChatHistory {
+                  val useRange = cursor != null && boundaryId != null && limit != CHAT_HISTORY_MAX_ENTRIES && (canStartRange || cursor == nextRangeCursor)
+                  if (useRange) {
+                    canStartRange = false
+                    nextRangeCursor = null
+                  }
                   val historyParams =
                     sessionRequestParams(sessionKey, requestAgentId) {
                       cursor?.let { put("cursor", JsonPrimitive(it)) }
-                      limit?.let { put("limit", JsonPrimitive(it)) }
-                      messageId?.let {
-                        put("messageId", JsonPrimitive(it))
-                        put("sessionId", JsonPrimitive(checkNotNull(window?.history?.sessionId)))
+                      if (useRange) {
+                        put("limit", JsonPrimitive(CHAT_HISTORY_MAX_ENTRIES))
+                        put(
+                          "restoreRange",
+                          buildJsonObject {
+                            put("startMessageId", JsonPrimitive(boundaryId))
+                            put("fallbackLimit", JsonPrimitive(checkNotNull(limit)))
+                          },
+                        )
+                      } else {
+                        limit?.let { put("limit", JsonPrimitive(it)) }
+                        if (cursor == null && boundaryId != null) {
+                          put("messageId", JsonPrimitive(boundaryId))
+                          put("sessionId", JsonPrimitive(checkNotNull(window?.history?.sessionId)))
+                        }
                       }
                     }.toString()
                   val historyJson =
@@ -4763,7 +4783,9 @@ class ChatController internal constructor(
                         }
                       }
                     }
-                  return parseHistory(historyJson, sessionKey, if (directional) emptyList() else _messages.value, window?.history.takeIf { cursor != null && !directional }, directional = directional)
+                  val page = parseHistory(historyJson, sessionKey, if (directional) emptyList() else _messages.value, window?.history.takeIf { cursor != null && !directional }, directional = directional)
+                  if (useRange && page.restoreRangeContinues) nextRangeCursor = page.olderCursor
+                  return page
                 }
                 // Only advertised cursors opt into incremental reads. Invalid
                 // replies never publish or advance the last accepted cursor.
@@ -4775,8 +4797,8 @@ class ChatController internal constructor(
                   restore: ChatHistory?,
                 ): ChatHistory {
                   if (restore == null) return page
-                  return refreshLoadedHistory(restore, page) { pageCursor, count, messageId ->
-                    readHistory(pageCursor, count, directional = true, messageId = messageId)
+                  return refreshLoadedHistory(restore, page) { pageCursor, count, boundaryId ->
+                    readHistory(pageCursor, count, directional = true, boundaryId = boundaryId)
                   }
                 }
                 // Fresh and reconnected chats still request the normal tail.
@@ -8053,7 +8075,7 @@ class ChatController internal constructor(
   private suspend fun refreshLoadedHistory(
     previous: ChatHistory,
     tail: ChatHistory,
-    readPage: suspend (cursor: String?, count: Int, messageId: String?) -> ChatHistory,
+    readPage: suspend (cursor: String?, count: Int, boundaryId: String?) -> ChatHistory,
   ): ChatHistory {
     if (tail.sessionId == null || tail.sessionId != previous.sessionId || (tail.olderCursor == null && !previous.loadedOlder)) return tail
     val oldest = previous.oldestPagingRow() ?: return tail
@@ -8125,21 +8147,31 @@ class ChatController internal constructor(
     // Hidden rows before the first visible message still require current exhaustion evidence.
     val floor = if (throughBeginning) 0L else target?.rawSeq ?: 0L
     var remaining = if (positioned) boundary.rawSeq - floor else firstOverlap.toLong()
+    // Only the Gateway can measure the fresh merged distance after native notes move or disappear.
+    val rangeStartId =
+      if (positioned && !throughBeginning && gatewayAdvertisesCapability("chat-history-range-restore-v1") == true) {
+        val firstImport = previous.messages.subList(0, firstOverlap).indexOfFirst { it.displayPosition == null }
+        oldestId?.takeIf { it.length <= 1024 && firstImport >= 0 && firstOverlap - firstImport > remaining }
+      } else {
+        null
+      }
     val pages = mutableListOf<List<ChatMessage>>()
     var page = tail
     while (throughBeginning || remaining > 0) {
       val cursor = page.olderCursor ?: break
       // Hidden rows and placeholders can advance a cursor without exposing its physical offset.
       if (!seen.add(cursor)) throw InvalidHistoryCursor()
-      val count = remaining.coerceIn(1L, CHAT_HISTORY_MAX_ENTRIES.toLong()).toInt()
-      page = readPage(cursor, count, null)
+      // A previously exhausted window needs every older page, including rows without local positions.
+      val pageSize = if (throughBeginning) maxOf(remaining, firstOverlap.toLong()) else remaining
+      val count = pageSize.coerceIn(1L, CHAT_HISTORY_MAX_ENTRIES.toLong()).toInt()
+      page = readPage(cursor, count, rangeStartId)
       if (page.sessionId != tail.sessionId || page.isDelta || page.olderCursor in seen) throw InvalidHistoryCursor()
       val next = page.oldestPagingRow()?.displayPosition
       if (positioned && next != null) {
         if (next.source != target.source) throw InvalidHistoryCursor()
         remaining = next.rawSeq - floor
       } else if (!positioned) {
-        remaining -= page.messages.size
+        remaining = if (throughBeginning) CHAT_HISTORY_DEFAULT_ENTRIES.toLong() else remaining - page.messages.size
       }
       pages.add(page.messages)
       if (!throughBeginning && reachesBoundary(page)) break
@@ -8208,6 +8240,7 @@ class ChatController internal constructor(
       activeLeafEntryId = infoObject.nonBlankString("activeLeafEntryId"),
       hasActiveLeafEntryId = infoObject?.containsKey("activeLeafEntryId") == true,
       isDelta = delta,
+      restoreRangeContinues = directional && root["restoreRangeContinues"] == JsonPrimitive(true),
       loadedOlder = delta && previousHistory?.loadedOlder == true,
       olderComplete =
         if (delta) {
