@@ -99,7 +99,7 @@ export function createScheduledNoticeOwner(
         onSettled: (started) => {
           if (started) {
             adopted.add(notice.durableKey);
-            // Delete now so a restart mid-run never replays it; the run's settle reports failure.
+            // Begin retirement on adoption; settlement retries an unsuccessful write.
             void turns.enqueue(jobKey(jobId), () => retireAdopted(jobKey(jobId))).catch(() => {});
           }
         },
@@ -266,7 +266,12 @@ export function createScheduledNoticeOwner(
         prepared.release();
       }
       await write(key, retained);
-      return () => turns.enqueue(key, () => retireAdopted(key));
+      return async () => {
+        if (!retained.some((notice) => adopted.has(notice.durableKey))) {
+          return;
+        }
+        await turns.enqueue(key, () => retireAdopted(key));
+      };
     });
 
   /** A removed receiver's saved notices are never delivered elsewhere. */

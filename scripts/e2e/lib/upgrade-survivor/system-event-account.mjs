@@ -8,6 +8,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { assertCompletedUpdate } from "../../../lib/update-receipt.mjs";
 import { readDatabase } from "./observations.mjs";
 
 // Disposable published-driver prefix, fresh state root, packed candidate, full expected commit.
@@ -16,8 +17,9 @@ assert(["stored", "literal", "env-ref", "no-model"].includes(mode));
 assert.match(commit, /^[a-f0-9]{40}$/);
 const port = Number(rawPort);
 const run = promisify(execFile);
-const cli = path.join(prefix, "bin/openclaw");
-const pkg = path.join(prefix, "lib/node_modules/openclaw");
+let cli = path.join(prefix, "bin/openclaw");
+let pkg = path.join(prefix, "lib/node_modules/openclaw");
+let residentLauncher;
 const readJson = async (file) => JSON.parse(await fs.readFile(file, "utf8"));
 assert.equal((await readJson(path.join(pkg, "package.json"))).version, version);
 process.umask(0o077);
@@ -116,8 +118,16 @@ async function stop(proc) {
 }
 async function gateway(name) {
   const proc = await start(
-    cli,
-    ["gateway", "--bind", "loopback", "--port", String(port), "--allow-unconfigured"],
+    residentLauncher ? process.execPath : cli,
+    [
+      ...(residentLauncher ? [residentLauncher] : []),
+      "gateway",
+      "--bind",
+      "loopback",
+      "--port",
+      String(port),
+      "--allow-unconfigured",
+    ],
     name,
   );
   for (let i = 0; i < 180; i++) {
@@ -277,7 +287,30 @@ try {
       { env: updateEnv },
     ),
   );
-  assert.equal(update.status, "ok");
+  let updatedGateway;
+  if (update.status === "running" && update.phase === "activating" && update.runId) {
+    // A release-aware updater hands off a trial. Its launcher, not the previous npm package,
+    // owns the next Gateway start and the terminal update receipt.
+    residentLauncher = path.join(state, "git-install/openclaw-launcher.mjs");
+    updatedGateway = await gateway("new-gateway");
+    const deadline = Date.now() + 12 * 60_000;
+    let receipt;
+    while (Date.now() < deadline) {
+      receipt = readDatabase(path.join(state, "state/openclaw.sqlite"), (db) =>
+        db
+          .prepare("SELECT run_id AS runId, phase, status FROM update_runs WHERE run_id = ?")
+          .get(update.runId),
+      );
+      if (receipt && receipt.status !== "running") break;
+      await delay(250);
+    }
+    assert.equal(receipt?.runId, update.runId);
+    assertCompletedUpdate(receipt);
+    pkg = path.join(state, "git-install/openclaw");
+    cli = path.join(pkg, "openclaw.mjs");
+  } else {
+    assertCompletedUpdate(update);
+  }
   const installed = (await readJson(path.join(pkg, "dist/build-info.json"))).commit;
   assert.equal(installed, commit);
   const upgraded = storedJob(job.id);
@@ -287,7 +320,7 @@ try {
     mode === "stored" ? "proof:fixture" : mode === "literal" ? "proof:default" : null,
   );
   await fs.writeFile(requestLog, "");
-  const updatedGateway = await gateway("new-gateway");
+  updatedGateway ??= await gateway("new-gateway");
   const retained = JSON.parse(
     await call(["cron", "runs", "--id", job.id, "--limit", "5", "--json"]),
   ).entries.find((row) => row.runAtMs === before.runAtMs && row.jobId === job.id);

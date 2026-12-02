@@ -54,7 +54,7 @@ async function occurrenceNotices(
       },
     }),
   );
-  await executeJobCore(
+  const outcome = await executeJobCore(
     state,
     { ...job, state: { ...job.state, runningAtMs: runAtMs } },
     undefined,
@@ -62,6 +62,7 @@ async function occurrenceNotices(
       migrationPending: false,
     },
   );
+  expect(outcome.status).toBe(job.activeHours ? "skipped" : "ok");
   job.state.lastRunAtMs = runAtMs;
   return texts;
 }
@@ -115,6 +116,34 @@ it("does not replay a saved notice after an older Gateway ran its slot", async (
   job.state.lastRunAtMs = slot;
 
   expect(await occurrenceNotices(job, slot + DAY_MS)).toEqual([]);
+});
+
+it("preserves the reminder result when post-adoption cleanup fails", async () => {
+  const warn = vi.fn();
+  const adapter = gateway();
+  const deps = cronTestDeps({
+    storePath: "unused",
+    resolveSessionEventTarget: adapter.resolveCronTarget,
+    restoreDeferredSessionEvents: async () => async () => {
+      throw new Error("disk full");
+    },
+  });
+  const job = cronTestJob({
+    id: "cleanup-failure",
+    agentId: "main",
+    sessionTarget: `session:${SESSION}`,
+  });
+  const result = await executeJobCore(
+    createCronServiceState({ ...deps, log: { ...deps.log, warn } }),
+    job,
+    undefined,
+    { migrationPending: false },
+  );
+  expect(result.status).toBe("ok");
+  expect(warn).toHaveBeenCalledWith(
+    { jobId: job.id, error: "Error: disk full" },
+    "cron: adopted notices await cleanup",
+  );
 });
 
 it("does not hand a saved notice to a replacement conversation", async () => {

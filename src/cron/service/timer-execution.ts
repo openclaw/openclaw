@@ -432,8 +432,15 @@ export async function executeJobCore(
   } finally {
     occurrence?.release();
     sessionPreparation?.notices.release();
-    // Only a started run adopts notices; its record retirement must not fail silently.
-    await settleSavedNotices?.();
+    try {
+      await settleSavedNotices?.();
+    } catch (error) {
+      // A started turn must not be retried because its post-delivery cleanup failed.
+      state.deps.log.warn(
+        { jobId: job.id, error: String(error) },
+        "cron: adopted notices await cleanup",
+      );
+    }
   }
 }
 

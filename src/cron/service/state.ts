@@ -233,7 +233,7 @@ export type CronServiceDeps = {
   ) => void | Promise<void>;
   /**
    * Requeues this job's saved notices that are due, retaining their records until a run starts
-   * with them. The returned settle rejects when a started notice's record was not retired.
+   * with them. Settlement waits for cleanup without changing the started run's outcome.
    */
   restoreDeferredSessionEvents?: (
     job: CronStoredJob,
