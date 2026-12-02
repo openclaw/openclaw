@@ -154,6 +154,12 @@ export const readToolOutputSchema = Type.Union([
 export const writeSchema = Type.Object({
   path: Type.String({ description: "File path; relative/absolute." }),
   content: Type.String({ description: "File content." }),
+  allowShrink: Type.Optional(
+    Type.Literal("intentional", {
+      description:
+        "Allow a replacement smaller than half the original byte size for a file of at least 50 KiB.",
+    }),
+  ),
 });
 
 export const WriteToolOutputSchema = Type.Union([

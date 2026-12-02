@@ -230,6 +230,17 @@ describe("write tool", () => {
     await expect(fs.readFile(filePath, "utf-8")).resolves.toBe(content);
   });
 
+  it.each<[string, number, string]>([
+    ["a sharp shrink of a file smaller than 50 KiB", 50 * 1024 - 1, "small\n"],
+    ["an overwrite to exactly half the size in UTF-8 bytes", 50 * 1024, "é".repeat(12_800)],
+  ])("allows %s", async (_scenario, originalSize, content) => {
+    const filePath = await createTempPath("sized.txt", "x".repeat(originalSize));
+
+    await write(filePath, content);
+
+    await expect(fs.readFile(filePath, "utf8")).resolves.toBe(content);
+  });
+
   it.each<[string, string, string, number]>([
     ["a\nb\n", "first\na\nb\n", "+1 first\n 2 a\n 3 b", 1],
     ["a\nb\nlast\n", "a\nb\n", " 1 a\n 2 b\n-3 last", 3],
@@ -332,7 +343,11 @@ describe("write tool", () => {
     };
     tool = createWriteTool(tmpDir, { operations });
 
-    const result = await write("large.txt", "replacement\n");
+    const result = await tool.execute("call-1", {
+      path: "large.txt",
+      content: "replacement\n",
+      allowShrink: "intentional",
+    });
 
     expect(readCount).toBe(1);
     expect(result.details).toEqual({ changed: true, created: false });

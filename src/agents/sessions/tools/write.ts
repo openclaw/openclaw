@@ -166,7 +166,7 @@ export function createWriteTool(
     description: "Write/overwrite file; creates parent directories.",
     parameters: writeSchema,
     outputSchema: WriteToolOutputSchema,
-    async execute(_toolCallId, { path, content }, signal, _onUpdate, _ctx) {
+    async execute(_toolCallId, { path, content, allowShrink }, signal, _onUpdate, _ctx) {
       const absolutePath = resolvePath(path, cwd);
       const dir = dirname(absolutePath);
       const queueKey = resolveFileMutationQueueKey(absolutePath, ops.resolveQueueKey, signal);
@@ -185,17 +185,28 @@ export function createWriteTool(
               } satisfies WriteToolDetails,
             );
           }
+          const beforeStat = precheck.beforeStat;
+          const contentBytes = Buffer.byteLength(content, "utf8");
+          if (
+            allowShrink !== "intentional" &&
+            beforeStat?.type === "file" &&
+            beforeStat.size >= 50 * 1024 &&
+            contentBytes < beforeStat.size / 2
+          ) {
+            throw new Error(
+              `Refusing sharp shrink of ${path} (${beforeStat.size} -> ${contentBytes} bytes). Pass allowShrink: "intentional" if this is deliberate.`,
+            );
+          }
           let details: WriteToolDetails;
-          if (Buffer.byteLength(content, "utf8") > WRITE_DIFF_MAX_BYTES) {
+          if (contentBytes > WRITE_DIFF_MAX_BYTES) {
             // Keep diff work bounded; a partial patch would misrepresent the write.
             details =
-              precheck.beforeStat === null
+              beforeStat === null
                 ? { changed: true, created: true }
-                : precheck.beforeStat
+                : beforeStat
                   ? { changed: true, created: false }
                   : { changed: true };
           } else {
-            const beforeStat = precheck.beforeStat;
             let beforeText = precheck.beforeText;
             if (
               beforeText === undefined &&
