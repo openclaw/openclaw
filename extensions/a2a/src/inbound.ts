@@ -98,7 +98,7 @@ export async function dispatchA2aInbound(params: {
     conversation: {
       kind: "direct",
       id: params.contextId,
-      label: params.peerName,
+      label: `${params.peerName}: ${params.contextId}`,
     },
     route: {
       agentId: route.agentId,
