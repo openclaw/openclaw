@@ -40,7 +40,7 @@ const enPluginManagement = {
     clawhub: {
       details: "Details",
       manage: "Manage",
-      connect: "Connect",
+      signIn: "Sign in",
       checking: "Checking installation",
       readyToInstall: "Ready to install",
       installing: "Installing",
