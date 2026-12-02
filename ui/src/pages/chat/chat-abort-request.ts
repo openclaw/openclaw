@@ -1,5 +1,4 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { SessionsListResult } from "../../api/types.ts";
@@ -51,7 +50,7 @@ export type ChatAbortIntent =
     });
 
 export type ChatAbortRequestResult =
-  | { ok: true; noActiveRun: boolean; warning?: string }
+  | { ok: true; noActiveRun: boolean }
   | { ok: false; error: unknown; errorKind?: "state_contention" };
 
 export async function requestChatAbort(
@@ -83,7 +82,6 @@ export async function requestChatAbort(
       ok: true,
       // Other response shapes still leave settlement to live events.
       noActiveRun: response?.aborted === false || response?.status === "no-active-run",
-      warning: normalizeOptionalString(response?.warning),
     };
   } catch (err) {
     return {

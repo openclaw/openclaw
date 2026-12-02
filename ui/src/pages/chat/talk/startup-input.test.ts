@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import { waitForFast } from "../../../test-helpers/wait-for.ts";
+import { audioFixture as microphone } from "./input.test-support.ts";
 import type { RealtimeTalkTransportContext } from "./shared.ts";
 
 const transports = vi.hoisted(
@@ -44,15 +45,6 @@ vi.mock("./gateway-relay.ts", () => ({
 }));
 
 import { RealtimeTalkSession } from "./session.ts";
-
-function microphone() {
-  const track = Object.assign(new EventTarget(), { stop: vi.fn() });
-  const stream = {
-    getTracks: () => [track],
-    getAudioTracks: () => [track],
-  } as unknown as MediaStream;
-  return { track, stream };
-}
 
 const sessions: RealtimeTalkSession[] = [];
 function sessionFor(request: ReturnType<typeof vi.fn>) {

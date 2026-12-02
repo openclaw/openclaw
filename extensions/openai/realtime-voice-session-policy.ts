@@ -589,6 +589,7 @@ export async function hasOpenAIChatGptSubscriptionAuthInputAsync(
   params: {
     cfg: RealtimeVoiceBrowserSessionCreateRequest["cfg"] | undefined;
     agentId?: string;
+    profileTypes?: readonly ("oauth" | "token")[];
   },
   {
     isProviderAuthProfileConfiguredAsync,
@@ -604,7 +605,7 @@ export async function hasOpenAIChatGptSubscriptionAuthInputAsync(
     cfg: params.cfg,
     agentDir:
       params.cfg && params.agentId ? resolveAgentDir(params.cfg, params.agentId) : undefined,
-    profileTypes: OPENAI_CHATGPT_SUBSCRIPTION_PROFILE_TYPES,
+    profileTypes: params.profileTypes ?? OPENAI_CHATGPT_SUBSCRIPTION_PROFILE_TYPES,
     includeExternalCliAuth: false,
   });
 }

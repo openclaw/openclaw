@@ -7,6 +7,7 @@ import {
   sessionPlacementActionReason,
   sessionPlacementRetry,
 } from "../../components/session-placement-action.ts";
+import { isCloudWorkerPlacementState } from "../../components/session-row-badge-presentation.ts";
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionRuntimeEnglish } from "../../i18n/locales/en-new-session-runtime.ts";
 import { registerSessionOrganizationSharedEnglish } from "../../i18n/locales/en-session-organization-shared.ts";
@@ -19,6 +20,18 @@ registerSessionOrganizationSharedEnglish();
 registerNewSessionRuntimeEnglish();
 
 registerSessionPlacementEnglish();
+
+export function hasOfflineChatDevice(session: GatewaySessionRow | undefined): boolean {
+  const p = session?.placement;
+  return p?.state === "active" && p.runner?.kind === "device" && p.runner.status === "offline";
+}
+
+export function showsChatMachineMenu(session: GatewaySessionRow | undefined) {
+  return (
+    isCloudWorkerPlacementState(session?.placement?.state ?? "local") ||
+    repositorySessionNeedsWorker(session)
+  );
+}
 
 type ChatPanePlacementComposerState =
   | { kind: "ready" }
@@ -274,8 +287,7 @@ export function resolveChatPanePlacement(params: {
   const dispatchRequired = repositorySessionNeedsWorker(params.row);
   const recoveryAction =
     placementState === "failed" ? params.row?.placement?.recoveryAction : undefined;
-  const runner = placementState === "active" ? params.row?.placement?.runner : undefined;
-  const deviceOffline = runner?.kind === "device" && runner.status === "offline";
+  const deviceOffline = hasOfflineChatDevice(params.row);
   const moveDisabledReason = moving
     ? t("common.loading")
     : reclaiming || !params.row

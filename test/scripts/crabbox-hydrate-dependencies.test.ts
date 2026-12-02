@@ -51,6 +51,7 @@ describe.skipIf(process.platform === "win32")("Crabbox dependency hydration", ()
   it.skipIf(process.getuid?.() === 0).each([
     ["hydrate", 0, 0],
     ["hydrate-github", 0, 0],
+    ["hydrate-node", 0, 0],
     ["hydrate", 1, 0],
     ["hydrate", 0, 100],
   ] as const)("prepares %s UI E2E (pnpm %s, APT %s)", (job, pnpmExit, aptExit) => {
@@ -99,7 +100,7 @@ describe.skipIf(process.platform === "win32")("Crabbox dependency hydration", ()
       unowned = path.dirname(unowned);
     }
     const unownedMode = lstatSync(unowned).mode;
-    const prepare = workflow.jobs[job].steps.find(
+    const prepare = workflow.jobs[job === "hydrate-node" ? "hydrate" : job].steps.find(
       (step) => step.name === "Prepare Control UI E2E environment",
     );
     expect(prepare?.run).toBeDefined();
@@ -110,6 +111,7 @@ describe.skipIf(process.platform === "win32")("Crabbox dependency hydration", ()
         CALLS: calls,
         CHMOD_CALLS: chmodCalls,
         CI: "true",
+        CRABBOX_JOB: job,
         ROOT: root,
       },
       encoding: "utf8",
@@ -122,12 +124,14 @@ describe.skipIf(process.platform === "win32")("Crabbox dependency hydration", ()
     expect(changedDirectories).not.toContain(unowned);
     expect(changedDirectories).not.toContain("/");
     expect(lstatSync(unowned).mode).toBe(unownedMode);
-    expect(readFileSync(calls, "utf8")).toBe(
-      "sudo <apt-get> <update> <--allow-releaseinfo-change-label>\n" +
-        (aptExit === 0
-          ? "node <--import> <./scripts/tsx.mjs> <scripts/ensure-playwright-chromium.mts> <--require-playwright-chromium>\n" +
-            "pnpm <--dir> <ui> <exec> <playwright> <install> <--with-deps> <webkit>\n"
-          : ""),
+    expect(existsSync(calls) ? readFileSync(calls, "utf8") : "").toBe(
+      job === "hydrate-node"
+        ? ""
+        : "sudo <apt-get> <update> <--allow-releaseinfo-change-label>\n" +
+            (aptExit === 0
+              ? "node <--import> <./scripts/tsx.mjs> <scripts/ensure-playwright-chromium.mts> <--require-playwright-chromium>\n" +
+                "pnpm <--dir> <ui> <exec> <playwright> <install> <--with-deps> <webkit>\n"
+              : ""),
     );
   });
 

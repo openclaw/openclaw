@@ -1,6 +1,11 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it } from "vitest";
-import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
+import {
+  loadTranscriptEvents,
+  upsertSessionEntryCore,
+} from "../../../config/sessions/session-accessor.js";
 import type { Message } from "../../../llm/types.js";
+import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { sanitizeToolUseResultPairingForModel } from "../../session-transcript-repair.js";
 import { convertToLlm } from "../../sessions/messages.js";
@@ -53,6 +58,121 @@ const statusTexts = (messages: readonly Message[]) =>
       ? [message]
       : [],
   );
+
+function completedChild(scope: RequesterScope) {
+  return createSubagentRunRecord({
+    runId: "child-run",
+    label: "Fix the parser",
+    childSessionKey: "agent:main:subagent:parser",
+    requesterSessionKey: scope.sessionKey,
+    requesterAgentId: scope.agentId,
+    requesterStorePath: scope.storePath,
+    expectsCompletionMessage: true,
+    completion: { required: true, resultText: "PARSER FIXED" },
+    startedAt: 1,
+    endedAt: 2,
+    outcome: { status: "ok" },
+  });
+}
+
+async function customRows(scope: RequesterScope, customType: string) {
+  const events = await loadTranscriptEvents(scope);
+  return events.flatMap((event) =>
+    isRecord(event) && event.customType === customType ? [event] : [],
+  );
+}
+
+const refusal =
+  "This Daybreak program is not advertised for the current account, model, and runtime.";
+
+async function expectIdleParentNotice(scope: RequesterScope) {
+  const [notice, ...extra] = await customRows(scope, "subagent-completion-notice");
+  expect(extra).toEqual([]);
+  expect(notice).toMatchObject({ display: true, excludeFromContext: true });
+  expect(notice?.content).toBe(
+    `Child "Fix the parser" finished, but its result couldn't reach this chat: ${refusal}. Send a message to continue.`,
+  );
+  // The result stays only in the hidden, model-visible status entry; no displayed row carries it.
+  const [status] = await customRows(scope, "subagent-completion");
+  expect(status).toMatchObject({ display: false });
+  expect(String(status?.content)).toContain("PARSER FIXED");
+  const displayed = (await loadTranscriptEvents(scope)).filter(
+    (event) => isRecord(event) && event.display !== false,
+  );
+  expect(JSON.stringify(displayed)).not.toContain("PARSER FIXED");
+}
+
+it("tells an idle parent's chat why a refused child result missed it", () =>
+  withOpenClawTestState({ label: "child-status-notice-settle" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const child = completedChild(scope);
+    seedSubagentCompletionOwner(armRequesterWake({ subagent: child }));
+    await settleRequesterCompletionBatch({
+      entries: [child],
+      outcome: { delivered: false, path: "direct", error: refusal },
+    });
+    await expectIdleParentNotice(scope);
+  }));
+
+it("names the announce give-up's recorded delivery error in the idle parent's chat", () =>
+  withOpenClawTestState({ label: "child-status-notice-announce" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const child = completedChild(scope);
+    child.delivery = { ...child.delivery, status: "pending", lastError: refusal };
+    seedSubagentCompletionOwner({ subagent: child });
+    await settleSubagentCompletionInHistory({ subagent: child });
+    await expectIdleParentNotice(scope);
+  }));
+
+it("leaves a running parent's chat alone; its turn reads the status entry", () =>
+  withOpenClawTestState({ label: "child-status-notice-running" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const child = completedChild(scope);
+    seedSubagentCompletionOwner(armRequesterWake({ subagent: child }));
+    await withSessionTurn(scope, () =>
+      settleRequesterCompletionBatch({
+        entries: [child],
+        outcome: { delivered: false, path: "direct", error: refusal },
+      }),
+    );
+    expect(await customRows(scope, "subagent-completion")).toHaveLength(1);
+    expect(await customRows(scope, "subagent-completion-notice")).toEqual([]);
+  }));
+
+it("still tells an idle parent when another agent's session shares its raw key", () =>
+  withOpenClawTestState({ label: "child-status-notice-shared-key" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const child = completedChild(scope);
+    seedSubagentCompletionOwner(armRequesterWake({ subagent: child }));
+    // Same logical key, different agent and physical session: its run is not this parent's turn.
+    const other = { ...scope, agentId: "worker", sessionId: "worker-session" };
+    await withSessionTurn(other, () =>
+      settleRequesterCompletionBatch({
+        entries: [child],
+        outcome: { delivered: false, path: "direct", error: refusal },
+      }),
+    );
+    await expectIdleParentNotice(scope);
+  }));
+
+it("adds no row when the completion turn took the result", () =>
+  withOpenClawTestState({ label: "child-status-delivered" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const child = completedChild(scope);
+    seedSubagentCompletionOwner(armRequesterWake({ subagent: child }));
+    await settleRequesterCompletionBatch({
+      entries: [child],
+      outcome: { delivered: true, path: "direct" },
+    });
+
+    const events = await loadTranscriptEvents(scope);
+    expect(JSON.stringify(events)).not.toContain("subagent-completion");
+  }));
 
 it("appends a failed child's status once to an idle parent and keeps it after compaction", () =>
   withOpenClawTestState({ label: "child-status-idle" }, async (state) => {

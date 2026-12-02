@@ -14,6 +14,7 @@ import {
   type WorktreeAllocationGuard,
 } from "./allocation.js";
 import type { WorktreeGcProgress } from "./gc-progress.js";
+import { worktreePathExists } from "./git.js";
 import {
   collectOrphanWorktreeBranches,
   hasUnregisteredManagedBranches,
@@ -121,6 +122,9 @@ export async function collectRetiredWorktreeArtifacts({
   const repositories = new Set<string>();
   for (const repoRoot of new Set(branchOwners.map((record) => record.repoRoot))) {
     try {
+      if (!(await worktreePathExists(repoRoot))) {
+        continue;
+      }
       if (
         await hasUnregisteredManagedBranches(
           repoRoot,
@@ -339,7 +343,7 @@ async function reconcileOrphans(
       let removalAttempted = false;
       try {
         const original = candidate;
-        candidate = await withWorktreeAllocationLease({ ...guard, env }, async (allocation) => {
+        const target = await withWorktreeAllocationLease({ ...guard, env }, async (allocation) => {
           const context = captureWorktreeRunEndContext(env);
           const accept = captureWorktreeRegistryReadGuard(context, "record");
           const slots = await readPendingWorktrees(env);
@@ -353,9 +357,7 @@ async function reconcileOrphans(
             current.length !== observed.size ||
             current.some((record) => observed.get(record.id) !== worktreeGcRevision(record))
           ) {
-            throw new Error(
-              "Worktree inventory changed during orphan planning; directory preserved",
-            );
+            return undefined;
           }
           const stat = await fs.lstat(original);
           if (!stat.isDirectory() || stat.dev !== source.dev || stat.ino !== source.ino) {
@@ -370,6 +372,17 @@ async function reconcileOrphans(
           await fs.rename(original, retired);
           return retired;
         });
+        if (target === undefined) {
+          assertCurrent();
+          progress.error(
+            "orphans",
+            "Worktree inventory changed during orphan planning; directories preserved",
+            candidate,
+          );
+          // Remaining candidates use the same stale inventory. Keep unvisited failure records.
+          return deleted;
+        }
+        candidate = target;
         candidates.add(candidate);
         assertCurrent();
         await deleteRetiredCheckout(candidate);

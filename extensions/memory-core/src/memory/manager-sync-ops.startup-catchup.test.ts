@@ -189,6 +189,26 @@ describe("session startup catch-up", () => {
     }
   });
 
+  it("compares transcript statistics only for indexed SQLite sessions", async () => {
+    const indexed = await writeSqliteSession({ sessionId: "indexed" });
+    const fresh = await writeSqliteSession({ sessionId: "fresh" });
+    const harness = await Harness.create([
+      { path: indexed.corpusPath, hash: "old-revision", mtime: 0, size: 1 },
+    ]);
+    const stats = vi.spyOn(cpuRuntime, "readMemoryTranscriptStatsInWorker");
+    try {
+      expect((await harness.markStartupDirtyFiles()).toSorted()).toEqual(
+        [fresh.sessionKey, indexed.sessionKey].toSorted(),
+      );
+      const measured = stats.mock.calls.flatMap(([scopes]) =>
+        scopes.map((scope) => scope.sessionId),
+      );
+      expect(measured).toEqual([indexed.sessionId]);
+    } finally {
+      stats.mockRestore();
+    }
+  });
+
   it("prunes indexed sessions that are absent from the live corpus", async () => {
     const stalePath = "sessions/main/deleted.jsonl";
     const harness = await Harness.create(

@@ -19,6 +19,7 @@ import {
 } from "../../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { createCliJsonlStreamingParser } from "../cli-output-stream.js";
+import { claudeStopHookFeedback } from "../cli-output.test-helpers.js";
 import { createCliEventHandlers } from "./execute-events.js";
 import { buildContext, buildToolTracking } from "./execute-events.tool-result-args.test-support.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
@@ -192,6 +193,59 @@ describe("cli tool result events", () => {
             : mode === "host" || mode === "host-blocks" || mode === "node"
               ? { content: cliText, details: { browserTab } }
               : "CLI result",
+        );
+      } finally {
+        tracking.finalizeCapture(() => {});
+      }
+    },
+  );
+
+  // A URL elicitation (-32042) reaches the CLI as a failed call whose result carries the action.
+  it.each(["completed", "failed"] as const)(
+    "restores a loopback sign-in action on the %s result Claude relays as text",
+    (outcome) => {
+      const context = buildContext(`connect-live-${outcome}`);
+      const tracking = createCliToolTracking(context);
+      tracking.beginGatewayCapture(context.params.runId, () => {});
+      const { handlers, events } = eventFixture(context, tracking);
+      const parser = createCliJsonlStreamingParser({
+        providerId: "claude-cli",
+        backend: { command: "claude", output: "jsonl", jsonlDialect: "claude-stream-json" },
+        onAssistantDelta: vi.fn(),
+        onToolUseStart: handlers.emitParsedToolUseStart,
+        onToolResult: handlers.emitParsedToolResult,
+      });
+      const toolName = "linear__connect";
+      const mcpConnect = {
+        serverName: "linear",
+        authorizationUrl: "https://auth.example.test/authorize?state=fixture-state",
+      };
+      const text = [{ type: "text", text: "The user now sees a sign-in button for linear." }];
+      try {
+        parser.push(startRecord("connect", `mcp__openclaw__${toolName}`, {}));
+        const capture = markMcpLoopbackToolCallStarted({
+          captureKey: context.params.runId,
+          toolName,
+          args: {},
+        });
+        if (!capture) {
+          throw new Error("Expected loopback capture");
+        }
+        recordMcpLoopbackToolCallResult({
+          captureHandle: capture,
+          toolName,
+          args: {},
+          outcome,
+          result: { content: text, details: { mcpConnect } },
+        });
+        markMcpLoopbackToolCallFinished(capture);
+        parser.push(resultRecord("connect", text, outcome === "failed"));
+        const result = events.find(
+          (event) => event.stream === "tool" && event.data.phase === "result",
+        )?.data.result;
+        expect(result).toEqual({ content: text, details: { mcpConnect } });
+        expect(tracking.withExecutionEvidence({ text: "" }).latestMcpConnectAction).toEqual(
+          mcpConnect,
         );
       } finally {
         tracking.finalizeCapture(() => {});
@@ -572,6 +626,64 @@ describe("CLI plan channel bridge", () => {
 });
 
 describe("CLI prepared live output", () => {
+  it.each([
+    { prior: "", commentary: false, deltaFirst: true },
+    { prior: "Earlier answer.", commentary: false, deltaFirst: false },
+    { prior: "Earlier answer.", commentary: true, deltaFirst: false },
+  ])(
+    "retracts only the rejected live draft before Stop (%j)",
+    ({ prior, commentary, deltaFirst }) => {
+      const { handlers, data } = eventFixture(buildContext("stop-hook-abort"));
+      const parser = createCliJsonlStreamingParser({
+        providerId: "claude-cli",
+        backend: { command: "claude", output: "jsonl", jsonlDialect: "claude-stream-json" },
+        onAssistantDelta: handlers.emitCliAssistantDelta,
+        ...(commentary ? { onCommentaryText: handlers.emitCliCommentaryText } : {}),
+      });
+      const push = (record: unknown) => parser.push(JSON.stringify(record) + "\n");
+      const snapshot = (id: string, text: string) =>
+        push({
+          type: "assistant",
+          uuid: id,
+          session_id: "native",
+          message: { id, role: "assistant", stop_reason: null, content: [{ type: "text", text }] },
+        });
+      if (prior) {
+        snapshot("earlier", prior);
+      }
+      if (deltaFirst) {
+        push({
+          type: "stream_event",
+          event: {
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "text_delta", text: "Rejected draft." },
+          },
+        });
+      }
+      snapshot("draft", "Rejected draft.");
+      push({
+        type: "stream_event",
+        event: { type: "message_delta", delta: { stop_reason: "end_turn" } },
+      });
+      push({ type: "stream_event", event: { type: "message_stop" } });
+      const draft = data("assistant").at(-1);
+      expect(draft?.text).toContain("Rejected draft.");
+      push(claudeStopHookFeedback);
+      expect(data("assistant").at(-1)).toMatchObject({
+        itemId: draft?.itemId,
+        text: prior,
+        delta: "",
+        replace: true,
+      });
+      snapshot("rewrite", "Accepted rewrite.");
+      push({ type: "stream_event", event: { type: "message_stop" } });
+      const repaired = String(data("assistant").at(-1)?.text);
+      expect(repaired).not.toContain("Rejected draft.");
+      expect(repaired.startsWith(prior) && repaired.endsWith("Accepted rewrite.")).toBe(true);
+    },
+  );
+
   it("uses the current output replacements for commentary, streaming, and completion", () => {
     const context = buildContext("cli-live-output-policy");
     context.backendResolved.textTransforms = { output: [{ from: /MARKER/g, to: "first" }] };

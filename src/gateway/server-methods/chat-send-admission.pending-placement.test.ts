@@ -17,6 +17,18 @@ import { admitChatSend } from "./chat-send-admission.js";
 import { prepareChatAdmission } from "./chat-send-admission.test-support.js";
 import { expectRpcError } from "./rpc-response.test-support.js";
 
+const logMocks = vi.hoisted(() => ({ info: vi.fn() }));
+vi.mock("../../logging/subsystem.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../logging/subsystem.js")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (subsystem: string) => {
+      const logger = actual.createSubsystemLogger(subsystem);
+      return subsystem === "gateway/chat-abort" ? { ...logger, info: logMocks.info } : logger;
+    },
+  };
+});
+
 it.aroundEach((runTest) =>
   withOpenClawTestState({ label: "chat-admission" }, async () => {
     await loadOrCreateProcessDeviceIdentityAsync();
@@ -93,7 +105,7 @@ it.each(["restart", "stop", "interruption", "timeout"] as const)(
           reason === "restart"
             ? createAgentRunRestartAbortError()
             : reason === "stop"
-              ? createAgentRunDirectAbortError()
+              ? createAgentRunDirectAbortError("rpc")
               : reason === "timeout"
                 ? Object.assign(new Error("Session work timed out"), { name: "TimeoutError" })
                 : new Error("Session effect interrupted"),
@@ -134,6 +146,52 @@ it.each(["restart", "stop", "interruption", "timeout"] as const)(
     }
   },
 );
+
+// A reservation that expires while admission waits cancels the run as a timeout, and says so.
+it("names the timeout when a pending chat reservation expires before admission", async () => {
+  const cfg: OpenClawConfig = { agents: mainAgents() };
+  const params = await prepareLocalAdmission("pending-expiry", () => cfg);
+  const { session, sessionKey, runId } = params;
+  const target = { scope: session.storePath, identities: [sessionKey, session.backingSessionId] };
+  const entered = createDeferred();
+  const release = createDeferred();
+  const blocker = sessionLifecycle.runSessionMutation({
+    ...target,
+    prepare: async () => {
+      entered.resolve();
+      await release.promise;
+    },
+    run: async () => {},
+  });
+  await entered.promise;
+  const queued = createDeferred();
+  const begin = sessionLifecycle.beginSessionEffect;
+  using observation = vi.spyOn(sessionLifecycle, "beginSessionEffect");
+  observation.mockImplementationOnce((effect) => {
+    const admission = begin(effect);
+    queued.resolve();
+    return admission;
+  });
+  logMocks.info.mockClear();
+  const pending = admitChatSend(params);
+  try {
+    await awaitGateBeforeSettlement(queued.promise, pending, "chat skipped pending admission");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 7 * 24 * 60 * 60_000);
+    release.resolve();
+    await blocker;
+    expect(await pending).toMatchObject({ ok: false });
+    expect(logMocks.info.mock.calls).toEqual([
+      [`chat run cancelled cause=timeout sessionKey=${sessionKey} runId=${runId}`],
+    ]);
+  } finally {
+    vi.useRealTimers();
+    release.resolve();
+    await blocker;
+    await pending;
+    cleanupAdmission(undefined, runId);
+  }
+});
 
 it.each<[name: string, patch: OpenClawConfig, allowed: boolean]>([
   [

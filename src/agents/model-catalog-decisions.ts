@@ -235,11 +235,12 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
   snapshot = {
     ...snapshot,
     providerOutcomes,
+    // Refresh status stays live on the caller's snapshot; the spreads above copied plain values.
     get refreshFailed() {
-      return statusSource.refreshFailed;
+      return params.snapshot.refreshFailed;
     },
     get refreshFailures() {
-      return statusSource.refreshFailures;
+      return params.snapshot.refreshFailures;
     },
     get pendingProviders() {
       return statusSource.pendingProviders;
