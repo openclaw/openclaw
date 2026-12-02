@@ -34,6 +34,7 @@ const agentCommand = "src/commands/agent.test.ts";
 const pluginVersionDrift =
   "src/commands/doctor/shared/missing-configured-plugin-install.version-drift.test.ts";
 const unitSrc = "test/vitest/vitest.unit-src.config.ts";
+const configPatch = "src/gateway/server.config-patch.test.ts";
 const cronCompletion = "src/gateway/server-cron-completion.test.ts";
 const cronService = "src/gateway/server-cron.test.ts";
 const cronCohort = [
@@ -84,6 +85,14 @@ const googleMeetStartup = "extensions/google-meet/src/transports/chrome-startup.
 const extensions = "test/vitest/vitest.extensions.config.ts";
 const lifecycleCheck = "test/scripts/check-runtime-process-lifecycle.test.ts";
 const ciGitChecks = ["test/scripts/ci-git-owner.test.ts", "test/scripts/ci-linux-git.test.ts"];
+const toolingDiscovery = [
+  "test/scripts/test-projects-routing.test.ts",
+  "test/scripts/native-glob-coordinates.test.ts",
+];
+const manifestFixtures = [
+  "test/scripts/ci-workflow-complete.test.ts",
+  "test/scripts/ci-test-runtime-trial.test.ts",
+];
 
 it.each([
   { name: "Google Meet startup", config: extensions, files: [googleMeetStartup], runtime: true },
@@ -160,6 +169,7 @@ it.each([
     runtime: false,
   },
   { name: "Gateway lifecycle", config: gatewayServer, files: gatewayLifecycle, runtime: true },
+  { name: "config RPC", files: [configPatch], config: gatewayServer, runtime: true },
   { name: "cron completion", config: gatewayServer, files: [cronCompletion], runtime: true },
   { name: "cron service", config: gatewayServer, files: [cronService], runtime: true },
   { name: "complete cron cohort", config: gatewayServer, files: cronCohort, runtime: true },
@@ -394,6 +404,18 @@ it.each([
     preset: "tooling",
   },
   {
+    name: "test routing and native discovery",
+    targets: toolingDiscovery,
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
+  {
+    name: "CI manifest fixtures",
+    targets: manifestFixtures,
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
+  {
     name: "worker lifecycle source checker",
     targets: [lifecycleCheck],
     config: "test/vitest/vitest.tooling.config.ts",
@@ -458,6 +480,12 @@ it.each([
   { targets: ciGitChecks, extraArgs: false, preset: "tooling" },
   { targets: [...ciGitChecks, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: ciGitChecks, extraArgs: true, preset: "full" },
+  { targets: toolingDiscovery, extraArgs: false, preset: "tooling" },
+  { targets: [...toolingDiscovery, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: toolingDiscovery, extraArgs: true, preset: "full" },
+  { targets: manifestFixtures, extraArgs: false, preset: "tooling" },
+  { targets: [...manifestFixtures, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: manifestFixtures, extraArgs: true, preset: "full" },
   { targets: [lifecycleCheck], extraArgs: false, preset: "tooling" },
   { targets: [lifecycleCheck, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [lifecycleCheck], extraArgs: true, preset: "full" },
@@ -517,6 +545,24 @@ it.each([
     resolveCiVitestWorkerPreset([{ configs: [unitSrc], includePatterns: files }], extraArgs),
   ).toBe(preset);
 });
+
+it.each([
+  { build: "runtime", files: [configPatch], preset: "runtime" },
+  { build: "private-qa", files: [configPatch], preset: "full" },
+  { build: "runtime", files: [configPatch], requiresDist: true, preset: "full" },
+  { build: "unknown", files: [configPatch], preset: "full" },
+  { build: "runtime", files: [configPatch, "src/gateway/unknown.test.ts"], preset: "full" },
+  { build: "runtime", files: [], preset: "full" },
+])(
+  "keeps $build build workers $preset for $files",
+  ({ build, files, requiresDist = false, preset }) => {
+    expect(
+      resolveCiVitestWorkerPreset([
+        { configs: [gatewayServer], includePatterns: files, pretestBuildMode: build, requiresDist },
+      ]),
+    ).toBe(preset);
+  },
+);
 
 it("retains full workers when the boundary inventory gains an unqualified owner", () => {
   const previousLength = boundaryTestFiles.length;
