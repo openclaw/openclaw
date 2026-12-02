@@ -2,12 +2,12 @@ import OpenClawChatUI
 import SwiftUI
 
 /// The swipe-up preview at the top of Settings > Chat: a small chat whose transcript a finger pulls up
-/// past the last message, the ring above the composer filling, then the destination rising into place
-/// the way it does in the app. With several destinations it moves to the next one on every loop.
+/// past the last message, the ring above the composer filling, then the destination rising from below
+/// and covering the chat as the finger lets go. With several destinations it moves to the next one on every loop.
 struct ChatEndPullPreview: View {
     static let period: TimeInterval = 4.2
     /// The Reduce Motion frame: pulled past the threshold, the ring full and the destination named.
-    static let stillTime: TimeInterval = 1.75
+    static let stillTime: TimeInterval = 1.85
 
     let destinations: [ChatEndPullShortcut]
     let avatar: UIImage?
@@ -23,9 +23,7 @@ struct ChatEndPullPreview: View {
             let index = Int(time / Self.period) % destinations.count
             ChatEndPullPreviewScreen(
                 destination: destinations[index],
-                phase: ChatEndPullPreviewPhase(
-                    time: time.truncatingRemainder(dividingBy: Self.period),
-                    opensInPlace: destinations[index].opensInPlace),
+                phase: ChatEndPullPreviewPhase(time: time.truncatingRemainder(dividingBy: Self.period)),
                 avatar: self.avatar,
                 userAccent: self.userAccent)
         }
@@ -41,44 +39,92 @@ struct ChatEndPullPreview: View {
 }
 
 /// Where one loop is: the pull, the release and the destination, each as a 0…1 value.
-/// `exit` is the chat lifting and fading after the release; `reveal` is the destination coming in.
+/// `exit` is the chat moving up out of the way; `reveal` is the destination rising from below.
 struct ChatEndPullPreviewPhase: Equatable {
+    /// When the finger lets go, after a short hold with the ring full.
+    static let release: TimeInterval = 1.95
+
     var pull: CGFloat = 0
     var showsRing = false
     var reachedThreshold = false
+    /// A short bump when the ring fills, standing in for the haptic tap.
+    var thresholdPulse: CGFloat = 0
+    /// 0 → 1 as the full ring grows a little and stays that size.
+    var thresholdSettle: CGFloat = 0
+    var ringOpacity: CGFloat = 0
     var finger: CGFloat = 0
     var fingerTravel: CGFloat = 0
+    /// 1 as the finger lands, easing to 0 once it rests on the glass.
+    var fingerPress: CGFloat = 0
+    /// The finger carrying on upward as it lets go.
+    var fingerLift: CGFloat = 0
     var exit: CGFloat = 0
     var reveal: CGFloat = 0
-    /// The loop going back to the start: a plain fade, so the preview never shows the movement reversed.
+    /// The loop going back: the destination lowers over the chat, already at rest, the way a screen is
+    /// dismissed downward.
     var isResetting = false
 
-    init(time t: TimeInterval, opensInPlace: Bool = true) {
+    init(time t: TimeInterval) {
         func progress(_ start: TimeInterval, _ end: TimeInterval) -> CGFloat {
             CGFloat(min(max((t - start) / (end - start), 0), 1))
         }
         func ease(_ x: CGFloat) -> CGFloat {
             x * x * (3 - 2 * x)
         }
-        // Fast start, slow finish, like the app's spring without bounce.
         func out(_ x: CGFloat) -> CGFloat {
             1 - pow(1 - x, 3)
         }
+        // A critically damped spring without bounce, settled in under half a second.
+        func spring(_ elapsed: TimeInterval) -> CGFloat {
+            let duration = 0.45
+            guard elapsed > 0 else { return 0 }
+            guard elapsed < duration else { return 1 }
+            func curve(_ x: Double) -> Double {
+                let omega = 18.0
+                return 1 - (1 + omega * x) * exp(-omega * x)
+            }
+            return CGFloat(curve(elapsed) / curve(duration))
+        }
+
+        let release = Self.release
+        if t >= 3.6 {
+            // The destination covers the screen while the chat underneath goes back to rest, then lowers
+            // out of the way with the chat settling back into place.
+            let lower = progress(3.6, 4.0)
+            self.isResetting = true
+            self.reveal = 1 - lower * lower * lower
+            self.exit = self.reveal
+            return
+        }
+
         let pullIn = ease(progress(0.5, 1.6))
-        let settle = ease(progress(1.9, 2.25))
-        self.pull = t < 1.9 ? pullIn : 1 - settle
-        self.showsRing = t >= 0.5 && t < 1.9
-        self.reachedThreshold = t >= 1.6 && t < 1.9
-        self.finger = t < 1.9 ? ease(progress(0.35, 0.55)) : 1 - ease(progress(1.9, 2.05))
-        self.fingerTravel = pullIn
-        // The same beats as the app: the chat leaves first, then the destination rises in.
-        // A sheet takes a little longer, as it does in the app.
-        let reset = 1 - ease(progress(3.6, 3.95))
-        self.exit = t < 3.6 ? out(progress(1.9, 2.0)) : reset
-        self.reveal = t < 3.6
-            ? (opensInPlace ? out(progress(2.0, 2.26)) : out(progress(1.92, 2.34)))
-            : reset
-        self.isResetting = t >= 3.6
+        if t < release {
+            self.pull = pullIn
+            self.showsRing = t >= 0.5
+            self.ringOpacity = min(1, pullIn * 3)
+            self.reachedThreshold = t >= 1.6
+            self.thresholdPulse = sin(.pi * progress(1.6, 1.78))
+            self.thresholdSettle = ease(progress(1.6, 1.78))
+            let landing = ease(progress(0.35, 0.55))
+            self.finger = landing
+            self.fingerPress = 1 - landing
+            self.fingerTravel = pullIn
+            return
+        }
+
+        // Released: the finger carries on upward and lifts off while the destination follows it up.
+        // The chat, ring and all, moves up and darkens as the new screen covers it.
+        let rise = spring(t - release)
+        self.fingerTravel = 1
+        self.fingerLift = out(progress(release, release + 0.22))
+        self.finger = 1 - self.fingerLift
+        self.exit = rise
+        self.reveal = rise
+        self.pull = 1
+        self.showsRing = rise < 1
+        self.ringOpacity = 1
+        self.reachedThreshold = true
+        self.thresholdSettle = 1
     }
 }
 
@@ -91,31 +137,21 @@ private struct ChatEndPullPreviewScreen: View {
 
     private static let size = CGSize(width: 176, height: 196)
     private static let ringDiameter: CGFloat = 24
-    /// A little larger than the app's 8 and 14 points so the direction reads on a small screen.
-    private static let exitLift: CGFloat = -10
-    private static let entryRise: CGFloat = 18
+    /// How far the chat moves up while the destination covers it, as in a push.
+    private static let exitParallax: CGFloat = 0.25
 
     var body: some View {
         let size = Self.size
         ZStack(alignment: .top) {
-            if self.destination.opensInPlace {
-                // Everything moves up, with the finger: the chat lifts as it fades, the page rises in.
-                self.chat
-                    .offset(y: self.phase.isResetting ? 0 : Self.exitLift * self.phase.exit)
-                    .opacity(1 - self.phase.exit)
-                self.page
-                    .offset(y: self.phase.isResetting ? 0 : Self.entryRise * (1 - self.phase.reveal))
-                    .opacity(self.phase.reveal)
-            } else {
-                self.chat
-                Color.black.opacity(0.18 * self.phase.reveal)
-                self.sheet
-                    .frame(maxHeight: .infinity, alignment: .bottom)
-                    .offset(y: size.height * (1 - self.phase.reveal))
-                    .opacity(self.phase.reveal > 0 ? 1 : 0)
-            }
+            self.chat
+                .offset(y: -size.height * Self.exitParallax * self.phase.exit)
+                .overlay { Color.black.opacity(self.dimming * self.phase.exit) }
+            self.risingPage
+                .offset(y: size.height * (1 - self.phase.reveal))
+                .opacity(self.phase.reveal > 0 ? 1 : 0)
         }
         .frame(width: size.width, height: size.height)
+        .overlay(alignment: .bottom) { self.fingerDot }
         .background(self.screenColor)
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay {
@@ -123,6 +159,25 @@ private struct ChatEndPullPreviewScreen: View {
                 .strokeBorder(OpenClawBrand.border, lineWidth: 1)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// The chat darkens under the new screen; dark mode needs more for the edge to read.
+    private var dimming: CGFloat {
+        self.colorScheme == .dark ? 0.45 : 0.1
+    }
+
+    /// While it moves, the new screen has rounded top corners and a hairline edge, like a card coming up;
+    /// both are gone once it is in place.
+    private var risingPage: some View {
+        let lift = 1 - self.phase.reveal
+        let shape = UnevenRoundedRectangle(topLeadingRadius: 18 * lift, topTrailingRadius: 18 * lift)
+        return self.page
+            .clipShape(shape)
+            .overlay { shape.stroke(OpenClawBrand.border, lineWidth: 1).opacity(lift > 0.02 ? 1 : 0) }
+            .shadow(
+                color: .black.opacity(self.colorScheme == .dark ? 0.35 : 0.08),
+                radius: self.colorScheme == .dark ? 10 : 8,
+                y: self.colorScheme == .dark ? -2 : -1)
     }
 
     private var screenColor: Color {
@@ -157,7 +212,6 @@ private struct ChatEndPullPreviewScreen: View {
         }
         .frame(width: Self.size.width, height: Self.size.height)
         .background(self.screenColor)
-        .overlay(alignment: .bottom) { self.fingerDot }
     }
 
     private var composer: some View {
@@ -184,14 +238,16 @@ private struct ChatEndPullPreviewScreen: View {
                         .foregroundStyle(reached ? OpenClawBrand.textStrong : OpenClawBrand.textSecondary)
                 }
                 .frame(width: Self.ringDiameter, height: Self.ringDiameter)
-                .scaleEffect(reached ? 1.1 : 0.85 + 0.15 * self.phase.pull)
+                .scaleEffect(reached
+                    ? 1 + 0.06 * self.phase.thresholdSettle + 0.12 * self.phase.thresholdPulse
+                    : 0.85 + 0.15 * self.phase.pull)
                 Text(verbatim: self.destination.title)
                     .font(OpenClawType.caption2SemiBold)
                     .foregroundStyle(reached ? OpenClawBrand.textStrong : OpenClawBrand.textSecondary)
                     .lineLimit(1)
                     .fixedSize()
             }
-            .opacity(min(1, self.phase.pull * 3))
+            .opacity(self.phase.ringOpacity)
         }
     }
 
@@ -200,7 +256,8 @@ private struct ChatEndPullPreviewScreen: View {
             .fill(Color.primary.opacity(0.16))
             .overlay(Circle().strokeBorder(Color.primary.opacity(0.28), lineWidth: 1))
             .frame(width: 28, height: 28)
-            .offset(y: -58 - 46 * self.phase.fingerTravel)
+            .scaleEffect(1 + 0.2 * self.phase.fingerPress - 0.12 * self.phase.fingerLift)
+            .offset(y: -58 - 46 * self.phase.fingerTravel - 22 * self.phase.fingerLift)
             .opacity(self.phase.finger)
     }
 
@@ -241,11 +298,11 @@ private struct ChatEndPullPreviewScreen: View {
                 .frame(maxWidth: .infinity)
             case .chatInfo:
                 self.infoPageContent
-            case .switchConnection:
-                EmptyView()
+            case .newChat:
+                self.newChatContent
             }
             Spacer(minLength: 0)
-            if self.destination == .mainChat {
+            if self.destination == .mainChat || self.destination == .newChat {
                 self.composer
             }
         }
@@ -253,16 +310,14 @@ private struct ChatEndPullPreviewScreen: View {
         .background(self.screenColor)
     }
 
-    /// Switch connection opens a short list in a sheet.
-    private var sheet: some View {
-        VStack(spacing: 0) {
-            Capsule().fill(OpenClawBrand.textTertiary.opacity(0.5)).frame(width: 24, height: 3)
-                .padding(.top, 6)
-            self.connectionSheetContent
-            Spacer(minLength: 10)
+    /// An empty chat with the same agent: its portrait and name, nothing sent yet.
+    private var newChatContent: some View {
+        VStack(spacing: 8) {
+            self.avatarBadge(size: 34).padding(.top, 44)
+            self.bar(width: 58, height: 6)
+            self.bar(width: 86, opacity: 0.25)
         }
-        .frame(width: Self.size.width, height: 128)
-        .background(self.sheetColor, in: UnevenRoundedRectangle(topLeadingRadius: 16, topTrailingRadius: 16))
+        .frame(maxWidth: .infinity)
     }
 
     /// The info page, with the agent's portrait centered.
@@ -287,38 +342,8 @@ private struct ChatEndPullPreviewScreen: View {
         .frame(maxWidth: .infinity)
     }
 
-    private var connectionSheetContent: some View {
-        VStack(spacing: 0) {
-            Text(String(localized: "Connections"))
-                .font(OpenClawType.caption2SemiBold)
-                .foregroundStyle(OpenClawBrand.textStrong)
-                .padding(.top, 6)
-                .padding(.bottom, 4)
-            ForEach(0..<3, id: \.self) { row in
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        self.bar(width: [72, 58, 80][row])
-                        self.bar(width: [44, 52, 38][row], opacity: 0.25)
-                    }
-                    Spacer()
-                    if row == 0 {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(OpenClawBrand.textStrong)
-                    }
-                }
-                .padding(.horizontal, 14)
-                .frame(height: 26)
-            }
-        }
-    }
-
     private var groupColor: Color {
         self.colorScheme == .dark ? OpenClawBrand.surfaceMuted : Color(uiColor: .secondarySystemBackground)
-    }
-
-    private var sheetColor: Color {
-        self.colorScheme == .dark ? OpenClawBrand.surfaceRaised : Color(uiColor: .secondarySystemBackground)
     }
 
     // MARK: Pieces
@@ -351,7 +376,7 @@ private struct ChatEndPullPreviewScreen: View {
             if let avatar {
                 Image(uiImage: avatar).resizable().scaledToFill()
             } else {
-                Circle().fill(OpenClawBrand.carapaceElevated)
+                Circle().fill(OpenClawBrand.textTertiary.opacity(0.35))
             }
         }
         .frame(width: size, height: size)

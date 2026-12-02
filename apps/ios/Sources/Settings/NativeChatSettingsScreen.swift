@@ -1,6 +1,7 @@
 import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
+import TipKit
 
 struct NativeChatSettingsScreen: View {
     @Environment(NodeAppModel.self) private var appModel
@@ -13,7 +14,6 @@ struct NativeChatSettingsScreen: View {
     @AppStorage(OpenClawChatTaskProgress.showKey) private var showsTaskProgress = true
     @AppStorage(ChatEndPullShortcut.storageKey) private var endPullShortcut = ChatEndPullShortcut.sessions.rawValue
     @AppStorage(ChatEndPullShortcut.enabledKey) private var endPullEnabled = false
-    @State private var savedConnectionCount = 0
 
     @State private var snapshot: VerbositySnapshot?
     @State private var verbosity = "off"
@@ -162,9 +162,6 @@ struct NativeChatSettingsScreen: View {
             }
         }
         .navigationTitle("Chat")
-        .onAppear { self.refreshSavedConnectionCount() }
-        .onReceive(NotificationCenter.default.publisher(for: GatewaySettingsStore.gatewayRegistryDidChange)
-            .receive(on: DispatchQueue.main)) { _ in self.refreshSavedConnectionCount() }
         .task(id: self.appModel.operatorAuthorityGeneration) {
             await self.loadVerbosity()
         }
@@ -175,7 +172,7 @@ struct NativeChatSettingsScreen: View {
     private var endPullSection: some View {
         Section {
             ChatEndPullPreview(
-                destinations: self.endPullEnabled ? [self.endPullShortcutBinding.wrappedValue] : self.endPullChoices,
+                destinations: self.endPullPreviewDestinations,
                 avatar: self.appModel.agentAvatarImage(for: self.appModel.chatAgentId),
                 userAccent: ColorHexSupport.color(fromHex: self.appModel.gatewayAccentColorHex) ?? OpenClawBrand.accent)
                 .settingsFeaturePreviewRow()
@@ -185,9 +182,13 @@ struct NativeChatSettingsScreen: View {
             }
             .tint(OpenClawBrand.switchOn)
             .accessibilityIdentifier("chat-end-pull-enabled")
+            .onChange(of: self.endPullEnabled) { _, isEnabled in
+                // Once the shortcut is on, the tip that points here has nothing left to say.
+                if isEnabled { ChatEndPullTip().invalidate(reason: .actionPerformed) }
+            }
             if self.endPullEnabled {
                 Picker(selection: self.endPullShortcutBinding) {
-                    ForEach(self.endPullChoices) { shortcut in
+                    ForEach(ChatEndPullShortcut.allCases) { shortcut in
                         Text(verbatim: shortcut.title).font(OpenClawType.body).tag(shortcut)
                     }
                 } label: {
@@ -201,20 +202,15 @@ struct NativeChatSettingsScreen: View {
         }
     }
 
-    /// Switch connection shows up only with a second saved connection.
-    private var endPullChoices: [ChatEndPullShortcut] {
-        ChatEndPullShortcut.choices(connectionCount: self.savedConnectionCount)
+    private var endPullPreviewDestinations: [ChatEndPullShortcut] {
+        self.endPullEnabled ? [self.endPullShortcutBinding.wrappedValue] : ChatEndPullShortcut.allCases
     }
 
     /// A saved choice that no longer applies reads as Sessions, which is also what the gesture does.
     private var endPullShortcutBinding: Binding<ChatEndPullShortcut> {
         Binding {
-            ChatEndPullShortcut.resolved(stored: self.endPullShortcut, connectionCount: self.savedConnectionCount)
+            ChatEndPullShortcut.resolved(stored: self.endPullShortcut)
         } set: { self.endPullShortcut = $0.rawValue }
-    }
-
-    private func refreshSavedConnectionCount() {
-        self.savedConnectionCount = self.appModel.loadDisplayedGatewayRegistry().entries.count
     }
 
     private func loadVerbosity() async {

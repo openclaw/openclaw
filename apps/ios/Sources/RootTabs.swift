@@ -378,6 +378,7 @@ struct RootTabs: View {
                                 self.selectSidebarDestination(.sessions)
                             }
                         })
+                    .environment(\.openClawOpenChatSettings) { self.showSettings(path: [.chatPreferences]) }
                     .environment(\.openClawOpenChildChat) { key, name in
                         guard let chat = self.appModel.chatPresentation.viewModel else { return }
                         let parent = chat.sessionKey

@@ -21,6 +21,18 @@ public struct OpenClawChatEndPull: Equatable {
     }
 }
 
+/// What the chat does with a full pull while the pull itself is off: the app draws `anchor` where the
+/// ring would be, so a tip can point there, and hears about the pull through `pulled`.
+public struct OpenClawChatEndPullHint {
+    public let anchor: AnyView
+    public let pulled: @MainActor () -> Void
+
+    public init(anchor: AnyView, pulled: @escaping @MainActor () -> Void) {
+        self.anchor = anchor
+        self.pulled = pulled
+    }
+}
+
 /// Pulling the transcript up past its end. `overscroll` is how far the transcript sits past its
 /// last resting offset: 0 at the end, positive while pulled beyond it, negative anywhere above it.
 /// Only a drag that starts at the end arms the pull, so momentum from a fling that bounces off the
@@ -112,6 +124,7 @@ struct ChatEndPullTracking: ViewModifier {
     let isPaused: Bool
     @State private var tracker = ChatEndPullTracker()
     @Environment(\.openClawChatEndPull) private var endPull
+    @Environment(\.openClawChatEndPullHint) private var hint
     @Environment(\.openClawChatInteractionsDisabled) private var interactionsDisabled
 
     private var isEnabled: Bool {
@@ -128,14 +141,17 @@ struct ChatEndPullTracking: ViewModifier {
             }
             .onScrollPhaseChange { old, new, context in
                 if new == .interacting, old != .interacting {
-                    guard self.isEnabled, self.endPull != nil else { return }
+                    guard self.isEnabled, self.endPull != nil || self.hint != nil else { return }
                     let overscroll = Self.overscroll(context.geometry)
                     self.tracker.update { $0.dragBegan(overscroll: overscroll) }
                 } else if old == .interacting, new != .interacting {
                     var opens = false
                     self.tracker.update { opens = $0.dragEnded() }
-                    if opens {
-                        self.endPull?.action()
+                    guard opens else { return }
+                    if let endPull = self.endPull {
+                        endPull.action()
+                    } else {
+                        self.hint?.pulled()
                     }
                 }
             }
@@ -143,6 +159,11 @@ struct ChatEndPullTracking: ViewModifier {
                 if !isEnabled { self.tracker.update { $0.cancel() } }
             }
             .overlay { ChatEndPullIndicator(tracker: self.tracker) }
+            .overlay(alignment: .bottom) {
+                if self.endPull == nil, let hint = self.hint {
+                    hint.anchor.padding(.bottom, 12)
+                }
+            }
     }
 
     private static func overscroll(_ geometry: ScrollGeometry) -> CGFloat {

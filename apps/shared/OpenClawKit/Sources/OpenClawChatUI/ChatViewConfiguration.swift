@@ -14,6 +14,8 @@ extension EnvironmentValues {
     @Entry public var openClawChatNewSessionOptionsPresented: Binding<Bool>?
     /// Pulling the transcript past its end opens this; nil turns the pull off.
     @Entry public var openClawChatEndPull: OpenClawChatEndPull?
+    /// While the pull is off, a full pull past the end reports here instead of opening anything.
+    @Entry public var openClawChatEndPullHint: OpenClawChatEndPullHint?
 }
 
 /// The transcript's visible height, between the chat header and the composer. The composer's slash panel sits

@@ -608,6 +608,12 @@ struct OpenClawApp: App {
         // Retired unattended deep-link key; no build reads it.
         UserDefaults.standard.removeObject(forKey: "deeplink.agent.key")
         OpenClawType.installUIKitAppearance()
+        #if DEBUG
+        // UI tests that exercise a first-time tip start from an empty tip store.
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-reset-tips") {
+            try? Tips.resetDatastore()
+        }
+        #endif
         // Tips stay hidden until the store is configured; closing one is remembered across launches.
         try? Tips.configure()
         let appModel = NodeAppModel(

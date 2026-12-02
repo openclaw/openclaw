@@ -1,9 +1,8 @@
 import SwiftUI
 
-/// The step from a chat to a place the swipe-up shortcut opens in the same column (Sessions, Main chat,
-/// Chat info). The chat lifts a little and fades, then the destination rises into place and fades in,
-/// about a quarter second in all, with no bounce. With Reduce Motion both halves are a plain fade.
-/// Switch connection opens a sheet, which already rises from the bottom, so it does not come through here.
+/// The step from a chat to the place the swipe-up shortcut opens in the same column (Sessions, Main chat,
+/// Chat info, New chat). The chat lifts a little and fades, then the destination rises into place and fades
+/// in, about a quarter second in all, with no bounce. With Reduce Motion both halves are a plain fade.
 @MainActor @Observable
 final class ChatEndPullHandoff {
     private(set) var lift: CGFloat = 0

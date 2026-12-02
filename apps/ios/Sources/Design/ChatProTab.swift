@@ -3,6 +3,7 @@ import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
 import SwiftUI
+import TipKit
 
 struct ChatProTab: View {
     @Environment(NodeAppModel.self) private var appModel
@@ -23,6 +24,7 @@ struct ChatProTab: View {
     /// RootTabs provides the Sessions pull; nil in a subagent's chat, which keeps the pull off.
     @Environment(\.openClawChatEndPull) private var sessionsEndPull
     @Environment(ChatEndPullHandoff.self) private var endPullHandoff: ChatEndPullHandoff?
+    @Environment(\.openClawOpenChatSettings) private var openChatSettings
     private var chatTraceDisplayOptions: OpenClawChatDisplayOptions {
         ChatPreferences.displayOptions(
             reasoning: self.showsReasoning,
@@ -41,8 +43,6 @@ struct ChatProTab: View {
     @State private var infoVisit: ChatInfoVisit?
     @State private var showsPeople = false
     @State private var showsShare = false
-    @State private var showsConnectionSwitch = false
-    @State private var savedConnectionCount = 0
     @State private var linkedAutomation: AutomationLinkTarget?
     @State private var linkedSession: OpenClawChatSessionLink?
     var selectLinkedSession: ((OpenClawChatSessionEntry) -> Void)?
@@ -228,16 +228,6 @@ struct ChatProTab: View {
                     .presentationDragIndicator(.visible)
                 }
             }
-            .sheet(isPresented: self.$showsConnectionSwitch) {
-                ChatConnectionSwitchSheet()
-            }
-            .onAppear { self.refreshSavedConnectionCount() }
-            .onReceive(NotificationCenter.default.publisher(for: GatewaySettingsStore.gatewayRegistryDidChange)
-                .receive(on: DispatchQueue.main)) { _ in self.refreshSavedConnectionCount() }
-    }
-
-    private func refreshSavedConnectionCount() {
-        self.savedConnectionCount = self.appModel.loadDisplayedGatewayRegistry().entries.count
     }
 
     /// The header opens the info page only for a saved chat that is not mid-handoff.
@@ -268,9 +258,9 @@ struct ChatProTab: View {
         guard self.endPullEnabled, let sessions = self.sessionsEndPull else { return nil }
         let shortcut = ChatEndPullShortcut.destination(
             stored: self.endPullShortcut,
-            connectionCount: self.savedConnectionCount,
             isMainChat: self.isMainChat,
-            hasInfoPage: self.canOpenInfo)
+            hasInfoPage: self.canOpenInfo,
+            canStartNewChat: self.viewModel?.isNewChatDraft == false && !self.areSessionActionsDisabled)
         switch shortcut {
         case .sessions:
             return sessions
@@ -278,16 +268,26 @@ struct ChatProTab: View {
             return OpenClawChatEndPull(title: shortcut.title, systemImage: shortcut.systemImage) {
                 self.handOff { self.appModel.openChat(sessionKey: nil) }
             }
-        case .switchConnection:
-            return OpenClawChatEndPull(title: shortcut.title, systemImage: shortcut.systemImage) {
-                self.showsConnectionSwitch = true
-            }
         case .chatInfo:
             // The main chat's page is the agent's profile.
             let title = self.isMainChat ? String(localized: "Agent info") : shortcut.title
             return OpenClawChatEndPull(title: title, systemImage: shortcut.systemImage) {
                 self.handOff { self.openInfo() }
             }
+        case .newChat:
+            // The same request as New Chat in the chat menu.
+            return OpenClawChatEndPull(title: shortcut.title, systemImage: shortcut.systemImage) {
+                guard !self.areSessionActionsDisabled else { return }
+                self.handOff { self.appModel.requestNewChat() }
+            }
+        }
+    }
+
+    /// While the shortcut is off, the first full pull past the end shows a tip that points to the setting.
+    private var endPullHint: OpenClawChatEndPullHint? {
+        guard !self.endPullEnabled, self.sessionsEndPull != nil else { return nil }
+        return OpenClawChatEndPullHint(anchor: AnyView(ChatEndPullTipAnchor(openSettings: self.openChatSettings))) {
+            Task { await ChatEndPullTip.pulledPastEnd.donate() }
         }
     }
 
@@ -432,6 +432,7 @@ struct ChatProTab: View {
                 .environment(\.openClawChatInteractionsDisabled, self.isGatewayTransitionPending)
                 .environment(\.openClawChatWrapCodeLines, self.wrapsCodeLines)
                 .environment(\.openClawChatEndPull, self.endPull)
+                .environment(\.openClawChatEndPullHint, self.endPullHint)
                 .onChange(of: self.followUpMode, initial: true) { _, mode in
                     viewModel.defaultFollowUpMode = OpenClawChatQueueMode(rawValue: mode)
                 }
