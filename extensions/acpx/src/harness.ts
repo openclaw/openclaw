@@ -309,6 +309,7 @@ export function createAcpAgentHarness(params: {
       ctx.assertCurrent();
       await runNativeCliSignIn({
         command: cli.signInCommand,
+        agentProcessEnvAllow: configured.agentProcessEnvAllow,
         agentProcessEnvBlock: configured.agentProcessEnvBlock,
         label: params.label,
         ctx: { ...ctx, signal },

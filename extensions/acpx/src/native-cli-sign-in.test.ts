@@ -21,6 +21,7 @@ function fakeCli() {
     cli,
     `#!${process.execPath}
 require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+require("node:fs").writeFileSync(${JSON.stringify(pidFile)} + ".env", JSON.stringify(Object.keys(process.env)));
 if (process.env.OPENCLAW_GATEWAY_TOKEN) { console.error("gateway secret leaked"); process.exit(3); }
 const url = ${JSON.stringify(SIGN_IN_URL)};
 process.stdout.write("Open this link in a browser to log in with Google:\\n\\n  " + url.slice(0, 50), () => {
@@ -74,6 +75,32 @@ it.skipIf(process.platform === "win32")(
     await expect(
       runNativeCliSignIn({ command: [cli, "acp", "--login"], label: "Fixture", ctx }),
     ).rejects.toThrow(/Fixture sign-in did not finish: .*invalid_grant.*Start sign-in again/u);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "applies the agent environment allow and block lists to the sign-in",
+  async () => {
+    vi.stubEnv("HTTPS_PROXY", "http://proxy.invalid:3128");
+    vi.stubEnv("CUSTOM_CA_FILE", "/etc/fixture-ca.pem");
+    const envNames = async (policy: { allow?: string[]; block?: string[] }) => {
+      const { cli, pidFile } = fakeCli();
+      await runNativeCliSignIn({
+        command: [cli, "acp", "--login"],
+        agentProcessEnvAllow: policy.allow,
+        agentProcessEnvBlock: policy.block,
+        label: "Fixture",
+        ctx: context(async () => "good-code"),
+      });
+      return JSON.parse(fs.readFileSync(`${pidFile}.env`, "utf8")) as string[];
+    };
+
+    expect(await envNames({})).toEqual(expect.arrayContaining(["HOME", "HTTPS_PROXY"]));
+    expect(await envNames({})).not.toContain("CUSTOM_CA_FILE");
+    expect(await envNames({ block: ["HTTPS_PROXY"] })).not.toContain("HTTPS_PROXY");
+    const allowed = await envNames({ allow: ["CUSTOM_CA_FILE"] });
+    expect(allowed).toEqual(expect.arrayContaining(["HOME", "CUSTOM_CA_FILE"]));
+    expect(allowed).not.toContain("HTTPS_PROXY");
   },
 );
 

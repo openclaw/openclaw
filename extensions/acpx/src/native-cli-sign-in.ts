@@ -44,16 +44,51 @@ const SIGN_IN_ENV_NAMES = new Set([
   "PATHEXT",
 ]);
 const SIGN_IN_ENV_PREFIXES = ["LC_", "XDG_"];
+// The names acpx always passes to agents, even under an `agentProcessEnvAllow` list.
+const ESSENTIAL_ENV_NAMES = new Set([
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "LANG",
+  "LANGUAGE",
+  "TZ",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "SYSTEMROOT",
+  "WINDIR",
+  "SYSTEMDRIVE",
+  "COMSPEC",
+  "PATHEXT",
+  "USERPROFILE",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "USERNAME",
+  "USERDOMAIN",
+  "APPDATA",
+  "LOCALAPPDATA",
+]);
 // A URL is complete only once whitespace follows it; output chunks can split it anywhere.
 const SIGN_IN_URL = /https:\/\/accounts\.google\.com\/\S+(?=\s)/u;
 const OUTPUT_LIMIT = 64 * 1024;
 
-function signInEnvironment(blocked: readonly string[]): NodeJS.ProcessEnv {
-  const blockedNames = new Set(blocked);
+/**
+ * The agent environment policy, applied as for ACP agents: a configured allow list replaces
+ * the sign-in names (plus the essential names), and a block list always removes names.
+ */
+function signInEnvironment(policy: {
+  allow?: readonly string[];
+  block?: readonly string[];
+}): NodeJS.ProcessEnv {
+  const blockedNames = new Set(policy.block ?? []);
+  const allowedNames = policy.allow ? new Set([...ESSENTIAL_ENV_NAMES, ...policy.allow]) : null;
   const env: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(process.env)) {
     const wanted =
-      SIGN_IN_ENV_NAMES.has(name) || SIGN_IN_ENV_PREFIXES.some((prefix) => name.startsWith(prefix));
+      (allowedNames ? allowedNames.has(name) : SIGN_IN_ENV_NAMES.has(name)) ||
+      SIGN_IN_ENV_PREFIXES.some((prefix) => name.startsWith(prefix));
     if (wanted && !blockedNames.has(name) && value !== undefined) {
       env[name] = value;
     }
@@ -68,6 +103,7 @@ function signInEnvironment(blocked: readonly string[]): NodeJS.ProcessEnv {
  */
 export async function runNativeCliSignIn(params: {
   command: readonly string[];
+  agentProcessEnvAllow?: readonly string[];
   agentProcessEnvBlock?: readonly string[];
   label: string;
   ctx: SignInContext;
@@ -76,7 +112,10 @@ export async function runNativeCliSignIn(params: {
   ctx.signal.throwIfAborted();
   const [command = "", ...args] = params.command;
   const child = spawn(command, args, {
-    env: signInEnvironment(params.agentProcessEnvBlock ?? []),
+    env: signInEnvironment({
+      allow: params.agentProcessEnvAllow,
+      block: params.agentProcessEnvBlock,
+    }),
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
   });
