@@ -660,6 +660,7 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertTrue(self.app?.buttons["Molty"].waitForExistence(timeout: 5) == true)
         XCTAssertTrue(self.app?.buttons["Research"].waitForExistence(timeout: 5) == true)
         XCTAssertTrue(self.app?.buttons["Automation"].exists == true)
+        XCTAssertTrue(self.app?.buttons["Show all"].exists == true)
         self.attachScreenshot(named: "sidebar-agent-selector-open")
 
         self.app?.buttons["Research"].tap()
