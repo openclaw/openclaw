@@ -269,6 +269,11 @@ the existing Node toolchain identity. A missing archive keeps their uncached pat
 an input, topology, runtime, or exact-output-path mismatch still compiles fresh.
 The producer creates no shared cache archive.
 
+Hosted Linux warming also prepares and publishes a separate source-only runtime
+seed after its collection succeeds. Runtime-selected shards restore that smaller
+archive without downloading the full worker graph. Missing or incompatible seeds
+keep the same fresh-compilation fallback and validation checks.
+
 Real-Gateway UI shards have a 30-minute whole-job budget on the normal Blacksmith
 path. Successful 16-class jobs reached 19:04, leaving too little margin under the
 former 20-minute limit. Hosted and retry paths retain their 40-minute budget;
