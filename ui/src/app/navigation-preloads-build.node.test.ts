@@ -6,7 +6,7 @@ import { controlUiNavigationPreloadsPlugin } from "../../config/control-ui-navig
 it("describes the emitted static JS/CSS graph without importing optional dynamic code", async () => {
   const modules: Record<string, string> = {
     "/entry.js":
-      'import { shared } from "/shared.js"; globalThis.shared = shared; globalThis.page = () => import("/fixture/ui/src/pages/templates/page.tsx"); globalThis.plusMenu = () => import("/fixture/ui/src/pages/chat/components/chat-composer-plus-menu-content.tsx");',
+      'import { shared } from "/shared.js"; globalThis.shared = shared; globalThis.page = () => import("/fixture/ui/src/pages/templates/page.tsx"); globalThis.plusMenu = () => import("/fixture/ui/src/pages/chat/components/chat-composer-plus-menu-content.tsx"); globalThis.queue = () => import("/fixture/ui/src/pages/chat/components/chat-composer-queue.tsx");',
     "/fixture/ui/src/pages/templates/page.tsx":
       'import "/page.css"; import { shared } from "/shared.js"; export const render = () => shared; export const dialog = () => import("/dialog.js");',
     "/page.css": ".templates-page { color: red; }",
@@ -22,6 +22,9 @@ it("describes the emitted static JS/CSS graph without importing optional dynamic
       'import "/plus.css"; export const subview = () => import("/plus-subview.js");',
     "/plus.css": ".plus-menu { color: green; }",
     "/plus-subview.js": "globalThis.plusSubviewLoaded = true;",
+    "/fixture/ui/src/pages/chat/components/chat-composer-queue.tsx":
+      'import "/queue.css"; export const renderQueue = () => "queued";',
+    "/queue.css": ".chat-queue__item { color: blue; }",
     "/fixture/ui/src/components/sidebar-menus-render.tsx":
       'import "/sidebar.css"; export { shared } from "/shared.js";',
     "/sidebar.css": ".sidebar-menu { color: red; }",
@@ -123,6 +126,15 @@ it("describes the emitted static JS/CSS graph without importing optional dynamic
   expect(manifest["chat-next"]).toContain(plus?.fileName);
   expect(manifest["chat-next"]?.some((file) => file.endsWith(".css"))).toBe(true);
   expect(manifest["chat-next"]).not.toContain(plusSubview?.fileName);
+  const queue = built.output.find(
+    (file) => file.type === "chunk" && file.facadeModuleId?.endsWith("/chat-composer-queue.tsx"),
+  );
+  expect(queue).toBeDefined();
+  expect(manifest["chat-next"]).toContain(queue?.fileName);
+  expect(queue?.viteMetadata?.importedCss.size).toBe(1);
+  for (const css of queue?.viteMetadata?.importedCss ?? []) {
+    expect(manifest["chat-next"]).toContain(css);
+  }
   const sidebar = built.output.find((file) => file.type === "chunk" && file.name === "sidebar");
   expect(sidebar?.viteMetadata?.importedCss.size).toBe(1);
   expect(manifest["sidebar-menus"]).toEqual([sidebar?.fileName]);
