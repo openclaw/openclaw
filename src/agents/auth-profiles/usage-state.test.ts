@@ -8,14 +8,13 @@ import {
   clearExpiredCooldowns,
   resetAuthProfileFailureState,
   getSoonestCooldownExpiry,
-  getStoredRateLimitResetAt,
+  getStoredRateLimitReset,
   isProfileInCooldown,
   resolveProfilesUnavailableReason,
   resolveProfileUnusableUntil,
   resolveProfileUnusableUntilForDisplay,
   readAuthProfileUsageStats,
   readInlineProviderApiKeyUsage,
-  resolveRateLimitAccountResets,
 } from "./usage-state.js";
 
 it("preserves a sibling model cooldown until that model succeeds", () => {
@@ -90,11 +89,12 @@ it("enforces an older cooldown without attributing its deadline to a provider", 
     [anthropic]: { cooldownReason: "rate_limit", cooldownModel: sonnet, cooldownUntil: deadline },
   });
   expect(getSoonestCooldownExpiry(store, [anthropic], { forModel: sonnet })).toBe(deadline);
-  expect(getStoredRateLimitResetAt(store, [anthropic], sonnet)).toBeUndefined();
+  expect(getStoredRateLimitReset(store, [anthropic], sonnet).rateLimitResetAt).toBeUndefined();
 });
 
 it("names the first account reset only when every admitted account has its own", () => {
   const work = "anthropic:work";
+  const now = Date.now();
   const soon = now + 600_000;
   const last = now + 3_600_000;
   const limited = (at: number, extra: Partial<Stats> = {}): Stats => ({
@@ -102,13 +102,9 @@ it("names the first account reset only when every admitted account has its own",
     rateLimitReset: { at, model: sonnet },
     ...extra,
   });
-  const resets = (stats: Stats, ids: Array<string | undefined> = [work, anthropic]) =>
-    resolveRateLimitAccountResets(
-      makeStore({ [anthropic]: limited(last), [work]: stats }),
-      ids,
-      sonnet,
-      now,
-    );
+  const resets = (stats: Stats, ids = [work, anthropic]) =>
+    getStoredRateLimitReset(makeStore({ [anthropic]: limited(last), [work]: stats }), ids, sonnet)
+      .rateLimitAccounts;
   // Selection order puts the earlier reset first; ordinals follow profile IDs instead.
   expect(resets(limited(soon))).toEqual({
     earliest: { account: 2, at: soon },
@@ -116,13 +112,13 @@ it("names the first account reset only when every admitted account has its own",
   });
   for (const [stats, ids] of [
     [limited(soon), [anthropic]],
-    [limited(soon), [work, anthropic, undefined]],
+    [limited(soon), [work, anthropic, ""]],
     [
       limited(soon, { cooldownModel: gemini, rateLimitReset: { at: soon, model: gemini } }),
       undefined,
     ],
     [limited(soon, { rateLimitReset: undefined }), undefined],
-    [limited(soon, billingDisable), undefined],
+    [limited(soon, { disabledReason: "billing", disabledUntil: last }), undefined],
   ] as const) {
     expect(resets(stats, ids && [...ids])).toBeUndefined();
   }
