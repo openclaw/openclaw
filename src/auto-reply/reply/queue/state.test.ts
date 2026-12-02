@@ -46,7 +46,7 @@ async function clearOwnedQueues() {
     }
     const inputs = [...queue.entries];
     const claim = queue.claim;
-    clearFollowupQueue(QUEUE_KEY, queue);
+    clearFollowupQueue(QUEUE_KEY, "reset", queue);
     if (claim) {
       releaseSessionControllerClaim(claim);
     }
@@ -316,7 +316,7 @@ describe("getFollowupQueue", () => {
     enqueueFollowupRun(QUEUE_KEY, queuedRun, { mode: "followup" });
 
     expect(queuedRun.queueAbortSignal?.aborted).toBe(false);
-    clearFollowupQueue(QUEUE_KEY);
+    clearFollowupQueue(QUEUE_KEY, "reset");
     expect(queuedRun.queueAbortSignal?.aborted).toBe(true);
   });
 });

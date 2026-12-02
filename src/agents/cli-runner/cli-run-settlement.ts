@@ -722,5 +722,8 @@ export function buildCliRunResult(params: {
     ...(output.acceptedSessionSpawns?.length
       ? { acceptedSessionSpawns: output.acceptedSessionSpawns }
       : {}),
+    ...(output.latestMcpConnectAction
+      ? { latestMcpConnectAction: output.latestMcpConnectAction }
+      : {}),
   };
 }

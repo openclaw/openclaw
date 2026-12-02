@@ -78,15 +78,11 @@ import type {
   ToolSearchCatalogEntry,
   ToolSearchCatalogSession,
   ToolSearchCatalogToolExecutor,
+  ToolSearchExactCallOptions,
   ToolSearchToolContext,
 } from "./tool-search-types.js";
 import { ToolSourceReplyCell } from "./tool-source-reply-completion.js";
 import { textResult, ToolInputError } from "./tools/common.js";
-
-type ToolSearchExactCallOptions = Pick<
-  ToolSearchCallOptions,
-  "parentToolCallId" | "signal" | "onUpdate" | "recoverySurface" | "mcpNamespaceGuest"
->;
 
 function findEntry(
   catalog: ToolSearchCatalogSession,
@@ -225,17 +221,6 @@ async function assertCatalogOutputMatchesSchema(
 function sanitizeToolCallIdPart(value: string): string {
   const safe = value.trim().replace(/[^A-Za-z0-9_.:-]+/g, "_");
   return safe.slice(0, 120) || "call";
-}
-
-function isReplaySafeCatalogEntry(entry: ToolSearchCatalogEntry): boolean {
-  if (entry.source !== "openclaw") {
-    return false;
-  }
-  const pluginMeta = getPluginToolMeta(entry.tool);
-  if (pluginMeta) {
-    return !pluginMeta.mcp && pluginMeta.replaySafe === true && pluginMeta.sideEffecting !== true;
-  }
-  return !getChannelAgentToolMeta(entry.tool as never) && isAgentToolReplaySafe(entry.tool);
 }
 
 export class ToolSearchRuntime {
@@ -533,6 +518,12 @@ export class ToolSearchRuntime {
       validateInput: validateExecution,
     });
     const signal = options?.signal ?? this.ctx.abortSignal;
+    const pluginMeta = entry.source === "openclaw" ? getPluginToolMeta(entry.tool) : undefined;
+    const replaySafe = pluginMeta
+      ? !pluginMeta.mcp && pluginMeta.replaySafe === true && pluginMeta.sideEffecting !== true
+      : entry.source === "openclaw" &&
+        !getChannelAgentToolMeta(entry.tool as never) &&
+        isAgentToolReplaySafe(entry.tool);
     const invocation = Object.freeze({
       tool: executionTool,
       toolId: entry.id,
@@ -541,7 +532,7 @@ export class ToolSearchRuntime {
       sourceName: entry.sourceName,
       toolCallId,
       parentToolCallId: options?.parentToolCallId,
-      replaySafe: isReplaySafeCatalogEntry(entry),
+      replaySafe,
       input: normalizedInput,
       signal,
       onUpdate: options?.onUpdate,
@@ -626,7 +617,13 @@ export class ToolSearchRuntime {
             acceptedResult.terminate === true,
         );
       }
-      return { tool: compactToolSearchCatalogEntry(entry), result: acceptedResult };
+      return {
+        tool: compactToolSearchCatalogEntry(entry),
+        result: acceptedResult,
+        ...(delivery === "dispatch" && pluginMeta?.sideEffecting
+          ? { sideEffectPluginId: pluginMeta.pluginId }
+          : {}),
+      };
     } finally {
       // Nested executors can reject after raw success; only outer acceptance owns the summary.
       finalizeToolTerminalPresentation({

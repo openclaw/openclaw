@@ -8,6 +8,7 @@ import { SubagentDesktopAvatar } from "./chat-subagent-avatar.tsx";
 import "./chat-subagents-mobile.css";
 import { SubagentListName } from "./chat-subagent-list-name.tsx";
 import { MobileStop, type ChatSubagentMobileStop } from "./chat-subagent-mobile-header.tsx";
+import { SubagentModel } from "./chat-subagent-model.tsx";
 import type { SubagentStopControl } from "./chat-subagents-presentation.ts";
 
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
@@ -16,6 +17,7 @@ export type ChatSubagentMobileItem = {
   key: string;
   title: string;
   modelLabel?: string;
+  modelProvider?: string;
   status: "running" | "waiting" | "queued" | "finished" | "failed" | "stopped";
   statusLabel: string;
   /** The native elapsed-time element or formatted duration; no presenter timer. */
@@ -104,9 +106,10 @@ function MobileRow(props: {
               {props.item.modelLabel && (
                 <>
                   {!finished() && props.item.elapsed && <span aria-hidden="true">·</span>}
-                  <span class="chat-subagents__model" title={props.item.modelLabel}>
-                    {props.item.modelLabel}
-                  </span>
+                  <SubagentModel
+                    label={props.item.modelLabel}
+                    provider={props.item.modelProvider}
+                  />
                 </>
               )}
             </span>

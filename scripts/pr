@@ -495,6 +495,7 @@ try {
       const checkpoint = currentWorkflowAnchor(anchor);
       requireAdmission(checkpoint, anchor);
       requireSource(source, checkpoint);
+      requireSource(current.source, source);
       if (!workflowClosure(source).equals(workflowClosure(checkpoint))) {
         throw new Error("Workflow successor differs from authenticated current main");
       }
@@ -544,7 +545,7 @@ try {
       if (historical.source !== paths[1]) throw new Error("Historical workflow source changed");
       process.stdout.write(historical.source);
     } else if (operation === "workflow-successor-select") {
-      const source = run(["rev-parse", "--verify", "refs/remotes/origin/main^{commit}"]);
+      const source = JSON.parse(paths[0]).to;
       requireSuccessor(source, paths[0]);
       process.stdout.write(`${current.oid}\t${source}\n`);
     } else if (operation === "workflow-successor-commit") {

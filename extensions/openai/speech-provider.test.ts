@@ -135,7 +135,8 @@ describe("buildOpenAISpeechProvider", () => {
           apiKey: "local",
           baseUrl: "https://speech.example/v1",
           voice: "House",
-          responseFormat: "wav",
+          responseFormat: "mp3",
+          extraBody: { response_format: "wav" },
         },
       }),
     );
@@ -455,12 +456,12 @@ describe("buildOpenAISpeechProvider", () => {
     },
   );
 
-  it("passes extra_body config through to OpenAI-compatible speech requests", async () => {
-    const fetchMock = mockSpeechFetch({
+  it("reports the format requested through extra_body on a compatible endpoint", async () => {
+    mockSpeechFetch({
       model: "custom-tts",
       voice: "custom-voice",
       lang: "en-US",
-      response_format: "mp3",
+      response_format: "wav",
     });
 
     const result = await provider.synthesize(
@@ -470,13 +471,11 @@ describe("buildOpenAISpeechProvider", () => {
           baseUrl: "https://proxy.example.com/openai/v1",
           model: "custom-tts",
           voice: "custom-voice",
-          responseFormat: "mp3",
-          extra_body: { lang: "en-US" },
+          extra_body: { lang: "en-US", response_format: "wav" },
         },
       }),
     );
 
-    expect(result.outputFormat).toBe("mp3");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ outputFormat: "wav", fileExtension: ".wav" });
   });
 });
