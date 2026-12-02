@@ -118,6 +118,7 @@ const bindingMutation: SqliteNativeMutation = {
   temporaryTableSchemaChange: false,
   dataChange: false,
   temporaryWriteTables: undefined,
+  mayReplaceRows: false,
   control: undefined,
 };
 

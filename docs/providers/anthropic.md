@@ -69,7 +69,7 @@ for the new tokenizer and account-bound thinking requirements.
 OpenClaw detects the available Anthropic credential and selects the matching usage surface:
 
 - OpenClaw-managed subscription/setup credentials show quota windows and optional extra-usage budget.
-- Native Claude CLI logins stay under Claude's exclusive refresh control, so OpenClaw does not poll their quota endpoint.
+- File-backed native Claude CLI logins show the same quota windows on demand (`/status`, `openclaw status --usage`, Control UI **Usage**) when no other Anthropic credential reports them and config routes Claude through `claude-cli`. Quota is fetched directly from Anthropic's usage endpoint and stays local (`openclaw models status` only prints usage next to stored OAuth/token profiles).
 - `ANTHROPIC_ADMIN_KEY` or `ANTHROPIC_ADMIN_API_KEY` shows 30 days of provider-reported organization cost and Messages API usage in Control UI **Usage**, including daily spend, token/cache totals, top models, and cost categories.
 - An `sk-ant-admin...` credential stored in the Anthropic provider profile is detected as an Admin API key automatically.
 
@@ -533,13 +533,13 @@ policy, for a proxy that answers a trailing carrier instead of the user.
 Fallback attempts keep the same route-specific context format without repeating
 the original user message or attachments.
 
-Direct Anthropic API-key requests with adaptive thinking send the
-`thinking-binding-controls-2026-08-01` beta and
+Direct Anthropic API-key requests and Amazon Bedrock Claude requests with
+adaptive thinking send the `thinking-binding-controls-2026-08-01` beta and
 `thinking.block_binding.prefix_mismatch_behavior: "drop_block"`. Anthropic drops
-invalidated replayed thinking server-side, and OpenClaw logs a warning with the
-count and up to five affected paths. These controls are not sent for OAuth,
-proxies, Bedrock, Vertex, Foundry, or budget-based, disabled, or `between_tools`
-thinking.
+invalidated replayed thinking server-side; on direct API-key requests OpenClaw
+also logs a warning with the count and up to five affected paths. These controls
+are not sent for OAuth, proxies, Bedrock GovCloud, Vertex, Foundry, or
+budget-based, disabled, or `between_tools` thinking.
 Client-side compaction removes stale thinking signatures; a provider-confirmed
 thinking rejection can still trigger one retry without prior thinking and
 persist the successful repair. Adaptive mode remains enabled,
@@ -565,9 +565,10 @@ Sonnet 5.5 blocks) and keeps thinking from older, unbound generations. Anthropic
 drops any kept block the new model cannot read, unbilled, so OpenClaw keeps no
 table of which model reads which. Switching away and back does not restore the
 pre-switch reasoning of a prefix-binding model when the switch changed the
-system prompt. On direct API-key routes Anthropic drops such blocks server-side
-and OpenClaw logs the drop; elsewhere, organizations that enforce the prefix
-check reject the request once and the embedded runtime retries without prior
+system prompt. On direct API-key and Bedrock routes Anthropic drops such blocks
+server-side (direct API-key routes also log the drop); elsewhere, organizations
+that enforce the prefix check reject the request once and the embedded runtime
+retries without prior
 thinking. Changing the thinking level with `/think` has the same effect. Pick
 the model and thinking level when you start the session when reasoning
 continuity matters.

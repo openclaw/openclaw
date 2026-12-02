@@ -12,6 +12,7 @@ type MentionNotification = {
   agentId: string;
   senderLabel: string;
   sessionTitle: string;
+  excerpt?: string;
   prepare: () => Promise<void>;
   isCurrent: () => boolean;
 };

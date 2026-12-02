@@ -367,16 +367,21 @@ describe("WhatsApp reply delivery", () => {
   it.each([
     { replyToId: "explicit", expected: "explicit" },
     { replyToId: undefined, expected: "trigger-message" },
+    { mode: "off" as const, replyToId: undefined, expected: null },
+    { mode: "batched" as const, replyToId: undefined, expected: null },
     { replyToId: null, expected: null },
   ])(
-    "resolves durable reply target $replyToId without quoting the earlier bot reply",
-    async ({ replyToId, expected }) => {
+    "resolves durable reply target $replyToId to $expected in mode $mode without quoting the earlier bot reply",
+    async ({ mode, replyToId, expected }) => {
       const { plan } = await fixture({
         context: {
           CommandAuthorized: false,
           ReplyToId: "quoted-bot-message",
         },
-        msg: message({ event: { id: "trigger-message" } }),
+        msg: message({
+          event: { id: "trigger-message" },
+          admission: { account: { replyToMode: mode } },
+        }),
       });
       if (typeof plan.delivery.durable !== "function") {
         throw new Error("expected durable delivery policy");

@@ -30,6 +30,11 @@ compute replay reduced the archive from 2.24 GB to
 957 MB and median extraction plus offline installation from 31.5 to 12.2 seconds.
 This does not measure WAN transfer, PR completion time, or billed savings.
 
+With Boat selected, the dependency publisher also seeds Blacksmith's pnpm store
+for Testboxes. That extra Linux job skips exact dependency archives, Bun, Chromium,
+and code warming. It uses the existing 2-class runner and 20-minute deadline;
+Testboxes remain restore-only. See [cache routing](/ci/runners#boat-build-qualification).
+
 Gateway server tests use the same 16-file process bound in local full-suite runs
 and CI config/include selections. This retires the shared worker before retained
 module graphs exhaust a 16 GB runner on Bun. The CI shard keeps its original file
@@ -128,6 +133,8 @@ the PR failure classifier continues to compare against hourly main CI's matching
 
 Full hybrid extension lint packs the same standard chunks into three existing rows, sharing setup and SDK preparation within each row. Targeted plans and frozen routes retain their existing layout; see [runner profiles](/ci/runners#runner-backend-modes).
 
+Full GitHub-profile lint plans share six extension lint stripes across five core lint rows. The extra sixth stripe runs with the first selected SDK consumer, keeping the last core stripe from carrying two extension stripes. Coverage, runner count, and deadlines stay unchanged.
+
 Full hybrid PR checks share central formatting and scripts lint with core lint stripe 1 when those are the complete central command inventory. The existing 16-class runner executes them sequentially within its 15-minute deadline, removing one checkout and dependency setup. Additional central checks, targeted core stripes, and plans without another required check row retain their separate lint job. Central lint still runs after a core lint failure and fails the shared job if it fails.
 
 Default fork first attempts run their existing core lint stripes on Blacksmith16, retaining the same core and extension chunk assignments and restore-only caches. Retries and the GitHub override remain hosted; see [runner placement](/ci/runners#runners).
@@ -217,6 +224,18 @@ and child resolve the same include-file selection;
 broad or mixed selections, extra Vitest arguments, and groups requiring a build
 retain the full registry. Test inventory, process isolation, and artifact
 verification are unchanged.
+
+The exact worker-lifecycle source checker uses the tooling-only compiled-worker
+registry. It checks synthetic Git trees and lifecycle declarations without loading
+a Gateway or runtime fixture. Mixed selections and extra Vitest arguments retain
+the full registry.
+
+The CI Git-owner and Linux checkout fixtures also use the tooling-only registry.
+They execute native Git, Python, and JavaScript fixtures without compiled runtime
+workers; mixed selections keep the full registry.
+
+The changed-file check routing suite also uses tooling-only workers. Its Git,
+formatter, and lint fixtures keep their existing process boundaries and checks.
 
 When the artifact producer selects both channels and core support checks with
 matching compiler heap options, they share one full compiled-worker generation.
@@ -411,6 +430,11 @@ Eligible core-source and core-test PRs use targeted type checks when every selec
 
 Numeric test-budget records retain full guard coverage without widening an
 otherwise scoped source/test compiler and lint selection.
+
+Qualified source and root-test edits lint the changed files and their transitive
+consumers. Configuration inputs, missing files, and ambient declarations retain the
+full lint fallback. The central row keeps the complete test and root-file
+resource-safety scan when it replaces full scripts lint with selected files.
 
 Selected singleton compiler rows share setup in pairs within the existing
 two-compiler limit. Full stripes and rows carrying root partitions stay unchanged.
@@ -702,6 +726,10 @@ Auto-reply reply tests run files in parallel with two workers per compact group.
 The Gateway isolated/database-worker cohort keeps its two-worker budget, including
 roomy serial Blacksmith and hybrid jobs, to leave cold startup headroom within
 existing test deadlines. Other packed groups retain their existing caps.
+
+When new timings overflow the hourly hybrid plan, bounded split recovery retains
+the existing row cap and checks both native and hosted retry costs. See
+[capacity and shard weights](/ci/capacity).
 
 Commands tests share the existing worker budget across independent files. The
 Doctor session SQLite cases are split by operation while preserving the complete

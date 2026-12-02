@@ -238,7 +238,7 @@ describe("talk transcription gateway relay", () => {
       },
     );
     assertEvent("inputAudio", { byteLength: 8 }, { type: "input.audio.delta" });
-    assertEvent("close", { reason: "completed" }, { type: "session.closed", final: true });
+    assertEvent("close", { reason: "error" }, { type: "session.closed", final: true });
     for (const { payload, opts } of events) {
       const { type } = requireGatewayRecord(payload, "transcription relay event");
       expect(opts, `${String(type)} delivery`).toEqual({
@@ -273,8 +273,8 @@ describe("talk transcription gateway relay", () => {
     },
   );
 
-  it.each(["synchronous", "asynchronous", "prior-final"] as const)(
-    "delivers a %s provider final before gracefully closing an active transcription turn",
+  it.each(["synchronous", "asynchronous", "prior-final", "provider-close"] as const)(
+    "delivers all final transcripts before closing: %s",
     async (delivery) => {
       vi.useFakeTimers();
       const sttSession = createSttSessionMock();
@@ -288,7 +288,12 @@ describe("talk transcription gateway relay", () => {
           deliverSecond();
         } else {
           queueMicrotask(deliverFirst);
-          setTimeout(deliverSecond, 1_000);
+          setTimeout(() => {
+            deliverSecond();
+            if (delivery === "provider-close") {
+              request.onClose?.();
+            }
+          }, 1_000);
         }
       });
       const { events, session, request } = await createStartedRelaySession(sttSession);
@@ -309,7 +314,7 @@ describe("talk transcription gateway relay", () => {
         "first provider transcript",
         "second provider transcript",
       ]);
-      expect(hasType(events, "close")).toBe(false);
+      expect(hasType(events, "close")).toBe(delivery === "provider-close");
       await vi.advanceTimersByTimeAsync(4_000);
       const terminalEvents = events
         .map((event) => {
@@ -329,7 +334,9 @@ describe("talk transcription gateway relay", () => {
         "turn.ended",
         "session.closed",
       ]);
-      expect(findPayloadByType(events, "close").reason).toBe("completed");
+      expect(findPayloadByType(events, "close").reason).toBe(
+        delivery === "provider-close" ? "completed" : "error",
+      );
       expect(sttSession.close).toHaveBeenCalledOnce();
 
       const eventCount = events.length;
@@ -361,7 +368,8 @@ describe("talk transcription gateway relay", () => {
     await vi.advanceTimersByTimeAsync(1);
 
     const close = findPayloadByType(events, "close");
-    expect(close.reason).toBe("completed");
+    expect(close.reason).toBe("error");
+    expect(findPayloadByType(events, "error").message).toContain("stt-test");
     expect(sttSession.close).toHaveBeenCalledOnce();
   });
 
@@ -406,7 +414,7 @@ describe("talk transcription gateway relay", () => {
     ]);
     expect(hasType(events, "close")).toBe(false);
     await vi.advanceTimersByTimeAsync(3_400);
-    expect(findPayloadByType(events, "close").reason).toBe("completed");
+    expect(findPayloadByType(events, "close").reason).toBe("error");
   });
 
   it("does not report a provider ready after graceful draining has started", async () => {
@@ -435,7 +443,7 @@ describe("talk transcription gateway relay", () => {
       }),
     );
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(findPayloadByType(events, "close").reason).toBe("completed");
+    expect(findPayloadByType(events, "close").reason).toBe("error");
   });
 
   it("closes a draining provider immediately when its browser owner disconnects", async () => {

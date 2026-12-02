@@ -172,7 +172,7 @@ describe.skipIf(!connection)("protected PostgreSQL upgrade carrier", () => {
           source.exec(fragment.sqlite);
         }
         source.exec(`PRAGMA user_version = ${sourceVersion};
-        INSERT INTO schema_meta VALUES ('primary', 'global', ${sourceVersion}, NULL, NULL, 1, 1);
+        INSERT INTO schema_meta VALUES ('primary', 'global', ${sourceVersion}, NULL, '2026.11.6', 1, 1);
         INSERT INTO agent_deletion_journal
           (agent_id, agent_dir, workspace_dir, sessions_dir, created_at, cleanup_completed, delete_files)
         VALUES ('retained', '/retained', '/workspace', '/sessions', 1, 1, 0),
@@ -251,6 +251,7 @@ describe.skipIf(!connection)("protected PostgreSQL upgrade carrier", () => {
         namespace,
         storeId,
         version: sourceVersion,
+        appVersion: "2026.11.6",
         retainedAgentIds: ["retained"],
       });
       await preflightPostgresUpgrade([sourcePath], config);

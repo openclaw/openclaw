@@ -201,6 +201,7 @@ describe("CLI model-routing receipt authority", () => {
         requesterModel: { provider: "fixture", model: "allowed" },
       });
       expect(prepareExecution).toHaveBeenCalledOnce();
+      expect(context.systemPrompt).toContain(" | model=fixture/allowed | ");
       expect(context.params.assertCurrent).toBeTypeOf("function");
       expect(context.params.assertCurrent).not.toThrow();
     } finally {

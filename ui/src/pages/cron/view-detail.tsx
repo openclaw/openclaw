@@ -25,6 +25,7 @@ import {
   describeEditedOneShotStatus,
   describeJobNextRun,
   describeJobSchedule,
+  describeScriptCopy,
   TriggerIndicator,
 } from "./view-job-status.tsx";
 import { RunHistory } from "./view-runs.tsx";
@@ -52,6 +53,16 @@ export function DetailView(
     // Show compares its condition by identity. Wrap the retained job so runtime
     // refreshes reach its child accessor without remounting the open panel.
     return job && resolveCronJobAttention(job) ? { job } : undefined;
+  };
+  const historyEmptyHint = () => {
+    const job = selectedJob();
+    return props.canManage &&
+      job?.payloadSource?.kind === "scriptCopy" &&
+      job.payloadSource.runAsProfileId &&
+      !job.enabled &&
+      job.state.lastRunAtMs === undefined
+      ? t("cron.runs.turnOnCopy")
+      : undefined;
   };
   const conditionActivity = () => {
     const job = selectedJob();
@@ -88,10 +99,10 @@ export function DetailView(
               <CronSuggestionLists {...props} />
             </>
           ) : (
-            <Show when={selectedJob()} keyed>
+            <Show when={selectedJob()}>
               {(job) => (
                 <>
-                  <SavedPrompt {...props} job={job} />
+                  <SavedPrompt {...props} job={job()} />
                   <Show when={attentionJob()}>
                     {(current) => (
                       <AttentionDetails
@@ -112,6 +123,7 @@ export function DetailView(
                   <RunHistory
                     {...props}
                     title={t("cron.detail.historyTitle")}
+                    emptyHint={historyEmptyHint()}
                     conditionActivity={conditionActivity()}
                   />
                 </>
@@ -186,15 +198,17 @@ function DetailHeader(
               <EditorActions {...props} mode="job" onCancel={() => props.onCancelEdit()} />
             ) : props.canManage ? (
               <>
-                <button
-                  type="button"
-                  class="btn btn--sm cron-run-now"
-                  data-test-id="cron-run-now"
-                  disabled={props.busy || !props.connected}
-                  onClick={() => props.onRun(job)}
-                >
-                  <Icon name="play" /> {t("cron.actions.runNow")}
-                </button>
+                <Show when={job.enabled || job.payloadSource?.kind !== "scriptCopy"}>
+                  <button
+                    type="button"
+                    class="btn btn--sm cron-run-now"
+                    data-test-id="cron-run-now"
+                    disabled={props.busy || !props.connected}
+                    onClick={() => props.onRun(job)}
+                  >
+                    <Icon name="play" /> {t("cron.actions.runNow")}
+                  </button>
+                </Show>
                 <JobMenu {...props} job={job} />
               </>
             ) : undefined}
@@ -249,6 +263,9 @@ function SavedPrompt(props: CronProps & { job: CronJob }) {
             {saved().payloadText}
           </div>
         )}
+        <Show when={describeScriptCopy(props.job, props.ownerOptions)}>
+          {(note) => <div class="cron-help cron-prompt__note">{note()}</div>}
+        </Show>
       </div>
       <div class="cron-prompt__tray">
         <div class="cron-prompt__controls">

@@ -76,3 +76,22 @@ it.each(["replacement", "metadata"] as const)(
     }
   },
 );
+
+it("does not reverify maintenance custody for records with no migration module", async () => {
+  const rootDir = dirs.make("doctor-no-migration-");
+  const empty = createDoctorGenerationFixture(rootDir, "empty").inventory({});
+  const measure = async (records: typeof empty.records) => {
+    let checks = 0;
+    await preparePluginDoctorContractModules({
+      inventory: { ...empty, records },
+      surfaces: ["stateMigrations"],
+      assertCurrent() {
+        checks++;
+      },
+    });
+    return checks;
+  };
+  const baseline = await measure([]);
+  expect(baseline).toBeGreaterThan(0);
+  expect(await measure(empty.records)).toBe(baseline);
+});

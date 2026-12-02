@@ -5,6 +5,7 @@ import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { ContextEngine, SubagentSpawnPreparation } from "../../../context-engine/types.js";
 import { summarizeSpawnError } from "../../spawn-pipeline.js";
+import { readGatewayToolCallerUserEntryId } from "../../tools/gateway-caller-context.js";
 import {
   ensureContextEnginesInitialized,
   forkSessionEntryFromParent,
@@ -73,7 +74,12 @@ export async function prepareSubagentSessionContext(params: {
       sessionStoreKeys: childTarget.storeKeys,
       agentId: params.requesterAgentId,
       // This child already owns its audience; the fork only installs its initial context.
-      entryPatch: { preserveVisibility: true },
+      entryPatch: {
+        preserveVisibility: true,
+        forked: {
+          forkRequesterUserEntryId: readGatewayToolCallerUserEntryId(parentTarget.canonicalKey),
+        },
+      },
     });
     if (forkedResult.status === "missing-parent") {
       throw new Error(
