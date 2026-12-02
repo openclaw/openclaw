@@ -452,11 +452,7 @@ export function buildOpenAICompletionsRequest(
         );
       }
     }
-    if (
-      compatDetection?.capabilities.usesExplicitProxyLikeEndpoint &&
-      clampedMaxTokens !== undefined &&
-      effectiveContextTokens !== undefined
-    ) {
+    if (clampedMaxTokens !== undefined && effectiveContextTokens !== undefined) {
       // The measured predecessor does not bind the response-format identity.
       const measuredInputTokens =
         params.response_format === undefined
