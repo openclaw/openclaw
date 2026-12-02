@@ -1818,6 +1818,8 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatFullMessageReader.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.d1d1df0c31f5f561","source":"Full Message"},
     {"path":"apps/macos/Sources/OpenClaw/GatewayProcessManager.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.f18f55116767f264","source":"not linked"},
     {"path":"apps/macos/Sources/OpenClaw/GatewayProcessManager.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.f4c5b493be9f6510","source":"unknown error"},
+    {"path":"apps/ios/Sources/Chat/PhotoAlbumFixture.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.b5b6e443a527479f","source":"Banner \\(index)"},
+    {"path":"apps/ios/Sources/Chat/PhotoAlbumFixture.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.1ebef7b687b28d54","source":"Study \\(index)"},
     {"path":"apps/ios/Sources/Design/AutomationsScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.969aeddfef779b41","source":"Choose what your agent should do and when."},
     {"path":"apps/ios/Sources/Design/AutomationsScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.50ae97042e9ad1b0","source":"Close"},
     {"path":"apps/ios/Sources/Design/AutomationsScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.28ac139a6ef4eb43","source":"Connect to view automations"},

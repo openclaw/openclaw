@@ -43,18 +43,26 @@ enum PhotoAlbumFixture {
         guard let flag = args.firstIndex(of: self.flag), args.indices.contains(flag + 1),
               let count = Int(args[flag + 1]), [5, 9, 20].contains(count) else { return nil }
         let user = !args.contains("--openclaw-photo-album-assistant")
-        var content = (1...count).map { index in
+        let captioned = !user && args.contains("--openclaw-photo-album-captions")
+        let photos = (1...count).map { index in
             OpenClawChatMessageContent(
                 type: "image",
                 mimeType: "image/png",
                 fileName: "Study \(index).png",
                 artifactId: user ? nil : self.prefix + String(index),
                 url: user ? self.inbound + String(index) : nil,
-                alt: "Study \(index)",
+                alt: captioned ? "Banner \(index)" : "Study \(index)",
                 width: 768,
-                height: 768)
+                height: captioned ? 192 : 768)
         }
-        if !args.contains("--openclaw-photo-album-no-text") {
+        var content = photos
+        if captioned {
+            content = [.init(type: "text", text: "Here are the final banners.")]
+            for (index, photo) in photos.enumerated() {
+                content.append(.init(type: "text", text: "Banner \(index + 1):"))
+                content.append(photo)
+            }
+        } else if !args.contains("--openclaw-photo-album-no-text") {
             content.append(.init(type: "text", text: "Compare the first image with the last one."))
         }
         return .init(role: user ? "user" : "assistant", content: content, timestamp: timestamp)
@@ -63,17 +71,19 @@ enum PhotoAlbumFixture {
     static func image(id: String, side: Int) -> OpenClawChatMediaData? {
         guard ProcessInfo.processInfo.arguments.contains(self.flag),
               let prefix = [self.prefix, self.inbound].first(where: { id.hasPrefix($0) }),
-              let index = Int(id.dropFirst(prefix.count)), (1...20).contains(index),
-              let context = CGContext(
-                  data: nil,
-                  width: side,
-                  height: side,
-                  bitsPerComponent: 8,
-                  bytesPerRow: 0,
-                  space: CGColorSpaceCreateDeviceRGB(),
-                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+              let index = Int(id.dropFirst(prefix.count)), (1...20).contains(index)
         else { return nil }
-        context.scaleBy(x: CGFloat(side), y: CGFloat(side))
+        let height = ProcessInfo.processInfo.arguments.contains("--openclaw-photo-album-captions") ? side / 4 : side
+        guard let context = CGContext(
+            data: nil,
+            width: side,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        else { return nil }
+        context.scaleBy(x: CGFloat(side), y: CGFloat(height))
         let hues = [(0.29, 0.53, 0.63), (0.74, 0.46, 0.29), (0.36, 0.54, 0.40), (0.53, 0.44, 0.62)]
         let (r, g, b) = hues[(index - 1) % hues.count]
         context.setFillColor(CGColor(red: r, green: g, blue: b, alpha: 1))
