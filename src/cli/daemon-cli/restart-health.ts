@@ -4,6 +4,7 @@ import { resolveGatewayStartupTiming } from "../../commands/gateway-startup-timi
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveGatewayServiceProbeHosts } from "../../daemon/gateway-service-probe-hosts.js";
 import type { GatewayService } from "../../daemon/service.js";
+import { createGatewayCredentialPlan } from "../../gateway/credential-planner.js";
 import { createConfiguredGatewayLocalProbe } from "../../gateway/local-http-probe.js";
 import { classifyPortListener } from "../../infra/ports-format.js";
 import { STARTUP_MIGRATION_LEASE_TTL_MS } from "../../infra/startup-migration-checkpoint.js";
@@ -199,6 +200,9 @@ export async function waitForGatewayHealthyRestart(
     if (snapshot.operatorScopeWarning) {
       return "connected-no-operator-scope";
     }
+    if (snapshot.authenticationError) {
+      return "auth-rejected";
+    }
     // The service manager still owns a running startup; a closed port is not an exit.
     if (snapshot.portUsage.status === "free") {
       return "still-starting";
@@ -226,12 +230,29 @@ export async function waitForGatewayHealthyRestart(
       return withWaitContext(snapshot, "timeout", 0);
     }
     let probeContext = params.probeContext;
-    const loadProbeContext = async () =>
-      (probeContext ??= await read("probe-context", () =>
+    let awaitingProbeCredential = false;
+    const loadProbeContext = async () => {
+      if (probeContext) {
+        return probeContext;
+      }
+      const context = await read("probe-context", () =>
         resolveGatewayRestartProbeContext(params.env, undefined, signal, params.config).catch(
           () => ({ auth: undefined, config: params.config ?? {} }),
         ),
-      ));
+      );
+      if (context.auth?.token || context.auth?.password) {
+        probeContext = context;
+      } else {
+        const plan = createGatewayCredentialPlan({ config: context.config, env: params.env });
+        awaitingProbeCredential =
+          context.auth === undefined ||
+          Boolean(
+            (plan.localTokenCanWin && plan.localToken.refPath) ||
+            (plan.localPasswordCanWin && plan.localPassword.refPath),
+          );
+      }
+      return context;
+    };
     // Managed lifecycle already captured config. Use it for HTTP startup checks
     // without reading (and caching a miss from) the secret store during migration.
     const probeConfig = probeContext?.config ?? params.config ?? (await loadProbeContext()).config;
@@ -246,6 +267,7 @@ export async function waitForGatewayHealthyRestart(
       }));
 
     for (let attempt = 0; ; attempt += 1) {
+      awaitingProbeCredential = false;
       snapshot = await inspectGatewayRestart({
         assertCurrent: params.assertCurrent,
         service,
@@ -323,7 +345,8 @@ export async function waitForGatewayHealthyRestart(
       if (snapshot.buildIdMismatch) {
         return withWaitContext(snapshot, "build-id-mismatch", elapsedMs);
       }
-      if (snapshot.authenticationError) {
+      // A probe without its configured credential cannot prove that the Gateway rejects it.
+      if (snapshot.authenticationError && !awaitingProbeCredential) {
         return withWaitContext(snapshot, "auth-rejected", elapsedMs);
       }
       if (snapshot.operatorScopeWarning) {
