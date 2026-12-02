@@ -22,6 +22,18 @@ async function expectCommandAccess(
   expect(access.shouldBlockControlCommand).toBe(expected.shouldBlockControlCommand);
 }
 
+const alice = "@alice:example.org";
+const resolveAccess = (overrides: Partial<Parameters<typeof resolveMatrixMonitorAccessState>[0]>) =>
+  resolveMatrixMonitorAccessState({
+    allowFrom: [],
+    storeAllowFrom: [],
+    groupAllowFrom: [],
+    roomUsers: [],
+    senderId: alice,
+    isRoom: true,
+    ...overrides,
+  });
+
 describe("resolveMatrixMonitorAccessState", () => {
   it("normalizes group allowlists and uses shared ingress matching", async () => {
     const state = await resolveMatrixMonitorAccessState({
@@ -166,6 +178,52 @@ describe("resolveMatrixMonitorAccessState", () => {
       },
       { authorized: false, shouldBlockControlCommand: true },
     );
+  });
+
+  it("fails closed when group policy is allowlist with an empty sender allowlist", async () => {
+    // The advisory configuration: operator lists rooms, sets allowlist, names no senders.
+    const state = await resolveAccess({ groupPolicy: "allowlist", groupAllowFrom: [] });
+
+    expect(state.messageIngress.ingress).toMatchObject({
+      decision: "block",
+      reasonCode: "group_policy_empty_allowlist",
+    });
+    await expectCommandAccess(
+      state,
+      { useAccessGroups: true, allowTextCommands: true, hasControlCommand: true },
+      { authorized: false, shouldBlockControlCommand: true },
+    );
+  });
+
+  it("fails closed for allowlist entries that normalize away at runtime", async () => {
+    const state = await resolveAccess({ groupPolicy: "allowlist", groupAllowFrom: [""] });
+
+    expect(state.messageIngress.ingress).toMatchObject({
+      decision: "block",
+      reasonCode: "group_policy_empty_allowlist",
+    });
+  });
+
+  it("keeps per-room users authoritative over the empty global sender list", async () => {
+    const state = await resolveAccess({
+      groupPolicy: "allowlist",
+      groupAllowFrom: [],
+      roomUsers: [alice],
+      senderId: alice,
+    });
+
+    expect(state.messageIngress.ingress.decision).toBe("allow");
+  });
+
+  it("keeps a non-empty groupAllowFrom working under allowlist", async () => {
+    const state = await resolveAccess({
+      groupPolicy: "allowlist",
+      groupAllowFrom: [alice],
+      senderId: alice,
+    });
+
+    expect(state.messageIngress.ingress.reasonCode).not.toBe("group_policy_empty_allowlist");
+    expect(state.messageIngress.ingress.decision).toBe("allow");
   });
 
   it("keeps room-user allowlists out of dm traffic", async () => {
