@@ -2,8 +2,11 @@ import {
   ensureSystemPromptCacheBoundary,
   splitSystemPromptRelocatableBoundary,
 } from "@openclaw/ai/internal/shared";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { buildHarnessVisibleReplyGuidance } from "../../auto-reply/source-reply-delivery-mode.js";
 import type { ThinkLevel } from "../../auto-reply/thinking.js";
+import { hashRuntimeConfigValue } from "../../config/runtime-snapshot-value-fact.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   buildActiveNodeContextText,
   prepareActiveNodeContext,
@@ -206,6 +209,33 @@ export function composeCliPromptContext(prompt: string, context?: CliBackendProm
   return context?.appendContext ? `${prepended}\n\n${context.appendContext}` : prepended;
 }
 
+/**
+ * The borrowed snapshot only supplies alias hints here. Reply runs resolve web tool keys that the
+ * published config may keep as SecretRefs; those keys never select a model or alias.
+ */
+function sameConfigExceptWebToolKeys(left: OpenClawConfig, right: OpenClawConfig): boolean {
+  try {
+    return (
+      hashRuntimeConfigValue(withoutWebToolKeys(left)) ===
+      hashRuntimeConfigValue(withoutWebToolKeys(right))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function withoutWebToolKeys(config: OpenClawConfig): OpenClawConfig {
+  const copy = structuredClone(config);
+  for (const entry of Object.values(copy.plugins?.entries ?? {})) {
+    for (const tool of [entry?.config?.webSearch, entry?.config?.webFetch]) {
+      if (isRecord(tool)) {
+        delete tool.apiKey;
+      }
+    }
+  }
+  return copy;
+}
+
 export async function prepareCliSystemPrompt({
   requester,
   ...params
@@ -235,7 +265,8 @@ export async function prepareCliSystemPrompt({
       borrowed.agentId === params.agentId &&
       borrowed.workspaceDir === params.workspaceDir &&
       // Channel turns run on an equivalent config clone; match by fingerprint like lease borrowing.
-      preparedModelRuntimeConfigsMatch(borrowed.config, params.config)
+      (preparedModelRuntimeConfigsMatch(borrowed.config, params.config) ||
+        sameConfigExceptWebToolKeys(borrowed.config, params.config))
     ) {
       preparedModelRuntime = borrowed;
     } else {

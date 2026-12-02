@@ -4,9 +4,12 @@ import { Type } from "typebox";
 // Verifies CLI system-prompt construction without loading the full runner.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { SecretInput } from "../../config/types.secrets.js";
 import { clearPluginCommands, registerPluginCommand } from "../../plugins/commands.js";
 import { resolveSessionGitCoauthorPrompt } from "../git-coauthor-prompt.js";
 import { withPreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
+import { preparedModelRuntimeConfigsMatch } from "../prepared-model-runtime.owner.js";
 import { prepareAgentPromptRepoRoot, withAgentPromptProjects } from "../prompt-projects.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import { buildCliAgentSystemPrompt } from "./helpers.js";
@@ -69,7 +72,17 @@ describe("buildCliAgentSystemPrompt", () => {
 
   it("renders skills and the turn's model aliases when the run config is a clone", async () => {
     const isCurrent = vi.fn(() => true);
-    const turnConfig = { agents: { defaults: { model: "fixture/current" } } };
+    const keyRef = { source: "env" as const, provider: "default", id: "FIXTURE_KEY" };
+    const keys = (webKey: SecretInput, modelKey: SecretInput = keyRef): OpenClawConfig => ({
+      plugins: { entries: { brave: { config: { webSearch: { apiKey: webKey } } } } },
+      models: {
+        providers: { fixture: { baseUrl: "https://fixture.test", models: [], apiKey: modelKey } },
+      },
+    });
+    const turnConfig: OpenClawConfig = {
+      agents: { defaults: { model: "fixture/current" } },
+      ...keys(keyRef),
+    };
     const configuredModelAliases = [{ alias: "Current", provider: "fixture", model: "current" }];
     const snapshot = { config: turnConfig, agentId: "main", workspaceDir: "/tmp", isCurrent };
     const prepare = (config = structuredClone(turnConfig)) =>
@@ -89,9 +102,17 @@ describe("buildCliAgentSystemPrompt", () => {
     const systemPrompt = await prepare();
     expect(systemPrompt).toContain("<name>weather</name>");
     expect(systemPrompt).toContain("- Current: fixture/current");
+    // Reply runs resolve web tool keys the published config keeps as SecretRefs.
+    expect(await prepare({ ...turnConfig, ...keys("resolved") })).toBe(systemPrompt);
+    // Only the alias lookup relaxes: lease borrowing, which picks the run's config, stays exact.
+    expect(
+      preparedModelRuntimeConfigsMatch(turnConfig, { ...turnConfig, ...keys("resolved") }),
+    ).toBe(false);
+    const otherModelKey = await prepare({ ...turnConfig, ...keys("resolved", "literal") });
+    expect(otherModelKey).not.toContain("- Current: fixture/current");
     isCurrent.mockReturnValue(false);
     expect(await prepare()).toBe(systemPrompt);
-    const otherConfig = { agents: { defaults: { model: "fixture/other" } } };
+    const otherConfig = { ...turnConfig, agents: { defaults: { model: "fixture/other" } } };
     expect(await prepare(otherConfig)).not.toContain("- Current: fixture/current");
   });
 
