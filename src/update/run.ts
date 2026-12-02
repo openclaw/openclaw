@@ -24,15 +24,9 @@ import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
 import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
-import type { UpdateRunPhasePatch } from "../infra/update-run-mutation.types.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
 import { listUpdateRunsAsync } from "../infra/update-run-reader.js";
-import type {
-  FinishUpdateRunInput,
-  UpdateRunPhase,
-  UpdateRunRecord,
-  UpdateRunStep,
-} from "../infra/update-run-record.js";
+import type { UpdateRunRecord, UpdateRunStep } from "../infra/update-run-record.js";
 import { assertUpdateRecoveryAdmission } from "../infra/update-run-recovery-admission.js";
 import {
   finishUpdateRunAsync,
@@ -51,6 +45,7 @@ import {
   resolveInstalledPackageFrontend,
 } from "./installation-identity.js";
 import { writeLauncher } from "./launcher.js";
+import type { PluginMaintenanceOptions } from "./plugins.js";
 import { preflight } from "./preflight.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
@@ -65,6 +60,7 @@ import {
   allocateStaging,
   createTrialPending,
   hasReleaseUpdateOwner,
+  isActiveTrialPhase,
   publishStaging,
   readTrial,
   resolvePrefix,
@@ -105,38 +101,30 @@ export async function prepareUpdate(params: {
   const env = params.env ?? process.env;
   const prefix = resolvePrefix(env);
   const node = params.node ?? process.execPath;
-  const recordStep = (step: UpdateRunStep) => recordUpdateRunStepAsync(params.runId, step, { env });
-  const recordPhase = (phase: UpdateRunPhase, patch: UpdateRunPhasePatch = {}) =>
-    recordUpdateRunPhaseAsync(params.runId, phase, patch, { env });
-  const finishRun = (result: FinishUpdateRunInput) =>
-    finishUpdateRunAsync(params.runId, result, { env });
-  const maintainAndRecordPlugins = async (root: string, maintenanceParent?: "updater") => {
-    const result = await runPluginMaintenance({
-      root,
-      node,
-      env,
-      channel: params.channel,
-      timeoutMs: remainingMs(),
-      acceptCapabilities: params.acceptCapabilities,
-      maintenanceParent,
-    });
-    await recordStep(result.step);
-    return result;
-  };
   let serving: ServingRelease;
   // Already current: plugins are still maintained, by the running core; the caller restarts
   // a running Gateway only when they changed.
   const current = async (version: string): Promise<UpdateRunOutcome> => {
     await verifyServingRelease(serving);
-    const { plugins, nextAction } = await maintainAndRecordPlugins(
-      serving.root,
-      process.platform === "win32" ? "updater" : undefined,
-    );
-    await finishRun({
-      status: "skipped",
-      reason: "already-current",
-      ...(nextAction ? { nextAction } : {}),
+    const { plugins, step, nextAction } = await runPluginMaintenance({
+      root: serving.root,
+      node,
+      env,
+      maintenanceParent: process.platform === "win32" ? "updater" : undefined,
+      channel: params.channel,
+      timeoutMs: remainingMs(),
+      acceptCapabilities: params.acceptCapabilities,
     });
+    await recordUpdateRunStepAsync(params.runId, step, { env });
+    await finishUpdateRunAsync(
+      params.runId,
+      {
+        status: "skipped",
+        reason: "already-current",
+        ...(nextAction ? { nextAction } : {}),
+      },
+      { env },
+    );
     return { status: "current", version, pluginsChanged: plugins?.changed === true };
   };
   const fail = async (
@@ -148,12 +136,16 @@ export async function prepareUpdate(params: {
     const detail = output
       ? sliceUtf16Safe(stripAnsi(output).trim(), -UPDATE_RUN_TEXT_LIMIT)
       : undefined;
-    const record = await finishRun({
-      status: "failed",
-      reason,
-      nextAction: message,
-      ...(detail ? { diagnostics: { failure: { step: "outcome", detail } } } : {}),
-    });
+    const record = await finishUpdateRunAsync(
+      params.runId,
+      {
+        status: "failed",
+        reason,
+        nextAction: message,
+        ...(detail ? { diagnostics: { failure: { step: "outcome", detail } } } : {}),
+      },
+      { env },
+    );
     return { status: "failed", reason, message, record };
   };
   let staging: Awaited<ReturnType<typeof allocateStaging>> | undefined;
@@ -166,7 +158,7 @@ export async function prepareUpdate(params: {
     }
     try {
       const trial = await readTrial(prefix);
-      if (trial && ["pending", "trial", "restoring"].includes(trial.phase)) {
+      if (isActiveTrialPhase(trial?.phase)) {
         return await fail(
           "update-running",
           "Another update is switching releases. Try again in a few minutes.",
@@ -183,13 +175,18 @@ export async function prepareUpdate(params: {
       });
       const runningRoot = serving.root;
       if (serving.selection) {
-        await recordPhase("requested", {
-          before: {
-            version: serving.version,
-            sha: serving.sha,
-            buildId: serving.selection.capture.release.build,
+        await recordUpdateRunPhaseAsync(
+          params.runId,
+          "requested",
+          {
+            before: {
+              version: serving.version,
+              sha: serving.sha,
+              buildId: serving.selection.capture.release.build,
+            },
           },
-        });
+          { env },
+        );
       }
       const handedOverRunId = serving.handedOverRunId;
       for (;;) {
@@ -261,7 +258,11 @@ export async function prepareUpdate(params: {
           timeoutMs: remainingMs(),
           staging: staging.path,
           onReplaySkipped: async (detail) => {
-            await recordStep({ step: "prepare:local-replay", status: "completed", detail });
+            await recordUpdateRunStepAsync(
+              params.runId,
+              { step: "prepare:local-replay", status: "completed", detail },
+              { env },
+            );
           },
         });
       } catch (error) {
@@ -272,13 +273,18 @@ export async function prepareUpdate(params: {
       const frontend = params.tag?.startsWith("file:")
         ? await resolveInstalledPackageFrontend(path.resolve(params.tag.slice(5)))
         : undefined;
-      await recordPhase("staging", {
-        target: {
-          kind: install.kind,
-          version: target.version,
-          ...(target.kind === "git" ? { sha: target.sha } : {}),
+      await recordUpdateRunPhaseAsync(
+        params.runId,
+        "staging",
+        {
+          target: {
+            kind: install.kind,
+            version: target.version,
+            ...(target.kind === "git" ? { sha: target.sha } : {}),
+          },
         },
-      });
+        { env },
+      );
       if (
         target.kind === "package" &&
         isPackageTargetAlreadyCurrent({
@@ -325,11 +331,15 @@ export async function prepareUpdate(params: {
         );
       }
       const onStep = async (name: string, status: "in_progress" | "completed") => {
-        await recordStep({
-          step: `prepare:${name}`,
-          status,
-          ...(status === "in_progress" ? { startedAtMs: Date.now() } : { endedAtMs: Date.now() }),
-        });
+        await recordUpdateRunStepAsync(
+          params.runId,
+          {
+            step: `prepare:${name}`,
+            status,
+            ...(status === "in_progress" ? { startedAtMs: Date.now() } : { endedAtMs: Date.now() }),
+          },
+          { env },
+        );
       };
       const prepared: PrepareResult =
         target.kind === "git"
@@ -373,7 +383,7 @@ export async function prepareUpdate(params: {
       ) {
         return await current(prepared.version);
       }
-      await recordPhase("validating");
+      await recordUpdateRunPhaseAsync(params.runId, "validating", {}, { env });
       // Missing modules identify an unsupported old target; command failures never bypass checks.
       if (target.kind === "package") {
         const modules = await fs.readdir(path.join(prepared.releaseRoot, "dist"));
@@ -391,23 +401,28 @@ export async function prepareUpdate(params: {
       const checkStartedAtMs = Date.now();
       const verdict = await runCheckRelease(prepared.releaseRoot, node, env);
       if (verdict.candidate) {
-        await recordPhase("validating", {
-          origin: {
-            releaseAdmission: {
-              owner: "candidate",
-              candidateVersion: prepared.version,
-              verdict: verdict.ok ? "admit" : "refuse",
-              ...(verdict.reason ? { reason: verdict.reason } : {}),
-              warnings: (verdict.candidate.warnings ?? []).slice(0, UPDATE_RUN_DIAGNOSTIC_LIMIT),
+        await recordUpdateRunPhaseAsync(
+          params.runId,
+          "validating",
+          {
+            origin: {
+              releaseAdmission: {
+                owner: "candidate",
+                candidateVersion: prepared.version,
+                verdict: verdict.ok ? "admit" : "refuse",
+                ...(verdict.reason ? { reason: verdict.reason } : {}),
+                warnings: (verdict.candidate.warnings ?? []).slice(0, UPDATE_RUN_DIAGNOSTIC_LIMIT),
+              },
+            },
+            step: {
+              step: "candidate-release-check",
+              status: verdict.ok ? "completed" : "failed",
+              startedAtMs: checkStartedAtMs,
+              endedAtMs: Date.now(),
             },
           },
-          step: {
-            step: "candidate-release-check",
-            status: verdict.ok ? "completed" : "failed",
-            startedAtMs: checkStartedAtMs,
-            endedAtMs: Date.now(),
-          },
-        });
+          { env },
+        );
       }
       if (!verdict.ok) {
         return await fail(
@@ -456,11 +471,11 @@ export async function prepareUpdate(params: {
           warn: (message) => warnings.push(message),
         });
         if (warnings.length > 0) {
-          await recordStep({
-            step: "service-definition",
-            status: "completed",
-            detail: warnings.join("\n"),
-          });
+          await recordUpdateRunStepAsync(
+            params.runId,
+            { step: "service-definition", status: "completed", detail: warnings.join("\n") },
+            { env },
+          );
         }
       }
       await markForwarding(runningRoot, launcher, prefix);
@@ -476,7 +491,15 @@ export async function prepareUpdate(params: {
             schemas.state <= serving.schemas.state &&
             schemas.agent <= serving.schemas.agent)
         ) {
-          await maintainAndRecordPlugins(releaseRoot);
+          const { step } = await runPluginMaintenance({
+            root: releaseRoot,
+            node,
+            env,
+            channel: params.channel,
+            timeoutMs: remainingMs(),
+            acceptCapabilities: params.acceptCapabilities,
+          });
+          await recordUpdateRunStepAsync(params.runId, step, { env });
         }
       }
       // Only an admitted global frontend is attached; arbitrary local artifacts stay independent.
@@ -484,19 +507,28 @@ export async function prepareUpdate(params: {
         try {
           await markForwarding(frontend.root, launcher, prefix);
         } catch (error) {
-          await recordStep({
-            step: "forwarding",
-            status: "failed",
-            detail: `The npm entry could not be attached to the resident launcher: ${formatErrorMessage(error)}. It remains a separate CLI.`,
-          });
+          await recordUpdateRunStepAsync(
+            params.runId,
+            {
+              step: "forwarding",
+              status: "failed",
+              detail: `The npm entry could not be attached to the resident launcher: ${formatErrorMessage(error)}. It remains a separate CLI.`,
+            },
+            { env },
+          );
         }
       }
-      await recordPhase("activating", {
-        after: {
-          version: prepared.version,
-          ...(prepared.buildId ? { buildId: prepared.buildId } : {}),
+      await recordUpdateRunPhaseAsync(
+        params.runId,
+        "activating",
+        {
+          after: {
+            version: prepared.version,
+            ...(prepared.buildId ? { buildId: prepared.buildId } : {}),
+          },
         },
-      });
+        { env },
+      );
       await verifyServingRelease(serving);
       await createTrialPending(
         {
@@ -599,17 +631,8 @@ type ReleaseCommandContext = {
 
 /** Reports plugin maintenance separately from core activation. */
 export async function runPluginMaintenance(
-  params: ReleaseCommandContext & {
-    channel: UpdateChannel;
-    acceptCapabilities?: boolean;
-    /** An older downgrade target must receive only its original CLI options. */
-    maintenanceParent?: "gateway" | "updater";
-  },
-): Promise<{
-  plugins: PostCorePluginUpdateResult | undefined;
-  step: UpdateRunStep;
-  nextAction?: string;
-}> {
+  params: ReleaseCommandContext & PluginMaintenanceOptions,
+) {
   const startedAtMs = Date.now();
   const args = [
     "plugins",
@@ -636,17 +659,14 @@ export async function runPluginMaintenance(
     result.code !== 0 ||
     !plugins ||
     plugins.status === "error" ||
-    plugins.sync.errors.length > 0 ||
-    failures.length > 0;
-  const messages = plugins
-    ? [
-        ...(plugins.warnings ?? []).map((warning) => warning.message),
-        ...plugins.sync.warnings,
-        ...plugins.sync.errors,
-        ...failures.map((outcome) => outcome.message),
-        ...(plugins.reason ? [plugins.reason] : []),
-      ]
-    : [];
+    Boolean(plugins.sync.errors.length || failures.length);
+  const messages = [
+    ...(plugins?.warnings ?? []).map((warning) => warning.message),
+    ...(plugins?.sync.warnings ?? []),
+    ...(plugins?.sync.errors ?? []),
+    ...failures.map((outcome) => outcome.message),
+    ...(plugins?.reason ? [plugins.reason] : []),
+  ];
   if (failed && messages.length === 0) {
     // The CLI's failure renderer owns this prefix; earlier stderr may be runtime warnings.
     const reason = /^\[openclaw\] Reason: (.*)$/mu.exec(stripAnsi(result.stderr))?.[1];
@@ -665,7 +685,7 @@ export async function runPluginMaintenance(
       endedAtMs: Date.now(),
       ...(retry ? { failureFacts: [retry.fact] } : {}),
       ...(messages.length > 0 ? { detail: messages.join("\n") } : {}),
-    },
+    } satisfies UpdateRunStep,
   };
 }
 

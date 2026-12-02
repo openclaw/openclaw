@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
@@ -16,6 +17,7 @@ import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
 import type { LegacyTrial } from "./legacy-trial-record.js";
 import {
   collectReleases,
+  isActiveTrialPhase,
   readTrial,
   readUpdateLock,
   retireDeadUpdateLock,
@@ -30,21 +32,14 @@ const log = createSubsystemLogger("gateway/update-run");
 export function schedulePluginMaintenance(): void {
   wakeUpdateRunWatcher(undefined, () =>
     withCommandProcessScope(async () => {
-      const phase = (await readTrial(resolvePrefix()))?.phase;
-      if (phase === "pending" || phase === "trial" || phase === "restoring") {
+      if (isActiveTrialPhase((await readTrial())?.phase)) {
         return;
       }
       let pluginIds: string[] = [];
       let step: UpdateRunStep | undefined;
       try {
         // Updater and plugin-install modules stay off the Gateway's startup path.
-        const [
-          { runPluginMaintenance },
-          { readUpdateChannelConfig },
-          { resolveEffectiveUpdateChannel },
-          { resolveStartupInstallStatus },
-          { resolvePluginBatchReload },
-        ] = await Promise.all([
+        const [maintenance, config, channels, install, lifecycle] = await Promise.all([
           import("./run.js"),
           import("../cli/update-cli/update-command-config.js"),
           import("../infra/update-channels.js"),
@@ -56,20 +51,19 @@ export function schedulePluginMaintenance(): void {
           throw new Error("Running release root not found");
         }
         const [{ storedChannel }, { status }, reload] = await Promise.all([
-          readUpdateChannelConfig(false),
-          resolveStartupInstallStatus(false, new AbortController().signal),
-          resolvePluginBatchReload(),
+          config.readUpdateChannelConfig(false),
+          install.resolveStartupInstallStatus(false, new AbortController().signal),
+          lifecycle.resolvePluginBatchReload(),
         ]);
-        const result = await runPluginMaintenance({
+        const result = await maintenance.runPluginMaintenance({
           root,
           node: process.execPath,
           env: process.env,
           maintenanceParent: "gateway",
-          channel: resolveEffectiveUpdateChannel({
+          channel: channels.resolveEffectiveUpdateChannel({
+            ...status,
             configChannel: storedChannel,
             currentVersion: VERSION,
-            installKind: status.installKind,
-            git: status.git,
           }).channel,
           timeoutMs: 10 * 60_000,
         });
@@ -137,12 +131,7 @@ export function schedulePluginMaintenance(): void {
 // IPC also reaches Windows, where POSIX signals cannot request a graceful child stop.
 if (process.env.OPENCLAW_LAUNCHER_IPC === "1") {
   process.on("message", (message: unknown) => {
-    if (
-      message &&
-      typeof message === "object" &&
-      "type" in message &&
-      message.type === "openclaw.stop"
-    ) {
+    if (isRecord(message) && message.type === "openclaw.stop") {
       process.kill(process.pid, "SIGTERM");
     }
   });
@@ -216,15 +205,8 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
     return;
   }
   // Preparation refuses an active trial after taking its lock.
-  switch (trial?.phase) {
-    case "pending":
-    case "trial":
-    case "restoring":
-      return;
-    case undefined:
-    case "committed":
-    case "rolled-back":
-      break;
+  if (isActiveTrialPhase(trial?.phase)) {
+    return;
   }
   const lock = await readUpdateLock(prefix);
   if (lock?.dead) {
@@ -253,13 +235,7 @@ export async function announceReady(buildId: string | null): Promise<void> {
   }
   const { promise, resolve, reject } = Promise.withResolvers<Trial | null>();
   const onMessage = (message: unknown) => {
-    if (
-      message &&
-      typeof message === "object" &&
-      "type" in message &&
-      message.type === "openclaw.trial" &&
-      "trial" in message
-    ) {
+    if (isRecord(message) && message.type === "openclaw.trial" && "trial" in message) {
       // SAFETY: the launcher is the only peer on this private Node IPC channel and sends its trial record.
       resolve(message.trial as Trial | null);
     }

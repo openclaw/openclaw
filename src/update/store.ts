@@ -39,6 +39,11 @@ export type Trial = {
   };
   reported?: boolean;
 };
+
+export function isActiveTrialPhase(phase: Trial["phase"] | undefined): boolean {
+  return phase === "pending" || phase === "trial" || phase === "restoring";
+}
+
 export type Staging = { id: string; kind: ReleaseKind; path: string; releaseRoot: string };
 export type UpdateLock = {
   runId: string;
@@ -126,7 +131,7 @@ export async function createTrialPending(
   prefix = resolvePrefix(),
 ): Promise<Trial> {
   const previous = await readTrial(prefix);
-  if (previous && ["pending", "trial", "restoring"].includes(previous.phase)) {
+  if (previous && isActiveTrialPhase(previous.phase)) {
     throw new Error(`An update trial is already ${previous.phase} (${previous.runId}).`);
   }
   const trial: Trial = {
