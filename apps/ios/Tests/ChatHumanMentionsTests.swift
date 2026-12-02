@@ -38,4 +38,14 @@ struct ChatHumanMentionsTests {
         let round = try JSONDecoder().decode(OpenClawChatMessage.self, from: JSONEncoder().encode(message))
         #expect(round.sourceMetadata?.humanMentions?.first?.profileId == "j")
     }
+
+    @Test func `the initials disc centers on the capitals beside it`() {
+        for cap: CGFloat in [11.5, 14, 22] {
+            let side = (cap * 1.45).rounded()
+            let offset = ChatInlineGlyph.initialsBaselineOffset(side: side, cap: cap)
+            // The disc's bottom sits on the baseline plus the offset; its center lands at half the cap height.
+            #expect(abs(offset + side / 2 - cap / 2) < 0.001)
+            #expect(offset < 0)
+        }
+    }
 }

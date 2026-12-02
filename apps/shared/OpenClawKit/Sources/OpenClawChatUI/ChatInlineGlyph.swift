@@ -33,7 +33,9 @@ enum ChatInlineGlyph {
         return Text(Image(uiImage: image)).foregroundStyle(.tint)
     }
 
-    /// A person's initials on their identity color, one cap tall plus a little, sitting on the baseline.
+    /// A person's initials on their identity color, a little taller than a capital and centered on the
+    /// capitals of the name beside it. SwiftUI sets a `Text(Image)` with its bottom on the baseline and
+    /// ignores the image's own baseline offset, so the text run lowers it instead.
     static func initials(_ name: String, hue: Int, font: Font, environment: EnvironmentValues) -> Text {
         let cap: CGFloat = if #available(iOS 26, *) {
             CTFontGetCapHeight(font.resolve(in: environment.fontResolutionContext).ctFont)
@@ -44,8 +46,9 @@ enum ChatInlineGlyph {
         let letters = OpenClawChatParticipantColors.initials(for: name)
         let format = UIGraphicsImageRendererFormat.preferred()
         let key = "initials/\(letters)/\(hue)/\(side)/\(format.scale)" as NSString
+        let drop = self.initialsBaselineOffset(side: side, cap: cap)
         if let cached = self.cache.object(forKey: key) {
-            return Text(Image(uiImage: cached))
+            return Text(Image(uiImage: cached)).baselineOffset(drop)
         }
         let size = CGSize(width: side, height: side)
         let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
@@ -57,9 +60,14 @@ enum ChatInlineGlyph {
             ])
             let bounds = label.size()
             label.draw(at: CGPoint(x: (side - bounds.width) / 2, y: (side - bounds.height) / 2))
-        }.withBaselineOffset(fromBottom: (side - cap) / 2).withRenderingMode(.alwaysOriginal)
+        }.withRenderingMode(.alwaysOriginal)
         self.cache.setObject(image, forKey: key)
-        return Text(Image(uiImage: image))
+        return Text(Image(uiImage: image)).baselineOffset(drop)
+    }
+
+    /// How far below the baseline the disc's bottom goes so its center sits at half the cap height.
+    nonisolated static func initialsBaselineOffset(side: CGFloat, cap: CGFloat) -> CGFloat {
+        -(side - cap) / 2
     }
 
     /// Exact filename overrides and extension families from ui/src/components/file-kind.ts.
