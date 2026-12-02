@@ -1,19 +1,17 @@
 import { pruneMapToMaxSize } from "../../../../src/infra/map-size.ts";
 import { resolveScrollBehavior } from "../../lib/scroll-behavior.ts";
 import { normalizeDefaultMainSessionAliasForUi } from "../../lib/sessions/session-key.ts";
+import {
+  CHAT_TRANSCRIPT_END_THRESHOLD_PX,
+  type ChatSessionScrollPosition,
+} from "./components/chat-transcript-scroll-events.ts";
 import type { RenderLifecycle } from "./render-lifecycle.ts";
 import { getSessionCacheValue, setSessionCacheValue } from "./session-cache.ts";
 
 const NEAR_BOTTOM_THRESHOLD = 450;
-/** Shared semantic boundary for treating the transcript as settled at its end. */
-export const CHAT_TRANSCRIPT_END_THRESHOLD_PX = 8;
 // Route navigation may replace a pane element while retaining its logical id.
 // Bound both dimensions so those short-lived owners cannot leak scroll state.
 const MAX_CACHED_TRANSCRIPT_SCROLL_PANES = 8;
-export type ChatSessionScrollPosition = {
-  scrollTop: number;
-  anchorToEnd: boolean;
-};
 
 const transcriptScrollTopByPane = new Map<string, Map<string, ChatSessionScrollPosition>>();
 
@@ -51,19 +49,6 @@ export function saveChatSessionScrollPosition(
       anchorToEnd: position.anchorToEnd,
     },
   );
-}
-
-export function captureChatSessionScrollPosition(target: {
-  scrollHeight: number;
-  scrollTop: number;
-  clientHeight: number;
-}): ChatSessionScrollPosition {
-  const maxScrollTop = Math.max(0, target.scrollHeight - target.clientHeight);
-  const scrollTop = Math.min(Math.max(0, target.scrollTop), maxScrollTop);
-  return {
-    scrollTop,
-    anchorToEnd: maxScrollTop - scrollTop <= CHAT_TRANSCRIPT_END_THRESHOLD_PX,
-  };
 }
 
 export type ChatScrollHost = {
