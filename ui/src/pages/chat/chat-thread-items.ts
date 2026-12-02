@@ -346,6 +346,16 @@ export function rawMessageTimestamp(message: unknown): number | null {
   return asFiniteNumber(asRecord(message)?.timestamp) ?? null;
 }
 
+export function buildActivityBoundary(item: Extract<ChatItem, { kind: "message" }>): ChatItem {
+  return {
+    kind: "notice",
+    key: `activity-boundary:${item.key}`,
+    text: "",
+    timestamp: rawMessageTimestamp(item.message) ?? 0,
+    activityBoundary: true,
+  };
+}
+
 function chatItemTimestamp(item: ChatItem): number | null {
   switch (item.kind) {
     case "message":
