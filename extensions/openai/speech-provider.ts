@@ -190,7 +190,11 @@ async function resolveOpenAITtsRequest(
     speed,
     instructions: config.instructions,
     responseFormat,
-    extraBody: config.extraBody,
+    // Telephony must keep PCM even when extraBody contains a configured format.
+    extraBody:
+      responseFormatOverride && config.extraBody
+        ? { ...config.extraBody, response_format: responseFormatOverride }
+        : config.extraBody,
     timeoutMs: req.timeoutMs,
     maxBytes: resolveGeneratedMediaMaxBytes(req.cfg, "audio"),
   };

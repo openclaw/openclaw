@@ -576,6 +576,7 @@ describe("buildOpenAISpeechProvider", () => {
         model: "gpt-4o-mini-tts",
         voice: "alloy",
         speed: 1,
+        extraBody: { response_format: "mp3" },
       },
       providerOverrides: {
         model: "tts-1",
