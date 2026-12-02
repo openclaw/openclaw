@@ -1,7 +1,11 @@
 import { createServer } from "node:net";
 import path from "node:path";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
-import { createModelProviderRouteOverrideResolver } from "../config/model-provider-config.js";
+import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
+import {
+  createModelProviderRouteOverrideResolver,
+  resolveMergedModelProviderConfig,
+} from "../config/model-provider-config.js";
 import { selectSessionTranscriptActiveEntries } from "../config/sessions/transcript-tree.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
@@ -27,27 +31,38 @@ export async function isQaOpenClawCodexRouteComparable(
 ) {
   // Transport overrides alone rule out native Codex. This also works before
   // provider plugins have been loaded in the QA command process.
+  const { model, profile } = splitTrailingAuthProfile(modelId);
   const overrides = createModelProviderRouteOverrideResolver({ provider, authoredConfig: config });
-  if (overrides(modelId) === "present") {
+  if (overrides(model) === "present") {
     return false;
   }
-  const { resolveProviderModelRoutes } = await import("../plugins/provider-model-routes.js");
+  const { resolveProviderModelAuthRoutes } =
+    await import("../agents/provider-model-route-fence.js");
+  const { resolveProviderModelRouteAuthRequirement } =
+    await import("../agents/provider-model-route-auth.js");
+  const configuredMode = profile
+    ? config.auth?.profiles?.[profile]?.mode
+    : resolveMergedModelProviderConfig(config, provider)?.auth;
   const { resolveModelRouteIntent } = await import("../agents/model-runtime-policy.js");
   // Each cell authors its own model runtime. Either eligible auth route can
   // satisfy that cell, including a subscription route selected by the Codex pin.
   return (["openclaw", "codex"] as const).every((runtimeId) => {
-    const decision = resolveProviderModelRoutes({
+    const routeIntent = resolveModelRouteIntent({
       config,
       provider,
       modelId,
+      runtimePolicy: { policy: { id: runtimeId }, source: "model" },
+    });
+    const pinnedAuthRequirement =
+      routeIntent?.authRequirement ?? resolveProviderModelRouteAuthRequirement(configuredMode);
+    const decision = resolveProviderModelAuthRoutes({
+      config,
+      provider,
+      modelId: model,
+      routeIntent,
+      pinnedAuthRequirement,
       env: process.env,
       requestTransportOverrides: "none",
-      routeIntent: resolveModelRouteIntent({
-        config,
-        provider,
-        modelId,
-        runtimePolicy: { policy: { id: runtimeId }, source: "model" },
-      }),
     });
     if (decision?.kind === "incompatible") {
       return false;
@@ -55,7 +70,9 @@ export async function isQaOpenClawCodexRouteComparable(
     return (
       decision?.kind !== "routes" ||
       decision.routes.some(
-        (route) => !route.runtimePolicy || route.runtimePolicy.compatibleIds.includes(runtimeId),
+        (route) =>
+          (!pinnedAuthRequirement || route.authRequirement === pinnedAuthRequirement) &&
+          (!route.runtimePolicy || route.runtimePolicy.compatibleIds.includes(runtimeId)),
       )
     );
   });

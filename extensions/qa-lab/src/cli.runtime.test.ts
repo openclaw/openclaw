@@ -918,6 +918,40 @@ describe("qa cli", () => {
     expect(runQaSuite).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [
+      "openai/gpt-5.4-mini@openai:qa",
+      { api: "openai-responses" },
+      { headers: { "X-QA": "fixture" } },
+    ],
+    ["openai/gpt-5.4-mini", { api: "openai-completions", auth: "api-key" }, {}],
+  ] as const)(
+    "binds benchmark route facts to the model and explicit credential (%s)",
+    async (model, provider, row) => {
+      await writeJson(path.join(suiteArtifactsDir, "provider-config.json"), {
+        models: {
+          providers: {
+            openai: {
+              ...provider,
+              baseUrl: "https://api.openai.com/v1",
+              models: [{ id: "gpt-5.4-mini", ...row }],
+            },
+          },
+        },
+      });
+      await expect(
+        runSuite({
+          tokenEfficiency: true,
+          providerMode: "live-frontier",
+          primaryModel: model,
+          alternateModel: model,
+          scenarioIds: ["channel-chat-baseline"],
+        }),
+      ).rejects.toThrow(`cannot compare ${model}`);
+      expect(runQaSuite).not.toHaveBeenCalled();
+    },
+  );
+
   it("checks an environment-only OpenAI endpoint before the benchmark", async () => {
     vi.stubEnv("OPENAI_BASE_URL", "https://example.test/v1");
     await expect(
