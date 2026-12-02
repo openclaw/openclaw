@@ -18,8 +18,8 @@ enum ChatActivitySheet: Identifiable, Hashable {
 struct ChatActivityPillRow: View {
     let pills: [ChatActivityPill]
     let sheetIsOpen: Bool
-    var pullRequests: [ChatActivityPullRequest] = []
-    var onHide: (String) -> Void = { _ in }
+    let pullRequests: [ChatActivityPullRequest]
+    let visibilityScope: String
     @Environment(\.openURL) private var openURL
     let onOpen: (ChatActivityPill.Kind) -> Void
     @Environment(\.openClawChatComposerPanels) private var panels
@@ -37,9 +37,7 @@ struct ChatActivityPillRow: View {
                             .transition(.opacity)
                     if case let .pullRequest(id) = pill.kind, let pr = self.pullRequests.first(where: { $0.id == id }) {
                         button.contextMenu {
-                            Button { self.onHide(id) } label: {
-                                Label("Hide", systemImage: "eye.slash")
-                            }
+                            ChatPRHideActions(id: id, linked: self.pullRequests, scope: self.visibilityScope)
                             if let url = URL(string: pr.url) {
                                 Button { self.openURL(url) } label: {
                                     Label("Open on GitHub", systemImage: "arrow.up.right.square")
