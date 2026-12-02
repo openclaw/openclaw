@@ -231,8 +231,14 @@ other lifecycle artifacts. For ordinary sessions it retains the transcript as
 a verified `.jsonl.deleted.<timestamp>` archive, including when the transcript
 is in cold storage. If a cold archive is missing or corrupt, deletion stops and
 the session remains available for retry. Deletion leaves immutable files in
-`cold/` intact for backups already in progress. Incognito transcripts are
-removed without an archive. Retained deleted-session archives can remain
+`cold/` intact for backups already in progress. After the deletion archive
+expires, `openclaw reset --scope config+creds+sessions` can still list and
+remove the original store's retained cold files. Files still referenced by a
+sibling store remain available there. A restored database cannot
+use copied reset records to remove the source store's files. If reset cannot
+read a neighboring database to check ownership, it keeps the cold files and
+reports which database needs attention before retrying.
+Incognito transcripts are removed without an archive. Retained deleted-session archives can remain
 eligible for memory search. To remove indexed memories, run
 `openclaw memory forget --agent <agent-id> --session <id-or-key>` on the Gateway
 host or container using that Gateway's state and configuration. Select the agent
