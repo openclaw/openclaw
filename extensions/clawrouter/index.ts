@@ -702,12 +702,11 @@ export default defineSingleProviderPluginEntry({
           }
           return undefined;
         }
-        const providerConfig = await loadCatalog().catch(async (error: unknown) => {
+        const providerConfig = await loadCatalog().catch((error: unknown) => {
           if (isRefusal(error)) {
             throw error;
           }
           unreachableCatalogs.set(scope, undefined);
-          const { createSubsystemLogger } = await import("openclaw/plugin-sdk/runtime-env");
           createSubsystemLogger("clawrouter").warn(
             `catalog refresh failed; using the published row for ${ctx.modelId}: ${String(error)}`,
           );
