@@ -72,6 +72,11 @@ it("uses the sidebar surface and matching artwork in light and dark themes", () 
       expect(view.container.querySelector(".invite__art")?.getAttribute("src")).toContain(
         `community-invite-${mode}.webp`,
       );
+      // Keep the artwork clear; platform icons belong in the actionable links below it.
+      expect([...view.container.querySelectorAll(".invite__header svg")]).toEqual([
+        view.container.querySelector(".invite__close svg"),
+      ]);
+      expect(view.container.querySelectorAll(".invite__cta svg")).toHaveLength(3);
       view.unmount();
     }
   }

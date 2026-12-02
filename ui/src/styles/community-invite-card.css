@@ -45,27 +45,6 @@
     );
   }
 
-  .invite__marks {
-    position: absolute;
-    z-index: 1;
-    bottom: 19px;
-    left: var(--community-invite-copy-inset);
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    /* Brand marks remain white over either photograph. */
-    color: rgb(255 255 255);
-    pointer-events: none;
-  }
-
-  .invite__marks svg {
-    width: 19px;
-    height: 19px;
-    fill: currentcolor;
-    stroke: none;
-    filter: drop-shadow(0 1px 1px rgb(0 0 0 / 87%)) drop-shadow(0 0 3px rgb(0 0 0 / 47%));
-  }
-
   .invite__close {
     --community-invite-close-visual-inset: 3px;
 
