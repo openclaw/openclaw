@@ -331,6 +331,51 @@ describe("unit-fast vitest lane", () => {
     }
   });
 
+  it("keeps explicit test ownership when another test has a doubled suffix", () => {
+    const cwd = fs.realpathSync(tempDirs.make("openclaw-explicit-test-"));
+    const moduleUrl = (file: string) => JSON.stringify(pathToFileURL(path.resolve(file)).href);
+    const result = spawnNodeEvalSync(
+      `
+        import assert from "node:assert/strict";
+        import childProcess from "node:child_process";
+        import fs from "node:fs";
+        import { syncBuiltinESMExports } from "node:module";
+        process.chdir(${JSON.stringify(cwd)});
+        fs.mkdirSync("test");
+        const files = ["pure", "isolated", "timer"].map(name => "test/" + name + ".test.ts");
+        for (const file of files) fs.writeFileSync(file, 'import fs from "node:fs"; ' + ${JSON.stringify(pureTest)});
+        fs.writeFileSync("test/pure.test.test.ts", ${JSON.stringify(pureTest)});
+        fs.writeFileSync("test/isolated.test.test.ts", 'import { check } from "./helper.test-support.js"; ' + ${JSON.stringify(pureTest)});
+        fs.writeFileSync("test/helper.test-support.ts", 'import { vi } from "vitest"; export const check = vi.fn();');
+        fs.writeFileSync("test/timer.test.test.ts", 'import { vi } from "vitest"; vi.useFakeTimers(); ' + ${JSON.stringify(pureTest)});
+        fs.writeFileSync("test/source.test.ts", ${JSON.stringify(pureTest)});
+        assert.equal(childProcess.spawnSync("git", ["init", "-q"]).status, 0);
+        const queries = [];
+        const spawn = childProcess.spawnSync;
+        childProcess.spawnSync = function(command, args, options) {
+          if (command === "git" && args[0] === "ls-files") queries.push(...args);
+          return spawn.call(this, command, args, options);
+        };
+        syncBuiltinESMExports();
+        const paths = await import(${moduleUrl("test/vitest/vitest.unit-fast-paths.mjs")});
+        const { buildVitestRunPlans } = await import(${moduleUrl("scripts/test-projects.test-support.mts")});
+        for (const file of files) {
+          assert.equal(paths.resolveUnitFastTestIncludePattern(file), null);
+          assert.equal(paths.resolveUnitFastIsolatedTestIncludePattern(file), null);
+          assert.equal(paths.resolveUnitFastTimerTestIncludePattern(file), null);
+          assert.deepEqual(buildVitestRunPlans([file]), [{
+            config: "test/vitest/vitest.tooling.config.ts",
+            forwardedArgs: [], includePatterns: [file], watchMode: false,
+          }]);
+        }
+        assert.equal(queries.some(arg => arg.endsWith(".test.test.ts")), false);
+        assert.equal(paths.resolveUnitFastTestIncludePattern("test/source.ts"), "test/source.test.ts");
+      `,
+      { imports: ["tsx"] },
+    );
+    expect(result.status, result.stderr).toBe(0);
+  });
+
   it("routes audited stateful-looking tests through the isolated fast lane", () => {
     const forcedFileSet = new Set(paths.forcedUnitFastTestFiles);
     const forcedAnalysis = unitFastAnalysis.filter((entry) => forcedFileSet.has(entry.file));
