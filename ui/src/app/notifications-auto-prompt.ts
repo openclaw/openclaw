@@ -117,7 +117,9 @@ export function autoPromptNotificationsOnSend(
         );
       });
       void submitted.then((run) => {
-        if (!run) stop();
+        if (!run) {
+          stop();
+        }
       }, stop);
     };
   }
