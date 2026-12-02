@@ -125,6 +125,7 @@ struct IOSGatewayChatTransportTests {
     private func withSessionTransport(
         gateway: GatewayNodeSession = GatewayNodeSession(),
         unreadAckAdvertisement: Bool? = true,
+        streamDeltas: Bool = false,
         _ run: @MainActor (IOSGatewayChatTransport, RequestRecorder) async throws -> Void) async throws
     {
         let recorder = RequestRecorder()
@@ -137,6 +138,13 @@ struct IOSGatewayChatTransportTests {
                 @unknown default: throw URLError(.cannotParseResponse)
                 }
                 let request = try await recorder.record(data)
+                if request.method == "chat.send" {
+                    // A run can end before its chat.send acknowledgement reaches the client.
+                    let runId = try #require(request.params["idempotencyKey"]?.value as? String)
+                    try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
+                        "type": "event", "event": "chat", "payload": ["runId": runId, "state": "aborted"],
+                    ])))
+                }
                 let payload = switch request.method {
                 case "github.detail", "github.preview":
                     try String(decoding: JSONEncoder().encode([
@@ -151,6 +159,12 @@ struct IOSGatewayChatTransportTests {
                         agentid: #require(request.params["agentId"]?.value as? String),
                         name: "Assistant", namesource: "default", avatar: "A")), as: UTF8.self)
                 case "sessions.create": #"{"key":"forked"}"#
+                case "talk.config": #"{"config":{"talk":{"resolved":{"provider":"elevenlabs","config":{}}}}}"#
+                case "chat.send":
+                    try String(decoding: JSONEncoder().encode([
+                        "runId": #require(request.params["idempotencyKey"]?.value as? String),
+                        "status": "started",
+                    ]), as: UTF8.self)
                 case "users.self": #"{"profile":{"id":"profile-viewer"}}"#
                 case "session.reactions.list":
                     #"{"sessionId":"transcript-1","reactions":{"saved-1":[{"emoji":"👍","count":1,"identities":[{"id":"profile-viewer","label":"Alex"}]}]}}"#
@@ -175,7 +189,8 @@ struct IOSGatewayChatTransportTests {
                         "session.reactions.list",
                         "session.reactions.set",
                     ],
-                    capabilities: unreadAckAdvertisement == true ? ["session-unread-ack-contract"] : [],
+                    capabilities: (unreadAckAdvertisement == true ? ["session-unread-ack-contract"] : []) +
+                        (streamDeltas ? ["session-scoped-stream-deltas"] : []),
                     scopes: ["operator.write"])
                 var frame = try #require(JSONSerialization.jsonObject(with: hello) as? [String: Any])
                 var payload = try #require(frame["payload"] as? [String: Any])
@@ -253,6 +268,41 @@ struct IOSGatewayChatTransportTests {
             model.sessionPullRequests = try (model.sessionKey, .init(pullRequests: [#require(merged.details)]))
             model.resetSessionPullRequests()
             #expect(reader.entries.isEmpty && model.sessionPullRequests == nil)
+        }
+    }
+
+    @Test(.testWaitLimit, arguments: [true, false])
+    @MainActor func `incremental talk retains its own offscreen stream`(negotiated: Bool) async throws {
+        try await self.withSessionTransport(streamDeltas: negotiated) { transport, recorder in
+            let focus = "agent:main:visible"
+            let voice = "agent:main:watch"
+            try await transport.setActiveSessionKey(focus)
+            let talk = TalkModeManager(allowSimulatorCapture: true)
+            defer { talk.stop() }
+            talk.attachGateway(transport.gateway)
+            talk.updateMainSessionKey(voice)
+            talk.updateGatewayConnected(true)
+            await talk._debug_sendSpokenTurn("fixture")
+            await transport.releaseActiveSessionSubscription()
+            let requests = await recorder.all()
+                .filter { $0.method == "chat.send" || $0.method.hasPrefix("sessions.messages.") }
+            #expect(requests.map(\.method) == (negotiated
+                    ? [
+                        "sessions.messages.subscribe",
+                        "sessions.messages.subscribe",
+                        "chat.send",
+                        "sessions.messages.unsubscribe",
+                        "sessions.messages.unsubscribe",
+                    ]
+                    : ["sessions.messages.subscribe", "chat.send", "sessions.messages.unsubscribe"]))
+            #expect(requests.first?.params["key"]?.value as? String == focus)
+            #expect(requests.last?.params["key"]?.value as? String == focus)
+            let turn = try #require(requests.first { $0.method == "chat.send" })
+            #expect(turn.params["sessionKey"]?.value as? String == voice)
+            let observers = requests.filter { $0.params["key"]?.value as? String == voice }
+            let run = try #require(turn.params["idempotencyKey"]?.value as? String)
+            #expect(observers
+                .compactMap { $0.params["subscriptionId"]?.value as? String } == (negotiated ? [run, run] : []))
         }
     }
 
