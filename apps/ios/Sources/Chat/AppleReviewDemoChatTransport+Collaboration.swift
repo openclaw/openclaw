@@ -12,6 +12,7 @@ extension LocalFixtureChatStore {
         [
             "system-presence": { _ in Data(Self.sharedChatRoster.utf8) },
             "sessions.viewers.set": { _ in Data(#"{"sessionKeys":["agent:main:main"]}"#.utf8) },
+            "session.typing": { _ in Data(#"{"ok":true,"broadcast":true}"#.utf8) },
         ]
     }
 
@@ -33,6 +34,31 @@ extension LocalFixtureChatStore {
                 + #"{"id":"\#(profile)","identity":{"type":"profile","id":"\#(profile)"},"name":"\#(name)"}}"#
         }
         return "[" + rows.joined(separator: ",") + "]"
+    }
+
+    /// `--openclaw-shared-chat-typing <n>`: the first n of obviyus, josh and Mariana keep typing.
+    func startSharedChatTyping() {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard Self.sharedChatFixture, !self.sharedChatTypingStarted,
+              let flag = arguments.firstIndex(of: "--openclaw-shared-chat-typing"), flag + 1 < arguments.count,
+              let count = Int(arguments[flag + 1])
+        else { return }
+        self.sharedChatTypingStarted = true
+        let typists = [("mock-user-obviyus", "obviyus"), ("mock-user-josh", "josh"), ("mock-user-mariana", "Mariana")]
+        let sessionID = try? self.history(sessionKey: "main").sessionId
+        Task {
+            // The Gateway repeats a typing signal while the person keeps typing.
+            while true {
+                for (id, name) in typists.prefix(count) {
+                    let wire = #"{"sessionKey":"agent:main:main","sessionId":"\#(sessionID ?? "")","agentId":"main","#
+                        + #""actor":{"type":"profile","id":"\#(id)","label":"\#(name)"},"typing":true,"ts":1}"#
+                    if let event = try? JSONDecoder().decode(OpenClawSessionTypingEvent.self, from: Data(wire.utf8)) {
+                        self.publish(.sessionTyping(event))
+                    }
+                }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
     }
 
     func collaborationResponse(_ request: OpenClawChatGatewayRequest) throws -> Data {

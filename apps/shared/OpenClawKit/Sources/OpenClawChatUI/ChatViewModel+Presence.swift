@@ -17,6 +17,11 @@ final class ChatSessionPresence {
     var viewerProfileID: String?
     @ObservationIgnored var task: Task<Void, Never>?
     @ObservationIgnored let owner = UUID()
+    /// Other people typing in this chat now, in the order they started.
+    var typists: [ChatTypist] = []
+    @ObservationIgnored var typistExpiry: Task<Void, Never>?
+    /// When this chat last told the Gateway you are typing; nil once it said you stopped.
+    @ObservationIgnored var typingSentAt: Date?
     /// Nil until the first declaration; then the chat last declared, nil once it stopped.
     @ObservationIgnored var declared: OpenClawChatSessionTarget??
 
@@ -27,6 +32,8 @@ final class ChatSessionPresence {
         if self.hasMultiplePeople { self.hasMultiplePeople = false }
         if self.viewerProfileID != nil { self.viewerProfileID = nil }
         self.people.disconnect()
+        self.typistExpiry?.cancel()
+        if !self.typists.isEmpty { self.typists = [] }
         if !keepingDeclaration { self.declared = nil }
     }
 }
@@ -69,6 +76,7 @@ extension OpenClawChatViewModel {
         let shown = eligible && self.outboxRestoreEvidence.isComposerPresentationActive
             ? self.currentSessionTarget : nil
         self.declareViewedSession(shown)
+        if shown == nil { self.sendTypingState(false) }
         let presence = self.sessionPresence
         guard eligible else {
             presence.reset(keepingDeclaration: true)

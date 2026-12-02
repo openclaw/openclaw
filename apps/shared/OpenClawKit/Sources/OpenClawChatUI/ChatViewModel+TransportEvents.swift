@@ -52,6 +52,7 @@ extension OpenClawChatViewModel {
         case let .chat(chat):
             return self.handleChatEvent(chat)
         case let .sessionMessage(message):
+            self.clearTypist(sentBy: message.message)
             self.handleSessionMessageEvent(message)
         case let .agent(agent):
             return self.handleAgentEvent(agent)
@@ -61,8 +62,8 @@ extension OpenClawChatViewModel {
             return self.handleActivityEvent(evt)
         case .questionRequested, .questionResolved:
             return self.handleQuestionEvent(evt)
-        case let .presence(data):
-            self.handlePresenceEvent(data)
+        case .presence, .sessionTyping:
+            self.handlePeopleEvent(evt)
         case .routeChanged, .reconnected, .seqGap:
             self.forgetActivityChildrenOnRouteChange(evt)
             self.resetSessionPresence()
