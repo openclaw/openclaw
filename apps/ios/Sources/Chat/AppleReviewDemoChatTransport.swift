@@ -288,6 +288,17 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
             })
     }
 
+    func acquireCollaborationRouteLease() async -> OpenClawChatCollaborationRouteLease? {
+        guard LocalFixtureChatStore.sharedChatFixture else { return nil }
+        let store = self.store
+        return OpenClawChatCollaborationRouteLease(
+            routeID: self.reactionsRouteID,
+            methods: LocalFixtureChatStore.collaborationMethods,
+            userID: "fixture-you",
+            isCurrent: { true },
+            send: { request in try await store.collaborationResponse(request) })
+    }
+
     func acquireModelSignInContext(agentID: String?) async -> OpenClawChatModelSignInContext? {
         guard self.fixture.sessionIDPrefix == "screenshot-fixture",
               ScreenshotFixtureMode.modelSignInScenario != nil,

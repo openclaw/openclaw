@@ -864,6 +864,7 @@ public protocol OpenClawChatTransport: Sendable {
         agentID: String?,
         idempotencyKey: String) async throws -> OpenClawChatProgressCardRefreshResult
     func acquireReactionsRouteLease() async -> OpenClawChatReactionsRouteLease?
+    func acquireCollaborationRouteLease() async -> OpenClawChatCollaborationRouteLease?
     func requestFullMessage(sessionKey: String, messageID: String) async throws -> OpenClawChatMessage?
     func listModels(agentID: String?) async throws -> [OpenClawChatModelChoice]
     func acquireModelSignInContext(agentID: String?) async -> OpenClawChatModelSignInContext?
@@ -1056,6 +1057,10 @@ extension OpenClawChatTransport {
     }
 
     public func acquireReactionsRouteLease() async -> OpenClawChatReactionsRouteLease? {
+        nil
+    }
+
+    public func acquireCollaborationRouteLease() async -> OpenClawChatCollaborationRouteLease? {
         nil
     }
 
