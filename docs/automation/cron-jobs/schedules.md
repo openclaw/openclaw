@@ -319,9 +319,12 @@ returns `fire: false`, so no model turn or visible update is produced. Observati
 errors throw and remain actionable scheduler failures; do not convert them to
 `fire: false`. A failed evaluation records the thrown message as the run's error
 and keeps no command output, so the message must carry what you need to diagnose
-it. A trigger's `exec` always waits for its command to finish within the
-trigger's time limit and returns `status: "completed"` or `"failed"`, never a
-running process; `yieldMs` and `background` have no effect there. A successful
+it. A trigger's `exec` waits for its command to finish within the trigger's time
+limit and returns `status: "completed"` or `"failed"`; `yieldMs` has no effect
+there. Only an explicit `background: true`, with the `process` tool allowed,
+returns `status: "running"` with a `sessionId` at once and leaves the command
+running after the trigger or script job ends. Without `process` it waits like
+any other command. A successful
 command's `aggregated` is exactly what the command wrote. When a command leaves a
 process running (`gh`, for example, can start a helper that outlives it),
 OpenClaw reports that in `response.warningText`, not in the output. Keep this example within the 16 KiB state limit by scoping large
