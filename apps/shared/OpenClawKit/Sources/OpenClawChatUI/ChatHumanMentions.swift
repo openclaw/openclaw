@@ -2,10 +2,16 @@ import Foundation
 
 /// A person a message names: their profile and the UTF-16 range of "@Name" in the message text
 /// (packages/gateway-protocol/src/schema/human-mentions.ts).
-struct OpenClawChatHumanMention: Codable, Hashable, Sendable {
-    let profileId: String
-    let start: Int
-    let end: Int
+public struct OpenClawChatHumanMention: Codable, Hashable, Sendable {
+    public let profileId: String
+    public let start: Int
+    public let end: Int
+
+    public init(profileId: String, start: Int, end: Int) {
+        self.profileId = profileId
+        self.start = start
+        self.end = end
+    }
 }
 
 /// Mentions in rendered text (ui/src/lib/chat/human-mentions.ts). Only a recorded span over a visible
