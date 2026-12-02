@@ -322,7 +322,7 @@ describe("minimax video generation provider", () => {
       },
     });
     expectPolicyFetch(0, "https://api.minimax.io/v2/query/video_generation/task-h3-t2v");
-    expectAllowPrivateNetworkPolicy(
+    expectResultDownloadPolicy(
       expectMinimaxGuardedFetchCall(1, "https://example.com/h3-out.mp4").options,
     );
     expect(download).toHaveBeenCalledTimes(2);
