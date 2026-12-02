@@ -36,7 +36,7 @@ import {
 } from "./src/browser-runtime-state.js";
 import { createBrowserToolDefinition } from "./src/browser-tool-description.js";
 import { getGatewayExtensionRelayModule } from "./src/browser/extension-relay.runtime.js";
-import { isConfirmedBrowserRead } from "./src/browser/read-evidence.js";
+import { consumeConfirmedBrowserRead } from "./src/browser/read-evidence.js";
 import {
   initializeBrowserSessionTabStore,
   drainBrowserSessionTabStore,
@@ -455,7 +455,7 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
         config,
       );
     },
-    { name: "browser", workspaceAccess: false, verifyRead: isConfirmedBrowserRead },
+    { name: "browser", workspaceAccess: false, verifyRead: consumeConfirmedBrowserRead },
   );
   registerBrowserCliMetadata(api);
   api.registerGatewayMethod(

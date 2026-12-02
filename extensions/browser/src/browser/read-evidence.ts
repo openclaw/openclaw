@@ -8,6 +8,6 @@ export function recordBrowserRead<T extends object>(result: T, confirmed: boolea
   return result;
 }
 
-export function isConfirmedBrowserRead(result: unknown): boolean {
-  return typeof result === "object" && result !== null && confirmedReads.has(result);
+export function consumeConfirmedBrowserRead(result: object): boolean {
+  return confirmedReads.delete(result);
 }

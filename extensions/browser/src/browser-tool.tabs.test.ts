@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { isConfirmedBrowserRead } from "./browser/read-evidence.js";
+import { consumeConfirmedBrowserRead } from "./browser/read-evidence.js";
 import { noteBrowserPageRead, noteBrowserStartOrOpen } from "./browser/request-scope.js";
 
 const browserClientMocks = vi.hoisted(() => ({
@@ -148,6 +148,6 @@ describe("browser tool read receipts", () => {
     });
     browserActionMocks.browserNavigate.mockResolvedValue(page);
     const result = await createBrowserTool().execute("call-1", scenario.input);
-    expect(isConfirmedBrowserRead(result)).toBe(scenario.expected);
+    expect(consumeConfirmedBrowserRead(result)).toBe(scenario.expected);
   });
 });

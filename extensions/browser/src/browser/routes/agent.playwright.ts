@@ -3,7 +3,6 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
 import type { PwAiModule } from "../pw-ai-module.js";
 import type { NavigationTargetOptions } from "../pw-tools-core.interactions.navigation.js";
-import { noteBrowserPageRead } from "../request-scope.js";
 import type { BrowserRouteContext } from "../server-context.js";
 import {
   browserNavigationPolicyForProfile,
@@ -35,8 +34,6 @@ export function createPlaywrightRouteRegistrar(
       res: BrowserResponse,
     ) => PreparedOperation,
     existingSessionUnsupported?: string,
-    // The handler only reads the page, so a success records a page read.
-    pageReadOnly?: boolean,
   ) => {
     app[method](path, async (req, res) => {
       const input = method === "get" ? req.query : readBody(req);
@@ -97,9 +94,6 @@ export function createPlaywrightRouteRegistrar(
             return;
           }
           const url = mode === "inspection" ? await resolveTabUrl(tab.url) : undefined;
-          if (pageReadOnly) {
-            noteBrowserPageRead();
-          }
           res.json({ ok: true, targetId: tab.targetId, ...(url ? { url } : {}), ...result });
         },
       });
