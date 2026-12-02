@@ -14,12 +14,10 @@ import { extractLiveExecOutput } from "./embedded-agent-subscribe.handlers.tools
 import {
   buildCommandItemId,
   buildCommandItemTitle,
-  buildToolStartKey,
   emitAgentEventCallbackBestEffort,
   emitToolActivityEvent,
   emitTrackedItemEvent,
   isExecToolName,
-  toolStartData,
 } from "./embedded-agent-subscribe.handlers.tools.start.js";
 import type {
   ExecLiveItemMetadata,
@@ -32,6 +30,7 @@ import {
 } from "./embedded-agent-tool-results.js";
 import type { AgentEvent } from "./runtime/index.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
+import { buildToolStartKey, toolStartData } from "./tool-start-data.js";
 
 const LIVE_EXEC_UPDATE_MIN_INTERVAL_MS = 250;
 

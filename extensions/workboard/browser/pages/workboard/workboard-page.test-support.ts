@@ -1,5 +1,9 @@
 import "../../test/dom.setup.ts";
 import { expectDefined } from "@openclaw/normalization-core";
+import {
+  createDefaultWorkboardSessionsBoardSpec,
+  patchWorkboardSessionsBoardSpec,
+} from "@openclaw/workboard-contract";
 import type { ControlUiSessionListResult } from "openclaw/plugin-sdk/control-ui";
 import { expect, onTestFinished, vi } from "vitest";
 import type { AgentsListResult } from "../../api/types.ts";
@@ -13,7 +17,7 @@ import { createWorkboardPage } from "./workboard-page.tsx";
 export { sessionPicker } from "./view.test-support.ts";
 
 export function mountPage(
-  params: { boardId?: string; connected?: boolean; presented?: boolean } = {},
+  params: { boardId?: string; cardId?: string; connected?: boolean; presented?: boolean } = {},
 ) {
   const fixture = workboardTestHost();
   const { host } = fixture;
@@ -29,6 +33,12 @@ export function mountPage(
     }
     if (method === "workboard.cards.list") {
       return { cards };
+    }
+    if (method === "sessions.groups.list") {
+      return { groups: [] };
+    }
+    if (method === "projects.list") {
+      return { projects: [] };
     }
     if (method === "workboard.boards.upsert") {
       return {
@@ -47,7 +57,10 @@ export function mountPage(
   document.body.append(container);
   let context = createViewContext<Readonly<Record<string, string>>>(
     host,
-    params.boardId ? { boardId: params.boardId } : {},
+    {
+      ...(params.boardId ? { boardId: params.boardId } : {}),
+      ...(params.cardId ? { cardId: params.cardId } : {}),
+    },
     params.presented ?? true,
   );
   const registerBoardNavigation = vi.fn();
@@ -76,6 +89,48 @@ export function mountPage(
     },
     dispose: () => mounted?.dispose?.(),
   };
+}
+
+export async function mountSessionsBoardPage(sessions = createDefaultWorkboardSessionsBoardSpec()) {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const board = { id: "garden", kind: "sessions", name: "Garden", sessions };
+  const page = mountPage({ boardId: board.id });
+  const request = expectDefined(page.request.getMockImplementation(), "request");
+  page.request.mockImplementation(async (method, params) => {
+    if (method === "workboard.cards.list") {
+      return { cards: [], boards: [{ ...board, total: 0, active: 0, archived: 0, byStatus: {} }] };
+    }
+    if (method === "workboard.sessionsBoard.read") {
+      return { board, columns: board.sessions.columns, sessions: [], people: [] };
+    }
+    if (method === "sessions.groups.list") {
+      return { groups: [{ name: "Design", position: 0 }] };
+    }
+    if (method === "projects.list") {
+      return { projects: [{ id: "openclaw", displayName: "OpenClaw", source: "registered" }] };
+    }
+    if (method === "gateway.identity.get") {
+      return { deviceId: "gateway-one" };
+    }
+    if (method === "users.self") {
+      return { profile: { id: "viewer" } };
+    }
+    if (method === "workboard.sessionsBoard.update") {
+      if (!params || typeof params !== "object" || !("patch" in params)) {
+        throw new Error("Missing Sessions board patch");
+      }
+      board.sessions = patchWorkboardSessionsBoardSpec(board.sessions, params.patch);
+      return { board };
+    }
+    return request(method, params);
+  });
+  page.fixture.connection.connected = true;
+  page.fixture.notify();
+  await vi.advanceTimersByTimeAsync(0);
+  return { board, page };
 }
 
 type Page = ReturnType<typeof mountPage>;

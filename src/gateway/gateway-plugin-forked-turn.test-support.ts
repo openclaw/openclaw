@@ -180,8 +180,8 @@ async function writePlugin(root: string, id: string, tools: string[], source: st
 function toolCallResponse(
   response: ServerResponse,
   id: string,
-  name = "fork_proof_note",
-  args: Record<string, unknown> = { note: "fork saw the turn" },
+  name: string,
+  args: Record<string, unknown>,
 ) {
   const item = {
     type: "function_call",

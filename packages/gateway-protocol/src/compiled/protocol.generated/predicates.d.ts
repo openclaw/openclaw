@@ -297,6 +297,11 @@ export function isModelsAuthOrderSetParams(
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").ModelsAuthOrderSetParamsSchema
 >;
+export function isModelsAuthProfileRenameParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema/model-auth-profile.js").ModelsAuthProfileRenameParamsSchema
+>;
 export function isModelsAuthRefreshParams(
   value: unknown,
 ): value is import("typebox").Static<
@@ -1503,6 +1508,11 @@ export function isMcpAuthLogoutParams(
   value: unknown,
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").McpAuthLogoutParamsSchema
+>;
+export function isMcpAuthStatusParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").McpAuthStatusParamsSchema
 >;
 export function isWizardNextParams(
   value: unknown,
@@ -2814,6 +2824,11 @@ export function isFsListDirResult(
   value: unknown,
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").FsListDirResultSchema
+>;
+export function isTemplatesAddStatusParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").TemplatesAddStatusParamsSchema
 >;
 export function isWorkerAdmissionResponseFrame(
   value: unknown,

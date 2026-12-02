@@ -33,6 +33,12 @@ import {
   validateWorkerInferenceTerminalFrame,
 } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
 import {
+  WORKER_MODEL_OBSERVATION_METHOD,
+  WORKER_MODEL_OBSERVATION_MAX_PENDING,
+  type WorkerModelObservation,
+  validateWorkerModelObservationResponse,
+} from "../../packages/gateway-protocol/src/schema/worker-model-observation.js";
+import {
   type WorkerTurnAdmissionParams,
   WORKER_TURN_ADMISSION_METHOD,
 } from "../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
@@ -147,6 +153,8 @@ export function closeInvalidWorkerFrame(socket: WorkerFrameSocket): void {
 }
 
 export class WorkerConnectionFrameDispatcher {
+  private readonly observations = new Set<string>();
+  private warnedObservationLoss = false;
   private readonly pending = createPendingRequestRegistry<
     string,
     WorkerResponseFrame,
@@ -166,6 +174,12 @@ export class WorkerConnectionFrameDispatcher {
   dispatchReadyFrame(frame: unknown, socket: WorkerFrameSocket): void {
     if (isRecord(frame)) {
       if (frame.type === "res" && typeof frame.id === "string") {
+        if (this.observations.delete(frame.id)) {
+          if (!validateWorkerModelObservationResponse(frame) || !frame.ok) {
+            this.warnObservationLoss();
+          }
+          return;
+        }
         const pending = this.pending.get(frame.id);
         if (pending && this.resolvePendingFrame(frame.id, pending, frame)) {
           return;
@@ -205,7 +219,49 @@ export class WorkerConnectionFrameDispatcher {
     closeInvalidWorkerFrame(socket);
   }
 
+  private warnObservationLoss(): void {
+    if (!this.warnedObservationLoss) {
+      this.warnedObservationLoss = true;
+      process.emitWarning("Worker model observations could not be delivered");
+    }
+  }
+
+  // Use the turn socket's FIFO ordering, but never wait for a reply or interrupt
+  // the socket on a missing reply. Keep at most eight IDs until ACK or disconnect.
+  sendModelObservation(observation: WorkerModelObservation): void {
+    const socket = this.options.isReady() ? this.options.socket() : undefined;
+    if (
+      !socket ||
+      socket.readyState !== WebSocket.OPEN ||
+      this.observations.size >= WORKER_MODEL_OBSERVATION_MAX_PENDING
+    ) {
+      this.warnObservationLoss();
+      return;
+    }
+    const id = randomUUID();
+    const frame = { type: "req", id, method: WORKER_MODEL_OBSERVATION_METHOD, params: observation };
+    this.observations.add(id);
+    const failed = () => {
+      if (this.observations.delete(id)) {
+        this.warnObservationLoss();
+      }
+    };
+    try {
+      socket.send(JSON.stringify(frame), (error) => {
+        if (error) {
+          failed();
+        }
+      });
+    } catch {
+      failed();
+    }
+  }
+
   rejectPending(error: Error): void {
+    if (this.observations.size > 0) {
+      this.observations.clear();
+      this.warnObservationLoss();
+    }
     this.pending.rejectAll(error);
   }
 

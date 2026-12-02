@@ -164,7 +164,7 @@ export function createSqliteDatabaseDescriptorOwner(
         const descriptor =
           custody?.descriptor ??
           (acquired = await new Promise<number>((resolve, reject) => {
-            fs.open(filename, creator ? "wx" : "r", 0o644, (error, value) =>
+            fs.open(filename, creator ? "wx+" : "r", 0o644, (error, value) =>
               error ? reject(error) : resolve(value),
             );
           }));
@@ -194,6 +194,15 @@ export function createSqliteDatabaseDescriptorOwner(
               refusal = reason;
             })
           : undefined;
+        const checkpointedSchemaVersion = seal
+          ? await new Promise<number | undefined>((resolve) => {
+              const cookie = Buffer.alloc(4);
+              // Use the retained fd: closing a second one can release SQLite's locks.
+              fs.read(descriptor, cookie, 0, cookie.length, 40, (error, bytesRead) => {
+                resolve(!error && bytesRead === cookie.length ? cookie.readInt32BE() : undefined);
+              });
+            })
+          : undefined;
         if (privateStaging) {
           assertDatabaseFileIdentity(
             await fs.promises.stat(filename, { bigint: true }),
@@ -219,7 +228,7 @@ export function createSqliteDatabaseDescriptorOwner(
         rollbackDescriptor = undefined;
         state.registry.observeLocation(filename, record.identity);
         if (exists) {
-          seals.load(record, { seal, refusal });
+          seals.load(record, { seal, refusal, checkpointedSchemaVersion });
         } else {
           seals.markLoaded(record);
         }
@@ -429,7 +438,7 @@ export function createSqliteDatabaseDescriptorOwner(
         let descriptor: number;
         try {
           // Match SQLite's Unix creation mode, including the process umask.
-          descriptor = fs.openSync(filename, "wx", 0o644);
+          descriptor = fs.openSync(filename, "wx+", 0o644);
         } catch (creationError) {
           if (hasErrnoCode(creationError, "EEXIST")) {
             return prepareSqliteDatabaseAdmission(filename);

@@ -26,8 +26,10 @@ import {
   listUserProfileAuthLinks,
   readUserModelAuthProfile,
 } from "../../state/user-model-accounts.js";
+import { setCanonicalUserPreferences } from "../../state/user-preferences.js";
 import { publishUserProfileAliasChange } from "../../state/user-profile-events.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
+import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import {
   type OpenClawTestState,
@@ -363,7 +365,11 @@ it.each([
     undefined,
     change === "same-file reopen",
   );
-  if (change === "selected patch" || change === "unselected model") {
+  if (
+    change === "selected patch" ||
+    change === "unselected model" ||
+    change === "profile alias change"
+  ) {
     if (change === "selected patch") {
       expect(loadSessionEntry(scope)).toMatchObject({ label: "changed", lastReadAt: 2 });
     }
@@ -381,6 +387,29 @@ it.each([
     }
   }
 });
+
+it.each(["git co-author preference", "role"] as const)(
+  "publishes a started read after a requester %s change and admits the next read with it",
+  async (change, f) => {
+    const roles: Record<string, { agents: string; scopes: string[] }> =
+      f.config.gateway.roles.definitions;
+    roles.denied = { agents: "*", scopes: [] };
+    const started = await duringCatalog(f, { agentId: "main", view: "configured" }, () =>
+      change === "role"
+        ? setCanonicalUserProfileRole(f.person.id, "denied").then(() => undefined)
+        : setCanonicalUserPreferences(f.person.id, { "git.coauthor.enabled": true }).then(
+            () => undefined,
+          ),
+    );
+    expectModels(started, true);
+    const next = await f.request({ agentId: "main", view: "configured" });
+    if (change === "role") {
+      expect(next).toHaveBeenCalledExactlyOnceWith(false, undefined, expect.anything());
+    } else {
+      expectModels(next, true);
+    }
+  },
+);
 
 it("retains session pins independently of viewer defaults", async (f) => {
   f.config.agents = {

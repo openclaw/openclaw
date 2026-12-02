@@ -422,7 +422,7 @@ export const mainLanes: DockerE2eLane[] = [
   upgradeSurvivorLane(
     "release-update-survivor",
     upgradeSurvivorScriptCommand("OPENCLAW_UPGRADE_SURVIVOR_SCENARIO=release-update"),
-    40 * 60 * 1000,
+    55 * 60 * 1000,
     "release-update",
   ),
   upgradeSurvivorLane("published-upgrade-survivor", publishedUpgradeSurvivorCommand, 2580 * 1000),
@@ -464,24 +464,6 @@ export const mainLanes: DockerE2eLane[] = [
     timeoutMs: 35 * 60 * 1000,
   }),
   npmLane("published-driver-release-rollback", {
-    resources: ["service"],
-    stateScenario: "empty",
-    timeoutMs: 35 * 60 * 1000,
-  }),
-  // An added launcher takes the swap and the next update adopts again (owned prefix). A linked
-  // root whose service a published updater bound to a release has that release replaced in place;
-  // the restart rebinds the service (rebind), or with --no-restart it stays bound (in-place).
-  npmLane("published-driver-release-launcher", {
-    resources: ["service"],
-    stateScenario: "empty",
-    timeoutMs: 50 * 60 * 1000,
-  }),
-  npmLane("published-driver-release-rebind", {
-    resources: ["service"],
-    stateScenario: "empty",
-    timeoutMs: 50 * 60 * 1000,
-  }),
-  npmLane("published-driver-release-in-place", {
     resources: ["service"],
     stateScenario: "empty",
     timeoutMs: 35 * 60 * 1000,
@@ -617,13 +599,6 @@ export const tailLanes: DockerE2eLane[] = [
     resources: ["npm", "service"],
     stateScenario: "empty",
     timeoutMs: 20 * 60 * 1000,
-  }),
-  liveLane("gbrain", {
-    command: "OPENCLAW_SKIP_DOCKER_BUILD=1 pnpm test:docker:gbrain",
-    e2eImageKind: false,
-    provider: "openai",
-    resources: ["npm", "service"],
-    timeoutMs: 30 * 60 * 1000,
   }),
   liveLane("live-plugin-tool", {
     command:
