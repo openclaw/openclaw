@@ -273,28 +273,24 @@ export function getChatHistoryLoadState(state: ChatState): ChatHistoryLoadState 
   return requests.historyLoad;
 }
 
-/** A global key routes to the selected agent, so another agent's read proves nothing about it. */
-function isAcceptedForSelectedAgent(state: ChatState, requestAgentId: string | undefined) {
-  return (
-    !isUiSelectedGlobalSessionKey(state, state.sessionKey) ||
-    resolveUiSelectedSessionAgentId(state) === requestAgentId
-  );
+function getAcceptedPaneHistory(state: ChatState, requests = chatHistoryRequests(state)) {
+  const accepted = requests.acceptedHistory;
+  return accepted &&
+    state.client === accepted.client &&
+    state.sessions === accepted.sessions &&
+    (!state.connected || state.connectionEpoch === accepted.connectionEpoch) &&
+    state.sessionKey === accepted.sessionKey &&
+    // A global session key routes to the selected agent.
+    (!isUiSelectedGlobalSessionKey(state, state.sessionKey) ||
+      resolveUiSelectedSessionAgentId(state) === accepted.requestAgentId)
+    ? accepted
+    : undefined;
 }
 
 /** Same-session refreshes retain the accepted transcript's identity until replacement commits. */
 export function getAcceptedChatHistorySession(state: ChatState) {
-  const accepted = chatHistoryRequests(state).acceptedHistory;
-  return accepted &&
-    state.connected &&
-    state.client === accepted.client &&
-    state.sessions === accepted.sessions &&
-    state.connectionEpoch === accepted.connectionEpoch &&
-    state.sessionKey === accepted.sessionKey &&
-    isAcceptedForSelectedAgent(state, accepted.requestAgentId) &&
-    accepted.sessionInfo?.sessionId &&
-    state.currentSessionId === accepted.sessionInfo.sessionId
-    ? accepted.sessionInfo
-    : undefined;
+  const session = state.connected ? getAcceptedPaneHistory(state)?.sessionInfo : undefined;
+  return session?.sessionId && state.currentSessionId === session.sessionId ? session : undefined;
 }
 
 /** A successful read on this connection can prove a session has no row; roster absence cannot. */
@@ -302,16 +298,10 @@ export function isChatSessionProvenAbsent(
   state: ChatState,
   sessionKey = state.sessionKey,
 ): boolean {
-  const accepted = chatHistoryRequests(state).acceptedHistory;
   return (
-    accepted?.sessionId === null &&
     state.connected &&
-    state.client === accepted.client &&
-    state.sessions === accepted.sessions &&
-    state.connectionEpoch === accepted.connectionEpoch &&
     state.sessionKey === sessionKey &&
-    accepted.sessionKey === sessionKey &&
-    isAcceptedForSelectedAgent(state, accepted.requestAgentId)
+    getAcceptedPaneHistory(state)?.sessionId === null
   );
 }
 
@@ -332,17 +322,10 @@ export function isExpiredIncognitoSession(
 /** Cached identity alone cannot authorize delivery before the first authoritative history result. */
 export function isInitialChatHistoryUnavailable(state: ChatState): boolean {
   const requests = chatHistoryRequests(state);
-  const accepted = requests.acceptedHistory;
   // Established panes retain their existing refresh and offline queue behavior.
   if (
     state.currentSessionId &&
-    accepted &&
-    state.client === accepted.client &&
-    state.sessions === accepted.sessions &&
-    (!state.connected || state.connectionEpoch === accepted.connectionEpoch) &&
-    accepted.sessionKey === state.sessionKey &&
-    isAcceptedForSelectedAgent(state, accepted.requestAgentId) &&
-    accepted.sessionInfo?.sessionId === state.currentSessionId
+    getAcceptedPaneHistory(state, requests)?.sessionInfo?.sessionId === state.currentSessionId
   ) {
     return false;
   }
