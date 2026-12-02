@@ -8,6 +8,7 @@ import {
   resolveSessionTranscriptDatabasePath,
 } from "../../config/sessions/session-accessor.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.types.js";
+import type { SessionEntryWithForkRequesterInput } from "../../config/sessions/session-entry-lineage.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { applySkillEnvOverridesFromSnapshot } from "../../skills/runtime/env-overrides.js";
 import { resolveAdmittedRunActiveAssertion } from "../admitted-run-context.js";
@@ -26,6 +27,8 @@ export type CliHistoryAdmission = {
   replaysHistory: boolean;
   /** The transcript this turn may read saved history from; absent when it may not. */
   target?: SessionTranscriptRuntimeTarget;
+  /** The requesting user entry in this fork's admitted transcript, when present. */
+  forkRequesterUserEntryId?: string;
   /** Fingerprint of the identified account; absent for an unidentified login. */
   accountFingerprint?: string;
   /** True when the account comes from an attested native CLI login. */
@@ -124,10 +127,11 @@ export async function admitCliHistoryAccount(
     ? sha256Hex(JSON.stringify(["cli-history-v1", provider, owner]))
     : undefined;
   let replaysHistory = false;
+  let forkRequesterUserEntryId: string | undefined;
   const target = { ...source, storePath: resolveSessionTranscriptDatabasePath(source) };
   await patchSessionEntryCore(
     target,
-    (current) => {
+    (current: SessionEntryWithForkRequesterInput) => {
       if (current.sessionId !== target.sessionId) {
         return {};
       }
@@ -140,6 +144,7 @@ export async function admitCliHistoryAccount(
       // real account switch, so it keeps refusing like `mixed`.
       const mixed = stored !== undefined && !isKnownCliHistoryBoundary(stored);
       replaysHistory = !mixed && (recorded === undefined || recorded === accountFingerprint);
+      forkRequesterUserEntryId = current.forkRequesterUserEntryId;
       const next: CliHistoryBoundary | undefined = mixed
         ? undefined
         : recorded === undefined
@@ -160,7 +165,7 @@ export async function admitCliHistoryAccount(
   );
   return {
     replaysHistory,
-    ...(replaysHistory ? { target: source } : {}),
+    ...(replaysHistory ? { target: source, forkRequesterUserEntryId } : {}),
     ...(accountFingerprint ? { accountFingerprint } : {}),
     bindsNativeLogin: nativeLoginOwner !== undefined,
   };

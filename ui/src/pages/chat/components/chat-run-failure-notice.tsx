@@ -17,6 +17,7 @@ import { t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { createScrollStateRef } from "../../../lib/reactive/scroll-state.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
+import { openModelProviderSettings } from "../../model-providers/navigation.ts";
 
 let nextPanelId = 0;
 // A rejected key or billing problem is fixed under Models, not by another attempt.
@@ -40,6 +41,7 @@ function panelPlacement(line: HTMLElement, panel: HTMLElement): "bottom" | "top"
 export function ChatRunFailureNotice(props: {
   feedback?: ControlUiSurfaceProps["run-failure-feedback"];
   summary: string;
+  summaryAsTitle?: true;
   cause?: RunFailureCause;
   /** The cause provider's presentation from the chat's model catalog. */
   presentation?: Pick<ProviderPresentation, "providerName">;
@@ -53,10 +55,6 @@ export function ChatRunFailureNotice(props: {
   const [placement, setPlacement] = createSignal<"bottom" | "top">("bottom");
   let panel: PopoverHandle | undefined;
   const fixTitle = () => props.cause && FIX_TITLES.get(props.cause.failoverReason!);
-  const title = () =>
-    t(`chat.recovery.${fixTitle() ?? "failedTitle"}`, {
-      provider: providerDisplayLabel(props.cause?.provider ?? "", props.presentation),
-    });
   const app = useOptionalApplication();
   const openModels = () => (app && fixTitle() ? props.cause?.provider : undefined);
   const startNewSession = () =>
@@ -66,6 +64,11 @@ export function ChatRunFailureNotice(props: {
     const firstLine = detail().split(/\r?\n/u)[0] ?? "";
     return firstLine.length <= 240 ? firstLine : undefined;
   });
+  const title = () =>
+    (props.summaryAsTitle ? concise() : undefined) ||
+    t(`chat.recovery.${fixTitle() ?? "failedTitle"}`, {
+      provider: providerDisplayLabel(props.cause?.provider ?? "", props.presentation),
+    });
   // The well always holds the full error, so a one-line error is not repeated above it.
   const lead = createMemo(() => (concise() === detail() ? undefined : concise()));
   const logRef = createScrollStateRef(
@@ -167,11 +170,7 @@ export function ChatRunFailureNotice(props: {
               <button
                 type="button"
                 class="btn primary btn--sm chat-run-failure__retry"
-                onClick={() =>
-                  app?.navigate("model-providers", {
-                    search: `?provider=${encodeURIComponent(provider())}`,
-                  })
-                }
+                onClick={() => openModelProviderSettings(app, provider())}
               >
                 {t("chat.recovery.openModels")}
               </button>

@@ -90,6 +90,8 @@ export type DurableDraftModelSelection = {
 
 export type DurableComposerDraft = {
   revision: number;
+  /** Unchanged attachments keep their identity across caption edits. */
+  attachmentVersion?: string;
   text: string;
   mentions?: readonly HumanMention[];
   goalMode?: ChatGoalDraftMode;
@@ -162,7 +164,11 @@ export type ChatGuardianNotice = {
 
 export type { ToolApprovalReview } from "../../../../src/shared/tool-approval-reviews.js";
 
-export type ChatQueueDisplayItem = ChatQueueItem & { serverQueued?: true };
+export type ChatQueueDisplayItem = ChatQueueItem & {
+  serverQueued?: true;
+  removing?: boolean;
+  cancelled?: true;
+};
 
 export type ChatQueueItem = {
   id: string;
@@ -384,6 +390,8 @@ export type MessageGroup = {
   senderLabel?: string | null;
   senderSession?: { sessionKey?: string; agentId?: string; label?: string } | null;
   sender?: SenderIdentity;
+  /** Author credited on an approved suggestion; the sender is the approver. */
+  suggestedBy?: SenderIdentity;
   sourceClients?: MessageClientSource[];
   replyToSender?: SenderIdentity;
   replyToMessage?: { message: unknown; key: string };
@@ -496,6 +504,8 @@ export type NormalizedMessage = {
   senderLabel?: string | null;
   senderSession?: { sessionKey?: string; agentId?: string; label?: string } | null;
   sender?: SenderIdentity;
+  /** Author credited on an approved suggestion; the sender is the approver. */
+  suggestedBy?: SenderIdentity;
   sourceClients?: MessageClientSource[];
   audioAsVoice?: boolean;
   replyPreview?: { text: string; senderLabel?: string | null };
@@ -534,6 +544,8 @@ export type ToolCard = {
   resultMessageId?: string;
   /** agents_wait per-ID errors recorded before the output cap; they have no completion row. */
   subagentCollectionErrors?: number;
+  /** Name from a matching stop notice folded into this chat row. */
+  recordedStopName?: string;
   /** Gateway display projection omitted content; the durable result may still be complete. */
   outputTruncated?: boolean;
   /** Bounded external preview; does not authorize full-message recovery. */

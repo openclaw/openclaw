@@ -377,6 +377,11 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   CommandInterpretationSuppressed?: boolean;
   CommandTargetSessionKey?: string;
   /**
+   * Pending messages from this sender that the channel dropped from its own inbound batch for this
+   * Stop command, before dispatch. The Stop reply counts them as cancelled queued messages.
+   */
+  CommandCancelledQueuedCount?: number;
+  /**
    * Internal flag: command handling prepared trailing prompt text for ACP dispatch.
    * Used for `/new <prompt>` and `/reset <prompt>` on ACP-bound sessions.
    */

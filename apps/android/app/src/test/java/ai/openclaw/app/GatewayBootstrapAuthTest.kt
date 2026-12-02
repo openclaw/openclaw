@@ -6,6 +6,7 @@ import ai.openclaw.app.chat.ChatTranscriptCache
 import ai.openclaw.app.gateway.DeviceAuthPayload
 import ai.openclaw.app.gateway.DeviceAuthStore
 import ai.openclaw.app.gateway.DeviceIdentityStore
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GATEWAY_CONNECT_TIMEOUT_MS
 import ai.openclaw.app.gateway.GatewayConnectOptions
 import ai.openclaw.app.gateway.GatewayEndpoint
@@ -277,88 +278,116 @@ class GatewayBootstrapAuthTest {
     assertReadyAfterBothSessionsConnect(nodeFirst = false)
   }
 
+  @OptIn(ExperimentalCoroutinesApi::class)
   private fun assertReadyAfterBothSessionsConnect(nodeFirst: Boolean) =
     runBlocking {
       val (app, prefs, runtime) = gatewayFixture()
-      val runtimeJob = requireNotNull(readField<CoroutineScope>(runtime, "scope").coroutineContext[Job])
-      try {
-        // Stop startup collectors before callbacks register a gateway, but keep the scope live
-        // so the real ready callbacks can launch their refreshes without opening sockets.
-        withTimeout(10_000) {
-          val startupJobs = runtimeJob.children.toList()
-          startupJobs.forEach { it.cancel() }
-          startupJobs.forEach { it.join() }
-        }
-        writeField(runtime, "connectedEndpoint", GatewayEndpoint.manual("127.0.0.1", 18789))
-        val deviceId = DeviceIdentityStore.withPrefs(app, prefs).loadOrCreate().deviceId
-        val initialNodeListRead = CompletableDeferred<Job>()
-        runtime.gatewayDataRequestOverrideForTests = { _, method, _ ->
-          when (method) {
-            "agents.list" -> {
-              """{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}"""
-            }
+      neutralizeColdStartAutoConnect(runtime)
+      val originalScope = readField<CoroutineScope>(runtime, "scope")
+      val clock = TestCoroutineScheduler()
+      val refreshScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(clock))
+      writeField(runtime, "scope", refreshScope)
+      val deviceId = DeviceIdentityStore.withPrefs(app, prefs).loadOrCreate().deviceId
+      val helloRequests = mapOf("node" to CompletableDeferred<Unit>(), "operator" to CompletableDeferred<Unit>())
+      val releaseHello = mapOf("node" to CompletableDeferred<Unit>(), "operator" to CompletableDeferred<Unit>())
+      val initialNodeListRead = CompletableDeferred<Unit>()
+      val nodeHelloHandled = CompletableDeferred<Unit>()
+      val nodeSession = readField<GatewaySession>(runtime, "nodeSession")
+      val operatorSession = readField<GatewaySession>(runtime, "operatorSession")
+      val onNodeConnected = readField<(GatewayHelloSummary) -> Unit>(nodeSession, "onConnected")
+      val observeNodeConnected: (GatewayHelloSummary) -> Unit = { hello ->
+        onNodeConnected(hello)
+        nodeHelloHandled.complete(Unit)
+      }
+      writeField(nodeSession, "onConnected", observeNodeConnected)
+      val wire =
+        GatewayWireTestServer { request ->
+          val role = request.params["role"]?.jsonPrimitive?.content
+          if (request.method == "connect") helloRequests.getValue(checkNotNull(role)).complete(Unit)
+          suspend {
+            val payload =
+              when (request.method) {
+                "connect" -> {
+                  releaseHello.getValue(checkNotNull(role)).await()
+                  val scopes = if (role == "operator") "[\"operator.read\"]" else "[]"
+                  """{"server":{"host":"Test gateway"},"features":{"methods":["agents.list","node.list"]},"auth":{"role":"$role","scopes":$scopes}}"""
+                }
 
-            "node.list" -> {
-              if (runtime.nodeConnected.value) {
-                """{"nodes":[{"nodeId":"$deviceId","paired":true,"connected":true,"approvalState":"approved"}]}"""
-              } else {
-                initialNodeListRead.complete(requireNotNull(currentCoroutineContext()[Job]))
-                """{"nodes":[]}"""
+                "agents.list" -> {
+                  """{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}"""
+                }
+
+                "node.list" -> {
+                  if (runtime.nodeConnected.value) {
+                    """{"nodes":[{"nodeId":"$deviceId","paired":true,"connected":true,"approvalState":"approved"}]}"""
+                  } else {
+                    initialNodeListRead.complete(Unit)
+                    """{"nodes":[]}"""
+                  }
+                }
+
+                else -> {
+                  "{}"
+                }
               }
-            }
-
-            else -> {
-              "{}"
-            }
+            request.reply(payload)
           }
         }
-        val hello =
-          GatewayHelloSummary(
-            serverName = "Test gateway",
-            remoteAddress = "127.0.0.1:18789",
-            serverVersion = null,
-            mainSessionKey = null,
-            updateAvailable = null,
-            authScopes = listOf("operator.read"),
-            methods = setOf("agents.list", "node.list"),
-          )
 
-        fun connectSession(fieldName: String) {
-          val session = readField<GatewaySession>(runtime, fieldName)
-          readField<(GatewayHelloSummary) -> Unit>(session, "onConnected")(hello)
-        }
-
-        fun ready(): Boolean =
-          canFinishOnboarding(
-            isConnected = runtime.gatewayConnectionDisplay.value.isConnected,
-            isNodeConnected = runtime.nodeConnected.value,
-            nodeCapabilityApproval = runtime.nodeCapabilityApproval.value,
-          )
-
-        connectSession(if (nodeFirst) "nodeSession" else "operatorSession")
+      suspend fun awaitBootstrap(condition: () -> Boolean) {
         withTimeout(10_000) {
-          if (nodeFirst) {
-            // Finish the offline node refresh before operator success can make it usable.
-            runtimeJob.children.toList().forEach { it.join() }
-          } else {
-            // Settle the empty read before node success can hide a missing node-ready refresh.
-            initialNodeListRead.await().join()
+          while (true) {
+            clock.runCurrent()
+            if (condition()) return@withTimeout
+            delay(1)
           }
+        }
+      }
+
+      fun ready(): Boolean =
+        canFinishOnboarding(
+          isConnected = runtime.gatewayConnectionDisplay.value.isConnected,
+          isNodeConnected = runtime.nodeConnected.value,
+          nodeCapabilityApproval = runtime.nodeCapabilityApproval.value,
+        )
+
+      try {
+        writeField(runtime, "connectedEndpoint", wire.endpoint)
+        val manager = readField<ConnectionManager>(runtime, "connectionManager")
+        nodeSession.connect(wire.endpoint, "bootstrap-proof", null, null, manager.buildNodeConnectOptions())
+        operatorSession.connect(wire.endpoint, "bootstrap-proof", null, null, manager.buildOperatorConnectOptions())
+        awaitBootstrap { helloRequests.values.all { it.isCompleted } }
+        releaseHello.getValue(if (nodeFirst) "node" else "operator").complete(Unit)
+        if (nodeFirst) {
+          // The real node callback has queued its offline refresh before this scheduler drain.
+          awaitBootstrap { nodeHelloHandled.isCompleted }
+          clock.runCurrent()
+        } else {
+          // Settle the empty canonical read before node success can hide a missing refresh.
+          awaitBootstrap { initialNodeListRead.isCompleted && !runtime.nodesDevicesRefreshing.value }
         }
         assertEquals(GatewayNodeCapabilityApproval.Loading, runtime.nodeCapabilityApproval.value)
         assertFalse(ready())
         assertFalse(runtime.nodesDevicesRefreshing.value)
 
-        connectSession(if (nodeFirst) "operatorSession" else "nodeSession")
-        withTimeoutOrNull(10_000) {
-          runtime.nodeCapabilityApproval.first { it == GatewayNodeCapabilityApproval.Approved }
-        }
-
+        releaseHello.getValue(if (nodeFirst) "operator" else "node").complete(Unit)
+        awaitBootstrap { runtime.nodeCapabilityApproval.value == GatewayNodeCapabilityApproval.Approved }
         assertEquals(GatewayNodeCapabilityApproval.Approved, runtime.nodeCapabilityApproval.value)
         assertTrue(ready())
       } finally {
-        runtime.disconnect()
-        runtimeJob.cancelAndJoin()
+        releaseHello.values.forEach { it.complete(Unit) }
+        try {
+          runtime.disconnect()
+          nodeSession.disconnectAndJoin()
+          operatorSession.disconnectAndJoin()
+        } finally {
+          writeField(nodeSession, "onConnected", onNodeConnected)
+          writeField(runtime, "scope", originalScope)
+          refreshScope.coroutineContext.job.cancel()
+          clock.runCurrent()
+          refreshScope.coroutineContext.job.join()
+          wire.close()
+        }
       }
     }
 
@@ -387,11 +416,11 @@ class GatewayBootstrapAuthTest {
     val runtime = createTestRuntime(RuntimeEnvironment.getApplication())
     val session = readField<GatewaySession>(runtime, "operatorSession")
     val onDisconnected = readField<(String) -> Unit>(session, "onDisconnected")
-    val onConnectFailure = readField<(GatewaySession.ErrorShape, Boolean) -> Unit>(session, "onConnectFailure")
+    val onConnectFailure = readField<(ErrorShape, Boolean) -> Unit>(session, "onConnectFailure")
 
     onDisconnected("Gateway error: unauthorized")
     onConnectFailure(
-      GatewaySession.ErrorShape(
+      ErrorShape(
         code = "UNAUTHORIZED",
         message = "unauthorized",
         details =
@@ -425,7 +454,7 @@ class GatewayBootstrapAuthTest {
     val runtime = createTestRuntime(RuntimeEnvironment.getApplication())
     val session = readField<GatewaySession>(runtime, "operatorSession")
     val onDisconnected = readField<(String) -> Unit>(session, "onDisconnected")
-    val onConnectFailure = readField<(GatewaySession.ErrorShape, Boolean) -> Unit>(session, "onConnectFailure")
+    val onConnectFailure = readField<(ErrorShape, Boolean) -> Unit>(session, "onConnectFailure")
     val failure =
       ai.openclaw.app.gateway
         .gatewayNetworkConnectError(timedOut = true)
@@ -448,11 +477,11 @@ class GatewayBootstrapAuthTest {
     val runtime = createTestRuntime(RuntimeEnvironment.getApplication())
     val session = readField<GatewaySession>(runtime, "nodeSession")
     val onDisconnected = readField<(String) -> Unit>(session, "onDisconnected")
-    val onConnectFailure = readField<(GatewaySession.ErrorShape, Boolean) -> Unit>(session, "onConnectFailure")
+    val onConnectFailure = readField<(ErrorShape, Boolean) -> Unit>(session, "onConnectFailure")
 
     onDisconnected("Gateway error: pairing required")
     onConnectFailure(
-      GatewaySession.ErrorShape(
+      ErrorShape(
         code = "NOT_PAIRED",
         message = "pairing required",
         details =

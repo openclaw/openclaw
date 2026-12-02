@@ -10,6 +10,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { captureChatAbortRegistrationGuard } from "../chat-abort-lifecycle-internal.js";
 import { appendChatCanvasBlocksToMessage } from "../chat-display-projection.canvas.js";
 import { attachManagedOutgoingMediaToMessage } from "../managed-image-attachments.js";
+import { captureNotificationRunFacts } from "../notification-run-facts.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import {
   extractAssistantDisplayText,
@@ -88,11 +89,24 @@ export function createChatSendLateReplyFinalizer(
     const { context, session } = params;
     const isCurrent = () =>
       isBatchCurrent() && (runId !== session.clientRunId || sourceIsCurrent());
+    const runFacts =
+      completion.kind !== "progress" ? captureNotificationRunFacts(runtimeRunId) : undefined;
+    // Session-message delivery owns model text, so this final may carry no message; the
+    // run's own reply payloads still show that it answered.
+    const replied = payloads.some((payload) => {
+      const metadata = getReplyPayloadMetadata(payload);
+      return (
+        metadata?.assistantTranscriptOwned === true || metadata?.assistantMessageIndex !== undefined
+      );
+    });
+    const notificationRun =
+      runFacts && replied ? { ...runFacts, replied: true as const } : runFacts;
     const broadcastParams = {
       // Recovery uses its new run's lifecycle owner, not the original source admission.
       terminalEntry: runId === session.clientRunId ? params.terminalEntry : undefined,
       context,
       runId,
+      ...(notificationRun ? { notificationRun } : {}),
       sessionKey: session.sessionKey,
       agentId: session.agentId,
     };

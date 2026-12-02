@@ -39,9 +39,13 @@ assertion, an invite list. Keep ambiguous candidates separate.
 
 - A handle or mononym can be a complete identity. For a genuinely unresolved one,
   set `identity: {status: "partial", context: "..."}`. Candidates need an
-  observed page ID, basis and evidence; they do not merge pages.
-- Add spelling variants as aliases only after identity is confirmed. Keep
-  existing aliases.
+  observed page ID, basis and evidence, and are added to the saved page with
+  `knowledge_annotate`; they do not merge pages.
+- Add spelling variants and identity keys as aliases only after identity is
+  confirmed. On an existing page, use `knowledge_annotate` with
+  `aliases: {add: [...]}` and `addEvidence` citing the source; it keeps the other
+  aliases and the body, so don't rewrite the page to add one. A rejection naming
+  another page that has the key means a duplicate: merge, don't force it.
 - Two pages confirmed as one entity: `knowledge_merge` (see `knowledge-correct`).
   A lookup with `redirectedFrom` found a merged page; use the returned ID.
 - For chat authors, use provider-scoped stable author IDs across display-name

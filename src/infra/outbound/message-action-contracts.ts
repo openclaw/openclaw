@@ -18,6 +18,7 @@ import type {
   ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
 import type { ChannelProgressDraftCompositorSnapshot } from "../../channels/progress-draft-compositor.types.js";
+import type { TelegramPostingRestriction } from "../../channels/telegram-posting-restrictions.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageActionAuthorization } from "../../gateway/message-action-turn-capability.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
@@ -73,6 +74,7 @@ export type MessageActionInput = Pick<
   /** @internal Selected model of the calling run, for model tokens in responsePrefix. */
   responsePrefixContext?: ResponsePrefixContext;
   defaultAccountId?: string;
+  telegramPostingRestrictions?: readonly TelegramPostingRestriction[];
   requesterAccountId?: string | null;
   requesterSenderId?: string | null;
   requesterSenderName?: string | null;
@@ -195,6 +197,7 @@ export type MessageActionResult =
       channel: ChannelId;
       action: Exclude<ChannelMessageActionName, "send" | "poll">;
       to?: string;
+      accountId?: string;
       handledBy: "plugin" | "dry-run";
       payload: unknown;
       toolResult?: AgentToolResult<unknown>;
