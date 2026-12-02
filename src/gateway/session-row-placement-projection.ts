@@ -165,6 +165,7 @@ export function createSessionRowPlacementProjection(
     }
     read.readers++;
     return {
+      ids: read.ids,
       result: read.completion.promise,
       release() {
         read.readers--;
@@ -234,6 +235,16 @@ export function createSessionRowPlacementProjection(
       return true;
     },
     invalidate(id?: string) {
+      // A dispatched read may return the previous snapshot. Queued reads still see the change.
+      for (const read of reads) {
+        if (read.started) {
+          if (id) {
+            read.ids.delete(id);
+          } else {
+            read.ids.clear();
+          }
+        }
+      }
       if (id) {
         resident.delete(id);
         if (registered.has(id)) {
@@ -485,7 +496,9 @@ export function createSessionRowPlacementProjection(
             assertActive();
           }
           const prepared = new Map(
-            requested.map((id) => [id, resident.get(id) ?? select(snapshot, id)]),
+            requested
+              .filter((id) => read.ids.has(id))
+              .map((id) => [id, resident.get(id) ?? select(snapshot, id)]),
           );
           if (selectedIds.some((id) => !resident.has(id) && !prepared.has(id))) {
             continue;
@@ -523,7 +536,7 @@ export function createSessionRowPlacementProjection(
           return;
         }
         for (const id of requested) {
-          if (registered.has(id) && !dirty.has(id)) {
+          if (read.ids.has(id) && registered.has(id) && !dirty.has(id)) {
             resident.set(id, resident.get(id) ?? select(snapshot, id));
           }
         }
