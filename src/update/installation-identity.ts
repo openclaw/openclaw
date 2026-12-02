@@ -5,7 +5,7 @@ import { resolveNodeService } from "../daemon/node-service.js";
 import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
 import { resolveServiceManagerEnv } from "../daemon/service-process-env.js";
 import { resolveGatewayService } from "../daemon/service.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { readGatewayLockProcessCmdline } from "../infra/gateway-lock-process.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
@@ -50,6 +50,13 @@ export class UnverifiedForegroundUpdateOwnerError extends Error {
   }
 }
 
+export function readPackageForwardingLauncher(root: string) {
+  return fs
+    .readFile(path.join(root, ".openclaw-launcher"), "utf8")
+    .then((marker) => fs.realpath(path.resolve(marker.trim())))
+    .catch(ignoreMissingPath);
+}
+
 /** Git releases are linked worktrees; their common directory, not their root, is stable. */
 export async function resolveUpdateInstallationIdentity(
   root: string,
@@ -75,15 +82,7 @@ export async function resolveUpdateInstallationIdentity(
     return path.resolve(resolvePrefix(env));
   });
   // Package releases and their original forwarding installation share the launcher's slot.
-  const launcher = await fs
-    .readFile(path.join(root, ".openclaw-launcher"), "utf8")
-    .then((marker) => fs.realpath(path.resolve(marker.trim())))
-    .catch((error: unknown) => {
-      if (!hasErrnoCode(error, "ENOENT")) {
-        throw error;
-      }
-      return undefined;
-    });
+  const launcher = await readPackageForwardingLauncher(root);
   const release = path.relative(path.join(prefix, "releases"), canonicalRoot).split(path.sep);
   const managed =
     (release.length === 2 && release[0] !== ".." && release[1] === "openclaw") ||
