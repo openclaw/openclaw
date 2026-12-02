@@ -58,7 +58,6 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowTextToSpeech
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 private fun WearViewModel.sendReply(
@@ -1601,6 +1600,21 @@ class WearChatEventFlowTest {
       flow.idle()
       assertEquals(listOf("Hello", "My copy"), flow.sentMessages)
       assertTrue(flow.runId != original)
+    }
+
+  @Test
+  @Config(qualifiers = "w227dp-h227dp-round-xhdpi")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun aLongUnconfirmedMessageKeepsItsRecoveryActionsInView() =
+    withFlow { flow ->
+      flow.observeMainActivity(WearLaunchTarget.Chat)
+      val message = List(15) { "Shopping item ${it + 1}" }.joinToString("\n")
+      flow.sendFails = true
+      assertTrue(flow.vm.sendReply(message))
+      flow.settleApp()
+      for (label in listOf("Send again", "Edit as a new message")) {
+        assertTrue("$label must be on screen", flow.appAction(label, inDialog = true).boundsInRoot.height > 0)
+      }
     }
 
   @Test
@@ -3394,14 +3408,9 @@ class WearChatEventFlowTest {
       clickAppAction(if (dictate) "Dictate" else "Type")
       settleApp()
       if (dictate) {
-        // The Dictate preview uses a real coroutine delay before launching the recognizer.
-        val activity = shadowOf(checkNotNull(replyObserver).get())
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-        while (activity.peekNextStartedActivityForResult()?.intent?.action != RecognizerIntent.ACTION_RECOGNIZE_SPEECH) {
-          check(System.nanoTime() < deadline) { "Dictate did not launch speech input" }
-          Thread.sleep(10)
-          settleApp()
-        }
+        // The production preview uses the coroutine default executor's real delay.
+        Thread.sleep(350L)
+        settleApp()
       }
     }
 

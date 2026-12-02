@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -96,7 +97,14 @@ internal fun WearMessageRecoveryActions(
         lineHeight = 17.sp,
       )
       if (changed && originalUnconfirmed) {
-        Text(original, color = colors.textMuted, textAlign = TextAlign.Center, fontSize = 13.sp, lineHeight = 16.sp)
+        Text(
+          original,
+          modifier = Modifier.heightIn(max = 34.dp).verticalScroll(rememberScrollState()),
+          color = colors.textMuted,
+          textAlign = TextAlign.Center,
+          fontSize = 13.sp,
+          lineHeight = 16.sp,
+        )
       }
     }
     if (editing) {
@@ -134,7 +142,7 @@ internal fun WearMessageRecoveryActions(
     } else {
       Text(
         original,
-        modifier = messageSurface.padding(horizontal = 10.dp, vertical = 5.dp),
+        modifier = messageSurface.padding(horizontal = 10.dp, vertical = 5.dp).heightIn(max = 38.dp).verticalScroll(rememberScrollState()),
         color = colors.text,
         textAlign = TextAlign.Center,
         fontSize = 15.sp,
