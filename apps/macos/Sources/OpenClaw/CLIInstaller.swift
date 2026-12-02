@@ -580,6 +580,15 @@ enum CLIInstaller {
         -> ManagedCLIUpdateOutcome
     {
         let executable = self.managedExecutableLocation(homeDirectory: homeDirectory)
+        // Select the canonical managed CLI only after a verified update, and only for a current caller.
+        func selectVerifiedCLI(version: String) async throws {
+            let status = await self.status(
+                location: executable,
+                expectedVersion: version,
+                preferredPaths: await CommandResolver.preferredPathsAsync())
+            try await checkCurrent?()
+            self.rememberValidated(status, defaults: AppDefaults.standard)
+        }
         // A CLI update may have advanced the runtime after the app selected its receipt.
         // Reconcile at the update owner; an unreadable version keeps the existing repair path.
         if !repair,
@@ -588,16 +597,11 @@ enum CLIInstaller {
                homeDirectory: homeDirectory),
            CLIInstallPrompter.isManagedUpgrade(found: targetVersion, required: installedVersion)
         {
-            let canonicalStatus = await self.status(
-                location: executable,
-                expectedVersion: installedVersion,
-                preferredPaths: await CommandResolver.preferredPathsAsync())
-            do { try await checkCurrent?() } catch {
+            do { try await selectVerifiedCLI(version: installedVersion) } catch {
                 return .failure(
                     message: String(localized: "Gateway update failed."),
                     details: error.localizedDescription)
             }
-            self.rememberValidated(canonicalStatus, defaults: AppDefaults.standard)
             await statusHandler(String(
                 format: String(localized: "OpenClaw Gateway %@ is installed."), installedVersion))
             return .success(fromVersion: installedVersion, toVersion: installedVersion)
@@ -662,15 +666,10 @@ enum CLIInstaller {
                    homeDirectory: homeDirectory),
                CLIInstallPrompter.isManagedUpgrade(found: targetVersion, required: installedVersion)
             {
-                let canonicalStatus = await self.status(
-                    location: executable,
-                    expectedVersion: installedVersion,
-                    preferredPaths: await CommandResolver.preferredPathsAsync())
-                do { try await checkCurrent?() } catch {
+                do { try await selectVerifiedCLI(version: installedVersion) } catch {
                     return .failure(
                         message: String(localized: "Gateway update failed."), details: error.localizedDescription)
                 }
-                self.rememberValidated(canonicalStatus, defaults: AppDefaults.standard)
                 await statusHandler(String(
                     format: String(localized: "OpenClaw Gateway %@ is installed."), installedVersion))
                 return .success(fromVersion: summary?.before?.version, toVersion: installedVersion)
@@ -705,14 +704,9 @@ enum CLIInstaller {
             return .failure(message: message, details: managedStatus.message)
         }
 
-        let canonicalStatus = await self.status(
-            location: executable,
-            expectedVersion: installedVersion,
-            preferredPaths: await CommandResolver.preferredPathsAsync())
-        do { try await checkCurrent?() } catch {
+        do { try await selectVerifiedCLI(version: installedVersion) } catch {
             return .failure(message: String(localized: "Gateway update failed."), details: error.localizedDescription)
         }
-        self.rememberValidated(canonicalStatus, defaults: AppDefaults.standard)
         self.rememberInstallPolicy(.exact(targetVersion))
         NotificationCenter.default.post(name: .openclawCLIInstalled, object: nil)
         await statusHandler(String(
