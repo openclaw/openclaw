@@ -2,10 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { readHeadFloorSides } from "../../scripts/check-schema-reader-floor.mts";
-import {
-  isSchemaReaderFloorGuardFile,
-  SCHEMA_READER_FLOOR_PATHS,
-} from "../../scripts/lib/schema-reader-floor-files.mjs";
+import { SCHEMA_READER_FLOOR_PATHS } from "../../scripts/lib/schema-reader-floor-files.mjs";
 import {
   evaluateSchemaReaderFloor,
   type FloorInput,
@@ -390,7 +387,7 @@ describe("PostgreSQL catalog compatibility", () => {
     },
   };
   const catalog = [{ table: "floor_probe", kind: "table", value: null }, column];
-  function compare(postgresCatalog: typeof catalog, bump = 1, changedSources: string[] = []) {
+  function compare(postgresCatalog: typeof catalog, bump = 1) {
     const version = current.agent.version;
     const base = {
       agent: { ...current.agent, postgresCatalog: catalog },
@@ -410,7 +407,7 @@ describe("PostgreSQL catalog compatibility", () => {
           ],
         },
       },
-      changedGuardFiles: changedSources.filter(isSchemaReaderFloorGuardFile),
+      changedGuardFiles: [],
       changedPostgresCatalogFiles: ["src/state/postgres-schema.generated/agent-runtime.ts"],
     });
   }
@@ -430,26 +427,7 @@ describe("PostgreSQL catalog compatibility", () => {
       compare([...catalog, { ...column, value: { ...column.value, name: "added", position: 2 } }]),
     ).toEqual([]);
   });
-  it("does not let an additive fact mask a mixed PostgreSQL trigger-generator edit", () => {
-    expect(
-      compare(
-        [...catalog, { ...column, value: { ...column.value, name: "added", position: 2 } }],
-        1,
-        ["scripts/lib/postgres-schema-triggers.mts"],
-      ).join("\n"),
-    ).toContain("edits the schema classifier or this check");
-  });
   it("rejects an existing step's visible catalog edit at the same version", () => {
     expect(compare(catalog.slice(0, 1), 0).join("\n")).toContain("not additive");
-  });
-
-  it("identifies versioned migration DDL for the existing-file guard", () => {
-    const file = "src/state/postgres-schema.generated/state-v34-v35.postgres.sql";
-    expect(isSchemaReaderFloorGuardFile(file)).toBe(true);
-    expect(
-      isSchemaReaderFloorGuardFile("src/state/postgres-schema.generated/state.postgres.sql"),
-    ).toBe(false);
-    const [message] = evaluate("state", {}, [file]);
-    expect(message).toContain(`edits the schema classifier or this check (\`${file}\`)`);
   });
 });

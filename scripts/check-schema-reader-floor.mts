@@ -12,9 +12,9 @@ import type { PostgresCatalogFact } from "../src/infra/database-engine/postgres-
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { isRecord } from "./lib/record-shared.mjs";
 import {
-  isSchemaReaderFloorGuardFile,
   SCHEMA_READER_FLOOR_ALLOWLIST_FILES,
   SCHEMA_READER_FLOOR_ENGINE_FILES,
+  SCHEMA_READER_FLOOR_GUARD_FILES,
   SCHEMA_READER_FLOOR_SQL_FILES,
   SCHEMA_READER_FLOOR_STEP_FILES,
   SCHEMA_READER_FLOOR_VERSION_FILE,
@@ -198,19 +198,17 @@ async function main() {
     throw new Error("Usage: pnpm check:schema-reader-floor <base-ref>");
   }
   const started = performance.now();
-  const changedFiles = childProcess
-    .spawnSync("git", ["diff", "--name-only", base], {
+  const changedGuardFiles = SCHEMA_READER_FLOOR_GUARD_FILES.filter((file) => {
+    const before = gitShow(base, file);
+    return before !== undefined && before !== fs.readFileSync(path.join(repoRoot, file), "utf8");
+  });
+  const changedPostgresCatalogFiles = childProcess
+    .spawnSync("git", ["diff", "--name-only", base, "--", POSTGRES_CATALOG_DIR], {
       cwd: repoRoot,
       encoding: "utf8",
     })
     .stdout.split("\n")
     .filter(Boolean);
-  const changedGuardFiles = changedFiles.filter(
-    (file) => isSchemaReaderFloorGuardFile(file) && gitShow(base, file) !== undefined,
-  );
-  const changedPostgresCatalogFiles = changedFiles.filter((file) =>
-    file.startsWith(`${POSTGRES_CATALOG_DIR}/`),
-  );
   const messages = evaluateSchemaReaderFloor({
     base: await readBaseFloorSides(base),
     head: await readHeadFloorSides(),

@@ -55,19 +55,18 @@ PostgreSQL facts use the same base-reader definition classifier and allowances
 as SQLite, with PostgreSQL's admission owner deciding nullable additions.
 Generated DDL edits with unchanged catalog facts cannot be classified and also
 fail if the floor does not advance. New allowlist entries for existing objects
-and classifier edits remain guarded. The same classifier-source guard covers
-the PostgreSQL generator, catalog translator, trigger translator, runtime-source
-writer, and edits to already-existing versioned generated migration DDL files.
-A benign refactor in those owners or an edit to existing migration DDL therefore
-needs the same explicit handling as a classifier edit, even beside an additive
-catalog change. Newly added migration DDL files are classified through their
-catalog and declared floor instead. The check has no in-repo bypass; maintainers
-land an intended floor raise by hand.
+and classifier edits remain guarded. The check has no in-repo bypass;
+maintainers land an intended floor raise by hand.
 
-An edit to an existing PostgreSQL migration is detected only when its generated
-catalog or DDL changes. SQL-only edits with unchanged generated outputs, data
-transforms, and reader behavior outside catalog facts are not checked; this
-check does not parse migration SQL.
+Known limits: an additive catalog fact can hide an unrelated DDL-only edit in the
+same change, because `expectedCatalog` omits CHECK expressions and trigger bodies.
+Edits to an already-existing step's migration SQL are also not checked directly:
+they are detected only when reflected in the compared generated facts, or when
+generated DDL changes with the facts otherwise unchanged. SQL-only edits, data
+transforms, and reader behavior outside catalog facts remain outside this check.
+It does not parse SQL. A maintainer option is to add semantic CHECK and trigger
+body facts to the generated catalog; that would close those expression/body
+blind spots without blanket-guarding generator refactors.
 
 Catalog checks permit unknown tables and nullable columns while validating known
 objects. A column-local `CHECK` is additive only if it accepts both explicit NULL
