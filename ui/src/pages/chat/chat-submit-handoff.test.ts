@@ -11,7 +11,7 @@ import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { loadChatHistory } from "./chat-history.ts";
-import { makeChatHost } from "./chat-host.test-support.ts";
+import { findChatSendPayload, makeChatHost } from "./chat-host.test-support.ts";
 import { row, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { applyChatPendingInputs, getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
@@ -188,6 +188,24 @@ describe("chat submission handoff", () => {
     }
     return submission;
   }
+
+  it("starts normally when history confirms idle during the input yield", async () => {
+    const history = createDeferred<ReturnType<typeof idleChatHistory>>();
+    const host = makeChatHost({
+      chatMessage: "Start the next task",
+      settings: { chatFollowUpMode: "steer" },
+      requestHandlers: {
+        "chat.startup": () => history.promise,
+        "chat.send": { status: "started", messageSeq: 1 },
+      },
+    });
+    const loading = loadChatHistory(host, { startup: true, deferBranches: true });
+    await submitAcrossBrowserInput(host, async () => {
+      history.resolve(idleChatHistory(host.sessionKey));
+      await loading;
+    });
+    expect(findChatSendPayload(host)).not.toHaveProperty("queueMode");
+  });
 
   it.each([
     { policy: "default", submitting: true },

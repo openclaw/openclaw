@@ -570,22 +570,22 @@ export async function handleSendChat(
       return;
     }
     let pendingSettings = getPendingChatPickerPatch(host, submittedSessionKey);
-    const initialTurnPending = host.hasPendingInitialTurn?.(submittedSessionKey) === true;
-    const applyRunPolicy = hasDirectSessionRun(host) || isInitialChatHistoryUnavailable(host);
+    const runActive = hasDirectSessionRun(host);
+    const needsHistory = !runActive && isInitialChatHistoryUnavailable(host);
     // The edited row hands its place to the replacement and is retired by the same
     // store write, so a rejected write leaves the original queued and editable.
     const resumedEdit =
       requestedEditId && resumedEditCandidate?.id === requestedEditId ? resumedEditCandidate : null;
     // Editing preserves the row's delivery choice; current composer defaults must
     // not turn an explicitly queued message into a steer or interrupt.
-    const followUpMode = initialTurnPending
+    const followUpMode = host.hasPendingInitialTurn?.(submittedSessionKey)
       ? "queue"
       : resumedEdit
         ? (resumedEdit.source.queueMode ?? "queue")
         : (opts?.followUpMode ??
           host.chatFollowUpMode ??
           normalizeChatFollowUpModeOverride(host.settings?.chatFollowUpMode));
-    const allowActiveRunSend = !intent && applyRunPolicy && followUpMode !== "queue";
+    const allowActiveRunSend = !intent && (runActive || needsHistory) && followUpMode !== "queue";
     const activeRunQueueMode = allowActiveRunSend ? followUpMode : undefined;
     const refreshSessions = Boolean(intent) || isChatResetCommand(message);
     const sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
@@ -720,6 +720,7 @@ export async function handleSendChat(
         deliverChatQueueItem(host, deliveryItem, {
           ...cleared,
           previousGoalDraftMode,
+          queueModePendingHistory: Boolean(activeRunQueueMode && needsHistory),
           // An explicit mode travels on the row and may be cleared by idle history.
           ...(allowActiveRunSend && !activeRunQueueMode ? { allowActiveRunSend: true } : {}),
           ...(expectedLeafEntryId !== undefined ? { expectedLeafEntryId } : {}),

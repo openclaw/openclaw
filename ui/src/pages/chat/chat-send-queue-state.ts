@@ -61,12 +61,11 @@ export function waitForQueuedChatHistory(
   | Promise<{ item: ChatQueueItem; expectedLeafEntryId: string | null | undefined } | null>
   | undefined {
   const sessionKey = item.sessionKey ?? queuedSessionKey;
-  if (
-    !host.connected ||
-    !host.client ||
-    !visibleSessionMatches(host, sessionKey, item.agentId) ||
-    (!host.chatLoading && !isInitialChatHistoryUnavailable(host))
-  ) {
+  if (!host.connected || !host.client || !visibleSessionMatches(host, sessionKey, item.agentId)) {
+    return undefined;
+  }
+  const historyReady = !host.chatLoading && !isInitialChatHistoryUnavailable(host);
+  if (historyReady && !options?.queueModePendingHistory) {
     return undefined;
   }
   const connectionIsCurrent = captureChatConnectionOwner(host);
@@ -78,8 +77,9 @@ export function waitForQueuedChatHistory(
   }
   // The outbox already owns the draft. Join startup before reusing cached
   // session/branch identity, without issuing a competing history request.
-  const loading =
-    history.phase === "in-flight"
+  const loading = historyReady
+    ? Promise.resolve(true)
+    : history.phase === "in-flight"
       ? history.promise
       : loadChatHistory(host, {
           startup: isInitialChatHistoryUnavailable(host),
