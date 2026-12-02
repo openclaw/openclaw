@@ -96,7 +96,7 @@ export function bindPluginToolCallbacks(
         invoke(() => {
           const execute = (executionSignal?: AbortSignal) =>
             executor
-              ? executor.call(tool, toolCallId, params, executionSignal, onUpdate)
+              ? executor(toolCallId, params, executionSignal, onUpdate)
               : tool.execute(toolCallId, params, executionSignal, onUpdate);
           return signal ? runWithTrackedCancellation(signal, execute) : execute();
         }),
