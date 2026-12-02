@@ -275,7 +275,7 @@ suite.define(() => {
         await gateway.emitGatewayEvent("openclawId.people.changed", {});
         await expect
           .poll(() => row.textContent())
-          .toContain("This browser has been removed. It no longer has access.");
+          .toContain("This browser is not on this member’s device list.");
         expect(await highlighted.count()).toBe(0);
         expect(await review.count()).toBe(0);
         await capture("recovery-browser-removed");

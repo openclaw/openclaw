@@ -18,7 +18,6 @@ import {
 import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
 import { sha256Hex } from "./crypto-digest.js";
 import { pinDirectory, sha256File } from "./directory-durability.js";
-import { formatErrorMessage } from "./errors.js";
 import { sameFileMutationFingerprint } from "./file-descriptor.js";
 import { root as safeRoot } from "./fs-safe.js";
 import { resolveRequiredHomeDir } from "./home-dir.js";
@@ -548,7 +547,7 @@ type UpdateRecoveryBackupRead =
       run: UpdateRunRecord | undefined;
     }
   | { kind: "incomplete"; directory: string }
-  | { kind: "unreadable"; directory: string; error: string };
+  | { kind: "unreadable"; directory: string; error: unknown };
 
 export async function readUpdateRecoveryBackups(
   readRun: typeof getUpdateRunAsync,
@@ -607,7 +606,7 @@ export async function readUpdateRecoveryBackups(
       result.push({ kind: "sealed", ref, manifest, outcome, run });
     } catch (error) {
       // A damaged marked capture remains evidence; it cannot hide verified neighbors.
-      result.push({ kind: "unreadable", directory, error: formatErrorMessage(error) });
+      result.push({ kind: "unreadable", directory, error });
     }
   }
   return result.toSorted((a, b) => {

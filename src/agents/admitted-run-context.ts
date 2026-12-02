@@ -114,6 +114,7 @@ export function createAdmittedRunOperatorAuthority(
     channelOwner: source.channelOwner && Object.freeze({ ...source.channelOwner }),
     scopes: Object.freeze([...source.scopes]),
     grant: source.grant,
+    originStartGrant: source.originStartGrant,
     participationCeiling: source.participationCeiling
       ? freezeJsonSnapshot(structuredClone(source.participationCeiling))
       : undefined,

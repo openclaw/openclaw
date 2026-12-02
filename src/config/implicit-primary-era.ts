@@ -9,11 +9,16 @@ import { compareOpenClawVersions } from "./version.js";
 const LAST_IMPLICIT_PRIMARY_RELEASE = "2026.11.6";
 
 /** True for a config last written by a release that ran an implicit model. */
-export function isImplicitPrimaryEraConfig(cfg: OpenClawConfig | undefined): boolean {
-  const touched = cfg?.meta?.lastTouchedVersion;
+export function isImplicitPrimaryEraConfig(
+  cfg: OpenClawConfig | undefined,
+  unstampedVersion?: string | null,
+): boolean {
+  // Startup supplies the previous state writer; null means there is no era evidence.
+  const touched = cfg?.meta?.lastTouchedVersion ?? unstampedVersion;
   return (
     touched === undefined ||
-    (compareOpenClawVersions(touched, LAST_IMPLICIT_PRIMARY_RELEASE) ?? 1) <= 0
+    (touched !== null &&
+      (compareOpenClawVersions(touched, LAST_IMPLICIT_PRIMARY_RELEASE) ?? 1) <= 0)
   );
 }
 

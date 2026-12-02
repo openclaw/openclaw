@@ -4,18 +4,18 @@ import type { InboundEventKind } from "../channels/inbound-event/kind.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { resolveSilentReplySettings } from "../config/silent-reply.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { isSubagentSessionKey } from "../routing/session-key.js";
 import {
   isExecCompletionInputProvenance,
   type InputProvenance,
 } from "../sessions/input-provenance.js";
+import { readReplyOperationAcceptedUserReply } from "../sessions/reply-operation-accepted-reply.js";
+import { POSSIBLE_TOOL_SIDE_EFFECTS_NOTE } from "../shared/assistant-error-format.js";
 import {
   INTERNAL_MESSAGE_CHANNEL,
   isInternalNonDeliveryChannel,
 } from "../utils/message-channel-constants.js";
 import { isDeliverableMessageChannel } from "../utils/message-channel-normalize.js";
-import type { AdmittedRunContext } from "./admitted-run-context.js";
 import type { AgentRunTerminalReplySnapshot } from "./agent-run-terminal-reply.types.js";
 import { AGENT_LANE_SUBAGENT } from "./lanes.js";
 import type {
@@ -24,6 +24,7 @@ import type {
   ReplyExpectation,
 } from "./reply-completion.types.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
+import { isSubagentSessionFromEntry } from "./subagents/spawn/subagent-depth-policy.js";
 
 export type { ReplyCompletion, ReplyExpectation } from "./reply-completion.types.js";
 
@@ -40,7 +41,7 @@ export type ReplyDeliveryFactsObserver = (minimumAssistantMessageIndex?: number)
 }>;
 
 export const MISSING_REPLY_NOTICE_TEXT = "No answer was returned. Ask again if you still need one.";
-export const MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT = `${MISSING_REPLY_NOTICE_TEXT} Note: some tool actions may have already been executed — please verify before retrying.`;
+export const MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT = `${MISSING_REPLY_NOTICE_TEXT} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
 
 /** Only host-authored missing-reply copy may cross the terminal error egress boundary. */
 export function isHostMissingReplyNoticeText(text: string | undefined): boolean {
@@ -73,7 +74,7 @@ export function resolveCompletionInputReplyExpectation(
 export function resolveCommandReplyExpectation(params: {
   cfg: OpenClawConfig;
   sessionKey?: string;
-  sessionEntry?: Pick<SessionEntry, "chatType">;
+  sessionEntry?: Pick<SessionEntry, "chatType" | "spawnDepth" | "spawnedBy">;
   messageChannel?: string;
   opts: {
     lane?: string;
@@ -112,11 +113,18 @@ export function resolveCommandReplyExpectation(params: {
   if (isExecCompletionInputProvenance(provenance)) {
     return "optional";
   }
+  // sessions_send always dispatches on the internal channel, so that channel says nothing
+  // about a peer recipient; the sender reports a peer's silence as no_reply.
+  const peerSend =
+    provenance?.kind === "inter_session" &&
+    provenance.sourceTool === "sessions_send" &&
+    !isSubagentSessionFromEntry(params.sessionKey ?? "", params.sessionEntry);
   if (
-    !params.messageChannel ||
-    params.messageChannel === INTERNAL_MESSAGE_CHANNEL ||
-    isInternalNonDeliveryChannel(params.messageChannel) ||
-    !isDeliverableMessageChannel(params.messageChannel)
+    !peerSend &&
+    (!params.messageChannel ||
+      params.messageChannel === INTERNAL_MESSAGE_CHANNEL ||
+      isInternalNonDeliveryChannel(params.messageChannel) ||
+      !isDeliverableMessageChannel(params.messageChannel))
   ) {
     return "result-required";
   }
@@ -150,9 +158,8 @@ export function isSyntheticSourceReplyTurn(params: {
 }
 /** Resolve legacy runtime inputs once; explicit host requiredness always wins. */
 export function resolveReplyExpectation(params: {
-  runId?: string;
-  lifecycleGeneration?: string;
-  admittedRunContext?: Pick<AdmittedRunContext, "operationalRunInstance">;
+  /** A person who joined this operation after admission is owed an answer. */
+  replyOperation?: object;
   terminalReplyExpectation?: ReplyExpectation;
   allowEmptyAssistantReplyAsSilent?: boolean;
   scheduledAutomation?: boolean;
@@ -185,7 +192,7 @@ export function resolveReplyExpectation(params: {
       (params.trigger !== undefined && params.trigger !== "user" && params.trigger !== "manual"))
       ? "optional"
       : "required");
-  const accepted = readAcceptedUserReplyExpectation(params);
+  const accepted = readReplyOperationAcceptedUserReply(params.replyOperation);
   return accepted
     ? expectation === "result-required" || accepted === "result-required"
       ? "result-required"
@@ -193,38 +200,20 @@ export function resolveReplyExpectation(params: {
     : expectation;
 }
 
-function readAcceptedUserReplyExpectation(
-  params: Pick<
-    Parameters<typeof resolveReplyExpectation>[0],
-    "runId" | "lifecycleGeneration" | "admittedRunContext"
-  >,
-): Exclude<ReplyExpectation, "optional"> | undefined {
-  const context = params.runId ? getAgentRunContext(params.runId) : undefined;
-  const accepted = context?.acceptedUserReply;
-  if (
-    !accepted ||
-    (context?.isControlUiVisible === false && context.projectSessionMessages === false) ||
-    (params.lifecycleGeneration !== undefined &&
-      params.lifecycleGeneration !== context?.lifecycleGeneration) ||
-    (params.admittedRunContext !== undefined &&
-      params.admittedRunContext.operationalRunInstance !== accepted.operationalRunInstance)
-  ) {
-    return undefined;
-  }
-  return accepted.expectation;
-}
-
 /** Background failures are recorded; only an admitted user's missing answer needs chat text. */
 export function shouldDeliverMissingReplyNotice(
   params: Parameters<typeof resolveReplyExpectation>[0] & {
     currentInboundEventKind?: InboundEventKind;
+    oneShotCliRun?: boolean;
   },
 ): boolean {
-  if (readAcceptedUserReplyExpectation(params)) {
+  if (readReplyOperationAcceptedUserReply(params.replyOperation)) {
     return true;
   }
+  const expectation = resolveReplyExpectation(params);
   return (
-    resolveReplyExpectation(params) === "required" &&
+    (expectation === "required" ||
+      (params.oneShotCliRun === true && expectation === "result-required")) &&
     !isSyntheticSourceReplyTurn(params) &&
     params.currentInboundEventKind !== "room_event" &&
     (params.trigger === undefined || params.trigger === "user" || params.trigger === "manual")

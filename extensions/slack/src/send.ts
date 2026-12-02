@@ -59,9 +59,10 @@ import {
 } from "./post-message-identity.js";
 import type { SlackUnfurlOptions } from "./post-message-payload.js";
 import {
-  resolveSlackQuestionActionIds,
-  SLACK_QUESTION_FINALIZATION_BLOCKS,
-} from "./reply-action-ids.js";
+  annotateSlackPostResult,
+  createSlackSendReceiptFromResults,
+  type SlackSendResult,
+} from "./send-results.js";
 import { recordSlackThreadParticipation } from "./sent-thread-cache.js";
 import { cacheSlackDmChannelId, readCachedSlackDmChannelId } from "./slack-dm-channel-cache.js";
 import { canonicalizeSlackApiTargetId, parseSlackTarget } from "./target-parsing.js";
@@ -173,18 +174,6 @@ function resolvePostedMessageThreadTs(response: {
   return typeof threadTs === "string" ? normalizeSlackThreadTsCandidate(threadTs) : undefined;
 }
 
-export type SlackSendResult = {
-  messageId: string;
-  channelId: string;
-  receipt: MessageReceipt;
-  threadTs?: string;
-  meta?: {
-    slackQuestionActionIds: string[];
-    slackQuestionMessageId?: string;
-    [SLACK_QUESTION_FINALIZATION_BLOCKS]?: (Block | KnownBlock)[];
-  };
-};
-
 export async function updateMessageSlack(params: {
   cfg: OpenClawConfig;
   accountId?: string;
@@ -244,18 +233,6 @@ function createSlackSendReceipt(params: {
     kind: params.kind,
     threadId: params.threadTs,
   });
-}
-
-function createSlackSendReceiptFromResults(
-  results: readonly SlackSendResult[],
-  threadTs?: string,
-): MessageReceipt {
-  const receipt = createMessageReceiptFromOutboundResults({ results, threadId: threadTs });
-  const thread = threadTs ? { threadId: threadTs } : {};
-  for (const [index, part] of receipt.parts.entries()) {
-    Object.assign(part, { index, ...thread });
-  }
-  return Object.assign(receipt, thread);
 }
 
 function createSlackSendResult(
@@ -843,21 +820,14 @@ export async function sendMessageSlack(
       const reportDelivery = async (
         result: SlackSendResult,
         deliveredBlocks?: (Block | KnownBlock)[],
+        acceptedText?: string,
       ) => {
-        // Fallback can split blocks across several sends; identify controls on the
-        // actual posted card so uploads and text chunks cannot steal finalization.
-        // Keep private accepted blocks so finalization can retain unrelated controls.
-        const slackQuestionActionIds = resolveSlackQuestionActionIds(deliveredBlocks);
-        const deliveryResult = slackQuestionActionIds.length
-          ? {
-              ...result,
-              meta: {
-                ...result.meta,
-                slackQuestionActionIds,
-                [SLACK_QUESTION_FINALIZATION_BLOCKS]: deliveredBlocks,
-              },
-            }
-          : result;
+        const deliveryResult = annotateSlackPostResult(
+          result,
+          delivery.teamId,
+          deliveredBlocks,
+          acceptedText,
+        );
         deliveredResults.push(deliveryResult);
         await opts.onDeliveryResult?.(deliveryResult);
         return deliveryResult;
@@ -924,10 +894,9 @@ export async function sendMessageSlack(
         const { response } = posted;
         sendIdentity = posted.identity;
         lastMessageId = response.ts;
-        deliveredChannelId =
-          (typeof response.channel === "string"
-            ? normalizeOptionalString(response.channel)
-            : null) ?? deliveredChannelId;
+        const confirmedChannelId = normalizeOptionalString(response.channel);
+        deliveredChannelId = confirmedChannelId ?? deliveredChannelId;
+        const acceptedText = blocks || opts.mediaUrl ? "" : posted.acceptedText;
         const responseThreadTs = resolvePostedMessageThreadTs(response);
         canonicalDeliveredThreadTs ??= responseThreadTs;
         return await reportDelivery(
@@ -938,6 +907,7 @@ export async function sendMessageSlack(
             responseThreadTs ?? normalizeSlackThreadTsCandidate(opts.threadTs),
           ),
           part.blocks,
+          confirmedChannelId ? acceptedText : undefined,
         );
       };
       if (blocks && opts.mediaUrl) {

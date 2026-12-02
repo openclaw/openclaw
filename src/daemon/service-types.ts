@@ -87,6 +87,7 @@ export type GatewayServiceControlArgs = {
   env?: GatewayServiceEnv;
   /** Prepare service-targeted restart intent after foreground recovery has settled. */
   prepareRestart?: () => Promise<void>;
+  /** An explicit macOS stop persists operator intent; updater parking owns its own suppression. */
   disable?: boolean;
   preserveDefinition?: boolean;
   /** Start the captured manager without changing its separately restored enable policy. */

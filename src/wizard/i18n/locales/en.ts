@@ -399,6 +399,9 @@ export const en = {
       failureTimeout: "The completion timed out.",
       failureUnavailable: "This AI route is not available right now.",
       failureUnknown: "The completion failed for an unknown reason.",
+      savedSignInModel:
+        "Model ID to verify with this saved {provider} sign-in (no provider prefix)",
+      savedSignInModelNoProfile: "Enter only the model ID. The saved sign-in stays the same.",
       foundNothing: "No existing AI access was detected on this machine.",
       recommendedInstall: "{label} — {hint}\n  {website}",
       recommendedInstallsTitle: "Recommended installs",
@@ -581,6 +584,8 @@ export const en = {
       commandOwnerUserId: "Your personal {label} user ID (not a bot, server, or channel ID)",
       commandOwnerInvalidId: "Enter one user ID without spaces or wildcards.",
       commandOwnerConfirm: "This is my account: allow {owner} to administer this installation?",
+      commandOwnerLinkProfile:
+        "Also link {owner} to your profile ({profile}) so OpenClaw knows this chat account is you?",
       configuredAction: "{label} already configured. What do you want to do?",
       configuredDeleteUnsupported: "{label} does not support deleting config entries.",
       configureDmPolicies: "Configure DM access policies now? (default: pairing)",

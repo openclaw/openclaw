@@ -30,6 +30,7 @@ import {
 import { holdProviderReviewQueuedInputs } from "./chat-provider-review.ts";
 import { stopChatRealtimeTalk } from "./chat-realtime.ts";
 import { flushChatQueueForEvent, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
+import { readChatSessionCommands } from "./chat-session-commands.ts";
 import type { ChatSessionStateSnapshot } from "./chat-session-state-snapshot.ts";
 import {
   handlePageGatewayEvent,
@@ -196,18 +197,20 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     }
     const observation = this.resourceSessionObservation();
     const session = selectedSession ?? observation?.row ?? undefined;
+    const skillCommands = readChatSessionCommands(state);
     if (
       !this.ownsChatSnapshot({ sessionKey: state.sessionKey }) ||
       observation?.hasObserved ||
       (session && !state.sessions.state.resultCached)
     ) {
-      return { selectedSession: session };
+      return { selectedSession: session, skillCommands };
     }
     const snapshot = readChatSessionSnapshot(state.chatMessagesBySession, state, {
       sessionKey: state.sessionKey,
     });
     return {
       selectedSession: session,
+      skillCommands,
       transcriptMetadata:
         snapshot?.sessionId === state.currentSessionId ? snapshot?.transcriptMetadata : undefined,
     };

@@ -442,6 +442,30 @@ describe("createAgentCommandLifecycle", () => {
     expect(JSON.stringify(event)).not.toContain(secret);
   });
 
+  it.each([
+    [
+      "billing",
+      "The AI service reported a billing problem. Check your account's credit balance and usage limits before trying again.",
+    ],
+    ["rate_limit", "The AI service needs a short break. Please try again in a few minutes."],
+  ] as const)("names a %s auth-profile cooldown in the one-shot error", (reason, copy) => {
+    const profileId = "google:private-profile";
+    const lifecycle = createLifecycle();
+    lifecycle.emitBasicError(
+      new FailoverError(`Auth profile "${profileId}" is temporarily unavailable for google/m.`, {
+        reason,
+        code: "auth_profile_cooldown",
+        provider: "google",
+        model: "m",
+        profileId,
+      }),
+    );
+
+    const error = String(emittedEvent().data.error);
+    expect(error).toContain(copy);
+    expect(error).not.toContain(profileId);
+  });
+
   it("does not let generic abort metadata erase a superseded outcome", () => {
     const controller = new AbortController();
     controller.abort();
