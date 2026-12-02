@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { inspectServiceRuntimeIntent } from "../cli/daemon-cli/status.runtime-intent.js";
+import { formatCliFailureLines } from "../cli/failure-output.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withDaemonRuntimePinStore } from "../daemon/runtime-pin-store.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
@@ -475,6 +476,32 @@ describe("automatic client credential preparation", () => {
       ).toEqual({ value_json: "source" });
     }
     await expectCredentials(fixture);
+  });
+
+  it("names the invalid config fields without echoing their values", async () => {
+    const fixture = target();
+    fs.writeFileSync(
+      fixture.env.OPENCLAW_CONFIG_PATH,
+      JSON.stringify({ meta: { migrations: { unsupportedMarker: "synthetic-config-value" } } }),
+    );
+
+    const error = await fixture
+      .prepare({ prepareRuntimePins: true })
+      .catch((cause: unknown) => cause);
+    // The native app only receives what the CLI prints without debug output.
+    const failure = formatCliFailureLines({
+      title: "The CLI command failed.",
+      error,
+      argv: ["node", "openclaw", "doctor"],
+      env: fixture.env,
+    }).join("\n");
+
+    expect(failure).toContain(
+      `Cannot prepare client credentials with invalid config at ${fixture.env.OPENCLAW_CONFIG_PATH}`,
+    );
+    expect(failure).toContain("meta.migrations");
+    expect(failure).toContain("unsupportedMarker");
+    expect(failure).not.toContain("synthetic-config-value");
   });
 
   it("leaves a fresh profile empty", async () => {
