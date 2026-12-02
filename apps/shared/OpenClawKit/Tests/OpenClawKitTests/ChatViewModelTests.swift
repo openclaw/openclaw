@@ -15418,7 +15418,7 @@ struct ChatHistoryCoalescingTests {
         await gate.waitUntilBlocked()
         let lease = OpenClawChatTransportRouteLease(
             sendTargetedMessage: { _, _, _, _, _, _ in throw NSError(domain: "unused-send", code: 1) },
-            requestTargetedHistory: { _, _ in
+            requestHistoryWithReceipts: { _, _, _ in
                 _ = await confirmations.increment()
                 return historyPayload()
             })

@@ -308,32 +308,15 @@ public struct OpenClawChatTransportRouteLease: Sendable {
         _ thinking: String,
         _ idempotencyKey: String,
         _ attachments: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-    public typealias RequestTargetedHistory = @Sendable (
-        _ sessionKey: String,
-        _ agentID: String?) async throws -> OpenClawChatHistoryPayload
-
-    private let sendTargetedMessageImpl: SendTargetedMessage
     public typealias RequestHistoryWithReceipts = @Sendable (
         _ sessionKey: String,
         _ agentID: String?,
         _ inputRunIDs: [String]) async throws -> OpenClawChatHistoryPayload
 
+    private let sendTargetedMessageImpl: SendTargetedMessage
     private let requestTargetedHistoryImpl: RequestHistoryWithReceipts
     public let sessionRoutingContract: String?
     public let supportsSessionSettingsCAS: Bool
-
-    public init(
-        sendTargetedMessage: @escaping SendTargetedMessage,
-        requestTargetedHistory: @escaping RequestTargetedHistory,
-        sessionRoutingContract: String? = nil,
-        supportsSessionSettingsCAS: Bool = false)
-    {
-        self.init(
-            sendTargetedMessage: sendTargetedMessage,
-            requestHistoryWithReceipts: { key, agentID, _ in try await requestTargetedHistory(key, agentID) },
-            sessionRoutingContract: sessionRoutingContract,
-            supportsSessionSettingsCAS: supportsSessionSettingsCAS)
-    }
 
     public init(
         sendTargetedMessage: @escaping SendTargetedMessage,

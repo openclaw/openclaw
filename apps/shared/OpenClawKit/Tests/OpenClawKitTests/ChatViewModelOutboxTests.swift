@@ -143,6 +143,12 @@ actor OutboxTransportState {
         self.resumeStateWaiters()
     }
 
+    func takeReceiptHistory(for ids: [String]) throws -> OpenClawChatHistoryPayload? {
+        guard let fixture = self.historyForRequestedInput, ids.contains(fixture.id) else { return nil }
+        self.historyForRequestedInput = nil
+        return try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: fixture.payload)
+    }
+
     func waitForState(_ condition: @escaping @Sendable (isolated OutboxTransportState) -> Bool) async {
         guard !condition(self) else { return }
         await withCheckedContinuation { continuation in
@@ -278,10 +284,7 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
         cursor: String?,
         inputRunIDs: [String]) async throws -> OpenClawChatHistoryPayload
     {
-        if let fixture = await self.state.historyForRequestedInput, inputRunIDs.contains(fixture.id) {
-            await self.state.update { $0.historyForRequestedInput = nil }
-            return try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: fixture.payload)
-        }
+        if let history = try await self.state.takeReceiptHistory(for: inputRunIDs) { return history }
         if let cursor { return try await self.requestHistory(sessionKey: sessionKey, cursor: cursor) }
         return try await self.requestHistory(sessionKey: sessionKey)
     }
@@ -533,8 +536,8 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
                         idempotencyKey: idempotencyKey,
                         attachments: attachments)
                 },
-                requestTargetedHistory: { sessionKey, _ in
-                    try await transport.requestHistory(sessionKey: sessionKey)
+                requestHistoryWithReceipts: { sessionKey, _, ids in
+                    try await transport.requestHistory(sessionKey: sessionKey, cursor: nil, inputRunIDs: ids)
                 }))
         }
         let expectedRoute = await state.routeGeneration
@@ -554,11 +557,12 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
                     queueMode: target.queueMode,
                     expectedRoute: expectedRoute)
             },
-            requestTargetedHistory: { sessionKey, agentID in
-                try await transport.requestHistory(
+            requestHistoryWithReceipts: { sessionKey, agentID, ids in
+                let history = try await transport.requestHistory(
                     sessionKey: sessionKey,
                     agentID: agentID,
                     expectedRoute: expectedRoute)
+                return try await transport.state.takeReceiptHistory(for: ids) ?? history
             },
             sessionRoutingContract: routingContract,
             supportsSessionSettingsCAS: self.supportsSessionSettingsCAS))
