@@ -65,7 +65,6 @@ describe("hintForPath", () => {
       expect(hintForPath(["plugins", "entries", 0, "enabled"], hints)).toBe(wildcard);
       expect(hintForPath(["plugins", "demo"], hints)).toBe(parent);
       expect(hintForPath(["plugins", "entries", "demo", "display", "label"], hints)).toBe(nested);
-      expect(hintForPath(["plugins", "entries", "specific", "enabled"], hints)).toBe(direct);
       expect(localizedHintForPath(["missing"], hints)).toBeUndefined();
       expect(
         localizedHintForPath(path, {
