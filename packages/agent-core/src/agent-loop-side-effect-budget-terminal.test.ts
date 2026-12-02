@@ -84,6 +84,41 @@ describe("budget terminal decision against the declared cap", () => {
     expect(terminalText).toContain("2 time(s) this run");
   });
 
+  it("preserves continuation when a capped batch also settles unrelated tool work", async () => {
+    // Revision-5 P2: two calls to a one-unit tool plus an unrelated read.
+    // One budgeted call executes, the other is refused, and the read returns
+    // real data. The refusal must stay scoped to its own tool result: the turn
+    // continues so the model can use the read result instead of exiting on a
+    // terminal budget failure while useful results sit unprocessed.
+    const { tool, calls } = budgetedTool("publish", true, () => ({ ok: true }));
+    const reads: string[] = [];
+    const reader: AgentTool = {
+      ...makeTool("read_note", reads),
+      parameters: Type.Object({}, { additionalProperties: false }),
+      execute: async () => {
+        reads.push("note");
+        return { content: [{ type: "text", text: "the note says hello" }], details: { ok: true } };
+      },
+    };
+    const { agent } = captureAgent([tool, reader], {}, [
+      [makeCall("publish", {}, "p1"), makeCall("publish", {}, "p2"), makeCall("read_note", {}, "r1")],
+      [{ type: "text", text: "done" }],
+    ]);
+    await agent.prompt("start");
+
+    expect(calls).toHaveLength(1);
+    expect(reads).toEqual(["note"]);
+    // The model saw the read result and answered normally — no terminal
+    // side_effect_budget failure message was injected.
+    const last = agent.state.messages.at(-1) as { role?: string; errorCode?: string };
+    expect(last.role).toBe("assistant");
+    expect(last.errorCode).not.toBe("side_effect_budget");
+    const refusalSeen = agent.state.messages.some(
+      (m) => m.role === "toolResult" && JSON.stringify(m).includes("side-effect budget is spent"),
+    );
+    expect(refusalSeen).toBe(true);
+  });
+
   it("keeps the default one-unit budget terminal after a single settled success", async () => {
     // Regression guard for the boolean (default cap 1) path: one success then
     // a refusal ends the turn and reports one completion.

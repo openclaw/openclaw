@@ -270,7 +270,12 @@ export function createSideEffectBudgetStopResult(verdict: SideEffectVerdict): Ag
       },
     ],
     details: { status: "blocked", deniedReason: SIDE_EFFECT_BUDGET_CODE, count: verdict.completedCount },
-    terminate: true,
+    // No batch-level termination: the refusal is scoped to this tool's result.
+    // A terminal turn requires either ALL calls refused (repeat-batch rule) or
+    // every batch settling terminate; a budget refusal alongside unrelated tool
+    // work must preserve continuation (#204076 revision-5 P2). Asserted false
+    // explicitly so the absence of `terminate` is pinned, not implied.
+    terminate: false,
   };
 }
 

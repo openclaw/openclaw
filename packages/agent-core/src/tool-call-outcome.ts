@@ -11,6 +11,7 @@ import {
   type AgentEventSink,
 } from "./agent-stream-response.js";
 import { ToolArgumentValidationError } from "./errors.js";
+import { SIDE_EFFECT_BUDGET_CODE } from "./tool-repeat-guard.js";
 import {
   copyInternalToolResultState,
   getInternalToolResultContentSource,
@@ -159,6 +160,16 @@ export async function completeStartedToolCall(
   } finally {
     entry.execution.dispose();
   }
+}
+
+/** True when this finalized call was refused before execution by the
+ * completed-effect budget (deniedReason envelope, no execution started). */
+export function isPreExecutionBudgetRefusal(finalized: FinalizedToolCallOutcome): boolean {
+  if (finalized.executionStarted) {
+    return false;
+  }
+  const details = finalized.result.details as { deniedReason?: unknown } | undefined;
+  return details?.deniedReason === SIDE_EFFECT_BUDGET_CODE;
 }
 
 export async function finalizeToolCallOutcome(

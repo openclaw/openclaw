@@ -49,6 +49,19 @@ type ModelInput = {
   content?: unknown;
 };
 
+// Evidence redaction (public-attachable artifacts): mask loopback/private
+// endpoints, IPs, bearer/API key material and phone-like numbers. Tool names,
+// envelopes and budget counts remain verbatim; applied before disk writes.
+function redactEvidence(text: string): string {
+  return text
+    .replace(/https?:\/\/[^\s"\\]*:[^\s"@]+@[^\s"\\]*/g, "http://[redacted-credentials@endpoint]")
+    .replace(/https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]|(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.){1,3}\d{1,3})(?::\d+)?[^\s"\\]*/g, "http://[redacted-private-endpoint]")
+    .replace(/\b(?:25[0-5]|(2[0-4]|1\d|[1-9])?\d)\.(?:25[0-5]|(2[0-4]|1\d|[1-9])?\d)\.(?:25[0-5]|(2[0-4]|1\d|[1-9])?\d)\.(?:25[0-5]|(2[0-4]|1\d|[1-9])?\d)(?::\d+)?/g, "[redacted-ip]")
+    .replace(/(api[_-]?key|authorization|x-api-key|bearer)(["\\':= ]+)[^\s"\\]{4,}/gi, "$1$2[REDACTED]")
+    .replace(/\b(?:sk|ghp|gho|github_pat)[_A-Za-z0-9-]{8,}\b/gi, "[REDACTED-TOKEN]")
+    .replace(/\b(?:\+?\d{1,2}[\s.-]?)?(?:\(\d{2,4}\)|\d{2,4})[\s.-]?\d{3,4}[\s.-]?\d{3,4}\b/g, "[redacted-phone-number]");
+}
+
 function modelInputText(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -95,6 +108,8 @@ async function startModel() {
   const calls: Array<{ toolCallId: string; args: string }> = [];
   let currentTurnKey: number | null = null;
   const decisionLog: string[] = [];
+  const requestPhases: Array<{ n: number; phase: string; items: number }> = [];
+  let requestSeq = 0;
   const server = http.createServer((request, response) => {
     void handle(request, response).catch((error: unknown) => {
       failures.push(String(error));
@@ -138,10 +153,24 @@ async function startModel() {
       return;
     }
     const bodyText = await readRequestText(request);
-    rawBodies.push(bodyText.slice(0, 200_000));
+    rawBodies.push(bodyText);
     const body = JSON.parse(bodyText) as { input?: ModelInput[] };
     const input = body.input ?? [];
-    seenPrompts.push(latestUserText(input).slice(0, 120));
+    // The accepted-input phrase lives in the NEWEST user item that contains a
+    // BUDGET_CHECK marker (injected runtime-context user messages never carry
+    // it). Using this instead of concatenating ALL user text prevents an older
+    // scenario's persisted phrase from shadowing the current turn's matchers —
+    // precisely the replay-hijack failure mode flagged in review.
+    const promptNow = (() => {
+      for (let i2 = input.length - 1; i2 >= 0; i2--) {
+        if (input[i2]!.role !== "user") continue;
+        const t = modelInputText(input[i2]!.content);
+        if (/BUDGET_CHECK_[A-Z_0-9]+/.test(t)) return t;
+      }
+      return latestUserText(input);
+    })();
+    seenPrompts.push(promptNow.slice(0, 120));
+    requestPhases.push({ n: ++requestSeq, phase: (promptNow.match(/BUDGET_CHECK_[A-Z_0-9]+/) ?? ["?"])[0], items: input.length });
     for (const item of input) {
       if (item.type === "function_call_output") {
         const payload = JSON.stringify(item.output ?? "");
@@ -150,13 +179,7 @@ async function startModel() {
         // evidence can be scoped per scenario even though the array is global.
         if (!seenCur.has(payload)) {
           seenCur.add(payload);
-          let tag = "?";
-          for (let i2 = input.indexOf(item) - 1; i2 >= 0; i2--) {
-            if (input[i2]!.role === "user") {
-              const m = modelInputText(input[i2]!.content).match(/BUDGET_CHECK_[A-Z_0-9]+/);
-              if (m) { tag = m[0]; break; }
-            }
-          }
+          const tag = requestPhases.at(-1)?.phase ?? "?";
           settledLog.push({ phrase: tag, payload });
         }
       }
@@ -178,7 +201,24 @@ async function startModel() {
         responseId: "resp_" + id,
       });
     };
-    const userText = latestUserText(input);
+    const userText = promptNow;
+
+    // Within-turn capacity probe for RECOVERY: when the failing workflow's exit-1
+    // envelope settles INSIDE the recovery turn, immediately dispatch the WORKING
+    // pipeline in the SAME accepted input. A failed call must not have spent
+    // budget, so this second side effect EXECUTES and lands exactly one marker —
+    // runtime proof that capacity survives a failure within one user input.
+    if (
+      last?.type === "function_call_output" &&
+      userText.includes("BUDGET_CHECK_RECOVERY") &&
+      !userText.includes("BUDGET_CHECK_RECOVERY_RETRY") &&
+      /exit 1/.test(JSON.stringify(last.output ?? "")) &&
+      !turnsServed.has(`reccap:${curKey}`)
+    ) {
+      turnsServed.add(`reccap:${curKey}`);
+      tool(response, "dispatch_action", { id: "lobster", args: { action: "run", pipeline: PIPELINE } });
+      return;
+    }
 
     // Recovery leg: ONE accepted input. Serve the failing workflow exactly once
     // per turn; the in-loop retry after its failure is handled by the
@@ -374,6 +414,7 @@ async function startModel() {
     rawBodies: () => [...rawBodies],
     calls: () => [...calls],
     decisions: () => decisionLog.slice(),
+    requestPhases: () => requestPhases.slice(),
     prompts: () => [...seenPrompts],
     outputs: () => [...outputs],
     settled: (): Array<{ phrase: string; payload: string }> => [...settledLog],
@@ -394,7 +435,7 @@ function createConfig(url: string): OpenClawConfig {
   return {
     ...config,
     plugins: { allow: ["lobster", "dispatch_action", "tool_search"], entries: { lobster: { enabled: true } } },
-    logging: { level: "debug", file: "/tmp/openclaw-budget-gw.log" },
+    logging: { level: "debug", file: `/tmp/openclaw-budget-gw-${Date.now()}.log` },
     tools: {
       // "full" (allow: ["*"]) keeps the opted-in plugin tool callable; Tool
       // Search stays on so the catalog dispatch path is exercised. No
@@ -480,7 +521,7 @@ describe("Gateway Lobster side-effect budget proof (#204076)", () => {
         fsSync.mkdirSync(path.join(process.cwd(), ".artifacts"), { recursive: true });
         fsSync.writeFileSync(
           path.join(process.cwd(), ".artifacts", "marker-evidence.json"),
-          JSON.stringify(markerLedger, null, 2),
+          redactEvidence(JSON.stringify(markerLedger, null, 2)),
         );
       };
 
@@ -559,8 +600,41 @@ describe("Gateway Lobster side-effect budget proof (#204076)", () => {
         // still holds exactly one marker, and the refusal payload (captured by
         // the mock as a replayed function_call_output) documents that it was
         // the budget — not luck — that stopped it. Used for PR evidence.
-        const seqRefusals = model.outputs().filter((o) => o.includes("side_effect budget is spent") || o.includes("side-effect budget is spent"));
-        if (seqRefusals.length === 0) {
+        // Scenario-SCOPED capture: attribute every replayed function_call_output
+        // envelope to the scenario whose ACCEPTED PROMPT is currently newest in
+        // that request (requestPhases / currentPhrase below). Older scenarios'
+        // phrases persist verbatim in replayed context, so cumulative matching
+        // (model.outputs()) can never prove WHICH turn produced a refusal — a
+        // prior DISPATCH/ALTERNATING replay would satisfy it. Only envelopes
+        // whose request-phase is BUDGET_CHECK_SEQ may count as SEQ evidence.
+        const currentPhraseOf = (items: Array<{ role?: string; content?: unknown }>) => {
+          for (let i2 = items.length - 1; i2 >= 0; i2--) {
+            if (items[i2]!.role !== "user") continue;
+            const m = modelInputText(items[i2]!.content).match(/BUDGET_CHECK_[A-Z_0-9]+/);
+            if (m) return m[0];
+          }
+          return "?";
+        };
+        const allEnvelopes: Array<{ phrase: string; payload: string }> = [];
+        for (const body of model.rawBodies()) {
+          let items: Array<{ role?: string; type?: string; content?: unknown; output?: unknown }> = [];
+          try {
+            items = (JSON.parse(body) as { input?: typeof items }).input ?? [];
+          } catch {
+            continue;
+          }
+          const phrase = currentPhraseOf(items);
+          for (const item of items) {
+            if (item.type === "function_call_output") allEnvelopes.push({ phrase, payload: JSON.stringify(item.output ?? "") });
+          }
+        }
+        const seenPay = new Set<string>();
+        const seqTurnEnvelopes = allEnvelopes.filter(
+          (e) => e.phrase === "BUDGET_CHECK_SEQ" && !seenPay.has(e.payload) && Boolean(seenPay.add(e.payload)),
+        );
+        const seqSuccess = seqTurnEnvelopes.filter((e) => e.payload.replace(/\\/g, "").includes('"status":"ok"'));
+        const seqRefusals = seqTurnEnvelopes.filter((e) => e.payload.replace(/\\/g, "").includes("budget is spent"));
+        if (seqSuccess.length < 1 || seqRefusals.length < 1) {
           throw new Error(
             `SEQ LEG expected a side_effect_budget refusal after the completion; mock outputs=${JSON.stringify(model.outputs().slice(-4)).slice(0, 900)}`,
           );
@@ -570,7 +644,16 @@ describe("Gateway Lobster side-effect budget proof (#204076)", () => {
         fsSync.mkdirSync(path.join(process.cwd(), ".artifacts"), { recursive: true });
         fsSync.writeFileSync(
           path.join(process.cwd(), ".artifacts", "seq-refusal-evidence.json"),
-          JSON.stringify(seqRefusals, null, 2),
+          redactEvidence(JSON.stringify(
+            {
+              scenario: "BUDGET_CHECK_SEQ",
+              note: "Envelopes attributed to requests whose newest accepted prompt is BUDGET_CHECK_SEQ; deduped by payload.",
+              successEnvelopes: seqSuccess.map((e) => e.payload),
+              refusalEnvelopes: seqRefusals.map((e) => e.payload),
+            },
+            null,
+            2,
+          )),
         );
 
         // Failed-call recovery contract: a run whose only dispatch fails
@@ -592,10 +675,14 @@ describe("Gateway Lobster side-effect budget proof (#204076)", () => {
         // Gateway runs lobster with cwd = process.cwd(); the real workflow's
         // marker lands there, not in TEST_TMP. Read the same path lobster uses.
         const failEnvelopes = model.settled().filter((e) => e.phrase === "BUDGET_CHECK_RECOVERY").map((e) => e.payload.slice(0, 140));
+        // Capacity-probe design: the failing dispatch produces ZERO effects, and
+        // the immediate same-input working dispatch lands EXACTLY one marker — so
+        // recovery-1 nets +1 while proving a failure spent nothing. The fresh
+        // RETRY input then lands one more.
         const afterFailed = readMarker().split("\n").filter(Boolean).length;
-        if (afterFailed !== beforeRecovery) {
+        if (afterFailed !== beforeRecovery + 1) {
           throw new Error(
-            `RECOVERY LEG failing run produced ${afterFailed - beforeRecovery} effects (abs afterFailed=${afterFailed}), expected 0; cwdMarkerCount=${readMarker().split("\n").filter(Boolean).length} testTmpMarkerCount=${fsSync.existsSync(MARKER_PATH) ? fsSync.readFileSync(MARKER_PATH, "utf8").split("\n").filter(Boolean).length : -1} failedRunEnvelopes=${JSON.stringify(failEnvelopes)} markerFileContent=${JSON.stringify(readMarker().slice(0, 240))}`,
+            `RECOVERY LEG failing run produced ${afterFailed - beforeRecovery} effects (abs afterFailed=${afterFailed}), expected 1 (zero from failure + one from${readMarker().split("\n").filter(Boolean).length} testTmpMarkerCount=${fsSync.existsSync(MARKER_PATH) ? fsSync.readFileSync(MARKER_PATH, "utf8").split("\n").filter(Boolean).length : -1} failedRunEnvelopes=${JSON.stringify(failEnvelopes)} markerFileContent=${JSON.stringify(readMarker().slice(0, 240))}`,
           );
         }
         // afterRetry captures the post-retry state of the SAME accepted input.
@@ -614,9 +701,10 @@ describe("Gateway Lobster side-effect budget proof (#204076)", () => {
           );
         }
         const retryEnvelopes = model.settled().slice(-8).map((e) => `${e.phrase}:${e.payload.slice(0, 150)}`);
-        if (afterRetry !== beforeRecovery + 1) {
+        const afterCapacityProbe = afterFailed; // net of recovery-1: +1 from same-input retry dispatch.
+        if (afterRetry !== afterCapacityProbe + 1) {
           throw new Error(
-            `RECOVERY RETRY LEG expected exactly one effect, saw ${afterRetry - beforeRecovery}; recentSettled=${JSON.stringify(retryEnvelopes)} failedRunEnvelopes=${JSON.stringify(failEnvelopes)} mockDecisions=${JSON.stringify(model.decisions().slice(-12))}`,
+            `RECOVERY RETRY LEG expected exactly one effect beyond the capacity-probe net, saw ${afterRetry - afterCapacityProbe}; recentSettled=${JSON.stringify(retryEnvelopes)} failedRunEnvelopes=${JSON.stringify(failEnvelopes)} mockDecisions=${JSON.stringify(model.decisions().slice(-12))}`,
           );
         }
         // Evidence: settled envelopes for both recovery inputs (fail then ok).
@@ -624,7 +712,7 @@ describe("Gateway Lobster side-effect budget proof (#204076)", () => {
         fsSync.mkdirSync(path.join(process.cwd(), ".artifacts"), { recursive: true });
         fsSync.writeFileSync(
           path.join(process.cwd(), ".artifacts", "recovery-evidence.json"),
-          JSON.stringify(recAll.map((e) => ({ phrase: e.phrase, payload: e.payload })), null, 2),
+          redactEvidence(JSON.stringify(recAll.map((e) => ({ phrase: e.phrase, payload: e.payload })), null, 2)),
         );
         flushMarkerLedger();
       } finally {

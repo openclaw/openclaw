@@ -51,6 +51,7 @@ import {
   finalizeExecutedToolCall,
   immediateToolCallError,
   hidesToolCallFromChannelProgress,
+  isPreExecutionBudgetRefusal,
   type ResolvedToolCallOutcome,
   type FinalizedToolCallOutcome,
   type ImmediateToolCallOutcome,
@@ -766,6 +767,13 @@ async function executeToolCallGroups(
   // recovery opportunity instead of the batch ending on a refusal verdict
   // recorded before execution (#204076 P2).
   if (sideEffectStopVerdict && finalizedCalls.length > 0) {
+    // Mixed-batch continuation (#204076 revision-5 P2): a budget refusal for
+    // one tool must not end the turn when OTHER tools in the same batch
+    // produced results the model still needs. "Unrelated" means a settled call
+    // whose tool differs from the refused target: refusals and completions OF
+    // THE REFUSED TOOL itself still count toward termination (the alternating
+    // two-tools-with-one-completion case must remain terminal), while an
+    // independent read/write settles normally so the model can use it.
     // The refusal verdict's completedCount snapshot was taken before the
     // settled calls charged their completions; read the authoritative count
     // after settlement so a failed admitted call does not become terminal.
@@ -787,7 +795,17 @@ async function executeToolCallGroups(
           ? DEFAULT_SIDE_EFFECT_BUDGET
           : undefined;
     const completedCount = batch.sideEffectBudgetState?.counts.get(sideEffectStopVerdict.toolName) ?? 0;
-    if (completedCount > 0 && declaredCap !== undefined && completedCount >= declaredCap) {
+    const unrelatedWorkSettled = finalizedCalls.some(
+      (finalized) =>
+        finalized.toolCall.name !== sideEffectStopVerdict.toolName &&
+        !isPreExecutionBudgetRefusal(finalized),
+    );
+    if (
+      !unrelatedWorkSettled &&
+      completedCount > 0 &&
+      declaredCap !== undefined &&
+      completedCount >= declaredCap
+    ) {
       batch.onTerminalLoop?.();
       return {
         messages,
