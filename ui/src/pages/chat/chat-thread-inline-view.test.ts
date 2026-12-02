@@ -32,9 +32,9 @@ const liveResult = (id: string, timestamp: number, runId = "run") => ({
   runId,
   content: [{ type: "toolresult", name: "show_incident", details: { pluginView: block(id) } }],
 });
-const savedResult = (id: string, timestamp: number, runId = "run") => ({
+const savedResult = (id: string, timestamp: number) => ({
   ...result(id, timestamp),
-  __openclaw: { id: "saved-" + id, runId },
+  __openclaw: { id: "saved-" + id, runId: "run" },
 });
 function inlineRows(props: Props) {
   return buildChatItems(createProps({ showToolCalls: false, ...props }))
