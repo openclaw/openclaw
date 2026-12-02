@@ -78,11 +78,14 @@ extension OpenClawSnapshotUITests {
             appearance: "light")
         XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 45))
         app.buttons["Go to Chat"].tap()
-        try self.selectSidebarDestination("Settings")
-        let approvals = app.buttons.containing(.staticText, identifier: "Approvals").firstMatch
-        XCTAssertTrue(approvals.waitForExistence(timeout: 8))
-        approvals.tap()
         try await self.changeApprovalFixture(fixture, path: "approvals/system")
+        try self.selectSidebarDestination("Settings")
+        let approvals = app.buttons["SettingsHub.Approvals"]
+        for _ in 0..<3 where !approvals.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(approvals.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        approvals.tap()
         let item = app.buttons.matching(NSPredicate(
             format: "label == %@ AND value == %@",
             "Review approval",
