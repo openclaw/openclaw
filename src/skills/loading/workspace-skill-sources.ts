@@ -139,13 +139,15 @@ export function resolveWorkspaceSkillSourcePlan(
         tier: "extra" as const,
       })),
     );
-    roots.push(
-      ...pluginSkillRoots.map((root) => ({
-        ...root,
+    // Plugin roots are ordered first-plugin-wins to match publishPluginSkills(),
+    // while mergeSkillRecords() is last-writer-wins; emit in reverse so earlier plugins win.
+    for (let i = pluginSkillRoots.length - 1; i >= 0; i -= 1) {
+      roots.push({
+        ...pluginSkillRoots[i]!,
         source: "openclaw-extra",
         tier: "extra" as const,
-      })),
-    );
+      });
+    }
     if (bundledSkillsDir) {
       roots.push({ dir: bundledSkillsDir, source: "openclaw-bundled", tier: "bundled" });
       if (resolveCustodianSkillAgentId(opts?.config, opts?.agentId)) {

@@ -34,6 +34,7 @@ export type WorkspaceSkillSource = {
   worktree?: boolean;
   tier: "extra" | "bundled" | "workshop" | "managed" | "personal" | "workspace";
   rejectHardlinks?: boolean;
+  terminal?: true;
   /** Original root precedence, retained when discovery is split between hosts. */
   order?: number;
 };

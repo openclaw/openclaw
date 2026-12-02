@@ -291,7 +291,8 @@ function listSkillChildDirectories(dir: string): Array<{ name: string; path: str
   try {
     return readPluginCacheDirectory(dir)
       .filter((entry) => entry.isDirectory())
-      .map((entry) => ({ name: entry.name, path: path.join(dir, entry.name) }));
+      .map((entry) => ({ name: entry.name, path: path.join(dir, entry.name) }))
+      .toSorted((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
   } catch {
     return [];
   }

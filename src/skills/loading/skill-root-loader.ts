@@ -20,7 +20,7 @@ import {
   type CandidateSkillDir,
 } from "./skill-root-discovery.js";
 import { resolveSkillTelemetrySourceValue } from "./source.js";
-import { resolveAllowedSkillSymlinkTargetRealPaths } from "./symlink-targets.js";
+import { resolveAllowedSkillSymlinkTargetRealPaths, tryRealpath } from "./symlink-targets.js";
 import { resolveWorkspaceSkillDirectories } from "./workspace-skill-roots.js";
 import type {
   WorkspaceSkillSourcePlan,
@@ -207,36 +207,28 @@ export function loadWorkspaceSkillSourceEntries(
   config?: OpenClawConfig,
   batch?: SkillSourceReadBatch,
 ): WorkspaceSkillSources["entries"] {
-  const grouped = new Map<string, WorkspaceSkillSources["entries"]>();
-  for (const root of plan.roots) {
-    const { tier, order, ...policy } = root;
-    const input = { ...policy, config };
-    const records = grouped.get(tier) ?? [];
-    for (const entry of readSourceEntries(batch, ["root", input], () =>
-      loadSkillRootRecords(input).map(createSkillEntry),
-    )) {
-      records.push(order === undefined ? entry : { ...entry, sourceOrder: order });
-    }
-    grouped.set(tier, records);
-  }
-  const extra = grouped.get("extra") ?? [];
+  const limits = resolveSkillDiscoveryLimits(config);
+  const generatedByPluginRoot = new Map<number, WorkspaceSkillSources["entries"]>();
   if (plan.pluginSkillsDir) {
     const input = {
       pluginSkillsDir: plan.pluginSkillsDir,
       pluginSkillRoots: plan.pluginSkillRoots,
       source: "openclaw-extra",
-      limits: resolveSkillDiscoveryLimits(config),
+      maxSkillFileBytes: limits.maxSkillFileBytes,
     };
-    for (const record of readSourceEntries(batch, ["generated", input], () => {
-      const candidates = discoverPluginSkills(input);
-      const maxSkillsLoadedPerSource = Math.max(0, input.limits.maxSkillsLoadedPerSource);
+    const generatedEntries = readSourceEntries(batch, ["generated", input], () => {
+      const candidates = discoverPluginSkills({
+        pluginSkillsDir: input.pluginSkillsDir,
+        pluginSkillRoots: input.pluginSkillRoots,
+        source: input.source,
+      });
       const loadedSkills: LoadedSkillRecord[] = [];
       for (const candidate of candidates) {
         const loadedRecord = loadContainedSkillRecord({
           skillDir: candidate.skillDir,
           rootRealPath: candidate.skillDirRealPath,
           source: input.source,
-          maxBytes: input.limits.maxSkillFileBytes,
+          maxBytes: input.maxSkillFileBytes,
           rejectHardlinks: candidate.rejectHardlinks,
         });
         if (loadedRecord) {
@@ -250,18 +242,80 @@ export function loadWorkspaceSkillSourceEntries(
             syncDirName: path.basename(loadedRecord.skill.baseDir),
           });
         }
-        if (loadedSkills.length >= maxSkillsLoadedPerSource) {
-          break;
-        }
       }
       return loadedSkills.map(createSkillEntry);
-    })) {
-      extra.push({
-        ...record,
-        sourceOrder:
-          (plan.roots.find((root) => root.tier !== "extra")?.order ??
-            Math.max(-1, ...plan.roots.map((root) => root.order ?? -1)) + 1) - 0.5,
-      });
+    });
+    if (generatedEntries.length > 0) {
+      const pluginRootRealPaths = plan.pluginSkillRoots.map((root) => tryRealpath(root.dir));
+      for (const entry of generatedEntries) {
+        const syncSourceDir = entry.syncSourceDir;
+        const pluginRootIndex = syncSourceDir
+          ? pluginRootRealPaths.findIndex(
+              (realPath) => realPath !== null && isPathInside(realPath, syncSourceDir),
+            )
+          : -1;
+        if (pluginRootIndex >= 0) {
+          const bucket = generatedByPluginRoot.get(pluginRootIndex) ?? [];
+          bucket.push(entry);
+          generatedByPluginRoot.set(pluginRootIndex, bucket);
+        }
+      }
+    }
+  }
+
+  // Pair generated links with their owning plugin root's last extra-tier slot so
+  // generated links win within the same plugin while earlier plugins beat later ones.
+  const lastExtraIndexByDir = new Map<string, number>();
+  for (let i = 0; i < plan.roots.length; i += 1) {
+    if (plan.roots[i]!.tier === "extra") {
+      lastExtraIndexByDir.set(plan.roots[i]!.dir, i);
+    }
+  }
+  const pluginRootIndexByPlanIndex = new Map<number, number>();
+  for (let pluginIdx = 0; pluginIdx < plan.pluginSkillRoots.length; pluginIdx += 1) {
+    const planIdx = lastExtraIndexByDir.get(plan.pluginSkillRoots[pluginIdx]!.dir);
+    if (planIdx !== undefined && !pluginRootIndexByPlanIndex.has(planIdx)) {
+      pluginRootIndexByPlanIndex.set(planIdx, pluginIdx);
+    }
+  }
+
+  const emittedPluginRoots = new Set<number>();
+  const grouped = new Map<string, WorkspaceSkillSources["entries"]>();
+  for (let i = 0; i < plan.roots.length; i += 1) {
+    const root = plan.roots[i]!;
+    const { tier, order, ...policy } = root;
+    const input = { ...policy, config };
+    const records = grouped.get(tier) ?? [];
+    for (const entry of readSourceEntries(batch, ["root", input], () =>
+      loadSkillRootRecords(input).map(createSkillEntry),
+    )) {
+      records.push(order === undefined ? entry : { ...entry, sourceOrder: order });
+    }
+    const pluginIdx = pluginRootIndexByPlanIndex.get(i);
+    if (pluginIdx !== undefined) {
+      emittedPluginRoots.add(pluginIdx);
+      for (const entry of generatedByPluginRoot.get(pluginIdx) ?? []) {
+        records.push(order === undefined ? entry : { ...entry, sourceOrder: order + 0.5 });
+      }
+    }
+    grouped.set(tier, records);
+  }
+  const extra = grouped.get("extra") ?? [];
+  const hasExplicitOrder = plan.roots.some((root) => root.order !== undefined);
+  const fallbackGeneratedOrder = hasExplicitOrder
+    ? (plan.roots.find((root) => root.tier !== "extra")?.order ??
+        Math.max(-1, ...plan.roots.map((root) => root.order ?? -1)) + 1) - 0.5
+    : undefined;
+  for (let pluginIdx = plan.pluginSkillRoots.length - 1; pluginIdx >= 0; pluginIdx -= 1) {
+    if (emittedPluginRoots.has(pluginIdx)) {
+      continue;
+    }
+    for (const entry of generatedByPluginRoot.get(pluginIdx) ?? []) {
+      extra.push(
+        fallbackGeneratedOrder === undefined
+          ? entry
+          : { ...entry, sourceOrder: fallbackGeneratedOrder },
+      );
     }
   }
   grouped.set("extra", extra);

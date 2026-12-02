@@ -22,6 +22,7 @@ import type {
 import { createPluginCache, withPluginCache } from "../../plugins/plugin-cache.js";
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import { createTrackedTempDirs } from "../../test-utils/tracked-temp-dirs.js";
+import { buildWorkspaceSkillStatus } from "../discovery/status.js";
 import { captureWarningLogger } from "./loading.test-support.js";
 import { readPluginSkill, resolvePluginSkillRoots } from "./plugin-skills.js";
 import { loadWorkspaceSkills } from "./workspace-skill-loader.js";
@@ -451,4 +452,119 @@ describe("publishPluginSkills", () => {
     publish(first, await skill("shared-name", f.o, "second"));
     expect(f.link("shared-name")).toBe(first);
   });
+  it.each([
+    ["agent", "agent"],
+    ["claude", "claude"],
+    ["agent", "claude"],
+    ["claude", "agent"],
+  ] as const)(
+    "keeps the first %s bundle ahead of %s for colliding skills across discovery limits",
+    async (firstFormat, secondFormat) => {
+      const firstRoot = path.join(f.w, `first-${firstFormat}`);
+      const secondRoot = path.join(f.w, `second-${secondFormat}`);
+      const firstAaa = await skill("aaa-helper", path.join(firstRoot, "skills"), "First helper");
+      const firstShared = await skill("shared-guide", path.join(firstRoot, "skills"), "First");
+      await skill("shared-guide", path.join(secondRoot, "skills"), "Second");
+      register(
+        makePlugin(firstRoot, {
+          id: "first-bundle",
+          name: "First Bundle",
+          format: "bundle",
+          bundleFormat: firstFormat,
+          bundleCapabilities: ["skills"],
+        }),
+        makePlugin(secondRoot, {
+          id: "second-bundle",
+          name: "Second Bundle",
+          format: "bundle",
+          bundleFormat: secondFormat,
+          bundleCapabilities: ["skills"],
+        }),
+      );
+      const managedSkillsDir = path.join(f.w, "managed-skills");
+      const roots = resolvePluginInstallRoots();
+      for (const limit of [1, 2]) {
+        const config: OpenClawConfig = {
+          ...enabled("first-bundle", "second-bundle"),
+          skills: { limits: { maxSkillsLoadedPerSource: limit } },
+        };
+        const loaded = loadWorkspaceSkills(f.w, {
+          config,
+          bundledSkillsDir: "",
+          managedSkillsDir,
+          pluginSkillsDir: f.m,
+        });
+        const byName = new Map(loaded.map((entry) => [entry.skill.name, entry.skill]));
+        expect(byName.get("aaa-helper")?.description).toBe("First helper");
+        expect(byName.get("shared-guide")?.description).toBe("First");
+        expect(byName.get("shared-guide")?.filePath).toBe(
+          path.join(await fs.realpath(f.m), "shared-guide", "SKILL.md"),
+        );
+        expect(await fs.realpath(byName.get("shared-guide")!.filePath)).toBe(
+          path.join(await fs.realpath(firstShared), "SKILL.md"),
+        );
+        expect(f.link("shared-guide")).toBe(firstShared);
+        expect(f.link("aaa-helper")).toBe(firstAaa);
+        const stateDir = path.join(f.w, `state-${firstFormat}-${secondFormat}-${limit}`);
+        const status = withPluginInstallRoots({ ...roots, stateDir }, () =>
+          buildWorkspaceSkillStatus(f.w, { config, managedSkillsDir }),
+        );
+        expect(status.skills.find((entry) => entry.name === "aaa-helper")?.description).toBe(
+          "First helper",
+        );
+        expect(status.skills.find((entry) => entry.name === "shared-guide")?.description).toBe(
+          "First",
+        );
+        expect(await fs.readlink(path.join(stateDir, "plugin-skills", "shared-guide"))).toBe(
+          firstShared,
+        );
+      }
+    },
+  );
+  it.each(["agent", "claude"] as const)(
+    "keeps the first %s bundle when same-named skills use different directories",
+    async (bundleFormat) => {
+      const firstRoot = path.join(f.w, `first-renamed-${bundleFormat}`);
+      const secondRoot = path.join(f.w, `second-renamed-${bundleFormat}`);
+      await skill("aaa-helper", path.join(firstRoot, "skills"), "First helper");
+      await write(
+        path.join(firstRoot, "skills", "zeta-dir"),
+        "---\nname: shared-guide\ndescription: First renamed\n---\n\n# First\n",
+      );
+      await write(
+        path.join(secondRoot, "skills", "alpha-dir"),
+        "---\nname: shared-guide\ndescription: Second renamed\n---\n\n# Second\n",
+      );
+      register(
+        makePlugin(firstRoot, {
+          id: "first-renamed",
+          name: "First Renamed",
+          format: "bundle",
+          bundleFormat,
+          bundleCapabilities: ["skills"],
+        }),
+        makePlugin(secondRoot, {
+          id: "second-renamed",
+          name: "Second Renamed",
+          format: "bundle",
+          bundleFormat,
+          bundleCapabilities: ["skills"],
+        }),
+      );
+      for (const limit of [1, 2]) {
+        const loaded = loadWorkspaceSkills(f.w, {
+          config: {
+            ...enabled("first-renamed", "second-renamed"),
+            skills: { limits: { maxSkillsLoadedPerSource: limit } },
+          },
+          bundledSkillsDir: "",
+          managedSkillsDir: path.join(f.w, "managed-skills"),
+          pluginSkillsDir: f.m,
+        });
+        const byName = new Map(loaded.map((entry) => [entry.skill.name, entry.skill]));
+        expect(byName.get("aaa-helper")?.description).toBe("First helper");
+        expect(byName.get("shared-guide")?.description).toBe("First renamed");
+      }
+    },
+  );
 });

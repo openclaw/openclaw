@@ -583,10 +583,9 @@ export function discoverPluginSkills(params: {
   pluginSkillsDir: string;
   pluginSkillRoots: readonly PluginSkillRoot[];
   source: string;
-  limits: ResolvedSkillDiscoveryLimits;
 }): PluginSkillCandidate[] {
-  // Root order owns hardlink provenance, including aliases of the same directory.
-  // Resolve once per discovery and carry the first match through the file read.
+  // Root order owns hardlink provenance and plugin precedence, including aliases of the
+  // same directory. Resolve once per discovery and carry the first match through the read.
   const allowedRoots = params.pluginSkillRoots.map(({ dir, rejectHardlinks }) => ({
     realPath: tryRealpath(dir),
     rejectHardlinks,
@@ -596,20 +595,25 @@ export function discoverPluginSkills(params: {
   }
 
   const rootDir = path.resolve(params.pluginSkillsDir);
-  if (!fs.existsSync(rootDir)) {
+  let dirEntries: fs.Dirent[];
+  try {
+    dirEntries = fs.readdirSync(rootDir, { withFileTypes: true });
+  } catch {
     return [];
   }
   const rootRealPath = tryRealpath(rootDir) ?? rootDir;
-  const maxCandidatesPerRoot = Math.max(0, params.limits.maxCandidatesPerRoot);
-  const maxSkillsLoadedPerSource = Math.max(0, params.limits.maxSkillsLoadedPerSource);
-  const childDirScan = listChildDirectories(rootDir, {
-    maxCandidateDirs: maxCandidatesPerRoot,
-  });
-  const childDirs =
-    maxSkillsLoadedPerSource === 0
-      ? []
-      : childDirScan.dirs.toSorted().slice(0, maxCandidatesPerRoot);
-  const candidates: PluginSkillCandidate[] = [];
+  // plugin-skills/ is an OpenClaw-owned generated index; load all published entries
+  // rather than truncating by workspace discovery limits.
+  const childDirs = dirEntries
+    .filter(
+      (entry) =>
+        (entry.isSymbolicLink() || entry.isDirectory()) &&
+        !entry.name.startsWith(".") &&
+        entry.name !== "node_modules",
+    )
+    .map((entry) => entry.name)
+    .toSorted();
+  const candidates: Array<PluginSkillCandidate & { name: string; pluginRootIndex: number }> = [];
 
   for (const name of childDirs) {
     // Join under the canonical directory: reads walk every path prefix, and a
@@ -620,11 +624,12 @@ export function discoverPluginSkills(params: {
       continue;
     }
     const skillDirRealPath = tryRealpath(skillDir);
-    const pluginRoot =
-      skillDirRealPath &&
-      allowedRoots.find(
-        ({ realPath }) => realPath !== null && isPathInside(realPath, skillDirRealPath),
-      );
+    const pluginRootIndex = skillDirRealPath
+      ? allowedRoots.findIndex(
+          ({ realPath }) => realPath !== null && isPathInside(realPath, skillDirRealPath),
+        )
+      : -1;
+    const pluginRoot = pluginRootIndex >= 0 ? allowedRoots[pluginRootIndex] : undefined;
     if (!skillDirRealPath || !pluginRoot) {
       if (skillDirRealPath) {
         warnEscapedSkillPath({
@@ -652,7 +657,24 @@ export function discoverPluginSkills(params: {
     if (!skillMdRealPath || !isPathInside(skillDirRealPath, skillMdRealPath)) {
       continue;
     }
-    candidates.push({ skillDir, skillDirRealPath, rejectHardlinks: pluginRoot.rejectHardlinks });
+    candidates.push({
+      name,
+      skillDir,
+      skillDirRealPath,
+      rejectHardlinks: pluginRoot.rejectHardlinks,
+      pluginRootIndex,
+    });
   }
-  return candidates;
+  // Emit lower-precedence plugins first so last-writer-wins merging keeps the first plugin.
+  return candidates
+    .toSorted(
+      (left, right) =>
+        right.pluginRootIndex - left.pluginRootIndex ||
+        (left.name < right.name ? -1 : left.name > right.name ? 1 : 0),
+    )
+    .map(({ skillDir, skillDirRealPath, rejectHardlinks }) => ({
+      skillDir,
+      skillDirRealPath,
+      rejectHardlinks,
+    }));
 }
