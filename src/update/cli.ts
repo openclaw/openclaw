@@ -600,8 +600,8 @@ async function followRun(
       }
     }
     if (record) {
-      const step = record.steps.at(-1)?.step;
-      const line = !step || step.startsWith("notice:") ? record.phase : `${record.phase}: ${step}`;
+      const step = record.steps.at(-1)?.step ?? record.phase;
+      const line = step.startsWith("notice:") ? record.phase : `${record.phase}: ${step}`;
       if (!json && line !== lastLine) {
         defaultRuntime.log(line);
         lastLine = line;
