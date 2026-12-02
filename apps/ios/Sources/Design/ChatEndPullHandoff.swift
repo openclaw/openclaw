@@ -68,14 +68,29 @@ final class ChatEndPullHandoff {
     }
 }
 
-/// Moves and fades the sidebar's detail column with the handoff. Only this modifier reads it,
-/// so the frames of the handoff do not re-run the root view.
-struct ChatEndPullHandoffEffect: ViewModifier {
+/// Fades the sidebar's detail column, bars included, with the handoff. Only this modifier reads the
+/// handoff's opacity, so its frames do not re-run the root view.
+struct ChatEndPullHandoffFade: ViewModifier {
     let handoff: ChatEndPullHandoff
 
     func body(content: Content) -> some View {
-        content
-            .offset(y: self.handoff.lift)
-            .opacity(self.handoff.opacity)
+        content.opacity(self.handoff.opacity)
+    }
+}
+
+/// Moves a screen inside the detail column's navigation stack with the handoff. It sits on each screen
+/// the handoff can show (the column's root and the chat's info page), because an offset on the stack
+/// itself does not move what the stack draws.
+struct ChatEndPullHandoffLift: ViewModifier {
+    @Environment(ChatEndPullHandoff.self) private var handoff: ChatEndPullHandoff?
+
+    func body(content: Content) -> some View {
+        content.offset(y: self.handoff?.lift ?? 0)
+    }
+}
+
+extension View {
+    func chatEndPullHandoffLift() -> some View {
+        self.modifier(ChatEndPullHandoffLift())
     }
 }

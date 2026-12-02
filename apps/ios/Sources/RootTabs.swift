@@ -319,6 +319,7 @@ struct RootTabs: View {
         let shellID = self.selectedSidebarDestination.id
         return self.sidebarDetail
             .id(shellID)
+            .chatEndPullHandoffLift()
             // Destination-style links replace this root inside the shared stack.
             .onAppear {
                 guard self.selectedSidebarDestination.id == shellID else { return }
@@ -459,8 +460,8 @@ struct RootTabs: View {
         // Screens that choose their own edge style (Chat, Sessions) keep it; the nearer modifier wins.
         .scrollEdgeEffectStyle(.soft, for: .top)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        // The swipe-up shortcut lifts the chat out and brings Sessions or the main chat in, bars included.
-        .modifier(ChatEndPullHandoffEffect(handoff: self.endPullHandoff))
+        // The swipe-up shortcut fades the chat out and its destination in, bars included.
+        .modifier(ChatEndPullHandoffFade(handoff: self.endPullHandoff))
         .environment(self.endPullHandoff)
     }
 

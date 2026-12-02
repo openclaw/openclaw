@@ -172,6 +172,7 @@ struct ChatProTab: View {
                 ChatInfoPage(visit: visit, writesDisabled: self.areSessionActionsDisabled)
                     .environment(catalog)
                     .id(catalog.id)
+                    .chatEndPullHandoffLift()
             }
             .task(id: self.viewModel.map(ObjectIdentifier.init)) {
                 // Screenshots start with text in the composer: `--openclaw-composer-text <text>`.
