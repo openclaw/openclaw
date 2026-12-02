@@ -92,7 +92,7 @@ extension OpenClawSnapshotUITests {
             "Review workspace changes")).firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 15))
         item.tap()
-        let review = app.buttons["approval-system-review"]
+        let review = app.cells.buttons["approval-system-review"]
         XCTAssertTrue(review.waitForExistence(timeout: 5))
         review.tap()
         XCTAssertTrue(app.staticTexts["Check the proposed workspace update before proceeding."].firstMatch
