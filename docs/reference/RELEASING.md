@@ -290,6 +290,11 @@ unpublished and needs separate, selected-package recovery using the original
 qualified bytes after the npm trusted-publisher binding is repaired. This is
 separate from the explicit beta deferrals above and never applies to extended-stable.
 
+Core starts once every other plugin publish was accepted and at least 90% of
+them read back with exact bytes and selectors. The run summary lists the rest,
+and postpublish verification still requires every published plugin before the
+release completes.
+
 ClawHub starts at its existing dispatch point, then runs independently;
 its planning/authorization/dispatch/publication/verification/recovery never block
 core npm, GitHub finalization, main closeout, or retrospective PR. Keep pending/
