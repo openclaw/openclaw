@@ -44,7 +44,7 @@ export async function withNpmPackSource<T>(
   const packlist: (tree: unknown) => Promise<string[]> = npmRequire("npm-packlist");
   const files = await packlist(await new Arborist({ path: sourceDir }).loadActual());
 
-  const stage = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-npm-pack-"));
+  const stage = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "openclaw-npm-pack-"));
   try {
     for (const file of files) {
       if (path.isAbsolute(file) || file.split(/[\\/]/u).includes("..")) {
