@@ -11,8 +11,8 @@ export function recordPackEntryAlias<T extends object>(record: T, alias?: string
   return record;
 }
 
-export function readPackEntryAlias(record: object): string | undefined {
-  return (record as PackEntryFacts).packEntryRuntimeId;
+export function readPackEntryAlias(record: object & PackEntryFacts): string | undefined {
+  return record.packEntryRuntimeId;
 }
 
 /** Preserve the SQLite row key alongside a projected runtime identity. */
@@ -29,8 +29,8 @@ export function projectPackEntryRow<T extends { pluginId: string }>(
   };
 }
 
-export function storedPackEntryId(row: { pluginId: string }): string {
-  return (row as PackEntryFacts).packEntryStoredId ?? row.pluginId;
+export function storedPackEntryId(row: { pluginId: string } & PackEntryFacts): string {
+  return row.packEntryStoredId ?? row.pluginId;
 }
 
 /** Runtime projections are never part of the on-disk record. */
