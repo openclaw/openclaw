@@ -186,10 +186,11 @@ export function reconcileCronChannelRequesterAuthority(params: {
         ? previous
         : undefined;
 
+  // Pausing or resuming does not change what runs, so it keeps the recorded requester.
   const executionUnchanged =
     previousJob !== undefined &&
-    resolveCronRequesterExecutionRevision(previousJob) ===
-      resolveCronRequesterExecutionRevision(job) &&
+    resolveCronOperatorExecutionRevision(previousJob) ===
+      resolveCronOperatorExecutionRevision(job) &&
     isDeepStrictEqual(previousJob.state.triggerState, job.state.triggerState);
   const acceptsCapture = !executionUnchanged || params.reauthorize === true;
   const acceptsCallerOriginCapture = !executionUnchanged || params.reauthorizeCallerOrigin === true;

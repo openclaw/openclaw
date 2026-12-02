@@ -30,6 +30,10 @@ const refusalCauses = {
     nextStep:
       "Use Control UI, Discord or Telegram for this. If you are not the Gateway owner, ask an admin to link your channel account to your Gateway profile first.",
   },
+  "automation-channel-settings": {
+    why: "An agent created this automation in a conversation, so it cannot change channel settings.",
+    nextStep: "Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
+  },
   "automation-owner-unrecorded": {
     why: "The automation's human owner is not recorded.",
     nextStep:
