@@ -419,13 +419,13 @@ describe("Sign in with Google (AI Ultra)", () => {
         );
 
       await expect(signIn()).rejects.toThrow();
+      expect(JSON.stringify([...pluginState])).not.toContain("user@example.com");
       grant = {};
       await signIn();
       await signIn();
 
       expect(urls.map((url) => url.searchParams.get("prompt"))).toEqual([null, "consent", null]);
-      expect(urls[1]?.searchParams.get("login_hint")).toBe("user@example.com");
-      expect(urls[2]?.searchParams.get("login_hint")).toBeNull();
+      expect(urls.some((url) => url.searchParams.has("login_hint"))).toBe(false);
     },
   );
 });
