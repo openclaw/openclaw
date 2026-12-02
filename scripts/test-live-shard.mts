@@ -24,6 +24,10 @@ const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
     ["OPENCLAW_LIVE_CODEX_APPROVAL_REQUESTER"],
   ],
   [
+    "extensions/codex/src/app-server/cron-automation-watchdog.real-binary.live.test.ts",
+    ["OPENCLAW_LIVE_CODEX_AUTOMATIONS_RUN"],
+  ],
+  [
     "extensions/codex/src/app-server/async-questions.real-binary.live.test.ts",
     ["OPENCLAW_LIVE_CODEX_ASYNC_QUESTIONS"],
   ],
