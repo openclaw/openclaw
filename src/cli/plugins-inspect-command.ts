@@ -3,6 +3,7 @@ import { sanitizeTerminalText, terminalText } from "../../packages/terminal-core
 import { getTerminalTableWidth, renderTable } from "../../packages/terminal-core/src/table.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
+import { consoleReportWithFoldedSeparators } from "../logging/console.js";
 import { formatConsoleDiagnosticLine } from "../logging/json-console-line.js";
 import { normalizePluginId } from "../plugins/config-state.js";
 import { resolvePluginControlPlaneWorkspace } from "../plugins/control-plane-workspace.js";
@@ -18,7 +19,6 @@ import { defaultRuntime } from "../runtime.js";
 import { displayPath, shortenHomeInString } from "../utils.js";
 import { formatMissingPluginMessage } from "./error-format.js";
 import { formatCliJsonFailure } from "./failure-output.js";
-import { formatPluginDiagnosticText } from "./plugins-diagnostic-report.js";
 import { quietPluginJsonLogger } from "./plugins-json-logger.js";
 import { formatPluginBundleFormat, formatPluginStatus } from "./plugins-list-format.js";
 
@@ -367,9 +367,7 @@ export async function runPluginsInspectCommand(
       appendSection("Policy", policyLines);
       appendSection(
         "Diagnostics",
-        inspect.diagnostics.map(
-          (entry) => `${entry.level.toUpperCase()}: ${formatPluginDiagnosticText(entry.message)}`,
-        ),
+        inspect.diagnostics.map((entry) => `${entry.level.toUpperCase()}: ${entry.message}`),
       );
       if (install) {
         const installLines = [`Source: ${install.source}`];
@@ -408,10 +406,7 @@ export async function runPluginsInspectCommand(
       if (inspect.plugin.error) {
         const label =
           inspect.plugin.status === "error" ? theme.error("Error:") : theme.muted("Reason:");
-        lines.push(
-          "",
-          `${label} ${terminalText`${formatPluginDiagnosticText(inspect.plugin.error)}`}`,
-        );
+        lines.push("", `${label} ${terminalText`${inspect.plugin.error}`}`);
       }
       return lines.join("\n");
     }
@@ -437,6 +432,6 @@ export async function runPluginsInspectCommand(
   } else if (opts.json) {
     defaultRuntime.writeStdout(output);
   } else {
-    defaultRuntime.log(output);
+    defaultRuntime.log(consoleReportWithFoldedSeparators(output));
   }
 }

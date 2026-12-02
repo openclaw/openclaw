@@ -1,9 +1,19 @@
+import fs from "node:fs";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import { expectDefined } from "@openclaw/normalization-core";
 import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { enableConsoleCapture } from "../logging/console.js";
+import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
+import { loggingState } from "../logging/state.js";
+import {
+  captureConsoleSnapshot,
+  restoreConsoleSnapshot,
+} from "../logging/test-helpers/console-snapshot.js";
 import { recordInstalledPluginIndexInstallOwner } from "../plugins/installed-plugin-index-install-owner.js";
 import type { PluginDiagnostic } from "../plugins/manifest-types.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
@@ -78,6 +88,7 @@ function shadowMessage(source: string) {
   );
 }
 
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const originalExitCode = process.exitCode;
 const inspectHome = path.resolve(path.sep, "tmp", "p-home");
 
@@ -121,13 +132,56 @@ describe("plugins cli inspect", () => {
     expect((all ? unavailable[0] : unavailable).gatewayRuntime).toBeNull();
   });
 
-  it("keeps load errors on one line in runtime inspection and preserves the JSON value", async () => {
-    const error = "load\u2028step\u2029failed";
+  it("preserves the runtime inspection in the file and JSON, and masks the complete console report", async () => {
+    const secret = "abc\u2028de99";
+    registerSecretValueForRedaction(secret);
+    onTestFinished(resetSecretRedactionRegistryForTest);
+    const error = "load\u2028step\u2029failed abc\u001b[1m\u2028de99\u001b[0m";
     mockInspection(createPluginRecord({ id: "broken", status: "error", error }));
-    await plugins("inspect", "broken", "--runtime");
-    expect(stripVTControlCharacters(logs.at(-1) ?? "")).toContain("Error: load step failed");
     await plugins("inspect", "broken", "--runtime", "--json");
     expect(JSON.parse(logs.at(-1) ?? "null").plugin.error).toBe(error);
+
+    const file = path.join(tempDirs.make("plugin-report-log-"), "report.jsonl");
+    const original = captureConsoleSnapshot();
+    const { consolePatched, rawConsole, forceConsoleToStderr, consoleTimestampPrefix } =
+      loggingState;
+    const sink = vi.fn();
+    onTestFinished(() => {
+      restoreConsoleSnapshot(original);
+      Object.assign(loggingState, {
+        consolePatched,
+        rawConsole,
+        forceConsoleToStderr,
+        consoleTimestampPrefix,
+      });
+      setLoggerOverride(null);
+    });
+    console.log = sink;
+    Object.assign(loggingState, {
+      consolePatched: false,
+      forceConsoleToStderr: false,
+      consoleTimestampPrefix: false,
+    });
+    setLoggerOverride({ level: "info", file, consoleStyle: "compact" });
+    enableConsoleCapture();
+    const { defaultRuntime } = await import("../runtime.js");
+    vi.mocked(defaultRuntime.log).mockImplementationOnce((...args) => console.log(...args));
+    await plugins("inspect", "broken", "--runtime");
+    await flushLogger();
+    const reports = fs
+      .readFileSync(file, "utf8")
+      .trimEnd()
+      .split("\n")
+      .flatMap((line) => {
+        const text: unknown = JSON.parse(line)["0"];
+        return typeof text === "string" && stripVTControlCharacters(text).includes("Error: load")
+          ? [text]
+          : [];
+      });
+    expect(reports).toHaveLength(1);
+    const raw = expectDefined(reports[0], "captured plugin inspection");
+    expect(stripVTControlCharacters(raw)).toContain(`Error: load\u2028step\u2029failed ${secret}`);
+    expect(sink).toHaveBeenCalledWith(raw.replace(secret, "***").replace(/[\u2028\u2029]/gu, " "));
   });
 
   it("reports a missing runtime inspection as JSON failure", async () => {

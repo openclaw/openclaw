@@ -12,6 +12,7 @@ import {
 import { formatConfigIssueLines } from "../config/issue-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { emitDiagnosticsTimelineEvent } from "../infra/diagnostics-timeline.js";
+import { consoleReportWithFoldedSeparators } from "../logging/console.js";
 import { resolvePluginInstallSources } from "../plugins/install-channel-specs.js";
 import type {
   HostedOfficialExternalPluginCatalogLoadResult,
@@ -35,7 +36,6 @@ import type {
   PluginMarketplaceRefreshOptions,
   PluginRegistryOptions,
 } from "./plugins-cli.js";
-import { formatPluginDiagnosticText } from "./plugins-diagnostic-report.js";
 import type { RunPluginInstallCommandParams } from "./plugins-install-preflight.js";
 import { runWithLocalPluginState } from "./plugins-local-state.js";
 
@@ -427,14 +427,14 @@ export async function runPluginsDoctorCommand(opts: PluginDoctorOptions = {}): P
         theme.error("Plugin errors:"),
         errors.map((entry) => {
           const phase = entry.failurePhase ? ` [${entry.failurePhase}]` : "";
-          return terminalText`- ${entry.id}${phase}: ${formatPluginDiagnosticText(entry.error ?? "failed to load")} (${entry.source})`;
+          return terminalText`- ${entry.id}${phase}: ${entry.error ?? "failed to load"} (${entry.source})`;
         }),
       );
       appendSection(
         theme.warn("Diagnostics:"),
         diags.map((diag) => {
           const target = diag.pluginId ? `${diag.pluginId}: ` : "";
-          return terminalText`- ${target}${formatPluginDiagnosticText(diag.message)}`;
+          return terminalText`- ${target}${diag.message}`;
         }),
       );
       appendSection(
@@ -447,7 +447,7 @@ export async function runPluginsDoctorCommand(opts: PluginDoctorOptions = {}): P
             details.push(terminalText`  active: ${displayPath(active.source)} (${active.origin})`);
             if (active.status === "error") {
               details.push(
-                terminalText`  active status: error${active.error ? `: ${formatPluginDiagnosticText(active.error)}` : ""}`,
+                terminalText`  active status: error${active.error ? `: ${active.error}` : ""}`,
               );
             }
           }
@@ -491,7 +491,7 @@ export async function runPluginsDoctorCommand(opts: PluginDoctorOptions = {}): P
   if (opts.json) {
     defaultRuntime.writeStdout(output);
   } else {
-    defaultRuntime.log(output);
+    defaultRuntime.log(consoleReportWithFoldedSeparators(output));
   }
 }
 
