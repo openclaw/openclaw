@@ -13,9 +13,9 @@ type ChatComposerPlusMenuFrameProps = ChatComposerPlusMenuResolvedProps & {
 export function ChatComposerPlusMenuFrame(props: ChatComposerPlusMenuFrameProps) {
   let body!: HTMLDivElement;
   createLayoutMeasurement(
-    () => ({ items: props.items(), height: props.height }),
-    () => {
-      if (!body) {
+    () => ({ items: props.items(), height: props.height, root: props.view === "root" }),
+    (layout) => {
+      if (!body || !layout) {
         return undefined;
       }
       const { surface: panel, trigger } = props.readMenu().overlay;
@@ -23,7 +23,7 @@ export function ChatComposerPlusMenuFrame(props: ChatComposerPlusMenuFrameProps)
       // The native popover can flip below the trigger. Keep root rows at the
       // trigger-facing edge while its height eases back from a longer submenu.
       const alignEnd =
-        props.view === "root" &&
+        layout.root &&
         trigger &&
         panel.getBoundingClientRect().bottom <= trigger.getBoundingClientRect().top;
       // Measure content without the opening scale or the scroll viewport's current clamp.
@@ -40,7 +40,7 @@ export function ChatComposerPlusMenuFrame(props: ChatComposerPlusMenuFrameProps)
         );
       }, 0);
       const staticHeight = Math.ceil(
-        (props.height ?? contentHeight) +
+        (layout.height ?? contentHeight) +
           Number.parseFloat(style.paddingTop) +
           Number.parseFloat(style.paddingBottom) +
           Number.parseFloat(style.borderTopWidth) +

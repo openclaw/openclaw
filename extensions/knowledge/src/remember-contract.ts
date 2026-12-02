@@ -1,6 +1,6 @@
 import { Type, type Static } from "typebox";
 import { text, id, Envelope } from "./model.js";
-import { requestId, Receipt } from "./mutation-contract.js";
+import { ClaimInput, requestId, Receipt } from "./mutation-contract.js";
 
 /** Largest conversation excerpt one remember call retains; one attachment chunk. */
 export const REMEMBER_EXCERPT_MAX_BYTES = 16 * 1024;
@@ -44,7 +44,7 @@ export const RememberItem = Type.Object(
           "Default source: stated in the excerpt. user_belief: the user's own belief. Agent inference is not remembered.",
       }),
     ),
-    occurred_at: Envelope.properties.occurred_at,
+    occurred_at: ClaimInput.properties.occurred_at,
     due_at: Envelope.properties.due_at,
     valid_from: Envelope.properties.valid_from,
     expires_at: Envelope.properties.expires_at,
@@ -59,7 +59,7 @@ export const RememberInput = Type.Object(
       Type.String({
         ...requestId,
         description:
-          "Generate a lowercase UUID per call. Omit only during a host pre-compaction memory flush.",
+          "Omit for a new save. For exact recovery across calls or Code Mode cell executions, retain a fresh UUID before saving and reuse it with identical input.",
       }),
     ),
     expectedVaultId: Type.Optional(requestId),
@@ -195,6 +195,7 @@ export const RememberOutput = Type.Object(
   {
     items: Type.Array(RememberResult, { maxItems: REMEMBER_ITEMS_MAX }),
     receipt: Type.Union([Receipt, Type.Null()]),
+    requestId: Type.Optional(requestId),
     message: text(500),
   },
   { additionalProperties: false },

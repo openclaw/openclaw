@@ -17,6 +17,7 @@ import {
   isNativeCliLoginAttestationEnabled,
   resolveNativeCliLoginOwner,
 } from "../cli-credentials.js";
+import { readLiveCliForkRequesterRunId } from "../cli-fork-requester.js";
 import { resolveCliChildEnv } from "./execution-env.js";
 import { resolveCliExecutionTarget } from "./execution-target.js";
 import type { PreparedCliRunContext } from "./types.js";
@@ -29,6 +30,7 @@ export type CliHistoryAdmission = {
   target?: SessionTranscriptRuntimeTarget;
   /** The requesting user entry in this fork's admitted transcript, when present. */
   forkRequesterUserEntryId?: string;
+  liveForkRequesterRunId?: string;
   /** Fingerprint of the identified account; absent for an unidentified login. */
   accountFingerprint?: string;
   /** True when the account comes from an attested native CLI login. */
@@ -165,7 +167,15 @@ export async function admitCliHistoryAccount(
   );
   return {
     replaysHistory,
-    ...(replaysHistory ? { target: source, forkRequesterUserEntryId } : {}),
+    ...(replaysHistory
+      ? {
+          target: source,
+          forkRequesterUserEntryId,
+          liveForkRequesterRunId: forkRequesterUserEntryId
+            ? readLiveCliForkRequesterRunId(target, provider, forkRequesterUserEntryId)
+            : undefined,
+        }
+      : {}),
     ...(accountFingerprint ? { accountFingerprint } : {}),
     bindsNativeLogin: nativeLoginOwner !== undefined,
   };
