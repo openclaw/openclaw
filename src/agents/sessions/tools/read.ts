@@ -1,4 +1,5 @@
-import { readdir as fsReaddir, stat as fsStat } from "node:fs/promises";
+import type { Dirent } from "node:fs";
+import { opendir as fsOpendir, readdir as fsReaddir, stat as fsStat } from "node:fs/promises";
 import * as os from "node:os";
 import { basename, dirname, isAbsolute, relative, resolve as resolvePath, sep } from "node:path";
 import type { Component, Keybinding, Text } from "@earendil-works/pi-tui";
@@ -6,7 +7,6 @@ import { classifyAttachmentBytes } from "@openclaw/media-core/attachment-classif
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { hasErrnoCode, toErrorObject } from "../../../infra/errors.js";
 import { shortenPathWithHome } from "../../../infra/home-display.js";
-import { decodeWindowsTextFileBuffer } from "../../../infra/windows-encoding.js";
 import type { ImageContent, TextContent } from "../../../llm/types.js";
 import {
   classifyMediaReferenceSource,
@@ -45,7 +45,11 @@ import {
 } from "./path-utils.js";
 import { captureLocalReadFile, readLocalFile } from "./read-file.js";
 import { createBoundedReadTextPage } from "./read-page.js";
-import { createReadTextCapture, type ReadTextCapture } from "./read-text-capture.js";
+import {
+  createReadTextCapture,
+  decodeReadTextBuffer,
+  type ReadTextCapture,
+} from "./read-text-capture.js";
 import type { ReadToolDetails } from "./tool-contracts.js";
 import { wrapToolDefinition } from "./tool-definition-wrapper.js";
 import { readToolInputSchema, readToolOutputSchema } from "./tool-schemas.js";
@@ -114,32 +118,63 @@ async function assertLocalReadableFile(filePath: string): Promise<void> {
   }
 }
 
-async function suggestLocalReadPaths(filePath: string): Promise<string[]> {
-  let entries: string[];
+const READ_SUGGESTION_ENTRY_LIMIT = 1024;
+
+async function suggestLocalReadPaths(filePath: string): Promise<string> {
+  const parent = dirname(filePath);
+  let entries: (string | Buffer)[];
   try {
-    entries = await fsReaddir(dirname(filePath));
+    if (process.versions.bun) {
+      // Bun's Dir iterator materializes the entire listing with Dirents. Ask for just names.
+      entries = await fsReaddir(parent);
+    } else {
+      entries = [];
+      const directory: AsyncIterable<Dirent<string | Buffer>> = await fsOpendir(parent, {
+        // POSIX Node readdir breaks collation ties in raw byte order.
+        // @ts-expect-error @types/node omits the buffer encoding for opendir.
+        encoding: process.platform === "win32" ? "utf8" : "buffer",
+      });
+      for await (const { name } of directory) {
+        entries.push(name);
+        if (entries.length > READ_SUGGESTION_ENTRY_LIMIT) {
+          break;
+        }
+      }
+    }
   } catch (error) {
     if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) {
-      return [];
+      return "";
     }
     throw error;
   }
+  if (entries.length > READ_SUGGESTION_ENTRY_LIMIT) {
+    return " Path suggestions skipped because the directory is too large.";
+  }
   const filename = basename(filePath);
   const requested = filename.toLowerCase();
-  const maxDistance = Math.max(1, Math.floor(requested.length * 0.4));
-  const matches: { entry: string; distance: number }[] = [];
-  for (const entry of entries) {
+  let maxDistance = Math.max(1, Math.floor(requested.length * 0.4));
+  const matches: { entry: string; distance: number; name: string | Buffer }[] = [];
+  for (const name of entries) {
+    const entry = name.toString();
+    if (entry === filename) {
+      continue;
+    }
     const distance = levenshteinDistance(requested, entry.toLowerCase(), maxDistance);
-    if (entry !== filename && distance !== null) {
-      matches.push({ entry, distance });
+    if (distance !== null) {
+      matches.push({ entry, distance, name });
+      matches.sort(
+        (left, right) =>
+          left.distance - right.distance ||
+          left.entry.localeCompare(right.entry) ||
+          (Buffer.isBuffer(left.name) && Buffer.isBuffer(right.name)
+            ? left.name.compare(right.name)
+            : 0),
+      );
+      matches.length = Math.min(matches.length, 3);
+      maxDistance = matches[2]?.distance ?? maxDistance;
     }
   }
-  return matches
-    .toSorted(
-      (left, right) => left.distance - right.distance || left.entry.localeCompare(right.entry),
-    )
-    .slice(0, 3)
-    .map(({ entry }) => entry);
+  return matches.length ? ` Did you mean: ${matches.map(({ entry }) => entry).join(", ")}?` : "";
 }
 
 interface CompactReadClassification {
@@ -158,11 +193,11 @@ interface ReadOperations {
   resolveQueueKey?: (absolutePath: string, signal?: AbortSignal) => string | Promise<string>;
   /** Resolve a user-supplied path for this read backend. */
   resolvePath?: (filePath: string, cwd: string) => string | Promise<string>;
-  /** Decode text bytes for this backend. Custom backends default to UTF-8. */
-  decodeText?: (params: { buffer: Buffer; absolutePath: string }) => string;
+  /** Decode backend text, or retain complete UTF-8 bytes for range selection. */
+  decodeText?: (params: { buffer: Buffer; absolutePath: string }) => string | Buffer;
   readFile: (absolutePath: string, signal?: AbortSignal) => Promise<Buffer>;
   /** Check if file is readable (throw if not) */
-  access: (absolutePath: string) => Promise<void>;
+  access: (absolutePath: string, signal?: AbortSignal) => Promise<void>;
   /** Detect image MIME type, return null or undefined for non-images */
   detectImageMimeType?: (
     absolutePath: string,
@@ -172,7 +207,7 @@ interface ReadOperations {
 
 const defaultReadOperations: ReadOperations = {
   resolvePath: resolveLocalReadPath,
-  decodeText: ({ buffer }) => decodeWindowsTextFileBuffer({ buffer }),
+  decodeText: decodeReadTextBuffer,
   readFile: readLocalFile,
   access: assertLocalReadableFile,
 };
@@ -286,9 +321,10 @@ async function resolveReadToolInputPath(
 async function resolveReadToolPathFromAbsolute(
   ops: ReadOperations,
   absolutePath: string,
+  signal?: AbortSignal,
 ): Promise<{ absolutePath: string; note?: string }> {
   try {
-    await ops.access(absolutePath);
+    await ops.access(absolutePath, signal);
     return { absolutePath };
   } catch (error) {
     if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
@@ -298,7 +334,7 @@ async function resolveReadToolPathFromAbsolute(
     const matches: string[] = [];
     for (const candidate of getReadPathVariants(absolutePath)) {
       try {
-        await ops.access(candidate);
+        await ops.access(candidate, signal);
         matches.push(candidate);
       } catch (candidateError) {
         if (!hasErrnoCode(candidateError, "ENOENT") && !hasErrnoCode(candidateError, "ENOTDIR")) {
@@ -321,9 +357,8 @@ async function resolveReadToolPathFromAbsolute(
       };
     }
 
-    const suggestions =
-      ops === defaultReadOperations ? await suggestLocalReadPaths(absolutePath) : [];
-    const suggestion = suggestions.length > 0 ? ` Did you mean: ${suggestions.join(", ")}?` : "";
+    const suggestion =
+      ops === defaultReadOperations ? await suggestLocalReadPaths(absolutePath) : "";
     throw Object.assign(
       new Error(`File not found: ${absolutePath}.${suggestion}`, { cause: error }),
       {
@@ -473,7 +508,11 @@ export function createReadToolDefinition(
                 queueKeysResolution,
                 async () => {
                   const absoluteInputPath = await inputPathResolution;
-                  const resolved = await resolveReadToolPathFromAbsolute(ops, absoluteInputPath);
+                  const resolved = await resolveReadToolPathFromAbsolute(
+                    ops,
+                    absoluteInputPath,
+                    signal,
+                  );
                   assertFileToolNotAborted(signal);
                   return {
                     ...resolved,
@@ -497,6 +536,7 @@ export function createReadToolDefinition(
                         }),
                   };
                 },
+                signal,
               );
               ({ absolutePath, note, buffer, text: capturedText } = snapshot);
             } catch (error) {
@@ -561,8 +601,7 @@ export function createReadToolDefinition(
               const requestedLines =
                 limit === undefined ? undefined : normalizePositiveLimit(limit, DEFAULT_MAX_LINES);
               if (!capturedText) {
-                const decodedText =
-                  ops.decodeText?.({ buffer, absolutePath }) ?? buffer.toString("utf8");
+                const decodedText = ops.decodeText?.({ buffer, absolutePath }) ?? buffer;
                 const selected = createReadTextCapture({
                   offset: startLineDisplay,
                   cursor,
@@ -570,7 +609,9 @@ export function createReadToolDefinition(
                   maxChars: Math.min(DEFAULT_MAX_BYTES, maxBytes) + 2,
                 });
                 selected.write(
-                  decodedText.startsWith("\uFEFF") ? decodedText.slice(1) : decodedText,
+                  typeof decodedText === "string" && decodedText.startsWith("\uFEFF")
+                    ? decodedText.slice(1)
+                    : decodedText,
                 );
                 capturedText = selected.finish();
               }

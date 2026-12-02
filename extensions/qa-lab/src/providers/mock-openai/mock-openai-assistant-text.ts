@@ -9,7 +9,7 @@ import {
   buildStrandedFinalRetryFailureText,
   isStrandedFinalRetryFailureRequest,
   QA_SUBAGENT_DIRECT_FALLBACK_MARKER,
-  QA_IMAGE_GENERATION_PROMPT_RE,
+  QA_IMAGE_GENERATION_SUCCESS,
   QA_SKILL_WORKSHOP_GIF_PROMPT_RE,
   QA_TOOL_SEARCH_PROMPT_RE,
   QA_TOOL_SEARCH_FAILURE_PROMPT_RE,
@@ -36,6 +36,7 @@ import {
   extractCurrentImageRequest,
   parseToolOutputJson,
 } from "./mock-openai-input.js";
+import { resolveActiveScenarioTask } from "./mock-openai-scenario-task.js";
 import { readMockSubagentCompletion } from "./mock-openai-subagent-completion.js";
 import {
   extractRememberedFact,
@@ -136,17 +137,25 @@ export function buildImageInspectionReply(
   return undefined;
 }
 
-export function buildAssistantText(input: ResponsesInputItem[], body: Record<string, unknown>) {
-  const prompt = extractLastUserText(input);
-  const completionContexts = [prompt, ...extractCurrentRuntimeContextTexts(input).toReversed()];
+export function buildImageGenerationCompletionReply(input: ResponsesInputItem[]) {
+  const { current } = splitMockConversationContext(extractLastUserText(input));
+  const completionContexts = [current, ...extractCurrentRuntimeContextTexts(input).toReversed()];
   const completedImageMediaPath = completionContexts
     .map(readCompletedImageGenerationMediaPath)
     .find(Boolean);
-  if (completedImageMediaPath) {
-    const reply = "Protocol note: generated the QA lighthouse image successfully.";
-    return hasCurrentGeneratedMediaDelivery(input)
-      ? reply
-      : `${reply}\nMEDIA:${completedImageMediaPath}`;
+  if (!completedImageMediaPath) {
+    return undefined;
+  }
+  return hasCurrentGeneratedMediaDelivery(input)
+    ? QA_IMAGE_GENERATION_SUCCESS
+    : `${QA_IMAGE_GENERATION_SUCCESS}\nMEDIA:${completedImageMediaPath}`;
+}
+
+export function buildAssistantText(input: ResponsesInputItem[], body: Record<string, unknown>) {
+  const prompt = extractLastUserText(input);
+  const imageCompletionReply = buildImageGenerationCompletionReply(input);
+  if (imageCompletionReply) {
+    return imageCompletionReply;
   }
   const toolOutput = extractToolOutput(input);
   const scenarioToolOutput =
@@ -303,8 +312,8 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
   if (/switch(?:ing)? models?/i.test(prompt)) {
     return `Protocol note: model switch acknowledged. Continuing on ${model || "the requested model"}.`;
   }
-  if (QA_IMAGE_GENERATION_PROMPT_RE.test(allInputText) && mediaPath) {
-    return `Protocol note: generated the QA lighthouse image successfully. Attachment: ${mediaPath}`;
+  if (mediaPath && resolveActiveScenarioTask(input).requestsImage) {
+    return `${QA_IMAGE_GENERATION_SUCCESS} Attachment: ${mediaPath}`;
   }
   if (QA_SKILL_WORKSHOP_GIF_PROMPT_RE.test(prompt) && toolOutput) {
     return [
@@ -362,16 +371,6 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
       return "";
     }
     return `Protocol note: Lobster Invaders built at lobster-invaders.html.`;
-  }
-  if (
-    toolOutput &&
-    (/compaction retry mutating tool check/i.test(allInputText) ||
-      /compaction-retry-summary\.txt/i.test(toolOutput))
-  ) {
-    if (isCanonicalCompactionRetryWriteResult(toolOutput)) {
-      return QA_COMPACTION_RETRY_FINAL_MARKER;
-    }
-    return "";
   }
   const askUserResult = structuredToolText || toolOutput;
   const askUserDeploy = /^Deploy:\s*(.+)$/m.exec(askUserResult)?.[1]?.trim();

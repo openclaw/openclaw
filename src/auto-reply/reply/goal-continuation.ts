@@ -1,10 +1,18 @@
+import { hasCompletionMessageSessionSpawn } from "../../agents/accepted-session-spawn.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
 import { accountSessionGoalUsage } from "../../config/sessions/goals-transitions.js";
+import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntryCohortReader } from "../../config/sessions/session-entry-read-runtime.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { getInProcessGatewayRequestContext } from "../../plugins/runtime/gateway-request-scope.js";
+import { chatRef } from "../../sessions/chat-ref.js";
+import { shouldWake } from "../../sessions/owed.js";
+import {
+  hasSessionControllerQueuedTurn,
+  withSessionControllerSource,
+} from "../../sessions/session-controller.context.js";
 import {
   runAfterReplyOperationClear,
   type ReplyOperation,
@@ -17,15 +25,18 @@ import {
 } from "../../sessions/session-controller.mailbox.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { transferCommandOwnerAuthorityToSuccessor } from "../command-owner-authority.js";
-import { createGoalContinuationReturnScope } from "./goal-continuation-return.js";
-import type { GoalContinuation } from "./goal-continuation.types.js";
+import { SILENT_REPLY_TOKEN } from "../tokens.js";
+import {
+  createGoalContinuationReturnScope,
+  deferGoalContinuation,
+  isNativeGoalBarrier,
+} from "./goal-continuation-return.js";
+import type { GoalContinuation, PlanFollowup } from "./goal-continuation.types.js";
 import { refreshActiveGoalContext } from "./inbound-meta.js";
 import { scheduleFollowupDrain } from "./queue/drain.js";
-import { enqueueFollowupRun, getFollowupQueueDepth } from "./queue/enqueue.js";
+import { enqueueFollowupRun } from "./queue/enqueue.js";
 import { isFollowupRunAborted, type FollowupRun, type QueueSettings } from "./queue/types.js";
 import { buildTranscriptFollowupRun } from "./transcript-followup-run.js";
-
-export type { GoalContinuation } from "./goal-continuation.types.js";
 
 /** Selects supported Codex placement facts; execution still acquires a fresh turn claim. */
 async function resolveCodexGoalPlacement(params: {
@@ -71,18 +82,25 @@ async function resolveCodexGoalPlacement(params: {
   }
 }
 
-export function isGoalContinuationCurrent(
-  continuation: GoalContinuation,
-  entry: SessionEntry | undefined,
-): boolean {
+function isGoalActive(continuation: GoalContinuation, entry: SessionEntry | undefined): boolean {
   const goal = entry && accountSessionGoalUsage(entry, Date.now());
   return Boolean(
     entry &&
-    entry.sessionId === continuation.sessionId &&
-    entry.lifecycleRevision === continuation.lifecycleRevision &&
     goal?.id === continuation.goalId &&
     goal.status === "active" &&
     !entry.abortedLastRun &&
+    (!continuation.nativeReturn ||
+      matchesSessionGeneration({ ...continuation, exact: "transcript" }, entry)),
+  );
+}
+
+function isGoalContinuationCurrent(
+  continuation: GoalContinuation,
+  entry: SessionEntry | undefined,
+): boolean {
+  return Boolean(
+    entry &&
+    isGoalActive(continuation, entry) &&
     (entry.agentHarnessId === undefined ||
       entry.agentHarnessId === "openclaw" ||
       (entry.agentHarnessId === "codex" &&
@@ -102,7 +120,9 @@ export async function isGoalContinuationPlacementCurrent(params: {
   if (!continuation.workerGoal && !continuation.localCodexGoal) {
     return true;
   }
-  if (!params.hasOperatorAuthority) {
+  // Local continuations reuse the admitted source, just like built-in turns.
+  // Only remote execution needs a Gateway operator capability for placement.
+  if (continuation.workerGoal && !params.hasOperatorAuthority) {
     return false;
   }
   if (continuation.localCodexGoal && params.requiresWorker) {
@@ -120,14 +140,19 @@ export async function isGoalContinuationPlacementCurrent(params: {
 function isGoalContinuationOutcome(result: EmbeddedAgentRunResult): boolean {
   const meta = result.meta;
   return (
-    (meta.stopReason === "end_turn" || meta.stopReason === "stop") &&
+    (meta.stopReason === "end_turn" ||
+      meta.stopReason === "stop" ||
+      (meta.stopReason === undefined &&
+        meta.completion?.stopReason === "completed" &&
+        meta.completion.finishReason === "stop")) &&
+    !meta.completion?.refusal &&
     !meta.aborted &&
     !meta.error &&
     !meta.timeoutPhase &&
     !meta.yielded &&
     !meta.continuationPending &&
     !meta.pendingToolCalls?.length &&
-    !result.acceptedSessionSpawns?.length &&
+    !hasCompletionMessageSessionSpawn(result.acceptedSessionSpawns) &&
     !result.didSendDeterministicApprovalPrompt &&
     !result.payloads?.some((payload) => payload.isError)
   );
@@ -151,18 +176,41 @@ type GoalContinuationParams = {
   runFollowup: (run: FollowupRun) => Promise<void>;
 };
 
-export async function enqueueGoalContinuation(params: GoalContinuationParams): Promise<boolean> {
-  const eligible = () =>
+function hasIndependentGoalSource(base: FollowupRun): boolean {
+  // A completion can retain its originating scheduled requester without the job metadata.
+  // A scheduled occurrence can work on the Goal, but the scheduler owns the next occurrence.
+  return (
+    !base.run.scheduledAutomation &&
+    !base.run.internalEventExecution?.scheduledOrigin &&
+    base.operatorAuthority?.originStartGrant !== "operator.cron"
+  );
+}
+
+/** Queue checks shared by every automatic successor of a completed turn. */
+function createSuccessorEligibility(
+  params: Omit<GoalContinuationParams, "result">,
+  deferNative: (input: SessionControllerInput) => boolean,
+): () => boolean {
+  return () =>
     params.isCurrent?.() !== false &&
     !params.controllerInput?.abortSignal.aborted &&
     !params.operation.abortSignal.aborted &&
     params.operation.result?.kind !== "failed" &&
     params.operation.result?.kind !== "aborted" &&
     !isFollowupRunAborted(params.base) &&
-    getFollowupQueueDepth(params.queueKey) === 0;
-  if (!isGoalContinuationOutcome(params.result) || !eligible()) {
-    return false;
-  }
+    !hasSessionControllerQueuedTurn(
+      params.storePath,
+      [params.sessionKey, params.expectedSession.sessionId],
+      params.base.run.agentId,
+      deferNative,
+    );
+}
+
+/** A child still owes its result, or an owed result wakes its own turn. */
+async function hasOwedRequesterWork(
+  params: Omit<GoalContinuationParams, "result">,
+  eligible: () => boolean,
+): Promise<boolean> {
   const { listUnsettledRequesterChildren } =
     await import("../../agents/subagents/registry/subagent-registry.js");
   const children = await listUnsettledRequesterChildren({
@@ -170,42 +218,27 @@ export async function enqueueGoalContinuation(params: GoalContinuationParams): P
     requesterAgentId: params.base.run.agentId,
   });
   if (children.length > 0 || !eligible()) {
-    return false;
+    return true;
   }
-  const entry = await readSessionEntryReadOnlyInWorker(
-    { storePath: params.storePath, sessionKey: params.sessionKey },
-    undefined,
-    params.reader,
-  );
-  params.base.operatorAuthority?.assertCurrent();
-  if (!eligible() || !entry?.goal) {
-    return false;
-  }
-  const codexPlacement =
-    entry.agentHarnessId === "codex" && params.base.operatorAuthority
-      ? await resolveCodexGoalPlacement({
-          agentId: params.base.run.agentId,
-          sessionKey: params.sessionKey,
-          sessionId: params.expectedSession.sessionId,
-          requiresWorker: Boolean(params.base.run.config?.cloudWorkers?.requiredProfile),
-        })
-      : undefined;
-  if (entry.agentHarnessId === "codex" && !codexPlacement) {
-    return false;
-  }
-  params.base.operatorAuthority?.assertCurrent();
-  if (!eligible()) {
-    return false;
-  }
-  const continuation: GoalContinuation = {
-    ...params.expectedSession,
-    goalId: params.initialGoalId ?? entry.goal.id,
-    ...(codexPlacement === "worker" ? { workerGoal: true as const } : {}),
-    ...(codexPlacement === "local" ? { localCodexGoal: true as const } : {}),
-  };
-  if (!isGoalContinuationCurrent(continuation, entry)) {
-    return false;
-  }
+  const chat = chatRef({
+    agentId: params.base.run.agentId,
+    storePath: params.storePath,
+    sessionKey: params.sessionKey,
+  });
+  return (await shouldWake(chat)) || !eligible();
+}
+
+/** Builds and queues one automatic transcript turn after the completed source turn. */
+function enqueueTranscriptSuccessor(
+  params: Omit<GoalContinuationParams, "result">,
+  successor: Pick<
+    FollowupRun,
+    "goalContinuation" | "planFollowup" | "summaryLine" | "messageId"
+  > & {
+    prompt: string;
+    sourceTool: string;
+  },
+): boolean {
   const source = params.base.queuedFollowupReplyDisposition;
   if (source?.kind === "drop") {
     return false;
@@ -213,25 +246,27 @@ export async function enqueueGoalContinuation(params: GoalContinuationParams): P
   const base = params.base;
   const cancellation = new AbortController();
   const transcript = buildTranscriptFollowupRun(base, {
-    prompt:
-      "Advance the active goal; keep it active until fully achieved. Use the current goal context, and verify the entire objective before marking it complete.",
-    sourceTool: "session_goal_continue",
+    prompt: successor.prompt,
+    sourceTool: successor.sourceTool,
     expiredSkillAuthoringMessage:
       "Skill authoring requires a fresh user request after the previous turn settled.",
   });
   // A session-event turn (for example a background exec completion) owns an
   // occurrence-scoped signal, settlement hooks, and one-shot source delivery that
-  // all end when the event settles. The Goal turn outlives that occurrence, so it
+  // all end when the event settles. The successor outlives that occurrence, so it
   // keeps only its own cancellation and the session's ordinary routed delivery.
   // It still is not an authenticated channel turn, so the event origin and its
   // explicit delivery suppression stay on the run as data, and inherited owner
   // authority moves to the requester's own live check.
   const sourceEvent = base.run.internalEventExecution;
   const sourceSignal = sourceEvent ? undefined : base.abortSignal;
-  let run = transcript.run;
+  // A plan check follows an answer that was already delivered, so it owes no answer of its own.
+  let run: FollowupRun["run"] = successor.planFollowup
+    ? { ...transcript.run, terminalReplyExpectation: "optional" }
+    : transcript.run;
   if (sourceEvent) {
     run = {
-      ...transcript.run,
+      ...run,
       internalEventExecution: undefined,
       sessionEventOrigin: sourceEvent.deliver === false ? { deliver: false } : {},
     };
@@ -243,9 +278,11 @@ export async function enqueueGoalContinuation(params: GoalContinuationParams): P
     ...transcript,
     run,
     ...(sourceEvent ? { queuedFollowupReplyDisposition: undefined } : {}),
-    goalContinuation: continuation,
-    summaryLine: "goal-continuation",
-    messageId: ["goal", continuation.sessionId, continuation.goalId, params.sourceRunId].join(":"),
+    // Exactly one admission marker: the predecessor's own marker must not gate this turn.
+    goalContinuation: successor.goalContinuation,
+    planFollowup: successor.planFollowup,
+    summaryLine: successor.summaryLine,
+    messageId: successor.messageId,
     abortSignal: sourceSignal
       ? AbortSignal.any([sourceSignal, cancellation.signal])
       : cancellation.signal,
@@ -277,14 +314,170 @@ export async function enqueueGoalContinuation(params: GoalContinuationParams): P
   return enqueued;
 }
 
-/** The queue owner retains only the return from an admitted built-in chat Goal. */
+async function enqueueGoalContinuation(params: GoalContinuationParams): Promise<boolean> {
+  const native = new Set<SessionControllerInput>();
+  const deferNative = (input: SessionControllerInput) => {
+    if (!isNativeGoalBarrier(input)) {
+      return false;
+    }
+    native.add(input);
+    return true;
+  };
+  const eligible = createSuccessorEligibility(params, deferNative);
+  if (
+    !hasIndependentGoalSource(params.base) ||
+    !isGoalContinuationOutcome(params.result) ||
+    !eligible()
+  ) {
+    return false;
+  }
+  // An owed result (for example an exec completion) wakes its own turn, which continues the Goal.
+  if (await hasOwedRequesterWork(params, eligible)) {
+    return false;
+  }
+  const entry = await readSessionEntryReadOnlyInWorker(
+    { storePath: params.storePath, sessionKey: params.sessionKey },
+    undefined,
+    params.reader,
+  );
+  if (!eligible() || !entry?.goal) {
+    return false;
+  }
+  const codexPlacement =
+    entry.agentHarnessId === "codex"
+      ? await resolveCodexGoalPlacement({
+          agentId: params.base.run.agentId,
+          sessionKey: params.sessionKey,
+          sessionId: params.expectedSession.sessionId,
+          requiresWorker: Boolean(params.base.run.config?.cloudWorkers?.requiredProfile),
+        })
+      : undefined;
+  if (
+    entry.agentHarnessId === "codex" &&
+    (!codexPlacement || (codexPlacement === "worker" && !params.base.operatorAuthority))
+  ) {
+    return false;
+  }
+  if (!eligible()) {
+    return false;
+  }
+  const continuation: GoalContinuation = {
+    ...params.expectedSession,
+    goalId: params.initialGoalId ?? entry.goal.id,
+    ...(codexPlacement === "worker" ? { workerGoal: true as const } : {}),
+    ...(codexPlacement === "local" ? { localCodexGoal: true as const } : {}),
+  };
+  if (!isGoalContinuationCurrent(continuation, entry)) {
+    return false;
+  }
+  if (native.size) {
+    if (params.initialGoalId) {
+      deferGoalContinuation(
+        native,
+        goalReturnParams(params),
+        continuation,
+        isGoalContinuationOutcome,
+      );
+    }
+    return false;
+  }
+  return enqueueTranscriptSuccessor(params, {
+    prompt:
+      "Advance the active goal; keep it active until fully achieved. Use the current goal context, and verify the entire objective before marking it complete.",
+    sourceTool: "session_goal_continue",
+    goalContinuation: continuation,
+    planFollowup: undefined,
+    summaryLine: "goal-continuation",
+    messageId: ["goal", continuation.sessionId, continuation.goalId, params.sourceRunId].join(":"),
+  });
+}
+
+const PLAN_FOLLOWUP_SOURCE_TOOL = "plan_completion_check";
+
+/** The same session lifecycle (an acknowledged compaction successor counts), not stopped. */
+function isPlanFollowupCurrent(followup: PlanFollowup, entry: SessionEntry | undefined): boolean {
+  return Boolean(
+    entry &&
+    !entry.abortedLastRun &&
+    matchesSessionGeneration({ ...followup, exact: "lifecycle" }, entry),
+  );
+}
+
+/** Admission check for a queued automatic successor (Goal or plan); other turns pass. */
+export function isAutomaticSuccessorCurrent(
+  queued: Pick<FollowupRun, "goalContinuation" | "planFollowup">,
+  entry: SessionEntry | undefined,
+): boolean {
+  if (queued.goalContinuation) {
+    return isGoalContinuationCurrent(queued.goalContinuation, entry);
+  }
+  return !queued.planFollowup || isPlanFollowupCurrent(queued.planFollowup, entry);
+}
+
+/**
+ * The turn's answer is already delivered. When its run left a saved plan unfinished, queue one
+ * follow-up turn that checks the remaining steps. The follow-up never queues another.
+ */
+async function enqueuePlanFollowup(
+  params: Omit<GoalContinuationParams, "initialGoalId">,
+): Promise<boolean> {
+  const eligible = createSuccessorEligibility(params, () => false);
+  if (
+    !params.result.unfinishedPlanSaved ||
+    params.base.planFollowup ||
+    params.result.meta.terminalReplyExpectation === "optional" ||
+    // An authored NO_REPLY ends the turn deliberately; it is not an answer to check after.
+    params.result.meta.terminalReply?.disposition === "silent" ||
+    !hasIndependentGoalSource(params.base) ||
+    !isGoalContinuationOutcome(params.result) ||
+    !eligible() ||
+    (await hasOwedRequesterWork(params, eligible))
+  ) {
+    return false;
+  }
+  const entry = await readSessionEntryReadOnlyInWorker(
+    { storePath: params.storePath, sessionKey: params.sessionKey },
+    undefined,
+    params.reader,
+  );
+  const followup: PlanFollowup = {
+    sessionId: params.expectedSession.sessionId,
+    lifecycleRevision: params.expectedSession.lifecycleRevision,
+  };
+  if (!eligible() || entry?.goal?.status === "active" || !isPlanFollowupCurrent(followup, entry)) {
+    return false;
+  }
+  return enqueueTranscriptSuccessor(params, {
+    prompt: `Your previous reply was delivered. The latest plan you saved still has unfinished steps. Check whether those steps remain required and authorized under the latest user instructions. Continue feasible work from the current transcript; do not repeat completed actions, and reconcile uncertain effects before retrying. If work is complete, reconcile the plan. If user input, approval, an external dependency, or an explicit pause prevents further work and your previous reply already said so, or nothing can advance, reply with only ${SILENT_REPLY_TOKEN}. Do not invent completion or new authority.`,
+    sourceTool: PLAN_FOLLOWUP_SOURCE_TOOL,
+    goalContinuation: undefined,
+    planFollowup: followup,
+    summaryLine: "plan-followup",
+    messageId: ["plan", followup.sessionId, params.sourceRunId].join(":"),
+  });
+}
+
+/** The next automatic turn after a completed one: the active Goal's continuation, else a plan check. */
+export function enqueueTurnSuccessor(
+  params: GoalContinuationParams & { goalActive: boolean },
+): Promise<boolean> {
+  return params.goalActive ? enqueueGoalContinuation(params) : enqueuePlanFollowup(params);
+}
+
+/** Child results can carry Goal context. Automatic successors still require eligible placement. */
 export function createGoalContinuationReturn(
   params: Omit<GoalContinuationParams, "result" | "sourceRunId"> | undefined,
 ): <T>(run: () => T) => T {
-  if (!params) {
+  if (!params || !hasIndependentGoalSource(params.base)) {
     return (run) => run();
   }
-  return createGoalContinuationReturnScope({
+  return createGoalContinuationReturnScope(goalReturnParams(params));
+}
+
+function goalReturnParams(
+  params: Omit<GoalContinuationParams, "result" | "sourceRunId">,
+): Parameters<typeof createGoalContinuationReturnScope>[0] {
+  return {
     base: params.base,
     sessionKey: params.sessionKey,
     storePath: params.storePath,
@@ -295,9 +488,7 @@ export function createGoalContinuationReturn(
     initialGoalId: params.initialGoalId,
     operation: params.operation,
     context: (continuation, entry, existing) =>
-      isGoalContinuationCurrent(continuation, entry)
-        ? refreshActiveGoalContext(existing, entry)
-        : undefined,
+      isGoalActive(continuation, entry) ? refreshActiveGoalContext(existing, entry) : undefined,
     async resume({ continuation, base, runId, result, isCurrent }) {
       // The controller sees this pending input before admission reads yield to Stop.
       const input = reserveSessionControllerSource(params.queueKey, {
@@ -316,17 +507,19 @@ export function createGoalContinuationReturn(
       });
       let enqueued = false;
       try {
-        enqueued = await enqueueGoalContinuation({
-          ...params,
-          base,
-          result,
-          sourceRunId: runId,
-          expectedSession: continuation,
-          initialGoalId: continuation.goalId,
-          reader: undefined,
-          controllerInput: input,
-          isCurrent,
-        });
+        enqueued = await withSessionControllerSource(input, () =>
+          enqueueGoalContinuation({
+            ...params,
+            base,
+            result,
+            sourceRunId: runId,
+            expectedSession: continuation,
+            initialGoalId: continuation.goalId,
+            reader: undefined,
+            controllerInput: input,
+            isCurrent,
+          }),
+        );
         if (enqueued) {
           scheduleFollowupDrain(params.queueKey, params.runFollowup);
         }
@@ -336,5 +529,5 @@ export function createGoalContinuationReturn(
         }
       }
     },
-  });
+  };
 }

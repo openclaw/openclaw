@@ -7,11 +7,9 @@ import {
   defaultProgramArguments,
 } from "./launchd-install.test-support.js";
 import { decodeLaunchAgentPlistFixture } from "./launchd-plist.test-support.js";
+import { resolveLaunchAgentPlistPath } from "./launchd-service-files.js";
 import { launchdTestState as state } from "./launchd-state.test-support.js";
-import {
-  installLaunchAgent as installLaunchAgentImpl,
-  resolveLaunchAgentPlistPath,
-} from "./launchd.js";
+import { installLaunchAgent as installLaunchAgentImpl } from "./launchd.js";
 
 type ScheduleHandoff = (
   _params: unknown,
@@ -35,9 +33,13 @@ const cleanStaleGatewayProcessesSync = vi.hoisted(() =>
   vi.fn<(port?: number, options?: CleanStaleGatewayProcessesOptions) => number[]>(() => []),
 );
 const nativeServiceMembership = vi.hoisted(() => vi.fn<() => "inside" | "outside" | "unknown">());
+const nativeListenerMembership = vi.hoisted(() =>
+  vi.fn<typeof import("./service-process-membership.js").inspectLaunchdProcessMembershipSync>(),
+);
 vi.mock("./service-process-membership.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./service-process-membership.js")>()),
   inspectServiceProcessMembershipSync: nativeServiceMembership,
+  inspectLaunchdProcessMembershipSync: nativeListenerMembership,
 }));
 const getSelfAndAncestorPidsSync = vi.hoisted(() => vi.fn<() => Set<number>>());
 const launchdCallerPids = vi.hoisted(() => {
@@ -145,7 +147,12 @@ function executeLaunchctlMock(file: string, args: string[]) {
   if (call[0] === "print") {
     const printed = (fields: string) =>
       commandResult(
-        [`${call[1]} = {`, ...fields.split("\n").map((line) => `\t${line}`), "}"].join("\n"),
+        [
+          `${call[1]} = {`,
+          `\tpath = ${ENV.HOME}/Library/LaunchAgents/${call[1]?.split("/").at(-1)}.plist`,
+          ...fields.split("\n").map((line) => `\t${line}`),
+          "}",
+        ].join("\n"),
       );
     if (state.printNotLoadedRemaining > 0) {
       state.printNotLoadedRemaining -= 1;
@@ -164,9 +171,20 @@ function executeLaunchctlMock(file: string, args: string[]) {
         serviceState === "running" ? "state = running\npid = 4242" : "state = waiting\npid = 0",
       );
     }
+    const plist = state.files.get(resolveLaunchAgentPlistPath(ENV));
+    const programArguments = plist?.includes("<plist")
+      ? (JSON.parse(decodeLaunchAgentPlistFixture(plist, "json").stdout)
+          .ProgramArguments as string[])
+      : defaultProgramArguments;
     return printed(
       state.printOutput ||
-        (state.serviceRunning ? "state = running\npid = 4242" : "state = waiting\npid = 0"),
+        [
+          state.serviceRunning ? "state = running\npid = 4242" : "state = waiting\npid = 0",
+          `program = ${programArguments[0] ?? "node"}`,
+          "arguments = {",
+          ...programArguments.map((arg) => `\t${arg}`),
+          "}",
+        ].join("\n"),
     );
   }
   if (call[0] === "disable" && state.disableError) {
@@ -178,6 +196,7 @@ function executeLaunchctlMock(file: string, args: string[]) {
     }
     if (!state.bootoutLeavesLoaded) {
       Object.assign(state, { serviceLoaded: false, serviceRunning: false });
+      state.serviceStates.delete(call[1] ?? "");
     }
     return commandResult();
   }
@@ -213,7 +232,8 @@ function executeLaunchctlMock(file: string, args: string[]) {
   } else {
     return commandResult();
   }
-  Object.assign(state, { serviceLoaded: true, serviceRunning: true });
+  state.serviceLoaded = true;
+  state.serviceRunning = call[0] !== "bootstrap" || state.bootstrapStartsService;
   return commandResult();
 }
 
@@ -304,12 +324,21 @@ beforeEach(() => {
       value.clear();
     }
   }
-  launchctlSpawnSync.mockReset().mockImplementation((file: string, args: string[]) => {
-    const result = executeLaunchctlMock(file, args);
-    return { ...result, status: result.code, error: undefined };
-  });
+  launchctlSpawnSync
+    .mockReset()
+    .mockImplementation((file: string, args: string[], options: { input?: string }) => {
+      if (file === "/usr/bin/plutil") {
+        const plist = options.input ?? state.files.get(args.at(-1) ?? "");
+        return plist
+          ? { ...decodeLaunchAgentPlistFixture(plist, args[1]), status: 0 }
+          : { stdout: "", stderr: "missing plist", status: 1 };
+      }
+      const result = executeLaunchctlMock(file, args);
+      return { ...result, status: result.code, error: undefined };
+    });
   getSelfAndAncestorPidsSync.mockReset().mockReturnValue(new Set([...launchdCallerPids, 1]));
   nativeServiceMembership.mockReset().mockReturnValue("outside");
+  nativeListenerMembership.mockReset().mockReturnValue("unknown");
   cleanStaleGatewayProcessesSync.mockReset().mockImplementation((_port, options) => {
     state.cleanupProtectedPids.push(options?.resolveProtectedPid?.() ?? options?.protectedPid);
     return [];
@@ -335,6 +364,7 @@ beforeEach(() => {
 
 export {
   nativeServiceMembership,
+  nativeListenerMembership,
   launchdRestartHandoffState,
   launchdSystemState,
   cleanStaleGatewayProcessesSync,

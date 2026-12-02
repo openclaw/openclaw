@@ -494,8 +494,15 @@ export function createChannelCapability(gateway: {
         return;
       }
       if (isMissingOperatorReadScopeError(err)) {
+        const message = await formatMissingOperatorReadScopeMessage(
+          "channel status",
+          formatUiError(err),
+        );
+        if (!isCurrent()) {
+          return;
+        }
         state.channelsSnapshot = null;
-        state.channelsError = formatMissingOperatorReadScopeMessage("channel status");
+        state.channelsError = message;
       } else {
         state.channelsError = formatUiError(err);
       }
@@ -663,9 +670,7 @@ export function createChannelCapability(gateway: {
       publish();
     },
     refreshPairing: (): Promise<void> => run(() => loadChannelPairing()),
-    approvePairing: (
-      params: Required<Extract<ChannelsPairingApproveParams, { requestId: string }>>,
-    ) =>
+    approvePairing: (params: Extract<ChannelsPairingApproveParams, { requestId: string }>) =>
       run(() =>
         mutateChannelPairing(params.requestId, "approve", (client) =>
           client.request<ChannelsPairingApproveResult>("channels.pairing.approve", params),

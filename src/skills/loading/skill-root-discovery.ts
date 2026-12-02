@@ -366,8 +366,12 @@ export function discoverSkillCandidates(params: {
   source: string;
   limits: ResolvedSkillDiscoveryLimits;
   allowedSymlinkTargetRealPaths: readonly string[];
+  terminal?: true;
+  /** A format-defined container: only matching, non-link immediate children are terminal skills. */
+  acceptDirectChild?: (rootDir: string, skillDir: string) => boolean;
   onDiagnostic?: SkillDiscoveryReporter;
 }) {
+  const { acceptDirectChild } = params;
   const rootDir = path.resolve(params.dir);
   let rootRealPath: string;
   try {
@@ -378,8 +382,16 @@ export function discoverSkillCandidates(params: {
     }
     return { candidates: [], rootIsSkill: false };
   }
-  // Workshop roots are containers; promotion would hide a child skill named "skills".
-  const rootIsContainer = params.source === "openclaw-workshop";
+  if (params.terminal) {
+    return {
+      candidates: [
+        { skillDir: rootDir, skillDirRealPath: rootRealPath, name: path.basename(rootDir) },
+      ],
+      rootIsSkill: true,
+    };
+  }
+  // Container roots never promote a child named "skills" over its siblings.
+  const rootIsContainer = params.source === "openclaw-workshop" || Boolean(acceptDirectChild);
   const baseDir = rootIsContainer
     ? rootDir
     : resolveNestedSkillsRoot(params.dir, params.limits.maxCandidatesPerRoot);
@@ -465,6 +477,7 @@ export function discoverSkillCandidates(params: {
   };
   const childDirScan = listChildDirectories(baseDir, {
     budget: discoveryBudget,
+    followSymlinks: !acceptDirectChild,
     maxCandidateDirs: maxCandidatesPerRoot,
     onDiagnostic: params.onDiagnostic,
   });
@@ -472,6 +485,7 @@ export function discoverSkillCandidates(params: {
   const limitedChildren =
     maxSkillsLoadedPerSource === 0 ? [] : childDirs.slice(0, maxCandidatesPerRoot);
   if (
+    !acceptDirectChild &&
     maxSkillsLoadedPerSource > 0 &&
     childDirs.includes("skills") &&
     !limitedChildren.includes("skills")
@@ -495,12 +509,15 @@ export function discoverSkillCandidates(params: {
   );
 
   for (const candidate of scanQueue) {
+    if (acceptDirectChild && !acceptDirectChild(baseDir, candidate.skillDir)) {
+      continue;
+    }
     const skillDirRealPath = resolveCandidateDirectory(candidate.skillDir, baseDirRealPath);
     if (!skillDirRealPath) {
       continue;
     }
 
-    if (hasSkillFileCandidate(candidate.skillDir)) {
+    if (acceptDirectChild || hasSkillFileCandidate(candidate.skillDir)) {
       const found = readCandidate(candidate.skillDir, skillDirRealPath, candidate.name);
       if (found) {
         skillCandidates.push(found);
@@ -595,7 +612,10 @@ export function discoverPluginSkills(params: {
   const candidates: PluginSkillCandidate[] = [];
 
   for (const name of childDirs) {
-    const skillDir = path.join(rootDir, name);
+    // Join under the canonical directory: reads walk every path prefix, and a
+    // symlinked ancestor of the state dir (macOS /tmp) would otherwise be judged
+    // against the plugin's skill root and rejected.
+    const skillDir = path.join(rootRealPath, name);
     if (!isSymlinkPath(skillDir)) {
       continue;
     }

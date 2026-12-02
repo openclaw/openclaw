@@ -4,6 +4,7 @@ import type { SQLInputValue } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import type {
   BoardSnapshot,
+  BoardWidgetDataQuery,
   BoardWidgetMaterializedPutParams,
 } from "../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../test/helpers/promise.js";
@@ -352,6 +353,58 @@ it("preserves HTML grants only for unchanged bytes with equal or narrower declar
   );
 });
 
+it("reloads named query grants without promoting repository-only or malformed manifests", async () => {
+  const board = fixture();
+  const query: BoardWidgetDataQuery = {
+    name: "main-ci",
+    bindingId: "github.actions.runs",
+    params: {
+      repository: "OWNER/Repo",
+      workflow: "ci.yml",
+      branch: "main",
+      status: null,
+      created: null,
+      perPage: 1,
+      excludePullRequests: true,
+    },
+    fields: ["id", "conclusion"],
+  };
+  for (const name of ["named", "legacy"]) {
+    const declared =
+      name === "named" ? { queries: [query] } : { tools: ["github.actions.runs:owner/repo"] };
+    const saved = await board.put({ name, content: { kind: "html", html: "CI" }, declared });
+    const widget = saved.widgets.find((item) => item.name === name)!;
+    await board.grant(name, widget.revision, widget.instanceId);
+  }
+  await board.reopen();
+  const widgets = (await board.current()).widgets;
+  expect(widgets.find((widget) => widget.name === "named")).toMatchObject({
+    grantState: "granted",
+    declared: {
+      queries: [
+        {
+          ...query,
+          params: { ...query.params, repository: "owner/repo" },
+          fields: ["conclusion", "id"],
+        },
+      ],
+    },
+  });
+  expect(widgets.find((widget) => widget.name === "legacy")?.declared).toEqual({
+    tools: ["github.actions.runs:owner/repo"],
+  });
+  // Persisted unknown selectors must lose the whole grant instead of being dropped.
+  openOpenClawAgentDatabase(board.options)
+    .db.prepare(
+      "UPDATE board_widgets SET manifest = json_set(manifest, '$.queries[0].params.page', 2) WHERE name = ? AND session_key = ?",
+    )
+    .run("named", board.sessionKey);
+  await board.reopen();
+  expect((await board.current()).widgets.find((widget) => widget.name === "named")).toMatchObject({
+    grantState: "none",
+  });
+});
+
 it.each(["html", "mcp-app"] as const)(
   "rejects a delayed %s grant after same-name replacement",
   async (kind) => {
@@ -534,21 +587,75 @@ it("requires reapproval for grants stored before byte-frozen semantics", async (
   });
   expect(manifest().grantSemanticsVersion).toBe(2);
 });
-it("persists explicit ownership after generated takeover", async () => {
-  const { pin, readHtml: html, reopen } = fixture();
-  await pin("status", "Status", "generated", "c");
-  await pin("status", "Status", "manual");
-  expect((await pin("status", "Status", "generated", "c")).resolvedWidgetName).toBe(
-    "status-cccccccc",
-  );
-  expect((await html("status"))?.html).toContain("manual");
-  await reopen();
-  expect(await pin("status", "Status", "generated", "c")).toMatchObject({
-    resolvedWidgetName: "status-cccccccc",
-    widgets: [{ name: "status" }, { name: "status-cccccccc" }],
-  });
-  expect((await html("status"))?.html).toContain("manual");
-});
+it.each(
+  (["empty", "explicit", "legacy", "foreign"] as const).flatMap((occupant) =>
+    (
+      [
+        ["a", "b"],
+        ["b", "a"],
+      ] as const
+    ).map((order) => ({ occupant, order })),
+  ),
+)(
+  "preserves generated identities with $occupant ownership in $order order",
+  async ({ occupant, order }) => {
+    const board = fixture();
+    if (occupant === "explicit") {
+      await board.pin("status", "Status", "old-generated", "a");
+      await board.pin("status", "Status", "reserved");
+    } else if (occupant === "legacy") {
+      await board.pin("status", "Status", "reserved", "a");
+      board.unmark("status");
+    } else if (occupant === "foreign") {
+      await board.pin("status", "Status", "reserved", "f");
+    }
+    await board.reopen();
+
+    const fallbacks = { a: "status-a", b: "status-b" };
+    const names = {
+      a: occupant === "empty" && order[0] === "a" ? "status" : fallbacks.a,
+      b: occupant === "empty" && order[0] === "b" ? "status" : fallbacks.b,
+    };
+    const expectedNames = [
+      ...(occupant === "empty" ? [] : ["status"]),
+      ...Object.values(names),
+    ].toSorted();
+    const resolved: string[] = [];
+    for (const key of order) {
+      resolved.push(
+        (await board.pin("status", "Status", `first-${key}`, key, fallbacks[key]))
+          .resolvedWidgetName,
+      );
+    }
+    expect((await board.current()).widgets.map(({ name }) => name).toSorted()).toEqual(
+      expectedNames,
+    );
+    for (const key of order) {
+      expect((await board.readHtml(names[key]))?.html).toBe(`first-${key}`);
+    }
+    if (occupant !== "empty") {
+      expect((await board.readHtml("status"))?.html).toBe("reserved");
+    }
+    expect(resolved).toEqual(order.map((key) => names[key]));
+
+    await board.reopen();
+    for (const key of order.toReversed()) {
+      expect(
+        (await board.pin("status", "Status", `updated-${key}`, key, fallbacks[key]))
+          .resolvedWidgetName,
+      ).toBe(names[key]);
+    }
+    expect((await board.current()).widgets.map(({ name }) => name).toSorted()).toEqual(
+      expectedNames,
+    );
+    for (const key of order) {
+      expect((await board.readHtml(names[key]))?.html).toBe(`updated-${key}`);
+    }
+    if (occupant !== "empty") {
+      expect((await board.readHtml("status"))?.html).toBe("reserved");
+    }
+  },
+);
 
 it("fails closed instead of overwriting an occupied deterministic fallback", async () => {
   const { pin, current: snapshot } = fixture();

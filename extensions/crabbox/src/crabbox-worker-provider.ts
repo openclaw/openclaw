@@ -17,6 +17,7 @@ import {
   createCrabboxNodeEnrollmentSetup,
   type CrabboxWorkerNodeEnrollment,
 } from "./crabbox-worker-node-enrollment.js";
+import { createCrabboxNodeResumer } from "./crabbox-worker-node-resume.js";
 import {
   assertAwsWorkerHasNoInstanceProfile,
   assertHetznerDesktopHasManagedCoordinator,
@@ -33,11 +34,13 @@ import {
   supportsCrabboxProjectPreparation,
 } from "./crabbox-worker-profile.js";
 import {
+  createCrabboxPreparedProjectRefresh,
   prepareCrabboxProjectFiles,
   prepareCrabboxWorkerRuntime,
 } from "./crabbox-worker-project.js";
 import { createCrabboxWorkerBinaryResolver } from "./crabbox-worker-provider-binary.js";
 import {
+  confirmedWarmupLifetime,
   createCrabboxProvisionAuthority,
   failProvisionAfterCleanup,
   inspectWithContext,
@@ -365,6 +368,7 @@ export function createCrabboxWorkerProvider(
         // The provider owns idle protection as soon as allocation is known,
         // including readiness, transfer, enrollment, and admitted capture.
         if (!retention) {
+          assertCurrent();
           heartbeats.start({
             binary,
             id: leaseId,
@@ -372,7 +376,11 @@ export function createCrabboxWorkerProvider(
             heartbeatIntervalMs: parsed.heartbeatIntervalMs,
             heartbeatTimeoutMs: parsed.heartbeatTimeoutMs,
             idleTimeout: parsed.idleTimeout,
-            lifetime: inspected.lifetime,
+            lifetime: confirmedWarmupLifetime(
+              inspected.lifetime,
+              parsed,
+              allocationChoice.warmupPolicyNotice,
+            ),
           });
         }
         const inspectedParams = {
@@ -648,6 +656,8 @@ export function createCrabboxWorkerProvider(
     id: CRABBOX_WORKER_PROVIDER_ID,
     supportsResourceReceipts: true,
     resolveDisplayId: (profile) => parseCrabboxProfile(profile).provider,
+    resolveExecMemoryBoundary: (profile) =>
+      parseCrabboxProfile(profile).provider === "azure-sandbox" ? "sandbox" : undefined,
     // Disposable worker desktops may resize only when the RFB server negotiates support.
     allowsDesktopResize: true,
     async dispose() {
@@ -690,11 +700,16 @@ export function createCrabboxWorkerProvider(
     supportsCleanupAcceptance: true,
     provisionBeforeInstallation: true,
     requiresNodeEnrollment: true,
+    resumeNode: createCrabboxNodeResumer({ resolveBinary, signal: providerAbort.signal }),
     supportsProjectPreparation: supportsCrabboxProjectPreparation,
     resolvePreparedIdleTimeoutMs: resolveCrabboxPreparedIdleTimeoutMs,
     resolvePreparationTarget: resolveCrabboxPreparationTarget,
     runSetupCommand: createCrabboxSetupCommandRunner({
       resolveBinary: async (...args) => (await resolveBinary(...args)).binary,
+    }),
+    refreshPreparedProject: createCrabboxPreparedProjectRefresh({
+      signal: providerAbort.signal,
+      resolveLeaseContext,
     }),
     notePreparedDemand: async (lease, preparation) =>
       await warmImages.notePreparedDemand(lease.leaseId, preparation),

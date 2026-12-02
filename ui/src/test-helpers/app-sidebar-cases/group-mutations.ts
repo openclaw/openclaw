@@ -311,9 +311,11 @@ describe("AppSidebar group mutation collapsed state", () => {
         });
         await waitForFast(() =>
           expect(toast.querySelector(".app-toast__message")?.textContent).toBe(
-            'Gateway connection replaced before "Alpha" was deleted. Try again.',
+            "The connection changed before “Alpha” was deleted.",
           ),
         );
+        expect(toast.querySelector(".app-toast__description")?.textContent).toBe("Try again.");
+        expect(toast.querySelector('.app-toast[role="alert"]')).not.toBeNull();
         toast.remove();
       }
     },
@@ -367,7 +369,7 @@ describe("AppSidebar group mutation collapsed state", () => {
     gatewayHarness.publish({
       hello: {
         auth: { role: "operator", scopes: ["operator.write"] },
-        features: { methods: ["sessions.groups.put"] },
+        features: { methods: ["sessions.groups.create"] },
       } as ApplicationGatewaySnapshot["hello"],
     });
     await sidebar.updateComplete;

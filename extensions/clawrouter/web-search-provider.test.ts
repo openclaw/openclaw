@@ -24,7 +24,11 @@ describe("registered ClawRouter web search over HTTP", () => {
       path: "/search",
       method: "POST",
       body: { query: "synthetic query", max_results: 2 },
-      row: { content: "Fixture snippet" },
+      // Emoji straddle the 500-unit title and 4,000-unit snippet caps.
+      row: {
+        title: "Synthetic result".padEnd(499, ".") + "🥐",
+        content: "Fixture snippet".padEnd(3_999, ".") + "🥐",
+      },
       field: "snippet",
     },
     {
@@ -60,6 +64,14 @@ describe("registered ClawRouter web search over HTTP", () => {
       body: { search_queries: ["synthetic query"], advanced_settings: { max_results: 2 } },
       row: { excerpts: ["Fixture snippet"], publish_date: "2026-01-01" },
       field: "description",
+    },
+    {
+      id: "perplexity",
+      path: "/search",
+      method: "POST",
+      body: { query: "synthetic query", max_results: 2 },
+      row: { snippet: "Fixture snippet" },
+      field: "snippet",
     },
     {
       id: "searxng",
@@ -204,15 +216,11 @@ describe("registered ClawRouter web search over HTTP", () => {
         {
           url: "https://example.com/search",
           title: expect.stringContaining("Synthetic result"),
-          [entry.field]: expect.stringContaining("Fixture snippet"),
+          [entry.field]: expect.stringMatching(/EXTERNAL_UNTRUSTED_CONTENT[\s\S]*Fixture snippet/),
         },
       ],
     });
-    expect(result.results).toEqual([
-      expect.objectContaining({
-        [entry.field]: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT"),
-      }),
-    ]);
+    expect(JSON.stringify(result)).not.toContain("\\ud83e");
     if (entry.id === "exa") {
       expect(result.results).toEqual([
         expect.objectContaining({
@@ -273,6 +281,40 @@ describe("registered ClawRouter web search over HTTP", () => {
     );
     expect(calls.map((call) => call.path)).toEqual(["/v1/catalog"]);
   });
+
+  it.each(["native", "manifest"])(
+    "enforces the Perplexity UTF-8 query boundary on the %s route",
+    async (kind) => {
+      routeKind = kind;
+      format = "perplexity.search";
+      const query = "界".repeat(2730) + "ab";
+      expect(Buffer.byteLength(query, "utf8")).toBe(8192);
+      expect(query.length).toBeLessThan(4000);
+      const result = await tool().execute({ query, count: 2 });
+      expect(result).toMatchObject({ provider: "clawrouter", count: 1 });
+      const route =
+        kind === "native" ? "/v1/native/perplexity/search" : "/v1/proxy/perplexity/search";
+      const body = { query, max_results: 2 };
+      expect(calls).toEqual([
+        { path: "/v1/catalog", method: "GET", auth: "Bearer synthetic-router-key" },
+        {
+          path: route,
+          method: "POST",
+          auth: "Bearer synthetic-router-key",
+          body: kind === "manifest" ? { body } : body,
+        },
+      ]);
+      expect(calls.at(-1)?.upstreamAuth).toBeUndefined();
+
+      const oversizedQuery = query + "c";
+      expect(Buffer.byteLength(oversizedQuery, "utf8")).toBe(8193);
+      expect(oversizedQuery.length).toBeLessThan(4000);
+      await expect(tool().execute({ query: oversizedQuery, count: 2 })).rejects.toThrow(
+        "at most 8192 UTF-8 query bytes",
+      );
+      expect(calls.map((call) => call.path)).toEqual(["/v1/catalog", route, "/v1/catalog"]);
+    },
+  );
 
   it("refreshes grants and credentials for each execution without upstream fallback", async () => {
     await tool().execute({ query: "first" });

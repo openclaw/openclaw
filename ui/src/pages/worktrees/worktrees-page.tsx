@@ -9,6 +9,7 @@ import {
   Show,
 } from "solid-js";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import {
   SettingsEmpty,
   SettingsPage,
@@ -18,9 +19,10 @@ import {
 } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { formatUiError } from "../../lib/format-error.ts";
-import { formatRelativeTimestamp } from "../../lib/format.ts";
+import { formatCompactMs, formatRelativeTimestamp } from "../../lib/format.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { pathDisplayName } from "../../lib/path-display.ts";
+import { focusProgrammatically } from "../../lib/programmatic-focus.ts";
 import { projectCallbackOwner } from "../../lib/reactive/callback-owner.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
@@ -29,12 +31,40 @@ import {
   resolveSessionPreferredFaceForKey,
   sessionNavigationTarget,
 } from "../../lib/sessions/route-navigation.ts";
-import { sessionHubTabs } from "../sessions/session-hub-tabs.ts";
-import { WorktreesModel } from "./worktrees-model.ts";
+import { sessionHubTabs, type SessionHubTab } from "../sessions/session-hub-tabs.ts";
 import "../../styles/settings.css";
 import "../../styles/hub-tabs.css";
+import { WorktreeReferenceChoice } from "./reference-choice.tsx";
+import { cleanupReason, WorktreesModel } from "./worktrees-model.ts";
 
 const WORKTREES_DOCS_URL = "https://docs.openclaw.ai/concepts/managed-worktrees";
+
+type Worktree = WorktreesModel["records"][number];
+
+function rowActionLabel(record: Worktree) {
+  if (record.removedAt) {
+    return t("worktrees.restore");
+  }
+  return record.cleanup?.state === "preserved" ? t("worktrees.retryCleanup") : t("common.delete");
+}
+
+function CleanupNotice(props: { cleanup: NonNullable<Worktree["cleanup"]> }) {
+  return (
+    <>
+      <SettingsStatus
+        kind="warn"
+        label={
+          props.cleanup.state === "preserved"
+            ? t("worktrees.cleanupStopped")
+            : t("worktrees.willRetryAfter", { time: formatCompactMs(props.cleanup.nextAttemptAt) })
+        }
+      />
+      <Show when={props.cleanup.state === "preserved"}>
+        <span class="worktree-row__reason">{cleanupReason(props.cleanup.reason)}</span>
+      </Show>
+    </>
+  );
+}
 
 export function WorktreesPage() {
   const context = useApplication();
@@ -93,6 +123,37 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
     await Promise.resolve();
     return present(captured, operation, result, retired);
   }
+  const records = createMemo(() => view().records);
+  const repositories = createMemo(
+    () =>
+      Array.from(new Set(records().map((record) => record.repoRoot)), (value) => ({
+        value,
+        label: pathDisplayName(value),
+        description: value,
+      })),
+    { lazy: true },
+  );
+  const repoLabels = createMemo(() => {
+    const paths = repositories().map(({ value }) => ({
+      value,
+      parts: value.split(/[\\/]+/u).filter(Boolean),
+    }));
+    return new Map(
+      paths.map(({ value, parts }) => {
+        for (let n = 1; n <= parts.length; n++) {
+          const suffix = parts.slice(-n).join("/");
+          if (
+            !paths.some(
+              (other) => other.value !== value && other.parts.slice(-n).join("/") === suffix,
+            )
+          ) {
+            return [value, suffix] as const;
+          }
+        }
+        return [value, value] as const;
+      }),
+    );
+  });
   const operation = () => pending().operation() ?? view().operation;
   const busy = () => operation() !== null || view().operationPending;
 
@@ -126,7 +187,7 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
 
   return (
     <>
-      <HubPageHeader<"sessions" | "worktrees">
+      <HubPageHeader<SessionHubTab>
         active="worktrees"
         tabs={sessionHubTabs("worktrees", (tab) => model.context.navigate(tab))}
         docsUrl={WORKTREES_DOCS_URL}
@@ -135,14 +196,28 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
       <SettingsWorkspace id="sessions-hub-panel">
         <SettingsPage wide>
           <Show when={!view().operatorAccess.canAdmin}>
-            <div class="callout info" role="note">
+            <InlineAlert tone="info" role="note">
               {t("worktrees.adminRequired")}
-            </div>
+            </InlineAlert>
           </Show>
           <Show when={view().error}>
-            <div class="callout danger" role="alert">
+            <InlineAlert
+              tone="danger"
+              role="alert"
+              action={
+                <Show when={view().listLoaded && view().listFailed}>
+                  <button
+                    class="btn btn--sm"
+                    disabled={!model.gateway.connected || busy()}
+                    onClick={() => void model.load()}
+                  >
+                    {t("common.retry")}
+                  </button>
+                </Show>
+              }
+            >
               {view().error}
-            </div>
+            </InlineAlert>
           </Show>
           <SettingsSection
             title={t("worktrees.title")}
@@ -151,7 +226,7 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
               <>
                 <button
                   class="btn"
-                  title={view().operatorAccess.canAdmin ? "" : t("worktrees.adminRequired")}
+                  title={view().operatorAccess.canAdmin ? "" : t("worktrees.adminRequiredTooltip")}
                   aria-expanded={view().createOpen ? "true" : "false"}
                   disabled={!view().operatorAccess.canAdmin || operation() === "create"}
                   onClick={() => model.toggleCreate()}
@@ -160,13 +235,11 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
                 </button>
                 <button
                   class="btn"
-                  title={view().operatorAccess.canAdmin ? "" : t("worktrees.adminRequired")}
+                  title={view().operatorAccess.canAdmin ? "" : t("worktrees.adminRequiredTooltip")}
                   disabled={!model.gateway.connected || !view().operatorAccess.canAdmin || busy()}
                   onClick={() => void mutate("gc", () => model.gc())}
                 >
-                  {operation() === "gc" || view().loading
-                    ? t("common.loading")
-                    : t("worktrees.cleanNow")}
+                  {operation() === "gc" ? t("common.loading") : t("worktrees.cleanNow")}
                 </button>
               </>
             }
@@ -175,20 +248,17 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
               <SettingsRow
                 title={t("worktrees.repo")}
                 control={
-                  <input
-                    class="settings-input"
-                    type="text"
-                    aria-label={t("worktrees.repo")}
-                    disabled={operation() === "create"}
+                  <WorktreeReferenceChoice
+                    id="worktrees-create-repo"
+                    label={t("worktrees.repo")}
                     value={view().createRepoRoot}
-                    onInput={(event) => model.update({ createRepoRoot: event.currentTarget.value })}
-                    onChange={(event) => {
-                      model.update({
-                        createRepoRoot: event.currentTarget.value,
-                        createBaseRef: "",
-                      });
-                      void model.loadCreateBranches();
-                    }}
+                    options={repositories()}
+                    emptyLabel={t("worktrees.chooseRepository")}
+                    customLabel={t("worktrees.customRepository")}
+                    scope={scope()}
+                    disabled={operation() === "create"}
+                    onInput={(value) => model.setCreateRepository(value)}
+                    onCommit={() => void model.loadCreateBranches()}
                   />
                 }
               />
@@ -202,7 +272,10 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
                     disabled={operation() === "create"}
                     placeholder={t("worktrees.namePlaceholder")}
                     value={view().createName}
-                    onInput={(event) => model.update({ createName: event.currentTarget.value })}
+                    onInput={(event) => {
+                      // The input already displays this draft; only Create needs to read it.
+                      model.createName = event.currentTarget.value;
+                    }}
                   />
                 }
               />
@@ -210,21 +283,17 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
                 title={t("worktrees.baseBranch")}
                 control={
                   <>
-                    <input
-                      class="settings-input"
-                      type="text"
-                      aria-label={t("worktrees.baseBranch")}
-                      disabled={operation() === "create"}
-                      placeholder={t("worktrees.baseBranchPlaceholder")}
-                      list="worktrees-create-branches"
+                    <WorktreeReferenceChoice
+                      id="worktrees-base-ref"
+                      label={t("worktrees.baseBranch")}
                       value={view().createBaseRef}
-                      onInput={(event) =>
-                        model.update({ createBaseRef: event.currentTarget.value })
-                      }
+                      options={view().createBranches.map((value) => ({ value, label: value }))}
+                      emptyLabel={t("worktrees.baseBranchPlaceholder")}
+                      customLabel={t("worktrees.customRef")}
+                      scope={view().createRepoRoot}
+                      disabled={operation() === "create"}
+                      onInput={(createBaseRef) => model.update({ createBaseRef })}
                     />
-                    <datalist id="worktrees-create-branches">
-                      <For each={view().createBranches}>{(name) => <option value={name} />}</For>
-                    </datalist>
                     {view().createBranchesRefreshing ? (
                       <span role="status">{t("common.refreshing")}</span>
                     ) : undefined}
@@ -263,54 +332,93 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
               >
                 {(latest(listRead), null)}
                 <Show
-                  when={view().records.length > 0}
+                  when={records().length > 0}
                   fallback={<SettingsEmpty message={t("worktrees.empty")} />}
                 >
-                  <For each={view().records} keyed={(record) => record.id}>
+                  <For each={records()} keyed={(record) => record.id}>
                     {(record) => (
                       <SettingsRow
-                        title={record().name}
+                        title={
+                          <span class="worktree-row__name" title={record().name}>
+                            <span>{record().name.slice(0, -10)}</span>
+                            <span>{record().name.slice(-10)}</span>
+                          </span>
+                        }
                         description={
                           <>
-                            <span title={record().repoRoot}>
-                              {pathDisplayName(record().repoRoot)}
-                            </span>
-                            {" · "}
-                            {record().branch}
-                            {" · "}
-                            {owner(record())}
-                            {" · "}
-                            {formatRelativeTimestamp(record().lastActiveAt)}
+                            <Show when={!record().removedAt && record().cleanup}>
+                              {(cleanup) => <CleanupNotice cleanup={cleanup()} />}
+                            </Show>
+                            <details class="worktree-row__details">
+                              <summary title={record().repoRoot}>
+                                {repoLabels().get(record().repoRoot)}
+                              </summary>
+                              <span id={`worktree-repository-${record().id}`}>
+                                {record().repoRoot}
+                              </span>
+                              {" · "}
+                              {record().branch}
+                              {" · "}
+                              {owner(record())}
+                              {" · "}
+                              {formatRelativeTimestamp(record().lastActiveAt)}
+                            </details>
                           </>
                         }
                         control={
                           <>
-                            <SettingsStatus
-                              kind={record().removedAt ? "muted" : "ok"}
-                              label={
-                                record().removedAt ? t("worktrees.restorable") : t("common.active")
-                              }
-                            />
+                            <Show when={record().removedAt || !record().cleanup}>
+                              <SettingsStatus
+                                kind={record().removedAt ? "muted" : "ok"}
+                                label={
+                                  record().removedAt
+                                    ? t("worktrees.restorable")
+                                    : t("common.active")
+                                }
+                              />
+                            </Show>
                             <button
-                              class={["btn btn--sm", { danger: !record().removedAt }]}
+                              class={[
+                                "btn btn--sm",
+                                {
+                                  danger:
+                                    !record().removedAt && record().cleanup?.state !== "preserved",
+                                },
+                              ]}
                               title={
-                                view().operatorAccess.canAdmin ? "" : t("worktrees.adminRequired")
+                                view().operatorAccess.canAdmin
+                                  ? ""
+                                  : t("worktrees.adminRequiredTooltip")
                               }
-                              aria-label={`${record().removedAt ? t("worktrees.restore") : t("common.delete")}: ${record().name}`}
+                              aria-label={`${rowActionLabel(record())}: ${record().name}`}
+                              aria-describedby={`worktree-repository-${record().id}`}
                               disabled={
                                 !model.gateway.connected ||
                                 !view().operatorAccess.canAdmin ||
                                 busy()
                               }
-                              onClick={() =>
-                                void mutate("row", () =>
-                                  record().removedAt
-                                    ? model.restore(record())
-                                    : model.removeWorktree(record()),
-                                )
-                              }
+                              onClick={(event) => {
+                                const trigger = event.currentTarget;
+                                const epoch = model.gateway.readEpoch();
+                                void (async () => {
+                                  await mutate("row", () =>
+                                    record().removedAt
+                                      ? model.restore(record())
+                                      : model.removeWorktree(record()),
+                                  );
+                                  // A confirmation cannot restore its disabled invoker. Restore it
+                                  // after refresh only if this row remains and focus hasn't moved.
+                                  if (
+                                    epoch === model.gateway.readEpoch() &&
+                                    trigger.isConnected &&
+                                    document.activeElement === document.body
+                                  ) {
+                                    focusProgrammatically(trigger, { preventScroll: true });
+                                  }
+                                })();
+                              }}
                             >
-                              {record().removedAt ? t("worktrees.restore") : t("common.delete")}
+                              {rowActionLabel(record())}
                             </button>
                           </>
                         }

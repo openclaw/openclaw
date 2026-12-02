@@ -560,9 +560,11 @@ invalidate another client's snapshot refs. This is not an isolated browser per
 client or complete isolation of every CDP domain and competing client policy.
 A complete tab-list request returns an error when native targets cannot yet be
 matched to Playwright pages, rather than reporting a partial list as complete.
-Pages that Chrome permanently refuses to debug, such as the Chrome Web Store,
-are excluded from this list. The Gateway logs a warning naming the skipped tab
-and Chrome's refusal; ordinary tabs remain available. Transient attachment
+Pages that Chrome permanently refuses to debug, such as the Chrome Web Store
+or tabs Chrome reports as "Cannot attach to this target.", are excluded from
+this list. The Gateway warns the first time it skips a tab for a given refusal,
+then retries on each listing without repeating the same warning. Ordinary tabs
+remain available. Transient attachment
 failures still fail the complete request. This handling is Gateway-side and
 does not require a new Chrome extension release.
 

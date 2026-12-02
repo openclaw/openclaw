@@ -1,8 +1,8 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { SessionsListResult } from "../../api/types.ts";
+import { invitedSessionAccess } from "../../app/operator-access.ts";
 import {
   scopedAgentParamsForSession,
   type SessionScopeHost,
@@ -38,6 +38,8 @@ export type PendingChatAbort = ChatAbortIntentBase & {
   runId: string;
   /** True when the exact run is embedded-owned and must go through sessions.abort. */
   sessionAbortable?: boolean;
+  /** Keeps replay pending for a missing row, never substitutes for its current invitation. */
+  invitedSend?: true;
 };
 
 export type ChatAbortIntent =
@@ -48,12 +50,12 @@ export type ChatAbortIntent =
     });
 
 export type ChatAbortRequestResult =
-  | { ok: true; noActiveRun: boolean; warning?: string }
+  | { ok: true; noActiveRun: boolean }
   | { ok: false; error: unknown; errorKind?: "state_contention" };
 
 export async function requestChatAbort(
   client: GatewayBrowserClient,
-  intent: { sessionKey: string; agentId?: string } & (
+  intent: { sessionKey: string; agentId?: string; userInitiated?: true } & (
     | { runId: string; sessionAbortable?: boolean; discardPendingInput?: true }
     | { runId: null; clearQueued?: true }
   ),
@@ -65,6 +67,7 @@ export async function requestChatAbort(
       await client.request(sessionAbort ? "sessions.abort" : "chat.abort", {
         ...(sessionAbort ? { key: intent.sessionKey } : { sessionKey: intent.sessionKey }),
         ...(intent.agentId ? { agentId: intent.agentId } : {}),
+        ...(intent.userInitiated ? { userInitiated: true } : {}),
         ...(intent.runId !== null
           ? {
               runId: intent.runId,
@@ -79,7 +82,6 @@ export async function requestChatAbort(
       ok: true,
       // Other response shapes still leave settlement to live events.
       noActiveRun: response?.aborted === false || response?.status === "no-active-run",
-      warning: normalizeOptionalString(response?.warning),
     };
   } catch (err) {
     return {
@@ -134,10 +136,16 @@ export function currentChatAbortIntent(
     conversation: resolveUiConversationIdentity(state, state.sessionKey),
     ...scopedAgentParamsForSession(state, state.sessionKey),
   };
-  const sessionId = chatAbortTargetSession(state, target)?.sessionId;
+  const session = chatAbortTargetSession(state, target);
+  const sessionId = session?.sessionId;
   const base = { ...target, ...(sessionId ? { sessionId } : {}) };
   return runId
-    ? { ...base, runId, ...(sessionAbortable ? { sessionAbortable: true } : {}) }
+    ? {
+        ...base,
+        runId,
+        ...(sessionAbortable ? { sessionAbortable: true } : {}),
+        ...(invitedSessionAccess(session) === "send" ? { invitedSend: true } : {}),
+      }
     : {
         ...base,
         runId: null,

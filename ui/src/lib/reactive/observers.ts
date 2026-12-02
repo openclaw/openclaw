@@ -90,6 +90,15 @@ function observerPool<E extends { target: Element }, O extends NativeObserver>(
   };
 }
 
+// A shared pool can outlive the subscriber that created it. Drop its individual
+// release closures too: each captures the callback and the observed elements.
+function releaseObservers(releases: (() => void)[]): void {
+  for (const release of releases) {
+    release();
+  }
+  releases.length = 0;
+}
+
 type ResizePool = ReturnType<typeof observerPool<ResizeObserverEntry, ResizeObserver>>;
 type IntersectionPool = ReturnType<
   typeof observerPool<IntersectionObserverEntry, IntersectionObserver>
@@ -131,7 +140,7 @@ export function observeResize(
     }
     releases.push(pool(targets, callback));
   }
-  return () => releases.forEach((release) => release());
+  return () => releaseObservers(releases);
 }
 
 export function observeIntersection(
@@ -168,7 +177,7 @@ export function observeIntersection(
     }
     releases.push(pool(targets, callback));
   }
-  return () => releases.forEach((release) => release());
+  return () => releaseObservers(releases);
 }
 
 function mountedTargets(targets: () => ObserverTargets) {
@@ -187,7 +196,7 @@ export function createResizeObserver(
   options?: ResizeObserverOptions,
 ) {
   createEffect(mountedTargets(targets), (current) => {
-    if (current.length === 0 || typeof ResizeObserver === "undefined") {
+    if (current.length === 0) {
       return undefined;
     }
     return observeResize(current, callback, options);
@@ -201,7 +210,7 @@ export function createIntersectionObserver(
   options?: IntersectionObserverInit,
 ) {
   createEffect(mountedTargets(targets), (current) => {
-    if (current.length === 0 || typeof IntersectionObserver === "undefined") {
+    if (current.length === 0) {
       return undefined;
     }
     return observeIntersection(current, callback, options);

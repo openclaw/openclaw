@@ -2,6 +2,7 @@ import { once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
 import { buffer } from "node:stream/consumers";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { enforceEmbeddingMaxInputTokens } from "../plugin-sdk/memory-core-host-engine-indexing.js";
 import {
   createCapturedPluginRegistration,
   getActivePluginRegistry,
@@ -59,6 +60,10 @@ describe("actual ClawRouter native memory embeddings", () => {
   let routeKind = "native",
     eligible = true,
     invalidTail = false;
+  let alias: string | undefined;
+  let offerOpenAI = false;
+  let quota: "temporary" | "permanent" | undefined;
+  let catalogReads = 0;
   let providerOverride: string | undefined;
   let upstreamOverride: string | undefined;
   let endpointOverride: string | undefined;
@@ -76,7 +81,7 @@ describe("actual ClawRouter native memory embeddings", () => {
   const catalogAuth: Array<string | undefined> = [];
   const providerId = () => providerOverride ?? selected[0];
   const modelId = () =>
-    (selected[0] === "aws-bedrock" ? "bedrock" : selected[0]) + "/" + selected[1];
+    alias ?? (selected[0] === "aws-bedrock" ? "bedrock" : selected[0]) + "/" + selected[1];
   const wires: Array<{
     path: string;
     auth?: string;
@@ -109,6 +114,7 @@ describe("actual ClawRouter native memory embeddings", () => {
     void (async () => {
       res.setHeader("Content-Type", "application/json");
       if (req.url === "/v1/catalog") {
+        catalogReads++;
         catalogAuth.push(req.headers.authorization);
         res.end(
           JSON.stringify({
@@ -129,6 +135,17 @@ describe("actual ClawRouter native memory embeddings", () => {
                   },
                 ],
                 routes: [
+                  ...(offerOpenAI
+                    ? [
+                        {
+                          endpoint: "embeddings",
+                          path: "/v1/embeddings",
+                          methods: ["POST"],
+                          requestFormat: "openai.embeddings",
+                          responseFormat: "openai.embeddings",
+                        },
+                      ]
+                    : []),
                   {
                     endpoint: endpoint(),
                     path: path(),
@@ -138,6 +155,19 @@ describe("actual ClawRouter native memory embeddings", () => {
                   },
                 ],
                 offers: [
+                  ...(offerOpenAI
+                    ? [
+                        {
+                          endpoint: "embeddings",
+                          modelId: modelId(),
+                          routeKind: "unified",
+                          route: "/v1/embeddings",
+                          transport: "http",
+                          eligible,
+                          affordability: "request-dependent",
+                        },
+                      ]
+                    : []),
                   {
                     endpoint: endpoint(),
                     modelId: modelId(),
@@ -176,12 +206,23 @@ describe("actual ClawRouter native memory embeddings", () => {
         onNativePost?.();
         return;
       }
-      // Both native protocols bind manifest selection to the original registered model.
-      if (
-        routeKind === "manifest" &&
-        (selected[2].startsWith("google.") || selected[2] === "aws_bedrock.invoke") &&
-        pathModel !== selected[1]
-      ) {
+      if (quota) {
+        res.statusCode = 429;
+        if (quota === "temporary") {
+          res.setHeader("Retry-After", "3");
+        }
+        res.end(
+          JSON.stringify({
+            error: { code: quota === "temporary" ? "rate_limited" : "insufficient_quota" },
+          }),
+        );
+        return;
+      }
+      if (req.url === "/v1/embeddings") {
+        res.end(JSON.stringify({ data: [{ index: 0, embedding: [1, 2] }] }));
+        return;
+      }
+      if (routeKind === "manifest" && path().includes("${model}") && pathModel !== selected[1]) {
         res.statusCode = 400;
         res.end(JSON.stringify({ error: { code: "invalid_native_embedding_route" } }));
         return;
@@ -260,6 +301,10 @@ describe("actual ClawRouter native memory embeddings", () => {
     routeKind = "native";
     eligible = true;
     invalidTail = false;
+    alias = undefined;
+    offerOpenAI = false;
+    quota = undefined;
+    catalogReads = 0;
     providerOverride = upstreamOverride = endpointOverride = pathOverride = undefined;
     responseFormatOverride = offerRouteOverride = undefined;
     methods = ["POST"];
@@ -320,7 +365,6 @@ describe("actual ClawRouter native memory embeddings", () => {
           axis(dimensions),
         ]);
         expect(wires.every((wire) => wire.auth === "Bearer synthetic-router-key")).toBe(true);
-        expect(catalogAuth.every((auth) => auth === "Bearer synthetic-router-key")).toBe(true);
         expect(wires.every((wire) => wire.signingDate === undefined)).toBe(true);
         expect(wires[0]?.path).toBe(route().replaceAll("${model}", encodeURIComponent(model)));
         const first = wires[0]!.body;
@@ -334,13 +378,13 @@ describe("actual ClawRouter native memory embeddings", () => {
           });
           expect(wires.at(-1)?.body).toMatchObject({ input_type: "search_document" });
         }
-        if (model.includes("marengo-embed-2-7")) {
+        if (model.includes("marengo-2-7")) {
           expect(first).toEqual({ inputType: "text", inputText: "query" });
         }
-        if (model.includes("marengo-embed-3-0")) {
+        if (model.includes("marengo-3-0")) {
           expect(first).toEqual({ inputType: "text", text: { inputText: "query" } });
         }
-        if (format.startsWith("google.") || format === "aws_bedrock.invoke") {
+        if (path().includes("${model}")) {
           for (const wire of wires) {
             expect(wire.pathModel).toBe(kind === "manifest" ? model : undefined);
           }
@@ -379,6 +423,10 @@ describe("actual ClawRouter native memory embeddings", () => {
       )?.multimodal?.enabled,
     ).toBe(true);
     routeKind = "manifest";
+    offerOpenAI = true;
+    const plain = await create({ ...options(), dimensions: undefined });
+    expect(await plain.provider!.embed("plain")).toEqual([1, 2]);
+    expect(wires.pop()?.path).toBe("/v1/embeddings");
     const { provider } = await create(options());
     expect(
       await provider!.embed({
@@ -412,14 +460,66 @@ describe("actual ClawRouter native memory embeddings", () => {
     await expect(provider!.embed("revoked")).rejects.toThrow("no eligible");
     expect(wires).toHaveLength(count);
   });
+  it("uses the configured native wire limit to split memory chunks before discovery", async () => {
+    selected = cases[10];
+    const text = "x".repeat(513);
+    const chunk = { text, hash: "source", startLine: 1, endLine: 1 };
+    const { provider } = await create({
+      ...options(),
+      model: "clawrouter/bedrock/cohere.embed-english-v3",
+    });
+    expect(
+      enforceEmbeddingMaxInputTokens(provider!, [chunk]).map((item) => item.text.length),
+    ).toEqual([512, 1]);
+    for (const [model, limit] of [
+      ["google/gemini-embedding-001", 2048],
+      ["bedrock/amazon.titan-embed-text-v1", 8000],
+      ["bedrock/us.twelvelabs.marengo-embed-2-7-v1:0", 512],
+      ["openai/text-embedding-3-small", undefined],
+    ] as const) {
+      expect((await create({ ...options(), model })).provider?.maxInputTokens).toBe(limit);
+    }
+    expect(catalogReads).toBe(0);
+  });
+  it("checks a catalog alias against its freshly admitted native model before dispatch", async () => {
+    selected = cases[4];
+    alias = "team/short";
+    const aliased = (await create(options())).provider!;
+    expect(aliased.maxInputTokens).toBeUndefined();
+    expect(await aliased.embedBatch([])).toEqual([]);
+    expect(catalogReads).toBe(0);
+    await expect(aliased.embed("x".repeat(2049))).rejects.toThrow("input limit");
+    expect(wires).toHaveLength(0);
+    expect(await aliased.embed("short")).toEqual(axis(selected[3]));
+  });
+  it.each(["temporary", "permanent"] as const)(
+    "preserves the native %s quota response",
+    async (kind) => {
+      selected = cases[5];
+      quota = kind;
+      const { provider } = await create(options());
+      await expect(provider!.embed("synthetic")).rejects.toMatchObject(
+        kind === "temporary"
+          ? { status: 429, retryAfterMs: 3000 }
+          : { status: 429, errorCode: "insufficient_quota" },
+      );
+      expect(wires.map((wire) => wire.path)).toEqual([route().replaceAll("${model}", selected[1])]);
+    },
+  );
   it("rejects unqualified options and aborts before native dispatch; dimensions partition indexes", async () => {
-    selected = ["aws-bedrock", "cohere.embed-v4:0", "aws_bedrock.invoke", 256];
+    selected = cases[12];
     const cfg = options();
     expect(adapter().resolveIndexIdentity?.(cfg)).not.toEqual(
       adapter().resolveIndexIdentity?.({ ...cfg, dimensions: 512 }),
     );
-    const { provider } = await create({ ...cfg, dimensions: 384 });
-    await expect(provider!.embed("bad dimension")).rejects.toThrow("dimensions");
+    for (const dimensions of [384, 768]) {
+      const { provider } = await create({ ...cfg, dimensions });
+      await expect(provider!.embed("bad dimension")).rejects.toThrow("dimensions");
+    }
+    offerOpenAI = true;
+    const { provider: mixed } = await create({ ...cfg, dimensions: 384 });
+    await expect(mixed!.embed("bad dimension")).rejects.toThrow("dimensions");
+    offerOpenAI = false;
     const { provider: valid } = await create(cfg);
     await expect(
       valid!.embed({
@@ -534,6 +634,20 @@ describe("actual ClawRouter native memory embeddings", () => {
       ).rejects.toThrow();
       expect(wires).toEqual([]);
       expect(catalogAuth).toEqual([]);
+    });
+    it("denies a Bedrock catalog alias before dispatch", async () => {
+      alias = "team/short";
+      const { provider } = await create(options());
+      await expect(provider!.embed("denied")).rejects.toThrow("no eligible");
+      expect(wires).toEqual([]);
+    });
+    it("does not substitute an OpenAI-format offer for Bedrock", async () => {
+      selected = ["aws-bedrock", "amazon.titan-embed-text-v2:0", "aws_bedrock.invoke", 1024];
+      offerOpenAI = true;
+      const { provider } = await create({ ...options(), dimensions: undefined });
+      expect(await provider!.embed("qualified")).toEqual(axis(1024));
+      expect(wires).toHaveLength(1);
+      expect(wires[0]?.path).toBe(route().replaceAll("${model}", encodeURIComponent(selected[1])));
     });
     it("batches Cohere at 96 and rejects a malformed later vector", async () => {
       const { provider } = await create(options());

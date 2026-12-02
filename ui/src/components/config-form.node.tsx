@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, Match, Show, Switch } from "solid-js";
 import { objectFormOfUnion } from "../lib/config-form-utils.ts";
+import { configSettingId } from "../lib/config-setting-id.ts";
 import { getLocale, t } from "../lib/reactive/i18n.ts";
 import { resolveStructuredDraftInitialValue } from "./config-form-structured-draft.ts";
 import { ConfigStructuredDraft } from "./config-form-structured-draft.tsx";
@@ -8,6 +9,7 @@ import { configLabelInContext } from "./config-form.label-context.ts";
 import { ConfigArray, ConfigObject } from "./config-form.node.collection.tsx";
 import { NumberInput, SelectInput, TextInput } from "./config-form.node.scalar.tsx";
 import {
+  configEnumOptionLabel,
   getSensitiveRenderState,
   jsonValue,
   isAnySchema,
@@ -30,8 +32,22 @@ import {
   resolveConfigFieldMeta,
 } from "./config-form.search.ts";
 import { hintForPath, pathKey, schemaType, type JsonSchema } from "./config-form.shared.ts";
-import { SettingsToggle, SettingsToggleRow } from "./solid/settings-ui.tsx";
+import { Checkbox } from "./solid/checkbox.tsx";
+import { SettingsToggleRow } from "./solid/settings-ui.tsx";
+import { Switch as ToggleSwitch } from "./solid/switch.tsx";
 
+// Past this a segmented control stops fitting the control column at a readable size.
+const SEGMENTED_MAX_OPTIONS = 3;
+const SEGMENTED_MAX_LABEL_CHARS = 12;
+
+function fitsSegmentedControl(options: readonly unknown[]): boolean {
+  return (
+    options.length <= SEGMENTED_MAX_OPTIONS &&
+    options.every(
+      (option) => configEnumOptionLabel(option, options).length <= SEGMENTED_MAX_LABEL_CHARS,
+    )
+  );
+}
 const isConfigObjectValue = (value: unknown) =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -170,12 +186,28 @@ export function ConfigNode(props: { params: ConfigNodeRenderParams }): JSX.Eleme
       !hasConfigSearchCriteria(params().searchCriteria!) ||
       matchesNodeSearch({ ...params(), criteria: params().searchCriteria! }),
   );
-  const initialDraft = createMemo(() => resolveStructuredDraftInitialValue(params()));
+  const draftInputs = createMemo(
+    () => ({
+      schema: params().schema,
+      value: params().value,
+      isRequired: params().isRequired,
+      structuredDraftOwner: params().structuredDraftOwner,
+    }),
+    {
+      equals: (previous, next) =>
+        previous.schema === next.schema &&
+        Object.is(previous.value, next.value) &&
+        previous.isRequired === next.isRequired &&
+        previous.structuredDraftOwner === next.structuredDraftOwner,
+    },
+  );
+  const initialDraft = createMemo(() => resolveStructuredDraftInitialValue(draftInputs()));
   return (
     <Switch>
       <Match when={unsupported()}>
         <FieldRow
           label={meta().label}
+          path={params().path}
           showLabel
           control={undefined}
           unsupported={t("configForm.unsupportedNode")}
@@ -219,6 +251,7 @@ function ResolvedNode(props: {
       fallback={
         <FieldRow
           label={field().label}
+          path={props.params.path}
           showLabel
           control={undefined}
           unsupported={t("configForm.unsupportedType", {
@@ -230,7 +263,12 @@ function ResolvedNode(props: {
     >
       <Match when={props.node.kind === "options"}>
         <Show
-          when={(props.node.options?.length ?? 0) > 5 || props.node.nullable}
+          when={
+            !fitsSegmentedControl(props.node.options ?? []) ||
+            props.node.nullable ||
+            (props.params.schema.default === undefined &&
+              hintForPath(props.params.path, props.params.hints)?.inheritedDefault === true)
+          }
           fallback={
             <FieldRow
               {...field()}
@@ -242,6 +280,9 @@ function ResolvedNode(props: {
                     props.params.value !== undefined
                       ? props.params.value
                       : props.params.schema.default
+                  }
+                  usingDefault={
+                    props.params.value === undefined && props.params.schema.default !== undefined
                   }
                   disabled={props.params.disabled}
                   required={field().required}
@@ -321,6 +362,10 @@ function BooleanNode(props: { params: ConfigNodeRenderParams }): JSX.Element {
     getLocale();
     return resolveConfigFieldMeta(props.params.path, props.params.schema, props.params.hints);
   });
+  const field = createMemo(() => {
+    getLocale();
+    return resolveConfigFieldPresentation(props.params);
+  });
   const checked = () =>
     typeof props.params.value === "boolean"
       ? props.params.value
@@ -341,11 +386,10 @@ function BooleanNode(props: { params: ConfigNodeRenderParams }): JSX.Element {
     <Switch
       fallback={
         <FieldRow
-          label={meta().label}
-          help={meta().help}
+          {...field()}
           showLabel={false}
           control={
-            <SettingsToggle
+            <ToggleSwitch
               checked={checked()}
               disabled={props.params.disabled}
               ariaLabel={meta().label}
@@ -371,9 +415,9 @@ function BooleanNode(props: { params: ConfigNodeRenderParams }): JSX.Element {
           help={meta().help}
           helpContext={props.params.helpContext}
           showLabel={props.params.showLabel ?? true}
+          usingDefault={field().usingDefault}
           control={
-            <input
-              type="checkbox"
+            <Checkbox
               aria-label={meta().label}
               aria-describedby={props.params.descriptionId}
               checked={checked()}
@@ -389,6 +433,7 @@ function BooleanNode(props: { params: ConfigNodeRenderParams }): JSX.Element {
       </Match>
       <Match when={props.params.showLabel !== false}>
         <SettingsToggleRow
+          setting={configSettingId(props.params.path)}
           title={
             <>
               {configLabelInContext(meta().label, props.params.contextLabel)}
@@ -403,6 +448,7 @@ function BooleanNode(props: { params: ConfigNodeRenderParams }): JSX.Element {
               </Show>
             </>
           }
+          controlClass={field().usingDefault ? "cfg-default-control" : undefined}
           ariaLabel={meta().label}
           description={
             copy().summary ? <span class="config-field__summary">{copy().summary}</span> : undefined

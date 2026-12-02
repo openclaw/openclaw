@@ -114,6 +114,15 @@ Register each capability inside `register(api)` alongside your existing
     });
     ```
 
+    Forward the optional synchronous `assertCurrent` callback with the other
+    request callbacks. It checks the caller's current authority, not just the
+    authority held when audio was queued. The WebSocket session helper checks
+    it before opening a connection, sending frames, and graceful finalization.
+    If it throws, the helper discards queued audio and aborts without calling
+    `onClose`. Custom transports must enforce the same checks at their I/O
+    boundaries, including reconnects. Callers that omit the callback retain
+    the existing session behavior.
+
     Batch STT providers that POST multipart audio should use
     `buildAudioTranscriptionFormData(...)` from
     `openclaw/plugin-sdk/provider-http`. The helper normalizes upload
@@ -414,10 +423,12 @@ Register each capability inside `register(api)` alongside your existing
     separate lifecycle operations.
 
     Gateway-relay clients express this choice with `talk.session.close`'s
-    optional `disposition`: `"detach"` preserves accepted agent work when
-    the client fails, while `"abort"` (or omission) cancels it on Stop. Check
-    the `talk-session-close-disposition` capability before sending the field.
-    On failure, the original agent answers remain visible alongside any recorded
+    optional `disposition`: `"detach"` (the default) preserves accepted agent
+    work when a transport closes, drops, or expires, while explicit `"abort"`
+    cancels it. Check the `talk-session-close-disposition` capability before
+    sending the field; older Gateways reject unknown fields and retain their
+    legacy aborting close when omitted.
+    On detachment, the original agent answers remain visible alongside any recorded
     speech; speech alone cannot prove which overlapping consults were delivered.
     Answers finishing after detachment are visible when first recorded. Already-hidden
     answers receive a new visible transcript entry, excluded from model context;

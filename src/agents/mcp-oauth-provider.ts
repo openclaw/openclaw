@@ -62,7 +62,8 @@ function resolveOAuthRedirectUrl(config: McpOAuthConfig, store: McpOAuthStore = 
   );
 }
 
-function hasRegisteredOAuthRedirect(redirectUris: string[], redirectUrl: string): boolean {
+/** Whether a dynamically registered client accepts this redirect (RFC 8252 loopback ports). */
+export function hasRegisteredOAuthRedirect(redirectUris: string[], redirectUrl: string): boolean {
   if (redirectUris.includes(redirectUrl)) {
     return true;
   }
@@ -241,7 +242,11 @@ export async function createMcpOAuthClientProvider(params: {
         if (params.allowAuthorizationRedirect) {
           return undefined;
         }
-        throw new Error("MCP OAuth refresh outcome is uncertain; sign in again.");
+        throw mcpOAuthAuthorizationRequiredError(
+          params.identity,
+          storeContext.admission,
+          "uncertainRefresh",
+        );
       }
       return canReuseStoredTokens(store) ? store.tokens : undefined;
     },
