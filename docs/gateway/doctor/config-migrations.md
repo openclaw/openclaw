@@ -16,6 +16,16 @@ Doctor's interactive, health, or plugin-install flow. Repairs use the normal bac
 and write flow. Inputs retained for a deferred plugin migration remain untouched
 until their owner can migrate them.
 
+Startup preserves an unconfigured implicit primary for a config stamped
+`2026.11.6` or earlier. For an unstamped config, it requires the existing shared
+database's primary `schema_meta.app_version` to name such a release, read before
+schema admission updates that version. Missing or newer evidence leaves the
+model unset, including after a fresh install restarts. The migration notice names
+the preserved model, the previous state writer, and how to change the model.
+A read-only config gets a warning instead. `openclaw doctor --fix` keeps its wider
+rule for unstamped configs. Ordinary config saves retain their own utility-model
+separation migration; this startup rule does not change that writer behavior.
+
 After a clean pass, startup records the loaded build in shared machine state.
 Ordinary restarts of that build skip migration planning. If a migration throws,
 its artifact stays unchanged, startup reports its name and `openclaw doctor --fix`,

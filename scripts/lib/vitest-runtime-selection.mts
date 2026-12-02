@@ -43,6 +43,7 @@ const runtimeOnlyUnitFiles = new Set([
   "src/auto-reply/reply/dispatch-from-config.test.ts",
   "src/auto-reply/reply/followup-runner.test.ts",
   "src/auto-reply/reply/groups.test.ts",
+  "src/commands/agent.test.ts",
   "src/commands/doctor-config-preflight.container-upgrade.test.ts",
   "src/commands/doctor-maintenance.schema-preflight.test.ts",
   "src/commands/doctor-maintenance.stopped-systemd.test.ts",

@@ -349,14 +349,20 @@ export async function inspectPostgresUpgrade(
     const { store: family, version, minReader } = await readPostgresStoreMetadata(client, anchor);
     const retainedAgentIds: string[] = [];
     const registeredAgentDatabases: { agentId: string; path: string }[] = [];
+    let appVersion: string | undefined;
     if (family === "state") {
-      const present = await client.query(
-        "SELECT to_regclass($1) IS NOT NULL AS present, to_regclass($2) IS NOT NULL AS registered",
+      const present = await client.query<{
+        present: boolean;
+        registered: boolean;
+        app_version: string | null;
+      }>(
+        `SELECT to_regclass($1) IS NOT NULL AS present, to_regclass($2) IS NOT NULL AS registered, (SELECT app_version FROM ${quote(anchor.namespace)}.schema_meta WHERE meta_key = 'primary') AS app_version`,
         [
           `${quote(anchor.namespace)}.agent_deletion_journal`,
           `${quote(anchor.namespace)}.agent_databases`,
         ],
       );
+      appVersion = present.rows[0]?.app_version ?? undefined;
       if (present.rows[0]?.present) {
         const retained = await client.query<{ agent_id: string }>(
           `SELECT agent_id FROM ${quote(anchor.namespace)}.agent_deletion_journal WHERE cleanup_completed = 1 AND delete_files = 0`,
@@ -372,7 +378,7 @@ export async function inspectPostgresUpgrade(
         );
       }
     }
-    return { version, minReader, retainedAgentIds, registeredAgentDatabases };
+    return { version, minReader, appVersion, retainedAgentIds, registeredAgentDatabases };
   });
 }
 

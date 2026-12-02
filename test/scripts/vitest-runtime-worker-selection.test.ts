@@ -30,6 +30,7 @@ const recapFreshness = "src/gateway/session-activity-summaries.freshness.test.ts
 const statusText = "src/status/status-text.test.ts";
 const updateFailure = "src/update/prepare-failure.test.ts";
 const pluginUpdate = "src/plugins/update.test.ts";
+const agentCommand = "src/commands/agent.test.ts";
 const pluginVersionDrift =
   "src/commands/doctor/shared/missing-configured-plugin-install.version-drift.test.ts";
 const unitSrc = "test/vitest/vitest.unit-src.config.ts";
@@ -180,6 +181,13 @@ it.each([
     name: "mixed Gateway lifecycle",
     config: gatewayServer,
     files: [...gatewayLifecycle, "src/gateway/unknown.test.ts"],
+    runtime: false,
+  },
+  { name: "agent command", config: commands, files: [agentCommand], runtime: true },
+  {
+    name: "mixed agent commands",
+    config: commands,
+    files: [agentCommand, "src/commands/unknown.test.ts"],
     runtime: false,
   },
   { name: "Doctor commands", config: commands, files: doctorCommandFiles, runtime: true },
@@ -398,6 +406,7 @@ it.each([
   },
   { name: "plugin updates", targets: [pluginUpdate], config: "test/vitest/vitest.infra.config.ts" },
   { name: "plugin version drift", targets: [pluginVersionDrift], config: commands },
+  { name: "agent command", targets: [agentCommand], config: commands },
   { name: "GitHub publication target", targets: [githubReadTarget], config: gatewayAggregate },
   { name: "stream approval", targets: [streamApproval], config: gatewayAggregate },
   { name: "recap freshness", targets: [recapFreshness], config: gatewayDatabase },
@@ -444,6 +453,9 @@ it.each([
   { targets: [prProvision], extraArgs: false, preset: "runtime" },
   { targets: [prProvision, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [prProvision], extraArgs: true, preset: "full" },
+  { targets: [agentCommand], extraArgs: false, preset: "runtime" },
+  { targets: [agentCommand, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [agentCommand], extraArgs: true, preset: "full" },
   { targets: [updateFailure], extraArgs: false, preset: "runtime" },
   { targets: [updateFailure, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [updateFailure], extraArgs: true, preset: "full" },

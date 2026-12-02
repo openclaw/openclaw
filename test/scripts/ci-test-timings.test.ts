@@ -1416,7 +1416,7 @@ describe("CI timing sampler provenance", () => {
     },
   );
 
-  it("samples exact split extension job names across retry attempts", () => {
+  it("samples exact split extension job names across retry attempts", async () => {
     const log = (runtime: string) =>
       [
         "2026-08-27T23:00:00Z OPENCLAW_CI_TEST_RUNTIME_POLICY: dual-all",
@@ -1442,7 +1442,18 @@ describe("CI timing sampler provenance", () => {
       ]),
       baseline: compactBaseline({ "dual-all:split-extension": 100 }),
     });
-    invoke(fixture);
+    const collected = invoke(fixture, false, 2, [], "capture");
+    const rows = collected.stdout.split("\n").filter((line) => line.startsWith("| main |"));
+    expect(rows).toEqual(
+      [1, 2].map(
+        (id) =>
+          `| main | ${id} | 1-2 | ${"a".repeat(40)} | 2026-08-27T22:00:00Z | success | blacksmith | 2 |`,
+      ),
+    );
+    expect(
+      (await fixture.readCapture()).runs.map((run) => run.logs.map(({ text }) => text)),
+    ).toEqual([1, 2].map(() => [`${log("node")}\n`, `${log("bun")}\n`]));
+    invoke(fixture, false, 2, [], "replay");
     expect(readTimings(fixture).compactGroupSeconds.blacksmith).toEqual({
       "dual-all:split-extension": 100,
       "split-extension": 40,
