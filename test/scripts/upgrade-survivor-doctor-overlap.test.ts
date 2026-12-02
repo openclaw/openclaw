@@ -49,6 +49,9 @@ describe("survivor independent Doctor lifetime", () => {
       const proof = path.join(root, "proof", "doctor.mjs");
       mkdirSync(path.dirname(proof));
       const owner = pathToFileURL(path.resolve("scripts/lib/managed-child-process.mts")).href;
+      const diagnostics = pathToFileURL(
+        path.resolve("scripts/e2e/lib/upgrade-survivor/diagnostics.mjs"),
+      ).href;
       writeFileSync(
         proof,
         `
@@ -57,7 +60,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runManagedCommand, terminateManagedChild } from ${JSON.stringify(owner)};
+import { recordFormerlyBundledDoctorLogs } from ${JSON.stringify(diagnostics)};
 const proofRoot = ${JSON.stringify(root)};
+const artifactRoot = path.join(proofRoot, "artifacts");
+const proofArtifacts = proofRoot;
+fs.mkdirSync(artifactRoot);
 const portFile = path.join(proofRoot, "port");
 const registryLogPath = path.join(proofRoot, "registry.log");
 const registryLog = fs.openSync(registryLogPath, "w");
