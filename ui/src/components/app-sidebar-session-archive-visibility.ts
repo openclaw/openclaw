@@ -40,7 +40,7 @@ export function projectSidebarAgentVisibility(
   });
 }
 
-export function projectSidebarArchiveVisibility(input: {
+function projectSidebarArchiveVisibility(input: {
   sessionData: Pick<
     SessionDataOwner,
     | "childSessionRowsByParent"

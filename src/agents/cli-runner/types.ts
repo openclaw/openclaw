@@ -237,6 +237,10 @@ export type PreparedCliRunContext = {
   cwd?: string;
   backendResolved: ResolvedCliBackend;
   hostOwnedTools?: readonly string[];
+  mcpSkillReadContext?: Pick<
+    import("../agent-tools.before-tool-call.types.js").HookContext,
+    "skillsSnapshot" | "skillUsagePaths"
+  >;
   /** Host-minted memory audience for this turn's hooks; its leases release with run cleanup. */
   memoryAudience?: MemoryAudience;
   preparedBackend: CliPreparedBackend;

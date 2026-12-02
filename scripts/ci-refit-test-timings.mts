@@ -8,7 +8,8 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 import { isRetryableGhJsonErrorMessage } from "./ci-run-timings.mjs";
 import {
-  timingCaptureSchema,
+  readTimingCapture,
+  writeTimingCapture,
   timingRunSchema,
   type CapturedTimingRun,
   type TimingSource,
@@ -96,9 +97,7 @@ async function main() {
       "Use --capture or --replay separately; capture must not overwrite --out or use --dry-run.",
     );
   }
-  const capture = values.replay
-    ? timingCaptureSchema.parse(JSON.parse(readFileSync(values.replay, "utf8")))
-    : undefined;
+  const capture = values.replay ? await readTimingCapture(values.replay) : undefined;
   const seedTooling = capture?.seedTooling ?? toolingRunIds.length > 0;
   const repo = z
     .string()
@@ -366,21 +365,27 @@ async function main() {
           : "workflow_dispatch";
     const completedRuns =
       source === "main" || source === "packed-release" || source === "pull-request";
-    const pageSchema = z.object({
-      total_count: z.number().int().nonnegative(),
-      workflow_runs: z.array(
-        runSchema.extend({
-          conclusion: completedRuns ? z.string().nullable() : z.literal("success"),
-          // PR measurements retain their merge-ref provenance and partial inventory.
-          // Their workflow/job head_sha identifies the PR head, not that merge.
-          // A release dispatch can check out target_ref; scheduled CI binds main.
-          event: z.literal(event),
-          head_branch: source === "main" ? z.literal("main") : z.string().min(1),
-        }),
-      ),
-    });
-    // Cancelled main and PR runs must not exhaust pagination before usable runs.
-    const pageSize = source === "main" || source === "pull-request" ? 100 : Math.min(count, 100);
+    const pageSize = 100;
+    const pageSchema = z
+      .object({
+        total_count: z.number().int().nonnegative(),
+        workflow_runs: z
+          .array(
+            runSchema.extend({
+              conclusion: completedRuns ? z.string().nullable() : z.literal("success"),
+              // PR measurements retain their merge-ref provenance and partial inventory.
+              // Their workflow/job head_sha identifies the PR head, not that merge.
+              // A release dispatch can check out target_ref; scheduled CI binds main.
+              event: z.literal(event),
+              head_branch: source === "main" ? z.literal("main") : z.string().min(1),
+            }),
+          )
+          .max(pageSize, "Run page exceeds requested size"),
+      })
+      .refine(
+        (page) => page.workflow_runs.length <= page.total_count,
+        "Run page exceeds reported total",
+      );
     const query = new URLSearchParams({
       ...(source === "main" ? { branch: "main" } : {}),
       event,
@@ -391,6 +396,7 @@ async function main() {
     const listed = new Set<number>();
     let listedRows = 0;
     let sampled = 0;
+    let expectedTotal: number | undefined;
     // GitHub caps filtered searches at 1,000 results, even when total_count is larger.
     const maxPages = Math.min(25, Math.ceil(1000 / pageSize));
     for (let page = 1; page <= maxPages; page += 1) {
@@ -402,6 +408,8 @@ async function main() {
           ]),
         ),
       );
+      // Conclusions can change while job logs download; later totals must not extend this sample.
+      expectedTotal ??= payload.total_count;
       listedRows += payload.workflow_runs.length;
       if (listedRows > 1000) {
         throw new Error(`Run pagination limit reached for ${workflow}; reduce --runs`);
@@ -460,10 +468,10 @@ async function main() {
           }
         }
       }
-      if (listed.size === payload.total_count) {
+      if (listed.size >= expectedTotal) {
         return;
       }
-      if (listed.size > payload.total_count || payload.workflow_runs.length === 0) {
+      if (payload.workflow_runs.length === 0) {
         throw new Error(`Run pagination incomplete for ${workflow}`);
       }
     }
@@ -512,7 +520,15 @@ async function main() {
     await sampleWorkflow("ci.yml", "pull-request");
   }
   if (values.capture) {
-    const complete = timingCaptureSchema.parse({
+    const logCount = runs.reduce((total, run) => total + run.logs.length, 0);
+    const logCodeUnits = runs.reduce(
+      (total, run) => run.logs.reduce((sum, log) => sum + log.text.length, total),
+      0,
+    );
+    console.error(
+      `[ci-timings] writing capture: ${runs.length} cohorts, ${logCount} logs, ${logCodeUnits} log code units`,
+    );
+    writeTimingCapture(values.capture, {
       version: 1,
       complete: true,
       repository: repo,
@@ -522,8 +538,6 @@ async function main() {
       seedTooling,
       runs,
     });
-    mkdirSync(path.dirname(values.capture), { recursive: true });
-    writeFileSync(values.capture, JSON.stringify(complete));
     console.log(`Captured ${runs.length} timing cohorts; no timing file written.`);
     return;
   }
