@@ -6,7 +6,7 @@ extension OpenClawSnapshotUITests {
         initialDestination: "sessions",
         name: "session-families")
 
-    private static let sessionFamiliesArguments = ["--openclaw-session-families-fixture"]
+    private static let sessionFamiliesArguments = ["--openclaw-session-families-fixture", "--openclaw-reset-onboarding"]
 
     private static func familyKey(_ key: String) -> String {
         "agent:main:family-\(key)"

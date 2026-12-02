@@ -111,23 +111,6 @@ struct SessionFamilyDisclosure: View {
     }
 }
 
-/// The thin line that runs down the left of a parent's children, so they read as one family.
-struct SessionFamilyGuide: View {
-    /// From the row's leading edge to the line's center.
-    let offset: CGFloat
-
-    var body: some View {
-        Rectangle()
-            .fill(OpenClawSidebarPalette.hairline)
-            .frame(width: 1)
-            .frame(maxHeight: .infinity)
-            .padding(.leading, self.offset - 0.5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityHidden(true)
-            .allowsHitTesting(false)
-    }
-}
-
 /// "Show N more" under a parent's last visible child.
 struct SessionFamilyShowMoreButton: View {
     let hiddenCount: Int
