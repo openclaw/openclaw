@@ -355,12 +355,21 @@ struct ChatMarkdownRenderer: View {
         _ prose: ChatMarkdownProse, index: Int, fileLabels: [String: String]?, font: Font) -> some View
     {
         if let reveal = self.reveal, reveal.blockIndex == index {
-            // Only this paragraph changes between displayed updates of the message.
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
-                prose.revealedText(
-                    frame: revealedOpacities(state: reveal.state, now: timeline.date.timeIntervalSinceReferenceDate),
-                    textColor: self.textColor)
+            #if os(iOS)
+            if #available(iOS 18.0, *), prose.supportsDrawnReveal {
+                // The attributed text changes with a displayed append, not with the animation clock.
+                let text = prose.revealLayoutText()
+                TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+                    text.textRenderer(ChatStreamingTailRenderer(frame: revealedOpacities(
+                        state: reveal.state,
+                        now: timeline.date.timeIntervalSinceReferenceDate)))
+                }
+            } else {
+                self.attributedReveal(prose, state: reveal.state)
             }
+            #else
+            self.attributedReveal(prose, state: reveal.state)
+            #endif
         } else {
             prose.renderedText(
                 fontSize: self.inlineMathFontSize,
@@ -369,6 +378,14 @@ struct ChatMarkdownRenderer: View {
                 textColor: self.textColor,
                 colorScheme: self.colorScheme,
                 fileLabels: fileLabels)
+        }
+    }
+
+    private func attributedReveal(_ prose: ChatMarkdownProse, state: ChatStreamingRevealState) -> some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+            prose.revealedText(
+                frame: revealedOpacities(state: state, now: timeline.date.timeIntervalSinceReferenceDate),
+                textColor: self.textColor)
         }
     }
 
@@ -758,6 +775,25 @@ struct ChatMarkdownProse {
         }
     }
 
+    var supportsDrawnReveal: Bool {
+        // The attributed reveal overrides the ink of fading words. Drawing opacity alone
+        // cannot reproduce that override for an explicitly colored word or a tinted link.
+        !self.attributed.runs.contains { $0.link != nil } && !self.tail.contains { piece in
+            piece.wordRange != nil && piece.attributed.runs.contains { $0.foregroundColor != nil }
+        }
+    }
+
+    #if os(iOS)
+    @available(iOS 18.0, *)
+    func revealLayoutText() -> SwiftUI.Text {
+        self.tail.reduce(SwiftUI.Text(self.prefix)) { text, piece in
+            let part = SwiftUI.Text(piece.attributed)
+            guard let range = piece.wordRange else { return text + part }
+            return text + part.customAttribute(ChatStreamingTailWord(range: range))
+        }
+    }
+    #endif
+
     func revealedText(frame: ChatStreamingRevealFrame, textColor: Color) -> SwiftUI.Text {
         self.tail.reduce(SwiftUI.Text(self.prefix)) { text, piece in
             var attributed = piece.attributed
@@ -934,6 +970,41 @@ struct ChatMarkdownProse {
         return AttributedString(attributed[lower..<upper])
     }
 }
+
+#if os(iOS)
+@available(iOS 18.0, *)
+private struct ChatStreamingTailWord: TextAttribute {
+    let range: Range<Int>
+}
+
+@available(iOS 18.0, *)
+private struct ChatStreamingTailRenderer: TextRenderer {
+    let frame: ChatStreamingRevealFrame
+
+    func draw(layout: SwiftUI.Text.Layout, in context: inout GraphicsContext) {
+        func fade(for run: SwiftUI.Text.Layout.Run) -> Double? {
+            guard let word = run[ChatStreamingTailWord.self] else { return nil }
+            return self.frame.fading.first { $0.characterRange == word.range }?.opacity
+        }
+        for line in layout {
+            guard line.contains(where: { fade(for: $0) != nil }) else {
+                context.draw(line)
+                continue
+            }
+            for run in line {
+                if let opacity = fade(for: run) {
+                    guard opacity > 0 else { continue }
+                    var faded = context
+                    faded.opacity *= opacity
+                    faded.draw(run)
+                } else {
+                    context.draw(run)
+                }
+            }
+        }
+    }
+}
+#endif
 
 private struct ChatInlineMathAccessibilityModifier: ViewModifier {
     let label: String?
