@@ -26,6 +26,9 @@ it.each(["push", "main", "full"] as const)("bounds hosted groups (%s)", (mode) =
   const full = mode === "full";
   vi.stubEnv("CI", "true");
   vi.stubEnv("OPENCLAW_CI_TEST_TIMINGS", "1");
+  // Preflight plans before assigning a runtime to each shard. An enclosing
+  // dual-runtime job must not switch this fixture to runtime-specific weights.
+  vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME", undefined);
   vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME_POLICY", full ? "dual-all" : "bun-all");
   const selectedOptions = full
     ? {
