@@ -493,24 +493,27 @@ export function createCliEventHandlers(params: {
       progressText: visibleText,
     }));
   };
-  const emitCliAssistantDelta = ({ text, delta }: CliStreamingDelta) => {
+  const emitCliAssistantDelta = ({ text, delta, replace }: CliStreamingDelta) => {
     if (params.toolTracking.shouldSuppressAssistantOutput()) {
       return;
     }
-    if (text || delta) {
+    if (!replace && (text || delta)) {
       runParams.diagnosticOwner?.watchdogAttempt?.progress("semantic", "cli:assistant");
       observedCliActivity = true;
       signalExecutionPhase("assistant_output_started");
     }
     const candidate = text.trimStart().toUpperCase();
     const stripped = stripMixedSilentReplyTokens(text);
-    if (
+    const hidden =
       stripped === null &&
-      (SILENT_REPLY_TOKEN.startsWith(candidate) || isSilentReplyText(candidate))
-    ) {
+      (SILENT_REPLY_TOKEN.startsWith(candidate) || isSilentReplyText(candidate));
+    if (hidden && !replace) {
       return;
     }
-    const sourceText = stripped ?? text;
+    const sourceText = hidden ? "" : (stripped ?? text);
+    if (replace && sourceText === assistantVisibleText) {
+      return;
+    }
     const sourceDelta = sourceText.startsWith(assistantVisibleText)
       ? sourceText.slice(assistantVisibleText.length)
       : sourceText;
@@ -522,10 +525,10 @@ export function createCliEventHandlers(params: {
     emitLiveEvent("assistant", () => ({
       itemId: cliAssistantItemId(runParams.runId),
       text: preparedText,
-      delta: applyPluginTextReplacements(
-        sourceDelta,
-        context.backendResolved.textTransforms?.output,
-      ),
+      delta: replace
+        ? ""
+        : applyPluginTextReplacements(sourceDelta, context.backendResolved.textTransforms?.output),
+      ...(replace ? { replace } : {}),
     }));
   };
   const emitCliCompletedReply = (text: string, assistantMessageIndex: number) => {
