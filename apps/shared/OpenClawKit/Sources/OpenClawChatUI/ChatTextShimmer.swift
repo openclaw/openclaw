@@ -24,6 +24,7 @@ struct ChatTextShimmer: ViewModifier {
             content.foregroundStyle(.clear)
                 .overlay {
                     ChatShimmerSweep(base: self.base, highlight: self.highlight)
+                        .flipsForRightToLeftLayoutDirection(true)
                         .mask(content.foregroundStyle(.white))
                         .accessibilityHidden(true)
                         .allowsHitTesting(false)
