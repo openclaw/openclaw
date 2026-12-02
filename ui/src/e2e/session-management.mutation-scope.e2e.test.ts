@@ -181,7 +181,8 @@ suite.define(() => {
             await selectResearchAgent();
           }
           await ui.visible(rowFor(researchRows[1]!.key));
-          const loadMore = ui.button(sidebar, "Load more sessions");
+          const research = sidebar.locator('[data-session-section="ungrouped"]');
+          const loadMore = ui.button(research, "Show more");
           await ui.visible(loadMore);
 
           const listsBefore = await countLists({
@@ -268,10 +269,7 @@ suite.define(() => {
             const refresh = await waitForList(refreshMatch, readsBeforeInvalidation);
             expect(refresh.params).not.toHaveProperty("offset");
             expect(refresh.params).toMatchObject({ limit: retainedLimit + 1 });
-            await ui.expectCount(
-              sidebar.locator('.sidebar-session-pagination--roster > button[aria-busy="true"]'),
-              0,
-            );
+            await ui.expectCount(ui.button(research, "Cancel"), 0);
           }
           await ui.visible(rowFor(researchRows[2]!.key));
           await ui.visible(rowFor(olderRow.key));

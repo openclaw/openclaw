@@ -1840,7 +1840,8 @@ div.shell.shell--onboarding {
   padding: 0 10px 10px calc(var(--sidebar-text-offset) + var(--sidebar-session-row-inset));
 }
 
-.sidebar-session-pagination__button {
+.sidebar-session-pagination__button,
+.sidebar-session-pagination__status {
   display: inline-flex;
   align-items: center;
   gap: 6px;

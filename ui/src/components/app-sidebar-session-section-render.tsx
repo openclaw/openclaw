@@ -1,4 +1,4 @@
-import { createMemo, For, lazy, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, For, lazy, onSettled, Show } from "solid-js";
 import { presenceUserKey } from "../../../src/shared/presence-user.ts";
 import { pathForRoute } from "../app-route-paths.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
@@ -218,13 +218,36 @@ export function renderSessionSection(params: {
     ) : undefined,
   );
   let personHeader: HTMLElement | undefined;
+  let root!: HTMLDivElement;
+  let focused: Element | null = null;
+  let neighbor: Element | null = null;
+  // A read can remove the focused Show more, or this whole emptied group: move
+  // focus to this group's heading, a neighbor's, or the session toolbar.
+  const keepFocus = () => {
+    queueMicrotask(() => {
+      const active = document.activeElement;
+      if (!focused || focused.isConnected || (active && active !== document.body)) {
+        return;
+      }
+      focused = null;
+      const heading = [root, neighbor]
+        .find((element) => element?.isConnected)
+        ?.querySelector<HTMLElement>(".sidebar-session-group-toggle");
+      (heading ?? document.querySelector<HTMLElement>(".sidebar-session-toolbar__button"))?.focus({
+        preventScroll: true,
+      });
+    });
+  };
+  createEffect(() => section(), keepFocus);
   onSettled(() => () => {
+    keepFocus();
     if (host().presencePeople?.get(section().id) === personHeader) {
       host().presencePeople?.delete(section().id);
     }
   });
   return (
     <div
+      ref={(element) => (root = element)}
       class={[
         "sidebar-recent-sessions__group",
         `sidebar-recent-sessions__group--zone-${zone()}`,
@@ -247,6 +270,14 @@ export function renderSessionSection(params: {
       ]}
       data-session-section={section().id}
       data-zone={zone()}
+      onFocusIn={(event) => {
+        focused =
+          event.target instanceof Element &&
+          event.target.matches(".sidebar-session-pagination__button")
+            ? event.target
+            : null;
+        neighbor = root.nextElementSibling ?? root.previousElementSibling;
+      }}
       onDragOver={sectionDrag}
       onDragLeave={(event) => host().sessionOrganizer.sectionDragLeave(event, section().id)}
       onDrop={sectionDrag}
@@ -424,11 +455,13 @@ export function renderSessionSection(params: {
           <Show
             when={
               section().visibleRowCount < section().totalRowCount ||
-              section().visibleRowCount > section().collapsedVisibleRowCount
+              section().visibleRowCount > section().collapsedVisibleRowCount ||
+              section().searchable ||
+              section().paging !== undefined
             }
           >
             <SidebarViewBoundary fallback={false}>
-              <SessionPagination host={host()} section={section()} />
+              <SessionPagination host={host()} section={section()} label={label()} />
             </SidebarViewBoundary>
           </Show>
         </>

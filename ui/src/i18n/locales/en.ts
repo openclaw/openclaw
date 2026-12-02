@@ -1885,6 +1885,9 @@ const startupEnglish = {
     voice: {},
     selectors: {
       loadMoreSessions: "Show more",
+      searchingSessions: "Looking for more…",
+      noMoreSessions: "No more sessions",
+      loadMoreSessionsFailed: "Couldn't load more sessions",
       loadMoreRosterSessions: "Load more sessions",
       model: "Chat model",
       modelLocked: "Locked",

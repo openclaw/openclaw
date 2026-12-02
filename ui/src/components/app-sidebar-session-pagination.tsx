@@ -1,18 +1,17 @@
-import { createMemo, onSettled, useContext } from "solid-js";
+import { createMemo, onSettled, Show, useContext } from "solid-js";
 import { t } from "../lib/reactive/i18n.ts";
 import type {
   RenderableSessionSection,
   SidebarSessionListHost,
 } from "./app-sidebar-session-render-types.ts";
-import { SIDEBAR_SESSION_PAGE_SIZE } from "./app-sidebar-session-types.ts";
 import { SidebarScrollContext } from "./sidebar-context-controller.ts";
 
-/** Section paging only reveals rows the roster already holds. Fetching the next
- *  roster page is a list-level action because it feeds every section at once --
- *  bolting it to one section left the others unable to recover missing rows. */
+/** Show more first reveals rows the roster already holds. A grouped section then
+ *  reads older roster pages for itself; the flat list loads pages list-wide. */
 export default function SessionPagination(params: {
   host: SidebarSessionListHost;
   section: RenderableSessionSection;
+  label: string;
 }) {
   const host = createMemo(() => params.host),
     section = createMemo(() => params.section);
@@ -20,8 +19,18 @@ export default function SessionPagination(params: {
   const canShowLess = createMemo(
     () => section().visibleRowCount > section().collapsedVisibleRowCount,
   );
-  const showMore = () =>
-    host().setVisibleSessionLimit(section().id, section().visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
+  const paging = createMemo(() => section().paging);
+  // One button serves Show more, Cancel and Retry, so keyboard focus survives a read.
+  const action = createMemo(() =>
+    t(
+      paging() === "loading"
+        ? "common.cancel"
+        : paging() === "failed"
+          ? "common.retry"
+          : "chat.selectors.loadMoreSessions",
+    ),
+  );
+  const showMore = () => host().showMoreSidebarSessions(section());
   const scroll = useContext(SidebarScrollContext);
   let end: HTMLDivElement;
   const onScroll = (delta: number) => {
@@ -47,17 +56,40 @@ export default function SessionPagination(params: {
   };
   onSettled(() => scroll?.subscribeScroll(onScroll));
   return (
-    <div ref={(element) => (end = element)} class="sidebar-session-pagination">
-      {canShowMore() ? (
+    <div
+      ref={(element) => (end = element)}
+      class="sidebar-session-pagination"
+      role={section().renderHeader ? "group" : undefined}
+      aria-label={section().renderHeader ? params.label : undefined}
+    >
+      <Show when={paging() && (paging() !== "exhausted" || !canShowMore())}>
+        <span class="sidebar-session-pagination__status" role="status">
+          {paging() === "loading" ? (
+            <span class="session-run-spinner" aria-hidden="true" />
+          ) : undefined}
+          {t(
+            paging() === "loading"
+              ? "chat.selectors.searchingSessions"
+              : paging() === "failed"
+                ? "chat.selectors.loadMoreSessionsFailed"
+                : "chat.selectors.noMoreSessions",
+          )}
+        </span>
+      </Show>
+      <Show
+        when={
+          paging() === "loading" || paging() === "failed" || canShowMore() || section().searchable
+        }
+      >
         <button
           type="button"
           class="sidebar-session-pagination__button"
-          aria-label={t("chat.selectors.loadMoreSessions")}
+          aria-label={action()}
           onClick={showMore}
         >
-          {t("chat.selectors.loadMoreSessions")}
+          {action()}
         </button>
-      ) : undefined}
+      </Show>
       {canShowLess() ? (
         <button
           type="button"

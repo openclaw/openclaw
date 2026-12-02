@@ -162,6 +162,7 @@ export function memoizedSidebarSections(
       host.sessionData.visibleSessionLimits,
       host.sidebarEntries,
       host.sessionOwnerFilterId,
+      host.sessionData.sessionsResult?.hasMore,
       host.gatewayPinTime,
       context?.gateway.snapshot.phase,
       context?.gateway.snapshot.client,
@@ -218,6 +219,8 @@ export function memoizedSidebarSections(
           : host.sessionInvolvingMeFilterActive
             ? "involvingMe"
             : null,
+        ownerFilterId: host.sessionOwnerFilterId,
+        rosterHasMore: host.sessionData.sessionsResult?.hasMore === true,
         visibleSessionLimits: roster ? rosterLimits : host.sessionData.visibleSessionLimits,
         sortMode: host.effectiveSessionSortMode(),
         statusFilter: host.sessionsStatusFilter,

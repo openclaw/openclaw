@@ -147,7 +147,7 @@ export function renderSessionList(params: {
       {renderSessionListBody(params)}
       <RosterLoadMore
         host={host()}
-        hasMore={params.nativeSessionsHaveMore}
+        hasMore={params.nativeSessionsHaveMore && host().effectiveSessionsGrouping() === "none"}
         loading={params.nativeSessionsLoading}
       />
       {renderPersonalSessionEmpty(

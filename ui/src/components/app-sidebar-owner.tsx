@@ -26,7 +26,10 @@ import "../styles/sidebar-agent-roster.css";
 import { renderSessionListToolbar } from "./app-sidebar-session-filter-summary.tsx";
 import { renderSessionList as SessionList } from "./app-sidebar-session-list-render.tsx";
 import { AppSidebarSessionNavigationElement } from "./app-sidebar-session-navigation.ts";
-import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
+import type {
+  RenderableSessionSection,
+  SessionListHost,
+} from "./app-sidebar-session-render-types.ts";
 import {
   loadStoredSidebarCatalogGrouping,
   SIDEBAR_SESSION_PAGE_SIZE,
@@ -375,7 +378,42 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     );
   }
 
-  async loadMoreSidebarSessions(): Promise<void> {
+  /** Show more reveals loaded rows, then reads older pages; while reading it cancels. */
+  showMoreSidebarSessions(section: RenderableSessionSection): void {
+    if (section.paging === "loading") {
+      this.sessionProjection.pages.set(section.id);
+      this.invalidate();
+      return;
+    }
+    this.setVisibleSessionLimit(section.id, section.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
+    if (section.searchable && section.visibleRowCount >= section.totalRowCount) {
+      void this.loadMoreSidebarSessions(section.id);
+    } else {
+      this.sessionProjection.pages.reveal(section.id);
+    }
+  }
+
+  private loadingMoreSessions = false;
+
+  async loadMoreSidebarSessions(sectionId?: string): Promise<void> {
+    if (sectionId) {
+      this.sessionProjection.pages.set(sectionId, "loading");
+      this.invalidate();
+    }
+    // One read at a time: a group that asks meanwhile joins the running read.
+    if (this.loadingMoreSessions) {
+      return;
+    }
+    this.loadingMoreSessions = true;
+    const outcome = await this.readSidebarPages().finally(() => {
+      this.loadingMoreSessions = false;
+    });
+    this.sessionProjection.pages.finish(outcome);
+    this.invalidate();
+  }
+
+  /** A grouped section reads until it gains a row; the flat list until any row does. */
+  private async readSidebarPages(): Promise<"failed" | "exhausted" | undefined> {
     if (this.sessionData.sessionsLoading) {
       return;
     }
@@ -395,6 +433,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     for (;;) {
       const previous = this.sessionData.sessionsResult;
       const offset = previous?.nextOffset ?? previous?.sessions.length;
+      const known = new Set(previous?.sessions.map(({ key }) => key));
       await this.sessionData.loadMoreSidebarSessions();
       if (
         this.context.sessions !== sessions ||
@@ -406,11 +445,32 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
         return;
       }
       const result = this.sessionData.sessionsResult;
-      if (
-        !result?.hasMore ||
-        (result.nextOffset ?? result.sessions.length) === offset ||
-        readRows().some((row) => !previousKeys.has(row.key))
-      ) {
+      const stalled = (result?.nextOffset ?? result?.sessions.length) === offset;
+      if (grouping !== "none") {
+        this.sessionProjection.pages.hold(
+          (result?.sessions ?? []).flatMap(({ key }) => (known.has(key) ? [] : [key])),
+        );
+        for (const section of this.zonedVisibleSections(readRows()).sections) {
+          if (
+            section.paging === "loading" &&
+            section.rows.some((row) => !previousKeys.has(row.key))
+          ) {
+            this.sessionProjection.pages.set(section.id);
+          }
+        }
+        if (result?.hasMore && stalled) {
+          // Another list read can hold the cursor; only our own stalled read failed.
+          return this.sessionData.sessionsLoading ? undefined : "failed";
+        }
+        if (!result?.hasMore) {
+          return "exhausted";
+        }
+        if (!this.sessionProjection.pages.loading) {
+          return;
+        }
+        continue;
+      }
+      if (!result?.hasMore || stalled || readRows().some((row) => !previousKeys.has(row.key))) {
         break;
       }
     }

@@ -34,7 +34,7 @@ import { settleLitElement } from "../test-helpers/lit-settle.ts";
 import { menuItemLabels, openSubmenu } from "../test-helpers/session-menu.ts";
 import "../test-helpers/app-sidebar-suite.ts";
 import {
-  SIDEBAR_SESSION_PAGE_SIZE,
+  sidebarSessionPagination,
   storeSidebarSessionOwnerFilter,
 } from "./app-sidebar-session-types.ts";
 import { areSessionCatalogsSettled } from "./session-data-catalog.ts";
@@ -281,10 +281,8 @@ describe("sidebar session feedback", () => {
   );
 
   it("shows pending append, blocks repeated activation, and recovers after failure and retry", async () => {
-    const keys = Array.from(
-      { length: SIDEBAR_SESSION_PAGE_SIZE + 1 },
-      (_, i) => "agent:main:thread-" + i,
-    );
+    const { initialLimit } = sidebarSessionPagination("none", "ungrouped");
+    const keys = Array.from({ length: initialLimit + 1 }, (_, i) => "agent:main:thread-" + i);
     const harness = createSessionsHarness("main", keys);
     const first = { ...harness.sessions.state.result!, hasMore: true, nextOffset: keys.length };
     harness.list.mockResolvedValue(first);
@@ -292,6 +290,7 @@ describe("sidebar session feedback", () => {
       createGateway({} as GatewayBrowserClient),
       harness.sessions,
     );
+    setSessionsGrouping(sidebar.sessionOrganizer, "none");
     await selectFilter(sidebar, "status:all");
     sidebar.activeRouteId = "chat";
     sidebar.sessionKey = keys.at(-1)!;
@@ -316,7 +315,7 @@ describe("sidebar session feedback", () => {
     button().click();
     await sidebar.sessionData.loadMoreSidebarSessions();
     expect(harness.list).toHaveBeenCalledTimes(1);
-    expect(sidebar.querySelectorAll("[data-session-key]")).toHaveLength(SIDEBAR_SESSION_PAGE_SIZE);
+    expect(sidebar.querySelectorAll("[data-session-key]")).toHaveLength(initialLimit);
     expect(button().textContent).toContain("Loading");
     // Show more renders once its lazy module loads.
     const localMore = await vi.waitFor(() => {
@@ -376,7 +375,11 @@ describe("sidebar session feedback", () => {
       nextOffset: 41,
       sessions: [{ key: "agent:main:page-last", kind: "direct", updatedAt: 1 }],
     });
-    await vi.waitFor(() => expect(sidebar.querySelector(pagination)).toBeNull());
+    await vi.waitFor(() =>
+      expect(sidebar.sessionData.sessionsResult?.sessions.map((row) => row.key)).toContain(
+        "agent:main:page-last",
+      ),
+    );
     expect(
       sidebar.querySelectorAll(".sidebar-session-content .sidebar-recent-session"),
     ).toHaveLength(15);

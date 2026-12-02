@@ -289,20 +289,17 @@ describe("AppSidebar gateway session pagination", () => {
       harness.sessions,
     );
 
-    for (let page = 0; page < 5; page += 1) {
-      const button = sidebar.querySelector<HTMLButtonElement>('button[aria-label="Show more"]');
-      if (!button) {
-        break;
-      }
-      button.click();
+    const more = () => sidebar.querySelector<HTMLButtonElement>('button[aria-label="Show more"]');
+    // The group shows its loaded rows first, then asks for the next page.
+    for (
+      let page = 0;
+      page < 5 && !refresh.mock.calls.some(([options]) => options?.offset === 50);
+      page += 1
+    ) {
+      expect(more()).not.toBeNull();
+      more()!.click();
       await sidebar.updateComplete;
     }
-    const loadMore = sidebar.querySelector<HTMLButtonElement>(
-      'button[aria-label="Load more sessions"]',
-    );
-    expect(loadMore).not.toBeNull();
-    loadMore?.click();
-    await sidebar.updateComplete;
 
     await waitForFast(() => {
       expect(sidebar.querySelector('[data-session-key="agent:main:session-50"]')).not.toBeNull();
@@ -317,7 +314,7 @@ describe("AppSidebar gateway session pagination", () => {
         force: true,
       }),
     );
-    expect(sidebar.querySelector('button[aria-label="Load more sessions"]')).toBeNull();
+    expect(more()).toBeNull();
   });
 
   it("derives the active page offset when the Gateway omits its optional cursor", async () => {
@@ -462,20 +459,17 @@ describe("AppSidebar gateway session pagination", () => {
       await sidebar.sessionData.refreshSidebarSessions("main");
       await sidebar.updateComplete;
 
-      for (let page = 0; page < 6; page += 1) {
-        const button = sidebar.querySelector<HTMLButtonElement>('button[aria-label="Show more"]');
-        if (!button) {
-          break;
-        }
-        button.click();
+      const more = () => sidebar.querySelector<HTMLButtonElement>('button[aria-label="Show more"]');
+      // The group shows its loaded rows first, then asks for the next page.
+      for (
+        let page = 0;
+        page < 6 && !harness.list.mock.calls.some(([options]) => options?.offset === 60);
+        page += 1
+      ) {
+        expect(more()).not.toBeNull();
+        more()!.click();
         await sidebar.updateComplete;
       }
-      const loadMore = sidebar.querySelector<HTMLButtonElement>(
-        'button[aria-label="Load more sessions"]',
-      );
-      expect(loadMore).not.toBeNull();
-      loadMore?.click();
-      await sidebar.updateComplete;
 
       await waitForFast(() => {
         expect(sidebar.querySelector('[data-session-key="agent:main:session-60"]')).not.toBeNull();
@@ -490,7 +484,7 @@ describe("AppSidebar gateway session pagination", () => {
       );
       expect(harness.refresh).not.toHaveBeenCalledWith(expect.objectContaining({ offset: 60 }));
       expect(harness.sessions.state.result?.sessions[0]?.key).toBe("agent:main:canonical-active");
-      expect(sidebar.querySelector('button[aria-label="Load more sessions"]')).toBeNull();
+      expect(more()).toBeNull();
     },
   );
 });
