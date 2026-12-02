@@ -34,6 +34,7 @@ const agentCommand = "src/commands/agent.test.ts";
 const pluginVersionDrift =
   "src/commands/doctor/shared/missing-configured-plugin-install.version-drift.test.ts";
 const unitSrc = "test/vitest/vitest.unit-src.config.ts";
+const configPatch = "src/gateway/server.config-patch.test.ts";
 const cronCompletion = "src/gateway/server-cron-completion.test.ts";
 const cronService = "src/gateway/server-cron.test.ts";
 const cronCohort = [
@@ -164,6 +165,7 @@ it.each([
     runtime: false,
   },
   { name: "Gateway lifecycle", config: gatewayServer, files: gatewayLifecycle, runtime: true },
+  { name: "config RPC", files: [configPatch], config: gatewayServer, runtime: true },
   { name: "cron completion", config: gatewayServer, files: [cronCompletion], runtime: true },
   { name: "cron service", config: gatewayServer, files: [cronService], runtime: true },
   { name: "complete cron cohort", config: gatewayServer, files: cronCohort, runtime: true },
@@ -530,6 +532,24 @@ it.each([
     resolveCiVitestWorkerPreset([{ configs: [unitSrc], includePatterns: files }], extraArgs),
   ).toBe(preset);
 });
+
+it.each([
+  { build: "runtime", files: [configPatch], preset: "runtime" },
+  { build: "private-qa", files: [configPatch], preset: "full" },
+  { build: "runtime", files: [configPatch], requiresDist: true, preset: "full" },
+  { build: "unknown", files: [configPatch], preset: "full" },
+  { build: "runtime", files: [configPatch, "src/gateway/unknown.test.ts"], preset: "full" },
+  { build: "runtime", files: [], preset: "full" },
+])(
+  "keeps $build build workers $preset for $files",
+  ({ build, files, requiresDist = false, preset }) => {
+    expect(
+      resolveCiVitestWorkerPreset([
+        { configs: [gatewayServer], includePatterns: files, pretestBuildMode: build, requiresDist },
+      ]),
+    ).toBe(preset);
+  },
+);
 
 it("retains full workers when the boundary inventory gains an unqualified owner", () => {
   const previousLength = boundaryTestFiles.length;
