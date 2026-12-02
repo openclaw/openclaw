@@ -7323,6 +7323,7 @@ jobs:
       - check-additional-shard
       - check-extension-package-boundary
       - postgres-conformance
+      - schema-reader-floor
       - check-docs
       - skills-python
       - checks-windows
