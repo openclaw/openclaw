@@ -1,4 +1,5 @@
-import { readGatewayToolCallerUserEntryId } from "../agents/tools/gateway-caller-context.js";
+import { rememberCliForkRequester } from "../agents/cli-fork-requester.js";
+import { captureGatewayForkRequester } from "../agents/tools/gateway-caller-context.js";
 import { prepareSessionForkFromParent } from "../auto-reply/reply/session-fork.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { runWithSessionEntryCreationPublication } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
@@ -88,7 +89,12 @@ export async function prepareGatewaySessionFork(params: {
     params.existingEntry,
   );
   if (request.creation?.via === "spawn") {
-    entry.forkRequesterUserEntryId = readGatewayToolCallerUserEntryId(parent.target.canonicalKey);
+    const requester = captureGatewayForkRequester(
+      parent.target.canonicalKey,
+      parent.target.agentId,
+    );
+    entry.forkRequesterUserEntryId = requester?.userEntryId;
+    rememberCliForkRequester(target, entry, requester);
   }
   return { ok: true as const, transcriptEvents: fork.events, entry };
 }

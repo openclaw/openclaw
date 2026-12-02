@@ -1399,6 +1399,7 @@ async function prepareCliRunContextWithinReadFence(
             rawTranscriptReseedReason,
             nativeSessionId: reusableCliSessionId,
             forkRequesterUserEntryId: cliHistoryAdmission?.forkRequesterUserEntryId,
+            liveForkRequesterRunId: cliHistoryAdmission?.liveForkRequesterRunId,
             tools: promptTools,
           });
     // Fresh native sessions receive only account-owned history via stdin.

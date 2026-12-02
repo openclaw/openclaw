@@ -14,6 +14,7 @@ import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { isStoppedPartialMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { appendAgentRunFailure, hasCommittedCliFinalReply } from "./agent-run-result.js";
+import { forgetLiveCliForkRequester } from "./cli-fork-requester.js";
 import {
   applyCliSessionBindingResult,
   assertCliSessionBindingResultCommitAllowed,
@@ -192,6 +193,14 @@ export function buildCliSessionForkRunParams(
         ));
       if (!persisted) {
         throw new Error("CLI session fork successor could not be persisted");
+      }
+      if (params.provider === "claude-cli") {
+        forgetLiveCliForkRequester({
+          agentId,
+          sessionKey,
+          storePath,
+          sessionId: persisted.sessionId,
+        });
       }
       onEntryPatched?.(persisted);
     },
