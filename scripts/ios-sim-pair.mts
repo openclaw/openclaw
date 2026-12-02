@@ -147,6 +147,56 @@ const tap = (pattern: RegExp) => ui(["tap", "--element-ref", ref(pattern)]);
 const waitFor = (selector: string[], options: { quiet?: boolean } = {}) =>
   ui(["wait-for-ui", "--predicate", "exists", ...selector, "--timeout-ms", "25000"], options);
 
+type UIElement = {
+  ref: string;
+  role?: string;
+  label?: string;
+  actions: string[];
+  frame: { y: number; height: number };
+};
+
+// These buttons are in the onboarding ScrollView. An offscreen match still exists, but
+// has no tap action. Swipe within the captured area instead of using a screen preset.
+function tapOnboardingButton(label: string) {
+  const positions: number[] = [];
+  const quiet = { quiet: true };
+  for (;;) {
+    const output = waitFor(
+      ["--role", "button", "--label", label, "--output", "json", "--verbose"],
+      quiet,
+    );
+    const elements: UIElement[] = JSON.parse(output).data.capture.elements;
+    const index = elements.findLastIndex(
+      (element) => element.role === "button" && element.label === label,
+    );
+    const button = elements[index] ?? fail(`No ${label} button in wait result.`);
+    positions.push(button.frame.y);
+    if (button.actions.includes("tap")) {
+      if (positions.length > 1) {
+        console.error(`ios:sim:pair: ${label} tappable at y=${positions.join(" -> ")}.`);
+      }
+      ui(["tap", "--element-ref", button.ref], quiet);
+      return;
+    }
+    const areas = elements
+      .slice(0, index)
+      .filter((element) => element.actions.includes("swipeWithin"));
+    const area = areas.findLast((element) => element.role === "scroll-view") ?? areas.at(-1);
+    if (!area || positions.length > 4) {
+      fail(
+        `${label} not tappable at y=${positions.join(" -> ")}; ${area ? "swipe limit reached" : "no scroll area"}.`,
+      );
+    }
+    console.error(
+      `ios:sim:pair: ${label} y=${button.frame.y}; swiping up in ${area.role} y=${area.frame.y} height=${area.frame.height}.`,
+    );
+    ui(
+      ["swipe", "--within-element-ref", area.ref, "--direction", "up", "--post-delay", "0.5"],
+      quiet,
+    );
+  }
+}
+
 run("xcrun", [
   "simctl",
   "launch",
@@ -160,17 +210,12 @@ run("xcrun", [
   "-AppleLocale",
   "en_US",
 ]);
-const intro = waitFor(["--label", "Continue", "--role", "button", "--style", "minimal"]);
-if (!intro.includes("|tap|button|Continue|")) {
-  ui(["gesture", "--preset", "scroll-up"]);
-}
-tap(/\|tap\|button\|Continue\|/);
-tap(/\|Connect Manually\|/);
+tapOnboardingButton("Continue");
+tapOnboardingButton("Connect Manually");
 ui(["type-text", "--element-ref", ref(/Enter setup code/), "--text", setupCode], { quiet: true });
 tap(/\|Apply\|/);
 // Only the success screen shows this button. The setup code is still on screen until then.
-waitFor(["--label", "Go to Chat", "--role", "button"], { quiet: true });
-tap(/\|Go to Chat\|/);
+tapOnboardingButton("Go to Chat");
 waitFor(["--identifier", "chat-message-input"]);
 createdUdid = undefined;
 console.log(`ios:sim:pair: paired ${bundleId} with ${profile} on 127.0.0.1:${port}`);
