@@ -1,2 +1,2 @@
-# Exact net regression-test lines for per-group sidebar paging: live-Gateway and review regressions (pinned flat list, held row after Cancel, Owners scroll, joined Show more, held group after the roster ends, failure after an agent switch, overlapping group reads).
-101
+# Exact net regression-test lines for per-group sidebar paging: live-Gateway and review regressions (pinned flat list, held row after Cancel, Owners scroll, joined Show more, held group after the roster ends, failure after an agent switch, overlapping group reads, known-empty group under Hide empty groups).
+127

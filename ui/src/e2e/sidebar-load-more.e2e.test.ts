@@ -234,9 +234,35 @@ suite.define(() => {
       await section("Research").getByText("Research 0", { exact: true }).waitFor();
       expect(await groupReads("Research")).toHaveLength(2);
 
+      // A group its own read shows is empty follows Hide empty groups, here while filtering.
       await showMore("Ops").click();
-      await section("Ops").getByText("No more sessions", { exact: true }).waitFor();
-      expect(await showMore("Ops").count()).toBe(0);
+      await expect.poll(() => section("Ops").count()).toBe(0);
+    });
+  });
+
+  it("hides a group the Gateway shows is empty when empty groups always hide", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const anchor = sessionRow("agent:main:anchor", "Anchor", 1000);
+      await page.addInitScript(() =>
+        localStorage.setItem("openclaw:sidebar:sessions:hide-empty-groups", "true"),
+      );
+      await installMockGateway(page, {
+        sessions: [anchor],
+        sessionKey: anchor.key,
+        sessionGroups: ["Empty"],
+        methodResponses: {
+          "sessions.list": {
+            cases: [
+              { match: { group: "Empty" }, response: sessionsListResponse([], { totalCount: 0 }) },
+              { response: sessionsListResponse([anchor], { hasMore: true, nextOffset: 1 }) },
+            ],
+          },
+        },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, anchor.key));
+      const empty = page.locator('openclaw-app-sidebar [data-session-section="category:Empty"]');
+      await empty.getByRole("button", { name: "Show more", exact: true }).click();
+      await expect.poll(() => empty.count()).toBe(0);
     });
   });
 

@@ -213,11 +213,17 @@ export function memoizedSidebarSections(
         // A group with no loaded rows outside Pinned may still hold older sessions on the Gateway.
         emptyGroupsMode:
           host.sessionData.sessionsResult?.hasMore &&
-          (grouping === "category" ||
-            rows.every((row) => isListedInPinnedSection(row, pinnedKeys, pinTime)))
+          grouping !== "category" &&
+          rows.every((row) => isListedInPinnedSection(row, pinnedKeys, pinTime))
             ? "never"
             : host.sessionsEmptyGroupsMode,
-        heldSections: host.sessionData.sidebarPages.held,
+        // Held rows wait behind the group's Show more; until its own read ends, a custom
+        // group may still hold older sessions on the Gateway.
+        keepsEmptySection: (sectionId) =>
+          host.sessionData.sidebarPages.held.has(sectionId) ||
+          (Boolean(host.sessionData.sessionsResult?.hasMore) &&
+            grouping === "category" &&
+            host.sessionData.sidebarPages.status.get(sectionId) !== "end"),
         showEmptyOther,
         draggingPinToOther,
         ownerFilter: host.sessionOwnerFilterActive

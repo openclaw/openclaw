@@ -63,8 +63,8 @@ type SidebarProjectionInput = {
   sectionOrder?: readonly string[];
   collapsedSections: ReadonlySet<string>;
   emptyGroupsMode: SidebarEmptyGroupsMode;
-  /** Sections whose fetched rows wait behind their own Show more, so they stay reachable. */
-  heldSections?: ReadonlyMap<string, unknown>;
+  /** Empty sections that stay reachable: rows wait behind their Show more, or may on the Gateway. */
+  keepsEmptySection?: (sectionId: string) => boolean;
   /** Empty Other still renders as a target for rows that can arrive or be dropped there. */
   showEmptyOther: boolean;
   draggingPinToOther: boolean;
@@ -595,7 +595,7 @@ export class SidebarSessionProjection {
               // Catalog rows have their own projection; these sections are placeholders.
               (!hideEmptyGroups ||
                 section.id.startsWith("catalog:") ||
-                input.heldSections?.has(section.id)))),
+                input.keepsEmptySection?.(section.id)))),
       );
     const sectionIds = new Set<string>(sections.map((section) => section.id));
     for (const sectionId of this.#stickySections.keys()) {
