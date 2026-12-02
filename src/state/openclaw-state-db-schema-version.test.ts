@@ -95,8 +95,10 @@ describe("shared-state content version facts", () => {
       expect(beforeAdmission?.app_version).toBe("2026.11.6");
       if (content === "present row") {
         expect(readStateSchemaContentVersionRow(database)?.value_json).toBe("11");
-      } else {
+      } else if (content === "absent row") {
         expect(readStateSchemaContentVersionRow(database)).toBeUndefined();
+      } else {
+        expect(() => readStateSchemaContentVersionRow(database)).toThrow(/no such table/);
       }
       database.exec("UPDATE schema_meta SET app_version = '2026.11.13'");
       expect(readStateSchemaVersionMetadata(database)?.app_version).toBe("2026.11.13");

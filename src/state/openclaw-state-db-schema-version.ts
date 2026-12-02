@@ -42,38 +42,52 @@ export function requireStatePostgresPhysicalFacts(database: EngineConnection) {
 type StateSchemaVersionDatabase = Pick<DB, "config_machine_state" | "schema_meta">;
 type StateSchemaVersionMetadataRow = {
   state_key?: string | null;
-  value_json?: string | null;
+  value_json: string | null;
   min_reader?: unknown;
   app_version?: string | null;
 };
 export type StateSchemaContentVersionRowReader = (
   db: EngineConnection,
-) => { value_json?: string | null; min_reader?: unknown } | undefined;
-const contentVersionQuery = createSqliteQueryCache((db) =>
-  prepareSqliteQuerySync<void, StateSchemaVersionMetadataRow>(db, () => {
+) => { value_json: string | null; min_reader?: unknown } | undefined;
+function prepareContentVersionQuery(db: EngineConnection, includeWriter: boolean) {
+  return prepareSqliteQuerySync<void, StateSchemaVersionMetadataRow>(db, () => {
     const query = getNodeSqliteKysely<StateSchemaVersionDatabase>(db);
+    if (!includeWriter) {
+      return query
+        .selectFrom("config_machine_state")
+        .selectAll()
+        .where("state_key", "=", CONTENT_VERSION_KEY);
+    }
     const writer = query
       .selectFrom("schema_meta")
       .select("app_version")
       .where("meta_key", "=", "primary")
       .as("writer");
     if (!tableExists(db, "config_machine_state")) {
-      return query.selectFrom(writer).selectAll();
+      return query
+        .selectFrom(writer)
+        .selectAll()
+        .select((eb) => eb.val(null).as("value_json"));
     }
     const content = query
       .selectFrom("config_machine_state")
       .selectAll()
       .where("state_key", "=", CONTENT_VERSION_KEY)
       .as("content");
-    return tableExists(db, "schema_meta")
-      ? query
-          .selectFrom(content)
-          .fullJoin(writer, (join) => join.onTrue())
-          .selectAll("content")
-          .select("writer.app_version")
-      : query.selectFrom(content).selectAll();
-  }),
-);
+    if (!tableExists(db, "schema_meta")) {
+      return query.selectFrom(content).selectAll();
+    }
+    const seed = query.selectNoFrom((eb) => eb.val(1).as("singleton")).as("seed");
+    return query
+      .selectFrom(seed)
+      .leftJoin(content, (join) => join.onTrue())
+      .leftJoin(writer, (join) => join.onTrue())
+      .selectAll("content")
+      .select("writer.app_version");
+  });
+}
+const contentVersionQuery = createSqliteQueryCache((db) => prepareContentVersionQuery(db, false));
+const discoveryVersionQuery = createSqliteQueryCache((db) => prepareContentVersionQuery(db, true));
 
 /** Content and its marker commit together, even while older readers retain their version floor. */
 export function readStateSchemaContentVersion(
@@ -145,13 +159,12 @@ function readStateSchemaVersionFacts(
 }
 
 export function readStateSchemaContentVersionRow(db: EngineConnection) {
-  const row = readStateSchemaVersionMetadata(db);
-  return row?.state_key === CONTENT_VERSION_KEY ? row : undefined;
+  return contentVersionQuery(db)().rows[0];
 }
 
 /** Read content version and the previous writer together, even without a content marker. */
 export function readStateSchemaVersionMetadata(db: EngineConnection) {
-  return contentVersionQuery(db)().rows[0];
+  return discoveryVersionQuery(db)().rows[0];
 }
 
 export function parseStateSchemaContentVersion(valueJson: string | null | undefined): number {
