@@ -15,13 +15,14 @@ struct StaleGatewayServiceReplacement {
 
     let publish: () async throws -> Void
     let restart: () async -> String?
-    let settle: () async throws -> Void
+    /// Receives the restart error, which decides only if the launcher never starts the trial:
+    /// the restart's own health wait is shorter than a long migration.
+    let settle: (String?) async throws -> Void
 
     func run() async throws {
         do {
             try await self.publish()
-            if let error = await self.restart() { throw Failure(message: error) }
-            try await self.settle()
+            try await self.settle(await self.restart())
         } catch let error as Failure {
             throw error
         } catch is CancellationError {
@@ -97,7 +98,8 @@ struct StaleGatewayServiceReplacement {
                 // The same environment as the app's service commands: publication stages launchd.
                 let result = await ShellExecutor.runDetailed(
                     command: profile.localCLICommand(
-                        prefix: runtime.cliCommand, arguments: ["update", "publish-app", "--json"]),
+                        prefix: runtime.cliCommand,
+                        arguments: ["update", "publish-app", "--service-runtime", runtime.serviceBun.path, "--json"]),
                     cwd: runtime.packageRoot.path,
                     env: GatewayLaunchAgentManager.daemonEnvironment(runtime: runtime, profile: profile),
                     timeout: CLIInstaller.managedUpdateTimeout)
@@ -109,15 +111,18 @@ struct StaleGatewayServiceReplacement {
             },
             // The CLI reloads the staged launchd definition; a bare kickstart reuses the loaded one.
             restart: { await GatewayLaunchAgentManager.runDaemonCommand(["restart"], runtime: runtime) },
-            settle: { try await Self.awaitTrial(releases: releases) })
+            settle: { try await Self.awaitTrial(releases: releases, restartError: $0) })
     }
 
     /// The launcher records the trial outcome; reading it never opens state.
     nonisolated static func awaitTrial(
         releases: URL,
+        restartError: String? = nil,
         deadline: Date = Date().addingTimeInterval(21 * 60),
+        startGrace: TimeInterval = 15,
         poll: Duration = .seconds(2)) async throws
     {
+        let started = Date()
         struct Trial: Decodable {
             struct Outcome: Decodable { let reason: String? }
             let phase: String
@@ -132,6 +137,8 @@ struct StaleGatewayServiceReplacement {
             case "rolled-back":
                 throw Failure(message: "The updated Gateway did not start (\(trial?.outcome?.reason ?? "unknown")). " +
                     "The previous Gateway is running again with its data. Quit and reopen OpenClaw to retry.")
+            case "pending" where restartError != nil && Date().timeIntervalSince(started) > startGrace:
+                throw Failure(message: restartError ?? "")
             default: try await Task.sleep(for: poll)
             }
         }

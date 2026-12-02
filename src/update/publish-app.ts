@@ -10,7 +10,13 @@ import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { VERSION } from "../version.js";
 import { attachLauncher } from "./attach-launcher.js";
 import { runCheckRelease } from "./run.js";
-import { allocateStaging, createTrialPending, publishStaging, resolvePrefix } from "./store.js";
+import {
+  allocateStaging,
+  createTrialPending,
+  publishStaging,
+  readTrial,
+  resolvePrefix,
+} from "./store.js";
 
 /**
  * A desktop app seeds this package under the profile; preparation clones it into its own release
@@ -18,7 +24,11 @@ import { allocateStaging, createTrialPending, publishStaging, resolvePrefix } fr
  * build migrates at boot. Only the app prepares app-owned installations, so no update lock is
  * needed. The app, not the ledger, reports the outcome.
  */
-export async function publishAppRelease(env: NodeJS.ProcessEnv = process.env) {
+export async function publishAppRelease(
+  env: NodeJS.ProcessEnv = process.env,
+  /** The app's stable service executable, which replaces an older per-build one. */
+  serviceRuntime?: string,
+) {
   const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
   const owner = (await readInstallOwner(root))?.owner;
   const buildId = root ? await readBuiltGatewayBuildId(root) : null;
@@ -39,11 +49,17 @@ export async function publishAppRelease(env: NodeJS.ProcessEnv = process.env) {
     await fs.cp(root, staging.releaseRoot, { recursive: true, mode, verbatimSymlinks: true });
     release = await publishStaging(staging);
   }
+  // An interrupted handoff resumes its own trial; the app restarts the service again.
+  const target = path.relative(prefix, release);
+  const inFlight = await readTrial(prefix);
+  if (inFlight?.target === target && ["pending", "trial", "restoring"].includes(inFlight.phase)) {
+    return inFlight;
+  }
   const verdict = await runCheckRelease(release, process.execPath, env);
   if (!verdict.ok) {
     throw new Error(`The new version failed its checks: ${verdict.reason ?? verdict.detail}`);
   }
-  const { previous } = await attachLauncher({ prefix, runningRoot: serving, env });
-  const trial = { runId: randomUUID(), target: path.relative(prefix, release), previous, buildId };
+  const { previous } = await attachLauncher({ prefix, runningRoot: serving, serviceRuntime, env });
+  const trial = { runId: randomUUID(), target, previous, buildId };
   return await createTrialPending({ ...trial, version: VERSION }, prefix);
 }

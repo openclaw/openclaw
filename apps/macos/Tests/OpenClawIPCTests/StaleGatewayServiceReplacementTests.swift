@@ -19,21 +19,39 @@ struct StaleGatewayServiceReplacementTests {
                 if let publishError { throw publishError }
             },
             restart: { recorder.steps.append("restart"); return restartError },
-            settle: { recorder.steps.append("settle") })
+            settle: { recorder.steps.append("settle \($0 ?? "ok")") })
     }
 
     @Test func `this build is published and restarted before the trial settles`() async throws {
         let recorder = Recorder()
         try await self.replacement(recorder).run()
-        #expect(recorder.steps == ["publish", "restart", "settle"])
+        #expect(recorder.steps == ["publish", "restart", "settle ok"])
     }
 
-    @Test func `a refused restart reports a Gateway update failure without waiting`() async throws {
+    @Test func `a restart error is left to the trial settlement`() async throws {
         let recorder = Recorder()
-        await #expect(throws: StaleGatewayServiceReplacement.Failure.self) {
-            try await self.replacement(recorder, restartError: "restart refused").run()
+        try await self.replacement(recorder, restartError: "health wait timed out").run()
+        #expect(recorder.steps == ["publish", "restart", "settle health wait timed out"])
+    }
+
+    @Test(arguments: [("pending", true), ("trial", false)])
+    func `a restart error fails only a trial the launcher never started`(phase: String, fails: Bool) async throws {
+        let releases = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: releases) }
+        let trial = releases.appendingPathComponent(".trial")
+        try Data(#"{"phase":"\#(phase)"}"#.utf8).write(to: trial)
+        let settle = Task { try await StaleGatewayServiceReplacement.awaitTrial(
+            releases: releases, restartError: "restart refused", deadline: Date().addingTimeInterval(2),
+            startGrace: 0.1, poll: .milliseconds(20)) }
+        if fails {
+            let error = await #expect(throws: StaleGatewayServiceReplacement.Failure.self) { try await settle.value }
+            #expect(error?.message == "restart refused")
+            return
         }
-        #expect(recorder.steps == ["publish", "restart"])
+        // A started trial outlives the restart's health wait and still commits.
+        try await Task.sleep(for: .milliseconds(300))
+        try Data(#"{"phase":"committed"}"#.utf8).write(to: trial)
+        try await settle.value
     }
 
     @Test func `a refused publication leaves the previous service alone`() async throws {

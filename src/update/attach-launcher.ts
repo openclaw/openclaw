@@ -17,6 +17,8 @@ export async function attachLauncher(params: {
   selected?: string;
   /** Git checkouts keep their service; package and app releases convert it once. */
   convertService?: boolean;
+  /** Executable the converted service runs; defaults to the one it runs now. */
+  serviceRuntime?: string;
   env: NodeJS.ProcessEnv;
   warn?: (message: string) => void;
 }): Promise<{ launcher: string; previous: string }> {
@@ -28,7 +30,7 @@ export async function attachLauncher(params: {
   }
   const releases = path.join(prefix, "releases") + path.sep;
   if (params.convertService !== false && !runningRoot.startsWith(releases)) {
-    await stageReleaseService({ runningRoot, launcher, env, warn });
+    await stageReleaseService({ runningRoot, launcher, runtime: params.serviceRuntime, env, warn });
   }
   await markForwarding(runningRoot, launcher, prefix);
   return { launcher, previous: params.selected ?? (await fs.readlink(slot)) };

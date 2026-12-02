@@ -264,10 +264,11 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
     .description(
       "Publish this app-seeded release for the Gateway's next start (run by OpenClaw.app)",
     )
+    .option("--service-runtime <path>", "Stable Bun executable the converted service runs")
     .option("--json", "Output result as JSON", false)
-    .action(async () => {
+    .action(async (opts: { serviceRuntime?: string }) => {
       const { publishAppRelease } = await import("../update/publish-app.js");
-      defaultRuntime.writeJson(await publishAppRelease(), 0);
+      defaultRuntime.writeJson(await publishAppRelease(process.env, opts.serviceRuntime), 0);
     });
 
   update
