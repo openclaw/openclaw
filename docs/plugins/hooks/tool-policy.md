@@ -354,10 +354,13 @@ on failure.
 
 ### Tool attempts and automatic reviews
 
-To receive tool observations, register an agent event subscription with
-`streams: ["exec_audit"]` and `payload: "metadata"`. OpenClaw sends each event
-with the session ID, run ID, tool name, and tool call ID. Only subscriptions that
-name `exec_audit` receive these events. They use a separate per-run sequence.
+To receive tool observations, include `exec_audit` in your agent event
+subscription’s `streams`. These events use a separate per-run sequence.
+
+With `payload: "metadata"`, OpenClaw omits individual strings in `data` longer
+than 256 UTF-16 code units. Newly generated attempt and review IDs fit that
+limit. If you need the original `toolCallId` even when it exceeds the limit,
+use `payload: "full"` on this stream. The hook also keeps the original ID.
 
 - `attempt_started` and `attempt_completed` share an `attemptId`. A repeat of the
   same tool call gets a new attempt ID. A veto before tool execution produces
@@ -369,13 +372,13 @@ name `exec_audit` receive these events. They use a separate per-run sequence.
   `deny`, or `ask`). An `ask` decision sends the command to a human for approval.
   Match `reviewId` to the saved tool result to read the rationale, if available.
   When observation is enabled as a review starts, repeated calls get distinct
-  review IDs. Older workers can reuse the call-based ID. If that ID exceeds
-  256 characters, metadata omits it. The event excludes the command, arguments,
-  and rationale.
+  review IDs. Older workers reuse `guardian:<toolCallId>`, so metadata omits
+  their `reviewId` when the call ID exceeds 247 UTF-16 code units. The event
+  excludes the command, arguments, and rationale in both payload modes.
 
 The Gateway requests worker attempts only from workers that support this
-feature. A disconnect can lose an observation. Retries inside the tool or its
-network client are outside this scope.
+feature. A busy or disconnected worker can drop observations. Retries inside
+the tool or its network client are outside this scope.
 
 ### Exec environment hook
 
