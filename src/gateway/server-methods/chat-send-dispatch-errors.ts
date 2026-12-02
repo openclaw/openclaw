@@ -150,6 +150,7 @@ function resolveDesktopChatSendErrorNotice(error: unknown): string | undefined {
     return "This workspace exceeds OpenClaw's file or size limits.";
   }
   const storageFailure = classifyGatewayStorageFailure(error);
+  const failover = describeFailoverError(error);
   const notice =
     error instanceof ProjectCloneError
       ? error.message
@@ -157,7 +158,7 @@ function resolveDesktopChatSendErrorNotice(error: unknown): string | undefined {
         ? "The request was interrupted because OpenClaw storage is busy."
         : (resolveChatSendStorageErrorMessage(error) ??
           renderAgentHarnessPreflightUserMessage(error, { audience: "desktop" }) ??
-          renderFailoverCodeUserCopy(describeFailoverError(error).code));
+          renderFailoverCodeUserCopy(failover.code, failover.reason));
   // Desktop notices state the failure, without the following recovery advice.
   return notice?.split(/(?<=[.!?])\s+|\r?\n/u, 1)[0];
 }
@@ -169,11 +170,12 @@ function formatChatSendError(error: unknown): string {
       `\n\n${String(error)}`
     );
   }
+  const failover = describeFailoverError(error);
   return (
     resolveStateContentionPresentation(error)?.errorMessage ??
     resolveChatSendStorageErrorMessage(error) ??
     renderAgentHarnessPreflightUserMessage(error) ??
-    renderFailoverCodeUserCopy(describeFailoverError(error).code) ??
+    renderFailoverCodeUserCopy(failover.code, failover.reason) ??
     String(error)
   );
 }

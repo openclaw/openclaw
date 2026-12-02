@@ -7,6 +7,15 @@ import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-co
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { throwFallbackFailureSummary } from "../../agents/model-fallback-attempt.js";
 import type { FallbackAttempt } from "../../agents/model-fallback.types.js";
+import {
+  apiKey,
+  authProvider,
+  authStore,
+  platformModel,
+  profilePlan,
+  setProfileCooldown,
+} from "../../agents/runtime-plan/auth-fixtures.test-support.js";
+import { resolvePreparedRuntimeAuthAttempts } from "../../agents/runtime-plan/resolve-auth.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
 import { SkillLibraryError } from "../../skills/skill-library-error.js";
@@ -325,6 +334,35 @@ it("keeps billing guidance when a chain ends on a provider's own copy", () => {
   expect(replyWithChatFacts(err)).toContain("billing");
 });
 
+it("names billing when the next turn finds the profile still in billing cooldown", async () => {
+  const profileId = "openai:private-profile";
+  const store = authStore({ [profileId]: apiKey("unused-key") });
+  setProfileCooldown(store, profileId, { cooldownReason: "billing" });
+  const plan = profilePlan(profileId);
+  const err = await resolvePreparedRuntimeAuthAttempts({
+    attempts: [
+      { kind: "profile", plan, profileId },
+      {
+        kind: "direct",
+        plan: authProvider,
+        allowAuthProfileFallback: false,
+        requiresPriorProfileAttempt: true,
+      },
+    ],
+    store,
+    model: platformModel,
+    modelId: platformModel.id,
+    errorMessage: "prepared auth failed",
+    materializeModel: async () => platformModel,
+    resolveAuth: async () => ({ plan: authProvider, auth: "unused" }),
+  }).catch((error: unknown) => error);
+
+  const text = knownReply(err)?.text;
+  expect(text).toBe(
+    "⚠️ The AI service reported a billing problem. Check your account's credit balance and usage limits before trying again.",
+  );
+  expect(text).not.toContain(profileId);
+});
 it("keeps a single provider's own billing copy", () => {
   const copy = "Your Google AI plan has no credit left. Add credit in AI Studio.";
   const err = new FailoverError("402 payment required", {

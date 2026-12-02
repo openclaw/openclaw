@@ -17,6 +17,7 @@ import {
 import { formatExecDeniedUserMessage } from "../exec-approval-result.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
+  renderAssistantRequestFailureCopy,
   ERROR_DETAILS_HINT,
   ERROR_PREFIX_RE,
 } from "./assistant-request-failure-copy.js";
@@ -57,7 +58,10 @@ const SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT =
   "This saved login isn't available. Choose another login under Models in the OpenClaw app or run `openclaw configure`.";
 const AUTH_ROUTE_INCOMPATIBLE_USER_TEXT =
   "The selected model route does not support this account's authentication type. Choose a compatible model route or account.";
-export const renderFailoverCodeUserCopy = (code: unknown): string | undefined =>
+export const renderFailoverCodeUserCopy = (
+  code: unknown,
+  reason?: FailoverReason,
+): string | undefined =>
   code === AUTH_ROUTE_INCOMPATIBLE_ERROR_CODE
     ? AUTH_ROUTE_INCOMPATIBLE_USER_TEXT
     : code === "model_chat_unsupported"
@@ -67,7 +71,8 @@ export const renderFailoverCodeUserCopy = (code: unknown): string | undefined =>
         : code === "selected_auth_profile_unavailable"
           ? SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT
           : code === AUTH_PROFILE_COOLDOWN_ERROR_CODE
-            ? RATE_LIMIT_ERROR_USER_MESSAGE
+            ? (reason && renderAssistantRequestFailureCopy({ reason })) ||
+              RATE_LIMIT_ERROR_USER_MESSAGE
             : code === "refresh_contention"
               ? OAUTH_REFRESH_CONTENTION_USER_TEXT
               : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
