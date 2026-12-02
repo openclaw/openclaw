@@ -1935,20 +1935,20 @@
   color: var(--text-strong);
   font-size: 12.5px;
   font-weight: 550;
-}
 
-.settings-page.oc-app-surface
-  .plugin-catalog-results--rows
-  .btn.plugin-catalog-card__install:hover:not(:disabled) {
-  border-color: transparent;
-  background: color-mix(in srgb, var(--text) 11%, transparent);
-}
+  &:hover:not(:disabled) {
+    border-color: transparent;
+    background: color-mix(in srgb, var(--text) 11%, transparent);
+  }
 
-.settings-page.oc-app-surface
-  .plugin-catalog-results--rows
-  .btn.plugin-catalog-card__install.plugin-install-action__button--failed {
-  box-shadow: inset 0 0 0 1px var(--warn);
-  color: var(--warn);
+  &.plugin-install-action__button--failed {
+    box-shadow: inset 0 0 0 1px currentColor;
+    color: var(--warn);
+  }
+
+  &.plugin-install-action__button--retry {
+    box-shadow: inset 0 0 0 1px var(--border-strong);
+  }
 }
 
 .plugin-catalog-results--rows .plugin-catalog-card__status {

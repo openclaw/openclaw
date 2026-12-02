@@ -3024,6 +3024,7 @@ src/interactive/presentation-data-fallback.ts
 src/media/media-reference.ts
 src/media/inbound-media-path.ts
 src/media/store-path.ts
+src/media/store.image-derivatives.ts
 src/media/store.shared.ts
 src/media/store.ts
 src/media/generated-html-provenance.ts

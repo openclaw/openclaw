@@ -1121,8 +1121,8 @@ AFTER_CD
     expect(steps.indexOf(checkout)).toBeLessThan(steps.indexOf(setup));
     expect(steps.indexOf(setup)).toBeLessThan(steps.indexOf(refit));
     expect(checkout.with?.ref).toBe("main");
-    expect(collect.run).toContain('--capture "$RUNNER_TEMP/ci-test-timings-capture.json"');
-    expect(refit.run).toContain('--replay "$RUNNER_TEMP/ci-test-timings-capture.json"');
+    expect(collect.run).toContain('--capture "$RUNNER_TEMP/ci-test-timings-capture.jsonl"');
+    expect(refit.run).toContain('--replay "$RUNNER_TEMP/ci-test-timings-capture.jsonl"');
     expect(steps.indexOf(refit)).toBeLessThan(steps.indexOf(admission));
     expect(steps.indexOf(admission)).toBeLessThan(steps.indexOf(report));
     expect(steps.indexOf(report)).toBeLessThan(steps.indexOf(publish));

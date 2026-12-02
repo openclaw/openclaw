@@ -723,6 +723,10 @@ export function resolveUnitFastTestIncludePattern(file) {
   if (isUnitFastTestFile(normalized)) {
     return normalized;
   }
+  // An explicit test must not borrow another test file's lane.
+  if (normalized.endsWith(".test.ts")) {
+    return null;
+  }
   const siblingTestFile = normalized.replace(/\.ts$/u, ".test.ts");
   if (isUnitFastTimerTestFile(siblingTestFile)) {
     return null;
@@ -738,6 +742,9 @@ export function resolveUnitFastTimerTestIncludePattern(file) {
   if (isUnitFastTimerTestFile(normalized)) {
     return normalized;
   }
+  if (normalized.endsWith(".test.ts")) {
+    return null;
+  }
   const siblingTestFile = normalized.replace(/\.ts$/u, ".test.ts");
   return isUnitFastTimerTestFile(siblingTestFile) ? siblingTestFile : null;
 }
@@ -746,6 +753,9 @@ export function resolveUnitFastIsolatedTestIncludePattern(file) {
   const normalized = normalizeRepoPath(file);
   if (isUnitFastIsolatedTestFile(normalized)) {
     return normalized;
+  }
+  if (normalized.endsWith(".test.ts")) {
+    return null;
   }
   const siblingTestFile = normalized.replace(/\.ts$/u, ".test.ts");
   return isUnitFastIsolatedTestFile(siblingTestFile) ? siblingTestFile : null;
