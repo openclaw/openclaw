@@ -232,6 +232,14 @@ request for agent dispatch, not after the agent finishes. Rejected messages and
 attachments leave the draft in the sheet with an error so you can correct it.
 The Gateway limits share message text to 20,000 UTF-16 code units.
 
+A paired node can attach PDF, plain text, Markdown, HTML, CSV, or JSON files to
+`agent.request` by default. Sessions bound to a device folder still accept images
+only. The Gateway applies both the chat upload limit (`agents.defaults.mediaMaxMb`)
+and the document limits (`gateway.http.endpoints.responses.files`). It returns
+`unsupported_attachment_type` for an unsupported document and `attachment_too_large`
+for one over the size limit. The OpenClaw iOS share extension does not offer
+documents yet.
+
 Older Gateways return an acknowledgement without confirming admission. The
 extension keeps the draft and asks you to check OpenClaw before retrying and
 update the Gateway. That request might already have been accepted: retries are
