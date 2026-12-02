@@ -495,25 +495,6 @@ let runUiTests =
     !docsOnly &&
     !nodeDataOnly &&
     !releaseFastLane);
-// The UI owner graph also covers protocol and Gateway-served inputs
-// outside ui/. Ordinary UI test leaves retain their cheaper unit owner.
-const selectUiE2eFamily = (family) =>
-  fullUiPullRequest ||
-  (!docsOnly &&
-    !nodeDataOnly &&
-    !releaseFastLane &&
-    (runtimePullRequest &&
-    (!frozenTarget || releaseGate) &&
-    !compatibilityTarget &&
-    changedPaths !== null &&
-    typeof changedNodeTestPlan.hasUiE2eAffectingChange === "function"
-      ? changedNodeTestPlan.hasUiE2eAffectingChange(changedPaths, { family })
-      : runUiTests));
-let runControlUiE2e = selectUiE2eFamily("control-ui");
-let runBrowserExtensionE2e = selectUiE2eFamily("browser-extension");
-let runUiRealGateway =
-  (fullUiPullRequest || !ordinaryPullRequest) && selectUiE2eFamily("real-gateway");
-let runUiE2e = runControlUiE2e || runBrowserExtensionE2e;
 const nodeRunnerBackend = process.env.OPENCLAW_CI_NODE_RUNNER_BACKEND || runnerProfile;
 const boatNodeJobLimit = process.env.OPENCLAW_CI_BOAT_NODE_JOB_LIMIT;
 let remainingBoatNodeJobs = boatNodeJobLimit ? Number(boatNodeJobLimit) : 0;
@@ -726,6 +707,26 @@ if (runtimePullRequest && runNodeFull) {
     },
   });
 }
+// Node selection prepares shared source facts before UI queries traverse their own edges.
+// The UI owner graph also covers protocol and Gateway-served inputs
+// outside ui/. Ordinary UI test leaves retain their cheaper unit owner.
+const selectUiE2eFamily = (family) =>
+  fullUiPullRequest ||
+  (!docsOnly &&
+    !nodeDataOnly &&
+    !releaseFastLane &&
+    (runtimePullRequest &&
+    (!frozenTarget || releaseGate) &&
+    !compatibilityTarget &&
+    changedPaths !== null &&
+    typeof changedNodeTestPlan.hasUiE2eAffectingChange === "function"
+      ? changedNodeTestPlan.hasUiE2eAffectingChange(changedPaths, { family })
+      : runUiTests));
+let runControlUiE2e = selectUiE2eFamily("control-ui");
+let runBrowserExtensionE2e = selectUiE2eFamily("browser-extension");
+let runUiRealGateway =
+  (fullUiPullRequest || !ordinaryPullRequest) && selectUiE2eFamily("real-gateway");
+let runUiE2e = runControlUiE2e || runBrowserExtensionE2e;
 const fullIosSimulatorPr = parseCiEnvFlag(process.env.OPENCLAW_CI_IOS_SIMULATOR_FULL);
 const iosSimulatorSelection = resolveIosSimulatorTestSelection(changedPaths, {
   enabled: runIosBuild,
