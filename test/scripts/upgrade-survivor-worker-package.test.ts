@@ -54,7 +54,7 @@ describe("worker survivor installed payload identity", () => {
       Buffer.from([3]),
     ]);
     fs.writeFileSync(path.join(root, "dist/entry.mjs"), bytes);
-    expect(readWorkerCellPackageIdentity(root).files["dist/entry.mjs"]).toEqual({
+    expect(readWorkerCellPackageIdentity(root).files).toHaveProperty(["dist/entry.mjs"], {
       size: bytes.length,
       sha256: createHash("sha256").update(bytes).digest("hex"),
     });
