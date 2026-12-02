@@ -1,7 +1,19 @@
+import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { redactSensitiveText } from "../logging/redact.js";
 import { collectNestedErrorCandidates } from "./error-graph-internal.js";
 import { formatErrorMessage } from "./errors.js";
+
+/** Read only an explicitly public provider notice. Raw diagnostics remain private. */
+export function readProviderAuthoredErrorMessage(error: unknown): string | undefined {
+  const fields = error instanceof Error ? asOptionalObjectRecord(error) : undefined;
+  const message =
+    fields?.providerAuthoredUserMessage === true
+      ? normalizeOptionalString(fields.userMessage)
+      : undefined;
+  return message ? redactSensitiveText(message, { mode: "tools" }) : undefined;
+}
 
 // Supplemental process output is display-only: message/cause/code feed retry and auth policy.
 // Weak ownership also preserves frozen errors without retaining completed runs.

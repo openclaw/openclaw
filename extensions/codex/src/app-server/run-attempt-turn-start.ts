@@ -25,7 +25,7 @@ import type { CodexAttemptTurnState } from "./run-attempt-turn-state.js";
 import { assertCodexBindingMayBeReplaced, clearCodexBindingForClient } from "./session-binding.js";
 import {
   resolveCodexTurnStartError,
-  markCodexAuthProfileBlockedFromRateLimits,
+  markCodexAuthProfileBlockedUntil,
 } from "./usage-limit-error.js";
 import { buildCodexUserPromptMessage } from "./user-prompt-message.js";
 
@@ -198,10 +198,10 @@ export async function startCodexAttemptTurn(
       if (!startupFailure) {
         throw turnStartError;
       }
-      await markCodexAuthProfileBlockedFromRateLimits({
+      await markCodexAuthProfileBlockedUntil({
         params,
         authProfileId: startupAuthProfileId,
-        rateLimits: startupFailure.rateLimitsForProfile,
+        blockedUntil: startupFailure.blockedUntil,
       });
       return {
         result: buildCodexTurnStartFailureResult({

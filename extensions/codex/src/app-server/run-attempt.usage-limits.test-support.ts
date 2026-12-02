@@ -85,7 +85,7 @@ function expectResetError(result: Result) {
 export function registerCodexUsageLimitTests() {
   describe("runCodexAppServerAttempt usage limits", () => {
     it.each(["startup", "streamed"] as const)(
-      "preserves the native quota cause through %s failure and unavailable account usage",
+      "preserves the native billing cause without a subscription lookup on %s failure",
       async (phase) => {
         const error = {
           message: "Quota exceeded. Check your plan and billing details.",
@@ -110,9 +110,39 @@ export function registerCodexUsageLimitTests() {
         expect(message.split(error.message)).toHaveLength(2);
         expect(message).not.toMatch(/subscription usage limit|Next reset|Wait until/);
         expect(params.authProfileStore.usageStats?.["openai:work"]?.blockedUntil).toBeUndefined();
-        expectRateRead(harness, true);
+        expectRateRead(harness, false);
       },
     );
+
+    it("never writes a subscription reset for a workspace credit failure", async () => {
+      const rateLimits = {
+        rateLimits: {
+          limitId: "codex",
+          rateLimitReachedType: "workspace_owner_credits_depleted",
+          primary: {
+            usedPercent: 20,
+            resetsAt: Math.ceil(Date.now() / 1000) + 4 * 3600,
+            windowDurationMins: 300,
+          },
+        },
+      };
+      const harness = createStartedThreadHarness(async (method) => {
+        if (method === "turn/start") {
+          throw Object.assign(
+            new Error("Your workspace is out of credits. Add credits to continue."),
+            { data: { codexErrorInfo: "usageLimitExceeded" } },
+          );
+        }
+        return method === "account/rateLimits/read" ? rateLimits : undefined;
+      });
+      rememberCodexRateLimitsRead(harness.client, rateLimits);
+      const params = createUsageParams();
+      expect(expectUsageLimitPromptError(await runCodexAppServerAttempt(params)).message).toContain(
+        "Add credits",
+      );
+      expect(params.authProfileStore.usageStats?.["openai:work"]?.blockedUntil).toBeUndefined();
+      expectRateRead(harness, false);
+    });
 
     it("keeps a confirmed denial through native finalization, history rows, and lifecycle events", async () => {
       const harness = createStartedThreadHarness(async () => undefined);

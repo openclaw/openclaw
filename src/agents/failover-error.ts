@@ -10,7 +10,10 @@ import { formatCliCommand } from "../cli/command-format.js";
 import { isSqliteTranscriptMutationConflict } from "../config/sessions/session-mutation-conflict-error.js";
 import { isSessionWorkStartInvalidatedError } from "../config/sessions/work-start-error.js";
 import { isAgentRunStaleLifecycleError } from "../infra/agent-lifecycle-error.js";
-import { copyErrorDiagnostic } from "../infra/error-diagnostics.js";
+import {
+  copyErrorDiagnostic,
+  readProviderAuthoredErrorMessage,
+} from "../infra/error-diagnostics.js";
 import { collectErrorGraphCandidates, readErrorName } from "../infra/errors.js";
 import { isLocalStorageOutcomeError } from "../infra/sqlite-error-diagnostics.js";
 import { SkillResourceDeliveryLimitError } from "../skills/runtime/resource-delivery-error.js";
@@ -692,6 +695,7 @@ export function coerceToFailoverError(
   const shouldSuspend =
     Boolean(context?.sessionId) && (reason === "rate_limit" || reason === "billing");
 
+  const userMessage = readProviderAuthoredErrorMessage(err);
   return withAgentTerminalSnapshot(
     new FailoverError(
       renderRateLimitRetryExhaustion(context?.rateLimitRetriesExhausted) ?? message,
@@ -708,6 +712,7 @@ export function coerceToFailoverError(
         status,
         code,
         rawError: message,
+        ...(userMessage ? { userMessage, providerAuthoredUserMessage: true } : {}),
         cause: err instanceof Error ? err : undefined,
         timeout: context?.timeout,
         suspend: shouldSuspend,

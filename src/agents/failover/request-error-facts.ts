@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { readProviderAuthoredErrorMessage } from "../../infra/error-diagnostics.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import {
   extractErrorHttpStatus,
@@ -11,10 +12,6 @@ import {
   renderAssistantFormatFailureCopy,
 } from "./assistant-request-failure-copy.js";
 import { classifyFailoverReason } from "./classify.js";
-import {
-  isCodexUsageLimitPromptError,
-  renderCodexUsageLimitCopy,
-} from "./rate-limit-error-detail.js";
 import { classifyProviderRequestFacets } from "./request-error-facets.js";
 import { resolveRetryAfterMs } from "./retry-evidence.js";
 import { renderRateLimitResetCopy, resolveProviderRequestFailureCopy } from "./user-copy.js";
@@ -25,6 +22,7 @@ export function resolveReplyFailoverFacts(
   config?: OpenClawConfig,
 ) {
   const described = describeFailoverError(error);
+  const publicMessage = readProviderAuthoredErrorMessage(error);
   const rawError = described.rawError ?? message;
   const status = extractErrorHttpStatus(rawError)?.code ?? described.status;
   const reason =
@@ -46,6 +44,7 @@ export function resolveReplyFailoverFacts(
     (retryAfterMs === undefined ? undefined : Date.now() + retryAfterMs);
   return {
     rateLimitResetAt,
+    providerAuthoredUserMessage: publicMessage !== undefined,
     reason: reason || undefined,
     code: described.code,
     provider: described.provider,
@@ -54,7 +53,7 @@ export function resolveReplyFailoverFacts(
     authMode: described.authMode,
     requestFailureText:
       storageCopy ??
-      (isCodexUsageLimitPromptError(error) ? renderCodexUsageLimitCopy(message) : undefined) ??
+      publicMessage ??
       (reason === "rate_limit"
         ? renderRateLimitResetCopy({
             ...described,

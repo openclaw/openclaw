@@ -17,7 +17,7 @@ import { attemptTerminal, type EmbeddedRunAttemptResult } from "./attempt-termin
 import { buildCodexContinuityCalibration } from "./context-engine-projection.js";
 import { applyCodexAssistantTerminalOutcome } from "./event-projector-assistant-message.js";
 import { flattenCodexDynamicToolFunctions } from "./protocol.js";
-import { readCodexRateLimitsRevision, readRecentCodexRateLimits } from "./rate-limit-cache.js";
+import { readCodexRateLimitsRevision } from "./rate-limit-cache.js";
 import type { CodexAttemptActiveTurn } from "./run-attempt-active-turn.js";
 import type { CodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
 import {
@@ -48,7 +48,7 @@ import { codexTranscriptMirrorRuntime } from "./transcript-mirror.js";
 import { readMirrorIdentity } from "./upstream-prompt-provenance.js";
 import {
   CodexUsageLimitPromptError,
-  markCodexAuthProfileBlockedFromRateLimits,
+  markCodexAuthProfileBlockedUntil,
   refreshCodexUsageLimitPromptError,
 } from "./usage-limit-error.js";
 import { buildCodexAgentEndMessages, buildCodexUserPromptMessage } from "./user-prompt-message.js";
@@ -228,10 +228,10 @@ export async function finalizeCodexAttempt(
       signal: runAbortController.signal,
     });
     if (refreshedUsageLimitPromptError) {
-      await markCodexAuthProfileBlockedFromRateLimits({
+      await markCodexAuthProfileBlockedUntil({
         params,
         authProfileId: startupAuthProfileId,
-        rateLimits: refreshedUsageLimitPromptError.rateLimitsForProfile,
+        blockedUntil: refreshedUsageLimitPromptError.blockedUntil,
       });
       enrichedPromptError = refreshedUsageLimitPromptError.promptError;
     } else if (
@@ -240,10 +240,10 @@ export async function finalizeCodexAttempt(
       readCodexRateLimitsRevision(resourceState.client) >
         state.rateLimitsRevisionBeforeLastTurnStart
     ) {
-      await markCodexAuthProfileBlockedFromRateLimits({
+      await markCodexAuthProfileBlockedUntil({
         params,
         authProfileId: startupAuthProfileId,
-        rateLimits: readRecentCodexRateLimits(resourceState.client),
+        blockedUntil: enrichedPromptError.confirmWindowReset(),
       });
     }
     const projectTerminalOutcome = () => {

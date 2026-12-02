@@ -25,12 +25,13 @@ const externalReply = (error: Error) =>
 const knownReply = (err: unknown, sessionCtx: TemplateContext = directContext) =>
   buildKnownAgentRunFailureReplyPayload({ err, sessionCtx, resolvedVerboseLevel: "off" });
 
-it("keeps a Codex startup quota notice on the original thrown error", () => {
+it("preserves a public account-state mismatch even without a retry-time hint", () => {
   const message =
-    "Codex reported a usage or quota limit. You’ve reached your weekly Codex limit. Next reset in 5 days.";
+    "Codex rejected the request with a usage-limit error, but its current account usage does not report an exhausted limit. Retry the request or choose another model.";
   const error = Object.assign(new Error(message), {
-    name: "CodexUsageLimitPromptError",
     status: 429,
+    providerAuthoredUserMessage: true,
+    userMessage: `⚠️ ${message}`,
   });
   expect(knownReply(error)?.text).toBe(`⚠️ ${message}`);
 });

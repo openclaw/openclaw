@@ -31,7 +31,6 @@ import {
   findLocalWorkerTaskFailure,
 } from "../../agents/failover/local-preparation-error.js";
 import { resolveExecutionApprovalFailureMessage } from "../../agents/failover/message-patterns.js";
-import { isCodexUsageLimitPromptError } from "../../agents/failover/rate-limit-error-detail.js";
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import {
   GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
@@ -113,9 +112,11 @@ export function resolveReplyFailureSummary(params: {
   const code = failoverError?.code ?? attempts?.at(-1)?.code;
   const facts = params.facts;
   const text =
-    !attempts?.length &&
     facts.requestFailureText &&
-    (kind === "rate_limit" || isCodexUsageLimitPromptError(params.error))
+    ((!attempts?.length && kind === "rate_limit") ||
+      (facts.providerAuthoredUserMessage &&
+        (attempts?.length ?? 0) <= 1 &&
+        failoverError?.rateLimitRetriesExhausted === undefined))
       ? facts.requestFailureText
       : kind === "billing"
         ? renderBillingReplyCopy({

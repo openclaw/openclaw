@@ -3,8 +3,7 @@ import type { JsonObject } from "./protocol.js";
 import {
   buildCodexAppServerUsageSnapshot,
   formatCodexUsageLimitErrorMessage,
-  resolveCodexUsageLimitResetAtMs,
-  shouldRefreshCodexRateLimitsForUsageLimitMessage,
+  resolveCodexUsageLimitNotice,
   summarizeCodexAccountRateLimits,
   summarizeCodexAccountUsage,
   summarizeCodexRateLimits,
@@ -36,9 +35,6 @@ const usageError = (params: Parameters<typeof formatCodexUsageLimitErrorMessage>
 describe("formatCodexUsageLimitErrorMessage", () => {
   it("does not infer a Codex usage limit from unrelated prose", () => {
     expect(formatCodexUsageLimitErrorMessage({ message: "Workspace usage limit" })).toBeUndefined();
-    expect(shouldRefreshCodexRateLimitsForUsageLimitMessage("temporary usage limit warning")).toBe(
-      false,
-    );
   });
 
   it.each([
@@ -79,7 +75,10 @@ describe("formatCodexUsageLimitErrorMessage", () => {
     {
       name: "names the exhausted window whose reset it reports",
       options: {
-        message: "You've hit your usage limit. Try again at Dec 2nd, 2026 12:50 AM.",
+        message:
+          "You’ve hit your usage limit. " +
+          "Your account has used its included allowance, ".repeat(5) +
+          "visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 2nd, 2026 12:50 AM.",
         rateLimits: {
           rateLimits: bucket({
             primary: window(13, nowSeconds + 4 * 3600),
@@ -88,7 +87,8 @@ describe("formatCodexUsageLimitErrorMessage", () => {
         },
         nowMs,
       },
-      expected: /You’ve reached your weekly Codex limit\. Next reset in 2 days,/,
+      expected:
+        /weekly Codex limit\. Next reset in 2 days,[^.]+\. To purchase more credits, visit https:\/\/chatgpt\.com\/settings\/usage/,
       rejected: /Next reset in 4 hours|Codex says to try again|You've hit/,
     },
     {
@@ -98,10 +98,10 @@ describe("formatCodexUsageLimitErrorMessage", () => {
       rejected: /short-term/,
     },
     {
-      name: "keeps the billing cause when cached windows still have capacity",
+      name: "keeps the native billing cause despite unrelated exhausted windows",
       options: {
         message: "Quota exceeded. Check your plan and billing details.",
-        rateLimits: byLimitId(bucket({ primary: window(17, nowSeconds + 3 * 3600) }), {
+        rateLimits: byLimitId(bucket({ primary: window(100, nowSeconds + 3 * 3600) }), {
           reserve: { limitId: "gpt-reserve", secondary: window(100, nowSeconds + 86_400, 10_080) },
         }),
         nowMs,
@@ -212,7 +212,13 @@ describe("buildCodexAppServerUsageSnapshot", () => {
     expect(summarizeCodexAccountUsage(payload, nowMs)?.usageLine).toBe(
       "weekly 100% \u00b7 short-term 100%",
     );
-    expect(resolveCodexUsageLimitResetAtMs(payload, nowMs)).toBe(weeklyReset * 1000);
+    expect(
+      resolveCodexUsageLimitNotice({
+        codexErrorInfo: "usageLimitExceeded",
+        rateLimits: payload,
+        nowMs,
+      })?.resetAtMs,
+    ).toBe(weeklyReset * 1000);
     expect(summarizeCodexRateLimits(payload, nowMs)).toContain("secondary 0% left");
   });
 
@@ -251,7 +257,13 @@ describe("summarizeCodexRateLimits", () => {
       };
 
       expect(summarizeCodexAccountRateLimits(payload, nowMs)).toEqual(expectedAvailability);
-      expect(resolveCodexUsageLimitResetAtMs(payload, nowMs)).toBe(resetsAt * 1000);
+      expect(
+        resolveCodexUsageLimitNotice({
+          codexErrorInfo: "usageLimitExceeded",
+          rateLimits: payload,
+          nowMs,
+        })?.resetAtMs,
+      ).toBe(resetsAt * 1000);
       expect(summarizeCodexRateLimits(payload, nowMs)).toContain(
         "Extra quota: primary 0% left ⏱1h",
       );
