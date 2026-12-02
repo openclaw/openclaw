@@ -91,12 +91,26 @@ const POWERSHELL_OPTIONS_WITH_SEPARATE_VALUES = new Set([
 
 const POSIX_SHELL_OPTIONS_WITH_SEPARATE_VALUES = new Set(["--init-file", "--rcfile"]);
 
+// zsh, ksh, mksh, and yash bind a -o/+o option name to the rest of the option word
+// (-obadpattern); only a trailing bare o (-o, -xo) reads the next argv token.
+const POSIX_SHELLS_WITH_ATTACHED_OPTION_VALUES = new Set(["ksh", "mksh", "yash", "zsh"]);
+
 function countSeparateValueOptionChars(token: string, shell: string): number {
+  const attachedValues = POSIX_SHELLS_WITH_ATTACHED_OPTION_VALUES.has(shell);
   let count = 0;
   for (let index = 1; index < token.length; index += 1) {
     const char = token[index];
+    if (char === "o") {
+      if (attachedValues) {
+        // The remainder of the word is the option name; no further letters are flags.
+        return index === token.length - 1 ? count + 1 : count;
+      }
+      count += 1;
+      continue;
+    }
     // zsh -O/+O toggle CORRECT_ALL and take no value; bash -O/+O read a shopt name.
-    if (char === "o" || (char === "O" && shell !== "zsh")) {
+    // ksh, mksh, and yash reject -O before running a script, so it never reads a value.
+    if (char === "O" && !attachedValues) {
       count += 1;
     }
   }
@@ -111,7 +125,15 @@ function parseCombinedCommandFlag(
     return null;
   }
   const optionChars = token.slice(1);
-  const commandFlagIndex = optionChars.indexOf("c");
+  // For shells with attached option names, everything after an o is the name (-oxtrace),
+  // not further flags, so a c inside it is not the command flag.
+  const attachedNameIndex = POSIX_SHELLS_WITH_ATTACHED_OPTION_VALUES.has(shell)
+    ? optionChars.indexOf("o")
+    : -1;
+  const commandFlagIndex =
+    attachedNameIndex === -1
+      ? optionChars.indexOf("c")
+      : optionChars.slice(0, attachedNameIndex + 1).indexOf("c");
   if (commandFlagIndex === -1 || optionChars.includes("-")) {
     return null;
   }
