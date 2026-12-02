@@ -24,12 +24,10 @@ import {
 } from "./components/chat-file-drafts.ts";
 import { createSessionWorkspaceHost } from "./components/chat-session-workspace-host.test-support.ts";
 import {
-  requestCloseSessionWorkspacePreview,
-  setSessionWorkspacePreviewDraft,
-} from "./components/chat-session-workspace-reader.ts";
-import {
   getSessionWorkspace,
   openSessionWorkspacePreview,
+  requestCloseSessionWorkspacePreview,
+  setSessionWorkspacePreviewDraft,
 } from "./components/chat-session-workspace-state.ts";
 import type { SessionWorkspaceHost } from "./components/chat-session-workspace-types.ts";
 import type { FileSidebarContent } from "./components/chat-sidebar-content-types.ts";

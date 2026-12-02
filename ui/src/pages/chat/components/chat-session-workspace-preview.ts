@@ -23,13 +23,12 @@ export type PreviewRead = {
 const previewReads = new WeakMap<SessionWorkspacePreview, PreviewRead>();
 let nextReadOrder = 0;
 
-type WorkspaceItem = { content: SidebarContent | null; canonicalKey?: string; label?: string };
-
-export function openWorkspaceItem(
+export function openWorkspaceItem<T>(
   state: SessionWorkspaceHost,
   workspace: SessionWorkspaceState,
   itemId: string,
-  load: (signal: AbortSignal) => Promise<WorkspaceItem | null | undefined>,
+  load: (signal: AbortSignal) => Promise<T | null | undefined>,
+  render: (result: T) => SidebarContent | null,
   missingMessage: string,
   options: {
     disposition?: "pinned" | "preview";
@@ -39,6 +38,8 @@ export function openWorkspaceItem(
     /** Document links must validate their captured source before even a dirty tab is selected. */
     revalidateBeforeSelect?: boolean;
     label: string;
+    resolveLabel?: (result: T) => string | undefined;
+    resolveKey?: (result: T) => string | undefined;
     resolveError?: (error: unknown) => string | undefined;
   },
 ): Promise<SessionWorkspacePreview | undefined> | undefined {
@@ -154,7 +155,10 @@ export function openWorkspaceItem(
             ({ applyWorkspacePreview }) => applyWorkspacePreview,
           ),
         ]);
-        if (!result?.content) {
+        const content = result == null ? null : render(result);
+        const label = result == null ? undefined : options.resolveLabel?.(result);
+        const canonicalKey = result == null ? undefined : options.resolveKey?.(result);
+        if (!content) {
           fail(missingMessage);
           return undefined;
         }
@@ -166,9 +170,9 @@ export function openWorkspaceItem(
             previewReads,
             candidates,
             selectionId,
-            canonicalKey: result.canonicalKey,
-            content: result.content,
-            label: result.label,
+            canonicalKey,
+            content,
+            label,
             revalidate: options.revalidate,
           });
         }
@@ -207,7 +211,10 @@ export function openWorkspaceItem(
         if (options.revalidateBeforeSelect && result == null) {
           throw new Error(missingMessage);
         }
-        return begin(() => Promise.resolve(result), result?.canonicalKey);
+        return begin(
+          () => Promise.resolve(result),
+          result == null ? undefined : options.resolveKey?.(result),
+        );
       } catch (error) {
         if (workspace.pendingPreview !== intent || !isCurrentSessionWorkspace(state, workspace)) {
           return undefined;

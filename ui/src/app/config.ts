@@ -90,12 +90,12 @@ function loadControlUiPresentation(
   seamColor: string | undefined,
   isCurrent: () => boolean,
 ) {
-  // Every theme sets a focus ring. Only an operator accent change needs new favicon colors.
-  const seamChanged = applyControlUiOperatorSeamColor(seamColor);
+  const root = document.documentElement;
   if (
-    seamChanged ||
     environment ||
-    document.documentElement.hasAttribute(CONTROL_UI_ENVIRONMENT_ATTRIBUTE)
+    seamColor ||
+    root.hasAttribute(CONTROL_UI_ENVIRONMENT_ATTRIBUTE) ||
+    root.style.getPropertyValue("--ring")
   ) {
     void import("./control-ui-environment-presentation.runtime.ts").then(
       ({ applyControlUiPresentation }) => {
@@ -229,6 +229,7 @@ export function createApplicationConfigCapability(params: {
       seamColor = parsed.seamColor;
     }
   }
+  applyControlUiOperatorSeamColor(seamColor);
   loadControlUiPresentation(current.environment, seamColor, () => publishedVersion === 0);
   // Navigation credentials need not match a bearer selected by the app.
   let authCandidates: string[] = [];

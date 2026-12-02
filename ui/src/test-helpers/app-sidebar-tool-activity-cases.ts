@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GatewayEventFrame } from "../api/gateway.ts";
-import { createStandaloneSidebarNarration } from "../components/app-sidebar-session-narration.ts";
+import {
+  createSidebarNarration,
+  type SidebarNarration,
+} from "../components/app-sidebar-session-narration.ts";
 import type { SidebarToolActivity } from "../components/app-sidebar-session-types.ts";
 import { runningRow } from "./app-sidebar-session-narration.ts";
 
-const narrations: Array<ReturnType<typeof createStandaloneSidebarNarration>> = [];
+const narrations: SidebarNarration[] = [];
 const sessionKey = "agent:main:run";
 function gatewayEvent(event: string, payload: unknown): GatewayEventFrame {
   return { type: "event", event, payload };
@@ -39,7 +42,7 @@ function createToolNarration(defaultRunId = "run-1") {
     subscribeMessages: vi.fn(() => Promise.resolve({ key: sessionKey, agentId: null })),
     unsubscribeMessages: vi.fn(() => Promise.resolve()),
   };
-  const narration = createStandaloneSidebarNarration();
+  const narration = createSidebarNarration();
   narration.subscribe(() => {
     const next = narration.read().tools;
     if (next !== tools.at(-1)) {

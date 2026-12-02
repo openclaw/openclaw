@@ -7,8 +7,10 @@ import {
 import { GatewaySessionMessageSubscriptionCoordinator as SubscriptionCoordinator } from "../../../packages/gateway-client/src/session-subscriptions.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { browserVisibility, runningRow } from "../test-helpers/app-sidebar-session-narration.ts";
-import type { SidebarNarrationSyncInput as SyncInput } from "./app-sidebar-narration-subscriptions.ts";
-import { createStandaloneSidebarNarration } from "./app-sidebar-session-narration.ts";
+import {
+  createSidebarNarration,
+  type SidebarNarrationSyncInput as SyncInput,
+} from "./app-sidebar-session-narration.ts";
 
 function sourceWith<T extends NonNullable<SyncInput["source"]>["subscribeMessages"]>(
   subscribeMessages: T,
@@ -40,7 +42,7 @@ function start(
     openSessionKey: "",
     agentId: "main",
   };
-  const narration = createStandaloneSidebarNarration();
+  const narration = createSidebarNarration();
   narration.sync(input);
   return { input, narration };
 }
