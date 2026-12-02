@@ -181,20 +181,27 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
       `schema-reader-floor: this PR edits the schema classifier or this check (\`${input.changedGuardFiles.join("`, `")}\`). These files decide whether a schema change keeps the old floor of every store, and whether an edit only makes them stricter cannot be decided cheaply, so every edit counts as a possible floor raise. ${LANDING}`,
     );
   }
-  // Nothing classifies PostgreSQL catalog edits, so a change without a version step stays red.
-  if (
-    input.changedPostgresCatalogFiles.length > 0 &&
-    FAMILIES.every((family) => input.head[family].version === input.base[family].version)
-  ) {
-    messages.push(
-      `schema-reader-floor: this PR changes the generated PostgreSQL schema catalog (\`${input.changedPostgresCatalogFiles.join("`, `")}\`) without a schema version bump. Nothing checks whether a PostgreSQL catalog change is additive, so existing PostgreSQL databases may fail admission after it (old floor ${input.base.agent.version} per-agent, ${input.base.state.version} shared-state; new floor unknown). The additive way: keep the existing catalog as it is and add a table that its owner creates on first use; a change to existing tables needs a version step with its migration. If the change is additive, a maintainer lands this PR by hand.`,
-    );
-  }
   for (const family of FAMILIES) {
     const store = STORES[family];
     const before = input.base[family];
     const after = input.head[family];
     const stateGreenPath = family === "state" ? ` ${STATE_GREEN_PATH}` : "";
+    // Follow generatePostgresSchemas' family names; SQLite catalogs and reports
+    // share the output directory but are not PostgreSQL admission contracts.
+    const changedCatalogs = input.changedPostgresCatalogFiles.filter((file) => {
+      const name = file.replace(/^src\/state\/postgres-schema\.generated\//, "");
+      return family === "agent"
+        ? /^agent(?:[.-])/.test(name)
+        : /^state(?:[.-])/.test(name) ||
+            /^fragment-.*\.postgres\.sql$/.test(name) ||
+            name === "runtime.ts" ||
+            name === "manifest.json";
+    });
+    if (changedCatalogs.length > 0 && after.version <= before.version) {
+      messages.push(
+        `schema-reader-floor: this PR changes the generated PostgreSQL schema catalog (\`${changedCatalogs.join("`, `")}\`) without a schema version bump for the ${family} family. Nothing checks whether a PostgreSQL catalog change is additive, so existing PostgreSQL databases may fail admission after it (old floor ${before.version}; new floor unknown). The additive way: keep the existing catalog as it is and add a table that its owner creates on first use; a change to existing tables needs a version step with its migration. If the change is additive, a maintainer lands this PR by hand.`,
+      );
+    }
     // Readers at the old floor run the base classifier, so the base allowlists decide.
     const compatibility = before.compatibility[store.compatibility];
     if (!compatibility) {

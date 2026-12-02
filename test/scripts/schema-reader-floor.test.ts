@@ -337,3 +337,26 @@ it("fails a PostgreSQL catalog change without a version bump", () => {
   expect(message).toContain(`\`${file}\``);
   expect(message).toContain("a maintainer lands this PR by hand");
 });
+
+it("ignores generated SQLite catalogs when checking PostgreSQL version bumps", () => {
+  for (const store of ["agent", "state", "client", "daemon", "memory"]) {
+    expect(
+      evaluate("agent", {
+        changedPostgresCatalogFiles: [
+          `src/state/postgres-schema.generated/sqlite-${store}-catalogs.ts`,
+        ],
+      }),
+    ).toEqual([]);
+  }
+});
+
+it("requires the changed PostgreSQL catalog's own family to advance", () => {
+  const file = "src/state/postgres-schema.generated/state.postgres.sql";
+  const [message, ...rest] = evaluate("agent", {
+    bump: 1,
+    changedPostgresCatalogFiles: [file],
+  });
+  expect(rest).toEqual([]);
+  expect(message).toContain(`\`${file}\``);
+  expect(message).toContain("without a schema version bump");
+});
