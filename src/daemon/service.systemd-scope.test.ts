@@ -108,7 +108,6 @@ function systemProperties(
     Environment: property("as", []),
     EnvironmentFiles: property("a(sb)", []),
     UnsetEnvironment: property("as", []),
-    PassEnvironment: property("as", []),
     User: property("s", "gateway"),
     Id: property("s", target.unitName),
     LoadState: property("s", "loaded"),

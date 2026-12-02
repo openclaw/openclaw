@@ -1,5 +1,4 @@
 import fs from "node:fs/promises";
-import { assertServiceInspectionFallbackAllowed } from "./service-inspection-error.js";
 import type { GatewayServiceEnv, GatewayServiceManagedOverrides } from "./service-types.js";
 import {
   parseSystemdEnvironmentFileSpec,
@@ -18,7 +17,6 @@ export async function readSystemdDropInOverrides(
   managedUnsetEnvironment: string[],
   env: GatewayServiceEnv,
   effectiveFiles: SystemdEnvironmentFileSpec[],
-  managerVersion: () => Promise<number>,
 ): Promise<GatewayServiceManagedOverrides> {
   const inlineEnvironmentKeys = new Set<string>();
   const fileEnvironmentKeys = new Set<string>();
@@ -106,14 +104,12 @@ export async function readSystemdDropInOverrides(
             }
             const fileEnvironment = await resolveSystemdEnvironmentFiles({
               environmentFileSpecs: spec ? [spec] : [],
-              managerVersion,
               failOnUnavailable: true,
             });
             for (const key of Object.keys(fileEnvironment)) {
               fileEnvironmentKeys.add(key);
             }
-          } catch (error) {
-            assertServiceInspectionFallbackAllowed(error);
+          } catch {
             overrides.environment = true;
           }
         }

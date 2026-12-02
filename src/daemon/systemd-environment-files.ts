@@ -6,7 +6,6 @@ import { hasErrnoCode } from "../infra/errno.js";
 import { lstatIfExists } from "../infra/path-existence.js";
 import { normalizeWindowsPathSeparators } from "./output.js";
 import { resolveDaemonHomeDir } from "./paths.js";
-import { assertServiceInspectionFallbackAllowed } from "./service-inspection-error.js";
 import type {
   GatewayServiceCommandSnapshot,
   GatewayServiceEnv,
@@ -16,7 +15,6 @@ import type {
 export type SystemdEnvironmentFileSpec = [pathname: string, optional: boolean];
 export type SystemdEnvironmentFilesParams = {
   environmentFileSpecs: SystemdEnvironmentFileSpec[];
-  managerVersion?: number | (() => Promise<number>);
   failOnUnavailable?: boolean;
   onUnavailable?: () => void;
 };
@@ -104,75 +102,20 @@ export function serializeSystemdEnvironmentFile(environment: Record<string, stri
     .join("\n");
 }
 
-class UnknownSystemdCommentSyntax extends Error {
-  constructor() {
-    super(
-      "Cannot interpret a continued EnvironmentFile comment without the selected systemd manager's version.",
-    );
-  }
-}
-
-export function createSystemdManagerVersionReader(read: () => Promise<unknown>) {
-  let version: Promise<number> | undefined;
-  return () =>
-    (version ??= read()
-      .catch((error: unknown) => {
-        assertServiceInspectionFallbackAllowed(error);
-        return undefined;
-      })
-      .then((release) => {
-        const major = typeof release === "string" ? Number.parseInt(release, 10) : Number.NaN;
-        if (!Number.isFinite(major)) {
-          throw new UnknownSystemdCommentSyntax();
-        }
-        return major;
-      }));
-}
-
-export async function readSystemdEnvironmentFile(
-  pathname: string,
-  managerVersion?: SystemdEnvironmentFilesParams["managerVersion"],
-) {
+export async function readSystemdEnvironmentFile(pathname: string) {
   const environment: Record<string, string> = {};
   const literalShellReferenceKeys = new Set<string>();
   const content = await fs.readFile(pathname, "utf8");
-  let version = managerVersion;
-  // A header starts a physical line; only the value parser knows which newline ends it.
-  const header = /(?:^|[\r\n])[ \t]*(?:([#;])|([^#;= \t\r\n][^=\r\n]*)=)/gu;
-  for (let match = header.exec(content); match; match = header.exec(content)) {
-    if (match[1]) {
-      // Before systemd v254, COMMENT_ESCAPE consumed even a newline. Consume escaped
-      // characters in pairs so a literal backslash or the LF of CRLF still ends the line.
-      let pos = header.lastIndex;
-      while (pos < content.length && content[pos] !== "\n" && content[pos] !== "\r") {
-        if (content[pos++] !== "\\") {
-          continue;
-        }
-        const escaped = content[pos];
-        if (escaped === "\n" || escaped === "\r") {
-          if (
-            pos + 1 === content.length ||
-            content[pos + 1] === "\n" ||
-            content[pos + 1] === "\r"
-          ) {
-            break;
-          }
-          if (version === undefined) {
-            throw new UnknownSystemdCommentSyntax();
-          }
-          if (typeof version !== "number") {
-            version = await version();
-          }
-          if (version >= 254) {
-            break;
-          }
-        }
-        pos++;
-      }
-      header.lastIndex = pos;
+  for (const rawLine of content.split(/\r?\n/)) {
+    const trimmedStart = rawLine.trimStart();
+    if (!trimmedStart || trimmedStart.startsWith("#") || trimmedStart.startsWith(";")) {
       continue;
     }
-    const key = match[2]!.trimEnd();
+    const eq = trimmedStart.indexOf("=");
+    if (eq <= 0) {
+      continue;
+    }
+    const key = trimmedStart.slice(0, eq).trim();
     type ParseState =
       | "pre"
       | "unquoted"
@@ -186,13 +129,7 @@ export async function readSystemdEnvironmentFile(
     let decoded = "";
     let literalDollar = false;
     let trailingWhitespaceStart: number | undefined;
-    let pos = header.lastIndex;
-    for (; pos < content.length; pos++) {
-      const char = content[pos]!;
-      const newline = char === "\r" || char === "\n";
-      if (newline && (state === "pre" || state === "unquoted")) {
-        break;
-      }
+    for (const char of trimmedStart.slice(eq + 1)) {
       const whitespace = char === " " || char === "\t" || char === "\r";
       if (state === "pre") {
         if (whitespace) {
@@ -238,16 +175,12 @@ export async function readSystemdEnvironmentFile(
       }
       const doubleQuoted: boolean = state === "double-quoted-escape";
       state = doubleQuoted ? "double-quoted" : "unquoted";
-      if (doubleQuoted ? char === "\n" : newline) {
-        continue;
-      }
       if (doubleQuoted && !['"', "\\", "`", "$"].includes(char)) {
         decoded += "\\";
       }
       literalDollar ||= char === "$";
       decoded += char;
     }
-    header.lastIndex = pos;
     if (state === "unquoted" && trailingWhitespaceStart !== undefined) {
       decoded = decoded.slice(0, trailingWhitespaceStart);
     }
@@ -266,11 +199,10 @@ export async function resolveSystemdEnvironmentFiles(
 ): Promise<Record<string, string>> {
   const resolved: Record<string, string> = {};
   const failIfUnavailable = (error: unknown, optional: boolean) => {
-    assertServiceInspectionFallbackAllowed(error);
     if (!optional || !hasErrnoCode(error, "ENOENT")) {
       params.onUnavailable?.();
     }
-    if (params.failOnUnavailable && (!optional || error instanceof UnknownSystemdCommentSyntax)) {
+    if (params.failOnUnavailable && !optional) {
       throw error;
     }
   };
@@ -288,10 +220,7 @@ export async function resolveSystemdEnvironmentFiles(
     }
     for (const filePath of pathnames) {
       try {
-        Object.assign(
-          resolved,
-          (await readSystemdEnvironmentFile(filePath, params.managerVersion)).environment,
-        );
+        Object.assign(resolved, (await readSystemdEnvironmentFile(filePath)).environment);
       } catch (error) {
         failIfUnavailable(error, optional);
         // Diagnostics skip unavailable files, including non-optional ones.
@@ -328,28 +257,18 @@ export async function buildSystemdCommandSnapshot(
       ? "inline-and-file"
       : "file";
   }
-  applySystemdUnsetEnvironment(environment, params.unsetEnvironment, environmentValueSources);
+  for (const assignment of params.unsetEnvironment) {
+    const separator = assignment.indexOf("=");
+    const key = separator < 0 ? assignment : assignment.slice(0, separator);
+    if (separator < 0 || environment[key] === assignment.slice(separator + 1)) {
+      delete environment[key];
+      delete environmentValueSources[key];
+    }
+  }
   return {
     programArguments: params.programArguments,
     ...(params.workingDirectory ? { workingDirectory: params.workingDirectory } : {}),
     ...(Object.keys(environment).length > 0 ? { environment, environmentValueSources } : {}),
     ...(stateIdentityUnverified ? { stateIdentityUnverified: true } : {}),
   };
-}
-
-export function applySystemdUnsetEnvironment(
-  environment: Record<string, string>,
-  assignments: string[],
-  sources?: Record<string, GatewayServiceEnvironmentValueSource>,
-) {
-  for (const assignment of assignments) {
-    const separator = assignment.indexOf("=");
-    const key = separator < 0 ? assignment : assignment.slice(0, separator);
-    if (separator < 0 || environment[key] === assignment.slice(separator + 1)) {
-      delete environment[key];
-      if (sources) {
-        delete sources[key];
-      }
-    }
-  }
 }

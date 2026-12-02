@@ -239,12 +239,11 @@ enum CLIInstaller {
             let environment = GatewayLaunchAgentManager.daemonEnvironment(
                 installedCLI: installedCLI,
                 profile: serviceProfile)
-            return await self.probeStatus(
-                location: location,
-                prefix: installedCLI.prefix,
-                environment: environment,
-                expectedVersion: expectedVersion,
-                timeout: 15)
+            let response = await ShellExecutor.runDetailed(
+                command: installedCLI.prefix + ["--version"], cwd: nil, env: environment, timeout: 15)
+            return response.success
+                ? self.classifyVersion(location: location, output: response.stdout, expectedVersion: expectedVersion)
+                : .unusable(location: location)
         }
         if usesBundledRuntime, BundledRuntime.isBundledApp { return self.bundledStatus() }
         guard FileManager.default.isExecutableFile(atPath: location) else {
@@ -289,111 +288,32 @@ enum CLIInstaller {
         }
     }
 
-    static func status(
+    private static func status(
         location: String,
-        node: String? = nil,
         expectedVersion: String?,
-        preferredPaths: [String],
-        versionTimeout: TimeInterval = 5) async -> Status
+        preferredPaths: [String]) async -> Status
     {
         let environment = self.probeEnvironment(
-            location: node ?? location,
-            preferredPaths: preferredPaths)
-        return await self.probeStatus(
             location: location,
-            prefix: node.map { [$0, location] } ?? [location],
-            environment: environment,
-            expectedVersion: expectedVersion,
-            timeout: CommandResolver.versionProbeTimeout,
-            versionTimeout: versionTimeout)
-    }
-
-    static func installedServiceVersion(
-        _ cli: GatewayLaunchAgentManager.InstalledServiceCLI, profile: AppProfile = .current) async -> String?
-    {
-        await self.installedVersion(
-            prefix: cli.prefix,
-            environment: GatewayLaunchAgentManager.daemonEnvironment(installedCLI: cli, profile: profile),
-            timeout: 15)
-    }
-
-    static func installedVersion(
-        prefix: [String], environment: [String: String], timeout: TimeInterval) async -> String?
-    {
+            preferredPaths: preferredPaths)
         let response = await ShellExecutor.runDetailed(
-            command: prefix + ["--version"], cwd: nil, env: environment, timeout: timeout)
-        guard response.success, let version = GatewayEnvironment.normalizeGatewayVersionOutput(response.stdout),
-              Semver.parse(version) != nil else { return nil }
-        return version
-    }
-
-    static func probeStatus(
-        location: String,
-        prefix: [String],
-        environment: [String: String],
-        expectedVersion: String?,
-        timeout: TimeInterval,
-        versionTimeout: TimeInterval? = nil,
-        exactPackage: Bool = false) async -> Status
-    {
-        let version = await self.installedVersion(
-            prefix: prefix, environment: environment, timeout: versionTimeout ?? timeout)
-        if exactPackage, let expectedVersion, let version, version != expectedVersion {
-            return .incompatible(location: location, found: version, required: expectedVersion)
+            command: [location, "--version"],
+            cwd: nil,
+            env: environment,
+            timeout: 5)
+        guard response.success else {
+            return .unusable(location: location)
         }
         let versionStatus = self.classifyVersion(
-            location: location, output: version, expectedVersion: expectedVersion)
+            location: location,
+            output: response.stdout,
+            expectedVersion: expectedVersion)
         guard versionStatus.isReady else { return versionStatus }
-
-        // A diagnostic --version can succeed even when the selected CLI cannot run the Gateway.
-        struct Projection: Decodable {
-            struct CLI: Decodable {
-                struct Runtime: Decodable {
-                    let kind: String?
-                    let execPath: String?
-                    let supported: Bool
-                    let sqliteVersion: String?
-                }
-
-                let version: String
-                let runtime: Runtime
-            }
-
-            let cli: CLI
+        let paths = environment["PATH"]?.split(separator: ":").map(String.init) ?? []
+        guard case .success = await RuntimeLocator.resolve(searchPaths: paths) else {
+            return .unusable(location: location)
         }
-        let response = await ShellExecutor.runDetailed(
-            command: prefix + ["gateway", "status", "--runtime-intent-only", "--json"],
-            cwd: nil,
-            env: environment,
-            timeout: timeout)
-        guard response.success,
-              let cli = try? JSONDecoder().decode(Projection.self, from: Data(response.stdout.utf8)).cli,
-              cli.version == version, cli.runtime.supported
-        else { return .unusable(location: location) }
-        if let sqliteVersion = cli.runtime.sqliteVersion {
-            return sqliteVersion.isEmpty ? .unusable(location: location) : versionStatus
-        }
-
-        // A published CLI can report supported on an unsafe SQLite. Only a concrete Node command
-        // lets the app check its own policy under the selected interpreter, flags, and environment.
-        guard prefix.count >= 2, cli.runtime.kind == "node", let executable = cli.runtime.execPath,
-              URL(fileURLWithPath: executable).resolvingSymlinksInPath().path ==
-              URL(fileURLWithPath: prefix[0]).resolvingSymlinksInPath().path,
-              let runtime = try? BundledRuntime.resolve(bundle: .main)
-        else { return .unusable(location: location) }
-        let policy = runtime.packageRoot.appendingPathComponent("node-sqlite.mjs")
-        let probe = """
-        const { detectCurrentSqliteCapabilities, nodeRuntimeFailure } = await import(process.argv[1]);
-        const failure = nodeRuntimeFailure(process.versions.node, await detectCurrentSqliteCapabilities());
-        if (failure === null) process.stdout.write("supported");
-        else { console.error(failure); process.exitCode = 1; }
-        """
-        let checked = await ShellExecutor.runDetailed(
-            command: prefix.dropLast() + ["--input-type=module", "--eval", probe, policy.absoluteString],
-            cwd: nil,
-            env: environment,
-            timeout: timeout)
-        return checked.success && checked.stdout == "supported" ? versionStatus : .unusable(location: location)
+        return versionStatus
     }
 
     static func classifyVersion(
@@ -651,7 +571,6 @@ enum CLIInstaller {
         restartGateway: Bool = true,
         repair: Bool = false,
         installedCLI: GatewayLaunchAgentManager.InstalledServiceCLI? = nil,
-        canonicalRecovery: CanonicalUpdateAuthority? = nil,
         checkCurrent: (@MainActor @Sendable () async throws -> Void)? = nil,
         onDispatch: (@MainActor @Sendable () throws -> Void)? = nil,
         statusHandler: @escaping @MainActor @Sendable (String) async -> Void) async
@@ -660,22 +579,11 @@ enum CLIInstaller {
         let executable = self.managedExecutableLocation()
         // A CLI update may have advanced the runtime after the app selected its receipt.
         // Reconcile at the update owner; an unreadable version keeps the existing repair path.
-        func newerInstalledVersion() async -> String? {
-            let version: String? = if let installedCLI {
-                await self.installedServiceVersion(installedCLI)
-            } else if case let .ready(_, installed) = await self.managedStatus(
-                expectedVersion: nil, usesBundledRuntime: false)
-            {
-                installed
-            } else {
-                nil
-            }
-            guard let version, CLIInstallPrompter.isManagedUpgrade(found: targetVersion, required: version) else {
-                return nil
-            }
-            return version
-        }
-        if !repair, let installedVersion = await newerInstalledVersion() {
+        if !repair,
+           case let .ready(_, installedVersion) = await self.managedStatus(
+               expectedVersion: nil, installedCLI: installedCLI, usesBundledRuntime: false),
+           CLIInstallPrompter.isManagedUpgrade(found: targetVersion, required: installedVersion)
+        {
             do { try await checkCurrent?() } catch {
                 return .failure(
                     message: String(localized: "Gateway update failed."),
@@ -694,13 +602,13 @@ enum CLIInstaller {
             restartGateway: restartGateway,
             repair: repair)
         if let installedCLI { command = installedCLI.prefix + command.dropFirst() }
-        let environment = canonicalRecovery?.environment ?? installedCLI.map {
+        let environment = installedCLI.map {
             GatewayLaunchAgentManager.daemonEnvironment(installedCLI: $0)
         } ?? self.probeEnvironment(location: executable)
         let canonicalAuthority: CanonicalUpdateAuthority?
         do {
-            canonicalAuthority = try canonicalRecovery ?? (installedCLI == nil
-                ? self.captureCanonicalUpdateAuthority(executable: executable) : nil)
+            canonicalAuthority = try installedCLI == nil ? self
+                .captureCanonicalUpdateAuthority(executable: executable) : nil
         } catch {
             return .failure(message: String(localized: "Gateway update failed."), details: error.localizedDescription)
         }
@@ -740,7 +648,9 @@ enum CLIInstaller {
             // The CLI's downgrade refusal preserves that newer installation; verify it
             // rather than retrying the obsolete receipt or granting downgrade consent.
             if !repair, reason == "downgrade-confirmation-required",
-               let installedVersion = await newerInstalledVersion()
+               case let .ready(_, installedVersion) = await self.managedStatus(
+                   expectedVersion: nil, installedCLI: installedCLI, usesBundledRuntime: false),
+               CLIInstallPrompter.isManagedUpgrade(found: targetVersion, required: installedVersion)
             {
                 do { try await checkCurrent?() } catch {
                     return .failure(
@@ -767,13 +677,11 @@ enum CLIInstaller {
             return .failure(message: message, details: details.map { String($0.suffix(4000)) })
         }
 
-        let managedStatus = if let canonicalRecovery {
-            await canonicalRecovery.packageStatus(targetVersion: targetVersion)
-        } else {
-            await self.managedStatus(expectedVersion: nil, installedCLI: installedCLI, usesBundledRuntime: false)
-        }
+        let managedStatus = await self.managedStatus(
+            expectedVersion: nil,
+            installedCLI: installedCLI,
+            usesBundledRuntime: false)
         guard case let .ready(_, installedVersion) = managedStatus,
-              canonicalRecovery != nil ? installedVersion == targetVersion :
               self.satisfiesUpdateTarget(installedVersion: installedVersion, targetVersion: targetVersion)
         else {
             let message = String(localized: "Gateway update finished, but verification failed.")

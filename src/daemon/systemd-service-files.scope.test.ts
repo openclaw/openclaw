@@ -1,24 +1,14 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { inspect } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { ExecResult } from "./exec-file.js";
-import { findSystemdServiceAccountMismatch } from "./service-inspection-error.js";
 import type { SystemdServiceReadTarget } from "./service-types.js";
-import * as stateIdentity from "./systemd-state-identity.js";
 
 const systemBus = vi.hoisted(() => vi.fn<typeof import("./systemd-exec.js").execBusctlSystem>());
 const userBus = vi.hoisted(() => vi.fn<typeof import("./systemd-exec.js").execBusctlUser>());
 const findScope = vi.hoisted(() => vi.fn());
-const defaultsProperty = vi.hoisted(() =>
-  vi.fn<typeof import("../process/exec.js").runCommandBuffered>(),
-);
-vi.mock("../process/exec.js", async (original) => ({
-  ...(await original<typeof import("../process/exec.js")>()),
-  runCommandBuffered: defaultsProperty,
-}));
 vi.mock("./systemd-exec.js", async (original) => ({
   ...(await original<typeof import("./systemd-exec.js")>()),
   execBusctlSystem: systemBus,
@@ -42,7 +32,6 @@ const defaults = {
   managerUid: 0,
   assignments: ["OPENCLAW_SERVICE_KIND=gateway"],
   unset: [] as string[],
-  passed: [] as string[],
   managerChanges: false,
   fileSpecs: [] as [string, boolean][],
   loaded: true,
@@ -58,14 +47,6 @@ const defaults = {
 };
 let state = { ...defaults };
 
-const privateReply = (stdout: string, stderr = "", code = 0) => ({
-  stdout: Buffer.from(stdout),
-  stderr: Buffer.from(stderr),
-  code,
-  termination: "exit" as const,
-  signal: null,
-  killed: false,
-});
 const success = (stdout: string): ExecResult => nativeExit(stdout);
 const property = (type: string, data: unknown) => ({ type, data });
 const reply = (type: string, data: unknown) => success(JSON.stringify(property(type, data)));
@@ -134,7 +115,6 @@ beforeEach(async () => {
       Environment: property("as", state.assignments),
       EnvironmentFiles: property("a(sb)", state.fileSpecs),
       UnsetEnvironment: property("as", state.unset),
-      PassEnvironment: property("as", state.passed),
       User: property("s", state.serviceUser),
     };
     const index = args.findIndex((arg) => /\.(Unit|Service)$/.test(arg));
@@ -369,154 +349,6 @@ describe("system-scope effective command", () => {
           sourcePath: target.unitPath,
         });
       }
-    },
-  );
-
-  it.each(["absent", "equal", "different", "malformed", "denied"])(
-    "projects only required manager keys before an exact unset (%s)",
-    async (mode) => {
-      const unrelatedKey = "UNRELATED_MANAGER_FIXTURE";
-      const unrelatedValue = "not-for-the-runtime-probe";
-      const entries = [unrelatedKey + "=" + unrelatedValue, "NODE_OPTIONS=--inspect"];
-      if (mode !== "absent") {
-        entries.push("LD_LIBRARY_PATH=" + (mode === "different" ? "/other" : "/unit/lib"));
-      }
-      defaultsProperty
-        .mockReset()
-        .mockResolvedValueOnce(privateReply('s ""'))
-        .mockResolvedValueOnce(
-          privateReply(
-            "as " +
-              entries.length +
-              " " +
-              entries.map((entry) => JSON.stringify(entry)).join(" ") +
-              (mode === "malformed" ? " trailing" : ""),
-            mode === "denied" ? entries[0] : "",
-            mode === "denied" ? 1 : 0,
-          ),
-        );
-      state.serviceUser = "other";
-      state.passed = ["NODE_OPTIONS"];
-      state.assignments = ["HOME=/srv/other", "PATH=/unit/bin", "NODE_OPTIONS=--trace-warnings"];
-      state.unset = ["LD_LIBRARY_PATH=/unit/lib"];
-      const mismatch = await readLoaded().catch(findSystemdServiceAccountMismatch);
-      if (!mismatch || !("readEnvironment" in mismatch)) {
-        throw new Error("Expected cross-account unit");
-      }
-      const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
-      const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-      const result = await mismatch.readEnvironment(1_000).catch((error: unknown) => error);
-      const visible = inspect(
-        [result, defaultsProperty.mock.lastCall, stdout.mock.calls, stderr.mock.calls],
-        { depth: null },
-      );
-      stdout.mockRestore();
-      stderr.mockRestore();
-      // Check only a boolean first: a failing test must not print the leaked entry either.
-      expect([unrelatedKey, unrelatedValue].some((marker) => visible.includes(marker))).toBe(false);
-      if (mode === "malformed" || mode === "denied") {
-        expect(result).toEqual(new Error("Could not inspect systemd's runtime environment."));
-      } else {
-        expect(result).toEqual({
-          HOME: "/srv/other",
-          PATH: "/unit/bin",
-          NODE_OPTIONS: "--trace-warnings",
-          ...(mode === "different" ? { LD_LIBRARY_PATH: "/other" } : {}),
-        });
-      }
-      expect(defaultsProperty).toHaveBeenLastCalledWith(
-        [
-          "/usr/bin/busctl",
-          "--system",
-          "--auto-start=no",
-          "get-property",
-          ":1.42",
-          "/org/freedesktop/systemd1",
-          "org.freedesktop.systemd1.Manager",
-          "Environment",
-        ],
-        expect.objectContaining({ discardOutput: { stderr: true } }),
-      );
-    },
-  );
-
-  it.each([245, 257])("preserves systemd %i's service HOME and search PATH", async (version) => {
-    state.serviceUser = "other";
-    state.assignments = [];
-    vi.spyOn(stateIdentity, "readSystemdAccountHome").mockResolvedValue("/home/other");
-    defaultsProperty
-      .mockReset()
-      .mockResolvedValueOnce(privateReply('s ""'))
-      .mockResolvedValueOnce(privateReply('s "' + version + '"'))
-      .mockResolvedValueOnce(privateReply('as 2 "HOME=/manager" "PATH=/default/bin"'));
-    if (version >= 255) {
-      defaultsProperty.mockResolvedValueOnce(privateReply('b false\nas 2 "/one" "/two"'));
-    }
-    const mismatch = await readLoaded().catch(findSystemdServiceAccountMismatch);
-    if (!mismatch || !("readEnvironment" in mismatch)) {
-      throw new Error("Expected cross-account unit");
-    }
-    await expect(mismatch.readEnvironment(1_000)).resolves.toEqual(
-      version === 245
-        ? { HOME: "/home/other", PATH: "/default/bin" }
-        : { HOME: "/manager", PATH: "/one:/two" },
-    );
-    expect(defaultsProperty).toHaveBeenCalledTimes(version === 245 ? 3 : 4);
-  });
-
-  it.each([252, 254])(
-    "checks continued EnvironmentFile comments as systemd %i does",
-    async (version) => {
-      const file = path.join(path.dirname(target.unitPath), "loader.env");
-      const slash = "\\";
-      await fs.writeFile(
-        file,
-        [
-          "NODE_OPTIONS=--no-experimental-sqlite",
-          " # note" + slash,
-          "first ignored continuation" + slash,
-          "NODE_OPTIONS=--trace-warnings",
-          "; unescaped newline after two backslashes" + slash.repeat(2),
-          "NODE_PATH=/modules",
-          "MALLOC_ARENA_MAX=2",
-          "; CRLF after escape" + slash + "\r",
-          "LD_LIBRARY_PATH=/lib",
-          'LITERAL="start',
-          "#quoted" + slash,
-          'end"',
-          "; comment" + slash,
-          "REMOVE=matched",
-        ].join("\n"),
-      );
-      state.serviceUser = "other";
-      state.fileSpecs = [[file, false]];
-      state.assignments = ["HOME=/srv/test", "PATH=/bin", "REMOVE=original"];
-      state.unset = ["REMOVE=matched"];
-      defaultsProperty
-        .mockReset()
-        .mockResolvedValueOnce(privateReply('s ""'))
-        .mockResolvedValueOnce(privateReply('s "' + version + '"'))
-        .mockResolvedValueOnce(privateReply('as 2 "MALLOC_ARENA_MAX=8" "MALLOC_PERTURB_=7"'));
-      const mismatch = await readLoaded().catch(findSystemdServiceAccountMismatch);
-      if (!mismatch || !("readEnvironment" in mismatch)) {
-        throw new Error("Expected cross-account unit");
-      }
-      await expect(mismatch.readEnvironment(1_000)).resolves.toEqual({
-        HOME: "/srv/test",
-        PATH: "/bin",
-        NODE_PATH: "/modules",
-        LD_LIBRARY_PATH: "/lib",
-        LITERAL: "start\n#quotedend",
-        MALLOC_ARENA_MAX: "2",
-        MALLOC_PERTURB_: "7",
-        NODE_OPTIONS: version < 254 ? "--no-experimental-sqlite" : "--trace-warnings",
-        ...(version < 254 ? { REMOVE: "original" } : {}),
-      });
-      expect(defaultsProperty.mock.calls.map(([argv]) => argv.at(-1))).toEqual([
-        "PAMName",
-        "Version",
-        "Environment",
-      ]);
     },
   );
 

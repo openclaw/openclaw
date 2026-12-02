@@ -2,19 +2,6 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 
 export type SystemdBusQuery = (args: string[], signatures: string[]) => Promise<unknown[] | null>;
 
-/** The optional, non-secret grammar selector for EnvironmentFile inspection. */
-export function isSystemdManagerVersionQuery(args: string[], signatures: string[]): boolean {
-  return (
-    args.length === 5 &&
-    args[0] === "get-property" &&
-    args[2] === "/org/freedesktop/systemd1" &&
-    args[3] === "org.freedesktop.systemd1.Manager" &&
-    args[4] === "Version" &&
-    signatures.length === 1 &&
-    signatures[0] === "s"
-  );
-}
-
 export function isSystemdManagerUid(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value < 0xffffffff;
 }

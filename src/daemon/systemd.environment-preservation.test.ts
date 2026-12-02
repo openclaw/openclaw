@@ -13,7 +13,7 @@ import {
   buildSystemdUnitPropertyOutput,
   type SystemdManagerSnapshotFixture,
 } from "./service.test-helpers.js";
-import { stageSystemdService, uninstallSystemdService } from "./systemd-install.js";
+import { stageSystemdService } from "./systemd-install.js";
 import {
   readSystemdServiceExecStart,
   resolveSystemdEnvironmentFilePath,
@@ -112,116 +112,10 @@ it.skipIf(process.platform === "win32").each(["api_key", "token"] as const)(
   },
 );
 
-it.skipIf(process.platform === "win32").each([252, 259, undefined])(
-  "inspects and preserves the selected manager's file settings (systemd %s)",
-  async (version) => {
-    const home = tempDirs.make("systemd-comment-");
-    const stateDir = path.join(home, "state");
-    const env = {
-      HOME: home,
-      OPENCLAW_STATE_DIR: stateDir,
-      OPENCLAW_SYSTEMD_UNIT: "openclaw-node",
-      OPENCLAW_SERVICE_KIND: "node",
-    };
-    const unit = resolveSystemdUnitPath(env);
-    const file = resolveSystemdEnvironmentFilePath({ stateDir, environment: env });
-    const drop = path.join(unit + ".d", "operator.conf");
-    await fs.mkdir(path.dirname(drop), { recursive: true });
-    await fs.mkdir(stateDir);
-    const argv = ["/usr/bin/node", "node", "run"];
-    await fs.writeFile(
-      unit,
-      buildSystemdUnit({ programArguments: argv, environmentFiles: [file] }),
-    );
-    await fs.writeFile(drop, `[Service]\nEnvironmentFile=-${file}\n`);
-    const content = [
-      "PORT=first",
-      "# note\\",
-      "PORT=second",
-      "; note\\",
-      "ONLY_MODERN=1",
-      "OPENCLAW_GATEWAY_TOKEN=synthetic",
-    ].join("\n");
-    await fs.writeFile(file, content, { mode: 0o600 });
-    mockSystemdManagerSnapshot(
-      {
-        fragmentPath: unit,
-        programArguments: argv,
-        environmentFiles: [[file, true]],
-        dropInPaths: [drop],
-      },
-      version,
-    );
-    const inspect = () => readSystemdServiceExecStart(env, { requireEffective: true });
-    const remove = () => uninstallSystemdService({ env, stdout: new PassThrough() });
-    if (version === undefined) {
-      await expect(inspect()).rejects.toThrow(/manager's version/);
-      const definition = await fs.readFile(unit);
-      await fs.writeFile(`${unit}.bak`, "previous definition");
-      await expect(remove()).rejects.toThrow(/manager's version/);
-      expect(vi.mocked(execFileUtf8).mock.calls.some(([, args]) => args.includes("disable"))).toBe(
-        false,
-      );
-      expect(await fs.readFile(unit)).toEqual(definition);
-      expect(await fs.readFile(`${unit}.bak`, "utf8")).toBe("previous definition");
-      expect(await fs.readFile(file, "utf8")).toBe(content);
-      return;
-    }
-    const command = await inspect();
-    const expected = version < 254 ? "first" : "second";
-    expect(command?.environment?.PORT).toBe(expected);
-    expect(command?.managedDefinition?.environment?.PORT).toBe(expected);
-    expect(command?.managedOverrides?.environment).toEqual({
-      keys: ["PORT", ...(version < 254 ? [] : ["ONLY_MODERN"]), "OPENCLAW_GATEWAY_TOKEN"],
-    });
-    expect(
-      vi.mocked(execFileUtf8).mock.calls.filter(([, args]) => args.includes("Version")),
-    ).toHaveLength(1);
-    await remove();
-    expect(await fs.readFile(file, "utf8")).toBe(
-      `PORT=${expected}\n${version < 254 ? "" : "ONLY_MODERN=1\n"}`,
-    );
-  },
-);
-
-it.skipIf(process.platform === "win32").each(["PORT=19741\n", "", undefined])(
-  "cleans the current environment when disable --now replaces a file initially containing %s",
-  async (original) => {
-    const home = tempDirs.make("systemd-stop-hook-");
-    const stateDir = path.join(home, "state");
-    const env = {
-      HOME: home,
-      OPENCLAW_STATE_DIR: stateDir,
-      OPENCLAW_SYSTEMD_UNIT: "openclaw-node",
-      OPENCLAW_SERVICE_KIND: "node",
-    };
-    const unit = resolveSystemdUnitPath(env);
-    const file = resolveSystemdEnvironmentFilePath({ stateDir, environment: env });
-    await fs.mkdir(path.dirname(unit), { recursive: true });
-    await fs.mkdir(stateDir);
-    await fs.writeFile(unit, "[Service]\nExecStart=/usr/bin/node\n");
-    if (original !== undefined) {
-      await fs.writeFile(file, original + "OPENCLAW_GATEWAY_TOKEN=fixture\n");
-    }
-    mockSystemdManagerSnapshot(
-      { fragmentPath: unit, programArguments: ["/usr/bin/node"] },
-      252,
-      () => fs.writeFile(file, "PORT=19743\nOPENCLAW_GATEWAY_TOKEN=fixture\n"),
-    );
-    await uninstallSystemdService({ env, stdout: new PassThrough() });
-    expect(await fs.readFile(file, "utf8")).toBe("PORT=19743\n");
-  },
-);
-
 function mockSystemdManagerSnapshot(
   snapshot: SystemdManagerSnapshotFixture & { fragmentPath: string },
-  version?: number,
-  stopHook?: () => Promise<void>,
 ) {
   vi.mocked(execFileUtf8).mockImplementation(async (command, args) => {
-    if (command === "systemctl" && args.includes("disable")) {
-      await stopHook?.();
-    }
     let stdout: string;
     if (command === "busctl" && (args.includes("LoadUnit") || args.includes("GetUnit"))) {
       stdout = JSON.stringify({ type: "o", data: ["/org/freedesktop/systemd1/unit/fixture"] });
@@ -229,10 +123,6 @@ function mockSystemdManagerSnapshot(
       stdout = buildSystemdUnitPropertyOutput(snapshot);
     } else if (command === "busctl" && args.includes("org.freedesktop.systemd1.Service")) {
       stdout = buildSystemdManagerPropertyOutput(snapshot);
-    } else if (command === "busctl" && args.at(-1) === "Version") {
-      stdout = JSON.stringify({ type: "s", data: String(version ?? "unknown") });
-    } else if (command === "systemctl" && args.includes("--property=Version")) {
-      stdout = String(version ?? "unknown");
     } else if (command === "systemctl" && args.includes("--property=LoadState")) {
       stdout = "not-found";
     } else if (command === "systemctl" && args.includes("--property=UnitPath")) {
@@ -243,7 +133,7 @@ function mockSystemdManagerSnapshot(
     } else if (
       command === "systemctl" &&
       args[0] === "--user" &&
-      (args[1] === "status" || args[1] === "disable" || args[1] === "daemon-reload")
+      (args[1] === "status" || args[1] === "daemon-reload")
     ) {
       stdout = "";
     } else {

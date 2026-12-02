@@ -12,7 +12,6 @@ import { normalizeWindowsPathSeparators } from "./output.js";
 import { resolveDaemonHomeDir } from "./paths.js";
 import { withServiceInspectionBudget } from "./service-inspection-budget.js";
 import {
-  assertServiceInspectionFallbackAllowed,
   ServiceDefinitionInspectionError,
   ServiceStartRefusalError,
   ServiceOwnershipRefusalError,
@@ -32,13 +31,10 @@ import { createSystemdCommandQuery } from "./systemd-command-query.js";
 import { readSystemdDropInOverrides } from "./systemd-drop-in-overrides.js";
 import {
   buildSystemdCommandSnapshot,
-  createSystemdManagerVersionReader,
   expandSystemdSpecifier,
   parseSystemdEnvironmentFileSpec,
   type SystemdEnvironmentFileSpec,
 } from "./systemd-environment-files.js";
-import { withSystemdRuntimeFilesystem } from "./systemd-runtime-filesystem.js";
-import { readSystemdServiceRuntimeEnvironment } from "./systemd-service-account-command.js";
 import { assertSystemdServiceAccount } from "./systemd-service-identity.js";
 import {
   canResolveSystemdStateFromHost,
@@ -93,11 +89,7 @@ const UNKNOWN_SYSTEMD_OVERRIDES = {
 
 async function readSystemdManagerCommand(
   env: GatewayServiceEnv,
-  readLocalDefinition:
-    | ((
-        managerVersion?: () => Promise<number>,
-      ) => GatewayServiceCommandSnapshot | Promise<GatewayServiceCommandSnapshot>)
-    | null,
+  localDefinition: GatewayServiceCommandSnapshot | null,
   managedUnsetEnvironment: string[],
   opts?: GatewayServiceReadOptions,
   locationOnly = false,
@@ -132,7 +124,7 @@ async function readSystemdManagerCommand(
       if (refusal) {
         throw new ServiceStartRefusalError(refusal);
       }
-      if (fileState !== null || readLocalDefinition) {
+      if (fileState !== null || localDefinition) {
         throw unavailable();
       }
       return null;
@@ -219,18 +211,17 @@ async function readSystemdManagerCommand(
         "ExecStart",
         "WorkingDirectory",
         ...(locationOnly ? [] : ["Environment", "EnvironmentFiles", "UnsetEnvironment"]),
-        ...(systemScope && !locationOnly ? ["User", "PassEnvironment"] : []),
+        ...(systemScope && !locationOnly ? ["User"] : []),
       ],
       [
         "a(sasbttttuii)",
         "s",
         ...(locationOnly ? [] : ["as", "a(sb)", "as"]),
-        ...(systemScope && !locationOnly ? ["s", "as"] : []),
+        ...(systemScope && !locationOnly ? ["s"] : []),
       ],
     );
     const [executions, workingDirectory, ...details] = properties ?? [];
-    const [assignments, fileSpecs, unset, user] = locationOnly ? [[], [], []] : details;
-    const passed = systemScope && !locationOnly ? details[4] : [];
+    const [assignments, fileSpecs, unset, user] = locationOnly ? [[], [], [], details[0]] : details;
     const execution = Array.isArray(executions) && executions.length === 1 ? executions[0] : null;
     const programArguments = Array.isArray(execution) ? execution[1] : null;
     if (
@@ -256,7 +247,6 @@ async function readSystemdManagerCommand(
           path.posix.isAbsolute(spec[0]) &&
           typeof spec[1] === "boolean",
       ) ||
-      !isStringArray(passed) ||
       !isStringArray(unset) ||
       unset.some((assignment) => !assignment || assignment.startsWith("="))
     ) {
@@ -290,29 +280,7 @@ async function readSystemdManagerCommand(
               unitName,
               unitPath: sourcePath,
               serviceUser: user,
-              programArguments: [execution[0], ...programArguments.slice(1)],
-              withRuntimeFilesystem: (options, probe) =>
-                withSystemdRuntimeFilesystem(
-                  {
-                    ...options,
-                    destination,
-                    unitPath,
-                    programArguments,
-                    executable: execution[0],
-                  },
-                  probe,
-                ),
-              readEnvironment: (timeoutMs) =>
-                readSystemdServiceRuntimeEnvironment({
-                  destination,
-                  unitPath,
-                  user,
-                  passed,
-                  unset,
-                  inlineEnvironment,
-                  fileSpecs,
-                  timeoutMs,
-                }),
+              programArguments,
               workingDirectory: workingDirectory.replace(/^!/, ""),
             }))
           : os.userInfo()
@@ -331,24 +299,9 @@ async function readSystemdManagerCommand(
         sourcePath,
       };
     }
-    const managerVersion = createSystemdManagerVersionReader(
-      async () =>
-        (
-          await query(
-            [
-              "get-property",
-              destination,
-              "/org/freedesktop/systemd1",
-              `${manager}.Manager`,
-              "Version",
-            ],
-            ["s"],
-          )
-        )?.[0],
-    );
     const managedDefinition =
       !systemScope && sourcePath === (target?.unitPath ?? resolveSystemdUnitPath(env))
-        ? await readLocalDefinition?.(managerVersion)
+        ? localDefinition
         : null;
     const managedOverrides =
       !reloadPending && managedDefinition
@@ -357,18 +310,13 @@ async function readSystemdManagerCommand(
             managedUnsetEnvironment,
             env,
             fileSpecs,
-            managerVersion,
-          ).catch((error: unknown) => {
-            assertServiceInspectionFallbackAllowed(error);
-            return UNKNOWN_SYSTEMD_OVERRIDES;
-          })
+          ).catch(() => UNKNOWN_SYSTEMD_OVERRIDES)
         : UNKNOWN_SYSTEMD_OVERRIDES;
     const snapshot = await buildSystemdCommandSnapshot({
       programArguments,
       workingDirectory: workingDirectory.replace(/^!/, ""),
       inlineEnvironment,
       environmentFileSpecs: fileSpecs,
-      managerVersion,
       unsetEnvironment: unset,
       failOnUnavailable: opts?.requireEffective,
     });
@@ -528,7 +476,7 @@ async function readSystemdServiceCommand(
     if (target?.scope === "system") {
       const command = await readSystemdManagerCommand(
         env,
-        content === null ? null : () => ({ programArguments: [] }),
+        content === null ? null : { programArguments: [] },
         [],
         opts,
         locationOnly,
@@ -582,29 +530,25 @@ async function readSystemdServiceCommand(
     const programArguments = parseSystemdExecStart(execStart).map((argument) =>
       expandSystemdSpecifier(argument, env),
     );
-    const readLocalDefinition =
-      content === null
-        ? null
-        : (managerVersion?: () => Promise<number>) =>
-            buildSystemdCommandSnapshot({
-              programArguments,
-              workingDirectory,
-              inlineEnvironment,
-              environmentFileSpecs,
-              unsetEnvironment,
-              managerVersion,
-            });
+    const managedDefinition = locationOnly
+      ? { programArguments, workingDirectory }
+      : await buildSystemdCommandSnapshot({
+          programArguments,
+          workingDirectory,
+          inlineEnvironment,
+          environmentFileSpecs,
+          unsetEnvironment,
+        });
+    const localDefinition = content === null ? null : managedDefinition;
     const manager = await readSystemdManagerCommand(
       env,
-      readLocalDefinition,
+      localDefinition,
       unsetEnvironment,
       opts,
       locationOnly,
     )
       .then((command) => {
-        opts?.onCommandInspection?.({
-          kind: command || readLocalDefinition ? "present" : "absent",
-        });
+        opts?.onCommandInspection?.({ kind: command || localDefinition ? "present" : "absent" });
         return command;
       })
       .catch((error: unknown) => {
@@ -618,10 +562,9 @@ async function readSystemdServiceCommand(
         opts?.onCommandInspection?.({ kind: "unavailable", error });
         return null;
       });
-    if (manager || opts?.requireEffective || !readLocalDefinition || !programArguments.length) {
+    if (manager || opts?.requireEffective || !managedDefinition.programArguments.length) {
       return manager;
     }
-    const managedDefinition = await readLocalDefinition();
     return {
       ...managedDefinition,
       managedDefinition,

@@ -56,15 +56,6 @@ struct BundledGatewayPreparationTests {
               exit 0
             fi
             for argument in "$@"; do
-              if [ "$argument" = --runtime-intent-only ]; then
-                read -r version < "$OPENCLAW_PREPARATION_FIXTURE_ROOT/version"
-                if [ -f "$OPENCLAW_PREPARATION_FIXTURE_ROOT/legacy" ]; then
-                  printf '{"cli":{"version":"%s","runtime":{"kind":"node","supported":true}}}\n' "$version"
-                else
-                  printf '{"cli":{"version":"%s","runtime":{"supported":true,"sqliteVersion":"3.54.0"}}}\n' "$version"
-                fi
-                exit 0
-              fi
               if [ "$argument" = --version ]; then
                 read -r version < "$OPENCLAW_PREPARATION_FIXTURE_ROOT/version"
                 printf 'OpenClaw %s\n' "$version"
@@ -111,21 +102,6 @@ struct BundledGatewayPreparationTests {
             try? FileManager.default.removeItem(at: self.root)
             try? FileManager.default.removeItem(at: self.nodeRoot)
         }
-    }
-
-    @Test(arguments: [AppState.ConnectionMode.local, .remote])
-    func `unbundled recovery never reinstalls an unverified selected service`(mode: AppState.ConnectionMode) async {
-        let cli = GatewayLaunchAgentManager.InstalledServiceCLI(
-            prefix: ["/managed/node", "/managed/openclaw.mjs"], sqliteLibrary: nil)
-        let resolution = await PostUpdateController.resolveGatewayAction(
-            context: .init(
-                connectionMode: mode, bundledApp: false, usesSeededGateway: false,
-                hasService: true, installedCLI: cli, ownsManagedRuntime: true),
-            receipt: .init(
-                fromVersion: "2026.11.10", toVersion: "2026.11.12", recordedAt: .distantPast,
-                gatewayUpdateIncomplete: true, coreUpdate: mode == .local ? .gateway : .node))
-        { .unusable(location: "/managed/openclaw.mjs") }
-        #expect(resolution.action == .managedRuntimeUnavailable)
     }
 
     @Test(arguments: ["dispatch", "migration-failure", "incomplete", "setup"], [false, true])
@@ -1376,7 +1352,7 @@ extension AppStateIsolationTests {
     @Test(arguments: [
         ("success", false), ("success", true), ("foreign-checkpoint", true),
         ("wrapper-change", true), ("core-failure", true), ("newer-package", false), ("newer-package", true),
-        ("newer-incompatible", true), ("unusable", true), ("legacy-unverified", true), ("generation-change", true),
+        ("newer-incompatible", true), ("unusable", true), ("generation-change", true),
         ("selected-failure", true), ("selected-foreign", true), ("retired-success", true), ("retired-foreign", true),
         ("ready-gateway", true), ("ready-node", true),
     ])
@@ -1430,9 +1406,6 @@ extension AppStateIsolationTests {
             let superseded = scenario == "newer-package" || scenario == "newer-incompatible" || selectedUpdate
             try "\(version)\n".write(
                 to: fixture.root.appendingPathComponent("version"), atomically: true, encoding: .utf8)
-            if scenario == "legacy-unverified" || scenario == "newer-package" {
-                try Data().write(to: fixture.root.appendingPathComponent("legacy"))
-            }
             if scenario == "core-failure" { try Data().write(to: fixture.root.appendingPathComponent("fail")) }
             let serviceBefore = try Data(contentsOf: fixture.plist)
             let previousRoot = ProcessInfo.processInfo.environment["OPENCLAW_PREPARATION_FIXTURE_ROOT"]
@@ -1683,7 +1656,7 @@ extension AppStateIsolationTests {
                 manager.recordCanonicalUpdate(result, generation: manager.gatewayStartGeneration)
                 #expect(manager.canonicalUpdateStage == nil)
             } catch {
-                #expect(["wrapper-change", "core-failure", "unusable", "legacy-unverified", "generation-change"]
+                #expect(["wrapper-change", "core-failure", "unusable", "generation-change"]
                     .contains(scenario) || retiredCaller)
                 #expect(!resolvedRuntime)
                 #expect(manager.canonicalUpdateStage == nil)

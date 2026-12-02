@@ -7,18 +7,6 @@ extension CLIInstaller {
         let cli: GatewayLaunchAgentManager.InstalledServiceCLI
         let selection: CLIInstallPolicy.ManagedUpdateSelection
         let localGateway: Bool
-        let environment: [String: String]
-
-        @MainActor
-        func packageStatus(targetVersion: String) async -> CLIInstaller.Status {
-            await CLIInstaller.probeStatus(
-                location: self.executable.path,
-                prefix: self.cli.prefix,
-                environment: self.environment,
-                expectedVersion: targetVersion,
-                timeout: 15,
-                exactPackage: true)
-        }
 
         nonisolated func currentError() -> String? {
             guard CLIInstallPolicy.permitsManagedUpdate(self.selection) else {
@@ -74,8 +62,7 @@ extension CLIInstaller {
             file: file,
             cli: .init(prefix: concrete, sqliteLibrary: nil, sourcePrefix: command),
             selection: CLIInstallPolicy.managedUpdateSelection(),
-            localGateway: !CommandResolver.connectionModeIsRemote(),
-            environment: self.probeEnvironment(location: executable))
+            localGateway: !CommandResolver.connectionModeIsRemote())
     }
 
     enum CanonicalUpdateResult: Sendable {
@@ -121,7 +108,8 @@ extension CLIInstaller {
             if let error = authority.currentError() { throw GatewayHostingError(message: error) }
         }
         try await checkAuthority()
-        let status = await authority.packageStatus(targetVersion: receipt.toVersion)
+        let status = await self.managedStatus(
+            expectedVersion: receipt.toVersion, installedCLI: authority.cli, usesBundledRuntime: false)
         try await checkAuthority()
         let repair: Bool
         switch status {
@@ -130,13 +118,14 @@ extension CLIInstaller {
         case let .incompatible(_, found, _) where
             CLIInstallPrompter.isManagedUpgrade(found: found, required: receipt.toVersion):
             repair = false
+        case let .ready(_, found) where
+            CLIInstallPrompter.isManagedUpgrade(found: receipt.toVersion, required: found):
+            return .superseded(receipt, installedVersion: found, compatible: true)
         case let .incompatible(_, found, _) where
             CLIInstallPrompter.isManagedUpgrade(found: receipt.toVersion, required: found):
-            // A newer package supersedes this exact target, not the selected service's health check.
-            return .superseded(
-                receipt,
-                installedVersion: found,
-                compatible: Semver.satisfiesExpectedGatewayVersion(installed: found, expected: receipt.toVersion))
+            // A newer but incompatible install is not declared ready. Its selected
+            // runtime's compatibility owner still decides what can run; never downgrade it.
+            return .superseded(receipt, installedVersion: found, compatible: false)
         default:
             throw GatewayHostingError(message: status.message)
         }
@@ -145,7 +134,6 @@ extension CLIInstaller {
             targetVersion: receipt.toVersion,
             restartGateway: false,
             repair: repair,
-            canonicalRecovery: repair ? authority : nil,
             checkCurrent: checkAuthority,
             onDispatch: {
                 progress = PostAppUpdateReceiptStore.recordCoreUpdateDispatch(

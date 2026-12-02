@@ -11,7 +11,6 @@ import {
 } from "./service-inspection-error.js";
 import type { GatewayServiceEnv, GatewayServiceReadOptions } from "./service-types.js";
 import { assertGatewayServiceUpdateCurrent } from "./service-update-authority.js";
-import { isSystemdManagerVersionQuery } from "./systemd-bus-query.js";
 import { createSystemdBusctlQuery } from "./systemd-busctl-query.js";
 import { bindSystemdManagerOwner } from "./systemd-exec.js";
 import { openSystemdUserManager } from "./systemd-peer-native.js";
@@ -71,7 +70,7 @@ export async function createSystemdCommandQuery(
         ? await openSystemdUserManager(transport.address, deadlineAt).catch(privateInspectionFailed)
         : undefined;
     const managerUid = scope === "system" ? 0 : inspection?.managerUid;
-    const queryOptions = {
+    const cliQuery = createSystemdBusctlQuery({
       env,
       scope,
       deadline: deadlineAt,
@@ -82,15 +81,11 @@ export async function createSystemdCommandQuery(
       noAutoStart: Boolean(opts?.requireLoaded),
       unitName,
       unavailable,
-      assertCurrent: (args: string[]) =>
+      assertCurrent: (args) =>
         (args[0] === "call" && args[4] === "LoadUnit"
           ? undefined
           : inspection?.assertReadCurrent) ?? inspection?.assertCurrent,
-    } satisfies Parameters<typeof createSystemdBusctlQuery>[0];
-    const cliQuery = createSystemdBusctlQuery(queryOptions);
-    // Only ambiguous file syntax needs Version. Spend one call within the same deadline
-    // rather than shortening the existing per-call budgets on every inspection.
-    const versionQuery = createSystemdBusctlQuery({ ...queryOptions, calls: 1, boundCalls: true });
+    });
     // All manager D-Bus calls share one deadline so wedged reads reach local fallback promptly.
     const query = async (args: string[], signatures: string[]): Promise<unknown[] | null> => {
       if (managerPeer) {
@@ -116,9 +111,6 @@ export async function createSystemdCommandQuery(
           throw new SystemdInspectionTimeout(check);
         }
         return values;
-      }
-      if (isSystemdManagerVersionQuery(args, signatures)) {
-        return await versionQuery(args, signatures);
       }
       return await cliQuery(args, signatures);
     };

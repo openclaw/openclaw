@@ -949,11 +949,11 @@ describe("readSystemdServiceExecStart", () => {
           "UnsetEnvironment=REMOVE_NAME REMOVE_EXACT=matching KEEP_EXACT=wrong",
         ].join("\n"),
         [effectiveEnvironmentFile]: [
-          "SHARED=fi\\\nle",
-          'FILE_ONLY="fi\\\nle"',
+          "SHARED=file",
+          "FILE_ONLY=file",
           "REMOVE_NAME=file",
           "REMOVE_EXACT=matching",
-          "KEEP_EXACT='actual\nline'",
+          "KEEP_EXACT=actual",
         ].join("\n"),
       },
     );
@@ -984,7 +984,7 @@ describe("readSystemdServiceExecStart", () => {
         INLINE: ["inline", "inline"],
         SHARED: ["file", "inline-and-file"],
         FILE_ONLY: ["file", "file"],
-        KEEP_EXACT: ["actual\nline", "file"],
+        KEEP_EXACT: ["actual", "file"],
       }),
       managedDefinition: {
         programArguments: gatewayArguments,
@@ -1747,19 +1747,18 @@ describe("systemd service install and uninstall", () => {
         await expect(operation).rejects.toThrow("systemctl daemon-reload failed: Bus unavailable");
         await expect(fs.access(unitPath)).rejects.toMatchObject({ code: "ENOENT" });
         await expect(fs.readFile(nodeEnvFilePath, "utf8")).resolves.toBe(retained);
-      } else if (scenario === "unlink-refused" || scenario === "read-refused") {
-        if (scenario === "unlink-refused") {
-          await expect(operation).rejects.toThrow("EACCES: permission denied");
-          await expect(fs.readFile(nodeEnvFilePath, "utf8")).resolves.toBe(previous);
-        } else {
-          await expect(operation).rejects.toMatchObject({ code: "EISDIR" });
-          expect((await fs.stat(nodeEnvFilePath)).isDirectory()).toBe(true);
-          expect(write).not.toHaveBeenCalled();
-        }
+      } else if (scenario === "unlink-refused") {
+        await expect(operation).rejects.toThrow("EACCES: permission denied");
         await expect(fs.readFile(unitPath, "utf8")).resolves.toContain("OpenClaw Node");
         await expect(fs.readFile(`${unitPath}.bak`, "utf8")).resolves.toContain(
           "Previous OpenClaw Node",
         );
+        await expect(fs.readFile(nodeEnvFilePath, "utf8")).resolves.toBe(previous);
+      } else if (scenario === "read-refused") {
+        await expect(operation).rejects.toMatchObject({ code: "EISDIR" });
+        await expectFiles({ [unitPath]: null, [`${unitPath}.bak`]: null });
+        expect((await fs.stat(nodeEnvFilePath)).isDirectory()).toBe(true);
+        expect(write).not.toHaveBeenCalled();
       } else {
         await operation;
         await expectFiles({ [unitPath]: null, [`${unitPath}.bak`]: null });
@@ -1770,8 +1769,12 @@ describe("systemd service install and uninstall", () => {
           expect(requireFirstWrite(write)).toContain("Removed systemd service");
         }
       }
-      const count = scenario === "read-refused" ? 1 : scenario === "unlink-refused" ? 2 : 3;
-      expectActions(...["status", "disable", "daemon-reload"].slice(0, count));
+      expect(execFileMock).toHaveBeenCalledTimes(
+        scenario === "unlink-refused" || scenario === "read-refused" ? 2 : 3,
+      );
+      if (scenario !== "unlink-refused" && scenario !== "read-refused") {
+        expectActions("status", "disable", "daemon-reload");
+      }
     },
   );
 });

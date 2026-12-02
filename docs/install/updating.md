@@ -160,36 +160,10 @@ state directory's `.env` before this branch runs.
 The service's own boot, running as `User=`, migrates its state and converges plugins.
 The unit's environment, profile, state selectors, and file ownership stay unchanged.
 
-Before replacing the package, the CLI checks the runtime in the unit's `ExecStart`
-as the service account, with its runtime flags, working directory, and loader settings.
-It opens an in-memory database with the runtime configured for the **next** start.
-When that executable was atomically replaced, the serving process can still hold
-the old inode. The check runs the replacement, not the deleted image.
-If that check fails or Node does not satisfy the target package's engine range,
-the CLI leaves the package and running unit alone. It reads systemd's manager defaults
-in memory, keeps only the settings needed for the runtime check, and applies the
-unit's assignments, environment files and final unsets. An unset with a value removes
-only an exact match. For an ordinary shared filesystem or supported `PrivateTmp=yes` unit, the updater
-checks the configured next start, not the running process. It uses the system
-manager's root and the service account; a private probe gets fresh temporary
-directories, not the host's or the running service's files. It does not start
-a temporary service or run the unit's hooks. Unknown setup commands, mounts,
-or credentials prevent the package-only update. A direct `true` or `sleep` with
-a numeric delay (such as `ExecStartPre=/bin/sleep 0.2`) is supported when its
-system executable and loader can be verified.
-A single read-only file bind at the runtime path still needs an identifiable
-running launcher. The updater verifies its bind source and drops privileges
-before executing anything in that mount namespace. If the unit is stopped,
-the package is separately mounted, or the view cannot be proved, it refuses
-before replacing anything. If a needed value
-comes from `PassEnvironment=`, manager defaults cannot establish what the service
-will inherit. Set it explicitly in the unit or unset it by name before retrying.
-For environment files the updater uses the running manager's comment rules: before
-systemd 254, a comment ending in an unpaired backslash could swallow the next
-line. A unit with an effective `PAMName=` is not eligible for this package-only
-update. Its PAM session can change the runtime environment after the unit and
-file settings have been applied. The updater leaves the service alone instead
-of opening the service's PAM session as root.
+Before replacing the package, the CLI runs only the unit's recorded runtime's
+`--version` through `runuser` as the service account, without its loader environment.
+An incompatible runtime or failed probe refuses before replacement, with the
+cause and the runtime change needed. `runuser` from util-linux must be installed.
 
 The CLI checks that systemd reports the unit active and prints the commands to
 inspect the service. It does not assume HTTP when TLS is configured only in the

@@ -413,9 +413,12 @@ enum ManagedNodeGatewayMigration {
         cli: GatewayLaunchAgentManager.InstalledServiceCLI,
         profile: AppProfile) async throws -> String
     {
-        guard let version = await CLIInstaller.installedServiceVersion(cli, profile: profile) else {
-            throw Failure(message: "The installed Node Gateway version could not be verified.")
-        }
+        guard case let .ready(_, version) = await CLIInstaller.managedStatus(
+            expectedVersion: nil,
+            installedCLI: cli,
+            serviceProfile: profile,
+            usesBundledRuntime: false)
+        else { throw Failure(message: "The installed Node Gateway version could not be verified.") }
         return version
     }
 

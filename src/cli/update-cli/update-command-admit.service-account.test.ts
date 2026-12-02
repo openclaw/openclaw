@@ -71,8 +71,6 @@ function mismatch(overrides: Partial<SystemdServiceAccountMismatch> = {}) {
     serviceUser: "openclaw",
     programArguments: ["/usr/bin/node", path.join(root, "dist", "index.js"), "gateway"],
     workingDirectory: "",
-    withRuntimeFilesystem: (_options, probe) => probe(["/test/drop-privileges"]),
-    readEnvironment: async () => ({}),
     ...overrides,
   });
 }

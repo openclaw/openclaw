@@ -2,18 +2,7 @@
 // only accepts the effective-command reader's signatures, not arbitrary D-Bus.
 const MAX_BYTES = 1024 * 1024;
 const MAX_VALUES = 16_384;
-const SIGNATURES = new Set([
-  "s",
-  "o",
-  "u",
-  "t",
-  "b",
-  "as",
-  "a(sb)",
-  "a(ssbt)",
-  "a(sasbttttuii)",
-  "a(sasasttttuii)",
-]);
+const SIGNATURES = new Set(["s", "o", "u", "b", "as", "a(sb)", "a(sasbttttuii)"]);
 const ESCAPES: Record<string, number> = {
   a: 7,
   b: 8,
@@ -55,13 +44,6 @@ export function decodeLegacyBusctlOutput(
   };
   return lines.map((line, index) => {
     const signature = signatures[index];
-    if (!methodReply && signature?.startsWith("=")) {
-      if (line !== signature.slice(1)) {
-        return invalid();
-      }
-      consume();
-      return true;
-    }
     if (!signature || !SIGNATURES.has(signature) || !line.startsWith(`${signature} `)) {
       return invalid();
     }
@@ -143,25 +125,11 @@ export function decodeLegacyBusctlOutput(
         }
         return Array.from({ length: count }, () => read(type.slice(1)));
       }
-      if (type === "(ssbt)") {
-        return [read("s"), read("s"), read("b"), read("t")];
-      }
       if (type === "(sb)") {
         return [read("s"), read("b")];
       }
-      if (type === "(sasbttttuii)" || type === "(sasasttttuii)") {
-        return [
-          "s",
-          "as",
-          type === "(sasbttttuii)" ? "b" : "as",
-          "t",
-          "t",
-          "t",
-          "t",
-          "u",
-          "i",
-          "i",
-        ].map(read);
+      if (type === "(sasbttttuii)") {
+        return ["s", "as", "b", "t", "t", "t", "t", "u", "i", "i"].map(read);
       }
       if (type === "s" || type === "o") {
         const value = token(true);

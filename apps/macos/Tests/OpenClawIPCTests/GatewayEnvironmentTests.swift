@@ -41,33 +41,24 @@ struct GatewayEnvironmentTests {
         #expect(Semver.parse(normalized2) == Semver(major: 2026, minor: 4, patch: 2))
     }
 
-    @Test func `a readable checkout is not ready when its selected Node cannot run it`() async throws {
-        let root = try makeTempDirForTests()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let version = GatewayEnvironment.expectedGatewayVersionString() ?? "2026.11.12"
-        try Data(#"{"version":"\#(version)"}"#.utf8).write(to: root.appendingPathComponent("package.json"))
-        let entry = root.appendingPathComponent("openclaw.mjs")
-        try """
-        if [ "$1" = --version ]; then echo 'OpenClaw \(version)'; exit 0; fi
-        echo '{"cli":{"version":"\(version)","runtime":{"supported":false,"sqliteVersion":"3.53.4"}}}'
-        """.write(to: entry, atomically: true, encoding: .utf8)
-        let node = root.appendingPathComponent("node")
-        try """
-        #!/bin/sh
-        if [ "$1" = --version ]; then echo v27.0.0; exit 0; fi
-        exec /bin/sh "$@"
-        """.write(to: node, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: node.path)
+    @Test func `failed global version probe does not borrow the local package version`() async throws {
+        let projectRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openclaw-gateway-environment-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: projectRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: projectRoot) }
+        try Data(#"{"version":"2026.7.29"}"#.utf8)
+            .write(to: projectRoot.appendingPathComponent("package.json"))
 
-        await TestIsolation.withIsolatedState(defaults: ["openclaw.gatewayProjectRootPath": root.path]) {
-            let status = await GatewayEnvironment.resolveEnvironment(searchPaths: [root.path])
-            guard case .error = status.kind else {
-                Issue.record("Expected checkout runtime rejection")
-                return
-            }
-            #expect(status.nodeVersion == "27.0.0")
-            #expect(status.gatewayVersion == nil)
-        }
+        let version = await GatewayEnvironment.installedGatewayVersion(
+            gatewayBin: "/usr/bin/false",
+            projectRoot: projectRoot,
+            searchPaths: ["/usr/bin"])
+
+        #expect(version == nil)
+        #expect(await GatewayEnvironment.installedGatewayVersion(
+            gatewayBin: nil,
+            projectRoot: projectRoot,
+            searchPaths: ["/usr/bin"]) == "2026.7.29")
     }
 
     @Test func `failed gateway probe cannot validate version output from a broken executable`() async throws {
@@ -78,10 +69,12 @@ struct GatewayEnvironmentTests {
             .write(to: gateway, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: gateway.path)
 
-        let status = await CLIInstaller.status(
-            location: gateway.path, expectedVersion: nil, preferredPaths: [root.path, "/usr/bin", "/bin"])
+        let version = await GatewayEnvironment.installedGatewayVersion(
+            gatewayBin: gateway.path,
+            projectRoot: root,
+            searchPaths: [root.path, "/usr/bin", "/bin"])
 
-        #expect(status == .unusable(location: gateway.path))
+        #expect(version == nil)
     }
 
     @Test func `broken global gateway remains an actionable error beside a valid checkout`() async throws {
@@ -111,7 +104,7 @@ struct GatewayEnvironmentTests {
             #expect(message.contains(gateway.path))
             #expect(message.contains("repair"))
             #expect(gatewayStatus.gatewayVersion == nil)
-            #expect(gatewayStatus.nodeVersion == nil)
+            #expect(gatewayStatus.nodeVersion == "24.22.3")
         }
     }
 
@@ -123,9 +116,10 @@ struct GatewayEnvironmentTests {
             .write(to: gateway, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: gateway.path)
 
-        let version = await CLIInstaller.installedVersion(
-            prefix: [gateway.path], environment: ["PATH": "/usr/bin:/bin"],
-            timeout: CommandResolver.versionProbeTimeout)
+        let version = await GatewayEnvironment.installedGatewayVersion(
+            gatewayBin: gateway.path,
+            projectRoot: root,
+            searchPaths: [root.path, "/usr/bin", "/bin"])
 
         #expect(version == "2026.7.30")
     }

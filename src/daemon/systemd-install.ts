@@ -36,7 +36,6 @@ import {
 } from "./service-update-authority.js";
 import { withSystemdDefinitionMutation } from "./systemd-definition-mutation.js";
 import {
-  createSystemdManagerVersionReader,
   readSystemdEnvironmentFile,
   serializeSystemdEnvironmentFile,
 } from "./systemd-environment-files.js";
@@ -352,11 +351,7 @@ async function writeSystemdUnit(
             inlineManagedKeys.add(key);
           }
         }
-        const existingEnvironment = await readSystemdGatewayEnvironmentFiles(
-          env,
-          stateDir,
-          environment,
-        );
+        const existingEnvironment = await readSystemdGatewayEnvironmentFiles(stateDir, environment);
 
         const backupSource = existingUnit ?? existingBackup;
         if (backupSource) {
@@ -474,19 +469,10 @@ async function writeSystemdUnit(
   );
 }
 
-function userManagerVersion(env: GatewayServiceEnv) {
-  return createSystemdManagerVersionReader(async () => {
-    const result = await execSystemctlUser(env, ["show", "--property=Version", "--value"], 5000);
-    return result.code === 0 && result.termination === "exit" ? result.stdout.trim() : undefined;
-  });
-}
-
 async function readSystemdGatewayEnvironmentFiles(
-  env: GatewayServiceEnv,
   stateDir: string,
   environment?: GatewayServiceEnv,
 ) {
-  const managerVersion = userManagerVersion(env);
   const existing: Record<string, string> = {};
   const literalShellReferenceKeys = new Set<string>();
   for (const sourcePath of [
@@ -497,7 +483,7 @@ async function readSystemdGatewayEnvironmentFiles(
       continue;
     }
     try {
-      const fromFile = await readSystemdEnvironmentFile(sourcePath, managerVersion);
+      const fromFile = await readSystemdEnvironmentFile(sourcePath);
       for (const [key, value] of Object.entries(fromFile.environment)) {
         existing[key] = value;
         literalShellReferenceKeys.delete(key);
@@ -514,27 +500,24 @@ async function readSystemdGatewayEnvironmentFiles(
   return { existing, literalShellReferenceKeys };
 }
 
-function nodeSystemdEnvironmentCleanupReader(env: GatewayServiceEnv) {
+async function removeNodeSystemdManagedEnvironmentKeys(env: GatewayServiceEnv): Promise<void> {
   if (!isNodeSystemdEnvironment(env)) {
-    return undefined;
+    return;
   }
-  const filePath = resolveSystemdEnvironmentFilePath({
-    stateDir: resolveStateDir(env),
+  const stateDir = resolveStateDir(env);
+  const envFilePath = resolveSystemdEnvironmentFilePath({
+    stateDir,
     environment: env,
   });
-  const managerVersion = userManagerVersion(env);
-  return async () => {
-    try {
-      return { filePath, ...(await readSystemdEnvironmentFile(filePath, managerVersion)) };
-    } catch (error) {
-      return ignoreMissingPath(error);
+  let existingFile: Awaited<ReturnType<typeof readSystemdEnvironmentFile>>;
+  try {
+    existingFile = await readSystemdEnvironmentFile(envFilePath);
+  } catch (error) {
+    if (!hasErrnoCode(error, "ENOENT")) {
+      throw error;
     }
-  };
-}
-
-async function cleanNodeSystemdEnvironment(
-  existingFile: Awaited<ReturnType<typeof readSystemdEnvironmentFile>> & { filePath: string },
-): Promise<void> {
+    return;
+  }
   const remaining = Object.fromEntries(
     Object.entries(existingFile.environment).filter(([key, value]) => {
       const normalized = normalizeServiceEnvKey(key);
@@ -545,11 +528,11 @@ async function cleanNodeSystemdEnvironment(
     }),
   );
   if (Object.keys(remaining).length === 0) {
-    await fs.rm(existingFile.filePath, { force: true });
+    await fs.rm(envFilePath, { force: true });
     return;
   }
-  const contents = `${serializeSystemdEnvironmentFile(remaining)}\n`;
-  await publishServiceFile({ filePath: existingFile.filePath, contents, mode: 0o600 });
+  const content = serializeSystemdEnvironmentFile(remaining);
+  await publishServiceFile({ filePath: envFilePath, contents: `${content}\n`, mode: 0o600 });
 }
 
 function reportSystemdServicePublication(
@@ -644,11 +627,7 @@ export async function uninstallSystemdService({
 }: GatewayServiceManageArgs): Promise<void> {
   await assertSystemdAvailable(env);
   const unitName = `${resolveSystemdServiceName(env)}.service`;
-  const readEnvironment = nodeSystemdEnvironmentCleanupReader(env);
-  await readEnvironment?.(); // Preflight the current syntax before disabling the service.
   await disableSystemdUserUnitForRemoval(env, unitName);
-  // ExecStop can edit, create, or remove the file. Read its final bytes before unlinking the definitions.
-  const stoppedEnvironment = await readEnvironment?.();
 
   const unitPath = resolveSystemdUnitPath(env);
   let removed = false;
@@ -662,9 +641,7 @@ export async function uninstallSystemdService({
     // Unit file was already absent; still clean generated node env state below.
   }
   await fs.unlink(`${unitPath}.bak`).catch(ignoreMissingPath);
-  if (stoppedEnvironment) {
-    await cleanNodeSystemdEnvironment(stoppedEnvironment);
-  }
+  await removeNodeSystemdManagedEnvironmentKeys(env);
   if (removed) {
     stdout.write(`${formatLine("Removed systemd service", unitPath)}\n`);
     // The manager keeps a deleted unit loaded until it reloads. A retry after a

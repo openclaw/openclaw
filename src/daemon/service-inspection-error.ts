@@ -1,7 +1,6 @@
 import { collectNestedErrorCandidates } from "../infra/error-graph-internal.js";
 import { UPDATE_PREFLIGHT_DETAILS } from "../infra/update-preflight-details.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
-import type { preStartLoader } from "./systemd-pre-start-loader.js";
 
 /** Native probe facts are diagnostic only; they never grant lifecycle authority. */
 const SERVICE_INSPECTION_MESSAGES = {
@@ -137,18 +136,6 @@ export type SystemdServiceAccountMismatch = {
   serviceUser: string;
   programArguments: string[];
   workingDirectory: string;
-  withRuntimeFilesystem<T>(
-    options: {
-      root: string;
-      account: string;
-      probePath: string;
-      entry: string;
-      timeoutMs: number;
-      preLoader: ReturnType<typeof preStartLoader>;
-    },
-    probe: (prefix: string[]) => Promise<T>,
-  ): Promise<T>;
-  readEnvironment: (timeoutMs: number) => Promise<Record<string, string | undefined>>;
 };
 
 /** The same refusal, carrying what was observed so callers can name the unit and its account. */

@@ -1092,9 +1092,8 @@ extension PostUpdateController {
             {
                 action = .verify
             } else {
-                // Repair the selected service or preserve it. A fresh install cannot settle its core checkpoint.
-                let preserveService = context.bundledApp || (receipt.coreUpdatePending && context.installedCLI != nil)
-                action = preserveService && legacyAction == .install ? .managedRuntimeUnavailable : legacyAction
+                // A legacy service must not enter the fresh bundled install flow.
+                action = context.bundledApp && legacyAction == .install ? .managedRuntimeUnavailable : legacyAction
             }
         }
         return PostUpdateGatewayResolution(

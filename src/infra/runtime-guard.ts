@@ -87,7 +87,7 @@ export async function detectRuntime(): Promise<RuntimeDetails> {
   return details;
 }
 
-export function runtimeFailure(details: RuntimeDetails): string | null {
+function runtimeFailure(details: RuntimeDetails): string | null {
   if (details.sqliteSelectionError) {
     return details.sqliteSelectionError;
   }
