@@ -75,13 +75,22 @@ it("preserves explicitly allowed tools in an asynchronously prepared lean surfac
 
 it.each(["sync", "async"] as const)("projects only public %s controls", async (mode) => {
   using create = vi.spyOn(toolSurfaceCore, "createAgentHarnessToolSurfaceRuntimeCore");
-  const runtime = await surface(mode, { tools: { toolSearch: true } });
+  const runtime = await surface(mode, {
+    tools: { toolSearch: { mode: "directory", searchDefaultLimit: 3, maxSearchLimit: 4 } },
+  });
   const internal = expectDefined(create.mock.results[0]?.value, "core surface");
   using compact = vi.spyOn(internal, "compactTools");
   const publicOptions = { hookContext: { agentId: "sdk-public" }, localModelLeanApplied: true };
   const options = { ...publicOptions, prepared: { preserveToolNames: ["browser"] } };
   const result = runtime.compactTools([], options);
   expect(runtime).not.toHaveProperty("plan");
+  expect(runtime.toolSearchConfig).toBe(internal.plan.toolSearchConfig);
+  expect(runtime.toolSearchConfig).toMatchObject({
+    enabled: true,
+    mode: "directory",
+    searchDefaultLimit: 3,
+    maxSearchLimit: 4,
+  });
   expect(compact).toHaveBeenCalledExactlyOnceWith([], publicOptions);
   expect(Object.keys(result)).toEqual(["tools", "promptToolPolicy"]);
 });

@@ -134,7 +134,7 @@ export function* assembleOpenClawCodingTools(
   const executionSessionKey = options?.runSessionKey ?? options?.sessionKey;
   const attachmentReadRoot = subagentAttachmentRootForRun(executionAgentId, executionSessionKey);
 
-  const toolSearchConfig = resolveToolSearchConfig(options?.config);
+  const toolSearchConfig = options?.toolSearchConfig ?? resolveToolSearchConfig(options?.config);
   const toolSearchControlsEnabled =
     options?.includeToolSearchControls === true && toolSearchConfig.enabled;
   const toolSearchControlAllowlist = toolSearchControlsEnabled
@@ -436,6 +436,7 @@ export function* assembleOpenClawCodingTools(
       ? createToolSearchTools({
           ...options,
           runtimeConfig: options?.config,
+          toolSearchConfig,
           agentId,
           catalogRef: options?.toolSearchCatalogRef,
           executeTool: options?.toolSearchCatalogExecutor,

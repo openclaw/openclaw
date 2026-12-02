@@ -147,9 +147,7 @@ export function prepareAgentToolSurfacePresentation(
 type CodeModeCatalogParams = Parameters<typeof applyCodeModeCatalog>[0];
 type ApplyAgentToolSurfaceCatalogParams = Omit<CodeModeCatalogParams, "directToolNames"> & {
   model?: AgentToolSurfacePlanParams["model"];
-  /** Required key (may be undefined for a config-less run): the tool-search
-   * branches resolve their mode from this, so omitting it would silently
-   * downgrade the run to schema defaults. */
+  /** Keep the selected host configuration for Tool Search catalog hooks and gateway tool policy. */
   toolSearchRuntimeConfig: OpenClawConfig | undefined;
   codeModeControlsEnabled: boolean;
   toolSearchConfig: ToolSearchConfig;
@@ -181,6 +179,7 @@ export function applyAgentToolSurfaceCatalog({
   return applyCatalog({
     ...catalogParams,
     config: codeModeControlsEnabled ? catalogParams.config : toolSearchRuntimeConfig,
+    toolSearchConfig,
     directToolNames,
   });
 }

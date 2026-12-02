@@ -173,6 +173,7 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
           ...params,
           pluginExecutionAuthority,
           runtimeConfig: codeModeControlsEnabled ? params.config : toolSearchRuntimeConfig,
+          toolSearchConfig,
           modelContextWindowTokens: params.contextTokenBudget ?? params.model?.contextWindow,
           catalogRef: toolSearchCatalogRef,
           abortSignal: prepared?.abortSignal ?? params.abortSignal,
@@ -225,6 +226,7 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
                 agentId: params.agentId,
                 sessionKey: params.sessionKey,
                 contextTokenBudget: params.contextTokenBudget ?? params.model?.contextWindow,
+                toolSearchConfig,
               }
             : undefined,
       }),

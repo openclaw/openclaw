@@ -20,7 +20,8 @@ import {
   isAgentToolReplaySafe,
 } from "../../tool-replay-safety.js";
 import { addClientToolsToToolCatalog } from "../../tool-search-catalog.js";
-import { resolveToolSearchConfig, type ToolSearchCatalogRef } from "../../tool-search.js";
+import type { ToolSearchConfig } from "../../tool-search-protocol.js";
+import type { ToolSearchCatalogRef } from "../../tool-search.js";
 import { bindToolUsageIds } from "../../tool-usage-bindings.js";
 import { isToolUsageRecordingEnabled } from "../../tool-usage-recorder.js";
 import {
@@ -49,6 +50,7 @@ export function prepareEmbeddedAttemptClientTools(params: {
   sandboxSessionKey?: string;
   sessionAgentId: string;
   toolSearchCatalogRef?: ToolSearchCatalogRef;
+  toolSearchConfig: ToolSearchConfig;
   toolSearchRuntimeConfig: EmbeddedRunAttemptParams["config"];
   uncompactedEffectiveTools: AgentTool[];
   clientTools: EmbeddedRunAttemptParams["clientTools"];
@@ -170,7 +172,7 @@ export function prepareEmbeddedAttemptClientTools(params: {
           ),
       },
     );
-    const search = resolveToolSearchConfig(params.toolSearchRuntimeConfig);
+    const search = params.toolSearchConfig;
     const clientToolSearch = addClientToolsToToolCatalog({
       tools: clientToolDefs,
       enabled:

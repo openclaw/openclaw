@@ -450,6 +450,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         delegationCapability: attempt.delegationCapability,
         includeCoreTools: toolConstructionPlan.includeCoreTools,
         includeToolSearchControls: toolSearchControlsEnabledForRun,
+        toolSearchConfig,
         toolSearchCatalogExecutor: params.toolSearchCatalogExecutor,
         toolConstructionPlan: toolConstructionPlan.codingToolConstructionPlan,
         computerContextEpoch,

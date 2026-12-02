@@ -113,6 +113,7 @@ type PrepareParams = Parameters<typeof prepareEmbeddedAttemptClientTools>[0];
 function prepare({
   attemptConfig = CATALOGS_DISABLED_CONFIG,
   catalogRef = createToolSearchCatalogRef(),
+  toolSearchRuntimeConfig = CATALOGS_DISABLED_CONFIG,
   ...overrides
 }: Partial<Omit<PrepareParams, "attempt">> & {
   attemptConfig?: OpenClawConfig;
@@ -128,7 +129,8 @@ function prepare({
     sandboxSessionKey: "session-key",
     sessionAgentId: "main",
     toolSearchCatalogRef: catalogRef,
-    toolSearchRuntimeConfig: CATALOGS_DISABLED_CONFIG,
+    toolSearchConfig: resolveToolSearchConfig(toolSearchRuntimeConfig),
+    toolSearchRuntimeConfig,
     uncompactedEffectiveTools: [],
     clientTools: [clientTool("client_probe")],
     ...overrides,

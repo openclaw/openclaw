@@ -1,4 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { parseAgentProfileV2Yaml } from "agentprofiles";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
@@ -14,6 +15,8 @@ import {
 } from "../agent-tool-availability.js";
 import { runWithAgentRingZeroTools } from "../agent-tools.ring-zero-context.js";
 import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import * as modelProfile from "../model-profile.js";
+import { BASE_MODEL_PROFILE_YAML } from "../model-profiles/base.generated.js";
 import { projectAgentToolDefinition } from "../prepared-tool-definition.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import { attachToolAllowlistIntersection } from "../tool-policy.js";
@@ -218,6 +221,70 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
       expect(config.tools?.toolSearch).toEqual(configuredSearch);
     },
   );
+
+  it("uses a selected profile's mode and search limits in local and placed Tool Search controls", async () => {
+    const resolveFixture = modelProfile.prepareOpenClawModelProfiles(
+      {
+        schemaVersion: 2,
+        profiles: [
+          parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML),
+          {
+            apiVersion: "agentprofiles.io/v2",
+            kind: "AgentProfile",
+            metadata: { namespace: "openclaw", name: "fixture" },
+            extends: "openclaw/base",
+            spec: {
+              "openclaw.ai": {
+                schemaVersion: 1,
+                embedded: {
+                  chat: {
+                    defaults: {
+                      tools: {
+                        toolSearch: { mode: "directory", searchDefaultLimit: 1, maxSearchLimit: 2 },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        ],
+        bindings: [{ profileId: "openclaw/fixture", selector: { canonicalModelId: "fixture" } }],
+      },
+      { fallbackProfileId: "openclaw/base", baseProfileIds: ["openclaw/base"] },
+    );
+    vi.spyOn(modelProfile, "resolveBuiltInModelProfile").mockImplementation(resolveFixture);
+    const params: Omit<RuntimeOptions, "modelToolsEnabled"> = {
+      config: { tools: { codeMode: false } },
+      modelProvider: "test",
+      modelId: "fixture",
+    };
+    const local = rawRuntime(params);
+    const placed = rawRuntime({ presentation: structuredClone(preparePresentation(params)) });
+
+    const surfaces = [local, placed].map((runtime) =>
+      runtime.compactTools(tools(["fixture_alpha", "fixture_beta", "fixture_gamma"])),
+    );
+    const searches = surfaces.map((surface) => {
+      expect(surface.catalog.catalogRegistered).toBe(true);
+      expect(surface.promptToolPolicy.apply().toolSchemaDirectoryPrompt).toContain(
+        "Call a unique name directly",
+      );
+      return getTool(surface.tools, "tool_search");
+    });
+    expect(expectDefined(searches[0], "local search").parameters).toEqual(
+      expectDefined(searches[1], "placed search").parameters,
+    );
+    for (const search of searches) {
+      const defaultResult = await search.execute("profile-default", { query: "fixture" });
+      const limitedResult = await search.execute("profile-maximum", {
+        query: "fixture",
+        limit: 10,
+      });
+      expect(defaultResult.details).toHaveLength(1);
+      expect(limitedResult.details).toHaveLength(2);
+    }
+  });
 
   it("ignores Tool Search selectors when independent Code Mode is engaged", () => {
     const runtime = createRuntime({
