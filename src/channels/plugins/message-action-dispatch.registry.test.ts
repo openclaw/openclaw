@@ -445,6 +445,26 @@ describe("scheduled message write declaration", () => {
     expect(fixture.handleAction).not.toHaveBeenCalled();
   });
 
+  it("refuses a channel settings edit from an agent-created automation with a next step", async () => {
+    const fixture = registerWriter();
+    fixture.context.messageActionAuthorization = {
+      scheduled: {
+        policy: {
+          version: 1,
+          mode: "account",
+          ownerSessionKey: "agent:main:configured-reader:channel:ops",
+          ownerAccountId: "default",
+          ownerOrigin: { kind: "external", channel: fixture.plugin.id },
+        },
+        assertCurrent: () => fixture.source.signal.throwIfAborted(),
+      },
+    };
+    await expect(dispatchChannelMessageAction(fixture.context)).rejects.toThrow(
+      "I did not edit the configured-reader channel. An agent created this automation in a conversation, so it cannot change channel settings. Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
+    );
+    expect(fixture.handleAction).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["sent", undefined],
     ["rejected", "source conversation changed before delivery"],

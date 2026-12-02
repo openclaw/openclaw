@@ -438,7 +438,7 @@ it("refreshes archived model facts after catalog renewal", async () => {
   });
 });
 
-function seedPublication(sessionId: string, entry: Partial<SessionEntry> = {}) {
+function seedPublication(sessionId: string, entry: Partial<SessionEntry>) {
   const scope = { agentId: "main", sessionKey: `agent:main:${sessionId}` };
   replaceSessionEntrySync(scope, { sessionId, updatedAt: 1, ...entry });
   return { scope, query: { agentId: scope.agentId, key: scope.sessionKey } };

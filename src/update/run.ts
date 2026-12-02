@@ -15,7 +15,6 @@ import type { PostCorePluginUpdateResult } from "../cli/update-cli/update-comman
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
-import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
@@ -25,7 +24,7 @@ import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
 import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import { listUpdateRunsAsync } from "../infra/update-run-reader.js";
-import type { UpdateRunStep } from "../infra/update-run-record.js";
+import type { UpdateRunRecord, UpdateRunStep } from "../infra/update-run-record.js";
 import { assertUpdateRecoveryAdmission } from "../infra/update-run-recovery-admission.js";
 import {
   finishUpdateRunAsync,
@@ -63,7 +62,7 @@ import {
   resolvePrefix,
   switchLink,
 } from "./store.js";
-import { gitTargetSupportsReleaseUpdates, resolveTarget } from "./target.js";
+import { gitTargetIsCurrent, gitTargetSupportsReleaseUpdates, resolveTarget } from "./target.js";
 
 /** Preparation budget; an overrun keeps custody until its owner releases or exits. */
 export const PREPARE_DEADLINE_MS = 45 * 60_000;
@@ -72,7 +71,7 @@ const CHECK_RELEASE_TIMEOUT_MS = 3 * 60_000;
 export type UpdateRunOutcome =
   | { status: "pending"; target: { version: string }; releaseRoot: string }
   | { status: "current"; version: string; pluginsChanged: boolean }
-  | { status: "failed"; reason: string; message: string };
+  | { status: "failed"; reason: string; message: string; record: UpdateRunRecord };
 
 /**
  * Prepares and publishes the next release for `runId`. The caller restarts the Gateway when
@@ -131,7 +130,7 @@ export async function prepareUpdate(params: {
     const detail = output
       ? sliceUtf16Safe(stripAnsi(output).trim(), -UPDATE_RUN_TEXT_LIMIT)
       : undefined;
-    await finishUpdateRunAsync(
+    const record = await finishUpdateRunAsync(
       params.runId,
       {
         status: "failed",
@@ -141,7 +140,7 @@ export async function prepareUpdate(params: {
       },
       { env },
     );
-    return { status: "failed", reason, message };
+    return { status: "failed", reason, message, record };
   };
   let staging: Awaited<ReturnType<typeof allocateStaging>> | undefined;
   let releaseRoot: string | undefined;
@@ -241,19 +240,29 @@ export async function prepareUpdate(params: {
         throw error;
       }
       staging = await allocateStaging({ kind: install.kind }, prefix);
+      gitCheckout = install.kind === "git" ? install.checkout : undefined;
       let target;
       try {
         target = await resolveTarget({
           kind: install.kind,
           channel: params.channel,
-          checkout: install.kind === "git" ? install.checkout : undefined,
+          checkout: gitCheckout,
           tag: params.tag,
           sha: params.sha,
           timeoutMs: Math.max(1, deadline - Date.now()),
-          archiveWorkspace: staging.path,
+          staging: staging.path,
+          onReplaySkipped: async (detail) => {
+            await recordUpdateRunStepAsync(
+              params.runId,
+              { step: "prepare:local-replay", status: "completed", detail },
+              { env },
+            );
+          },
         });
       } catch (error) {
-        return await fail("no-target", `No update target: ${formatErrorMessage(error)}`);
+        return error instanceof UpdatePreMutationError
+          ? await fail(error.reason, error.message)
+          : await fail("no-target", `No update target: ${formatErrorMessage(error)}`);
       }
       const frontend = params.tag?.startsWith("file:")
         ? await resolveInstalledPackageFrontend(path.resolve(params.tag.slice(5)))
@@ -282,8 +291,10 @@ export async function prepareUpdate(params: {
       }
       // The serving build decides, not the checkout HEAD: a pull without a rebuild still runs the
       // old code. An unknown build commit prepares a release.
-      const loaded = target.kind === "git" ? serving.sha : null;
-      if (target.kind === "git" && loaded && gitCommitPrefixesMatch(loaded, target.sha)) {
+      if (
+        target.kind === "git" &&
+        (await gitTargetIsCurrent(target, serving.sha, Math.max(1, deadline - Date.now())))
+      ) {
         return await current(target.version);
       }
       // System-level services can keep their definition: both package entry points already
@@ -343,13 +354,13 @@ export async function prepareUpdate(params: {
           { env },
         );
       };
-      gitCheckout = target.kind === "git" ? target.checkout : undefined;
       const prepared: PrepareResult =
         target.kind === "git"
           ? await prepareGit({
               checkout: target.checkout,
               runningRoot,
               sha: target.sha,
+              replayedRoot: target.replayedRoot,
               staging: staging.path,
               node,
               timeoutMs: Math.max(1, deadline - Date.now()),

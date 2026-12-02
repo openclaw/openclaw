@@ -148,7 +148,7 @@ function startTurn(
   cleanups.push(() => {
     operation.complete();
     retireSessionControllerInput(input);
-    clearSessionControllerMailbox(input.mailbox, () => {});
+    clearSessionControllerMailbox(input.mailbox, () => {}, "reset");
   });
   if (params.direct) {
     retireSessionControllerInput(input);

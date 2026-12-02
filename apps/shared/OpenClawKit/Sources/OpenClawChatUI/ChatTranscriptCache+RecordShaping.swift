@@ -7,23 +7,25 @@ extension OpenClawChatSQLiteTranscriptCache {
     /// Cache format v1 stores one JSON document per session/message row. Large
     /// attachment bodies and ordinary tool arguments are never cache data.
     static func cacheableMessages(_ messages: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
-        messages.suffix(maxCachedMessagesPerSession).map { message in
-            var cached = message
-            cached.activity = nil
-            cached.details = self.cacheableDetails(message.details)
-            cached.content = message.content.map { item in
-                var cached = item
-                cached.thinkingSignature = nil
-                cached.playback = nil
-                cached.content = nil
-                cached.preview = nil
-                cached.runId = nil
-                cached.arguments = self.cacheableToolArguments(item)
-                cached.details = self.cacheableDetails(item.details)
-                return cached
-            }
+        messages.suffix(maxCachedMessagesPerSession).map(self.cacheableMessage)
+    }
+
+    static func cacheableMessage(_ message: OpenClawChatMessage) -> OpenClawChatMessage {
+        var cached = message
+        cached.activity = nil
+        cached.details = self.cacheableDetails(message.details)
+        cached.content = message.content.map { item in
+            var cached = item
+            cached.thinkingSignature = nil
+            cached.playback = nil
+            cached.content = nil
+            cached.preview = nil
+            cached.runId = nil
+            cached.arguments = self.cacheableToolArguments(item)
+            cached.details = self.cacheableDetails(item.details)
             return cached
         }
+        return cached
     }
 
     private static func cacheableDetails(_ details: AnyCodable?) -> AnyCodable? {

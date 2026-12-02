@@ -407,10 +407,11 @@ Quote `--prefix` and `--git-dir` values containing spaces or shell characters wh
     installed wrapper exits successfully with a nonempty version.
   </Step>
   <Step title="Refresh loaded gateway service">
-    If a gateway service is already loaded from that same prefix, the script runs
-    `openclaw gateway install --force`, which activates the replacement service,
-    and then checks gateway health best-effort. After conversion to the resident
-    launcher, the installed CLI must identify the selected release and the
+    If a Gateway service is already loaded from that same prefix, the script runs
+    `openclaw gateway install --force` with the service's recorded `--port`, if present.
+    This activates the replacement service. The installer then checks Gateway health
+    best-effort. After conversion to the resident launcher, the installed CLI must
+    identify the selected release and the
     conversion must identify the previous installation: this prefix's private npm
     package, or the selected Git checkout with this prefix's private Node. The
     location of the launcher or a pinned Node alone does not prove

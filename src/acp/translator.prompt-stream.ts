@@ -641,7 +641,9 @@ export class AcpTranslatorPromptStream {
     const sentText = pending.sentText ?? "";
     const unavailable =
       reply.unavailable ??
-      (outputText?.startsWith(sentText) === false ? "reply-rewritten" : undefined);
+      (disposition !== "silent" && outputText?.startsWith(sentText) === false
+        ? "reply-rewritten"
+        : undefined);
     // A Stop can leave a saved partial without reply metadata, or no answer at all.
     if (unavailable && !(cancelled && !disposition && unavailable === "reply-not-found")) {
       const message = `Full reply recovery unavailable (${unavailable}). Check the session history.`;
