@@ -915,6 +915,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatActivity.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.d9d7cb230df57276","source":"Task progress"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatActivity.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.4def17fc025d6890","source":"Task progress, %@, %lld of %lld completed, %@"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatActivity.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.9b221f58585c90d2","source":"Updating saved progress"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatActivity.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.931af3a2c140f67b","source":"Waiting for the session creator’s approval"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatSessionSidebar+People.swift","kind":"ui-call","surface":"apple","id":"native.apple.f5a7a88010ab33c6","source":"Activity unavailable"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatSessionSidebar+People.swift","kind":"ui-call","surface":"apple","id":"native.apple.f1c09f310dfce5cc","source":"Connected with the Gateway token or over a tunnel, not a personal sign-in."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatSessionSidebar+People.swift","kind":"ui-call","surface":"apple","id":"native.apple.7da466ca12e426dd","source":"Could not load online people. Retry"},
