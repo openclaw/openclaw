@@ -675,14 +675,14 @@ struct CommandSessionsScreen: View {
             }
             .padding(.leading, CGFloat(depth) * Self.familyIndent)
             .background { self.familyGuides(depth: depth) }
-        case let .showMore(parentID, depth, hiddenCount):
+        case let .showMore(parentID, depth, hiddenCount, nextLimit):
             SessionFamilyShowMoreButton(
                 hiddenCount: hiddenCount,
                 leading: CGFloat(depth) * Self.familyIndent + Self.familyIndent + 10,
                 font: OpenClawType.subheadMedium)
             {
                 withAnimation(self.reduceMotion ? nil : .snappy(duration: 0.24)) {
-                    self.shownChildren[parentID] = SessionFamilyRows.nextLimit(after: self.shownChildren[parentID])
+                    self.shownChildren[parentID] = nextLimit
                 }
             }
             .background { self.familyGuides(depth: depth) }
