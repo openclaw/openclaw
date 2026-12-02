@@ -64,6 +64,10 @@ attempts. If those attempts are exhausted, or required facts cannot fit, OpenCla
 stores the best available generated summary so the session can continue. A failed
 corrective generation can also reuse an earlier summary.
 
+When a checkpoint only needs to copy recent turns, the safeguard skips the model
+call if those turns fit. If the checkpoint budget would cut that copy, it asks
+the model to summarize the source messages instead.
+
 This fallback is deliberately lossy. It keeps generated facts in a structured body
 and tries to retain the latest request context, exact identifiers, split-turn
 progress, and recent turns. If they cannot fit, it drops the longest identifiers
