@@ -220,11 +220,12 @@ struct LiveActivityFeaturePreview: View {
         .padding(.top, 64)
     }
 
-    private var controls: OpenClawActivityControls<AnyView, AnyView, AnyView> {
+    private var controls: OpenClawActivityControls<AnyView, AnyView, AnyView, AnyView> {
         OpenClawActivityControls(
             action: { AnyView(OpenClawActivityButtonLabel(title: $0.title, primary: $0.isPrimary)) },
             mute: { AnyView(OpenClawActivityRoundButtonLabel(kind: .mute(on: $0), size: $1)) },
-            endCall: { AnyView(OpenClawActivityRoundButtonLabel(kind: .endCall, size: $0)) })
+            endCall: { AnyView(OpenClawActivityRoundButtonLabel(kind: .endCall, size: $0)) },
+            stop: { AnyView(OpenClawActivityStopLabel()) })
     }
 
     private func island(_ presentation: OpenClawActivityPresentation) -> some View {

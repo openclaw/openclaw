@@ -9,6 +9,7 @@ enum OpenClawActivityIntentRouter {
         case approval(id: String, decision: OpenClawActivityDecision)
         case toggleMute
         case endCall
+        case stopWork(sessionKey: String)
         case answerQuestion(id: String, optionNumber: Int)
     }
 
@@ -93,6 +94,29 @@ struct OpenClawActivityAnswerIntent: LiveActivityIntent {
     func perform() async throws -> some IntentResult {
         await OpenClawActivityIntentRouter.perform(
             .answerQuestion(id: self.questionID, optionNumber: self.optionNumber))
+        return .result()
+    }
+}
+
+/// Stops the work the call started. The call stays on.
+struct OpenClawActivityStopWorkIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Stop"
+    static let isDiscoverable = false
+
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+
+    @Parameter(title: "Session")
+    var sessionKey: String
+
+    init() {}
+
+    init(sessionKey: String) {
+        self.sessionKey = sessionKey
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        await OpenClawActivityIntentRouter.perform(.stopWork(sessionKey: self.sessionKey))
         return .result()
     }
 }

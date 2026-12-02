@@ -67,10 +67,12 @@ private struct Model {
     let avatar: UIImage?
     let badge: String
     let samples: [Double]
+    let sessionKey: String
     let link: URL?
     let state: OpenClawActivityAttributes.ContentState
 
     init(context: ActivityViewContext<OpenClawActivityAttributes>) {
+        self.sessionKey = context.attributes.sessionKey
         self.state = context.state
         self.presentation = OpenClawActivityPresentation(state: context.state, isStale: context.isStale)
         self.avatar = OpenClawActivityAvatarStore.image(named: context.state.avatarFile)
@@ -85,7 +87,7 @@ private struct Model {
         return value.isEmpty ? "OC" : value.uppercased()
     }
 
-    var controls: OpenClawActivityControls<AnyView, AnyView, AnyView> {
+    var controls: OpenClawActivityControls<AnyView, AnyView, AnyView, AnyView> {
         let state = self.state
         let link = self.link
         return OpenClawActivityControls(
@@ -128,6 +130,12 @@ private struct Model {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text("End call")))
+            },
+            stop: {
+                AnyView(Button(intent: OpenClawActivityStopWorkIntent(sessionKey: self.sessionKey)) {
+                    OpenClawActivityStopLabel()
+                }
+                .buttonStyle(.plain))
             })
     }
 }

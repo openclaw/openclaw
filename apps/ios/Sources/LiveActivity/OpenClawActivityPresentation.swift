@@ -71,6 +71,7 @@ struct OpenClawActivityPresentation: Equatable {
 
     struct CallControls: Equatable {
         var isMuted: Bool
+        var showsStop: Bool
     }
 
     var compactMark: Mark
@@ -111,7 +112,7 @@ struct OpenClawActivityPresentation: Equatable {
                 // In a call the line is the action, never a plan window.
                 self.islandLines = [Line(text: state.line ?? Self.thinking, indicator: .arc, style: .current)]
                 self.lockLines = [Line(text: state.lockScreenLine ?? Self.thinking, indicator: .arc, style: .current)]
-                self.call = CallControls(isMuted: false)
+                self.call = CallControls(isMuted: false, showsStop: state.canStopWork)
             }
         case .approval:
             self.compactMark = .need
@@ -166,7 +167,7 @@ struct OpenClawActivityPresentation: Equatable {
             let line = Line(text: text, indicator: muted ? .muted : .wave, style: muted ? .secondary : .current)
             self.islandLines = [line]
             self.lockLines = [line]
-            self.call = CallControls(isMuted: muted)
+            self.call = CallControls(isMuted: muted, showsStop: false)
         }
     }
 

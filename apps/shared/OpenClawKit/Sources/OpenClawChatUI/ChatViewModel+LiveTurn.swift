@@ -175,7 +175,7 @@ extension OpenClawChatViewModel {
     @discardableResult
     public func answerLiveQuestion(id: String, optionNumber: Int) async -> Bool {
         guard let card = self.questionCards.first(where: { $0.id == id && $0.record.status == .pending }),
-              Self.liveTurnOptions(card.record).indices.contains(optionNumber - 1),
+              (1...2).contains(optionNumber), Self.liveTurnOptions(card.record).count == 2,
               let question = card.record.questions.first
         else { return false }
         let option = question.options[optionNumber - 1]

@@ -130,6 +130,11 @@ final class LiveActivityCoordinator {
             await appModel.talkMode.setMicrophoneMuted(!appModel.talkMode.isMicrophoneMuted)
         case .endCall:
             appModel.setTalkEnabled(false)
+        case let .stopWork(sessionKey):
+            guard let chat = appModel.chatPresentation.viewModel, chat.liveTurn.sessionKey == sessionKey,
+                  chat.liveTurn.isActive, appModel.talkMode.isEnabled else { return }
+            chat.abort()
+            LiveActivityManager.shared.workStoppedByUser()
         case let .answerQuestion(id, optionNumber):
             await appModel.chatPresentation.viewModel?.answerLiveQuestion(id: id, optionNumber: optionNumber)
         }

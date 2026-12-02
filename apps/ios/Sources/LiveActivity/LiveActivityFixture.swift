@@ -17,7 +17,6 @@ enum LiveActivityFixture {
     ]
 
     static func play(_ name: String) async {
-        UserDefaults.standard.set(true, forKey: LiveActivityPreference.key)
         let manager = LiveActivityManager.shared
         manager.updateIdentity(agentName: "Molty", badge: "M", avatar: self.avatar(), agentID: "main")
         if let tour = self.tours[name] {
@@ -77,6 +76,11 @@ enum LiveActivityFixture {
                     command: "rm -rf dist && pnpm build",
                     summary: "Clean and rebuild",
                     allowedDecisions: ["allow-once", "deny"])))
+        case "review":
+            manager.updateTurn(self.input(
+                self.planTurn(current: 5),
+                approval: LiveActivityApprovalInput(
+                    id: "fixture-review", command: nil, summary: nil, allowedDecisions: [])))
         case "question":
             var turn = self.planTurn(current: 0)
             turn.question = "Which branch should I start from?"

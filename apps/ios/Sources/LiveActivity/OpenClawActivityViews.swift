@@ -376,7 +376,7 @@ struct OpenClawActivityRoundButtonLabel: View {
                 OpenClawActivityPalette.ink,
                 OpenClawActivityPalette.fill)
         case .endCall:
-            ("xmark", OpenClawActivityPalette.ink, OpenClawActivityPalette.fill)
+            ("phone.down.fill", OpenClawActivityPalette.ink, OpenClawActivityPalette.red)
         }
     }
 
@@ -390,12 +390,30 @@ struct OpenClawActivityRoundButtonLabel: View {
     }
 }
 
+struct OpenClawActivityStopLabel: View {
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "stop.fill")
+                .font(OpenClawActivityType.symbol(size: 11, weight: .semibold))
+            Text("Stop")
+                .font(OpenClawActivityType.button)
+        }
+        .foregroundStyle(OpenClawActivityPalette.ink)
+        .padding(.leading, 16)
+        .padding(.trailing, 18)
+        .frame(height: OpenClawActivityMetrics.buttonHeight)
+        .background(OpenClawActivityPalette.fill, in: Capsule())
+        .contentShape(Capsule())
+    }
+}
+
 /// How the body asks for its buttons. The widget supplies intents and links; the preview supplies
 /// plain labels, so both share one layout.
-struct OpenClawActivityControls<ActionButton: View, MuteButton: View, EndButton: View> {
+struct OpenClawActivityControls<ActionButton: View, MuteButton: View, EndButton: View, StopButton: View> {
     var action: (OpenClawActivityPresentation.Action) -> ActionButton
     var mute: (Bool, CGFloat) -> MuteButton
     var endCall: (CGFloat) -> EndButton
+    var stop: () -> StopButton
 }
 
 extension OpenClawActivityPresentation.Action {
@@ -419,11 +437,11 @@ extension OpenClawActivityPresentation.Action {
 }
 
 /// Everything below the caption: the line or lines, the reply, then the buttons.
-struct OpenClawActivityContentView<A: View, M: View, E: View>: View {
+struct OpenClawActivityContentView<A: View, M: View, E: View, S: View>: View {
     var presentation: OpenClawActivityPresentation
     var surface: OpenClawActivitySurface
     var samples: [Double]
-    var controls: OpenClawActivityControls<A, M, E>
+    var controls: OpenClawActivityControls<A, M, E, S>
     var spins = false
 
     private var lines: [OpenClawActivityPresentation.Line] {
@@ -432,11 +450,23 @@ struct OpenClawActivityContentView<A: View, M: View, E: View>: View {
 
     var body: some View {
         if let call = self.presentation.call {
-            HStack(spacing: 12) {
-                self.linesView
-                HStack(spacing: 8) {
-                    self.controls.mute(call.isMuted, OpenClawActivityMetrics.callButton)
-                    self.controls.endCall(OpenClawActivityMetrics.callButton)
+            if call.showsStop {
+                VStack(alignment: .leading, spacing: 12) {
+                    self.linesView
+                    HStack(spacing: 8) {
+                        self.controls.stop()
+                        Spacer(minLength: 8)
+                        self.controls.mute(call.isMuted, OpenClawActivityMetrics.buttonHeight)
+                        self.controls.endCall(OpenClawActivityMetrics.buttonHeight)
+                    }
+                }
+            } else {
+                HStack(spacing: 12) {
+                    self.linesView
+                    HStack(spacing: 8) {
+                        self.controls.mute(call.isMuted, OpenClawActivityMetrics.callButton)
+                        self.controls.endCall(OpenClawActivityMetrics.callButton)
+                    }
                 }
             }
         } else {
@@ -479,16 +509,19 @@ struct OpenClawActivityCaption: View {
 }
 
 /// The Lock Screen and StandBy card.
-struct OpenClawActivityLockScreenView<A: View, M: View, E: View>: View {
+struct OpenClawActivityLockScreenView<A: View, M: View, E: View, S: View>: View {
     var presentation: OpenClawActivityPresentation
     var avatar: UIImage?
     var badge: String
     var samples: [Double]
-    var controls: OpenClawActivityControls<A, M, E>
+    var controls: OpenClawActivityControls<A, M, E, S>
     var spins = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: self.presentation.call != nil ? 4 : 8) {
+        VStack(
+            alignment: .leading,
+            spacing: self.presentation.call != nil && self.presentation.call?.showsStop == false ? 4 : 8)
+        {
             HStack(spacing: 10) {
                 OpenClawActivityAvatar(
                     image: self.avatar,
@@ -512,14 +545,14 @@ struct OpenClawActivityLockScreenView<A: View, M: View, E: View>: View {
 }
 
 /// The expanded island's body, below the band that holds the avatar.
-struct OpenClawActivityExpandedBodyView<A: View, M: View, E: View>: View {
+struct OpenClawActivityExpandedBodyView<A: View, M: View, E: View, S: View>: View {
     var presentation: OpenClawActivityPresentation
     var samples: [Double]
-    var controls: OpenClawActivityControls<A, M, E>
+    var controls: OpenClawActivityControls<A, M, E, S>
     var spins = false
 
     var body: some View {
-        if let call = self.presentation.call {
+        if let call = self.presentation.call, !call.showsStop {
             // In a call, Mute and End call sit beside the caption and the line together.
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {

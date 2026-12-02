@@ -6613,6 +6613,7 @@
     {"path":"apps/ios/Sources/Design/ChatInfoAutomations.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.e2ca64e598e2bf00","source":"Paused"},
     {"path":"apps/ios/Sources/Design/ChatInfoAutomations.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.7febe86bb71ae999","source":"Run failed"},
     {"path":"apps/ios/Sources/Design/ChatInfoAutomations.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.65d2308b723eb8fa","source":"Stream"},
+    {"path":"apps/ios/Sources/LiveActivity/OpenClawActivityViews.swift","kind":"ui-call","surface":"apple","id":"native.apple.82619b4478a04c37","source":"Stop"},
     {"path":"apps/ios/Sources/LiveActivity/OpenClawActivityViews.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.c9ce2968446628f9","source":"Allow once"},
     {"path":"apps/ios/Sources/LiveActivity/OpenClawActivityViews.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.7f65157bc7afcf28","source":"Answer"},
     {"path":"apps/ios/Sources/LiveActivity/OpenClawActivityViews.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.35af2e746e246bba","source":"Deny"},

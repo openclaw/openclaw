@@ -195,7 +195,7 @@ struct LiveActivityStateMapperTests {
         #expect(listening.phase == .listening)
         #expect(listening.caption == "Molty")
         #expect(presentation.compactMark == .wave)
-        #expect(presentation.call == .init(isMuted: false))
+        #expect(presentation.call == .init(isMuted: false, showsStop: false))
 
         var muted = voice
         muted.isMuted = true
@@ -215,7 +215,7 @@ struct LiveActivityStateMapperTests {
 
         #expect(state.phase == .working)
         #expect(state.caption == "Molty")
-        #expect(presentation.call == .init(isMuted: false))
+        #expect(presentation.call == .init(isMuted: false, showsStop: true))
         #expect(presentation.actions.isEmpty)
         #expect(presentation.islandLines.map(\.text) == ["Running pnpm test"])
         #expect(presentation.lockLines.map(\.text) == ["Running commands"])
