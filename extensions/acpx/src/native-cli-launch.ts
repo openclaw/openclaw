@@ -25,7 +25,7 @@ const INITIALIZE_REQUEST = `${JSON.stringify({
 const probeResults = new Map<string, boolean>();
 
 function answersInitialize(argv: readonly string[]): boolean {
-  const [command, ...args] = argv;
+  const [command = "", ...args] = argv;
   const stat = fs.statSync(command, { throwIfNoEntry: false });
   if (!stat) {
     return false;
