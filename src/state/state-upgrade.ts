@@ -14,8 +14,13 @@ import {
   backupDoctorMigrationDatabases,
   captureFreshDoctorMigrationTables,
 } from "../commands/doctor-migration-backup.js";
+import { readCronStoreSelectionForDoctor } from "../commands/doctor/cron/default-store-selection.js";
 import { maybeRepairCronInferenceBindings } from "../commands/doctor/cron/inference-binding-migration.js";
-import { inspectCronJobsForDoctor } from "../commands/doctor/cron/store-repair.js";
+import { migrateScheduledToolPolicy } from "../commands/doctor/cron/scheduled-tool-policy-migration.js";
+import {
+  inspectCronJobsForDoctor,
+  repairCronJobsForDoctor,
+} from "../commands/doctor/cron/store-repair.js";
 import {
   planLegacyConfigForUpdateChannel,
   repairLegacyConfigForUpdateChannel,
@@ -52,6 +57,7 @@ import { withArtifactPreservingStateReads } from "./artifact-preserving-state-re
 import { openAgentEngineStore } from "./openclaw-agent-db-engine.js";
 import { withAgentDatabaseMaintenanceLease } from "./openclaw-agent-db-maintenance-lease.js";
 import { ensureOpenClawAgentDatabaseSchemaSteps } from "./openclaw-agent-db-schema.js";
+import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import { closeOpenClawStateDatabaseAsync } from "./openclaw-state-db-cache.js";
 import { CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import {
@@ -136,6 +142,8 @@ export async function upgradeStateDirectory(params: {
   }
   const config = configRepair?.config ?? includeRepair?.config ?? snapshot.config;
   const selection = await resolveDatabaseEngineSelection(config, env);
+  const cronDatabasePath = resolveOpenClawStateSqlitePath(env);
+  let initialCronInventory: Awaited<ReturnType<typeof inspectCronJobsForDoctor>> | undefined;
   const result = await withDatabaseEngineSelection(
     selection,
     async (): Promise<StateUpgradeResult> => {
@@ -146,9 +154,74 @@ export async function upgradeStateDirectory(params: {
       try {
         restore = await beginStateUpgradeRestore(env);
         const legacySources = await hasLegacyStateSources(stateDir, config, env, inventory.targets);
+        const cronTarget = inventory.targets.find(
+          (target) =>
+            target.path === cronDatabasePath && target.version === expectedVersion(target),
+        );
+        const maintenance = getOpenClawDatabaseMaintenanceScope();
+        const cronAuthorityRepair =
+          cronTarget && maintenance?.ownsSchemaMaintenance
+            ? await (async () => {
+                // This current schema is already in exclusive maintenance custody.
+                // Share its existing live read with the no-work inference check.
+                admitOpenClawMaintenanceLiveAuthorityReads(cronDatabasePath);
+                const inspected = await inspectCronJobsForDoctor({ env });
+                initialCronInventory = inspected;
+                const changes = inspected.jobs.flatMap((job) => {
+                  if (
+                    !job.definition ||
+                    job.invalidReason ||
+                    job.definition.scheduledToolPolicy !== undefined
+                  ) {
+                    return [];
+                  }
+                  const definition = { ...job.definition };
+                  return migrateScheduledToolPolicy(definition).mutated
+                    ? [{ job, definition }]
+                    : [];
+                });
+                if (changes.length === 0) {
+                  return undefined;
+                }
+                const selected = await readCronStoreSelectionForDoctor(config, env);
+                if (selected.status !== "ready") {
+                  log.warn(selected.message);
+                  return undefined;
+                }
+                const selectedChanges = changes.filter(
+                  ({ job }) => job.storeKey === selected.storeKey,
+                );
+                if (selectedChanges.length === 0) {
+                  return undefined;
+                }
+                if (
+                  restore &&
+                  (!isUpgradeRestorePath(stateDir, cronTarget.path) ||
+                    (restore.existing &&
+                      !restore.existing.files.some(({ live }) => live === cronTarget.path)))
+                ) {
+                  log.warn(
+                    "Cron scheduled authority repair needs a restore image; run openclaw doctor --fix after the update.",
+                  );
+                  return undefined;
+                }
+                return { target: cronTarget, inspected, changes: selectedChanges };
+              })().catch((error: unknown) => {
+                log.warn(
+                  `Could not inspect cron scheduled authority: ${formatErrorMessage(error)}`,
+                );
+                return undefined;
+              })
+            : undefined;
         // Additive-only schema work has no historical content repair to run.
         // Reader-floor upgrades retain the full Doctor detector after convergence.
-        if (outdated.length === 0 && !configRepair && !includeRepair && !legacySources) {
+        if (
+          outdated.length === 0 &&
+          !configRepair &&
+          !includeRepair &&
+          !legacySources &&
+          !cronAuthorityRepair
+        ) {
           (await publishStateUpgradeRestore(restore, { targets: [], config }))?.();
           return { status: "current" };
         }
@@ -182,9 +255,12 @@ export async function upgradeStateDirectory(params: {
             return { status: "refused", reason: refusal };
           }
         }
+        const restoreTargets = cronAuthorityRepair
+          ? [...protectedTargets, cronAuthorityRepair.target]
+          : protectedTargets;
         await closeOpenClawStateDatabaseAsync();
         if (restore) {
-          const postgres = protectedTargets.filter((target) => target.engine === "postgres");
+          const postgres = restoreTargets.filter((target) => target.engine === "postgres");
           if (postgres.length > 0) {
             await preflightPostgresUpgrade(
               postgres.map((target) => target.path),
@@ -194,7 +270,7 @@ export async function upgradeStateDirectory(params: {
         }
         const completeRestore = await publishStateUpgradeRestore(restore, {
           targets: [
-            ...protectedTargets,
+            ...restoreTargets,
             ...(configRepair || includeRepair
               ? [{ path: snapshot.path, engine: "file" as const }]
               : []),
@@ -301,7 +377,13 @@ export async function upgradeStateDirectory(params: {
                   legacySessionSurfaces,
                 });
                 const legacyWork = hasRealLegacyWork(legacyState, env, inventory.targets);
-                if (outdated.length === 0 && !configRepair && !includeRepair && !legacyWork) {
+                if (
+                  outdated.length === 0 &&
+                  !configRepair &&
+                  !includeRepair &&
+                  !legacyWork &&
+                  !cronAuthorityRepair
+                ) {
                   return { status: "current" };
                 }
                 // File imports retain their existing Doctor owner, not a subprocess or copy.
@@ -365,6 +447,28 @@ export async function upgradeStateDirectory(params: {
                   log.warn(repaired.warnings.join("\n"));
                 }
               }
+              if (cronAuthorityRepair && maintenance) {
+                const assertCurrent = () => maintenance.assertDatabaseAccess(cronDatabasePath);
+                try {
+                  const repair = await repairCronJobsForDoctor(
+                    { env },
+                    { assertCurrent, assertOwnedInTransaction: assertCurrent },
+                    cronAuthorityRepair.inspected,
+                    cronAuthorityRepair.changes,
+                  );
+                  logStateMigrationResult(
+                    {
+                      changes: ["Migrated persisted cron scheduled authority."],
+                      warnings: repair.warnings ?? [],
+                    },
+                    log,
+                  );
+                } catch (error) {
+                  log.warn(
+                    `Could not repair cron scheduled authority: ${formatErrorMessage(error)}`,
+                  );
+                }
+              }
             } finally {
               await closeOpenClawStateDatabaseAsync();
             }
@@ -400,8 +504,10 @@ export async function upgradeStateDirectory(params: {
   }
   return withDatabaseEngineSelection(selection, async () => {
     try {
-      admitOpenClawMaintenanceLiveAuthorityReads(resolveOpenClawStateSqlitePath(env));
-      const inventory = await inspectCronJobsForDoctor({ env });
+      admitOpenClawMaintenanceLiveAuthorityReads(cronDatabasePath);
+      const inventory =
+        (result.status === "current" ? initialCronInventory : undefined) ??
+        (await inspectCronJobsForDoctor({ env }));
       if (
         inventory.jobs.some(
           ({ definition }) => definition && definition.inferenceBinding === undefined,

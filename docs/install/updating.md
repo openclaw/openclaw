@@ -385,6 +385,12 @@ before removing that config. These imports are not a copied-state Doctor process
 Direct upgrades from 2026.7.x
 retain their session history.
 
+On startup with a current state schema, the existing Doctor cron repair can
+recover scheduled tool authority in the selected cron store when the persisted
+creator identity proves the account. It does not add tool permissions or select
+a cron partition. A launcher trial records the shared database preimage before
+this repair changes any job.
+
 The selected target owns its prepared release directory and `.restore` record,
 so a retry from an older preparer cannot reuse another release's receipt.
 Images and the initial complete manifest are durable before live mutation.
