@@ -1,4 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import type * as Loopback from "../../gateway/mcp-http.loopback-runtime.js";
+import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { resolveQuestionTimeoutMs } from "../tools/ask-user-tool-normalization.js";
 
 type McpTerminalOutcome = Loopback.McpLoopbackToolCallTerminalOutcome;
@@ -18,6 +20,17 @@ export type ActiveCliTool = Loopback.McpLoopbackToolCallStart & {
   loopbackAmbiguous: boolean;
   ambiguityGroup?: CliLoopbackAmbiguityGroup;
 };
+
+/** Whether a CLI tool call is the same call as a loopback capture. */
+export function matchesCliLoopbackCall(
+  toolName: string,
+  toolArgs: Record<string, unknown>,
+  call: Loopback.McpLoopbackToolCallStart,
+): boolean {
+  return (
+    stripOpenClawMcpToolPrefix(toolName) === call.toolName && isDeepStrictEqual(toolArgs, call.args)
+  );
+}
 
 export function createAskUserDeadlineTracking(
   activeTools: ReadonlyMap<string, ActiveCliTool>,

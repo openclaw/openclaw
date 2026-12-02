@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import {
   beginMcpLoopbackToolCallCapture,
   clearMcpLoopbackToolCallCapture,
@@ -40,6 +39,7 @@ import {
   extractToolResultMediaArtifact,
   filterToolResultMediaUrls,
 } from "../embedded-agent-tool-media.js";
+import { readMcpConnectAction, type McpConnectAction } from "../mcp-connect-action.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { readToolResultDetails } from "../tool-result-error.js";
 import { closeCliLiveSession } from "./cli-live-session-registry.js";
@@ -48,6 +48,7 @@ import {
   projectCliMessagingDeliveryEvidence,
 } from "./delivery-evidence.js";
 import * as Deadline from "./execute-ask-user-deadline.js";
+import { matchesCliLoopbackCall } from "./execute-ask-user-deadline.js";
 import {
   appendUniqueCliMessagingEvidence,
   recordCliMessagingTarget,
@@ -118,13 +119,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   let toolAudioAsVoice = false;
   let toolTrustedLocalMedia = false;
   const acceptedSessionSpawns: AcceptedSessionSpawn[] = [];
-  const matchesCliLoopbackCall = (
-    toolName: string,
-    toolArgs: Record<string, unknown>,
-    call: McpLoopbackToolCallStart,
-  ) =>
-    stripOpenClawMcpToolPrefix(toolName) === call.toolName &&
-    isDeepStrictEqual(toolArgs, call.args);
+  let latestMcpConnectAction: McpConnectAction | undefined;
   const markCliLoopbackCallsAmbiguous = (
     calls: CliLoopbackCall[],
     activeEntries = Array.from(activeCliTools.entries()).filter(
@@ -474,6 +469,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
             isLatestToolResult,
           });
         } else if (call.outcome === "completed") {
+          latestMcpConnectAction = readMcpConnectAction(call.result) ?? latestMcpConnectAction;
           const artifact = extractToolResultMediaArtifact(call.result);
           const mediaUrls = artifact
             ? filterToolResultMediaUrls(toolName, artifact.mediaUrls, call.result)
@@ -725,6 +721,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         ...(current.acceptedSessionSpawns.length > 0
           ? { acceptedSessionSpawns: current.acceptedSessionSpawns.slice() }
           : {}),
+        ...(latestMcpConnectAction ? { latestMcpConnectAction } : {}),
       };
     },
     attachDeliveryEvidence(error: unknown) {
