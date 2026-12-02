@@ -1175,6 +1175,16 @@ actor LocalFixtureChatStore {
                 ]),
             ]
         }
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-reaction-people-fixture") {
+            if message.transcriptMessageID == "screenshot-fixture-seed-0" {
+                return [.init(emoji: "👍", count: 2, identities: [casey, .init(id: "agent:main", label: "Molty")])]
+            }
+            // Casey used both emoji on the other reply.
+            return [
+                OpenClawChatReactionSummary(emoji: "🎉", count: 1, identities: [casey]),
+                OpenClawChatReactionSummary(emoji: "👀", count: 1, identities: [casey]),
+            ]
+        }
         return [OpenClawChatReactionSummary(emoji: "🎉", count: 1, identities: [casey])]
     }
 
