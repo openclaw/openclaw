@@ -793,6 +793,15 @@ describe("active-memory plugin", () => {
     }
   });
 
+  it("omits a declined recall even when the search returned a usable hit", async () => {
+    registerPluginConfig({ logging: true });
+    const sessionKey = seedRecallSession("declined-hit");
+    mockSummary("These hits do not answer the question. NONE", "The user likes aisle seats.");
+
+    expect((await runRecall(sessionKey))?.prependContext).toBeUndefined();
+    expectLinesToContain(getActiveMemoryLines(sessionKey), "status=no_relevant_memory");
+  });
+
   it("does not inject recall that completes after the turn authority closes", async () => {
     const { promise: recallGate, resolve: releaseRecall } = createDeferred<void>();
     mockSummary("- stale private memory", "stale private memory", recallGate);
