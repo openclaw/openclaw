@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import type { WorkerLiveEvent } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
+import type {
+  WorkerLiveEvent,
+  WorkerToolAttempt,
+} from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import {
   mergeAgentRunAttemptTerminal,
   normalizeAgentRunAttemptTerminal,
@@ -389,5 +392,13 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
       handleSessionEvent({ type: "tool_execution_end", ...tool, isError, result: null });
     }
   };
-  return { handleSessionEvent, executeTool, enqueueRunFailure, emitTerminal };
+  const reportToolAttempt = (payload: WorkerToolAttempt) => {
+    // Telemetry must not fail tool execution if framing or preview enqueue throws.
+    try {
+      enqueueLive({ kind: "exec_audit", payload });
+    } catch {
+      // Drop the single observation and keep the turn running.
+    }
+  };
+  return { handleSessionEvent, executeTool, enqueueRunFailure, emitTerminal, reportToolAttempt };
 }

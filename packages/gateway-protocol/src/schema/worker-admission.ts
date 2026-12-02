@@ -67,6 +67,7 @@ export const WORKER_PROTOCOL_METHODS = [
 ] as const;
 export const WORKER_TRANSCRIPT_COMMIT_PROTOCOL_FEATURE = "worker-transcript-commit-v1";
 export const WORKER_LIVE_EVENT_PROTOCOL_FEATURE = "worker-live-event-v1";
+export const WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE = "worker-tool-attempts-v1";
 export const WORKER_LAUNCH_V2_PROTOCOL_FEATURE = "worker-launch-v2";
 export const WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE = "worker-execution-context-v2";
 export const WORKER_EXECUTION_AUTHORITY_PROTOCOL_FEATURE = "worker-execution-authority-v1";
@@ -88,6 +89,7 @@ export const WORKER_PROTOCOL_FEATURES = [
   WORKER_GITHUB_REFRESH_PROTOCOL_FEATURE,
   WORKER_TRANSCRIPT_COMMIT_PROTOCOL_FEATURE,
   WORKER_LIVE_EVENT_PROTOCOL_FEATURE,
+  WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE,
   // Execution context is a build-bound V2 dialect. Do not advertise legacy
   // launch V2: an older gateway would adopt this worker and send the old shape.
   WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE,
@@ -372,6 +374,21 @@ const WorkerLiveToolCommonProperties = {
   hideFromChannelProgress: Type.Optional(Type.Literal(true)),
 };
 
+const WorkerToolAttemptFields = {
+  name: WorkerIdentifierSchema,
+  toolCallId: WorkerIdentifierSchema,
+  attemptId: WorkerIdentifierSchema,
+};
+const WorkerToolAttemptSchema = Type.Union([
+  closedObject({ ...WorkerToolAttemptFields, phase: Type.Literal("attempt_started") }),
+  closedObject({
+    ...WorkerToolAttemptFields,
+    phase: Type.Literal("attempt_completed"),
+    outcome: Type.Enum(["succeeded", "failed", "cancelled", "blocked", "unknown"]),
+  }),
+]);
+export type WorkerToolAttempt = Static<typeof WorkerToolAttemptSchema>;
+
 const WorkerLiveToolPayloadSchema = Type.Union([
   closedObject({
     ...WorkerLiveToolCommonProperties,
@@ -523,6 +540,7 @@ export const WorkerLiveEventSchema = Type.Union([
   closedObject({ kind: Type.Literal("assistant"), payload: WorkerLiveAssistantPayloadSchema }),
   closedObject({ kind: Type.Literal("thinking"), payload: WorkerLiveThinkingPayloadSchema }),
   closedObject({ kind: Type.Literal("tool"), payload: WorkerLiveToolPayloadSchema }),
+  closedObject({ kind: Type.Literal("exec_audit"), payload: WorkerToolAttemptSchema }),
   closedObject({ kind: Type.Literal("approval"), payload: WorkerLiveApprovalPayloadSchema }),
   closedObject({ kind: Type.Literal("lifecycle"), payload: WorkerLiveLifecyclePayloadSchema }),
 ]);

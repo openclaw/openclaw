@@ -48,6 +48,7 @@ import {
   emitProviderReplayRejected,
   fitLaunchDescriptorWithRuntimeIdentity,
   prepareWorkerAgentRuntimeIdentity,
+  workerLiveOptions,
   windowInitialMessages,
 } from "./worker-turn-payload.js";
 import { prepareWorkerTurnPrompt, WORKER_CONTEXT_ENGINE_HOST } from "./worker-turn-prompt.js";
@@ -604,10 +605,7 @@ export async function executeWorkerTurn(
                 baseLeafId,
                 nextSeq: (placement.lastTranscriptAckCursor ?? 0) + 1,
               },
-              liveEvents: {
-                ackedSeq: placement.lastLiveEventAckCursor ?? 0,
-                nextSeq: (placement.lastLiveEventAckCursor ?? 0) + 1,
-              },
+              ...workerLiveOptions(placement.lastLiveEventAckCursor ?? 0, protocolFeatures),
               toolAuthority,
               ...(browser && allowedToolNames.includes("browser") ? { browser } : {}),
               ...(computer && allowedToolNames.includes("computer") ? { computer } : {}),

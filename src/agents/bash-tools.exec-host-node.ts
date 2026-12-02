@@ -53,6 +53,7 @@ import {
 } from "./exec-node-path-prepend.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { hasObservedExit } from "./shell-call-receipt.js";
+import { formatExecAutoReviewId, publishExecReview } from "./tool-attempt-events.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
 const APPROVED_NODE_INVOKE_SCOPES = [WRITE_SCOPE, APPROVALS_SCOPE];
@@ -288,6 +289,16 @@ export async function executeNodeHostCommand(
         ? await abortable(params.signal, pendingDecision)
         : await pendingDecision;
       params.signal?.throwIfAborted();
+      publishExecReview(params, params.toolCallId, autoReviewReason, decision.decision);
+      if (params.toolCallId) {
+        params.onApprovalReview?.({
+          id: formatExecAutoReviewId(params.toolCallId),
+          label: "Guardian",
+          status: decision.decision === "allow-once" ? "approved" : "denied",
+          riskLevel: decision.risk,
+          rationale: decision.rationale,
+        });
+      }
       switch (decision.decision) {
         case "deny":
           return buildExecAutoReviewDeniedToolResult({

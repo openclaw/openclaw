@@ -1,6 +1,7 @@
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { validateWorkerLiveEventParams } from "../../../packages/gateway-protocol/src/index.js";
 import type {
   WorkerLiveEventErrorDetails as ErrorDetails,
   WorkerLiveEventParams as Params,
@@ -180,6 +181,24 @@ describe("worker live events", () => {
     clearRuntimeConfigSnapshot();
     await drainStoreWriterQueuesForTest(SQLITE_SESSION_WRITER_QUEUES, "live receiver test cleanup");
     closeOpenClawAgentDatabasesForTest();
+  });
+
+  it("binds a worker attempt to its admitted Gateway session", async () => {
+    await ack(live(1, lifecycle({ phase: "start", startedAt: 100 })));
+    const payload = {
+      phase: "attempt_started" as const,
+      toolCallId: "call-1",
+      name: "read",
+      attemptId: "attempt-1",
+    };
+    const request = live(2, { kind: "exec_audit", payload });
+    expect(validateWorkerLiveEventParams(request)).toBe(true);
+    await ack(request);
+    expect(events.find((event) => event.stream === "exec_audit")).toMatchObject({
+      runId: RUN,
+      sessionId: SID,
+      data: payload,
+    });
   });
 
   it("persists cloud-worker progress for sessions tail", async () => {

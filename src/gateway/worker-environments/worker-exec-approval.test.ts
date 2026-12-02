@@ -11,6 +11,7 @@ import { prepareCoreToolPolicy } from "../../agents/prepared-tool-surface.js";
 import * as completion from "../../agents/simple-completion-runtime.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "../../agents/test-helpers/provider-model-fixture.js";
+import { collectToolAuditEvents } from "../../agents/tool-attempt-events.test-support.js";
 import { createToolSurfacePresentationForTest } from "../../agents/tool-surface-plan.test-support.js";
 import { callGatewayTool } from "../../agents/tools/gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -205,6 +206,7 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
   }
 
   it("reviews worker exec on the Gateway and runs the node-admitted tool with the Agent timeout", async () => {
+    using audit = collectToolAuditEvents();
     await using toolDirs = await fs.mkdtempDisposable(path.join(os.tmpdir(), "worker-tools-"));
     const admitted = path.join(toolDirs.path, "node-admitted");
     const other = path.join(toolDirs.path, "gateway-only");
@@ -241,6 +243,19 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
     });
     const result = await tool.execute("worker-path", { command: "worker-marker" });
     expect(result.details).toMatchObject({ status: "completed", exitCode: 0 });
+    expect(audit.events).toHaveLength(1);
+    expect(audit.events[0]).toMatchObject({
+      runId: identity.runId,
+      sessionId: identity.sessionId,
+      data: {
+        phase: "review",
+        toolCallId: "worker-path",
+        reviewId: "guardian:worker-path",
+        reviewTrigger: "allowlist-miss",
+        decision: "allow-once",
+      },
+    });
+    expect(JSON.stringify(audit.events[0]?.data)).not.toContain("worker-marker");
     expect(result.content).toEqual([
       expect.objectContaining({ text: expect.stringContaining("worker-approved") }),
     ]);

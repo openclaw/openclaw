@@ -1,10 +1,13 @@
+import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { validateWorkerLiveEventParams } from "../../packages/gateway-protocol/src/index.js";
 import {
   WorkerLiveEventSchema,
   type WorkerLiveEvent,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
 import {
   jsonTool,
   resultDetails,
@@ -58,6 +61,63 @@ function liveFixture(preview = true) {
 
 describe("createWorkerLiveRuntime", () => {
   afterEach(() => vi.useRealTimers());
+
+  it("carries one ID per native tool attempt without sending the worker session", async () => {
+    const frames: WorkerLiveEvent[] = [];
+    const runtime = createWorkerLiveRuntime({
+      enqueuePreview: (frame) => frames.push(frame) > 0,
+      emitTerminal: async () => {},
+    });
+    let count = 0;
+    const nativeTool = wrapToolWithBeforeToolCallHook(
+      {
+        name: "read",
+        label: "Read",
+        description: "Read",
+        parameters: Type.Object({}),
+        execute: async () => ({
+          content: [],
+          details: { status: ++count === 1 ? "failed" : "completed" },
+        }),
+      },
+      {
+        runId: "worker-turn",
+        sessionId: "untrusted-worker-session",
+        reportToolAttempt: runtime.reportToolAttempt,
+      },
+    );
+    await nativeTool.execute("call-1", {});
+    await nativeTool.execute("call-1", {});
+    const checkParams = (event: unknown, index = 0) =>
+      validateWorkerLiveEventParams({
+        runEpoch: 1,
+        lastAckedSeq: index,
+        seq: index + 1,
+        runId: "worker-turn",
+        event,
+      });
+    expect(frames).toHaveLength(4);
+    expect(
+      frames.every(
+        (frame, i) => Value.Check(WorkerLiveEventSchema, frame) && checkParams(frame, i),
+      ),
+    ).toBe(true);
+    const rows = frames.flatMap((frame) => (frame.kind === "exec_audit" ? [frame.payload] : []));
+    expect(rows).toMatchObject([
+      { phase: "attempt_started", toolCallId: "call-1" },
+      { phase: "attempt_completed", outcome: "failed" },
+      { phase: "attempt_started", toolCallId: "call-1" },
+      { phase: "attempt_completed", outcome: "succeeded" },
+    ]);
+    expect(rows[0]?.attemptId).toBe(rows[1]?.attemptId);
+    expect(rows[2]?.attemptId).toBe(rows[3]?.attemptId);
+    expect(rows[0]?.attemptId).not.toBe(rows[2]?.attemptId);
+    const forged = { kind: "exec_audit", payload: { ...rows[0], sessionId: "forged" } };
+    expect([Value.Check(WorkerLiveEventSchema, forged), checkParams(forged)]).toEqual([
+      false,
+      false,
+    ]);
+  });
 
   it("publishes a Code Mode guest's pending host call with its own tool name and ID", async () => {
     const operation = createReplyOperation({

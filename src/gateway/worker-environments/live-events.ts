@@ -340,6 +340,7 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
     const event = {
       runId: request.runId,
       stream: request.event.kind,
+      ...(request.event.kind === "exec_audit" ? { sessionId: window.sessionId } : {}),
       data: prepareWorkerLiveEventData(request.event),
     };
     if (

@@ -985,7 +985,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
 
   private handleAgentEvent(evt: AgentEventRuntimePayload) {
     const run = this.runs.get(evt.runId);
-    if (!run) {
+    if (!run || evt.stream === "exec_audit") {
       return;
     }
 

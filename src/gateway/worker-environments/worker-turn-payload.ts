@@ -1,6 +1,9 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import type { WorkerTranscriptMessage } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import {
+  WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE,
+  type WorkerTranscriptMessage,
+} from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import {
   WORKER_INFERENCE_MAX_CONTEXT_MESSAGES,
   WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
@@ -48,6 +51,7 @@ import { convertToLlm } from "../../agents/sessions/messages.js";
 import { withSessionManagerWrite } from "../../agents/sessions/session-manager-write-admission.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
+import { wantsToolAttemptEvents } from "../../agents/tool-attempt-events.js";
 import { capturePresenceToolAuthority } from "../../agents/tools/presence-tool-authority.js";
 import { hasNonzeroUsage, normalizeUsage } from "../../agents/usage.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
@@ -109,6 +113,16 @@ type PrepareWorkerAgentRuntimeIdentityParams = {
   promptCacheContext: WorkerTurnPromptCacheContext;
   assertSourceCurrent: () => void;
 };
+
+/** Omit observation keys for older workers that reject unknown launch fields. */
+export function workerLiveOptions(ackedSeq: number, protocolFeatures: readonly string[]) {
+  return {
+    liveEvents: { ackedSeq, nextSeq: ackedSeq + 1 },
+    ...(protocolFeatures.includes(WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE) && wantsToolAttemptEvents()
+      ? { observeToolAttempts: true as const }
+      : {}),
+  };
+}
 
 /** Keep input admission ordered before placement and transcript source checks. */
 export function captureWorkerTurnInputAuthority(params: {

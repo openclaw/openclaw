@@ -8,6 +8,7 @@ import { resolveExecReviewerDefaults } from "../../agents/bash-tools.exec-suppor
 import { buildExecAutoReviewTranscript } from "../../agents/exec-auto-review-transcript.js";
 import { createModelExecAutoReviewer } from "../../agents/exec-auto-reviewer.js";
 import type { SessionPlacementTurnParams } from "../../agents/session-placement-admission.js";
+import { publishExecReview } from "../../agents/tool-attempt-events.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import {
   callAgentToolGatewayRequest,
@@ -274,6 +275,14 @@ export function createWorkerExecApprovalRpc(
       ),
     );
     assertCurrent();
+    if (request.operation === "review" && result.operation === "review") {
+      publishExecReview(
+        identity,
+        request.toolCallId,
+        request.review.reason,
+        result.decision.decision,
+      );
+    }
     return { ok: true as const, result };
   };
 }

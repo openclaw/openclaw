@@ -47,6 +47,7 @@ import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
 import { resolvePreparedExecEnvironment } from "./bash-tools.exec-request-preparation.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
+import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
 
 const rpc = vi.hoisted(() => vi.fn());
 vi.mock("./tools/gateway.js", () => ({
@@ -586,6 +587,7 @@ it.each([
 });
 
 it("collects live conversation context only when the node exec tool reaches review", async () => {
+  using audit = collectToolAuditEvents();
   let currentTranscript: ExecAutoReviewTranscript | undefined;
   const reviewTranscript = vi.fn(() => currentTranscript);
   const autoReviewer = vi.fn<ExecAutoReviewer>(async () => ({
@@ -601,6 +603,8 @@ it("collects live conversation context only when the node exec tool reaches revi
     agentId: request.agentId,
     sessionKey: request.sessionKey,
     safeBins: [],
+    sessionId: "node-session",
+    runId: "node-run",
     autoReviewer,
     reviewTranscript,
   });
@@ -622,6 +626,50 @@ it("collects live conversation context only when the node exec tool reaches revi
   );
   expect(result.details).toMatchObject({ status: "failed", approvalReviewOutcome: "denied" });
   expect(invokeCount).toBe(0);
+  expect(audit.events).toHaveLength(1);
+  expect(audit.events[0]).toMatchObject({
+    runId: "node-run",
+    sessionId: "node-session",
+    data: {
+      phase: "review",
+      reviewId: "guardian:node-live-review-context",
+      decision: "deny",
+      reviewTrigger: autoReviewer.mock.calls[0]?.[0].reason,
+    },
+  });
+  afterPrepare = async () => {};
+  const longResult = await tool.execute(`node-long-${"x".repeat(260)}`, {
+    command: request.command,
+  });
+  const boundedReviewId = audit.events[1]?.data.reviewId;
+  expect(boundedReviewId).toMatch(/^guardian:sha256:[a-f0-9]{64}$/);
+  expect(longResult.details).toMatchObject({
+    approvalReviews: [expect.objectContaining({ id: boundedReviewId, status: "denied" })],
+  });
+});
+
+it("records node auto-review results on details without an exec_audit subscriber", async () => {
+  const tool = createExecTool({
+    host: "node",
+    node: "node-1",
+    mode: "auto",
+    nodeCwd: request.workdir,
+    agentId: request.agentId,
+    sessionKey: request.sessionKey,
+    safeBins: [],
+    sessionId: "node-session",
+    runId: "node-run",
+    autoReviewer: vi.fn<ExecAutoReviewer>(async () => ({
+      decision: "allow-once",
+      risk: "low",
+      rationale: "Read-only inspection.",
+    })),
+  });
+  const result = await tool.execute("node-no-subscriber", { command: request.command });
+  expect(result.details).toMatchObject({
+    status: "completed",
+    approvalReviews: [{ id: "guardian:node-no-subscriber", label: "Guardian", status: "approved" }],
+  });
 });
 
 it("keeps ordinary node timeouts when background is requested", async () => {

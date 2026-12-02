@@ -29,6 +29,7 @@ contributions, and transcript persistence. Part of the [Plugin hooks](/plugins/h
   example, with malformed or partial inputs)
 - optional `event.runId`
 - optional `event.toolCallId`
+- optional `event.attemptId` when a plugin subscribes to `exec_audit`. A blocked hook can receive this ID before the tool runs.
 - context fields such as `ctx.agentId`, `ctx.sessionKey`, `ctx.sessionId`,
   `ctx.runId`, `ctx.toolKind`, `ctx.toolInputKind`, and diagnostic `ctx.trace`
 - optional `ctx.abortSignal`, which aborts when the owning tool call is
@@ -350,6 +351,27 @@ Do not use this hook to enforce policy. As the
 [hook reference](/plugins/hooks/reference) puts it, use a gate that blocks the operation on error
 rather than assuming an observation or delivery hook will reject the operation
 on failure.
+
+### Tool attempts and automatic reviews
+
+To receive tool observations, register an agent event subscription with
+`streams: ["exec_audit"]` and `payload: "metadata"`. OpenClaw sends each event
+with the session ID, run ID, tool name, and tool call ID.
+
+- `attempt_started` and `attempt_completed` share an `attemptId`. A repeat of the
+  same tool call gets a new attempt ID. A veto before tool execution produces
+  no start event. Completion reports `succeeded`, `failed`, `cancelled`,
+  `blocked` (including automatic review denials), or `unknown` (including
+  timeouts, indeterminate outcomes, pending approvals, and backgrounded commands).
+- `review` identifies the rule that started an automatic command review
+  (`reviewTrigger`), the review (`reviewId`), and the decision (`allow-once`,
+  `deny`, or `ask`). An `ask` decision sends the command to a human for approval.
+  Read the rationale from the matching review in the saved tool result, if
+  available. The event excludes the command, arguments, and rationale.
+
+The Gateway requests worker attempts only from workers that support this
+feature. A disconnect can lose an observation. Retries inside the tool or its
+network client are outside this scope.
 
 ### Exec environment hook
 

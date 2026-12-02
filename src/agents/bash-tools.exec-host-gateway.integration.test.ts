@@ -12,6 +12,7 @@ import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { runtimeManagedRun } from "./bash-tools.exec-runtime.test-support.js";
+import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
 const spawn = vi.hoisted(() => vi.fn<ProcessSupervisor["spawn"]>());
@@ -71,9 +72,40 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       cwd: root,
       pathPrepend: [binDir, "/usr/bin", "/bin"],
       runId: "dispatch-binding-run",
+      sessionId: "dispatch-session",
       messageProvider: "webchat",
     });
   }
+
+  it("keeps the exact reviewer trigger, denial and transcript ID without exposing the command", async () => {
+    using audit = collectToolAuditEvents();
+    autoReviewer.mockResolvedValueOnce({
+      decision: "deny",
+      risk: "high",
+      rationale: "sample private reason",
+    });
+    const result = await makeTool("auto").execute("review-id", { command: "ls private-marker" });
+    expect(audit.events).toMatchObject([
+      {
+        sessionId: "dispatch-session",
+        runId: "dispatch-binding-run",
+        data: {
+          name: "exec",
+          phase: "review",
+          toolCallId: "review-id",
+          reviewId: "guardian:review-id",
+          reviewTrigger: "allowlist-miss",
+          decision: "deny",
+        },
+      },
+    ]);
+    expect(result.details.approvalReviews?.[0]).toMatchObject({
+      id: audit.events[0]?.data.reviewId,
+      rationale: "sample private reason",
+    });
+    expect(JSON.stringify(audit.events[0]?.data)).not.toMatch(/private-marker|private reason/);
+    expect(spawn).not.toHaveBeenCalled();
+  });
 
   it.each([
     { approval: "auto", executable: "env", command: "env ls *.txt" },

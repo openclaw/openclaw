@@ -672,11 +672,7 @@ export async function processGatewayAllowlist(
       const denialEscalated =
         decision.decision === "deny" &&
         recordAutoReviewDenial(params.sessionKey) >= MAX_CONSECUTIVE_AUTO_REVIEW_DENIALS;
-      publishGatewayGuardianReview(
-        params,
-        decision.decision === "allow-once" ? "approved" : "denied",
-        decision,
-      );
+      publishGatewayGuardianReview(params, decision, reviewInput.reason);
       switch (decision.decision) {
         case "allow-once": {
           // Custom reviewers still have to satisfy the runtime risk contract.

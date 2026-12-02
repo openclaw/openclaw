@@ -25,6 +25,7 @@ import {
   WORKER_PROTOCOL_MAX_IDENTIFIER_LENGTH,
   WORKER_LOCAL_INFERENCE_PROTOCOL_FEATURE,
   WORKER_LOCAL_MCP_PROTOCOL_FEATURE,
+  WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import type {
   WorkerInferenceModelRef,
@@ -218,6 +219,7 @@ export function parseWorkerGitHubLaunchBinding(
 }
 
 const AssignmentSchema = workerProtocolObject({
+  observeToolAttempts: z.literal(true).optional(),
   // Relay published 2026.9.8 assignments unchanged until the next supervisor dialect.
   skillAuthoring: workerProtocolObject({ multipleProfiles: z.boolean() }).optional(),
   skillResources: z
@@ -314,6 +316,10 @@ function validateWorkerLaunchPlan(candidate: WorkerLaunchPlan): WorkerLaunchPlan
     !Value.Check(WorkerConnectRequestFrameSchema, frame) ||
     candidate.admission.sessionId === null ||
     candidate.admission.ownerEpoch < 1 ||
+    (candidate.assignment.observeToolAttempts &&
+      !candidate.admission.handshake.protocolFeatures.includes(
+        WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE,
+      )) ||
     (candidate.assignment.toolAuthority.mcpTools &&
       !candidate.admission.handshake.protocolFeatures.includes(
         WORKER_LOCAL_MCP_PROTOCOL_FEATURE,

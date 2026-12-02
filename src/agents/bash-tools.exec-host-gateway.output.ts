@@ -1,7 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import type { ExecAllowlistAnalysis } from "../infra/exec-approvals-allowlist.js";
-import type { ExecAutoReviewDecision } from "../infra/exec-auto-review.js";
+import type { ExecAutoReviewDecision, ExecAutoReviewInput } from "../infra/exec-auto-review.js";
 import { tail } from "./bash-process-registry.js";
 import { formatExecApprovalContinuationSourceOutput } from "./bash-tools.exec-approval-output.js";
 import type {
@@ -17,6 +17,7 @@ import type {
 import type { ExecApprovalFollowupFactory } from "./bash-tools.exec-types.js";
 import { formatExecDeniedReasonMessage } from "./exec-approval-result.js";
 import type { AgentToolResult } from "./runtime/index.js";
+import { formatExecAutoReviewId, publishExecReview } from "./tool-attempt-events.js";
 
 function formatBytes(value: unknown): string | null {
   if (typeof value !== "number" || !Number.isFinite(value)) {
@@ -195,16 +196,27 @@ export async function resolveGatewayExecApprovalFollowupText(params: {
 
 export function publishGatewayGuardianReview(
   params: ProcessGatewayAllowlistParams,
-  status: ExecToolApprovalReview["status"],
-  decision?: ExecAutoReviewDecision,
+  statusOrDecision: "in_progress" | "aborted" | ExecAutoReviewDecision,
+  reviewTrigger?: ExecAutoReviewInput["reason"],
 ): void {
   if (!params.toolCallId) {
     return;
   }
+  const decision = typeof statusOrDecision === "string" ? undefined : statusOrDecision;
+  const status: ExecToolApprovalReview["status"] =
+    typeof statusOrDecision === "string"
+      ? statusOrDecision
+      : statusOrDecision.decision === "allow-once"
+        ? "approved"
+        : "denied";
+  if (decision && reviewTrigger && !params.approvalTransport) {
+    // A worker delegates review to the Gateway, which publishes the one authoritative decision.
+    publishExecReview(params, params.toolCallId, reviewTrigger, decision.decision);
+  }
   const approvalReviewOutcome =
     status === "in_progress" ? "reviewing" : status === "approved" ? "approved" : "denied";
   const review: ExecToolApprovalReview = {
-    id: `guardian:${params.toolCallId}`,
+    id: formatExecAutoReviewId(params.toolCallId),
     label: "Guardian",
     status,
     ...(decision ? { riskLevel: decision.risk, rationale: decision.rationale } : {}),

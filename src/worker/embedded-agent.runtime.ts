@@ -342,6 +342,9 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
                 sessionKey: params.sessionKey,
                 sessionId: params.sessionId,
                 runId: params.runId,
+                ...(params.observeToolAttempts
+                  ? { reportToolAttempt: liveRuntime.reportToolAttempt }
+                  : {}),
               }),
               toolSignal,
             ),

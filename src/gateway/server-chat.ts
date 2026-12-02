@@ -892,9 +892,6 @@ export function createAgentEventHandler({
       evt.contextClaimId,
       evt.lifecycleGeneration,
     );
-    if (!isCurrent()) {
-      return;
-    }
     const lifecyclePhase =
       evt.stream === "lifecycle" && typeof evt.data?.phase === "string" ? evt.data.phase : null;
 
@@ -1230,6 +1227,7 @@ export function createAgentEventHandler({
 
   const handler = createAgentEventAdmission({
     handleEvent,
+    agentRunSeq,
     isCurrent: (evt) =>
       shouldProcessOwnedEvent(evt.runId, evt.contextClaimId, evt.lifecycleGeneration),
     dispose: () => {

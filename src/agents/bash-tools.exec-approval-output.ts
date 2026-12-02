@@ -8,6 +8,7 @@ import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
 import type { ExecHostCommandParams } from "./bash-tools.exec-types.js";
 import { parseExecApprovalResultText } from "./exec-approval-result.js";
 import type { AgentToolResult } from "./runtime/index.js";
+import { formatExecAutoReviewId } from "./tool-attempt-events.js";
 import { DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS } from "./tool-result-limits.js";
 
 export function buildExecApprovalFollowupTarget(params: ExecHostCommandParams, approvalId: string) {
@@ -59,7 +60,7 @@ export function buildExecAutoReviewDeniedToolResult(params: {
   if (toolCallId) {
     result.details.approvalReviews = [
       {
-        id: `guardian:${toolCallId}`,
+        id: formatExecAutoReviewId(toolCallId),
         label: "Guardian",
         status: "denied",
         riskLevel: decision.risk,
