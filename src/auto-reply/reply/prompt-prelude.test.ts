@@ -268,6 +268,19 @@ it("keeps sparse inbound positions separate from appended preprojected media", a
   ]);
 });
 
+it("reserves routine progress for the native task card on the selected turn", async () => {
+  const request = context("Check the build", { Provider: "slack", ChatType: "group" });
+  const cardTurn = await envelopeFor(request, { opts: { nativeProgressCard: true } });
+  const normalTurn = await envelopeFor(request);
+  expect(cardTurn.currentInboundContext?.fragments).toContainEqual({
+    kind: "runtime-instruction",
+    text: expect.stringContaining("native task card"),
+  });
+  expect(currentPrompt(cardTurn)).toContain("requested updates");
+  expect(cardTurn.transcriptCommandBody).not.toContain("native task card");
+  expect(currentPrompt(normalTurn)).not.toContain("native task card");
+});
+
 it("keeps requester trailers in full and resumed backend prompt projections", async () => {
   const trailer = "Co-authored-by: requester-c <9101+requester-c@users.noreply.github.com>";
   vi.spyOn(gitCoauthorPrompt, "resolveRequestGitCoauthorPrompt").mockResolvedValue(trailer);

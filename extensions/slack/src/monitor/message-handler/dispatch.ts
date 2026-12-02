@@ -413,6 +413,7 @@ async function dispatchSlackMessageWithSetup(
           ? true
           : undefined,
         commentaryProgressEnabled: progress.commentaryProgressEnabled ? true : undefined,
+        nativeProgressCard: progress.useNativeProgressStreaming || undefined,
         progressPreambleEnabled:
           progress.progressDraftActive && slackStreaming.mode === "progress" ? true : undefined,
         commentaryPayloadsEnabled: progress.commentaryProgressEnabled ? true : undefined,

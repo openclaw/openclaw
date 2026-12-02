@@ -620,6 +620,14 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
             ...(activeGoalContext ? { injectedGoalContexts: [activeGoalContext] } : {}),
           }
         : undefined;
+    if (opts?.nativeProgressCard && !isBareSessionReset) {
+      currentInboundContext = appendCurrentInboundContext(currentInboundContext, [
+        {
+          kind: "runtime-instruction",
+          text: "Let the native task card carry routine progress on this turn. Reserve separate messages for needed input, requested updates, or information the recipient needs before the final reply.",
+        },
+      ]);
+    }
     if (requestGitCredit) {
       currentInboundContext = appendCurrentInboundContext(currentInboundContext, [
         { kind: "runtime-instruction", text: requestGitCredit },

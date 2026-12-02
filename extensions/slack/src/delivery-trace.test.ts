@@ -668,6 +668,7 @@ describe("slack delivery trace goldens", () => {
         emoji ? ["reactions.add", "chat.postMessage", "reactions.remove"] : ["chat.postMessage"],
       );
       expect(collectSlackWireTexts(events)).toEqual(["The session card is complete."]);
+      expect(traceState.turn?.replyOptions?.nativeProgressCard).toBeUndefined();
       for (const reaction of out.filter((event) => event.kind.startsWith("reactions."))) {
         expect(reaction.data).toMatchObject({
           payload: { channel: CHANNEL_ID, timestamp: INBOUND_TS, name: emoji },
@@ -807,6 +808,9 @@ describe("slack delivery trace goldens", () => {
         goldenUrl: new URL(`./__traces__/${scenarioName}.trace.jsonl`, import.meta.url),
         events,
       });
+      expect(traceState.turn?.replyOptions?.nativeProgressCard === true).toBe(
+        scenarioName === "progress-native-unified",
+      );
       const wireTexts = collectSlackWireTexts(events);
       expect(wireTexts.join("\n")).not.toMatch(/Exec failed/i);
       if (
