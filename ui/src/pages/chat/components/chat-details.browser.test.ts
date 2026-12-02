@@ -15,6 +15,7 @@ import {
   type ChatMessageCache,
 } from "../session-message-cache.ts";
 import { ChatDetailsDesktopContent } from "./chat-details-desktop-body.tsx";
+import { loadChatDetailsEnvironmentBody } from "./chat-details-desktop-loader.ts";
 import type { ChatDetailsSession } from "./chat-details-session.tsx";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
 import { ChatDetails, type ChatDetailsViewProps } from "./chat-details.tsx";
@@ -177,6 +178,10 @@ describe("chat Details presentation", () => {
       );
 
       await expect.poll(() => panel.classList.contains("chat-details--docked")).toBe(true);
+      if (section === "machine") {
+        // Wait for the shared lazy import rather than charging cold compilation to the DOM assertion.
+        await loadChatDetailsEnvironmentBody();
+      }
       const selector =
         section === "machine"
           ? ".chat-environment__row"
