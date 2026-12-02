@@ -90,8 +90,7 @@
       "childRole": "normalCi",
       "jobName": "checks-node-compact-large-35 (bun)",
       "reason": "Operator-waived 2026-12-02 (Dallin): Node test shard cancelled on candidate 6a27c35; same shard passed in CI 46752140458.",
-      "cancelledStep": "Run Node test shard",
-      "aggregates": []
+      "step": "Run Node test shard"
     },
     {
       "targetVersion": "2026.12.1",

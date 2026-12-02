@@ -34,17 +34,22 @@ export function parseReleaseValidationWaivers(source) {
         (typeof waiver.cancelledStep !== "string" ||
           waiver.cancelledStep.length === 0 ||
           waiver.testFailures !== undefined)) ||
-      !Array.isArray(waiver.aggregates) ||
-      waiver.aggregates.some(
-        (aggregate) =>
-          !aggregate ||
-          typeof aggregate.jobName !== "string" ||
-          typeof aggregate.stepName !== "string" ||
-          !Array.isArray(aggregate.causes) ||
-          !aggregate.causes.every((cause) => typeof cause === "string") ||
-          (aggregate.exactCauses !== undefined && typeof aggregate.exactCauses !== "boolean") ||
-          (aggregate.logSha256 !== undefined && !/^[a-f0-9]{64}$/u.test(aggregate.logSha256)),
-      )
+      // Step-scoped rows use the publisher P schema; P alone evaluates them.
+      (waiver.aggregates === undefined
+        ? typeof waiver.step !== "string" ||
+          waiver.step.length === 0 ||
+          ["cancelledStep", "evidence", "testFailures"].some((key) => Object.hasOwn(waiver, key))
+        : !Array.isArray(waiver.aggregates) ||
+          waiver.aggregates.some(
+            (aggregate) =>
+              !aggregate ||
+              typeof aggregate.jobName !== "string" ||
+              typeof aggregate.stepName !== "string" ||
+              !Array.isArray(aggregate.causes) ||
+              !aggregate.causes.every((cause) => typeof cause === "string") ||
+              (aggregate.exactCauses !== undefined && typeof aggregate.exactCauses !== "boolean") ||
+              (aggregate.logSha256 !== undefined && !/^[a-f0-9]{64}$/u.test(aggregate.logSha256)),
+          ))
     ) {
       throw new Error("Invalid release waiver entry");
     }
