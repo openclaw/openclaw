@@ -231,8 +231,14 @@ export type CronServiceDeps = {
     },
     createIfMissing?: true,
   ) => void | Promise<void>;
-  /** Requeues deferred notices saved for this job before a restart, once its slot is due. */
-  restoreDeferredSessionEvents?: (job: CronStoredJob, runAtMs: number | undefined) => Promise<void>;
+  /**
+   * Requeues this job's saved notices that are due, retaining their records until a run starts
+   * with them. The returned settle rejects when a started notice's record was not retired.
+   */
+  restoreDeferredSessionEvents?: (
+    job: CronStoredJob,
+    runAtMs: number | undefined,
+  ) => Promise<(() => Promise<void>) | undefined>;
   discardDeferredSessionEvents?: (jobId: string) => void;
   captureSessionEventTarget?: (job: CronJob) => Promise<SessionEventTarget | undefined>;
   resolveSessionEventTarget?: (opts?: { agentId?: string; sessionKey?: string }) => {

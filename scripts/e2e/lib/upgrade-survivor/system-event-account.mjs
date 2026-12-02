@@ -416,6 +416,38 @@ try {
     assert.equal(after.status, "ok", after.error);
     assert(requests > 0, "saved event did not reach the model");
   }
+  if (mode === "stored") {
+    // Reuse the reminder created by the old binary and upgraded by its own updater.
+    const notice = "upgrade-pending-notice-" + randomBytes(8).toString("hex");
+    const due = Date.now() + 60_000;
+    await call(["cron", "edit", job.id, "--at", new Date(due).toISOString(), "--keep-after-run"]);
+    assert.deepEqual(
+      JSON.parse(
+        await call(["system", "event", "--mode", "next-heartbeat", "--text", notice, "--json"]),
+      ),
+      { ok: true },
+    );
+    await stop(updatedGateway);
+    assert(Date.now() < due, "Gateway did not stop before the reminder");
+    await fs.writeFile(requestLog, "");
+    await gateway("restart-with-pending-notice");
+    let finished;
+    for (const timeout = due + 180_000; Date.now() < timeout;) {
+      const { entries } = JSON.parse(
+        await call(["cron", "runs", "--id", job.id, "--limit", "1", "--json"]),
+      );
+      finished = entries.find((entry) => entry.runAtMs >= due);
+      if (finished) break;
+      await delay(2000);
+    }
+    assert.equal(finished?.status, "ok", "upgraded reminder did not complete");
+    assert(
+      (await fs.readFile(requestLog, "utf8"))
+        .split("\n")
+        .some((line) => line.includes(text) && line.includes(notice)),
+      "the reminder ran without its accepted notice after restart",
+    );
+  }
 } finally {
   for (const child of [...children].toReversed()) {
     await stop(child);

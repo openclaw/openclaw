@@ -5,6 +5,7 @@ import {
   captureSessionEventTargetForHost,
 } from "../auto-reply/reply/session-event-handoff.js";
 import { prepareSessionEventTargetForHost } from "../auto-reply/reply/session-event-target.js";
+import { STARTUP_INTERRUPTED_ERROR } from "../cron/execution-error-constants.js";
 import type { CronServiceDeps } from "../cron/service/state.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
@@ -23,6 +24,8 @@ type DeferredNotice = Pick<
   durableKey: string;
   jobCreatedAtMs: number;
   notBeforeRunAtMs: number;
+  /** The latest due occurrence that began with this notice saved; one that adopts it deletes it. */
+  retainedThroughRunAtMs?: number;
   text: string;
   coalescingRevision?: string;
 };
@@ -32,7 +35,7 @@ export function createScheduledNoticeOwner(
   env: NodeJS.ProcessEnv,
   storeKey: () => string,
   resolveReceiverTarget: (job: CronStoredJob) => { agentId?: string; sessionKey?: string },
-  log: Pick<CronServiceDeps["log"], "warn">,
+  log: Pick<ReturnType<typeof import("../logging/logger.js").getChildLogger>, "warn">,
 ) {
   const store = createCorePluginStateKeyedStore<DeferredNotice[]>({
     ownerId: "core:cron-deferred-notices",
@@ -45,14 +48,40 @@ export function createScheduledNoticeOwner(
       .update(JSON.stringify([storeKey(), jobId]))
       .digest("hex");
   const turns = new KeyedAsyncQueue();
-  const isSavedFor = (notice: DeferredNotice, job: CronStoredJob, target: SessionEventTarget) =>
-    notice.jobCreatedAtMs === job.createdAtMs &&
-    notice.agentId === target.agentId &&
-    notice.sessionKey === target.sessionKey &&
-    notice.sessionId === target.sessionId &&
-    notice.storePath === target.storePath &&
-    notice.lifecycleRevision === target.lifecycleRevision &&
-    (job.state.lastRunAtMs === undefined || job.state.lastRunAtMs < notice.notBeforeRunAtMs);
+  // Started notices whose records this process has not yet deleted.
+  const adopted = new Set<string>();
+  const write = (key: string, notices: DeferredNotice[]) =>
+    notices.length ? store.register(key, notices) : store.delete(key);
+  const retireAdopted = async (key: string) => {
+    const saved = (await store.lookup(key)) ?? [];
+    const spent = saved.filter((notice) => adopted.has(notice.durableKey));
+    if (spent.length) {
+      await write(
+        key,
+        saved.filter((notice) => !adopted.has(notice.durableKey)),
+      );
+      for (const notice of spent) {
+        adopted.delete(notice.durableKey);
+      }
+    }
+  };
+  // A run since the slot that no restore saw (an older Gateway's) may have spent the notice.
+  const isSavedFor = (notice: DeferredNotice, job: CronStoredJob, target: SessionEventTarget) => {
+    const lastRunAtMs = job.state.lastRunAtMs;
+    return (
+      !adopted.has(notice.durableKey) &&
+      notice.jobCreatedAtMs === job.createdAtMs &&
+      notice.agentId === target.agentId &&
+      notice.sessionKey === target.sessionKey &&
+      notice.sessionId === target.sessionId &&
+      notice.storePath === target.storePath &&
+      notice.lifecycleRevision === target.lifecycleRevision &&
+      (lastRunAtMs === undefined ||
+        lastRunAtMs < notice.notBeforeRunAtMs ||
+        (lastRunAtMs <= (notice.retainedThroughRunAtMs ?? -1) &&
+          job.state.lastError !== STARTUP_INTERRUPTED_ERROR))
+    );
+  };
   const queueDeferredNotice = (
     queueKey: string,
     target: SessionEventTarget,
@@ -67,6 +96,13 @@ export function createScheduledNoticeOwner(
         jobId,
         notBeforeRunAtMs: notice.notBeforeRunAtMs,
         durableKey: notice.durableKey,
+        onSettled: (started) => {
+          if (started) {
+            adopted.add(notice.durableKey);
+            // Delete now so a restart mid-run never replays it; the run's settle reports failure.
+            void turns.enqueue(jobKey(jobId), () => retireAdopted(jobKey(jobId))).catch(() => {});
+          }
+        },
         assertCurrent: () => assertSessionEventTargetCurrent(target),
         prepare: () => prepareSessionEventTargetForHost(target),
         ...(receiver
@@ -195,44 +231,42 @@ export function createScheduledNoticeOwner(
     );
   };
 
-  // A due occurrence takes its saved notices back into memory and retires their records before
-  // it runs, so a run interrupted by restart never replays them. Accepted edge: an occurrence
-  // that stops before adopting them keeps them in memory only, as without a restart.
+  // A due occurrence takes its saved notices back into memory but keeps their records until it
+  // starts with them, so a busy, quiet or failed occurrence leaves them for the next one. Each
+  // record notes the occurrence it was retained through; a later run that no restore saw
+  // retires it unreplayed. Startup recovery also retires an interrupted occurrence rather than
+  // replaying it when adoption and a process exit overlapped.
   const restoreDeferredSessionEvents: NonNullable<
     CronServiceDeps["restoreDeferredSessionEvents"]
   > = (job, runAtMs) =>
     turns.enqueue(jobKey(job.id), async () => {
       if (runAtMs === undefined) {
-        return;
+        return undefined;
       }
       const key = jobKey(job.id);
       const saved = (await store.lookup(key)) ?? [];
-      const due = saved.filter((notice) => notice.notBeforeRunAtMs <= runAtMs);
-      if (due.length === 0) {
-        return;
-      }
       const { agentId, sessionKey } = resolveReceiverTarget(job);
-      if (agentId && sessionKey) {
-        const target = await captureSessionEventTargetForHost(agentId, sessionKey, { env });
-        const queueKey = resolveSystemEventQueueKey(sessionKey, agentId);
-        const prepared = await prepareSessionEventTargetForHost(target);
-        try {
-          prepared.assertCurrent();
-          for (const value of due) {
-            if (isSavedFor(value, job, target)) {
-              queueDeferredNotice(queueKey, target, job.id, value);
-            }
+      if (!agentId || !sessionKey || !saved.some((notice) => notice.notBeforeRunAtMs <= runAtMs)) {
+        return undefined;
+      }
+      const target = await captureSessionEventTargetForHost(agentId, sessionKey, { env });
+      const queueKey = resolveSystemEventQueueKey(sessionKey, agentId);
+      const prepared = await prepareSessionEventTargetForHost(target);
+      let retained: DeferredNotice[];
+      try {
+        prepared.assertCurrent();
+        retained = saved.filter((notice) => isSavedFor(notice, job, target));
+        for (const notice of retained) {
+          if (notice.notBeforeRunAtMs <= runAtMs) {
+            queueDeferredNotice(queueKey, target, job.id, notice);
+            notice.retainedThroughRunAtMs = runAtMs;
           }
-        } finally {
-          prepared.release();
         }
+      } finally {
+        prepared.release();
       }
-      const later = saved.filter((notice) => notice.notBeforeRunAtMs > runAtMs);
-      if (later.length) {
-        await store.register(key, later);
-      } else {
-        await store.delete(key);
-      }
+      await write(key, retained);
+      return () => turns.enqueue(key, () => retireAdopted(key));
     });
 
   /** A removed receiver's saved notices are never delivered elsewhere. */
