@@ -22,7 +22,7 @@ it.each(["failed", "passed"] as const)(
   (outcome) => {
     const root = tempDirs.make("survivor-doctor-logs-");
     const artifacts = path.join(root, "artifacts");
-    const proof = path.join(artifacts, "formerly-bundled-doctor");
+    const proof = path.join(artifacts, "formerly-bundled-doctor-fixture");
     mkdirSync(proof, { recursive: true });
     const names = ["doctor-fix.out", "doctor-fix.err", "registry.log"];
     for (const name of names) {
@@ -31,6 +31,10 @@ it.each(["failed", "passed"] as const)(
         `Doctor ${name}\napiKey=sk-proj-${"a".repeat(48)}\n${"bounded line\n".repeat(2000)}`,
       );
     }
+    recordFormerlyBundledDoctorLogs(artifacts, proof);
+    // The host cannot traverse the root-managed proof directory. Only the
+    // collector's readable private snapshot crosses that identity boundary.
+    rmSync(proof, { recursive: true });
     if (outcome === "failed") {
       const captured = runProcess(
         process.execPath,
@@ -52,10 +56,6 @@ it.each(["failed", "passed"] as const)(
         }),
       );
     }
-    recordFormerlyBundledDoctorLogs(artifacts);
-    // The host cannot traverse the root-managed proof directory. Only the
-    // collector's readable private snapshot crosses that identity boundary.
-    rmSync(proof, { recursive: true });
     const published = path.join(root, "published");
     publishDiagnostics(artifacts, published, redactSensitiveText, outcome);
     const report = readJson(
@@ -70,3 +70,37 @@ it.each(["failed", "passed"] as const)(
     }
   },
 );
+
+it("does not publish an earlier attempt's Doctor logs when the next attempt fails before Doctor", () => {
+  const root = tempDirs.make("survivor-doctor-retry-");
+  const artifacts = path.join(root, "artifacts");
+  const proof = path.join(artifacts, "formerly-bundled-doctor");
+  mkdirSync(proof, { recursive: true });
+  writeFileSync(path.join(proof, "doctor-fix.out"), "previous attempt");
+  recordFormerlyBundledDoctorLogs(artifacts, proof);
+  const prepared = runProcess("/bin/bash", [
+    "-c",
+    'source "$1"; ARTIFACT_DIR="$2"; prepare_diagnostics_capture',
+    "bash",
+    path.resolve("scripts/lib/upgrade-survivor-diagnostics.sh"),
+    artifacts,
+  ]);
+  expect(prepared.status, prepared.stderr).toBe(0);
+  const captured = runProcess(
+    process.execPath,
+    [
+      path.resolve("scripts/e2e/lib/upgrade-survivor/diagnostics.mjs"),
+      "capture",
+      artifacts,
+      "baseline-install",
+      "1",
+    ],
+    { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") },
+  );
+  expect(captured.status, captured.stderr).toBe(0);
+  const published = path.join(root, "published");
+  publishDiagnostics(artifacts, published, redactSensitiveText);
+  expect(
+    readJson(path.join(published, "failure.json")).logs["formerly-bundled-doctor/doctor-fix.out"],
+  ).toBeNull();
+});

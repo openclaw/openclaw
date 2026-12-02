@@ -1479,19 +1479,39 @@ function writeReport(artifactRoot, directory, name, report, limit) {
 
 // The proof owns a private directory inside root-managed containers. Snapshot
 // its allowlisted logs there; the host must not need access to that directory.
-export function recordFormerlyBundledDoctorLogs(artifactRoot) {
+export function recordFormerlyBundledDoctorLogs(artifactRoot, proofArtifacts) {
   writeReport(
     artifactRoot,
     path.join(artifactRoot, "diagnostics"),
     "formerly-bundled-doctor.json",
     {
       logs: Object.fromEntries(
-        formerlyBundledDoctorLogs.map((name) => [name, readOwned(artifactRoot, name, name)]),
+        formerlyBundledDoctorLogs.map((name) => [
+          name,
+          readOwned(proofArtifacts, path.basename(name), name),
+        ]),
       ),
       omissions,
     },
     privateLimit,
   );
+}
+
+function readFormerlyBundledDoctorLogs(artifactRoot) {
+  const snapshot = JSON.parse(
+    readOwned(
+      artifactRoot,
+      "diagnostics/formerly-bundled-doctor.json",
+      "formerly bundled Doctor snapshot",
+      privateLimit,
+    ) ?? "{}",
+  );
+  for (const name of formerlyBundledDoctorLogs) {
+    if (reasons.includes(snapshot.omissions?.[name])) {
+      omissions[name] = snapshot.omissions[name];
+    }
+  }
+  return snapshot.logs ?? {};
 }
 
 function integrityObservation(value) {
@@ -1680,11 +1700,14 @@ async function capture(artifactRoot, phase, exitStatus, signal = "", observation
     config: {},
     omissions,
   };
+  const formerlyBundledDoctor = readFormerlyBundledDoctorLogs(artifactRoot);
   for (const name of logNames) {
     report.logs[name] =
       name === "gateway-restart.log"
         ? readOwned(process.env.OPENCLAW_STATE_DIR, "logs/gateway-restart.log", name)
-        : readOwned(artifactRoot, name, name);
+        : formerlyBundledDoctorLogs.includes(name)
+          ? (formerlyBundledDoctor[name] ?? null)
+          : readOwned(artifactRoot, name, name);
   }
   const stateRoot = process.env.OPENCLAW_STATE_DIR;
   report.installedRecovery = captureInstalledRecovery(artifactRoot, observationRoot);
@@ -1986,20 +2009,8 @@ function publishedSuccessSummary(artifactRoot, sanitize) {
   const deferredSchemaDoctor = publishedDeferredSchemaDoctor(snapshot, sanitize);
   const formerlyBundledDoctor =
     snapshot.scenario === "legacy-operator-state"
-      ? JSON.parse(
-          readOwned(
-            artifactRoot,
-            "diagnostics/formerly-bundled-doctor.json",
-            "formerly bundled Doctor snapshot",
-            privateLimit,
-          ) ?? "{}",
-        )
+      ? readFormerlyBundledDoctorLogs(artifactRoot)
       : {};
-  for (const name of formerlyBundledDoctorLogs) {
-    if (reasons.includes(formerlyBundledDoctor.omissions?.[name])) {
-      omissions[name] = formerlyBundledDoctor.omissions[name];
-    }
-  }
   let packageActivationRecovery;
   if (
     ["package-publication-recovery", "package-verification-recovery"].includes(snapshot.scenario)
@@ -2203,7 +2214,7 @@ function publishedSuccessSummary(artifactRoot, sanitize) {
         name,
         sanitize(
           formerlyBundledDoctorLogs.includes(name)
-            ? formerlyBundledDoctor.logs?.[name]
+            ? formerlyBundledDoctor[name]
             : readOwned(artifactRoot, name, name),
           name,
         ),

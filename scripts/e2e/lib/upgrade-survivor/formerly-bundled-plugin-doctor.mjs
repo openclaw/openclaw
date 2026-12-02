@@ -38,7 +38,7 @@ assert(
   "Doctor proof requires candidate version and survivor roots",
 );
 const proofRoot = fs.mkdtempSync(path.join(runtimeRoot, "formerly-bundled-doctor-"));
-const proofArtifacts = path.join(artifactRoot, "formerly-bundled-doctor");
+const proofArtifacts = path.join(artifactRoot, path.basename(proofRoot));
 const home = path.join(proofRoot, "home");
 const stateDir = path.join(home, ".openclaw");
 const configPath = path.join(stateDir, "openclaw.json");
@@ -318,5 +318,5 @@ try {
     terminateManagedChild(registry, "SIGKILL");
   }
   await registryRun;
-  recordFormerlyBundledDoctorLogs(artifactRoot);
+  recordFormerlyBundledDoctorLogs(artifactRoot, proofArtifacts);
 }
