@@ -20,14 +20,8 @@ function writeExecutable(dir: string, name: string, body: string) {
   return file;
 }
 
-// `agy acp` answers ACP initialize on stdin like the real CLI; an old CLI has no `acp` command.
-const answeringAgy = String.raw`
-if (process.argv[2] !== "acp") process.exit(2);
-process.stdin.once("data", () => {
-  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { protocolVersion: 1 } }) + "\n");
-  process.exit(0);
-});`;
-const oldAgy = `process.stderr.write("unknown command acp\\n"); process.exit(1);`;
+// Detection only resolves the CLI on PATH and never runs it.
+const agyBody = `process.exit(1);`;
 
 function hostPath(files: Record<string, string>) {
   const dir = fs.realpathSync(tempDirs.make("openclaw-acpx-native-cli-"));
@@ -39,9 +33,9 @@ function hostPath(files: Record<string, string>) {
 }
 
 it.skipIf(process.platform === "win32")(
-  "launches Antigravity through its CLI's own ACP server when the CLI answers",
+  "launches Antigravity through its CLI's own ACP server when the CLI is on PATH",
   () => {
-    const dir = hostPath({ agy: answeringAgy });
+    const dir = hostPath({ agy: agyBody });
     const agy = path.join(dir, "agy");
 
     expect(resolveAcpxPluginConfig({ rawConfig: {} }).agents.antigravity).toEqual([agy, "acp"]);
@@ -52,9 +46,9 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
-  "keeps the registry runtime detection when the CLI cannot serve ACP",
+  "keeps the registry runtime detection without the CLI",
   () => {
-    hostPath({ agy: oldAgy, "agy_acp_server.par": "process.exit(0);" });
+    hostPath({ "agy_acp_server.par": "process.exit(0);" });
 
     expect(resolveAcpxPluginConfig({ rawConfig: {} }).agents).toStrictEqual({});
     const [agent] = listAcpxNativeAgents({}, antigravity);
@@ -69,7 +63,7 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")("keeps a configured Antigravity command", () => {
-  const dir = hostPath({ agy: answeringAgy, custom: "process.exit(0);" });
+  const dir = hostPath({ agy: agyBody, custom: "process.exit(0);" });
   const rawConfig = { agents: { antigravity: { command: path.join(dir, "custom") } } };
 
   expect(resolveAcpxPluginConfig({ rawConfig }).agents.antigravity).toEqual([

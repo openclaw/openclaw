@@ -160,8 +160,8 @@ Install Google's [Antigravity CLI](https://antigravity.google/docs/cli/install/)
 (`agy`, version 1.5 or later) on the Gateway host and sign in to it as the OS
 account that runs the Gateway. The CLI serves ACP itself through `agy acp` and
 uses the CLI's own sign-in, so there is nothing else to download or configure.
-OpenClaw uses `agy acp` when `agy` is on that account's `PATH` and answers the
-ACP handshake.
+OpenClaw uses `agy acp` when `agy` is on that account's `PATH`. Update an older
+CLI with `agy update`: before 1.5 it has no `acp` command and lists no models.
 
 If the CLI is installed but not signed in, **Models → Installed agents** shows
 **Sign-in required** with the command to run, for example `agy acp --login`.
