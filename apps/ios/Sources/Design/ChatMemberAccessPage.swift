@@ -43,9 +43,16 @@ struct ChatMemberAccessPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                VStack(spacing: 1) {
-                    Text(verbatim: self.person.name).font(.headline).lineLimit(1)
-                    Text("Access").font(.caption).foregroundStyle(.secondary)
+                // The person as People and Share show them: their avatar beside the name.
+                HStack(spacing: 10) {
+                    OpenClawChatPersonInitials(
+                        name: self.person.name,
+                        hue: OpenClawChatParticipantColors.hue(for: profileID),
+                        size: 34)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(verbatim: self.person.name).font(.headline).lineLimit(1).truncationMode(.tail)
+                        Text("Access").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 .accessibilityElement(children: .combine)
             }
