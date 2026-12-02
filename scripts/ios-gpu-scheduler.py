@@ -92,8 +92,8 @@ def require_xcode():
     if sys.platform != 'darwin' or not os.access(XCRUN, os.X_OK): raise Gap('macos-xcrun-required')
 
 
-def raw_files(roots):
-    return {p for root in roots for p in root.glob('instruments*.ktrace')}
+def raw_files(shared):
+    return set(shared.glob('instruments*.ktrace'))
 
 
 def observe_raw(group, candidates, owned, journal):
@@ -115,9 +115,7 @@ def observe_raw(group, candidates, owned, journal):
                 owned[path] = info
 
 
-def retire_raw(journal, private=None):
-    if private is not None:
-        for path in private.glob('instruments*.ktrace'): path.unlink()
+def retire_raw(journal):
     if not journal.is_file(): return
     for line in journal.read_text().splitlines():
         name, dev, ino = json.loads(line); path = Path(name)
@@ -137,15 +135,14 @@ def start(tmp, pid, seconds=RECORD_SEC):
     with (tmp/'scheduler-status.jsonl').open('x') as log:
         def status(event, **fields): emit(log, event, **anchor(), **fields)
         token, lib, p = ctypes.c_int(-1), None, None
-        roots = set(); before = set(); owned = {}
+        before = set(); owned = {}
         try:
             require_xcode()
             private = tmp/'scheduler-private'
             private.mkdir(mode=0o700)
-            roots = {Path(tempfile.gettempdir()).resolve(), Path(sp.check_output(
-                ['/usr/bin/getconf','DARWIN_USER_TEMP_DIR'], text=True, timeout=3).strip()).resolve()}
-            before = raw_files(roots)
-            volumes = {path: shutil.disk_usage(path).free for path in roots | {private}}
+            shared = Path(sp.check_output(['/usr/bin/getconf','DARWIN_USER_TEMP_DIR'], text=True, timeout=3).strip()).resolve(strict=True)
+            before = raw_files(shared)
+            volumes = {path: shutil.disk_usage(path).free for path in (shared, private)}
             if min(volumes.values()) < FREE_FLOOR + TRACE_BUDGET: raise Gap('free-space-floor')
             # notify_check reports one initial change; consume it before launch.
             lib = ctypes.CDLL(None)
@@ -163,8 +160,7 @@ def start(tmp, pid, seconds=RECORD_SEC):
             status('starting', targetPid=pid, instrument=instrument, timeLimitSec=seconds, softPrivateBytes=TRACE_BUDGET, freeFloorBytes=FREE_FLOOR,
                    monotonicIsMachAbsolute='mach_absolute_time' in time.get_clock_info('monotonic').implementation)
             # xctrace stages large intermediates, not just the visible .trace.
-            p = sp.Popen(args, cwd=private, env=dict(os.environ, TMPDIR=str(private)+'/',
-                         DIRHELPER_USER_DIR_SUFFIX=os.environ['OPENCLAW_TRACE_SUFFIX']), start_new_session=True,
+            p = sp.Popen(args, cwd=private, env=xctrace_env(private), start_new_session=True,
                          stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT, preexec_fn=cap_record_file)
             born = time.monotonic(); disk_check = born; ready = False; diagnostic = None; reason = 'recorder-exit'
             with selectors.DefaultSelector() as sel:
@@ -181,17 +177,18 @@ def start(tmp, pid, seconds=RECORD_SEC):
                         # grace after that, including on a slow Instruments startup.
                         save_deadline = now + seconds + 30
                         status('ready', source='darwin-notification')
-                    if stop or (Path(os.environ['OPENCLAW_GPU_TRACE_DIR'])/'STOP').exists(): reason = 'signal'; break
-                    if not ready and now-born > 35: reason = 'ready-timeout'; break
-                    if ready and now > save_deadline: reason = 'time-limit'; break
-                    if now >= disk_check:
+                    stopping = stop or (Path(os.environ['OPENCLAW_GPU_TRACE_DIR'])/'STOP').exists()
+                    if stopping or now >= disk_check:
                         disk_check = now+.5
-                        new = raw_files(roots) - before
+                        new = raw_files(shared) - before
                         observe_raw(p.pid, new - owned.keys(), owned, Path(os.environ['OPENCLAW_GPU_TRACE_DIR'])/'raw-files.jsonl')
                         if any((free := shutil.disk_usage(path).free) < FREE_FLOOR or initial-free >= TRACE_BUDGET
-                               for path, initial in volumes.items()) or private_bytes(private) + private_bytes(os.environ['OPENCLAW_TRACE_TMP']) + sum(
+                               for path, initial in volumes.items()) or private_bytes(private) + sum(
                                f.stat().st_size for f in owned if f.exists()) >= TRACE_BUDGET:
                             reason = 'storage-limit'; break
+                    if stopping: reason = 'signal'; break
+                    if not ready and now-born > 35: reason = 'ready-timeout'; break
+                    if ready and now > save_deadline: reason = 'time-limit'; break
             # Drain residual diagnostic bytes during finalization without ever
             # persisting tool text. A reader prevents a full pipe blocking save.
             import threading
@@ -214,16 +211,21 @@ def start(tmp, pid, seconds=RECORD_SEC):
         finally:
             if p is not None: finish(p, signal.SIGINT, 8)
             if lib is not None and token.value >= 0: lib.notify_cancel(token)
-            if roots and p is not None:
-                remaining = raw_files(roots) - before - owned.keys()
+            if p is not None:
+                remaining = raw_files(shared) - before - owned.keys()
                 status('raw-cleanup', observed=len(owned), unattributed=[f.name for f in sorted(remaining)])
                 if remaining:
                     status('error', code='unattributed-raw-file'); raise Gap('unattributed-raw-file')
 
 
-def run_stream(args, consume, limit, deadline):
+def xctrace_env(private):
+    return dict(os.environ, TMPDIR=str(private)+'/', TMP=str(private), TEMP=str(private))
+
+
+def run_stream(args, consume, limit, deadline, private):
     """Concurrent bounded binary pipes. stdout is never a file. No raw stderr."""
-    p = sp.Popen([XCRUN,'xctrace',*args], env=dict(os.environ, DIRHELPER_USER_DIR_SUFFIX=os.environ['OPENCLAW_TRACE_SUFFIX']), start_new_session=True, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.PIPE)
+    p = sp.Popen([XCRUN,'xctrace',*args], cwd=private, env=xctrace_env(private), start_new_session=True,
+                 stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.PIPE)
     seen = 0; diagnostic = None
     try:
         with selectors.DefaultSelector() as sel:
@@ -460,7 +462,7 @@ def export(tmp,sampler,result,match=None):
             phase='toc'; require_xcode(); trace=tmp/'scheduler-private'/'host.trace'
             if not trace.exists(): raise Gap('private-trace-missing')
             deadline=time.monotonic()+EXPORT_SEC; args=['export','--input',str(trace)]; buf=bytearray()
-            run_stream(args+['--toc'],buf.extend,16*MIB,deadline)
+            run_stream(args+['--toc'],buf.extend,16*MIB,deadline,trace.parent)
             run,name,origin=toc(buf,out); del buf
             emit(out,'source',schema=name,run=int(run),runStartWallNs=origin,observedWallNs=targets,
                  scope='intervals overlapping sampler observations; PID-only if no clock/span',
@@ -472,7 +474,7 @@ def export(tmp,sampler,result,match=None):
                 # The CLI added trace-relative range flags in newer Xcodes.
                 # Older versions still stream just the selected scheduler table.
                 help_text=bytearray()
-                try: run_stream(['help','export'],help_text.extend,256*1024,deadline)
+                try: run_stream(['help','export'],help_text.extend,256*1024,deadline,trace.parent)
                 except Gap as e:
                     # Some releases print usage and exit nonzero on help. The
                     # documented table export does not require range support.
@@ -483,7 +485,7 @@ def export(tmp,sampler,result,match=None):
                     if hi<0: raise Gap('sampler-before-trace')
                     bounds=['--time-start',f'{max(0,lo-1000000000)}ns','--time-end',f'{hi+1000000000}ns']
             emit(out,'export-window', limits=bounds[1::2], source='xctrace range flags' if bounds else 'whole scheduler table streamed')
-            run_stream(args+['--xpath',xpath]+bounds,data.feed,896*MIB,deadline)
+            run_stream(args+['--xpath',xpath]+bounds,data.feed,896*MIB,deadline,trace.parent)
             data.xml.close()
             if data.cols is None: raise Gap('missing-scheduler-schema')
             if not any(v[2] for v in data.kept.values()): raise Gap('no-matching-scheduler-rows')
@@ -553,7 +555,7 @@ def smoke(out):
                 try: target.wait(3)
                 except sp.TimeoutExpired: finish(target,signal.SIGTERM,3)
             if (tmp/'scheduler-status.jsonl').exists(): shutil.copyfile(tmp/'scheduler-status.jsonl',out/'smoke-recorder.log')
-            try: retire_raw(out/'raw-files.jsonl', Path(os.environ['OPENCLAW_TRACE_TMP']))
+            try: retire_raw(out/'raw-files.jsonl')
             finally:
                 if udid: sp.run(simctl+['delete',udid],check=True,timeout=30)
     print('SCHEDULER_EXPORT_OK',flush=True)
@@ -572,7 +574,7 @@ if __name__=='__main__':
             def interrupted(*_): raise KeyboardInterrupt
             signal.signal(signal.SIGTERM,interrupted)
             try: sys.exit(export(*args))
-            finally: retire_raw(Path(os.environ['OPENCLAW_GPU_TRACE_DIR'])/'raw-files.jsonl', Path(os.environ['OPENCLAW_TRACE_TMP']))
+            finally: retire_raw(Path(os.environ['OPENCLAW_GPU_TRACE_DIR'])/'raw-files.jsonl')
         sys.exit('usage: ios-gpu-scheduler.py start TMP PID | export TMP GPU_JSONL NEW_RESULT')
     except (Gap,OSError) as e:
         emit(sys.stderr,'error',code=str(e) if isinstance(e,Gap) else type(e).__name__,errno=getattr(e,'errno',None));sys.exit(2)

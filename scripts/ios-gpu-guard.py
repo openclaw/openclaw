@@ -1,5 +1,4 @@
 """Own the detached worker, its private scratch and its terminal log line."""
-from contextlib import ExitStack
 import os
 from pathlib import Path
 import shutil
@@ -8,7 +7,6 @@ import subprocess as sp
 import sys
 import tempfile
 import time
-import uuid
 
 GIB = 1 << 30
 
@@ -28,23 +26,10 @@ def guard(out, mode, lock):
             if any(shutil.disk_usage(p).free < reserve*GIB for p in paths): return f'less than {reserve} GiB free disk'
             if sp.check_output(['sysctl','-n','kern.memorystatus_vm_pressure_level'],text=True,timeout=3).strip() != '1':
                 return 'macOS memory pressure is not normal'
-        with ExitStack() as cleanup:
-            scratch = cleanup.enter_context(tempfile.TemporaryDirectory(prefix='raw-',dir=out))
+        with tempfile.TemporaryDirectory(prefix='raw-',dir=out) as scratch:
             why = reason(24)
             if why: raise RuntimeError(why)
             env = dict(os.environ, OPENCLAW_GPU_TRACE_DIR=str(out), TMPDIR=scratch+'/', TMP=scratch, TEMP=scratch)
-            # Instruments can use Darwin's per-user temp directory instead of TMPDIR.
-            suffix = 'openclaw-gpu-' + uuid.uuid4().hex
-            base_env = dict(env); base_env.pop('DIRHELPER_USER_DIR_SUFFIX',None)
-            trace_env = dict(base_env,DIRHELPER_USER_DIR_SUFFIX=suffix)
-            for key in ('DARWIN_USER_TEMP_DIR','DARWIN_USER_CACHE_DIR'):
-                def directory(e):
-                    return Path(sp.check_output(['getconf',key],env=e,text=True,timeout=3).strip()).resolve(strict=True)
-                owned = directory(base_env)/suffix
-                owned.mkdir(mode=0o700); cleanup.callback(shutil.rmtree,owned)
-                if directory(trace_env) != owned: raise RuntimeError('Cannot isolate '+key)
-                if key == 'DARWIN_USER_TEMP_DIR': env['OPENCLAW_TRACE_TMP'] = str(owned)
-            env['OPENCLAW_TRACE_SUFFIX'] = suffix
             worker = sp.Popen(['/bin/bash','scripts/ios-gpu-handoff.sh','--worker',str(out),mode],env=env,start_new_session=True)
             try:
                 while worker.poll() is None:

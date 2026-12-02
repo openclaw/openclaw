@@ -3,6 +3,8 @@ import contextlib
 import io
 import json
 import runpy
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -12,6 +14,26 @@ from unittest.mock import patch
 
 
 class GPUTraceExportTest(unittest.TestCase):
+    def test_guard_uses_private_scratch_when_darwin_user_temp_stays_fixed(self):
+        scripts = Path(__file__).resolve().parents[2]/'scripts'
+        guard = runpy.run_path(str(scripts/'ios-gpu-guard.py'))['guard']
+        with tempfile.TemporaryDirectory() as root:
+            out = Path(root)/'out'; out.mkdir(); lock = out/'lock'; lock.mkdir()
+            shared = Path(root)/'shared'; shared.mkdir(); existing = shared/'instrumentsOther.ktrace'; existing.touch()
+            native = subprocess.Popen
+            def launch(args, **kw):
+                if args[0] == '/bin/bash':
+                    scratch = Path(kw['env']['TMPDIR']); self.assertEqual(scratch.parent, out)
+                    (scratch/'private.trace').touch(); args = [sys.executable, '-c', 'pass']
+                return native(args, cwd=scripts.parent, **kw)
+            def system(args, **kw):
+                if args == ['getconf','DARWIN_USER_TEMP_DIR']: return str(shared)
+                self.assertEqual(args, ['sysctl','-n','kern.memorystatus_vm_pressure_level']); return '1'
+            with patch.object(signal,'signal'), patch.object(subprocess,'check_output',system), patch.object(subprocess,'Popen',launch), \
+                 patch.object(shutil,'disk_usage',return_value=shutil.disk_usage(out)._replace(free=40<<30)):
+                self.assertEqual(guard(out, '--smoke', lock), 0)
+            self.assertEqual(list(shared.iterdir()), [existing]); self.assertEqual(list(out.iterdir()), [])
+
     def test_smoke_requires_both_off_cpu_states_on_one_thread(self):
         api = runpy.run_path(str(Path(__file__).resolve().parents[2]/'scripts/ios-gpu-scheduler.py'))
         rows = [dict(tid=7, state='waiting', durationNs=40), dict(tid=8, state='runnable', durationNs=2),
