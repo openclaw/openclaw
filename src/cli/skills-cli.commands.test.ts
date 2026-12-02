@@ -12,7 +12,6 @@ import {
   type AgentSelectionContext,
 } from "../agents/agent-scope-config.js";
 import { GatewayTransportError } from "../gateway/transport-error.js";
-import { requireGitCommand } from "../infra/git-exec.js";
 import { ExitError } from "../runtime.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import type { SkillStatusEntry, SkillStatusReport } from "../skills/discovery/status.js";
@@ -179,60 +178,46 @@ const systemAgentConfig = {
 } as const;
 
 describe("skills cli commands", () => {
-  it("lints repository skill references at their source lines without inspecting example commands", async () => {
-    await withTestDir({ prefix: "skills-lint-" }, async (root) => {
-      await requireGitCommand(root, ["init", "--template="]);
-      const file = ".agents/skills/sample/SKILL.md";
-      const dir = path.dirname(path.join(root, file));
-      await fs.mkdir(path.join(dir, "references"), { recursive: true });
-      await fs.mkdir(path.join(root, "src"));
-      await fs.mkdir(path.join(root, "scripts"));
-      await fs.writeFile(path.join(dir, "references", "existing file.md"), "");
-      await fs.writeFile(path.join(root, "src", "present.ts"), "");
-      await fs.writeFile(path.join(root, ".gitignore"), "generated/\n");
-      await fs.mkdir(path.join(root, "generated"));
-      await fs.writeFile(path.join(root, "generated", "SKILL.md"), "[ignored](missing.md)");
+  it("lints the selected agent’s skills across non-Git source directories", async () => {
+    await withTestDir({ prefix: "skills-lint-" }, async (workspace) => {
+      const extra = path.join(workspace, "installed");
+      const skillDir = path.join(extra, "sample");
+      const peer = path.join(extra, "peer");
+      const file = path.join(skillDir, "SKILL.md");
+      mocks.workspace.mockReturnValue(workspace);
+      mocks.bestEffortConfig.mockReturnValue({
+        agents: { entries: { reader: { skills: ["sample", "peer"] } } },
+        plugins: { enabled: false },
+        skills: { load: { extraDirs: [extra] } },
+      });
+      mocks.explicitAgent.mockReturnValue("reader");
+      vi.stubEnv("OPENCLAW_BUNDLED_SKILLS_DIR", path.join(workspace, "empty"));
+      await fs.mkdir(skillDir, { recursive: true });
+      await fs.mkdir(path.join(peer, "scripts"), { recursive: true });
+      await fs.mkdir(path.join(workspace, "src"));
+      await fs.writeFile(path.join(workspace, "src", "present.ts"), "");
+      await fs.writeFile(path.join(peer, "scripts", "tool.rb"), "");
+      await fs.writeFile(path.join(peer, "SKILL.md"), "---\nname: peer\ndescription: Peer.\n---\n");
       await fs.writeFile(
-        path.join(root, file),
+        file,
         [
           "---",
           "name: sample",
+          "description: Sample.",
           "---",
-          "[guide](references/existing%20file.md#setup) and [remote](https://example.org/help)",
-          "[missing](references/missing.md#setup)",
-          "Use **that directory's** `scripts/external.py`, then inspect `./scripts/check-build` and src/present.ts.",
-          "See [appendix][notes].",
-          "",
-          "[notes]: ./appendix.md",
-          "",
-          "```sh",
-          "cat src/example.ts",
-          "```",
-          "Run `cat src/example.ts` or write `./output.json`.",
-          "See another checkout’s docs/tips.md. Read that directory's {baseDir}/references/Makefile and ../Dockerfile. Check&#10;src/missing.ts.",
+          "Read [peer](../peer/SKILL.md), `src/present.ts`, and `peer`’s `scripts/tool.rb`.",
+          "Use **that directory's** `scripts/external.py`. Inspect&#10;src/missing.ts.",
+          "[missing](../gone/SKILL.md)",
         ].join("\r\n"),
       );
-      await expectFailure(["lint", root, "--json"]);
+      await expectFailure(["lint", "--agent", "reader", "--json"]);
       expect(JSON.parse(stdout.join(""))).toEqual({
-        skills: 1,
+        skills: 2,
         findings: [
-          { file, line: 5, target: "references/missing.md#setup" },
-          { file, line: 6, target: "./scripts/check-build" },
-          { file, line: 9, target: "./appendix.md" },
-          { file, line: 15, target: "{baseDir}/references/Makefile" },
-          { file, line: 15, target: "../Dockerfile" },
-          { file, line: 15, target: "src/missing.ts" },
+          { skill: "sample", file, line: 6, target: "src/missing.ts" },
+          { skill: "sample", file, line: 7, target: "../gone/SKILL.md" },
         ],
       });
-      await fs.writeFile(path.join(dir, "references", "missing.md"), "");
-      await fs.writeFile(path.join(root, "scripts", "check-build"), "");
-      await fs.writeFile(path.join(dir, "appendix.md"), "");
-      await fs.writeFile(path.join(dir, "references", "Makefile"), "");
-      await fs.writeFile(path.join(dir, "..", "Dockerfile"), "");
-      await fs.writeFile(path.join(root, "src", "missing.ts"), "");
-      stdout.length = 0;
-      await run(["lint", dir]);
-      expect(stdout).toEqual(["Checked 1 skill. No missing file references."]);
     });
   });
 

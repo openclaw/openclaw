@@ -587,18 +587,25 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
 
   skills
     .command("lint")
-    .description("Find missing local file references in repository SKILL.md files")
-    .argument("[directory]", "Directory in the Git working tree", ".")
+    .description("Find missing file references in a local agent’s skills")
+    .argument(
+      "[project-directory]",
+      "Include skills and source files from this execution workspace",
+    )
+    .option("--agent <id>", "Select the agent whose skills to lint")
     .option("--json", "Output as JSON", false)
-    .action(async (directory: string, opts: { json?: boolean }) => {
-      const { lintSkillReferences } = await import("./skills-lint.js");
-      const report = await lintSkillReferences(directory);
+    .action(async (directory: string | undefined, opts: { json?: boolean }, command: Command) => {
+      const { lintAgentSkills } = await import("./skills-lint.js");
+      const report = await lintAgentSkills(
+        resolveOptionFromCommand<string>(command, "agent"),
+        directory,
+      );
       const { skills: count, findings } = report;
       if (hasJsonOutput(opts)) {
         defaultRuntime.writeJson(report);
       } else {
         const lines = findings.map(
-          ({ file, line, target }) => terminalText`${file}:${line}: ${target}`,
+          ({ skill, file, line, target }) => terminalText`${skill} (${file}:${line}): ${target}`,
         );
         const missing = findings.length
           ? `${findings.length} missing file reference${findings.length === 1 ? "" : "s"}.`

@@ -218,24 +218,28 @@ reads the stored scan and does not start another scan. Verification responses
 can be up to 64 MiB; larger responses fail explicitly without printing partial
 reports. Other ClawHub JSON requests retain their 16 MiB limit.
 
-## Check local file references
+## Check an agent's skill references
 
-Run `openclaw skills lint` in a Git working tree, or pass a directory inside the
-repository. It reads each tracked or unignored `SKILL.md` and prints the skill
-file, line number, and target for each missing reference. Findings produce exit
-code 1. Linked skill files must resolve inside the working tree. Use `--json`
-for the same report in scripts.
+Run `openclaw skills lint --agent <id>` on the host that holds the agent's
+skills. With no `--agent`, the command uses the workspace agent or configured
+default. It inspects the local file-backed catalog, including Workshop,
+managed, bundled, plugin, personal, extra and workspace skills, using the
+agent's eligibility rules and source precedence. A directory argument adds that
+execution workspace's skills and source files. Discovery works outside Git.
 
-The linter resolves relative Markdown links from the skill directory and skips
-destinations outside the Git working tree. It checks filenames in prose and
-inline code when they use `{baseDir}/` or `../`,
-name a subdirectory of the skill, or start with a source directory such as
-`src/`, `docs/`, or `scripts/`. In prose or inline code, `./scripts/run.sh`
-can refer to either the skill or the repository. Use `{baseDir}/scripts/run.sh`
-to select the skill directory. A bare `./output.txt` has no directory to
-identify it as a skill resource. The linter skips a bare mention such as “that directory’s
-`scripts/helper.py`” because its base is elsewhere. It also skips fenced examples, inline commands, external URLs, and
-anchor-only links.
+Each finding includes the skill file, its authored line number and the missing
+target. Use `--json` for the skill name and machine-readable report. Findings
+produce exit code 1. Lint reads local files without refreshing the Gateway,
+publishing plugin links or changing the skills.
+
+Relative Markdown links, `{baseDir}/`, `./` and `../` paths start in the
+loaded skill's own folder. A link such as `../review/SKILL.md` therefore checks
+a physical sibling. A named reference such as “`review`’s `scripts/check.sh`”
+uses that catalog skill's folder. Unanchored source paths such as
+`src/gateway/server.ts` can also refer to the project's checkout or the
+OpenClaw installation. A path marked `(repo checkout)` uses those source roots too.
+Fenced examples, external URLs and anchor-only links
+are skipped.
 
 ## Release trust
 
