@@ -2,6 +2,7 @@ import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import { resolveProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import type { CommandQueueTaskDeadline } from "../../../process/command-queue.types.js";
 import { resolveProfilesUnavailableReason, type AuthProfileStore } from "../../auth-profiles.js";
+import { getStoredRateLimitResetAt } from "../../auth-profiles/usage-state.js";
 import { FailoverError, resolveFailoverStatus } from "../../failover-error.js";
 import { resolvePreparedModelThinkingCompat } from "../../model-catalog-lookup.js";
 import type { PreparedModelRuntimeSnapshot } from "../../prepared-model-runtime.js";
@@ -425,14 +426,23 @@ export async function prepareEmbeddedRunTransport(input: {
       ) {
         if (!(await advancePluginHarnessAuthAttempt())) {
           // Keep the cooldown's recorded cause, so a usage-limit cooldown is not reported as unknown.
+          const profileIds = profileCandidates.filter((id): id is string => Boolean(id));
           const reason =
-            resolveProfilesUnavailableReason({
-              store: attemptAuthProfileStore,
-              profileIds: profileCandidates.filter((id): id is string => Boolean(id)),
-            }) ?? "unknown";
+            resolveProfilesUnavailableReason({ store: attemptAuthProfileStore, profileIds }) ??
+            "unknown";
           throw new FailoverError(
             `Prepared auth profiles are temporarily unavailable for ${provider}/${modelId}.`,
-            { reason, provider, model: modelId, status: resolveFailoverStatus(reason) },
+            {
+              reason,
+              provider,
+              model: modelId,
+              status: resolveFailoverStatus(reason),
+              // A recorded usage-limit reset keeps cron from retrying before it.
+              rateLimitResetAt:
+                reason === "rate_limit"
+                  ? getStoredRateLimitResetAt(attemptAuthProfileStore, profileIds, modelId)
+                  : undefined,
+            },
           );
         }
       } else {
