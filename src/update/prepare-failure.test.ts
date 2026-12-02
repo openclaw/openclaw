@@ -71,7 +71,12 @@ else if (args[0] === 'pack') {
     engines: {},
   });
   vi.spyOn(serviceConversion, "stageReleaseService").mockImplementation(async () => {
-    expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toHaveLength(1);
+    const entries = await fs.readdir(path.join(resolvePrefix(), "releases"), {
+      withFileTypes: true,
+    });
+    expect(entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name)).toEqual([
+      expect.stringMatching(/^[^.]/),
+    ]);
     throw new Error("fixture service staging failed");
   });
   try {
@@ -85,7 +90,18 @@ else if (args[0] === 'pack') {
       node,
     });
     const record = await getUpdateRunAsync(run.runId);
-    expect(record).toMatchObject({ status: "failed", phase: "finished", reason: "update-failed" });
+    expect(record).toMatchObject({
+      status: "failed",
+      phase: "finished",
+      reason: "update-failed",
+      steps: expect.arrayContaining([
+        expect.objectContaining({
+          step: "outcome",
+          status: "failed",
+          detail: expect.stringContaining("fixture service staging failed"),
+        }),
+      ]),
+    });
     expect(outcome).toEqual({
       status: "failed",
       reason: "update-failed",
