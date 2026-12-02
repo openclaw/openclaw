@@ -13,7 +13,7 @@ import {
   type MemberRole,
   type PublicKeyText,
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
-import type { AccessHost } from "./access-host.ts";
+import type { AccessHost, AccessRequest } from "./access-host.ts";
 import type { AccessParams } from "./access-location.ts";
 import { roleText } from "./access-text.ts";
 import { InviteForm } from "./invite-form.tsx";
@@ -155,7 +155,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   // and a change signed at an old seq is refused.
   const run = async <T,>(
     target: PeopleOperationError["target"],
-    action: (link: Link) => Promise<T>,
+    action: (link: Link, gateway: AccessRequest) => Promise<T>,
     kind: PeopleErrorAction = "update",
   ): Promise<T | undefined> => {
     // InviteCap registration has no membership seq; it need not block node or
@@ -177,11 +177,13 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       setNotice(null);
     });
     try {
-      const { link } = await host.request<{ link: Link }>("openclawId.people", {});
+      // Read, sign and submit on the connection the action started on.
+      const gateway = host.bindRequest();
+      const { link } = await gateway<{ link: Link }>("openclawId.people", {});
       if (disposed || !host.connection.connected || !host.connection.canAdmin) {
         return undefined;
       }
-      return await action(link);
+      return await action(link, gateway);
     } catch (failure) {
       if (!disposed) {
         motion.update(() => setError({ target, ...peopleError(failure, kind, host.redact) }));
@@ -206,8 +208,8 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       0,
       state()?.link.members?.findIndex((row) => row.accountId === member.accountId) ?? 0,
     );
-    void run(`member:${member.accountId}`, async (link) => {
-      const removal = await removeMember(host.request, link, member.accountId);
+    void run(`member:${member.accountId}`, async (link, gateway) => {
+      const removal = await removeMember(gateway, link, member.accountId);
       if (!disposed) {
         motion.update(() =>
           setNotice({
@@ -224,19 +226,16 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       0,
       state()?.link.members?.findIndex((row) => row.accountId === member.accountId) ?? 0,
     );
-    void run(`member:${member.accountId}`, async (link) => {
+    void run(`member:${member.accountId}`, async (link, gateway) => {
       const statement = await signMembershipChange(link, {
         op: "revoke_device",
         // SAFETY: the owner-only People response contains admitted iroh keys.
         peer_key: device.peerKey as IrohEndpointKey,
       });
-      const result = await host.request<{ removal?: RemovalSummary | null }>(
-        "openclawId.authority",
-        {
-          action: "submit",
-          statement,
-        },
-      );
+      const result = await gateway<{ removal?: RemovalSummary | null }>("openclawId.authority", {
+        action: "submit",
+        statement,
+      });
       if (!disposed) {
         motion.update(() =>
           setNotice({ index, message: removalNote(device.label, result.removal ?? null) }),
@@ -354,9 +353,9 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                       error={latest(error)?.target === "invite" ? latest(error) : null}
                       existingProfiles={current().link.existingProfiles ?? []}
                       onCreate={(email, role: MemberRole, confirmedAdmin, existingProfileId) =>
-                        run("invite", (link) =>
+                        run("invite", (link, gateway) =>
                           createInvite(
-                            host.request,
+                            gateway,
                             link,
                             email,
                             role,
@@ -383,7 +382,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                       onDecide={(invite, approve) =>
                         void run(
                           `request:${invite.inviteId}`,
-                          (link) => decideInvite(host.request, link, invite, approve),
+                          (link, gateway) => decideInvite(gateway, link, invite, approve),
                           approve ? "approve" : "update",
                         )
                       }
@@ -434,9 +433,9 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                     error={latest(error)?.target === "nodes" ? latest(error)?.message : undefined}
                     canCreate={Boolean(current().status.tunnel?.relayUrl)}
                     onCreate={(label) =>
-                      run("nodes", (link) =>
+                      run("nodes", (link, gateway) =>
                         createNodeInvite(
-                          host.request,
+                          gateway,
                           link,
                           label,
                           current().status.tunnel?.relayUrl ?? "",
@@ -446,12 +445,12 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                     onDecide={(invite, approve) =>
                       run(
                         "nodes",
-                        (link) => decideNodeInvite(host.request, link, invite, approve),
+                        (link, gateway) => decideNodeInvite(gateway, link, invite, approve),
                         approve ? "approve" : "update",
                       )
                     }
                     onRemove={(node) =>
-                      void run("nodes", (link) => removeNode(host.request, link, node))
+                      void run("nodes", (link, gateway) => removeNode(gateway, link, node))
                     }
                   />
                 </Show>

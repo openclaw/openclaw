@@ -12,13 +12,20 @@ type SessionRow = {
   label?: string;
 };
 
+export type AccessRequest = <T = unknown>(
+  method: string,
+  params?: Record<string, unknown>,
+) => Promise<T>;
+
 export type AccessHost = {
   /** Aborted when the page unmounts. */
   readonly signal: AbortSignal;
   redact: (text: string) => string;
   pageHref: (params?: AccessParams) => string;
   readonly connection: { readonly connected: boolean; readonly canAdmin: boolean };
-  request: <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>;
+  request: AccessRequest;
+  /** Requests bound to the current connection; they refuse once it or the page ends. */
+  bindRequest: () => AccessRequest;
   /** Called on every Gateway connection change. */
   subscribe: (listener: () => void) => () => void;
   onEvent: (event: string, listener: (payload: unknown) => void) => () => void;
@@ -64,6 +71,15 @@ export function createAccessHost(context: ApplicationContext, signal: AbortSigna
         throw new Error("Not connected to the Gateway.");
       }
       return await client.request(method, params);
+    },
+    bindRequest: () => {
+      const client = gateway.snapshot.client;
+      return async (method, params = {}) => {
+        if (!client || signal.aborted || gateway.snapshot.client !== client) {
+          throw new Error("The Gateway connection changed. Review access and try again.");
+        }
+        return await client.request(method, params);
+      };
     },
     subscribe: (listener) => gateway.subscribe(listener),
     onEvent: (event, listener) =>

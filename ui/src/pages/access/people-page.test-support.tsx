@@ -95,6 +95,7 @@ export function hostFor(statuses: StatusResult[], submitResult: unknown = {}) {
     signal: controller.signal,
     connection,
     request,
+    bindRequest: () => request,
     pageHref: (params: AccessParams = {}) =>
       `/console/access${Object.keys(params).length ? `?${new URLSearchParams(params)}` : ""}`,
     subscribe: (listener: () => void) => {
