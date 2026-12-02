@@ -224,6 +224,7 @@ struct OpenClawChatComposer: View {
                         owner: OpenClawChatAttachmentCaptureOwner(viewModel: self.viewModel))
                 },
                 onClose: self.closeAddSheet)
+                .id(self.viewModel.composerCapabilityOwnerID)
         }
         // A picker counts as gone once it starts to leave, so the keyboard is asked for then, not after its tile
         // is ready.
