@@ -2,6 +2,7 @@ import { X509Certificate } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
+import type { MentionsListResult } from "../../packages/gateway-protocol/src/index.js";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
@@ -225,18 +226,21 @@ it("delivers a committed human mention once through authenticated chat.send", as
   // An early ACK is not a transcript commit; wait for the original message's identity.
   expect(await withinTest(committed.promise, signal)).toBeGreaterThan(0);
   await withinTest(inboxChanged.promise, signal);
-  const inbox = await bobClient.request<{ items: unknown[] }>("mentions.list", {});
+  const inbox = await bobClient.request<MentionsListResult>("mentions.list", {});
   expect(inbox.items).toHaveLength(1);
   expect(inbox.items[0]).toMatchObject({
     sessionKey: target,
     senderProfileId: alice.id,
     excerpt: request.message,
   });
+  // Titles reflect current session metadata, not the identity of the committed mention.
+  const sessionTitle = "Renamed after mention";
+  await sender.request("sessions.patch", { key: target, label: sessionTitle });
   const replay = await sender.request<{ runId: string }>("chat.send", request);
   expect(replay.runId).toBe(accepted.runId);
-  expect((await bobClient.request<{ items: unknown[] }>("mentions.list", {})).items).toEqual(
-    inbox.items,
-  );
+  expect((await bobClient.request<MentionsListResult>("mentions.list", {})).items).toEqual([
+    { ...inbox.items[0], sessionTitle },
+  ]);
 });
 
 it("records a message addressed to people without an agent turn", async ({ signal }) => {
