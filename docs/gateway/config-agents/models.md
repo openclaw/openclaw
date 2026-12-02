@@ -76,12 +76,16 @@ Leaving `agents.defaults.timeoutSeconds` unset gives each model attempt the 48-h
   models are not used to bootstrap setup. Once a primary model is configured, the
   system assistant uses it, while short utility tasks retain their utility route.
   Older configs retain their previous implicit primary, even when it matches the
-  utility model or alias. Doctor and normal config writes preserve that route as
-  an explicit primary before recording the utility-separation migration. Setup
-  uses the config from before provider preparation, so a newly added utility
+  utility model or alias. Doctor, eligible start-up upgrades, and the model setup
+  flows preserve that route as an explicit primary before recording utility-model
+  separation; ordinary config saves never choose a model or record that separation.
+  Setup uses the config from before provider preparation, so a newly added utility
   provider cannot become the preserved primary. After migration, implicit fallback
-  to a configured provider skips the explicit utility model;
-  an explicit primary or fallback selection remains authoritative.
+  to a configured provider skips the explicit utility model; an explicit primary
+  or fallback selection remains authoritative. When a configured provider row supplies
+  the utility model, a generic utility-only config write without the separation marker
+  keeps that model available for chat and counts setup as complete until Doctor or a
+  model setup flow applies separation; without a chat-resolvable row, setup stays pending.
   Dynamic catalog IDs and ambiguous auth-profile suffixes keep their legacy
   routing until you choose an explicit primary; migration does not freeze those values.
   If utility setup encounters an unconverted legacy primary, it asks you to run

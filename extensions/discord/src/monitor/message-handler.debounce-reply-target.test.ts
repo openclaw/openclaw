@@ -1,12 +1,17 @@
 import { installDiscordIngressTestRuntime } from "../test-support/ingress-runtime.js";
 
 installDiscordIngressTestRuntime();
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import {
   createDiscordMessageHandler,
   preflightDiscordMessageMock,
   processDiscordMessageMock,
 } from "./message-handler.module-test-helpers.js";
+import {
+  createDiscordMessage,
+  createGuildEvent,
+  createGuildTextClient,
+} from "./message-handler.preflight.test-helpers.js";
 import {
   createDiscordHandlerParams,
   createDiscordQueuePreflightContext,
@@ -60,4 +65,43 @@ it("keeps replies to a different message out of an ordinary debounced batch", as
     { data: { message: { content: "hello" } } },
   ]);
   expect(processDiscordMessageMock).toHaveBeenCalledTimes(2);
+});
+
+it("gives a bot mention and a standalone status their own preflight anchors", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const botId = "123456789012345678";
+  const channelId = "builds";
+  const client = createGuildTextClient(channelId);
+  const params = createDiscordHandlerParams({ botUserId: botId });
+  params.cfg.messages = { inbound: { debounceMs: 20 } };
+  const handler = createDiscordMessageHandler({
+    ...params,
+    discordConfig: { allowBots: "mentions" },
+  });
+  onTestFinished(() => handler.deactivate());
+  preflightDiscordMessageMock.mockResolvedValue(null);
+  for (const id of ["mention", "status"]) {
+    const message = createDiscordMessage({
+      id,
+      channelId,
+      content: id === "mention" ? `<@${botId}> Hello` : "Build finished.",
+      mentionedUsers: id === "mention" ? [{ id: botId }] : [],
+      author: { id: "build-bot", bot: true },
+    });
+    const event = createGuildEvent({
+      channelId,
+      guildId: "guild",
+      author: message.author,
+      message,
+    });
+    await handler(event, client);
+  }
+  await vi.advanceTimersByTimeAsync(20);
+  expect(preflightDiscordMessageMock.mock.calls.map(([call]) => call)).toMatchObject([
+    { data: { message: { id: "mention" } }, batch: [{ message: { id: "mention" } }] },
+    { data: { message: { id: "status" } }, batch: [{ message: { id: "status" } }] },
+  ]);
 });
