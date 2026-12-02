@@ -37,7 +37,7 @@ struct RootSidebar: View {
             VStack(alignment: .leading, spacing: 16) {
                 self.pagesSection(approvals: rowPass.approvals)
                     .padding(.top, 2)
-                if self.showsAllAgents, self.canShowAllAgents {
+                if self.showsPersonalRoster {
                     RootSidebarMySessions(isVisible: self.isSidebarVisible) {
                         self.selectSidebarDestination(.chat)
                     }
@@ -102,6 +102,10 @@ struct RootSidebar: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
+    }
+
+    private var showsPersonalRoster: Bool {
+        self.showsAllAgents && self.canShowAllAgents
     }
 
     private var canShowAllAgents: Bool {
@@ -327,7 +331,9 @@ struct RootSidebar: View {
 
     private func pagesSection(approvals: [OpenClawChatAttentionRequest]) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            self.homeRow(approvals: approvals)
+            if !self.showsPersonalRoster {
+                self.homeRow(approvals: approvals)
+            }
             ForEach(self.pinnedPages) { destination in
                 self.destinationButton(destination)
             }
