@@ -2,10 +2,22 @@ import Foundation
 import OpenClawKit
 import OpenClawProtocol
 
+enum OpenClawPersonalPinError: LocalizedError {
+    case unsupportedGateway, placementChanged
+
+    var errorDescription: String? {
+        switch self {
+        case .unsupportedGateway: String(localized: "Update the Gateway to change personal session pins.")
+        case .placementChanged: String(localized: "Pin placement changed. Refresh the list and retry.")
+        }
+    }
+}
+
 public enum OpenClawChatTransportEvent: Sendable {
     case health(ok: Bool)
     case tick
     case chatMetadataChanged(modelCatalogChanged: Bool = true, agentID: String? = nil)
+    case personalPinsChanged
     case modelSelectionChanged
     case sessionsChanged(OpenClawChatSessionsChangedEvent)
     case sessionObserver(SessionObserverDigest)
@@ -14,8 +26,14 @@ public enum OpenClawChatTransportEvent: Sendable {
     case sessionReaction(OpenClawChatReactionEvent)
     case agent(OpenClawAgentEventPayload)
     case progressCardChanged(ProgressCardChangedEvent)
+    case sessionPullRequestsChanged(OpenClawSessionPullRequestsChangedEvent)
     case questionRequested(QuestionRecord)
     case questionResolved(OpenClawQuestionResolvedEvent)
+    /// The Gateway's presence roster changed; the raw `presence` event payload.
+    case presence(Data)
+    case sessionTyping(OpenClawSessionTypingEvent)
+    case sessionParticipantApproval(OpenClawSessionParticipantApproval)
+    case sessionSuggestion(OpenClawSessionSuggestionEvent)
     case routeChanged
     case reconnected
     case seqGap
@@ -438,10 +456,12 @@ public struct OpenClawChatSessionMutationRouteLease: Sendable {
     public init(
         sessionTarget: @escaping @Sendable (String) -> OpenClawChatSessionTarget,
         unreadAckContract: Bool?,
+        allowPinWrites: Bool = true,
         receivesPatchReceipts: Bool = false,
         request: @escaping @Sendable (OpenClawChatGatewayRequest) async throws -> Data)
     {
         self.patchSessionImpl = { requested, id, unreadAt, label, category, color, pinned, archived, snooze, unread in
+            guard pinned == nil || allowPinWrites else { throw OpenClawPersonalPinError.unsupportedGateway }
             guard unread != false || unreadAckContract != nil else {
                 throw OpenClawChatTransportSendError.notDispatched
             }
@@ -584,7 +604,7 @@ public enum OpenClawChatTransportSendError: Error, Sendable {
 
 struct OpenClawChatQueueModeUnsupportedError: LocalizedError, Sendable {
     var errorDescription: String? {
-        String(localized: "This connection cannot send with Steer or Queue. Send normally or reconnect to the gateway.")
+        String(localized: "This connection can’t send with Steer or Queue. Send normally or reconnect.")
     }
 }
 
@@ -598,9 +618,9 @@ public enum OpenClawChatProgressCardError: LocalizedError, Sendable {
 
 public enum OpenClawChatTransportUpgradeMessage {
     public static let progressCardAgentScope =
-        String(localized: "Update the gateway to load progress cards for this agent.")
+        String(localized: "Update OpenClaw to see plans for this agent.")
     public static let routingContract = String(
-        localized: "Update the gateway before sending queued messages. This version requires safe delivery routing.")
+        localized: "Update OpenClaw before sending queued messages.")
 }
 
 public enum OpenClawChatRunTerminalState: Sendable, Equatable {
@@ -849,6 +869,10 @@ public protocol OpenClawChatTransport: Sendable {
         agentID: String?,
         idempotencyKey: String) async throws -> OpenClawChatProgressCardRefreshResult
     func acquireReactionsRouteLease() async -> OpenClawChatReactionsRouteLease?
+    func acquireCollaborationRouteLease() async -> OpenClawChatCollaborationRouteLease?
+    /// Tells the Gateway which chat this presentation shows, so other people see you in it.
+    /// Nil when it no longer shows one. Presentations of one connection share a declaration.
+    func setViewedSession(_ target: OpenClawChatSessionTarget?, owner: UUID) async
     func requestFullMessage(sessionKey: String, messageID: String) async throws -> OpenClawChatMessage?
     func listModels(agentID: String?) async throws -> [OpenClawChatModelChoice]
     func acquireModelSignInContext(agentID: String?) async -> OpenClawChatModelSignInContext?
@@ -900,6 +924,9 @@ public protocol OpenClawChatTransport: Sendable {
         archived: Bool,
         agentID: String?) async throws -> OpenClawChatSessionsListResponse
     func listChildSessions(parentKey: String) async throws -> OpenClawChatChildSessionsResult
+    /// Watches these sessions' PRs on this connection, replacing the set it watched before. Nil: this
+    /// transport has no PR feed. Snapshots arrive as `.sessionPullRequestsChanged`.
+    func watchSessionPullRequests(sessionKeys: [String]) async throws -> Bool?
     func acquireSwarmRouteLease() async -> OpenClawChatSwarmRouteLease?
     func loadAgents(onUpdate: @escaping OpenClawChatAgentCatalogUpdate) async throws
     func acquireNewSessionRouteLease() async -> OpenClawChatNewSessionRouteLease?
@@ -965,6 +992,9 @@ public protocol OpenClawChatTransport: Sendable {
         artifactId: String,
         kind: OpenClawChatMediaKind,
         playback: OpenClawChatPlaybackMode?) async throws -> OpenClawChatLoadedMedia?
+
+    /// A bounded transcript preview. Never fall back to the original for this request.
+    func loadImageThumbnail(sessionKey: String, artifactId: String) async throws -> OpenClawChatMediaData?
 
     func loadSourceContext() async -> OpenClawChatSourceContext?
     func loadSourceFavicon(host: String) async -> Data?
@@ -1035,6 +1065,16 @@ extension OpenClawChatTransport {
     }
 
     public func acquireReactionsRouteLease() async -> OpenClawChatReactionsRouteLease? {
+        nil
+    }
+
+    public func acquireCollaborationRouteLease() async -> OpenClawChatCollaborationRouteLease? {
+        nil
+    }
+
+    public func setViewedSession(_: OpenClawChatSessionTarget?, owner _: UUID) async {}
+
+    public func loadImageThumbnail(sessionKey _: String, artifactId _: String) async throws -> OpenClawChatMediaData? {
         nil
     }
 
@@ -1237,6 +1277,10 @@ extension OpenClawChatTransport {
         archived _: Bool) async throws -> OpenClawChatSessionsListResponse
     {
         throw Self.unsupportedOperation("sessions.list not supported by this transport")
+    }
+
+    public func watchSessionPullRequests(sessionKeys _: [String]) async throws -> Bool? {
+        nil
     }
 
     public func listChildSessions(parentKey _: String) async throws -> OpenClawChatChildSessionsResult {

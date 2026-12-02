@@ -9,7 +9,7 @@ import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
-import { chatAbortMarkerTimestampMs } from "../server-chat-state.js";
+import { chatAbortMarkerTimestampMs, chatAbortPendingInputEndCause } from "../server-chat-state.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { tryResolveSessionCompatibilityOwnerAgentId } from "../session-request-agent.js";
 import {
@@ -18,11 +18,7 @@ import {
   resolveChatAbortRequester,
 } from "./chat-abort-authorization.js";
 import { descendantAbortError } from "./chat-abort-descendants.js";
-import { abortChatRunsForSessionKeyWithPartials } from "./chat-abort-runtime.js";
-import {
-  abortedPartialPersistenceError,
-  withAbortedPartialPersistenceWarning,
-} from "./chat-aborted-partial.js";
+import type { ChatSessionAbortResult } from "./chat-abort-runtime.types.js";
 import {
   respondChatSendAdmissionError,
   respondChatSessionRoutingChanged,
@@ -43,7 +39,14 @@ type ChatSendRetryParams = Pick<
 > & {
   request: Pick<
     ChatSendPreAdmissionParams["request"],
-    "goalOperation" | "requestIdentity" | "rawMessage" | "mentions" | "workContext" | "appContext"
+    | "goalOperation"
+    | "requestIdentity"
+    | "rawMessage"
+    | "mentions"
+    | "workContext"
+    | "appContext"
+    | "activeSteer"
+    | "p"
   >;
   session: Pick<
     ChatSendPreAdmissionParams["session"],
@@ -98,6 +101,7 @@ export function resolveChatSendRequestConflict(
     return undefined;
   }
   if (
+    !request.activeSteer &&
     comparison &&
     !comparison.submitted &&
     request.requestIdentity !== undefined &&
@@ -106,7 +110,9 @@ export function resolveChatSendRequestConflict(
     return undefined;
   }
   const mismatch = compareChatSendSubmittedInput(request, session, comparison);
-  return mismatch ? chatSendRequestConflictError(mismatch === "unverifiable") : undefined;
+  return mismatch
+    ? chatSendRequestConflictError(mismatch === "unverifiable", request.activeSteer !== undefined)
+    : undefined;
 }
 
 export function prepareChatSendRetryComparison(
@@ -120,7 +126,7 @@ export function prepareChatSendRetryComparison(
     if (!isSessionTranscriptProjectionUnavailableError(error)) {
       throw error;
     }
-    return readChatSendRetryComparison(params.session);
+    return readChatSendRetryComparison(params.session, params.request.activeSteer !== undefined);
   }
 }
 
@@ -149,7 +155,9 @@ async function respondPreparedChatSendRetry(
   try {
     const pending =
       prepareChatSendRetryComparison(params) ??
-      (readRecordedInput ? readChatSendRetryComparison(params.session) : undefined);
+      (readRecordedInput
+        ? readChatSendRetryComparison(params.session, params.request.activeSteer !== undefined)
+        : undefined);
     const comparison = pending ? await pending : undefined;
     return await consumeChatSendCurrent(params, () => respondChatSendRetry(params, comparison));
   } catch (error) {
@@ -174,8 +182,33 @@ export function respondChatSendRetry(
     respond(false, undefined, conflict);
     return true;
   }
-  if (comparison?.state === "cancelled") {
-    const endCause = comparison.endCause ?? "unknown (legacy cancellation)";
+  // A staged active-only input is never re-admitted, even after restart or a lost native reply.
+  if (params.request.activeSteer && comparison?.submitted) {
+    const receipt = comparison.completion?.activeSteer;
+    const live = getRpcSourceForGateway(clientRunId, context.resolveGatewayContext);
+    respond(
+      true,
+      {
+        inputId: clientRunId,
+        runId: params.request.activeSteer.runId,
+        status: receipt?.status ?? (live ? "in_flight" : "indeterminate"),
+        ...(receipt?.reason ? { reason: receipt.reason } : {}),
+        ...(comparison.messageSeq ? { messageSeq: comparison.messageSeq } : {}),
+        receiptPersisted: receipt !== undefined,
+      },
+      undefined,
+      { cached: true, runId: clientRunId },
+    );
+    return true;
+  }
+  const abortMarker = context.chatRunState.runs.get(clientRunId)?.abortMarker;
+  const endCause =
+    comparison?.state === "cancelled"
+      ? (comparison.endCause ?? "unknown (legacy cancellation)")
+      : comparison?.source === "transcript"
+        ? undefined
+        : chatAbortPendingInputEndCause(abortMarker, session);
+  if (endCause) {
     respond(
       false,
       undefined,
@@ -194,7 +227,6 @@ export function respondChatSendRetry(
     respond(cached.ok, cached.payload, cached.error, { cached: true });
     return true;
   }
-  const abortMarker = context.chatRunState.runs.get(clientRunId)?.abortMarker;
   if (abortMarker !== undefined && comparison?.state !== "queued") {
     const abortedAt = chatAbortMarkerTimestampMs(abortMarker);
     const payload = buildAbortedChatSendPayload({ runId: clientRunId, endedAt: abortedAt });
@@ -227,6 +259,8 @@ export function respondChatSendRetry(
       errorShape(ErrorCodes.UNAVAILABLE, "Chat input is being admitted; retry the same request.", {
         retryable: true,
       }),
+      // Log-only metadata: ties this refusal to its session in the Gateway log.
+      { sessionKey: session.sessionKey },
     );
     return true;
   }
@@ -348,7 +382,12 @@ export async function runChatSendPreAdmission(
   }
 
   if (stopCommand) {
-    const stopRequester = resolveChatAbortRequester(client);
+    // Same requester as chat.abort, so the person who started a turn may stop it with /stop.
+    const stopRequester = resolveChatAbortRequester(
+      client,
+      params.sessionMutationAuthorization,
+      params.sessionMutationAuthorization?.assertCurrent,
+    );
 
     const stopStorePath = session.readSource?.path ?? storePath;
     const guard: { failure?: { error: unknown } } = {};
@@ -363,8 +402,10 @@ export async function runChatSendPreAdmission(
         throw error;
       }
     };
-    let res: Awaited<ReturnType<typeof abortChatRunsForSessionKeyWithPartials>>;
+    let res: ChatSessionAbortResult;
     try {
+      // Load before the retry and routing checks so cancellation uses their current decision.
+      const { abortChatRunsForSessionKeyWithPartials } = await import("./chat-abort-runtime.js");
       if (await respondPreparedChatSendRetry(params, true)) {
         return false;
       }
@@ -380,6 +421,7 @@ export async function runChatSendPreAdmission(
         sessionKeyAliases: sessionKey === rawSessionKey ? undefined : [rawSessionKey],
         agentId: selectedAgent.agentId,
         sessionId: entry?.sessionId,
+        requiredSessionId: request.targetPrecondition?.requiredSessionId,
         session: {
           ok: true,
           value: {
@@ -391,8 +433,8 @@ export async function runChatSendPreAdmission(
           },
         },
         defaultAgentId: tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey),
-        abortOrigin: "stop-command",
         stopReason: "stop",
+        diagnosticReason: "stop",
         requester: stopRequester,
         stopSource: "channel-user",
         // The controller keeps the selected store locator; persistence uses its physical DB.
@@ -417,15 +459,11 @@ export async function runChatSendPreAdmission(
         // A Gateway chat.send "/stop" is an explicit user Stop.
         announceRunStopped: true,
       });
-      try {
-        // Descendant cancellation can aggregate a later authority failure.
-        assertCurrent();
-      } catch (error) {
-        throw abortedPartialPersistenceError(error, res.warning);
-      }
+      // Descendant cancellation can aggregate a later authority failure.
+      assertCurrent();
     } catch (error) {
       const admissionError = guard.failure ? guard.failure.error : error;
-      // Settlement retains the warning-bearing persistence failure as its cause.
+      // Settlement retains the persistence failure as its cause.
       const reportedError =
         guard.failure && error instanceof AggregateError && error.cause instanceof Error
           ? error.cause
@@ -440,7 +478,7 @@ export async function runChatSendPreAdmission(
             });
       }
       respondChatSendAdmissionError(admissionError, (ok, payload, failure) => {
-        // Classify the original admission error without discarding an attached save warning.
+        // Classify the original admission error without discarding an attached cause.
         respond(
           ok,
           payload,
@@ -455,14 +493,13 @@ export async function runChatSendPreAdmission(
       ? errorShape(ErrorCodes.INVALID_REQUEST, "unauthorized")
       : (res.error ?? descendantAbortError(res.descendants, "Session"));
     if (error) {
-      respond(false, undefined, withAbortedPartialPersistenceWarning(error, res.warning));
+      respond(false, undefined, error);
       return false;
     }
     respond(true, {
       ok: true,
       aborted: res.aborted,
       runIds: res.runIds,
-      ...(res.warning ? { warning: res.warning } : {}),
     });
     return false;
   }

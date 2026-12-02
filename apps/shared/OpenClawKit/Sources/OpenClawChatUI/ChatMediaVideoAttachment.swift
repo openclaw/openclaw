@@ -169,11 +169,15 @@ final class ChatMediaVideoPlayer: ChatMediaPlayer {
     @ObservationIgnored private let playbackAllowed: @MainActor @Sendable () -> Bool
     @ObservationIgnored private let title: String
     @ObservationIgnored private let temporaryFileURL: URL?
-    @ObservationIgnored private var statusTask: Task<Void, Never>?
+    @ObservationIgnored private var timeObserver: Any?
+    @ObservationIgnored private var playerStatusObservation: NSKeyValueObservation?
+    @ObservationIgnored private var itemStatusObservation: NSKeyValueObservation?
+    @ObservationIgnored private var playbackStatusObservation: NSKeyValueObservation?
+    @ObservationIgnored private var endObserver: (any NSObjectProtocol)?
     @ObservationIgnored private var rateObserver: (any NSObjectProtocol)?
     @ObservationIgnored private let playbackCoordinator: ChatMediaPlaybackCoordinator
 
-    init(
+    convenience init(
         loaded: OpenClawChatLoadedMedia,
         title: String,
         playbackAllowed: @escaping @MainActor @Sendable () -> Bool,
@@ -195,7 +199,22 @@ final class ChatMediaVideoPlayer: ChatMediaPlayer {
         case .preparing:
             throw ChatMediaVideoError.playbackStillPreparing
         }
-        self.player = AVPlayer(url: playbackURL)
+        self.init(
+            url: playbackURL,
+            title: title,
+            playbackAllowed: playbackAllowed,
+            temporaryFileURL: temporaryFileURL,
+            playbackCoordinator: playbackCoordinator)
+    }
+
+    init(
+        url: URL,
+        title: String,
+        playbackAllowed: @escaping @MainActor @Sendable () -> Bool,
+        temporaryFileURL: URL? = nil,
+        playbackCoordinator: ChatMediaPlaybackCoordinator = .shared)
+    {
+        self.player = AVPlayer(url: url)
         self.title = title
         self.playbackAllowed = playbackAllowed
         self.temporaryFileURL = temporaryFileURL
@@ -203,6 +222,8 @@ final class ChatMediaVideoPlayer: ChatMediaPlayer {
         self.observePlaybackActions()
         self.startStatusUpdates()
     }
+
+    isolated deinit { self.stopStatusUpdates() }
 
     func play() {
         guard self.playbackAllowed() else {
@@ -239,8 +260,7 @@ final class ChatMediaVideoPlayer: ChatMediaPlayer {
             NotificationCenter.default.removeObserver(rateObserver)
             self.rateObserver = nil
         }
-        self.statusTask?.cancel()
-        self.statusTask = nil
+        self.stopStatusUpdates()
         self.player.pause()
         self.player.replaceCurrentItem(with: nil)
         self.isPlaying = false
@@ -276,40 +296,82 @@ final class ChatMediaVideoPlayer: ChatMediaPlayer {
     }
 
     private func startStatusUpdates() {
-        self.statusTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(200))
-                guard let self, !Task.isCancelled else { return }
-                if self.player.error != nil || self.player.currentItem?.status == .failed {
-                    self.fail()
-                    return
-                }
-                let playing = self.player.timeControlStatus == .playing
-                let ownsPlayback = self.playbackCoordinator.isActive(self)
-                if playing || ownsPlayback, !self.playbackAllowed() {
-                    self.player.pause()
-                    self.isPlaybackBlocked = true
-                    self.isPlaying = false
-                    self.playbackCoordinator.release(self)
-                    continue
-                }
-                if playing, !ownsPlayback {
-                    guard self.playbackAllowed() else {
-                        self.player.pause()
-                        self.isPlaybackBlocked = true
-                        self.isPlaying = false
-                        continue
-                    }
-                    self.isPlaybackBlocked = false
-                    self.playbackCoordinator.activate(self)
-                } else if !playing, self.isPlaying {
-                    if self.rewindIfFinished() {
-                        self.playbackCoordinator.release(self)
-                    }
-                }
-                self.isPlaying = playing
-                self.playbackCoordinator.updateNowPlaying(self)
+        // AVPlayer reports starts, stops and seeks as well as elapsed media time.
+        // A visible paused frame does not need a wall-clock timer.
+        self.timeObserver = self.player.addPeriodicTimeObserver(
+            forInterval: CMTime(value: 1, timescale: 5), queue: .main)
+        { [weak self] _ in
+            MainActor.assumeIsolated { self?.updatePlaybackStatus() }
+        }
+        self.itemStatusObservation = self.player.currentItem?.observe(
+            \.status, options: [.initial, .new])
+        { @Sendable [weak self] item, _ in
+            guard item.status == .failed else { return }
+            Task { @MainActor in
+                if let self, self.player.currentItem?.status == .failed { self.fail() }
             }
+        }
+        self.playerStatusObservation = self.player.observe(
+            \.status, options: [.initial, .new])
+        { @Sendable [weak self] player, _ in
+            guard player.status == .failed else { return }
+            Task { @MainActor in
+                if let self, self.player.currentItem != nil { self.fail() }
+            }
+        }
+        self.playbackStatusObservation = self.player.observe(\.timeControlStatus) { @Sendable [weak self] _, _ in
+            Task { @MainActor in self?.updatePlaybackStatus() }
+        }
+        self.endObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification, object: self.player.currentItem, queue: .main)
+        { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.timeObserver != nil, self.rewindIfFinished() else { return }
+                self.isPlaying = false
+                self.playbackCoordinator.release(self)
+            }
+        }
+        self.observePlaybackPermission()
+    }
+
+    private func observePlaybackPermission() {
+        guard self.timeObserver != nil else { return }
+        let allowed = withObservationTracking { self.playbackAllowed() } onChange: { [weak self] in
+            Task { @MainActor in self?.observePlaybackPermission() }
+        }
+        if !allowed { self.updatePlaybackStatus() }
+    }
+
+    private func updatePlaybackStatus() {
+        guard self.timeObserver != nil, !self.isUnavailable else { return }
+        let playing = self.player.timeControlStatus == .playing
+        let ownsPlayback = self.playbackCoordinator.isActive(self)
+        if playing || ownsPlayback, !self.playbackAllowed() {
+            self.player.pause()
+            self.isPlaybackBlocked = true
+            self.isPlaying = false
+            self.playbackCoordinator.release(self)
+            return
+        }
+        if playing, !ownsPlayback {
+            self.isPlaybackBlocked = false
+            self.playbackCoordinator.activate(self)
+        }
+        self.isPlaying = playing
+        self.playbackCoordinator.updateNowPlaying(self)
+    }
+
+    private func stopStatusUpdates() {
+        if let timeObserver {
+            self.player.removeTimeObserver(timeObserver)
+            self.timeObserver = nil
+        }
+        self.playerStatusObservation = nil
+        self.itemStatusObservation = nil
+        self.playbackStatusObservation = nil
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
         }
     }
 
@@ -326,8 +388,7 @@ final class ChatMediaVideoPlayer: ChatMediaPlayer {
     }
 
     private func fail() {
-        self.statusTask?.cancel()
-        self.statusTask = nil
+        self.stopStatusUpdates()
         self.player.pause()
         self.isPlaying = false
         self.isUnavailable = true

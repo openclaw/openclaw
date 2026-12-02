@@ -138,6 +138,41 @@ it("hides only the authenticated viewer's complete self-only desktop People sect
   await waitForSolid(() => expect(section()).not.toBeNull());
   publish({ ...gateway.snapshot, selfUser: undefined });
   await waitForSolid(() => expect(section()).not.toBeNull());
+  // The pane projects its account-scoped display profile while hello is pending. A
+  // solitary matching profile still isn't proof that the previous People list settled.
+  await updateDetails(element, { sessionFactsReady: false, userId: self.identity.id });
+  expect(section()).not.toBeNull();
+  await updateDetails(element, {
+    cachedDetails: {
+      locale: "en",
+      selfOnlyPeople: true,
+      session: { createdActor: actor, participantCount: 0 },
+    },
+  });
+  expect(section()).toBeNull();
+  await select({ ...onlySelf, participantCount: 2 }, true);
+  await select({ ...onlySelf, createdActor: { type: "human", id: "untyped" } }, true);
+  await select({ ...onlySelf, participants: [other] }, true);
+  await select(onlySelf, false);
+  const sharing: NonNullable<ChatDetailsProps["sharing"]> = {
+    loading: false,
+    result: {
+      sessionKey: "agent:main:details",
+      members: [{ identityId: "silent", addedAt: 1 }],
+      identities: [{ type: "human", id: "silent" }],
+      role: "owner",
+      allowedVisibilities: ["shared"],
+    },
+  };
+  await updateDetails(element, { sharing });
+  expect(section()).not.toBeNull();
+  await updateDetails(element, { sharing: { ...sharing, sessionId: "previous-session" } });
+  expect(section()).toBeNull();
+  await updateDetails(element, { userId: other.identity.id });
+  expect(section()).not.toBeNull();
+  await updateDetails(element, { userId: self.identity.id });
+  publish({ ...gateway.snapshot, selfUser: null });
+  await waitForSolid(() => expect(section()).not.toBeNull());
 });
 it("omits empty linked-work disclosures and opens arriving pull requests", async () => {
   const element = await mount();
@@ -896,4 +931,68 @@ it("reloads missing branchless facts even when Environment was collapsed", async
   setUncommitted(result);
   await waitForSolid(() => expect(stop).toHaveBeenCalledOnce());
   expect(view.container.querySelector('[data-details-group="environment"]')).not.toBeNull();
+});
+
+it("shows two members who have never sent, dedupes contributors, and removes revoked membership immediately", async () => {
+  const owner = {
+    type: "human",
+    id: "owner",
+    identity: { type: "profile", id: "owner" },
+    label: "Owner Person",
+  } as const;
+  const member = (id: string) => ({
+    type: "human" as const,
+    id,
+    identity: { type: "profile" as const, id },
+    label: id,
+  });
+  const sharing = {
+    sessionKey: "agent:main:details",
+    role: "owner" as const,
+    allowedVisibilities: [],
+    members: ["speaker", "Silent One", "Silent Two"].map((identityId) => ({
+      identityId,
+      addedAt: 1,
+    })),
+    identities: [member("speaker"), member("Silent One"), member("Silent Two")],
+  };
+  const element = await mount({
+    selectedSession: {
+      key: sharing.sessionKey,
+      kind: "direct",
+      owner: { actor: owner },
+      createdActor: owner,
+      participants: [member("speaker")],
+      participantCount: 1,
+    },
+    sharing: { loading: false, result: sharing },
+    desktopPresentation: {
+      peopleLabel: "People",
+      outputsLabel: "Outputs",
+      subagentsWorkingLabel: "Working",
+    },
+    desktopDisclosures: { expanded: { people: true }, onExpandedChange() {} },
+  });
+  element.desktop = true;
+  await updateDetails(element);
+  await vi.dynamicImportSettled();
+  await waitForSolid(() =>
+    expect(element.querySelectorAll(".chat-details-people__row")).toHaveLength(4),
+  );
+  expect(element.querySelector(".chat-details-people")?.textContent).toContain("Silent One");
+  expect(element.querySelector(".chat-details-people")?.textContent).toContain("Silent Two");
+  expect(element.querySelector(".chat-details-people")?.textContent).not.toContain("Can send");
+  await updateDetails(element, {
+    sharing: {
+      loading: false,
+      result: {
+        ...sharing,
+        members: sharing.members.filter(({ identityId }) => identityId !== "Silent Two"),
+      },
+    },
+  });
+  await waitForSolid(() =>
+    expect(element.querySelectorAll(".chat-details-people__row")).toHaveLength(3),
+  );
+  expect(element.querySelector(".chat-details-people")?.textContent).not.toContain("Silent Two");
 });

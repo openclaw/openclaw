@@ -1,12 +1,27 @@
 /* @vitest-environment jsdom */
 
 import { expect, it, vi } from "vitest";
+import { loadChatHistory } from "./chat-history.ts";
 import {
   createNativeShowEarlierPane,
   nativeHistoryMessage,
   nativeHistorySeq,
 } from "./chat-pane-history.test-support.ts";
-import { handleChatInputHistoryKey } from "./input-history.ts";
+import { handleChatInputHistoryKey, type ChatInputHistoryKeyInput } from "./input-history.ts";
+
+function keyInput(key: ChatInputHistoryKeyInput["key"], caret = 0): ChatInputHistoryKeyInput {
+  return {
+    key,
+    selectionStart: caret,
+    selectionEnd: caret,
+    altKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    isComposing: false,
+    keyCode: 0,
+  };
+}
 
 it("bounds recall by users and refreshes only after leaving a round", async () => {
   const seqs = Array.from({ length: 204 }, (_, i) => i + 1);
@@ -19,18 +34,8 @@ it("bounds recall by users and refreshes only after leaving a round", async () =
   const { pane, state } = createNativeShowEarlierPane(request, 203);
   state.currentSessionId = "session-id";
   state.chatMessage = "Draft to retain";
-  const press = (key: "ArrowUp" | "ArrowDown", caret = 0) =>
-    handleChatInputHistoryKey(state, {
-      key,
-      selectionStart: caret,
-      selectionEnd: caret,
-      altKey: false,
-      ctrlKey: false,
-      metaKey: false,
-      shiftKey: false,
-      isComposing: false,
-      keyCode: 0,
-    });
+  const press = (key: ChatInputHistoryKeyInput["key"], caret = 0) =>
+    handleChatInputHistoryKey(state, keyInput(key, caret));
 
   expect(press("ArrowUp").handled).toBe(true);
   expect(state.chatMessage).toBe("message 203");
@@ -59,4 +64,33 @@ it("bounds recall by users and refreshes only after leaving a round", async () =
     expect(press("ArrowDown", state.chatMessage.length).handled).toBe(true);
   }
   expect(state.chatMessage).toBe("Draft to retain");
+});
+
+it("restores the draft after a same-session refresh but not a transcript replacement", async () => {
+  const earlier = nativeHistoryMessage(1);
+  const incoming = nativeHistoryMessage(3);
+  const page = (sessionId: string, messages: (typeof earlier)[]) => ({
+    sessionInfo: { key: "agent:main:current", kind: "direct", sessionId, updatedAt: 1 },
+    messages,
+  });
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(page("original", [earlier]))
+    .mockResolvedValueOnce(page("original", [earlier, incoming]))
+    .mockResolvedValueOnce(page("replacement", []));
+  const { state } = createNativeShowEarlierPane(request);
+  const refresh = () => loadChatHistory(state, { deferBranches: true });
+  const press = (key: ChatInputHistoryKeyInput["key"]) =>
+    handleChatInputHistoryKey(state, keyInput(key));
+  await refresh();
+  state.chatMessage = "Keep my unsent draft";
+  press("ArrowUp");
+  expect(state.chatMessage).toBe("message 1");
+  await refresh();
+  press("ArrowDown");
+  expect(state.chatMessage).toBe("Keep my unsent draft");
+  press("ArrowUp");
+  expect(state.chatMessage).toBe("message 3");
+  await refresh();
+  expect(press("ArrowDown").handled).toBe(false);
 });

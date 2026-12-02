@@ -1,7 +1,10 @@
 import fs from "node:fs/promises";
+import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
-import { list as listTar } from "tar";
+import { list as listTar } from "tar/raw";
 import { listDirectoryTreeStrict } from "../../src/infra/directory-walk.ts";
+import { resolveNpmRunner } from "../npm-runner.mts";
 import { collectNpmPackInventory } from "./npm-pack-inventory.mts";
 import { listBundleDependencies } from "./package-bundle-dependencies.mts";
 import {
@@ -10,9 +13,63 @@ import {
   installedPackagePath,
   validateBundledPackageName,
 } from "./package-installed-dependencies.mts";
+import { DEFAULT_PACKAGE_PACK_TIMEOUT_MS } from "./packed-openclaw-tarballs.mts";
 import { isRecord } from "./record-shared.mjs";
 
 const PNPM_STORE = "node_modules/.pnpm";
+
+// npm's asynchronous tar writer can stall on hardlinks in a warm pnpm install.
+// Keep the source install intact and let npm pack a private copy of its publishable files.
+export async function withNpmPackSource<T>(
+  sourceDir: string,
+  pack: (directory: string) => Promise<T> | T,
+  {
+    timeoutMs = DEFAULT_PACKAGE_PACK_TIMEOUT_MS,
+    bundleOwners,
+  }: { timeoutMs?: number; bundleOwners?: ReadonlyMap<string, string> } = {},
+): Promise<T> {
+  const manifest: unknown = JSON.parse(
+    await fs.readFile(path.join(sourceDir, "package.json"), "utf8"),
+  );
+  if (listBundleDependencies(manifest).length === 0) {
+    return pack(sourceDir);
+  }
+
+  const require = createRequire(import.meta.url);
+  const npmRequire = createRequire(
+    resolveNpmRunner().packageJsonPath ?? require.resolve("npm/package.json"),
+  );
+  const Arborist: new (options: { path: string }) => { loadActual(): Promise<unknown> } =
+    npmRequire("@npmcli/arborist");
+  const packlist: (tree: unknown) => Promise<string[]> = npmRequire("npm-packlist");
+  const files = await packlist(await new Arborist({ path: sourceDir }).loadActual());
+  let hasHardlinkedBundle = false;
+  for (const file of files) {
+    if (file.startsWith("node_modules/") && (await fs.stat(path.join(sourceDir, file))).nlink > 1) {
+      hasHardlinkedBundle = true;
+      break;
+    }
+  }
+  if (!hasHardlinkedBundle) {
+    return pack(sourceDir);
+  }
+
+  const stage = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-npm-pack-"));
+  try {
+    for (const file of files) {
+      if (path.isAbsolute(file) || file.split(/[\\/]/u).includes("..")) {
+        throw new Error(`npm pack entry is outside the package: ${file}`);
+      }
+      const destination = path.join(stage, file);
+      await fs.mkdir(path.dirname(destination), { recursive: true });
+      await fs.copyFile(path.join(sourceDir, file), destination, fs.constants.COPYFILE_FICLONE);
+    }
+    await materializeMissingBundledDependencies(sourceDir, stage, timeoutMs, bundleOwners);
+    return await pack(stage);
+  } finally {
+    await fs.rm(stage, { recursive: true, force: true });
+  }
+}
 
 export async function hasMissingBundledDependencies(tarballPath: string): Promise<boolean> {
   const entries = new Set<string>();

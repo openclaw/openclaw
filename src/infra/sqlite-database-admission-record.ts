@@ -10,28 +10,27 @@ import {
 } from "./sqlite-database-admission-delta.js";
 import { SQLITE_DATABASE_ADMISSIONS_KEY } from "./sqlite-database-admission-key.js";
 import {
+  advanceSqliteDatabaseGeneration,
+  readSqliteDatabaseGeneration,
+  SqliteDatabaseGenerationSlot,
+  SQLITE_DATABASE_GENERATION_LENGTH,
+} from "./sqlite-database-generation.js";
+import {
   isSoleDatabaseFileDescriptor,
   readDatabaseIdentityBirthtime,
   normalizeDatabasePath,
   type DatabaseFileIdentity,
 } from "./sqlite-worker-identity.js";
 
+export {
+  advanceSqliteDatabaseGeneration,
+  readSqliteDatabaseGeneration,
+  SqliteDatabaseGenerationSlot,
+};
+
 export function readSqliteDatabaseAdmissionIdentity(file: BigIntStats): string {
   return `${file.dev}:${file.ino}:${readDatabaseIdentityBirthtime(file)}`;
 }
-
-export const SqliteDatabaseGenerationSlot = {
-  schemaRevision: 0,
-  factRevision: 1,
-  publicationRevision: 2,
-  retired: 3,
-  writeRevision: 4,
-  hostRevision: 5,
-  unscopedWriteRevision: 6,
-  writeScopeRevision: 7,
-  sealPresent: 8,
-} as const;
-const SQLITE_DATABASE_GENERATION_LENGTH = Object.keys(SqliteDatabaseGenerationSlot).length;
 
 const decodedValue = Symbol.for("openclaw.sqliteDatabaseAdmission.decodedValue");
 
@@ -210,18 +209,6 @@ export function readSqliteDatabaseFactRevision(
   return readSqliteDatabaseGeneration(record, schemaDependent ? "schemaRevision" : "factRevision");
 }
 
-export function readSqliteDatabaseGeneration(
-  record: Pick<Admission, "generation">,
-  slot: keyof typeof SqliteDatabaseGenerationSlot,
-): number {
-  return Atomics.load(new Int32Array(record.generation), SqliteDatabaseGenerationSlot[slot]);
-}
-export function advanceSqliteDatabaseGeneration(
-  record: Admission,
-  slot: keyof typeof SqliteDatabaseGenerationSlot,
-): number {
-  return Atomics.add(new Int32Array(record.generation), SqliteDatabaseGenerationSlot[slot], 1);
-}
 export function publishSqliteDatabaseFact(
   record: Admission,
   key: Pick<
@@ -343,6 +330,7 @@ export function createSqliteDatabaseAdmissionCursor(): SqliteDatabaseAdmissionCu
 
 export type SqliteDatabaseDescriptorCustody = Pick<Admission, "descriptor" | "facts"> & {
   file: BigIntStats;
+  location: string;
 };
 
 export class SqliteDatabaseAdmissionRegistry {
@@ -463,14 +451,14 @@ export class SqliteDatabaseAdmissionRegistry {
   }
 
   /** Physical custody survives a cancelled caller without publishing native authority. */
-  retainDescriptorCustody(descriptor: number, opened: BigIntStats): void {
+  retainDescriptorCustody(location: string, descriptor: number, opened: BigIntStats): void {
     const identity = readSqliteDatabaseAdmissionIdentity(opened);
     const existing = this.descriptors.get(identity);
     if (existing && existing.descriptor !== descriptor) {
       throw new Error("SQLite descriptor custody changed during admission");
     }
     if (!existing) {
-      this.descriptors.set(identity, { descriptor, file: opened, facts: new Map() });
+      this.descriptors.set(identity, { location, descriptor, file: opened, facts: new Map() });
     }
   }
 
@@ -503,7 +491,8 @@ export class SqliteDatabaseAdmissionRegistry {
     const custody =
       retained?.descriptor === descriptor
         ? retained
-        : { descriptor, file: opened, facts: new Map<string, AdmissionFact>() };
+        : { location, descriptor, file: opened, facts: new Map<string, AdmissionFact>() };
+    custody.location = location;
     custody.file = opened;
     custody.facts = new Map();
     this.descriptors.set(record.identity, custody);
