@@ -141,6 +141,9 @@ it("defers idle checkouts until their repository returns", async () => {
     repoFingerprint: fingerprint,
   });
   const retained = records.map((record) => getRegistryWorktree(env, record.id));
+  const readCheckoutFiles = () =>
+    Promise.all(records.map((record) => fs.readFile(path.join(record.path, "README.md"))));
+  const originalFiles = await readCheckoutFiles();
   const { output, run } = cli();
   const unavailable = `${repo}-unavailable`;
   await fs.rename(repo, unavailable);
@@ -157,9 +160,7 @@ it("defers idle checkouts until their repository returns", async () => {
     });
     expect(code).toBe(0);
     expect(records.map((record) => getRegistryWorktree(env, record.id))).toEqual(retained);
-    for (const record of records) {
-      expect(await fs.readFile(path.join(record.path, "README.md"), "utf8")).toBe("base\n");
-    }
+    expect(await readCheckoutFiles()).toEqual(originalFiles);
   } finally {
     await fs.rename(unavailable, repo);
   }
