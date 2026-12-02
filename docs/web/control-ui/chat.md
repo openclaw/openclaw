@@ -643,7 +643,7 @@ Select **+** beside the chat composer to open attachments and session capabiliti
 - **Web search** enables or disables managed web search plus native OpenAI and Codex search for this session.
 - **Plugins → Manage plugins** opens the Plugins page.
 
-These controls are sparse session overrides, like the model and thinking settings in the chat header. A capability with no override inherits the current agent or global configuration, and OpenClaw applies the resolved values when the next run materializes its tools and skills. When overrides are set, open **+** and select **Reset** at the bottom of the menu to clear all capability overrides for this session and return to inherited settings.
+These controls are sparse session overrides, like the model and thinking settings in the chat header. A capability with no override inherits the current agent or global configuration, and OpenClaw applies the resolved values when the next run materializes its tools and skills. When you customize a tool setting, open **+ → Tools for this session** to see your saved choices. Select **Restore tool defaults** to clear them all for this session.
 
 When `tools.web.search.enabled` is `false`, **Web search** stays off in Chat and New session. The disabled control explains the global setting. If a session has an older enable override, selecting the control clears that override while search stays off. An explicit session disable remains saved.
 
@@ -959,6 +959,9 @@ group-targeted New session remains immediate.
 
 Panes share outbox recovery for the same conversation. Activity in another
 conversation does not restart that recovery; reconnecting checks every saved outbox.
+In **Inbox → System**, an outbox item shows the conversation title when
+available or **Conversation** otherwise. Select **Review** to open that
+conversation without sending or discarding the message.
 Messages refused while an agent prepares after a Gateway restart stay queued and
 retry automatically, including after the five-minute request deadline. Retries
 keep the original conversation and message identity. Remove the queued message
@@ -1029,7 +1032,7 @@ Other chat error banners, including cloud runner startup failures, show short me
 
 When an active run compacts the conversation while your next message is being prepared, OpenClaw follows the verified continuation automatically, even if the earlier run finishes before preparation does. This keeps the original message and send identity without displaying a retry error.
 
-When a reply fails and its thread notice is unavailable, the card above the composer shows the redacted error on one line, cut off with an ellipsis when it does not fit. It has no details or expansion control. **Refresh** reloads the conversation without resending a message or replacing your draft; **X** dismisses the card. Sign-in failures offer **Open Models**, and busy-state failures offer **Check status**. Reporting a bug remains available from Help. If the conversation changes before a message can run, OpenClaw does not automatically redirect that message into a replacement conversation.
+When a reply fails and its thread notice is unavailable, the card above the composer shows the redacted error on one line, cut off with an ellipsis when it does not fit. It has no details or expansion control; **X** dismisses the card. Sign-in failures offer **Open Models**, and busy-state failures offer **Check status**. If the conversation changes before your message can run, OpenClaw does not redirect the message to a replacement conversation. Select **Refresh** to load the updated history without replacing your draft, then send the message again. Reporting a bug remains available from Help.
 
 <AccordionGroup>
   <Accordion title="Send and history semantics">

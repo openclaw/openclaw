@@ -23,8 +23,10 @@ schema admission updates that version. Missing or newer evidence leaves the
 model unset, including after a fresh install restarts. The migration notice names
 the preserved model, the previous state writer, and how to change the model.
 A read-only config gets a warning instead. `openclaw doctor --fix` keeps its wider
-rule for unstamped configs. Ordinary config saves retain their own utility-model
-separation migration; this startup rule does not change that writer behavior.
+rule for unstamped configs. Ordinary config writes neither choose a primary nor mark
+utility-model separation; they retain an existing legacy version stamp or leave an
+unstamped config unstamped until a primary is configured or Doctor explicitly stamps
+its repair.
 
 After a clean pass, startup records the loaded build in shared machine state.
 Ordinary restarts of that build skip migration planning. If a migration throws,

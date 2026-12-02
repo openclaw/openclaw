@@ -343,9 +343,7 @@ export const LeanReceipt = Type.Object(
     id: text(96),
     revision: Type.Integer(),
     hash: text(64),
-    state: Type.Optional(
-      Type.Union([Type.Literal("accepted"), Type.Literal("conflict"), Type.Literal("rejected")]),
-    ),
+    state: Type.Optional(Receipt.properties.state),
     message: Type.Optional(text(1000)),
     items: Type.Optional(
       Type.Array(
@@ -379,15 +377,17 @@ export const LeanReceipt = Type.Object(
   {
     additionalProperties: false,
     description:
-      "Agent write receipt: id, new revision and full hash, ontologyFingerprint for the next write, state and message only when not published, other changed items, impact and page budget when present. knowledge_mutation returns the complete receipt.",
+      "Agent write receipt with the record ID, revision, hash and ontology fingerprint. Receipt-only, no-change and unsettled outcomes include state and guidance. A published no-change receipt has empty id and hash and revision zero. knowledge_mutation returns the complete receipt.",
   },
 );
 export type LeanReceipt = Static<typeof LeanReceipt>;
 
 export const LeanRememberOutput = Type.Object(
   {
+    error: Type.Optional(text(2000)),
     items: Type.Array(RememberResult, { maxItems: 20 }),
     receipt: Type.Union([LeanReceipt, Type.Null()]),
+    requestId: Type.Optional(Receipt.properties.requestId),
   },
   { additionalProperties: false },
 );
