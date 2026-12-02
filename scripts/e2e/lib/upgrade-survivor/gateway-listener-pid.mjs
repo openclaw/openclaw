@@ -21,25 +21,32 @@ export function gatewayListenerPid(supervisorPid, port = 18789) {
   const descendants = [supervisorPid];
   const listeners = [];
   for (const pid of descendants) {
-    const children = fs
-      .readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8")
-      .trim()
-      .split(/\s+/u)
-      .filter(Boolean)
-      .map(Number);
-    descendants.push(...children);
-    const ownsListener = fs.readdirSync(`/proc/${pid}/fd`).some((fd) => {
-      try {
-        return listeningSockets.has(fs.readlinkSync(`/proc/${pid}/fd/${fd}`));
-      } catch (error) {
-        if (error.code === "ENOENT") {
-          return false;
+    try {
+      const children = fs
+        .readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8")
+        .trim()
+        .split(/\s+/u)
+        .filter(Boolean)
+        .map(Number);
+      descendants.push(...children);
+      const ownsListener = fs.readdirSync(`/proc/${pid}/fd`).some((fd) => {
+        try {
+          return listeningSockets.has(fs.readlinkSync(`/proc/${pid}/fd/${fd}`));
+        } catch (error) {
+          if (error.code === "ENOENT" || error.code === "ESRCH") {
+            return false;
+          }
+          throw error;
         }
+      });
+      if (ownsListener) {
+        listeners.push(pid);
+      }
+    } catch (error) {
+      // Startup workers can exit while their parent's children list is being inspected.
+      if (error.code !== "ENOENT" && error.code !== "ESRCH") {
         throw error;
       }
-    });
-    if (ownsListener) {
-      listeners.push(pid);
     }
   }
   assert.equal(listeners.length, 1, "one supervised Gateway must own the listening port");
