@@ -1297,20 +1297,42 @@ assert_legacy_operator_doctor_clean() {
   openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw doctor --lint --json \
     >"$ARTIFACT_ROOT/doctor-lint.json" 2>"$ARTIFACT_ROOT/doctor-lint.err" || doctor_status=$?
   node --input-type=module - \
-    "$ARTIFACT_ROOT/doctor-lint.json" "$STATUS_JSON" "$candidate_version" "$doctor_status" <<'NODE'
+    "$ARTIFACT_ROOT/doctor-lint.json" "$STATUS_JSON" "$candidate_version" "$doctor_status" \
+    "$ARTIFACT_ROOT" "$baseline_version" <<'NODE'
 import assert from "node:assert/strict";
 import fs from "node:fs";
 const report = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const findings = report.findings;
 const doctorStatus = Number(process.argv[5]);
 assert(Array.isArray(findings), "Doctor report did not include findings");
-const exactLegacyAuthWarning = findings.length === 1 &&
-  findings[0]?.checkId === "core/doctor/browser" &&
-  findings[0]?.severity === "warning" &&
-  findings[0]?.message === "Legacy Browser Relay Authentication is enabled (browser.extensionRelay.allowLegacyAuth=true).";
+const isLegacyAuthWarning = (finding) =>
+  finding?.checkId === "core/doctor/browser" &&
+  finding?.severity === "warning" &&
+  finding?.message === "Legacy Browser Relay Authentication is enabled (browser.extensionRelay.allowLegacyAuth=true).";
+const otherFindings = findings.filter((finding) => !isLegacyAuthWarning(finding));
+let exactLegacyWarnings = findings.length === 1 && otherFindings.length === 0;
+const [dreaming] = otherFindings;
+if (process.argv[7] === "2026.12.1" && findings.length === 2 && otherFindings.length === 1 &&
+    dreaming?.checkId === "core/doctor/cron-inference-accounts" && dreaming?.severity === "warning" &&
+    dreaming?.requirement === "cron-inference-account") {
+  // Only accept the same ownerless Dreaming job already present in the released baseline.
+  const readJobs = (stage) => JSON.parse(fs.readFileSync(
+    `${process.argv[6]}/legacy-operator-${stage}-cron.out`, "utf8",
+  )).jobs;
+  const isOwnerlessDreamingJob = (job) => job.name === "Memory Dreaming Promotion" &&
+    job.agentId === null && job.effectiveAgentId === null;
+  const candidateJobs = readJobs("candidate");
+  exactLegacyWarnings = readJobs("baseline").some((job) => {
+    if (!isOwnerlessDreamingJob(job) ||
+        !candidateJobs.some((candidate) => candidate.id === job.id && isOwnerlessDreamingJob(candidate))) {
+      return false;
+    }
+    return dreaming.message === `Automation Memory Dreaming Promotion (${job.id}): inference account was not migrated: Select the job's execution agent before adopting an inference account. Inspect available accounts with openclaw models auth list. To choose the account, run openclaw automations edit ${job.id} --model '<provider/model>@<profileId>'.`;
+  });
+}
 assert(
   (doctorStatus === 0 && report.ok === true && findings.length === 0) ||
-    (doctorStatus === 1 && report.ok === false && exactLegacyAuthWarning),
+    (doctorStatus === 1 && report.ok === false && exactLegacyWarnings),
   "Doctor reported an unexpected exit/payload combination",
 );
 assert(report.checksRun > 0, "Doctor did not run health checks");
