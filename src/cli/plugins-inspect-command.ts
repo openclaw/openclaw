@@ -18,7 +18,7 @@ import { defaultRuntime } from "../runtime.js";
 import { displayPath, shortenHomeInString } from "../utils.js";
 import { formatMissingPluginMessage } from "./error-format.js";
 import { formatCliJsonFailure } from "./failure-output.js";
-import { formatPluginDiagnosticReport } from "./plugins-diagnostic-report.js";
+import { formatPluginDiagnosticText } from "./plugins-diagnostic-report.js";
 import { quietPluginJsonLogger } from "./plugins-json-logger.js";
 import { formatPluginBundleFormat, formatPluginStatus } from "./plugins-list-format.js";
 
@@ -45,7 +45,9 @@ function formatGlobalPluginDiagnostics(diagnostics: readonly PluginDiagnostic[])
       ({ level, message }) =>
         `${formatConsoleDiagnosticLine({
           level,
-          message: sanitizeTerminalText(shortenHomeInString(`${level.toUpperCase()}: ${message}`)),
+          message: formatPluginDiagnosticText(
+            sanitizeTerminalText(shortenHomeInString(`${level.toUpperCase()}: ${message}`)),
+          ),
         })}\n`,
     )
     .join("");
@@ -172,7 +174,11 @@ export async function runPluginsInspectCommand(
           { key: "Bundle", header: "Bundle", minWidth: 14, flex: true },
           { key: "Hooks", header: "Hooks", minWidth: 20, flex: true },
         ],
-        rows,
+        rows: rows.map((row) =>
+          Object.fromEntries(
+            Object.entries(row).map(([key, value]) => [key, formatPluginDiagnosticText(value)]),
+          ),
+        ),
       }).trimEnd();
     };
     const output = runtimeInspect
@@ -192,7 +198,7 @@ export async function runPluginsInspectCommand(
     if (opts.json) {
       defaultRuntime.writeStdout(output);
     } else {
-      defaultRuntime.log(formatPluginDiagnosticReport(output));
+      defaultRuntime.log(output);
     }
     return;
   }
@@ -432,6 +438,6 @@ export async function runPluginsInspectCommand(
   } else if (opts.json) {
     defaultRuntime.writeStdout(output);
   } else {
-    defaultRuntime.log(formatPluginDiagnosticReport(output));
+    defaultRuntime.log(formatPluginDiagnosticText(output));
   }
 }

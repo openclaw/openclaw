@@ -93,6 +93,7 @@ describe("plugins cli inspect", () => {
   it.each([false, true])("distinguishes CLI loading from Gateway state (all: %s)", async (all) => {
     const plugin = createPluginRecord({
       id: "cli-only",
+      name: "A\u2028B",
       status: "loaded",
       description: "Plugin description",
     });
@@ -106,7 +107,7 @@ describe("plugins cli inspect", () => {
     const result = JSON.parse(logs.at(-1) ?? "null");
     expect(all ? result[0] : result).toMatchObject({
       inspectionScope: "cli",
-      plugin: { status: "loaded", description: "Plugin description" },
+      plugin: { name: "A\u2028B", status: "loaded", description: "Plugin description" },
       gatewayRuntime: { state: "unloaded" },
     });
     await plugins("inspect", selector, "--runtime");
@@ -114,6 +115,13 @@ describe("plugins cli inspect", () => {
     expect(output).toContain("CLI status");
     expect(output).toContain("Gateway");
     expect(output).toContain("unloaded");
+    if (all) {
+      const lines = output.split("\n");
+      expect(output).toContain("A\\u2028B");
+      expect(lines.find((line) => line.includes("A\\u2028B"))?.length).toBe(
+        lines.find((line) => line.includes("CLI status"))?.length,
+      );
+    }
 
     query.mockRejectedValue(new Error("Gateway unavailable"));
     await plugins("inspect", selector, "--runtime", "--json");

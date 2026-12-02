@@ -1,7 +1,7 @@
 import { redactSensitiveText } from "../logging/redact.js";
 
 /** Keep report rows intact without changing a value before console redaction can match it. */
-export function formatPluginDiagnosticReport(report: string): string {
+export function formatPluginDiagnosticText(report: string): string {
   if (!/[\u2028\u2029]/u.test(report)) {
     return report;
   }
