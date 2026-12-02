@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   classifyRateLimitWindow,
+  hasLongWindowRateLimitEvidence,
   hasOrganizationTpmRateLimitEvidence,
   resolveRetryAfterMs,
 } from "./retry-evidence.js";
@@ -104,4 +105,23 @@ describe("classifyRateLimitWindow", () => {
   ])("compares converted durations against the one-minute limit: %s", (message, expected) =>
     expect(classifyRateLimitWindow(`429 ${message}`, NOW_MS)).toEqual(expected),
   );
+});
+
+describe("hasLongWindowRateLimitEvidence", () => {
+  it.each([["1308"], ["1113"], ["1314"], ["1316"]])(
+    "reads plan-window code %s as long-window evidence without prose",
+    (code) => expect(hasLongWindowRateLimitEvidence(undefined, code)).toBe(true),
+  );
+
+  it.each([["1302"], ["1313"]])("keeps throttle code %s out of long-window evidence", (code) =>
+    expect(hasLongWindowRateLimitEvidence(undefined, code)).toBe(false),
+  );
+
+  it("keeps prose-only long-window evidence unchanged", () => {
+    expect(
+      hasLongWindowRateLimitEvidence(
+        "429 Usage limit reached for 100 requests. Your limit will reset at 2026-12-01T00:00:00Z",
+      ),
+    ).toBe(true);
+  });
 });

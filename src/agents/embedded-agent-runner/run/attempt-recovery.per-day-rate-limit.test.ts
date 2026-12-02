@@ -127,3 +127,25 @@ it.each<[string, "proceed" | "retry", number]>([
   expect(sleepWithAbort).toHaveBeenCalledTimes(retries);
   expect(fixture.failoverRetryController.transientRetryCount).toBe(retries);
 });
+
+it.each([
+  // A lost body still carries the provider's business code (Z.AI plan windows, #173436).
+  ["1308", "proceed", 0],
+  ["1113", "proceed", 0],
+  ["1314", "proceed", 0],
+  // 1302 (short request window) and 1313 (fair use) are throttles, not plan windows.
+  ["1302", "retry", 1],
+  ["1313", "retry", 1],
+] as const)(
+  "routes a code-only 429 by its plan-window business code (%s)",
+  async (errorCode, action, retries) => {
+    const fixture = await recoverRateLimit({
+      errorMessage: "429 status code (no body)",
+      errorCode,
+    });
+
+    expect(fixture.recovery.action).toBe(action);
+    expect(sleepWithAbort).toHaveBeenCalledTimes(retries);
+    expect(fixture.failoverRetryController.transientRetryCount).toBe(retries);
+  },
+);

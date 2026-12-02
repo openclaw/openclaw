@@ -388,3 +388,21 @@ it("hands the watchdog rate-limit copy for the retries already completed", async
     undefined,
   ]);
 });
+
+it.each([
+  ["1308", false],
+  ["1113", false],
+  ["1314", false],
+  ["1302", true],
+  ["1313", true],
+] as const)(
+  "decides a code-only 429 by its plan-window code (%s retries=%s)",
+  async (code, retries) => {
+    await checkRetry({ reason: "rate_limit", code, message: "429 status code (no body)" }, retries);
+    if (retries) {
+      expect(sleep).toHaveBeenCalledOnce();
+    } else {
+      expectNoRetry();
+    }
+  },
+);
