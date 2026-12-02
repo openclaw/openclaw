@@ -696,8 +696,8 @@ export function collectHostedGateEvidence({
   pullRequestCommitShas = [],
   pullRequestHeadBranch = "",
   pullRequestHeadRepository = "",
-  workflowRuns,
-  ciGateJobs = [],
+  workflowRuns: listedWorkflowRuns,
+  ciGateJobs: listedCiGateJobs = [],
   loadCiReuseCandidates = () => [],
   loadExactHeadEvidence,
   execGit = runGit,
@@ -705,6 +705,8 @@ export function collectHostedGateEvidence({
   changelogOnly = false,
   nowMs = Date.now(),
 }: CollectHostedGateEvidenceParams): HostedGateEvidence {
+  let workflowRuns = listedWorkflowRuns;
+  let ciGateJobs = listedCiGateJobs;
   if (!Array.isArray(workflowRuns)) {
     throw new Error("workflowRuns must be an array.");
   }

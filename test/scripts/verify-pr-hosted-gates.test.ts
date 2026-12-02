@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it } from "vitest";
@@ -262,7 +262,7 @@ describe("verify-pr-hosted-gates", () => {
           [ARM, "ci-check-arm-testbox.yml"],
           [BUILD_ARTIFACTS_WORKFLOW, "ci-build-artifacts-testbox.yml"],
           [SANITY, "workflow-sanity.yml"],
-        ]) {
+        ] as const) {
           writeFileSync(
             join(root, ".github/workflows", file),
             `name: ${name}\non:\n  pull_request:\n    paths: [unrelated/**]\n`,
@@ -327,7 +327,7 @@ else { console.error("Unexpected GitHub request:", endpoint); process.exit(1); }
           {
             cwd: root,
             encoding: "utf8",
-            env: { ...process.env, OPENCLAW_GH_BIN: fakeGh },
+            env: { ...process.env, PATH: [root, process.env.PATH ?? ""].join(delimiter) },
           },
         );
         expect(result.status, result.stdout + result.stderr).toBe(0);

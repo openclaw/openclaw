@@ -37,7 +37,7 @@ function run(overrides: Record<string, unknown> = {}): Record<string, unknown> {
     conclusion: "success",
     created_at: "2026-06-17T10:00:00Z",
     updated_at: "2026-06-17T10:05:00Z",
-    html_url: `https://github.com/${repo}/actions/runs/${overrides.id ?? 100}`,
+    html_url: `https://github.com/${repo}/actions/runs/${Number(overrides.id ?? 100)}`,
     ...overrides,
   };
 }
@@ -62,7 +62,7 @@ function fixture(runs = [run()]) {
     ],
   ]);
   for (const candidate of runs) {
-    replies.set(pagePath(`${prefix}/check-suites/${candidate.check_suite_id}/check-runs`), {
+    replies.set(pagePath(`${prefix}/check-suites/${Number(candidate.check_suite_id)}/check-runs`), {
       total_count: 1,
       check_runs: [
         {
@@ -76,7 +76,7 @@ function fixture(runs = [run()]) {
         },
       ],
     });
-    replies.set(`${prefix}/actions/runs/${candidate.id}`, candidate);
+    replies.set(`${prefix}/actions/runs/${Number(candidate.id)}`, candidate);
   }
   const reads: string[] = [];
   const read = (endpoint: string) => {
@@ -99,7 +99,7 @@ describe("hosted workflow discovery", () => {
         id,
         head_sha: sha,
         check_suite: { id: 200 },
-        details_url: `${candidate.html_url}/job/${id}`,
+        details_url: `${String(candidate.html_url)}/job/${id}`,
         conclusion: "success",
       })),
     });

@@ -143,9 +143,9 @@ export function loadHostedWorkflowRunsFromChecks(context: DiscoveryContext, read
     ) {
       throw new Error(`Invalid hosted workflow run ${runId}.`);
     }
-    const workflowPath = run.path.split("@", 1)[0];
+    const workflowPath = run.path.split("@", 1)[0] ?? "";
     const workflowName = context.workflows.get(workflowPath);
-    if (!workflowName || !["pull_request", "workflow_dispatch"].includes(String(run.event))) {
+    if (!workflowName || !["pull_request", "workflow_dispatch"].includes(run.event)) {
       continue;
     }
     if (
