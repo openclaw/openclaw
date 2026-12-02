@@ -13,15 +13,13 @@ type NotificationsAutoPromptCandidate = {
   isCommand: boolean;
 };
 
-export function hasActiveNotificationPromptGesture(): boolean {
+function hasActiveNotificationPromptGesture(): boolean {
   // User activation can survive awaited work. window.event exists only while
   // the originating input event is dispatching, so deferred sends stay out.
   return typeof window !== "undefined" && window.event !== undefined;
 }
 
-export function shouldAutoPromptNotificationsOnSend(
-  candidate: NotificationsAutoPromptCandidate,
-): boolean {
+function shouldAutoPromptNotificationsOnSend(candidate: NotificationsAutoPromptCandidate): boolean {
   return (
     candidate.connected &&
     candidate.directComposerSend &&
@@ -52,7 +50,7 @@ function markAutoPrompted(storage: Storage): void {
 type SubmittedRun = { sessionKey: string; runId: string };
 
 /** Browser and background prompts use the gesture. A foreground Mac send binds its admitted run. */
-export function autoPromptNotificationsOnSend(
+function autoPromptNotificationsOnSend(
   context: NotificationsContext,
   options: { afterReply: boolean },
 ): ((run: SubmittedRun | Promise<SubmittedRun | null>) => void) | undefined {
@@ -60,17 +58,17 @@ export function autoPromptNotificationsOnSend(
   try {
     storage = localStorage;
     if (storage.getItem(NOTIFICATIONS_AUTO_PROMPT_KEY) !== null) {
-      return;
+      return undefined;
     }
   } catch {
-    return;
+    return undefined;
   }
 
   const nativeNotifications = context.nativeNotifications;
   if (nativeNotifications) {
     // Denied is terminal for auto-asks; the manual path may open System Settings.
     if (nativeNotifications.snapshot.permission !== "notDetermined") {
-      return;
+      return undefined;
     }
     markAutoPrompted(storage);
     const request = () => {
@@ -82,7 +80,7 @@ export function autoPromptNotificationsOnSend(
     };
     if (!options.afterReply) {
       request();
-      return;
+      return undefined;
     }
     return (admission) => {
       // sessions.create assigns the run on the Gateway. Its final can cross the create reply,
@@ -117,7 +115,9 @@ export function autoPromptNotificationsOnSend(
         );
       });
       void submitted.then((run) => {
-        if (!run) stop();
+        if (!run) {
+          stop();
+        }
       }, stop);
     };
   }
@@ -132,7 +132,7 @@ export function autoPromptNotificationsOnSend(
     snapshot.loading
   ) {
     // Denied and granted permissions are terminal for automatic prompts.
-    return;
+    return undefined;
   }
   markAutoPrompted(storage);
   try {

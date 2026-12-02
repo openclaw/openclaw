@@ -12,11 +12,11 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { NotificationsSection } from "../pages/config/notifications-section.tsx";
 import { createApplicationGateway } from "../test-helpers/application-context-fixtures.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
+import { promptComposerFromClick } from "../test-helpers/notification-prompt.ts";
 import { restorePropertyDescriptor } from "../test-helpers/property-descriptor.ts";
 import { flush } from "../test-helpers/solid-settle.ts";
 import { createConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
 import type { ApplicationGateway, ApplicationGatewaySnapshot } from "./gateway.ts";
-import { autoPromptNotificationsOnSend } from "./notifications-auto-prompt.ts";
 import { createWebPushCapability } from "./web-push.ts";
 
 const webProps = { connected: true, presentationRetired: () => new Promise<void>(() => {}) };
@@ -195,9 +195,9 @@ describe("web push Gateway reconciliation", () => {
     ]);
     const capability = createWebPushCapability(harness.gateway);
     try {
-      autoPromptNotificationsOnSend(
+      promptComposerFromClick(
         { gateway: harness.gateway, nativeNotifications: null, webPush: capability },
-        { afterReply: true },
+        true,
       );
       expect(requestPermission).not.toHaveBeenCalled();
       await expect(capability.run({ kind: "enable" })).rejects.toThrow("Gateway access");

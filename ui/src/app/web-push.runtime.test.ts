@@ -6,9 +6,9 @@ import {
   createApplicationGateway,
   createApplicationGatewaySnapshot,
 } from "../test-helpers/application-context-fixtures.ts";
+import { promptComposerFromClick } from "../test-helpers/notification-prompt.ts";
 import { restorePropertyDescriptor } from "../test-helpers/property-descriptor.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
-import { autoPromptNotificationsOnSend } from "./notifications-auto-prompt.ts";
 import {
   createWebPushCapabilityRuntime,
   getExistingSubscription,
@@ -175,8 +175,8 @@ it.each(["loading", "native denied", "storage unavailable"])(
         },
         run: enable,
       },
-    } as unknown as Parameters<typeof autoPromptNotificationsOnSend>[0];
-    expect(() => autoPromptNotificationsOnSend(context, { afterReply: true })).not.toThrow();
+    } as unknown as Parameters<typeof promptComposerFromClick>[0];
+    expect(() => promptComposerFromClick(context, true)).not.toThrow();
     expect([browserPermission.mock.calls, nativePermission.mock.calls, enable.mock.calls]).toEqual([
       [],
       [],
