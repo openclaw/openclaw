@@ -3,8 +3,9 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { extractSqliteTableSchema } from "../src/infra/sqlite-schema-sql.js";
-import { readRemoteModelCatalog } from "../src/model-catalog/remote-store.js";
+import { readRemoteModelCatalogAsync } from "../src/model-catalog/remote-store.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../src/state/openclaw-state-schema.js";
+import { captureOpenClawStateWorkerContext } from "../src/state/openclaw-state-worker-context.js";
 import {
   withCliHome,
   expectCliError,
@@ -116,7 +117,8 @@ it("preserves model catalog refresh success payloads and persisted rows", async 
         },
         { execArgv: [`--import=data:text/javascript;base64,${preloadFor(response)}`] },
       );
-    const readCatalogRow = () => readRemoteModelCatalog({ path: databasePath });
+    const readCatalogRow = () =>
+      readRemoteModelCatalogAsync(captureOpenClawStateWorkerContext({ path: databasePath }));
 
     // Reuse the first refresh process to prove migration diagnostics remain
     // on stderr instead of paying for a separate command matrix.
@@ -138,7 +140,7 @@ it("preserves model catalog refresh success payloads and persisted rows", async 
     const unchanged = runRefresh(["--json", "refresh"], "unchanged");
     expect(unchanged.status, unchanged.stderr).toBe(0);
     expect(JSON.parse(unchanged.stdout)).toEqual({ status: "unchanged", ...refreshed });
-    const persistedRow = readCatalogRow();
+    const persistedRow = await readCatalogRow();
     expect(persistedRow).toMatchObject({
       generated_at: updatedBundle.generatedAt,
       bundle_json: JSON.stringify(updatedBundle),
@@ -147,7 +149,7 @@ it("preserves model catalog refresh success payloads and persisted rows", async 
     const failure = runRefresh(["refresh", "--json"], "failure");
     expect(failure.status, failure.stderr).toBe(1);
     expectCliError(failure.stdout, "Remote catalog refresh failed: Error: offline fixture");
-    expect(readCatalogRow()).toEqual(persistedRow);
+    expect(await readCatalogRow()).toEqual(persistedRow);
 
     await writeJson(configPath, { models: { catalogRefresh: { enabled: false } } }, true);
     const disabled = runRefresh(["refresh", "--json"], "failure");
@@ -157,6 +159,6 @@ it("preserves model catalog refresh success payloads and persisted rows", async 
       providers: 0,
       models: 0,
     });
-    expect(readCatalogRow()).toEqual(persistedRow);
+    expect(await readCatalogRow()).toEqual(persistedRow);
   });
 });

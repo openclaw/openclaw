@@ -22,7 +22,6 @@ import { resolveRemoteCatalogUrl } from "./remote-config.js";
 import { refreshRemoteModelCatalog as refreshCatalog } from "./remote-refresh.js";
 import {
   markRemoteModelCatalogCheckedAsync as markChecked,
-  readRemoteModelCatalog as readCatalog,
   readRemoteModelCatalogAsync as readAsync,
   writeRemoteModelCatalogAsync as writeCatalog,
   type RemoteModelCatalogCheck,
@@ -40,6 +39,8 @@ const bundle = {
 };
 
 const options = () => ({ path: path.join(tempDirs.make("openclaw-refresh-"), "state.sqlite") });
+const readCatalog = (options: Parameters<typeof workerContext>[0]) =>
+  readAsync(workerContext(options));
 let databaseOptions: ReturnType<typeof options>;
 async function expectRefresh(
   expected: Partial<Awaited<ReturnType<typeof refreshCatalog>>>,
@@ -151,7 +152,7 @@ describe("remote model catalog refresh", () => {
             error: expect.stringMatching(/abort|timed out/i),
           });
           await withinTest(closed.promise, signal);
-          expect(readCatalog(databaseOptions)?.bundle_json).toBe(previous.bundle_json);
+          expect((await readCatalog(databaseOptions))?.bundle_json).toBe(previous.bundle_json);
         } finally {
           controller.abort();
           vi.useRealTimers();
@@ -181,7 +182,7 @@ describe("remote model catalog refresh", () => {
     try {
       await expectRefresh({ status: "updated" });
       await released;
-      expect(readCatalog(databaseOptions)?.generated_at).toBe(bundle.generatedAt);
+      expect((await readCatalog(databaseOptions))?.generated_at).toBe(bundle.generatedAt);
     } finally {
       port1.removeAllListeners();
       port1.close();
@@ -202,8 +203,8 @@ describe("remote model catalog refresh", () => {
       return new Response(JSON.stringify(bundle));
     });
     await expectRefresh({ status: "updated" });
-    expect(readCatalog(original)?.generated_at).toBe(bundle.generatedAt);
-    expect(readCatalog(replacement)).toBeUndefined();
+    expect((await readCatalog(original))?.generated_at).toBe(bundle.generatedAt);
+    expect(await readCatalog(replacement)).toBeUndefined();
   });
 
   it.each([
@@ -233,7 +234,7 @@ describe("remote model catalog refresh", () => {
     };
     mockDownload(legacy);
     await expectRefresh({ status: "updated", providers: 1, models: 1 }, mirrorConfig("v1/"));
-    const persisted = JSON.parse(readCatalog(databaseOptions)?.bundle_json ?? "null");
+    const persisted = JSON.parse((await readCatalog(databaseOptions))?.bundle_json ?? "null");
     expect(persisted.pricing).toEqual(legacy.pricing);
     expect(persisted.providers.anthropic).not.toHaveProperty("baseUrl");
     expect(persisted.providers.anthropic.models[0]).not.toHaveProperty("headers");
@@ -250,7 +251,7 @@ describe("remote model catalog refresh", () => {
     await storeCatalog(storedCatalog(newerBundle, { etag: '"newer"' }));
     mockDownload();
     await expectRefresh({ status: "unchanged", generatedAt: newerBundle.generatedAt });
-    expect(readCatalog(databaseOptions)?.generated_at).toBe(newerBundle.generatedAt);
+    expect((await readCatalog(databaseOptions))?.generated_at).toBe(newerBundle.generatedAt);
 
     const mirrorBundle = { ...bundle, generatedAt: newerBundle.generatedAt + 100 };
     mockDownload(mirrorBundle);
@@ -285,7 +286,7 @@ describe("remote model catalog refresh", () => {
 
       const fetchImpl = mockFetch(fetch);
       await expectRefresh({ status: "error" });
-      expect(readCatalog(databaseOptions)).toMatchObject(previous);
+      expect(await readCatalog(databaseOptions)).toMatchObject(previous);
       expect(fetchImpl).toHaveBeenCalledOnce();
     },
   );
@@ -356,7 +357,7 @@ describe("remote model catalog store", () => {
 
   it("stores one machine-state snapshot and rejects stale refreshes", async () => {
     const { db, write, check, state, put } = store();
-    expect(readCatalog(db)).toBeUndefined();
+    expect(await readCatalog(db)).toBeUndefined();
     expect(await check(1, { expected: initial })).toBe(false);
     expect(state()).toBeUndefined();
     await write(initial);
@@ -383,7 +384,7 @@ describe("remote model catalog store", () => {
     sql
       .prepare("UPDATE config_machine_state SET value_json = ? WHERE state_key = ?")
       .run("{", previousKey);
-    expect(readCatalog(db)?.generated_at).toBe(3);
+    expect((await readCatalog(db))?.generated_at).toBe(3);
     expect(await check(5, { expected: { ...updated, etag: '"older"' } })).toBe(false);
     expect(await check(6, { expected: updated })).toBe(true);
     const checked = { ...updated, checked_at: 6 };
@@ -401,18 +402,18 @@ describe("remote model catalog store", () => {
       const { db, check, state, put } = store();
       const previous = { ...initial, generated_at: 100, min_version: "2026.7.0" };
       put(key, previous);
-      expect(readCatalog(db)).toEqual({ id: 1, ...previous });
+      expect(await readCatalog(db)).toEqual({ id: 1, ...previous });
       expect(await check(10, { expected: { ...previous, generated_at: 0 } })).toBe(false);
       expect(state()).toBeUndefined();
       const latest = { ...previous, generated_at: 300, etag: '"latest"' };
       put(key, latest);
-      expect(readCatalog(db)).toEqual({ id: 1, ...latest });
+      expect(await readCatalog(db)).toEqual({ id: 1, ...latest });
       if (key === legacyKey) {
         // Raw v2 precedence survives a null payload, while reads still fall back to v1.
         put(previousKey, null);
         expect(await check(15, { expected: latest })).toBe(false);
         expect(state()).toBeUndefined();
-        expect(readCatalog(db)).toEqual({ id: 1, ...latest });
+        expect(await readCatalog(db)).toEqual({ id: 1, ...latest });
         machineState.deleteConfigMachineState(previousKey, db);
       }
       expect(await check(20, { expected: latest, etag: '"latest"', lastModified: null })).toBe(
@@ -421,7 +422,7 @@ describe("remote model catalog store", () => {
       expect(state()).toEqual({ ...latest, checked_at: 20 });
       expect(state(key)).toEqual(latest);
       put(key, { ...latest, generated_at: 400 });
-      expect(readCatalog(db)?.generated_at).toBe(300);
+      expect((await readCatalog(db))?.generated_at).toBe(300);
     },
   );
 });

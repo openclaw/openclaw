@@ -13,7 +13,7 @@ import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-pr
 import { createGatewayUpdateLifecycle } from "../infra/update-check-lifecycle.js";
 import * as bundledStamp from "../model-catalog/bundled-catalog-stamp.js";
 import { refreshRemoteModelCatalog } from "../model-catalog/remote-refresh.js";
-import { readRemoteModelCatalog } from "../model-catalog/remote-store.js";
+import { readRemoteModelCatalogAsync } from "../model-catalog/remote-store.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import {
   handleSessionStateSessionDeleted,
@@ -23,6 +23,7 @@ import { upsertSessionUpstreamLink } from "../sessions/session-upstream-links.js
 import { readSessionUpstreamLinkInDatabase } from "../sessions/session-upstream-links.kernel.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import * as stateWorker from "../state/openclaw-state-worker-store.js";
 import { connectUserModelAccount, readUserModelAuthProfile } from "../state/user-model-accounts.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
@@ -156,7 +157,13 @@ it("persists accepted catalog writes before closing the state writer", async ({ 
   await closing;
   expect(shared.isOpen).toBe(false);
   expect(
-    JSON.parse(readRemoteModelCatalog({ env: fixture.state.env })?.bundle_json ?? "null"),
+    JSON.parse(
+      (
+        await readRemoteModelCatalogAsync(
+          captureOpenClawStateWorkerContext({ env: fixture.state.env }),
+        )
+      )?.bundle_json ?? "null",
+    ),
   ).toEqual(bundle);
 });
 

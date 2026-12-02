@@ -36,7 +36,7 @@ import {
 } from "../infra/gateway-lock.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
-import { readRemoteModelCatalog } from "../model-catalog/remote-store.js";
+import { readRemoteModelCatalogAsync } from "../model-catalog/remote-store.js";
 import {
   readChannelPairingStateSnapshot,
   writeChannelPairingStateSnapshot,
@@ -47,6 +47,7 @@ import {
   writeSecretStoreEntry,
 } from "../secrets/store/secret-store.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
+import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { acquireTestPortBlock, type TestPortClaim } from "../test-utils/port-claims.js";
 import { writeAdminStateOwnerObservationPreload } from "./admin-state-owner.observation.test-support.js";
 import { adminStateOwnerFixtureEntrypoint } from "./cli-entrypoint.test-support.js";
@@ -474,12 +475,14 @@ describe("administrative CLI state owner routing", () => {
     expect(refused.code, refused.stderr).toBe(1);
     expect(refused.stderr).toContain("exclusive offline state ownership");
     expect(methods).toEqual([]);
-    expect(readRemoteModelCatalog()).toBeUndefined();
+    expect(await readRemoteModelCatalogAsync(captureOpenClawStateWorkerContext())).toBeUndefined();
     await releaseOwner();
     const result = await run(["models", "refresh"]);
     owner = await acquireOwner();
     expect(result.code, result.stderr).toBe(0);
-    expect(readRemoteModelCatalog()?.generated_at).toBe(1_753_500_000_000);
+    expect(
+      (await readRemoteModelCatalogAsync(captureOpenClawStateWorkerContext()))?.generated_at,
+    ).toBe(1_753_500_000_000);
     const observed = await readObservation();
     expect(observed.catalogWrites).toBeGreaterThan(0);
     expect(observed).toMatchObject({ missingCustody: 0, ownerPids: [observed.pid] });
