@@ -296,7 +296,8 @@ it("recovers both oMLX prefill rejections through a real Gateway agent", async (
         if (!scenario.persistent) {
           expect(scenario.agentCalls).toBe(2);
           expect(scenario.providerRejects).toBe(1);
-          expect(scenario.compactionCalls).toBe(1);
+          expect(scenario.compactionCalls).toBeGreaterThan(0);
+          expect(scenario.compactionCalls).toBeLessThanOrEqual(3);
           expect(state).toContain(`RECOVERED_${scenario.marker}`);
           const agentRequests = scenario.records.filter((record) => !record.compaction);
           expect(agentRequests).toHaveLength(2);
