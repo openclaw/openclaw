@@ -232,6 +232,19 @@ describe("acpx plugin", () => {
       modelProvider: { endpointOverrides: "none" },
     } as const;
     expect(opencode.supports(selection).supported).toBe(true);
+    const defaultRuntime = { ...selection, requestedRuntime: "auto" } as const;
+    expect(opencode.supports(defaultRuntime).supported).toBe(true);
+    expect(opencode.supports({ ...defaultRuntime, provider: "other" }).supported).toBe(false);
+    expect(opencode.autoSelection?.providerIds).toEqual([selection.provider]);
+    for (const modelProvider of [
+      { endpointOverrides: "present" },
+      { endpointOverrides: "none", requestTransportOverrides: "present" },
+      { endpointOverrides: "none", preparedAuth: { source: "profile" } },
+      { endpointOverrides: "none", preparedAuth: { source: "direct" } },
+      { endpointOverrides: "none", runtimePolicy: { compatibleIds: ["openclaw"] } },
+    ] as const) {
+      expect(opencode.supports({ ...defaultRuntime, modelProvider }).supported).toBe(false);
+    }
     const missing = getHarness("kilocode");
     await expect(missing.loadModelCatalog(catalogInput(undefined, config))).resolves.toEqual({
       entries: [],
