@@ -33,7 +33,7 @@ struct ChatReadingPositionTests {
 
     // MARK: Streaming
 
-    @Test func openingHistoryAtTheBottomDoesNotFollowTheNextReply() {
+    @Test func `opening history at the bottom does not follow the next reply`() {
         var policy = ChatReadingPolicy()
         let row = Self.row(Self.key(), y: 400)
         #expect(Self.layout(&policy, Self.geometry(offset: 400, content: 1000), top: row) == nil)
@@ -72,7 +72,7 @@ struct ChatReadingPositionTests {
 
     // MARK: Send
 
-    @Test func `send with the keyboard up follows the new message at the bottom`() {
+    @Test func `explicit navigation to latest reaches the bottom`() {
         var policy = ChatReadingPolicy()
         policy.readerSettled(Self.geometry(offset: 0, content: 2000), topRow: nil)
         policy.setMode(.latest)
@@ -80,18 +80,18 @@ struct ChatReadingPositionTests {
             ChatReadingWrite(y: 1400, reason: .follow))
     }
 
-    @Test func `send with the keyboard down puts the new turn's top at 18 percent`() {
+    @Test func `the sent turn starts 28 points under the header`() {
         var policy = ChatReadingPolicy()
         let turnID = UUID()
         let turn = Self.row(.cell(.row(turnID)), y: 1200, height: 100)
         policy.setMode(.turn(turnID))
         // Not laid out yet: wait for the pass that places it.
         #expect(Self.layout(&policy, Self.geometry(offset: 0, content: 2000)) == nil)
-        // 1200 - (600 - 100) * 0.18
+        // 1200 - 28, independent of the viewport and bubble height.
         #expect(Self.layout(&policy, Self.geometry(offset: 0, content: 2000), rows: [turn]) ==
-            ChatReadingWrite(y: 1110, reason: .turn))
+            ChatReadingWrite(y: 1172, reason: .turn))
         // The reply growing below keeps it there without another write.
-        #expect(Self.layout(&policy, Self.geometry(offset: 1110, content: 2400), rows: [turn]) == nil)
+        #expect(Self.layout(&policy, Self.geometry(offset: 1172, content: 2400), rows: [turn]) == nil)
     }
 
     @Test func `a turn near the end is clamped to the bottom until the reply fills in`() {

@@ -2,8 +2,13 @@ import SwiftUI
 
 extension OpenClawChatView {
     enum Layout {
-        static let newTurnAnchor = UnitPoint(x: 0.5, y: ChatReadingPolicy.turnAnchor)
+        #if os(iOS)
+        /// Ignore the clear footer below the last transcript row.
+        static let liveEdgeThreshold = messageListPaddingBottom + 1
+        #else
+        static let newTurnAnchor = UnitPoint(x: 0.5, y: 0.18)
         static let liveEdgeThreshold: CGFloat = 48
+        #endif
         #if os(macOS)
         static let outerPaddingVertical: CGFloat = 0
         static let swarmPaddingVertical: CGFloat = 8

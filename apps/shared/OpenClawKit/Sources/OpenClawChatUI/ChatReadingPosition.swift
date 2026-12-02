@@ -83,24 +83,16 @@ struct ChatReadingRow: Equatable {
     var frame: CGRect
     var answerTop: CGFloat?
     var liveAnswerWidth: CGFloat?
-}
-
-/// Where a sent turn rests while its reply begins.
-enum ChatSentTurnRest: Equatable {
-    /// Keyboard down: the turn's top at `ChatReadingPolicy.turnAnchor` of the visible height, with
-    /// the rest of the screen kept for the reply.
-    case anchor
-    /// Keyboard up: the turn's bottom `reserve` above the composer, room for the reply's first row.
-    case aboveComposer(reserve: CGFloat)
+    var contentTopInset: CGFloat = 0
 }
 
 /// The send's springs. `rise` moves the offset and the bubble's height; `slide` the bubble's
 /// sideways move, faster, so the path bends to the trailing side first like the reference.
 struct ChatSendMotion: Equatable {
-    static let rise = ChatSendMotion(response: 0.34, dampingFraction: 0.88)
+    static let rise = ChatSendMotion(response: 0.36, dampingFraction: 0.80)
     static let slide = ChatSendMotion(response: 0.24, dampingFraction: 1)
     /// Past this the spring is within a tenth of a point on any phone travel; it ends exactly there.
-    static let settle: TimeInterval = 0.55
+    static let settle: TimeInterval = 0.44
 
     var response: TimeInterval
     var dampingFraction: Double
@@ -135,7 +127,7 @@ struct ChatReadingWrite: Equatable {
 /// The only producer of transcript offsets on iOS; `ChatReadingPosition` applies its writes.
 ///
 /// Modes (`ScrollFollowTarget?`): `.latest` follows the bottom edge, `.turn(id)` holds a sent
-/// turn's top at 18% of the viewport, `nil` reads: the row at the top of the viewport stays at
+/// turn just under the header, `nil` reads: the row at the top of the viewport stays at
 /// its screen Y.
 ///
 /// List itself writes the offset too: it compensates rows that self-size above the viewport, and
@@ -144,7 +136,7 @@ struct ChatReadingWrite: Equatable {
 /// content, both of which List's compensation leaves unchanged, never from a row's content
 /// position alone, which would count List's compensation twice.
 struct ChatReadingPolicy {
-    static let turnAnchor: CGFloat = 0.18
+    static let sentTopGap: CGFloat = 28
     /// Layout passes a prepend may wait for its rows before it is abandoned.
     static let prependPassLimit = 30
     /// Passes after the rows land that still hold the position while List settles their sizes.
@@ -198,11 +190,8 @@ struct ChatReadingPolicy {
     /// shrinking as the reply fills it, so neither the reply's first row nor its words move the turn.
     struct SentTurn: Equatable {
         var key: ChatReadingRowKey
-        var rest: ChatSentTurnRest
         /// The last room computed; kept while the turn's row is not laid out.
         var floor: CGFloat = 0
-        /// A keyboard-up send places unused viewport space above a short transcript, not below it.
-        var alignsAtBottom: Bool
         /// Count only until the sent row first lays out. Recycling it later is not another send.
         var missingPasses: Int? = 0
     }
@@ -211,8 +200,8 @@ struct ChatReadingPolicy {
     struct Glide: Equatable {
         /// Layout passes allowed for the sent row to become visible.
         static let rowPassLimit = 4
-        /// From farther away the glide starts this many viewports from the rest (as `Jump`).
-        static let maxViewports: CGFloat = 1.5
+        /// Skip distant history; animate only the last stretch.
+        static let maxDistance: CGFloat = 390
         /// Rest minus the offset when the turn's row first laid out; nil until then.
         var distance: CGFloat?
         var elapsed: TimeInterval = 0
@@ -230,7 +219,7 @@ struct ChatReadingPolicy {
     /// is re-read before the rows land, and once they land a later, unrelated content change
     /// cannot be read as part of the prepend.
     var needsNextPass: Bool {
-        self.prepend != nil
+        self.prepend != nil || (self.mode != nil && self.sentTurn?.missingPasses != nil)
     }
 
     /// Send, session open, a turn leaving the transcript, the reader's scroll starting.
@@ -246,10 +235,10 @@ struct ChatReadingPolicy {
 
     /// A send positions the input once. The reply fills the room under it and then grows
     /// past the viewport; only the reader decides when to move on.
-    mutating func turnSent(_ id: UUID, rest: ChatSentTurnRest, alignsAtBottom: Bool, glides: Bool) {
+    mutating func turnSent(_ id: UUID, glides: Bool) {
         self.setMode(.turn(id))
         self.jump = nil
-        self.sentTurn = SentTurn(key: .cell(.row(id)), rest: rest, alignsAtBottom: alignsAtBottom)
+        self.sentTurn = SentTurn(key: .cell(.row(id)))
         self.glide = glides ? Glide() : nil
     }
 
@@ -258,7 +247,7 @@ struct ChatReadingPolicy {
     mutating func floor(_ geometry: ChatReadingGeometry, row: (ChatReadingRowKey) -> ChatReadingRow?) -> CGFloat {
         guard var sent = self.sentTurn else { return 0 }
         guard let turn = row(sent.key) else { return sent.floor }
-        let rest = Self.restOffset(sent.rest, turn: turn.frame, geometry: geometry)
+        let rest = Self.restOffset(turn, geometry: geometry)
         let end = geometry.contentHeight - geometry.viewportHeight + geometry.baseInsetBottom
         sent.floor = max(0, (rest - end).rounded(.up))
         self.sentTurn = sent
@@ -282,19 +271,9 @@ struct ChatReadingPolicy {
         return live.frame.height
     }
 
-    /// The offset that puts a sent turn at its rest. Rows already below it count toward the reserve.
-    static func restOffset(
-        _ rest: ChatSentTurnRest,
-        turn: CGRect,
-        geometry: ChatReadingGeometry) -> CGFloat
-    {
-        switch rest {
-        case .anchor:
-            let visible = geometry.viewportHeight - geometry.insetTop - geometry.baseInsetBottom
-            return turn.minY - (visible - turn.height) * Self.turnAnchor - geometry.insetTop
-        case let .aboveComposer(reserve):
-            return turn.maxY + reserve - geometry.viewportHeight + geometry.baseInsetBottom
-        }
+    /// Anchor the content, regardless of row padding or the number of lines.
+    static func restOffset(_ turn: ChatReadingRow, geometry: ChatReadingGeometry) -> CGFloat {
+        turn.frame.minY + turn.contentTopInset - geometry.insetTop - self.sentTopGap
     }
 
     /// One display frame of the send's glide.
@@ -401,11 +380,10 @@ struct ChatReadingPolicy {
                       let passes = sent.missingPasses else { return nil }
                 self.sentTurn?.missingPasses = passes + 1
                 guard passes >= Glide.rowPassLimit else { return nil }
-                self.glide = nil
                 return Self.write(geometry.bottomOffset, .turn, from: geometry)
             }
             self.sentTurn?.missingPasses = nil
-            let desired = Self.restOffset(self.sentTurn?.rest ?? .anchor, turn: turn.frame, geometry: geometry)
+            let desired = Self.restOffset(turn, geometry: geometry)
             return self.glided(geometry.clamped(desired), .turn, from: geometry)
         case nil:
             if interacting { self.disclosure = nil }
@@ -492,13 +470,19 @@ struct ChatReadingPolicy {
         from geometry: ChatReadingGeometry) -> ChatReadingWrite?
     {
         guard var glide = self.glide else { return Self.write(target, reason, from: geometry) }
-        let visible = geometry.viewportHeight - geometry.insetTop - geometry.baseInsetBottom
-        let limit = max(0, visible) * Glide.maxViewports
-        let distance = glide.distance ?? min(max(target - geometry.offsetY, -limit), limit)
+        let travel = target - geometry.offsetY
+        // A keyboard dismissal exposes the rest of this screen. That is a normal send,
+        // not a trip through distant history that needs a cut.
+        let distant = abs(travel) > geometry.viewportHeight - geometry.insetTop
+        let distance = glide.distance ?? (distant
+            ? min(max(travel, -Glide.maxDistance), Glide.maxDistance) : travel)
         glide.distance = distance
         let progress = ChatSendMotion.rise.progress(glide.elapsed)
-        self.glide = progress >= 1 ? nil : glide
-        return Self.write(target - distance * (1 - progress), reason, from: geometry)
+        self.glide = glide.elapsed >= ChatSendMotion.settle ? nil : glide
+        let remaining = progress > 1
+            ? min(5, max(-5, distance * (1 - progress)))
+            : distance * (1 - progress)
+        return Self.write(target - remaining, reason, from: geometry)
     }
 
     private static func write(
@@ -659,30 +643,16 @@ final class ChatReadingPosition {
     /// A message was sent: it rests in the next layout pass, the transcript glides there, and the
     /// message travels from the composer field (`travels`, a touch on Send) or fades in place.
     /// Reduce Motion: nothing moves or fades; the message is simply there.
-    /// A sent message rests this far above the composer: the reply's first row (the working row,
-    /// then its first line) fits under it without moving it.
-    static let replyRoom: CGFloat = 52
-
-    /// The sent turn is the last user message; finding it needs no presentation pass.
-    func turnSent(in messages: [OpenClawChatMessage], keyboardUp: Bool) {
-        guard let id = messages.last(where: { $0.role.lowercased() == "user" })?.presentationID else {
-            self.setMode(.latest)
-            return
-        }
-        self.turnSent(
-            id,
-            rest: .aboveComposer(reserve: Self.replyRoom),
-            alignsAtBottom: keyboardUp,
-            travels: ChatSendEntrance.takeComposerSend())
-    }
-
-    func turnSent(_ id: UUID, rest: ChatSentTurnRest, alignsAtBottom: Bool, travels: Bool) {
+    func turnSent(in messages: [OpenClawChatMessage]) {
+        guard let id = messages.last(where: { $0.role.lowercased() == "user" })?.presentationID else { return }
         self.jumpClock?.stop()
         self.jumpClock = nil
         self.finishEntrance()
         let reduceMotion = UIAccessibility.isReduceMotionEnabled
-        self.policy.turnSent(id, rest: rest, alignsAtBottom: alignsAtBottom, glides: !reduceMotion)
-        self.entrance = reduceMotion ? nil : Entrance(key: .cell(.row(id)), travels: travels)
+        self.policy.turnSent(id, glides: !reduceMotion)
+        self.entrance = reduceMotion ? nil : Entrance(
+            key: .cell(.row(id)),
+            travels: ChatSendEntrance.takeComposerSend())
         self.sentinel?.setNeedsLayout()
     }
 
@@ -717,7 +687,14 @@ final class ChatReadingPosition {
 
     private func startSendClock() {
         guard self.sendClock == nil, self.policy.glide != nil || self.entrance != nil else { return }
-        self.sendClock = JumpClock { [weak self] elapsed in self?.sendFrame(elapsed) ?? false }
+        // Do not replay a missed layout frame as a large jump on the next visible frame.
+        var previous: TimeInterval = 0
+        var presented: TimeInterval = 0
+        self.sendClock = JumpClock { [weak self] elapsed in
+            presented += min(elapsed - previous, 1.0 / 30.0)
+            previous = elapsed
+            return self?.sendFrame(presented) ?? false
+        }
     }
 
     /// One display frame of the send: the glide's offset, then the cell's remaining travel.
@@ -744,10 +721,11 @@ final class ChatReadingPosition {
                 self.entrance = entrance
             }
             let x = 1 - ChatSendMotion.slide.progress(elapsed)
-            let y = 1 - ChatSendMotion.rise.progress(elapsed)
+            // The transcript owns the overshoot. Do not add a second one from the cell.
+            let y = max(0, 1 - ChatSendMotion.rise.progress(elapsed))
             // A reply that starts during the rise: the message lands at once rather than cross it.
-            if x <= 0 && y <= 0 || self.hasRow(below: entrance.key, in: collection) {
-                self.finishEntrance()
+            if elapsed >= ChatSendMotion.settle || self.hasRow(below: entrance.key, in: collection) {
+                self.finishEntrance(stopClock: false)
             } else if let layer = entrance.layer {
                 self.holdWorkingRow(in: collection)
                 Self.translate(layer, by: CGPoint(x: entrance.start.x * x, y: entrance.start.y * y))
@@ -758,9 +736,11 @@ final class ChatReadingPosition {
         return running
     }
 
-    private func finishEntrance() {
-        self.sendClock?.stop()
-        self.sendClock = nil
+    private func finishEntrance(stopClock: Bool = true) {
+        if stopClock {
+            self.sendClock?.stop()
+            self.sendClock = nil
+        }
         if let layer = self.entrance?.layer { Self.translate(layer, by: .zero) }
         if let working = self.entrance?.working {
             CATransaction.begin()
@@ -959,7 +939,7 @@ final class ChatReadingPosition {
               collection.cellForItem(at: index) === cell,
               let frame = collection.layoutAttributesForItem(at: index)?.frame,
               !frame.isEmpty else { return nil }
-        return ChatReadingRow(key: key, frame: frame)
+        return ChatReadingRow(key: key, frame: frame, contentTopInset: marker.contentTopInset)
     }
 
     /// The topmost keyed row reaching into the viewport. Unkeyed rows (the older-history
@@ -1073,10 +1053,9 @@ final class ChatReadingPosition {
             geometry.contentHeight -= self.settlingTail(in: collection)
             // The sent turn's room first: it moves the end the writes below are measured from.
             let floor = self.policy.floor(geometry, row: { self.row($0, in: collection) })
-            let baseTop = geometry.insetTop - self.room.top
-            let available = geometry.viewportHeight - baseTop - geometry.baseInsetBottom
-            let headroom = self.policy.sentTurn?.alignsAtBottom == true
-                ? max(0, available - geometry.contentHeight - floor) : 0
+            let headroom = self.policy.sentTurn.flatMap { self.row($0.key, in: collection) }.map {
+                max(0, ChatReadingPolicy.sentTopGap - $0.frame.minY - $0.contentTopInset)
+            } ?? self.room.top
             if abs(floor - self.room.bottom) > 0.5 || abs(headroom - self.room.top) > 0.5 {
                 self.setRoom(UIEdgeInsets(top: headroom, left: 0, bottom: floor, right: 0))
                 collection.layoutIfNeeded()
@@ -1173,6 +1152,7 @@ final class ChatReadingPosition {
         weak var owner: ChatReadingPosition?
         fileprivate(set) var key: ChatReadingRowKey?
         fileprivate var isLiveAnswer = false
+        fileprivate var contentTopInset: CGFloat = 0
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
@@ -1231,6 +1211,7 @@ struct ChatReadingRowMarker: UIViewRepresentable {
     let key: ChatReadingRowKey
     let owner: ChatReadingPosition
     var isLiveAnswer = false
+    var contentTopInset: CGFloat = 0
 
     func makeUIView(context: Context) -> ChatReadingPosition.Marker {
         let marker = ChatReadingPosition.Marker()
@@ -1243,6 +1224,7 @@ struct ChatReadingRowMarker: UIViewRepresentable {
     func updateUIView(_ marker: ChatReadingPosition.Marker, context: Context) {
         marker.owner = self.owner
         marker.isLiveAnswer = self.isLiveAnswer
+        marker.contentTopInset = self.contentTopInset
         self.owner.register(marker, key: self.key)
     }
 

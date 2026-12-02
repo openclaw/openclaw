@@ -587,9 +587,8 @@ extension OpenClawChatView {
             self.readerHistorySnapshot = nil
             self.scroll.hasNewerContentBelow = false
             // Position the input on send. The reply grows below it without navigating again.
-            self.scroll.readingPosition.turnSent(
-                in: self.viewModel.transcriptMessages,
-                keyboardUp: self.isKeyboardVisible)
+            self.dismissKeyboardIfNeeded()
+            self.scroll.readingPosition.turnSent(in: self.viewModel.transcriptMessages)
         }
         .onChange(of: self.showsWorkingIndicator && !self.hasVisibleStreamingAssistantText, initial: true) {
             self.scroll.readingPosition.workingRowOnly = $1
@@ -727,6 +726,7 @@ extension OpenClawChatView {
         ForEach(cells) { cell in
             let bottom = spacing.bottom(cell)
             let working = cell.id == .live && self.showsWorkingIndicator
+            let top = spacing.top(cell, workingOnly: working && !self.hasVisibleStreamingAssistantText)
             Group {
                 if cell.group.runID != nil {
                     ChatAssistantRunFrame(
@@ -740,11 +740,14 @@ extension OpenClawChatView {
                     self.listCellContent(cell, transcript: transcript, inputs: inputs)
                 }
             }
-            .padding(.top, spacing.top(cell))
+            .padding(.top, top)
             // A List clips hit testing at the cell edge. Give the live control the existing bottom margin.
             .padding(.bottom, bottom - (working ? ChatTypingIndicatorBubble.inspectionPadding : 0))
             .background(ChatReadingRowMarker(
-                key: ChatReadingRowKey(cell), owner: self.scroll.readingPosition, isLiveAnswer: cell.id == .live))
+                key: ChatReadingRowKey(cell),
+                owner: self.scroll.readingPosition,
+                isLiveAnswer: cell.id == .live,
+                contentTopInset: top))
             .environment(\.openClawReadingAnswerRun, ChatReadingRowKey(cell).answerRun)
         }
         #else
@@ -1248,7 +1251,6 @@ extension OpenClawChatView {
         }
         .buttonStyle(.plain)
         .foregroundStyle(OpenClawChatTheme.assistantText)
-        .modifier(ChatJumpToLatestGlass())
         .accessibilityLabel("Jump to latest reply")
     }
 
