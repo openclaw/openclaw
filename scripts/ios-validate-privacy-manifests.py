@@ -68,9 +68,24 @@ def validate_app(app):
             validate_manifest(bundle, USER_DEFAULTS if bundle.name == "OpenClawWatchApp.app" else {})
         elif bundle.name in SDK_REQUIREMENTS:
             validate_manifest(bundle, SDK_REQUIREMENTS[bundle.name])
-    for name in SDK_REQUIREMENTS:
-        if not any(path.is_dir() for path in app.rglob(name)):
-            raise ValueError(f"missing SwiftPM privacy resource bundle {name}")
+    # SwiftPM resources belong to each executable that links the product, not
+    # any sibling found recursively. Keep this aligned with project.yml and the
+    # OpenClawKit -> OpenClawNativeState dependency in Package.swift.
+    consumers = {
+        app: SDK_REQUIREMENTS,
+        app / "PlugIns/OpenClawShareExtension.appex": (
+            "OpenClawKit_OpenClawKit.bundle", "OpenClawKit_OpenClawNativeState.bundle",
+        ),
+        app / "Watch/OpenClawWatchApp.app": (
+            "OpenClawKit_OpenClawKit.bundle", "OpenClawKit_OpenClawNativeState.bundle",
+        ),
+    }
+    for consumer, names in consumers.items():
+        if not consumer.is_dir():
+            continue
+        for name in names:
+            if not (consumer / name).is_dir():
+                raise ValueError(f"{consumer.name}: missing SwiftPM privacy resource bundle {name}")
 
 
 def main():
