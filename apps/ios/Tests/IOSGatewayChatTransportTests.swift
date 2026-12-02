@@ -312,7 +312,8 @@ struct IOSGatewayChatTransportTests {
             try await transport.setActiveSessionKey("agent:reviewer:first")
             try await transport.setActiveSessionKey("agent:reviewer:next")
             await transport.releaseActiveSessionSubscription()
-            let requests = await recorder.all()
+            // The profile lookup for approval access is not a subscription request.
+            let requests = await recorder.all().filter { $0.method != "users.self" }
             #expect(requests.map(\.method) == [
                 "sessions.messages.subscribe", "sessions.messages.subscribe",
                 "sessions.messages.unsubscribe", "sessions.messages.unsubscribe",
@@ -334,7 +335,7 @@ struct IOSGatewayChatTransportTests {
         try await self.withSessionTransport(gateway: gateway) { _, recorder in
             try await transport.setActiveSessionKey(active)
             try await transport.setActiveSessionKey(active)
-            let replay = await recorder.all()
+            let replay = await recorder.all().filter { $0.method != "users.self" }
             #expect(replay.map(\.method) == ["sessions.messages.subscribe"])
             #expect(replay.first?.params["key"]?.value as? String == active)
         }
