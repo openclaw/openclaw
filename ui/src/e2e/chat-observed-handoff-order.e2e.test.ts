@@ -131,7 +131,7 @@ suite.define(() => {
             messageId,
             messageSeq,
           });
-          await thread.getByText(message.content, { exact: true }).waitFor();
+          await expect.poll(order).toContain(message.content);
         }
         // Capture the real before-state too, before the regression assertion fails.
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
