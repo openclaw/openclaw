@@ -405,6 +405,7 @@ it("recovers a retargeted guest PR, retains saved data and publishes the resolve
   await withLocalWorkspaceProjection(owner, (state) => state.synchronize("canonical"));
   // Fail after the real canonical receipt, before projection application; retry uses its retained payload.
   let interrupted = false;
+  const refreshTimeout = new AbortController();
   const interruption = interceptUpdate((update) => async (row, patch, authority, manifest) => {
     const result = await update(row, patch, authority, manifest);
     if (
@@ -413,22 +414,33 @@ it("recovers a retargeted guest PR, retains saved data and publishes the resolve
       isLocalWorkspaceBaseRefreshRef(result.pending_ref)
     ) {
       interrupted = true;
+      refreshTimeout.abort(new Error("refresh tool response timed out"));
       throw new Error("interrupted after canonical acceptance");
     }
     return result;
   });
-  await expect(refresh()).rejects.toThrow("Accepted workspace publication is indeterminate");
+  await expect(refresh({}, sandbox, refreshTimeout.signal)).rejects.toThrow();
   expect(interrupted).toBe(true);
   interruption.mockRestore();
   const pendingRefresh = await baseline();
   expect(pendingRefresh).toMatchObject({ pending_target: "projection", journal_json: null });
   expect(pendingRefresh?.base_commit).not.toBe(baseCommit);
+  const fetchesBeforeStatus = commitFetches;
+  await expect(refresh({ action: "readiness" })).resolves.toMatchObject({
+    baseRefresh: { status: "interrupted", baseCommit },
+  });
+  expect(await baseline()).toEqual(pendingRefresh);
+  expect(commitFetches).toBe(fetchesBeforeStatus);
+  await expectFile(projection, "artifact.txt", "guest-v2\n");
   const refreshed = await refresh();
   expect(refreshed).toMatchObject({
     status: "conflicts",
     baseBranch: destination,
     baseCommit,
     conflictPaths: ["artifact.txt"],
+  });
+  await expect(refresh({ action: "readiness" })).resolves.toMatchObject({
+    baseRefresh: { status: "conflicts", baseCommit, conflictPaths: ["artifact.txt"] },
   });
   const conflictedSource = await read(projection, "artifact.txt");
   expect(conflictedSource).toContain("<<<<<<<");

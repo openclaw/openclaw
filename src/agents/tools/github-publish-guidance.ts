@@ -28,7 +28,9 @@ export function describeGitHubPublishTool(options: {
       lines.push("- prepare_pr: continue an existing PR by pullRequestUrl.");
     }
     if (options.refreshBaseAvailable) {
-      lines.push("- refresh_base: integrate the current base (conflictsResolved, baseCommit).");
+      lines.push(
+        "- refresh_base: integrate the current base (conflictsResolved, baseCommit). After a timeout, check readiness.baseRefresh in this session.",
+      );
     }
     if (options.evidenceAvailable) {
       lines.push("- upload_evidence: attach an inspected workspace image or video.");
@@ -47,7 +49,7 @@ export function describeGitHubPublishTool(options: {
 // Guidance the model needs once it holds a result, instead of on every request.
 export const githubActionGuidance = {
   readiness:
-    "Pending or unconfirmed work keeps its original requestId: observe it with readiness and that requestId; never resubmit it.",
+    "Observe a pending publication with its original requestId; never resubmit it. After a base refresh timeout, read baseRefresh in this session; acknowledge only a reported conflicts result.",
   inspect_pr: "This read binds nothing and grants no later authority.",
   inspectPrPrepare: "To continue this PR, use prepare_pr with the same pullRequestUrl.",
   create_issue: "If creation is unconfirmed, check the repository before retrying.",

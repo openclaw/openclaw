@@ -16,6 +16,7 @@ import {
   prepareGitHubPublicationRepositoryIdentity,
   prepareGitHubPublicationSession,
 } from "./github-publication-availability.js";
+import { beginBaseRefreshObservation } from "./github-publication-base-refresh-observation.js";
 import { integrateManagedWorkspaceSource } from "./github-publication-base-refresh.js";
 import { parseGitHubPublicationBaseBranch } from "./github-publication-base.js";
 import {
@@ -220,6 +221,9 @@ export async function performSessionGitHubPreparation(
         "PR preparation requires this conversation's existing local managed workspace.",
       );
     }
+    using refreshObservation = refreshingBase
+      ? beginBaseRefreshObservation(placements, owner)
+      : undefined;
     const { inspected, identity, assertCurrent } = await inspectCurrent(owner.assertCurrent);
     const { url, host, number, base, head } = inspected.result;
     if (!head) {
@@ -510,6 +514,7 @@ export async function performSessionGitHubPreparation(
       assertCurrent: assertReserved,
       conflictsResolved,
       baseCommit,
+      refreshObservation,
       ...(refreshingBase
         ? {
             verifiedBase: {

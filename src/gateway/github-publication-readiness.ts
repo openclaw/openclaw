@@ -5,6 +5,7 @@ import type {
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { preparePublishingSession } from "./github-publication-action-target.js";
 import { qualifyGitHubPublicationSource } from "./github-publication-availability.js";
+import { readBaseRefreshObservation } from "./github-publication-base-refresh-observation.js";
 import {
   GitHubPublicationSessionChangedError,
   GitHubPublicationWorkspaceChangedError,
@@ -147,5 +148,31 @@ export async function readGitHubPublicationReadiness(
     remedies.push({ kind: "retry_read" });
   }
   assertAuthority();
-  return { policy: { read: "admitted", write: "unknown" }, ...observation, request, remedies };
+  const scope = options.context.workerSessionPlacementService;
+  let baseRefresh: SessionGitHubReadinessResult["baseRefresh"];
+  if (
+    scope &&
+    params.requestId === undefined &&
+    observation.custody.kind === "qualified" &&
+    observation.custody.source !== "repository" &&
+    caller?.sessionKey === session.sessionKey &&
+    caller.agentId === session.agentId &&
+    session.sessionId
+  ) {
+    const worktreeId = read.currentSessionRead().entry?.worktree?.id;
+    if (worktreeId) {
+      baseRefresh = readBaseRefreshObservation(scope, {
+        ...session,
+        sessionId: session.sessionId,
+        worktreeId,
+      });
+    }
+  }
+  return {
+    policy: { read: "admitted", write: "unknown" },
+    ...observation,
+    request,
+    remedies,
+    ...(baseRefresh ? { baseRefresh } : {}),
+  };
 }

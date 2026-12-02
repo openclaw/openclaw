@@ -13,6 +13,7 @@ import { resolveGitMetadataPath } from "../agents/worktrees/git.js";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import { gitNullConfigPath } from "../infra/git-exec.js";
 import { currentGitHubPublicationConfig } from "./github-publication-availability.js";
+import type { beginBaseRefreshObservation } from "./github-publication-base-refresh-observation.js";
 import {
   assertSafeGitPublicationWorkspace,
   captureSettledGitHubPublicationWorkspaceSnapshot,
@@ -51,6 +52,7 @@ type ManagedWorkspaceIntegrationParams = {
   assertCurrent: () => void;
   conflictsResolved?: boolean;
   baseCommit?: string;
+  refreshObservation?: ReturnType<typeof beginBaseRefreshObservation>;
 };
 
 export function refreshManagedWorkspaceBase(
@@ -430,22 +432,28 @@ export async function integrateManagedWorkspaceSource(
               beforeRename: async () => check(),
             });
             await git(["update-ref", "AUTO_MERGE", tree]);
+            // Keep the accepted base observable if applying the workspace delta is interrupted.
+            params.refreshObservation?.pending(baseCommit);
             await state.applyBaseRefresh(stagedRef);
             await git(["read-tree", tree]);
           } else {
             await integrationSource?.accept();
             check();
+            params.refreshObservation?.pending(baseCommit);
             await state.synchronize("canonical");
           }
           if (conflictPaths.length && !params.conflictsResolved) {
-            return {
-              status: "conflicts",
+            const conflicts = {
+              status: "conflicts" as const,
               repository: target.repository,
               baseBranch: target.baseBranch,
               baseCommit,
               changedPaths,
               conflictPaths,
             };
+            // Application and index staging finished before the projection lease closes.
+            params.refreshObservation?.complete(conflicts);
+            return conflicts;
           }
           quiescence?.markPhase("operation.snapshot");
           const snapshot = await captureSettledGitHubPublicationWorkspaceSnapshot(
@@ -562,5 +570,7 @@ export async function integrateManagedWorkspaceSource(
     await params.source.verify();
     await params.source.accept();
   }
-  return { ...result, review };
+  const completed = { ...result, review };
+  params.refreshObservation?.complete(completed);
+  return completed;
 }
