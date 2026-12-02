@@ -919,11 +919,11 @@ describe("startGatewayConfigReloader", () => {
         io,
       });
       if (storage === "root") {
-        expect(write.nextConfig.meta?.lastTouchedVersion).toBeTypeOf("string");
+        expect(write.nextConfig.meta?.lastTouchedVersion).toBeUndefined();
+        expect(config.agents?.defaults?.modelPolicy?.allow).toBeUndefined();
         expect(write.nextConfig.agents?.defaults?.modelPolicy?.allow).toEqual([
           "openai/gpt-5.6-luna",
         ]);
-        expect(config.meta?.lastTouchedVersion).toBeUndefined();
       }
       if (superseded) {
         await writeFile(
