@@ -167,9 +167,9 @@ enabled plugins require fresh consent when the new artifact declares additional
 capabilities; unchanged or narrower
 surfaces can refresh an existing valid acceptance. Updating a disabled
 plugin preserves disablement and defers any required consent until enablement.
-Reinstalling through `plugins install` also preserves an authored `enabled: false`,
-but requires consent before committing the install when no valid acceptance can
-be reused. Run `openclaw plugins enable <plugin-id>` to activate it afterward.
+Installing again after uninstall enables the removed plugin by default. Installing over an
+existing disabled plugin keeps it disabled; use `openclaw plugins enable <plugin-id>` to
+turn it back on. Both installs require consent when no valid acceptance can be reused.
 
 Already-enabled third-party legacy installations remain usable without an initial review;
 disabling and re-enabling them requires consent. Setup rechecks consent when

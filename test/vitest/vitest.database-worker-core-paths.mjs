@@ -994,6 +994,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/hooks/update.test.ts",
   "src/plugins/install.npm-spec.test.ts",
   "src/plugins/install-persistence.test.ts",
+  "src/plugins/management-reinstall.test.ts",
   "src/plugins/install-runtime-batch.test.ts",
   "src/plugins/management-service.install-compensation.test.ts",
   "src/plugins/management-service.test.ts",

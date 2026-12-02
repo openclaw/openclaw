@@ -43,6 +43,7 @@ import { applyPreparedRuntimeAuthToModel } from "../../provider-request-config.j
 import { protectPreparedProviderRuntimeAuth } from "../../provider-runtime-auth-protection.js";
 import { unwrapSecretSentinelsForProviderEgress } from "../../provider-secret-egress.js";
 import { createRuntimeAuthDeadline } from "../../runtime-auth-refresh.js";
+import { createAuthProfileCooldownError } from "../../runtime-plan/prepare-auth.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";
 import type { EmbeddedRunAuthControllerParams, LogLike } from "./auth-controller.types.js";
 import {
@@ -397,10 +398,17 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
         cause: failoverParams.error,
       });
     }
-    if (failoverParams.error instanceof Error) {
-      throw failoverParams.error;
-    }
-    throw new Error(message);
+    // Without fallbacks, an exhausted cooldown tier is refused with its stored reason.
+    throw failoverParams.allInCooldown
+      ? createAuthProfileCooldownError({
+          store: params.authStore,
+          provider,
+          modelId,
+          profileIds: params.profileCandidates.filter((id): id is string => Boolean(id)),
+        })
+      : failoverParams.error instanceof Error
+        ? failoverParams.error
+        : new Error(message);
   };
 
   const applyApiKeyInfo = async (

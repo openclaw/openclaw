@@ -11,7 +11,7 @@ import { readAppliedUpgradeShadowRoots } from "../../../state/state-upgrade-rece
 import { inspectCronJobsForDoctor } from "./store-repair.js";
 
 /** A cron binding proven current for its account just before Doctor renamed that account. */
-export type CronBindingRenameProof = { profileId: string; authorizationId: string };
+type CronBindingRenameProof = { profileId: string; authorizationId: string };
 export type CronBindingRenameProofs = ReadonlyMap<string, CronBindingRenameProof>;
 
 export function cronBindingRenameProofKey(job: { storeKey: string; id: string }): string {

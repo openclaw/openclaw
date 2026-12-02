@@ -1560,46 +1560,39 @@ struct ChatStreamingAssistantTextBody: View {
     }
 
     var body: some View {
-        // One identity whether or not a reveal is pending: swapping a plain render for a
-        // TimelineView rebuilt the subtree, so every streaming list item restarted its reveal.
-        let idle = self.reduceMotion || self.pendingUntil == nil
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: idle)) { timeline in
-            self.render(now: idle ? nil : timeline.date.timeIntervalSinceReferenceDate)
-        }
-        .onChange(of: self.inputSnapshot.sourceText) { _, _ in
-            self.updateSnapshot()
-        }
-        .onChange(of: self.inputSnapshot.includesThinking) { _, _ in
-            self.updateSnapshot()
-        }
-        .onChange(of: self.reduceMotion) { _, reduceMotion in
-            self.pendingUntil = reduceMotion ? nil : self.futureDeadline()
-        }
-        .onAppear {
-            if self.snapshot.sourceText != self.inputSnapshot.sourceText ||
-                self.snapshot.includesThinking != self.inputSnapshot.includesThinking
-            {
+        self.render()
+            .onChange(of: self.inputSnapshot.sourceText) { _, _ in
                 self.updateSnapshot()
             }
-        }
-        .task(id: self.pendingUntil) {
-            guard let pendingUntil = self.pendingUntil else { return }
-            let delay = max(0, pendingUntil - Date.timeIntervalSinceReferenceDate)
-            if delay > 0 {
-                try? await Task.sleep(for: .seconds(delay))
+            .onChange(of: self.inputSnapshot.includesThinking) { _, _ in
+                self.updateSnapshot()
             }
-            guard !Task.isCancelled, self.pendingUntil == pendingUntil else { return }
-            self.pendingUntil = nil
-        }
+            .onChange(of: self.reduceMotion) { _, reduceMotion in
+                self.pendingUntil = reduceMotion ? nil : self.futureDeadline()
+            }
+            .onAppear {
+                if self.snapshot.sourceText != self.inputSnapshot.sourceText ||
+                    self.snapshot.includesThinking != self.inputSnapshot.includesThinking
+                {
+                    self.updateSnapshot()
+                }
+            }
+            .task(id: self.pendingUntil) {
+                guard let pendingUntil = self.pendingUntil else { return }
+                let delay = max(0, pendingUntil - Date.timeIntervalSinceReferenceDate)
+                if delay > 0 {
+                    try? await Task.sleep(for: .seconds(delay))
+                }
+                guard !Task.isCancelled, self.pendingUntil == pendingUntil else { return }
+                self.pendingUntil = nil
+            }
     }
 
-    private func render(now: TimeInterval?) -> some View {
+    private func render() -> some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(Array(self.snapshot.segments.enumerated()), id: \.offset) { entry in
                 let segment = entry.element
-                let reveal = self.reveal(
-                    segmentIndex: entry.offset,
-                    now: now)
+                let reveal = self.reveal(segmentIndex: entry.offset)
                 ChatMarkdownRenderer(
                     snapshot: segment.markdown,
                     context: .assistant,
@@ -1612,15 +1605,14 @@ struct ChatStreamingAssistantTextBody: View {
         }
     }
 
-    private func reveal(segmentIndex: Int, now: TimeInterval?) -> ChatMarkdownProseReveal? {
-        guard let now,
+    private func reveal(segmentIndex: Int) -> ChatMarkdownProseReveal? {
+        guard !self.reduceMotion, self.pendingUntil != nil,
               let location = self.revealLocation,
               location.segmentIndex == segmentIndex
         else { return nil }
         return ChatMarkdownProseReveal(
             blockIndex: location.blockIndex,
-            state: self.revealState,
-            now: now)
+            state: self.revealState)
     }
 
     private func updateSnapshot() {
