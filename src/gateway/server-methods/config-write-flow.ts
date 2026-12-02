@@ -29,6 +29,7 @@ import { redactToolDetail } from "../../logging/redact.js";
 import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
 import { getActiveSecretsRuntimeSnapshotState } from "../../secrets/runtime-state.js";
 import { isRecord } from "../../utils.js";
+import { hasConfiguredGatewayAuthSecretInput } from "../auth-config-utils.js";
 import { resolveGatewayAuth } from "../auth.js";
 import { diffGatewayReloadPaths } from "../config-diff.js";
 import {
@@ -38,6 +39,7 @@ import {
 } from "../config-reload-plan.js";
 import { resolveGatewayReloadSettings } from "../config-reload-settings.js";
 import { formatControlPlaneActor, resolveControlPlaneActor } from "../control-plane-audit.js";
+import { validateGatewayCredentialIssuance } from "../credential-issuance.js";
 import { openClawIdAccessWarning } from "../openclaw-id/access-plugin.js";
 import { holdGatewayPolicyResponse } from "../server/ws-policy-close.js";
 import { resolveSharedGatewaySessionGeneration } from "../server/ws-shared-generation.js";
@@ -72,6 +74,27 @@ export function didSharedGatewayAuthChange(prev: OpenClawConfig, next: OpenClawC
     (prevResolvedAuth.mode !== "trusted-proxy" &&
       resolveSharedGatewaySessionGeneration(prevResolvedAuth, prev.gateway?.trustedProxies) !==
         resolveSharedGatewaySessionGeneration(nextResolvedAuth, next.gateway?.trustedProxies))
+  );
+}
+
+/** A policy edit is not issuance; only a newly saved or selected shared secret is. */
+function replacesGatewayCredential(snapshot: ConfigWriteSnapshot, next: OpenClawConfig): boolean {
+  const previousSource = snapshot.sourceConfig ?? snapshot.config;
+  for (const kind of ["token", "password"] as const) {
+    if (
+      hasConfiguredGatewayAuthSecretInput(next, `gateway.auth.${kind}`) &&
+      !isDeepStrictEqual(previousSource?.gateway?.auth?.[kind], next.gateway?.auth?.[kind])
+    ) {
+      return true;
+    }
+  }
+  const previous = resolveGatewayAuth({ authConfig: snapshot.config?.gateway?.auth });
+  const selected = resolveGatewayAuth({ authConfig: next.gateway?.auth });
+  const mode = selected.mode;
+  return (
+    (mode === "token" || mode === "password") &&
+    Boolean(selected[mode]) &&
+    (previous.mode !== mode || previous[mode] !== selected[mode])
   );
 }
 
@@ -281,6 +304,14 @@ export async function commitGatewayConfigWrite(params: {
     writeOptions: attachRuntimeConfigWriteApplication<ConfigWriteOptions>(
       {
         ...params.writeOptions,
+        ...(replacesGatewayCredential(params.snapshot, params.nextConfig)
+          ? {
+              beforeCommit: async () => {
+                await params.writeOptions.beforeCommit?.();
+                await validateGatewayCredentialIssuance("config.set");
+              },
+            }
+          : {}),
         auditOrigin: "config-rpc",
         runtimeRefresh: {
           ...params.writeOptions.runtimeRefresh,

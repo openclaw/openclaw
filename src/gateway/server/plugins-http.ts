@@ -23,6 +23,7 @@ import { rejectWebSocketUpgrade } from "../../shared/websocket-upgrade-reject.js
 import { onUserProfilesChanged } from "../../state/user-profile-events.js";
 import { respondControlUiPluginAuthCookieProbe } from "../control-ui-plugin-auth-cookie.js";
 import { listControlUiPluginTabAuthGrants } from "../control-ui-plugin-tabs.js";
+import { withGatewayCredentialIssuanceSource } from "../credential-issuance.js";
 import { prepareGatewayRecipientProfile } from "../expected-profile.js";
 import {
   finishFailedGatewayHttpResponse,
@@ -145,7 +146,15 @@ async function withPluginRouteRuntimeScope<T>(
   try {
     return await withPluginGatewayRequestAuthority(
       scope,
-      run,
+      () =>
+        auth
+          ? withGatewayCredentialIssuanceSource(async (method) => {
+              if (!isOpen() || !auth.validateCredentialIssuance) {
+                throw new GatewayRequestAuthorityExpiredError();
+              }
+              await auth.validateCredentialIssuance(method);
+            }, run)
+          : run(),
       auth
         ? {
             personProfileId: auth.personProfileId,

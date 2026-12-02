@@ -14,3 +14,10 @@ export { createPluginRuntimeStore, type PluginRuntime } from "openclaw/plugin-sd
 export type PluginGatewayAccessAuthority = NonNullable<
   ReturnType<Parameters<OpenClawPluginApi["registerGatewayAccessPolicy"]>[0]["authorize"]>
 >;
+
+export type VisitorGrantLifetime = Parameters<
+  Extract<
+    Parameters<OpenClawPluginApi["registerGatewayAccessPolicy"]>[0],
+    { version: 2 }
+  >["bindLifetime"]
+>[0];

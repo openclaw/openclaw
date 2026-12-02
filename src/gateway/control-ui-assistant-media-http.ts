@@ -11,6 +11,7 @@ import { sameTranscriptEntryAnchor } from "../config/sessions/transcript-entry-a
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { FsSafeError, openLocalFileSafely } from "../infra/fs-safe.js";
 import { createHttpRequestAbortSignal } from "../infra/http-request-lifecycle.js";
+import { GatewayRequestAuthorityExpiredError } from "../infra/operator-authority-error.js";
 import { buildInboundMediaUriFromPath } from "../media/inbound-media-path.js";
 import { parseInboundMediaUri } from "../media/inbound-media-uri.js";
 import { readPersistedMediaFacts } from "../media/media-facts.js";
@@ -379,6 +380,14 @@ export async function handleControlUiAssistantMediaRequest(
       agentId,
       requestAbort.signal,
       assertCurrentPolicy,
+      async () => {
+        if (!requestAuth?.validateCredentialIssuance) {
+          throw new GatewayRequestAuthorityExpiredError();
+        }
+        await requestAuth.validateCredentialIssuance(
+          messageId ? "chat.message.get" : "assistant.media.get",
+        );
+      },
     );
     if (requestAbort.signal.aborted) {
       return true;

@@ -687,8 +687,16 @@ per-member migration marker prevents later starts or admissions from restoring a
 cleared assignment. Removing and inviting a member again assigns the new invite's
 role. Role changes immediately disconnect the person's connections, including
 tunnels, and revoke their active runs, queued input, child runs, and resumed runs.
-An individual request already admitted may finish. Automations and other fresh
-starts recheck their saved source before running. Owner-device authority is unchanged.
+Removing or lowering a named person's role or session membership also ends their
+open history streams and retained session-file reads. A session membership change
+affects only the selected agent, physical session store, and session incarnation;
+the same person may keep working in another conversation. General config reloads
+and role-policy edits apply to the next request. Issuing a new assistant-media bearer
+ticket or replacing a Gateway authentication credential is a separate security
+commit: the original authenticated source must still be valid at issuance. Existing
+tickets retain their documented lifetime, and config writes still require the current
+revision. Automations and other fresh starts
+recheck their saved source before running. Owner-device authority is unchanged.
 
 Enabling OpenClaw ID, or starting a Gateway with it enabled, installs missing
 `admin`, `operator`, `viewer`, and `guest` presets. Existing definitions, defaults, and assignments

@@ -341,6 +341,7 @@ export function visitorFixture(
     }));
   const assertCurrent = vi.fn<() => void>();
   const policy = new VisitorPolicyClient(resolved, fetcher, undefined, () => oidcProvider);
+  const terminateGrant = vi.fn(async (_grantId: string) => {});
   const service = new VisitorAccessService(
     () => resolved,
     options.store ?? store,
@@ -348,11 +349,14 @@ export function visitorFixture(
     logger,
     createVisitorAccessReader(runtime),
     runtime.gateway.resolveGitHubAccount,
+    undefined,
+    terminateGrant,
   );
   services.add(service);
   return {
     cloudflare,
     policy,
+    terminateGrant,
     fetcher,
     grants,
     resolveGitHubAccount,

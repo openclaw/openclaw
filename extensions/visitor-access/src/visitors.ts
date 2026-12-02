@@ -35,6 +35,7 @@ const MAX_TIMER_DELAY_MS = 2_147_483_647;
 type LiveVisitorGrant = {
   grant: VisitorGrant;
   controller: AbortController;
+  ending?: Promise<void>;
 };
 
 export class VisitorAccessService {
@@ -52,7 +53,8 @@ export class VisitorAccessService {
     private readonly logger: PluginLogger,
     private readonly readAccess: ReadVisitorGatewayAccess,
     private readonly resolveGitHubAccount: PluginRuntime["gateway"]["resolveGitHubAccount"],
-    private readonly signal?: AbortSignal,
+    private readonly signal: AbortSignal | undefined,
+    private readonly terminateGrant: (grantId: string) => Promise<void>,
   ) {}
 
   initialize(): Promise<void> {
@@ -64,7 +66,9 @@ export class VisitorAccessService {
           grantIdSchema.safeParse(value.grantId).success ||
           (value.expiresAt !== null && value.expiresAt <= Date.now())
         ) {
-          this.publishGrant(value);
+          // Startup publishes expired records as denied. The existing sweep
+          // owner retries their settlement without making the plugin unavailable.
+          await this.publishGrant(value, false);
         }
       }
       this.ready = true;
@@ -173,7 +177,9 @@ export class VisitorAccessService {
     const assertCurrent = () => {
       this.assertOpen();
       if (state.grant.expiresAt !== null && state.grant.expiresAt <= Date.now()) {
-        state.controller.abort(new VisitorAccessError("Visitor access expired."));
+        void this.endGrant(state, "Visitor access expired.").catch((error: unknown) =>
+          this.logger.error(`visitor-access expiry settlement failed: ${String(error)}`),
+        );
       }
       if (
         this.grants.get(visitorTargetKey(visitorGrantTarget(state.grant))) !== state ||
@@ -191,17 +197,31 @@ export class VisitorAccessService {
     });
   }
 
-  private publishGrant(grant: VisitorGrant): void {
+  private endGrant(state: LiveVisitorGrant, message: string): Promise<void> {
+    state.controller.abort(new VisitorAccessError(message));
+    const grantId = state.grant.grantId;
+    if (!grantId) {
+      return Promise.resolve();
+    }
+    return (state.ending ??= Promise.resolve()
+      .then(() => this.terminateGrant(grantId))
+      .catch((error: unknown) => {
+        state.ending = undefined;
+        throw error;
+      }));
+  }
+
+  private async publishGrant(grant: VisitorGrant, settleExpired = true): Promise<void> {
     if (this.closed) {
       return;
     }
     const key = visitorTargetKey(visitorGrantTarget(grant));
     const previous = this.grants.get(key);
     if (previous && previous.grant.grantId !== grant.grantId) {
-      previous.controller.abort(new VisitorAccessError("Visitor access was replaced."));
+      await this.endGrant(previous, "Visitor access was replaced.");
     }
     if (previous && previous.grant.expiresAt !== null && previous.grant.expiresAt <= Date.now()) {
-      previous.controller.abort(new VisitorAccessError("Visitor access expired."));
+      await this.endGrant(previous, "Visitor access expired.");
     }
     const state =
       previous && !previous.controller.signal.aborted
@@ -210,7 +230,11 @@ export class VisitorAccessService {
     state.grant = grant;
     this.grants.set(key, state);
     if (grant.expiresAt !== null && grant.expiresAt <= Date.now()) {
-      state.controller.abort(new VisitorAccessError("Visitor access ended."));
+      if (settleExpired) {
+        await this.endGrant(state, "Visitor access ended.");
+      } else {
+        state.controller.abort(new VisitorAccessError("Visitor access ended."));
+      }
     }
   }
 
@@ -233,9 +257,12 @@ export class VisitorAccessService {
       () => {
         this.expiryTimer = undefined;
         const now = Date.now();
-        for (const { grant, controller } of this.grants.values()) {
+        for (const state of this.grants.values()) {
+          const { grant } = state;
           if (grant.expiresAt !== null && grant.expiresAt <= now) {
-            controller.abort(new VisitorAccessError("Visitor access expired."));
+            void this.endGrant(state, "Visitor access expired.").catch((error: unknown) =>
+              this.logger.error(`visitor-access expiry settlement failed: ${String(error)}`),
+            );
           }
         }
         this.scheduleExpiry();
@@ -250,8 +277,15 @@ export class VisitorAccessService {
     store: PluginStateKeyedStore<VisitorGrant, 2>,
   ): Promise<void> {
     this.assertOpen();
-    await store.register(visitorTargetKey(visitorGrantTarget(grant)), grant);
-    this.publishGrant(grant);
+    const key = visitorTargetKey(visitorGrantTarget(grant));
+    const previous = this.grants.get(key);
+    if (previous && previous.grant.grantId !== grant.grantId) {
+      // Keep the ended grant durable until its work settles, so a failed
+      // replacement can retry settlement and cannot activate after restart.
+      await this.endGrant(previous, "Visitor access was replaced.");
+    }
+    await store.register(key, grant);
+    await this.publishGrant(grant);
     this.scheduleExpiry();
   }
 
@@ -260,8 +294,11 @@ export class VisitorAccessService {
     store: PluginStateKeyedStore<VisitorGrant, 2>,
   ): Promise<void> {
     this.assertOpen();
+    const state = this.grants.get(email);
+    if (state) {
+      await this.endGrant(state, "Visitor access ended.");
+    }
     await store.delete(email);
-    this.grants.get(email)?.controller.abort(new VisitorAccessError("Visitor access ended."));
     this.grants.delete(email);
     this.scheduleExpiry();
   }
@@ -595,7 +632,7 @@ export class VisitorAccessService {
       );
       for (const { key, value } of entries) {
         if (expired.has(key)) {
-          this.publishGrant(value);
+          await this.publishGrant(value);
         }
       }
       this.scheduleExpiry();

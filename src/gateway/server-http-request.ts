@@ -492,7 +492,7 @@ export function createGatewayHttpRequestHandler(
       );
       addAdmittedStage(/^\/sessions\/[^/]+\/history$/.test(scopedRequestPath), async () =>
         (await getSessionHistoryHttpModule()).handleSessionHistoryHttpRequest(req, res, {
-          ...routeAuth,
+          ...operatorAuth(),
           getCommittedRuntimeConfig: () =>
             opts.getGatewayRequestContext?.()?.getCommittedRuntimeConfig?.() ?? loadGatewayConfig(),
         }),

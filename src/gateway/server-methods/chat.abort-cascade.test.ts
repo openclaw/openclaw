@@ -34,6 +34,7 @@ import {
 } from "../../infra/system-events.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
@@ -397,7 +398,7 @@ describe("descendant cascade ownership", () => {
 
   it("does not describe access-loss cancellation as an explicit Stop", async () => {
     const childKey = "agent:main:subagent:access-loss-child";
-    await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
+    const storePath = await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
     await writeSession(childKey, "access-loss-child");
     await registerDescendant("access-loss-child", childKey, { requesterTurnRunId: "parent-turn" });
     const parent = mainRun({ connId: "request-owner" });
@@ -412,7 +413,10 @@ describe("descendant cascade ownership", () => {
       handler: async ({ context }) => {
         await stopWorkStartedBy(context, {
           profileId,
-          sessionKey: mainIdentity.sessionKey,
+          session: {
+            ...chatRef({ ...mainIdentity, storePath }),
+            sessionId: mainIdentity.sessionId,
+          },
           stopReason: "access-removed",
         });
       },
@@ -561,8 +565,12 @@ describe("descendant cascade ownership", () => {
 
   it("keeps foreign, protected, and side-run native work during session-wide Stop", async () => {
     const sessionKey = "agent:main:main";
-    await writeSession(sessionKey, "main-session");
-    const identity: ExecRequestIdentity = { ...mainIdentity, ownerConnId: "request-owner" };
+    const storePath = await writeSession(sessionKey, "main-session");
+    const identity: ExecRequestIdentity = {
+      ...mainIdentity,
+      storePath,
+      ownerConnId: "request-owner",
+    };
     const requests = requestIdentities(identity, {
       allowed: {},
       foreign: { ownerConnId: "other" },

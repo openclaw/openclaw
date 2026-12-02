@@ -18,6 +18,7 @@ import type { PaginatedSessionHistory } from "../config/sessions/session-history
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { chatRef } from "../sessions/chat-ref.js";
 import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-key-utils.js";
 import {
   onInternalSessionTranscriptUpdate,
@@ -41,7 +42,9 @@ import {
 } from "./http-utils.js";
 import { prepareOperatorModelPresentation } from "./operator-model-presentation.js";
 import { operatorSessionCap } from "./operator-role-policy.js";
+import { registerOperatorStartedWork } from "./operator-started-work.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
+import type { GatewayContextResolver } from "./server-methods/types.js";
 import { resolveSessionHistoryUnavailableMessage } from "./session-history-error.js";
 import {
   readSessionHistorySnapshotAsync,
@@ -154,7 +157,10 @@ function resolveSessionHistoryHttpClient(
 export async function handleSessionHistoryHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
-  opts: GatewayHttpRequestAuthOptions & { getCommittedRuntimeConfig?: () => OpenClawConfig },
+  opts: GatewayHttpRequestAuthOptions & {
+    getCommittedRuntimeConfig?: () => OpenClawConfig;
+    resolveGatewayContext?: GatewayContextResolver;
+  },
 ): Promise<boolean> {
   const url = new URL(req.url ?? "/", "http://localhost");
   const sessionKeyResolution = resolveSessionHistoryPath(url);
@@ -213,7 +219,10 @@ export async function handleSessionHistoryHttpRequest(
 async function serveAuthorizedSessionHistory(
   req: IncomingMessage,
   res: ServerResponse,
-  opts: GatewayHttpRequestAuthOptions & { getCommittedRuntimeConfig?: () => OpenClawConfig },
+  opts: GatewayHttpRequestAuthOptions & {
+    getCommittedRuntimeConfig?: () => OpenClawConfig;
+    resolveGatewayContext?: GatewayContextResolver;
+  },
   url: URL,
   sessionKey: string,
   authResult: NonNullable<Awaited<ReturnType<typeof authorizeScopedGatewayHttpRequestOrReply>>>,
@@ -223,10 +232,19 @@ async function serveAuthorizedSessionHistory(
   const { cfg, requestAuth, operatorScopes } = authResult;
   const historyClient = resolveSessionHistoryHttpClient(requestAuth, operatorScopes);
   let sharing: SessionFactsRead<PreparedSessionSourceFacts> | undefined;
+  let retainedWork: ReturnType<typeof registerOperatorStartedWork> | undefined;
+  const stopResponse = () => {
+    res.destroy();
+  };
+  const releaseWork = () => {
+    retainedWork?.signal.removeEventListener("abort", stopResponse);
+    retainedWork?.release();
+  };
   using sharingLifetime = {
     transferred: false,
     [Symbol.dispose]() {
       if (!this.transferred) {
+        releaseWork();
         sharing?.release();
       }
     },
@@ -340,6 +358,23 @@ async function serveAuthorizedSessionHistory(
     sessionKey: target.canonicalKey,
     storePath: target.storePath,
   };
+  const profileId = requestAuth.authenticatedUserProfile?.profileId;
+  if (profileId) {
+    retainedWork = registerOperatorStartedWork({
+      resolveGatewayContext: opts.resolveGatewayContext,
+      profileId,
+      gatewayAccessGrant: requestAuth.operatorAccessAuthority?.gatewayAccessGrant,
+      session: {
+        ...chatRef({
+          agentId: target.agentId,
+          storePath: target.readSource?.path ?? target.storePath,
+          sessionKey: target.canonicalKey,
+        }),
+        sessionId: entry.sessionId,
+      },
+    });
+    retainedWork.signal.addEventListener("abort", stopResponse, { once: true });
+  }
   const streamClosed = createDeferredCore();
   const publishAuthorizedHistory = async (
     publish: (presentation: HistoryPresentation) => void,
@@ -354,6 +389,7 @@ async function serveAuthorizedSessionHistory(
     }
     const currentConfig = getRuntimeConfig();
     try {
+      retainedWork?.signal.throwIfAborted();
       assertSourceCurrent();
     } catch {
       return false;
@@ -501,6 +537,7 @@ async function serveAuthorizedSessionHistory(
       return;
     }
     streamStopped = true;
+    releaseWork();
     clearInterval(streamResources.heartbeat);
     streamResources.unsubscribe?.();
     sharing?.release();

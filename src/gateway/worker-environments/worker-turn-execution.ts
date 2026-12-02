@@ -52,6 +52,7 @@ import {
   emitProviderReplayRejected,
   fitLaunchDescriptorWithRuntimeIdentity,
   prepareWorkerAgentRuntimeIdentity,
+  prepareWorkerExecutionAssignment,
   windowInitialMessages,
 } from "./worker-turn-payload.js";
 import { prepareWorkerTurnPrompt, WORKER_CONTEXT_ENGINE_HOST } from "./worker-turn-prompt.js";
@@ -573,6 +574,13 @@ export async function executeWorkerTurn(
               handshake: { bundleHash, openclawVersion, protocolFeatures },
             },
             assignment: {
+              ...prepareWorkerExecutionAssignment({
+                operator: readAdmittedRunOperatorAuthority(admittedRunContext),
+                protocolFeatures,
+                permissionMode: turn.permissionMode,
+                workspaceDir: placement.remoteWorkspaceDir,
+                session: placement,
+              }),
               agentId: placement.agentId,
               operationalRunInstance,
               agentRuntimeIdentityToken,
@@ -580,15 +588,8 @@ export async function executeWorkerTurn(
               turnId: randomUUID(),
               prompt: media.prompt,
               suppressPromptTranscript: true,
-              workspaceDir: placement.remoteWorkspaceDir,
               ...(githubGrant ? { github: githubGrant.binding } : {}),
               ...(skillResources ? { skillResources } : {}),
-              ...(turn.permissionMode
-                ? {
-                    permissionMode: turn.permissionMode,
-                    workerContainmentRoot: placement.remoteWorkspaceDir,
-                  }
-                : {}),
               modelRef,
               ...(inferencePlacement === "worker" ? { inference: "runtime-local" } : {}),
               inferenceOptions: reasoning ? { reasoning } : {},

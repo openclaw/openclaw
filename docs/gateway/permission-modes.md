@@ -140,6 +140,11 @@ Pending approvals from the old permissions are canceled, not granted. Changing p
 
 Active CLI-backed runs and runs whose entire agent executes on a worker (`worker-turn`) do not support live permission changes. OpenClaw rejects the change before saving it. Stop the task, change permissions, then continue in the same session. Worker placements that run only remote commands (`remote-exec`) follow the behavior of their locally running agent runtime.
 
+`/codex permissions default` and `/codex permissions yolo` use the same session
+permission-change owner as the Control UI. A successful change applies to the
+captured active run as well as the saved preference. If that runtime cannot apply
+permissions while active, stop it before changing the mode.
+
 ## Policy precedence and clamping
 
 Session-wide exec policy belongs to the permission mode. When the mode is unset, normal global or per-agent configuration applies. `/exec security=... ask=...` applies only to its message and can only tighten an explicit session mode; `host` and `node` remain session placement defaults. See [Exec session overrides](</tools/exec#session-overrides-(%2Fexec)>).

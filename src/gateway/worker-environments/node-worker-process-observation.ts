@@ -4,7 +4,10 @@ import {
   SessionsProcessesStopResultSchema,
 } from "../../../packages/gateway-protocol/src/schema/session-processes.js";
 import { NODE_WORKER_PROCESSES_COMMAND } from "../../infra/node-commands.js";
-import type { NodeWorkerProcessInput } from "../../worker/worker-process-observation.js";
+import {
+  WorkerProcessRequestersResultSchema,
+  type NodeWorkerProcessInput,
+} from "../../worker/worker-process-observation.js";
 import type { NodeWorkerSupervisorTransport } from "../node-registry-private.js";
 import { parseNodeWorkerResponse } from "./node-worker-response.js";
 import type { WorkerEnvironmentRecord } from "./store.js";
@@ -73,6 +76,9 @@ export function createNodeWorkerProcessObserver(options: {
     const payload = result.payloadJSON
       ? parseNodeWorkerResponse(result.payloadJSON, "Worker process observation")
       : result.payload;
+    if (input.operation.action === "list-requesters") {
+      return WorkerProcessRequestersResultSchema.parse(payload);
+    }
     if (
       Value.Check(SessionsProcessesListResultSchema, payload) ||
       Value.Check(SessionsProcessesStopResultSchema, payload)

@@ -31,6 +31,7 @@ export function createCodexCommand(options: CodexCommandOptions): OpenClawPlugin
     ],
     acceptsArgs: true,
     requireAuth: true,
+    activeRunSafe: true,
     handler: async (ctx) => {
       const commandContext = { ...ctx, gatewayClientScopes: ctx.gatewayClientScopes?.slice() };
       const { handleCodexCommand } = await loadCommandDispatch();

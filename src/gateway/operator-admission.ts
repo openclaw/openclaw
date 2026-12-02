@@ -89,6 +89,27 @@ export type OperatorAdmissionContext = Pick<
   | "sharedGatewaySessionGenerationState"
 >;
 
+/** Finish start admission against the selected row, using only the frozen requester facts. */
+export function admitOperatorSessionTarget(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  target: { agentId: string; sessionKey: string; sessionId?: string; sandbox?: "required" },
+): void {
+  const policy = authority?.rolePolicy;
+  const ceiling = authority?.participationCeiling;
+  const invited =
+    ceiling?.sessionKey === target.sessionKey &&
+    ceiling.source.agentId === target.agentId &&
+    ceiling.source.sessionId === target.sessionId;
+  const agents = policy?.agents;
+  if (!invited && agents && agents !== "*" && !agents.includes(target.agentId)) {
+    throw new OperatorRefusalError("agent-not-in-role");
+  }
+  // A separately admitted invitation already binds its exact shared-session ceiling.
+  if (policy?.sandboxRequired && !invited && target.sandbox !== "required") {
+    throw new OperatorRefusalError("sandbox-required");
+  }
+}
+
 type Facts = (
   | Extract<QueuedOperatorRecoverySource, { kind: "gateway" }>
   | Extract<QueuedOperatorRecoverySource, { kind: "channel" }>

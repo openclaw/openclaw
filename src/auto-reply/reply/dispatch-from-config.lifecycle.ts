@@ -426,6 +426,7 @@ export function createDispatchReplyOperationCoordinator(
     try {
       admission = await admitReplyTurn({
         mailboxClaim,
+        operatorAuthority: params.replyOptions?.operatorAuthority,
         runId: params.replyOptions?.runId,
         onDatabaseRegistration: params.replyOptions?.onDatabaseRegistration,
         assertRequestCurrent,

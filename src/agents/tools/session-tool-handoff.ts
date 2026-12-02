@@ -221,6 +221,7 @@ export async function handoffSessionTool(
                 sessionId: params.sessionId,
                 sessionKey: caller.sessionKey,
                 agentId: caller.agentId,
+                storePath,
               },
               owners: params.requestOwners,
             },

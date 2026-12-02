@@ -143,6 +143,7 @@ export async function runAgentTurnWithOutcome(
           sessionKey: params.sessionKey ?? params.followupRun.run.sessionKey,
           sessionId: params.followupRun.run.sessionId,
           agentId: params.followupRun.run.agentId,
+          storePath: params.storePath,
           // Unbound event wakes inherit custody; absent fields must not erase its original actor.
           ...(adapter?.requester?.connectionId !== undefined
             ? { ownerConnId: adapter.requester.connectionId }

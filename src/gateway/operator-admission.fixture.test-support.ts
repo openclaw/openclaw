@@ -307,6 +307,7 @@ async function durableDrain(fixture: AdmissionFixture, c: AdmissionCase) {
       "plugin-resume-mismatch",
       "plugin-authorize-denied",
       "plugin-authorize-allowed",
+      "plugin-authorize-replaced",
       "plugin-owner-unavailable",
     ].includes(c.scenario)
   ) {
@@ -572,6 +573,7 @@ export async function runCase(
         "owner-disabled",
         "plugin-resume-mismatch",
         "plugin-authorize-denied",
+        "plugin-authorize-replaced",
         // A configured owner's queued work re-admits against the current owner list.
         "owner-revoked-before-start",
       ].includes(scenario)

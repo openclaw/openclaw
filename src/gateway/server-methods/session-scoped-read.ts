@@ -2,12 +2,14 @@ import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.j
 import type { SessionEntryReadScope } from "../../config/sessions/session-accessor.types.js";
 import { captureSessionEntryView } from "../../config/sessions/session-entry-view.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import {
   authorizeGatewaySessionCreation,
   operatorSessionCap,
   resolveGatewayOperatorRoleActor,
 } from "../operator-role-policy.js";
+import { registerOperatorStartedWork } from "../operator-started-work.js";
 import {
   hasSessionReadAccessChanged,
   hiddenSessionNotFound,
@@ -101,13 +103,16 @@ export async function retainSessionScopedRead(
       { projection: readOptions.projection },
     ));
   let sharing: Awaited<ReturnType<typeof prepareSessionSharingRead>> | undefined;
+  let work: ReturnType<typeof registerOperatorStartedWork> | undefined;
   const release = () => {
+    work?.release();
     sharing?.release();
     if (!borrowed) {
       read.release();
     }
   };
   const assertCurrent = () => {
+    work?.signal.throwIfAborted();
     authority.assertCurrent();
     assertRoutingCurrent(getConfig());
     if (!read.isCurrentAtResponse()) {
@@ -141,6 +146,21 @@ export async function retainSessionScopedRead(
       (read.entry && visible?.(read.legacyKey ?? read.canonicalKey, read.entry) === false)
     ) {
       throw new SessionMutationAuthorizationChangedError(hiddenSessionNotFound(sessionKey));
+    }
+    if (profileId && read.entry?.sessionId) {
+      work = registerOperatorStartedWork({
+        resolveGatewayContext: options.context.resolveGatewayContext,
+        profileId,
+        gatewayAccessGrant: options.client?.internal?.operatorAccessAuthority?.gatewayAccessGrant,
+        session: {
+          ...chatRef({
+            agentId: read.agentId,
+            storePath: read.readSource?.path ?? read.storePath,
+            sessionKey: read.canonicalKey,
+          }),
+          sessionId: read.entry.sessionId,
+        },
+      });
     }
     assertCurrent();
     return {

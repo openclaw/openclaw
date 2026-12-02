@@ -9,11 +9,18 @@ import { writeSessionEntry } from "../../config/sessions/session-accessor.sqlite
 import { retainSessionActorEntryFacts } from "../../config/sessions/session-actor-replica.js";
 import { readRetainedSessionEntryFacts } from "../../config/sessions/session-entry-read-facts.js";
 import { readSessionEntriesFromStoreInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { addSessionMember } from "../../config/sessions/session-sharing-store.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as fsSafe from "../../infra/fs-safe.js";
+import { GatewayRequestAuthorityExpiredError } from "../../infra/operator-authority-error.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import {
+  ensureCanonicalUserProfileForEmail,
+  setCanonicalUserProfileRole,
+} from "../../state/user-profile-writes.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "../server-methods.js";
@@ -24,7 +31,9 @@ import {
   createSessionFileDownloadClient,
   createSessionFilesHandlerInvoker,
 } from "./sessions-files.test-support.js";
-import type { GatewayClient } from "./types.js";
+import { callSessionSharingHandler, identifiedClient } from "./sessions-sharing.test-support.js";
+import type { GatewayRequestContext, GatewayClient } from "./types.js";
+import { usersHandlers } from "./users.js";
 
 const hooks = vi.hoisted(() => ({
   duringReadPreparation: undefined as (() => Promise<void>) | undefined,
@@ -63,6 +72,7 @@ async function dispatch(
   method: "sessions.files.list" | "sessions.files.get" | "sessions.files.download",
   filePath?: string,
   client: GatewayClient | null = null,
+  context = createDirectChatContext({ getRuntimeConfig: () => ({}) }),
 ) {
   const respond = vi.fn();
   await handleGatewayRequest({
@@ -73,7 +83,7 @@ async function dispatch(
       params: { sessionKey: key, agentId: "main", ...(filePath ? { path: filePath } : {}) },
     },
     client,
-    context: createDirectChatContext({ getRuntimeConfig: () => ({}) }),
+    context,
     respond,
     isWebchatConnect: () => false,
     extraHandlers: sessionsFilesHandlers,
@@ -355,4 +365,145 @@ describe("sessions.files for managed-worktree sessions", () => {
       });
     });
   });
+});
+
+it.each([
+  ["sessions.files.get", "users.setRole"],
+  ["sessions.files.download", "users.setRole"],
+  ["sessions.files.get", "users.linkEmail"],
+] as const)("ends an admitted %s when %s retires its reader", async (method, writer) => {
+  await withOpenClawTestState(
+    { scenario: "minimal", prepareProfileCatalog: true },
+    async (state) => {
+      const entry = await seedWorktreeSession(state.workspaceDir);
+      const source = await ensureCanonicalUserProfileForEmail("file-source@example.test");
+      const target = await ensureCanonicalUserProfileForEmail("file-target@example.test");
+      const admin = await ensureCanonicalUserProfileForEmail("file-admin@example.test");
+      await setCanonicalUserProfileRole(source.id, "reader");
+      await setCanonicalUserProfileRole(admin.id, "admin");
+      const cfg: OpenClawConfig = {
+        agents: { entries: { main: {} } },
+        gateway: {
+          roles: {
+            default: "blocked",
+            definitions: {
+              reader: {
+                scopes: ["operator.sessions.read"],
+                agents: "*",
+                sessions: { others: "view" },
+              },
+              admin: { scopes: ["operator.admin"], agents: "*", sessions: { others: "write" } },
+              blocked: { scopes: [], agents: [], sessions: { others: "none" } },
+            },
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      await sessions.upsertSessionEntryCore(scope, {
+        ...entry,
+        visibility: "shared",
+        createdActor: { type: "human", source: "profile", id: source.id },
+      });
+      const context: GatewayRequestContext = createDirectChatContext({
+        getRuntimeConfig: () => cfg,
+      });
+      const reader = identifiedClient(source.id);
+      reader.connect.scopes = ["operator.sessions.read"];
+      const owner = identifiedClient(admin.id);
+      owner.connect.scopes = ["operator.admin"];
+      expect(
+        successful(await dispatch("sessions.files.get", "preview.html", reader, context)),
+      ).toMatchObject({ file: { content: preview } });
+      hooks.duringReadPreparation = async () => {
+        hooks.duringReadPreparation = undefined;
+        const params =
+          writer === "users.setRole"
+            ? { profileId: source.id, role: "blocked" }
+            : { email: "file-source@example.test", targetProfileId: target.id };
+        const respond = vi.fn();
+        await handleGatewayRequest({
+          req: { type: "req", id: writer, method: writer, params },
+          client: owner,
+          context,
+          respond,
+          isWebchatConnect: () => false,
+          extraHandlers: usersHandlers,
+        });
+        expect(respond.mock.calls[0]?.[0], JSON.stringify(respond.mock.calls[0]?.[2])).toBe(true);
+      };
+      await expect(dispatch(method, "preview.html", reader, context)).rejects.toBeInstanceOf(
+        GatewayRequestAuthorityExpiredError,
+      );
+      expect(hooks.duringReadPreparation).toBeUndefined();
+      expect(
+        successful(await dispatch("sessions.files.get", "preview.html", owner, context)),
+      ).toMatchObject({ file: { content: preview } });
+    },
+  );
+});
+
+it("retires an invited reader's issued download after membership removal", async () => {
+  await withOpenClawTestState(
+    { scenario: "minimal", prepareProfileCatalog: true },
+    async (state) => {
+      const entry = await seedWorktreeSession(state.workspaceDir);
+      const member = await ensureCanonicalUserProfileForEmail("download-member@example.test");
+      const ownerProfile = await ensureCanonicalUserProfileForEmail("download-owner@example.test");
+      await setCanonicalUserProfileRole(member.id, "reader");
+      await setCanonicalUserProfileRole(ownerProfile.id, "admin");
+      const cfg: OpenClawConfig = {
+        agents: { entries: { main: {} } },
+        gateway: {
+          roles: {
+            default: "reader",
+            definitions: {
+              reader: {
+                scopes: ["operator.sessions.read"],
+                agents: "*",
+                sessions: { others: "invited" },
+              },
+              admin: { scopes: ["operator.admin"], agents: "*", sessions: { others: "write" } },
+            },
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      await sessions.upsertSessionEntryCore(scope, {
+        ...entry,
+        visibility: "shared",
+        createdActor: { type: "human", source: "profile", id: ownerProfile.id },
+      });
+      await addSessionMember(scope, { identityId: member.id, addedBy: ownerProfile.id });
+      const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+      const owner = identifiedClient(ownerProfile.id);
+      owner.connect.scopes = ["operator.admin"];
+      using connection = createSessionFileDownloadClient();
+      Object.assign(connection.client, identifiedClient(member.id));
+      connection.client.connect.scopes = ["operator.sessions.read"];
+      const { url } = successful(
+        await dispatch("sessions.files.download", "preview.html", connection.client, context),
+      );
+      const before = await connection.fetch(url);
+      expect(before.response.statusCode).toBe(200);
+      expect(Buffer.from(before.body ?? []).toString()).toBe(preview);
+      expect(
+        (
+          await callSessionSharingHandler(
+            "session.members.remove",
+            {
+              sessionKey: key,
+              agentId: "main",
+              identityId: member.id,
+            },
+            context,
+            owner,
+          )
+        )[0]?.[0],
+      ).toBe(true);
+      expect((await connection.fetch(url)).response.statusCode).toBe(404);
+      expect(
+        successful(await dispatch("sessions.files.get", "preview.html", owner, context)),
+      ).toMatchObject({ file: { content: preview } });
+    },
+  );
 });

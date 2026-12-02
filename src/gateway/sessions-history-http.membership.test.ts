@@ -28,6 +28,13 @@ import {
 } from "./openclaw-id/tunnel-principal.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { createGatewayHttpServer } from "./server-http.js";
+import {
+  callSessionSharingHandler,
+  identifiedClient,
+} from "./server-methods/sessions-sharing.test-support.js";
+import type { GatewayRequestContext } from "./server-methods/types.js";
+import { appendHistoryMessage, historyStream } from "./sessions-history-http-read.test-support.js";
+import { makeTranscriptAssistantMessage } from "./sessions-history-http.test-support.js";
 
 const member: OpenClawIdTunnelPrincipal = {
   kind: "member",
@@ -46,6 +53,8 @@ let cfg: OpenClawConfig;
 let url: string;
 let memberId: string;
 let foreignId: string;
+let adminId: string;
+let context: GatewayRequestContext;
 let sequence = 0;
 
 beforeAll(async () => {
@@ -78,6 +87,7 @@ beforeAll(async () => {
   memberId = (await ensureCanonicalUserProfileForEmail(email)).id;
   await setCanonicalUserProfileRole(memberId, "viewer");
   const admin = await ensureCanonicalUserProfileForEmail("history-admin@example.test");
+  adminId = admin.id;
   await setCanonicalUserProfileRole(admin.id, "staff");
   expect(
     await linkCanonicalOpenClawIdUserProfile({
@@ -89,7 +99,7 @@ beforeAll(async () => {
   foreignId = (await ensureCanonicalUserProfileForEmail("history-author@example.test")).id;
   setOpenClawIdTunnelPrincipalResolver(async (key) => principals.get(key));
   setOpenClawIdTunnelPrincipalLookup((key) => principals.get(key));
-  const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+  context = createDirectChatContext({ getRuntimeConfig: () => cfg });
   server = createGatewayHttpServer({
     clients: new Set(),
     controlUiEnabled: false,
@@ -168,7 +178,7 @@ async function tunnelHistory(peerKey: string, sessionKey: string, sse: boolean) 
   }
 }
 
-function setMemberAccess(others: "none" | "view") {
+function setMemberAccess(others: "none" | "view" | "invited") {
   cfg = {
     ...cfg,
     gateway: {
@@ -184,6 +194,86 @@ function setMemberAccess(others: "none" | "view") {
   };
   setRuntimeConfigSnapshot(cfg);
 }
+
+it("ends only the removed member's exact history stream", async () => {
+  setMemberAccess("invited");
+  const scopes = ["removed", "retained"].map((name) => ({
+    agentId: "main",
+    sessionId: `history-stream-${name}`,
+    sessionKey: `agent:main:history-stream-${name}`,
+  }));
+  for (const scope of scopes) {
+    await upsertSessionEntryCore(scope, {
+      sessionId: scope.sessionId,
+      updatedAt: 1,
+      visibility: "shared",
+      createdActor: { type: "human", source: "profile", id: foreignId },
+    });
+    await addSessionMember(scope, { identityId: memberId, addedBy: foreignId });
+    await appendTranscriptMessage(scope, {
+      eventId: `${scope.sessionId}-before`,
+      message: { role: "user", content: "before removal" },
+    });
+  }
+  const headers = {
+    "x-forwarded-for": "192.0.2.10",
+    "x-forwarded-proto": "https",
+    "x-forwarded-user": email,
+  };
+  const open = async (sessionKey: string) =>
+    historyStream(
+      await fetch(`${url}/sessions/${encodeURIComponent(sessionKey)}/history`, {
+        headers: { ...headers, accept: "text/event-stream" },
+      }),
+    );
+  await using streams = {
+    removed: await open(scopes[0]!.sessionKey),
+    retained: await open(scopes[1]!.sessionKey),
+    async [Symbol.asyncDispose]() {
+      await Promise.allSettled([this.removed.reader.cancel(), this.retained.reader.cancel()]);
+    },
+  };
+  const { removed, retained } = streams;
+  await removed.next();
+  await retained.next();
+  const admin = identifiedClient(adminId);
+  admin.connect.scopes = ["operator.admin"];
+  expect(
+    (
+      await callSessionSharingHandler(
+        "session.members.remove",
+        {
+          sessionKey: scopes[0]!.sessionKey,
+          agentId: "main",
+          identityId: memberId,
+        },
+        context,
+        admin,
+      )
+    )[0]?.[0],
+  ).toBe(true);
+  for (const scope of scopes) {
+    await appendHistoryMessage({
+      ...scope,
+      updateMode: "inline",
+      message: makeTranscriptAssistantMessage({ text: "after removal marker" }),
+    });
+  }
+  expect(
+    await removed.reader.read().then(
+      (result) => result.done,
+      () => true,
+    ),
+  ).toBe(true);
+  expect(JSON.stringify(await retained.next("message"))).toContain("after removal marker");
+  expect(
+    (
+      await fetch(`${url}/sessions/${encodeURIComponent(scopes[0]!.sessionKey)}/history`, {
+        headers,
+      })
+    ).status,
+  ).toBe(404);
+});
 
 it.each([false, true])(
   "keeps the canonical profile ceiling for HTTP history (SSE: %s)",

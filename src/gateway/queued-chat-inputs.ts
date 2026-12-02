@@ -92,7 +92,7 @@ export async function continueSessionQueuedInputs(
         // A result owed to this chat wakes its turn from the stored row; that turn appends it once.
         // Like the live wake, one failed attempt gets one retry from the stored row. The wake runs
         // as the requester whose turn started the command, admitted again from its recorded
-        // source; an older row without one wakes as the session principal.
+        // source. A legacy row without custody cannot borrow the session principal.
         const source = asOptionalRecord(asOptionalRecord(message)?.originFacts)?.operatorSource;
         const owed = {
           id: row.idempotency_key,
@@ -101,17 +101,16 @@ export async function continueSessionQueuedInputs(
           text: owedText,
         };
         await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, async () => {
-          const requester =
-            source === undefined
-              ? undefined
-              : await captureOwedRequesterTarget(owed.to, source, context, assertCurrent);
+          const requester = await captureOwedRequesterTarget(
+            owed.to,
+            source,
+            context,
+            assertCurrent,
+          );
           // The admission is held until the last attempt settles, so the retry keeps it too.
-          void wakeOwedExec(
-            owed,
-            requester ? { expectedTarget: requester.target } : {},
-            undefined,
-            1,
-          ).finally(() => requester?.release());
+          void wakeOwedExec(owed, { expectedTarget: requester.target }, undefined, 1).finally(() =>
+            requester.release(),
+          );
         });
         return undefined;
       }

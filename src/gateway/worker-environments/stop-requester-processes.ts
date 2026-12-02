@@ -1,0 +1,116 @@
+import { sameSessionTranscriptStorePath } from "../../config/sessions/transcript-store-identity.js";
+import type {
+  OperatorStartedWorkSelector,
+  SessionWriteStartFacts,
+} from "../../infra/exec-request-context.js";
+import type { ChatRef } from "../../sessions/chat-ref.js";
+import { prepareChatAbortSessionSnapshot } from "../server-methods/chat-aborted-partial.js";
+import type { GatewayRequestContext } from "../server-methods/types.js";
+
+/** The existing placement and node process owners retain source facts after a turn ends. */
+export async function stopWorkerProcessesStartedBy(
+  context: GatewayRequestContext,
+  selected: OperatorStartedWorkSelector & {
+    session?: ChatRef & { sessionId: string };
+    lostWorkerWriteAccess?: (facts: SessionWriteStartFacts) => boolean;
+  },
+): Promise<void> {
+  const placements = context.workerSessionPlacementService;
+  const environments = context.workerEnvironmentService;
+  if (
+    !placements?.listAsync ||
+    !placements.prepareRuntimeRefresh ||
+    !environments?.observeProcesses
+  ) {
+    return;
+  }
+  const requester = selected.gatewayAccessGrant
+    ? { gatewayAccessGrant: selected.gatewayAccessGrant }
+    : { profileId: selected.profileId };
+  const failures: unknown[] = [];
+  for (const candidate of await placements.listAsync()) {
+    try {
+      const target = selected.session;
+      if (
+        candidate.state !== "active" ||
+        candidate.executionMode !== "worker-turn" ||
+        (target &&
+          (candidate.agentId !== target.agentId ||
+            candidate.sessionKey !== target.sessionKey ||
+            candidate.sessionId !== target.sessionId))
+      ) {
+        continue;
+      }
+      if (target) {
+        const snapshot = await prepareChatAbortSessionSnapshot({
+          cfg: context.getRuntimeConfig(),
+          key: candidate.sessionKey,
+          agentId: candidate.agentId,
+        });
+        if (
+          !snapshot.ok ||
+          snapshot.value.entry?.sessionId !== target.sessionId ||
+          !sameSessionTranscriptStorePath(snapshot.value.readSource?.path, target.storePath)
+        ) {
+          continue;
+        }
+      }
+      const refresh = await placements.prepareRuntimeRefresh(candidate.sessionId);
+      try {
+        refresh.assertCurrent();
+        const owner = refresh.placement;
+        if (
+          !owner ||
+          owner.state !== "active" ||
+          owner.executionMode !== "worker-turn" ||
+          owner.environmentId !== candidate.environmentId ||
+          owner.activeOwnerEpoch !== candidate.activeOwnerEpoch ||
+          owner.generation !== candidate.generation
+        ) {
+          continue;
+        }
+        const binding = {
+          environmentId: owner.environmentId,
+          ownerEpoch: owner.activeOwnerEpoch,
+          sessionId: owner.sessionId,
+          placementGeneration: owner.generation,
+        };
+        if (selected.lostWorkerWriteAccess) {
+          const retained = await environments.observeProcesses(
+            { ...binding, operation: { action: "list-requesters", requester } },
+            refresh.assertCurrent,
+          );
+          if (!("requesters" in retained)) {
+            throw new Error("Worker did not return retained requesters");
+          }
+          for (const source of retained.requesters) {
+            if (!source.requester.sessionWrite) {
+              throw new Error("Worker requester lacks its original admission facts");
+            }
+            if (selected.lostWorkerWriteAccess(source.requester.sessionWrite)) {
+              await environments.observeProcesses(
+                {
+                  ...binding,
+                  operation: { action: "stop-requester", requester, runId: source.runId },
+                },
+                refresh.assertCurrent,
+              );
+            }
+          }
+        } else {
+          await environments.observeProcesses(
+            { ...binding, operation: { action: "stop-requester", requester } },
+            refresh.assertCurrent,
+          );
+        }
+      } finally {
+        refresh.release();
+      }
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length) {
+    throw new AggregateError(failures, "Worker process settlement failed");
+  }
+}

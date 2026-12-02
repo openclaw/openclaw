@@ -1,3 +1,4 @@
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import type { SessionAdmissionDatabaseClaim } from "../../config/sessions/session-accessor.sqlite-entry-admission.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { GatewayContextResolver } from "../../gateway/server-methods/types.js";
@@ -27,6 +28,7 @@ export type ReplyTurnAdmission =
     };
 
 export type ReplyTurnAdmissionParams = {
+  operatorAuthority?: AdmittedRunOperatorAuthority;
   mailboxClaim?: SessionControllerMailboxClaim;
   rotationEvidence?: ReturnType<typeof createReplyTurnRotationEvidence>;
   runId?: string;

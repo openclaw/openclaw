@@ -222,6 +222,7 @@ export async function resolveAssistantMediaAvailability(
   agentId: string | undefined,
   signal: AbortSignal,
   assertCurrent: () => void,
+  validateCredentialIssuance: () => Promise<void>,
 ): Promise<
   AssistantMediaAvailability & {
     mediaTicket?: string;
@@ -256,6 +257,7 @@ export async function resolveAssistantMediaAvailability(
             assertCurrent: assertSourceCurrent,
           })
         : undefined;
+    await validateCredentialIssuance();
     assertSourceCurrent();
     return {
       available: true,

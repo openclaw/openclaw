@@ -12,6 +12,13 @@ export function getHeader(req: IncomingMessage, name: string): string | undefine
   return firstHeaderValue(req.headers[normalizeLowercaseStringOrEmpty(name)]);
 }
 
+export function readCommaSeparatedHeader(req: IncomingMessage, name: string): string[] | undefined {
+  return getHeader(req, name)
+    ?.split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
+}
+
 export function getBearerToken(req: IncomingMessage): string | undefined {
   // Callers pass the extracted token into the shared auth verifier for constant-time comparison.
   const raw = normalizeOptionalString(getHeader(req, "authorization")) ?? "";
@@ -51,4 +58,15 @@ export function splitHttpHeaderValue(
   }
   parts.push(value.slice(start));
   return parts;
+}
+
+export function readControlUiQueryToken(req: IncomingMessage): string | undefined {
+  if (!req.url) {
+    return undefined;
+  }
+  try {
+    return normalizeOptionalString(new URL(req.url, "http://localhost").searchParams.get("token"));
+  } catch {
+    return undefined;
+  }
 }

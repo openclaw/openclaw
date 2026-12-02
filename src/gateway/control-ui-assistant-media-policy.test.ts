@@ -123,6 +123,7 @@ async function namedReader(
   const catalog = await prepareUserProfileCatalog();
   onTestFinished(catalog.release);
   state.auth.mockResolvedValue({
+    validateCredentialIssuance: async () => {},
     authMethod: "trusted-proxy",
     operatorScopes: readScopes,
     ...resolveHttpProfile(profile.id, cfg),
@@ -183,6 +184,7 @@ beforeEach(async () => {
     entries: sessionKeys.map((key) => ({ sessionKey: key, entry })),
   }));
   state.auth.mockResolvedValue({
+    validateCredentialIssuance: async () => {},
     authMethod: "token",
     operatorScopes: ["operator.admin", "operator.read"],
   });
@@ -350,7 +352,11 @@ it.each([undefined, "required"] as const)(
 it("does not let a reader grant outside access or renew an administrator's allowance", async () => {
   const source = await image("outside.png", temp);
   const ticket = await mediaTicket(source, { allow: true });
-  state.auth.mockResolvedValue({ authMethod: "device-token", operatorScopes: ["operator.read"] });
+  state.auth.mockResolvedValue({
+    validateCredentialIssuance: async () => {},
+    authMethod: "device-token",
+    operatorScopes: ["operator.read"],
+  });
   expect((await request(source)).payload).not.toHaveProperty("canAllow", true);
   expect((await request(source, { allow: true })).res.statusCode).toBe(403);
   await expectMetadata(source, { available: false }, { ticket });
@@ -446,12 +452,17 @@ it("denies incognito images to a named profile while preserving administrator ac
   const source = await image("private.png");
   entry.incognito = true;
   state.auth.mockResolvedValue({
+    validateCredentialIssuance: async () => {},
     authMethod: "trusted-proxy",
     operatorScopes: ["operator.read"],
     authenticatedUserProfile: { profileId: "reader" },
   });
   expect((await request(source)).res.statusCode).toBe(404);
-  state.auth.mockResolvedValue({ authMethod: "token", operatorScopes: ["operator.admin"] });
+  state.auth.mockResolvedValue({
+    validateCredentialIssuance: async () => {},
+    authMethod: "token",
+    operatorScopes: ["operator.admin"],
+  });
   await expectMetadata(source, { available: true });
 });
 
@@ -461,6 +472,7 @@ it("preserves standalone media for administrators with an invited role and revok
     viewer: { ...viewerRole, sessions: { others: "invited" }, scopes: [...adminScopes] },
   });
   state.auth.mockResolvedValue({
+    validateCredentialIssuance: async () => {},
     authMethod: "trusted-proxy",
     operatorScopes: [...adminScopes],
     ...resolveHttpProfile(profile.id, cfg),
@@ -471,6 +483,7 @@ it("preserves standalone media for administrators with an invited role and revok
 
   cfg.gateway!.roles!.definitions.viewer!.scopes = readScopes;
   state.auth.mockResolvedValue({
+    validateCredentialIssuance: async () => {},
     authMethod: "trusted-proxy",
     operatorScopes: readScopes,
     ...resolveHttpProfile(profile.id, cfg),
@@ -483,7 +496,11 @@ it("keeps unscoped readers on the default static roots even when a query selects
   cfg.tools = { fs: { workspaceOnly: false } };
   cfg.agents!.entries!.other = { workspace: project };
   const source = await image("private.png");
-  state.auth.mockResolvedValue({ authMethod: "device-token", operatorScopes: ["operator.read"] });
+  state.auth.mockResolvedValue({
+    validateCredentialIssuance: async () => {},
+    authMethod: "device-token",
+    operatorScopes: ["operator.read"],
+  });
   await expectMetadata(source, { available: false }, { unscoped: true, agentId: "other" });
   expect((await request(source, { unscoped: true, allow: true })).res.statusCode).toBe(403);
 });
@@ -588,6 +605,7 @@ it.each(
   const localProfile = ensureProfileForEmail("independent-media-admin@example.test");
   setUserProfileRole(localProfile.id, "localAdmin");
   const localAuth = {
+    validateCredentialIssuance: async () => {},
     authMethod: "trusted-proxy",
     operatorScopes: ["operator.admin"],
     ...resolveHttpProfile(localProfile.id, cfg),
@@ -602,6 +620,7 @@ it.each(
   setOpenClawIdTunnelPrincipalLookup(() => principal);
   setRuntimeConfigSnapshot(cfg);
   state.auth.mockResolvedValue({
+    validateCredentialIssuance: async () => {},
     ...resolveHttpProfile(profile.id, cfg),
     authMethod: "trusted-proxy",
     operatorScopes: readScopes,
@@ -660,6 +679,7 @@ it("keeps an owner device's media tickets independent of its linked local role",
   setOpenClawIdTunnelPrincipalLookup(() => principal);
   setRuntimeConfigSnapshot(cfg);
   state.auth.mockResolvedValue({
+    validateCredentialIssuance: async () => {},
     authMethod: "trusted-proxy",
     operatorScopes: ["operator.admin"],
     ...resolveHttpProfile(profile.id),
@@ -681,6 +701,7 @@ it("withholds member media when attribution did not resolve a durable profile", 
   setOpenClawIdTunnelPrincipalLookup(() => principal);
   setRuntimeConfigSnapshot(cfg);
   state.auth.mockResolvedValue({
+    validateCredentialIssuance: async () => {},
     authMethod: "trusted-proxy",
     operatorScopes: readScopes,
     operatorRolePolicy: viewerRole,

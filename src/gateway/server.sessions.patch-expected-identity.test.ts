@@ -80,6 +80,7 @@ test.each([
   [{ archived: true }, { expectedSessionId: "stale" }],
   [{ archived: true }, { expectedLifecycleRevision: "stale" }],
   [{ label: "Stale agent request" }, { expectedLifecycleRevision: "stale" }],
+  [{ permissionMode: "guarded" }, { expectedLifecycleRevision: null }],
 ])(
   "sessions.patch rejects replaced targets (%j, %j) without side effects",
   async (patch, identity) => {
@@ -106,6 +107,15 @@ test.each([
     expectNoPublication(context);
   },
 );
+
+test("sessions.patch can compare a legacy missing lifecycle revision", async () => {
+  const target = await seedSession("agent:main:legacy-permission-cas");
+  expect(target.read()?.lifecycleRevision).toBeUndefined();
+  expect(
+    await target.patch({ permissionMode: "guarded", expectedLifecycleRevision: null }),
+  ).toMatchObject({ ok: true });
+  expect(target.read()?.permissionMode).toBe("guarded");
+});
 
 test("sessions.patch rejects a session replaced before restore reaches the SQLite writer", async () => {
   const patchPreparation = await import("./server-methods/sessions-patch-expectations.js");

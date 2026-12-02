@@ -63,6 +63,22 @@ was already called. Returning `undefined` leaves completion to `respond(...)`.
 
 Gateway methods default to `profileAccess: "required"`, so a request is rejected before plugin dispatch if authenticated-profile verification fails. Set `profileAccess: "independent"` only for an audited method that neither reads nor mutates durable user or session state. Operator scope remains a separate authorization requirement.
 
+### Gateway access-policy lifetime
+
+`registerGatewayAccessPolicy` accepts a version-2 policy with the existing
+`authorize` and optional `resume` handlers, plus `version: 2` and
+`bindLifetime(lifetime)`. The host calls `bindLifetime` once with a version-1
+capability whose `terminateGrant(grantId)` method returns a promise. After the
+policy commits a definitive revocation or expiration, await that promise to
+settle started work carrying that policy's durable grant ID. The capability is
+bound to the registering plugin and Gateway; retained copies reject new calls
+after the plugin closes. It cannot select another plugin or an arbitrary person.
+
+Uninterrupted renewal keeps its grant ID and does not terminate work. Provider
+unavailability or plugin replacement is not definitive grant termination. The
+original registration shape remains supported for third-party policies; policies
+that own durable grant revocation should adopt version 2.
+
 Read-only methods may opt into WebSocket response sharing with registration options
 `shareKey(caller, params)`, `shareInvalidationEvents`, and `shareMaxAgeMs`.
 Return `null` when a request cannot share. The key must include every caller and

@@ -1,0 +1,8 @@
+# Fifteen coordinated authority/lifetime findings: real recovery, proposal,
+# credential issuance, physical-session Stop, and affected-consumer controls.
+# Includes installed-Gateway Stop and native command failures reproduced during remediation.
+# Retains paired-node cleanup across permission restarts while preserving explicit Stop.
+# Includes the approved durable-grant and remote-worker lifetime regressions.
+# Includes required settlement failure/retry and revoked-grant restart controls.
+# Includes reconciled worker-retirement requester-stop controls.
+1560

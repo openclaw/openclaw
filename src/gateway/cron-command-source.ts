@@ -1,9 +1,10 @@
 import { runCronCommandJob } from "../cron/command-runner.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { restoreCronOperatorSource } from "./cron-operator-source.js";
+import { registerOperatorStartedWork } from "./operator-started-work.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
-/** Runs a stored command only while the authenticated source that created it stays current. */
+/** Admit the saved requester once; named-person permission writers own later cancellation. */
 export async function runCronCommandUnderSource(
   params: {
     job: CronStoredJob;
@@ -19,15 +20,22 @@ export async function runCronCommandUnderSource(
     signal: params.abortSignal,
     deliveryAttemptFence: params.deliveryAttemptFence,
   });
+  const started = operator
+    ? registerOperatorStartedWork({
+        resolveGatewayContext,
+        profileId: operator.authority.profileId,
+        gatewayAccessGrant: operator.authority.gatewayAccessGrant,
+      })
+    : undefined;
   try {
-    const revoked = operator?.authority.signal;
-    // Revocation reaches the runner's existing pre-spawn check and process-tree cancellation.
-    const abortSignal =
-      revoked && params.abortSignal
-        ? AbortSignal.any([params.abortSignal, revoked])
-        : (revoked ?? params.abortSignal);
+    const signals = [params.abortSignal, operator?.authority.signal, started?.signal].filter(
+      (signal): signal is AbortSignal => signal !== undefined,
+    );
+    // Stop reaches the runner's existing pre-spawn check and process-tree cancellation.
+    const abortSignal = signals.length ? AbortSignal.any(signals) : undefined;
     return await runCronCommandJob({ job: params.job, abortSignal, nowMs: Date.now });
   } finally {
+    started?.release();
     operator?.release();
   }
 }
