@@ -452,7 +452,8 @@
 
   /* The header carries the title; the heading stays for assistive tech. */
   & .content .content-header .page-title,
-  & .content openclaw-plugin-page .plugin-page-title {
+  & .content openclaw-plugin-page .plugin-page-title,
+  & .content .ocid-access .plugin-page-title {
     position: absolute;
     width: 1px;
     height: 1px;

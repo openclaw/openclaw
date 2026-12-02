@@ -4,7 +4,6 @@ import {
   isPluginsHubRoute,
   isRailSectionPin,
   SIDEBAR_NAV_ROUTES,
-  USERS_SECTION_PLUGIN_PAGES,
   sidebarSectionForRoute,
   parseSidebarEntry,
   titleForRoute,
@@ -269,9 +268,9 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
     const route = host.activeRouteId;
     const pluginPage = host.activePluginTabId;
     const menuRoute = route && isPluginsHubRoute(route) ? "plugins" : route;
-    const inMenu = pluginPage
-      ? !USERS_SECTION_PLUGIN_PAGES.has(pluginPage)
-      : menuRoute !== "sessions" && SIDEBAR_NAV_ROUTES.some((entry) => entry === menuRoute);
+    const inMenu =
+      Boolean(pluginPage) ||
+      (menuRoute !== "sessions" && SIDEBAR_NAV_ROUTES.some((entry) => entry === menuRoute));
     if (!inMenu) {
       return false;
     }

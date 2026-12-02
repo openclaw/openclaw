@@ -107,6 +107,26 @@ including when the update was started by an older installed update driver.
 Stored A2UI rows do not prevent the update. Runtime readers accept only the
 current widget formats; they do not retain a compatibility renderer.
 
+## Retired Access plugin
+
+OpenClaw 2026.12.1 shipped the OpenClaw ID Access page as the bundled
+`openclaw-id-access` plugin, and turning OpenClaw ID on added it to a nonempty
+`plugins.allow`. The page is now part of the Control UI at `/access`, so that
+plugin no longer exists.
+
+Doctor removes `openclaw-id-access` from `plugins.allow` and `plugins.deny` and
+deletes its `plugins.entries` entry, matching the id case-insensitively. Other
+plugin policy is unchanged, including the order of the remaining entries.
+Gateway startup and the update-time Doctor pass apply the same repair through the
+normal backup and write flow. An allowlist that named only this plugin becomes
+empty, which allows all plugins.
+
+An explicit deny or disabled entry for the plugin used to hide the page. The page
+now follows OpenClaw ID alone: it is available to owners and members while
+OpenClaw ID is on. Links to the old `/plugin?plugin=openclaw-id-access&id=access`
+page, including their `p.member`, `p.device`, and `p.request` parameters, open
+`/access` with the same selection.
+
 ## Skill library tool split
 
 Personal-library authoring moved from `skill_workshop` to its own `skill_library` tool.
