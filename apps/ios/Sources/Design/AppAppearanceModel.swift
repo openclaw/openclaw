@@ -63,7 +63,11 @@ final class AppAppearanceModel {
     }
 
     func palette(dark: Bool) -> OpenClawNativePalette {
-        self.family.palette(dark: dark, accentHex: self.accentHex ?? self.gatewayAccentHex)
+        let palette = self.family.palette(dark: dark, accentHex: self.accentHex ?? self.gatewayAccentHex)
+        guard self.family == .claw else { return palette }
+        // An accent choice is not a request to change the default canvas, text or surface hierarchy.
+        let accents: Set<OpenClawNativePalette.Token> = [.accent, .accentSoft, .accentBorder, .primary, .primaryText]
+        return OpenClawNativePalette(colors: palette.colors.filter { accents.contains($0.key) })
     }
 
     func select(_ preference: AppAppearancePreference, userDefaults: UserDefaults? = nil) {

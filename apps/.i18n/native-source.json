@@ -2290,6 +2290,7 @@
     {"path":"apps/ios/Sources/Settings/DeviceSettings/LocalDeviceSettingsScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.78a25f8cafbcc390","source":"Allow camera requests"},
     {"path":"apps/ios/Sources/Settings/DeviceSettings/LocalDeviceSettingsScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.936478fcf04d5690","source":"Always"},
     {"path":"apps/ios/Sources/Settings/DeviceSettings/LocalDeviceSettingsScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.c87fcf5887bf1e62","source":"Appearance"},
+    {"path":"apps/ios/Sources/Settings/DeviceSettings/LocalDeviceSettingsScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.b759f5b9b618317f","source":"Appearance syncs with your Gateway profile when writable. Offline changes stay on this device until that profile reconnects."},
     {"path":"apps/ios/Sources/Settings/DeviceSettings/LocalDeviceSettingsScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.dec3d1d8f083d8e4","source":"Automatic"},
     {"path":"apps/ios/Sources/Settings/DeviceSettings/LocalDeviceSettingsScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.b927a9519cef9f0f","source":"Background listening"},
     {"path":"apps/ios/Sources/Settings/DeviceSettings/LocalDeviceSettingsScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.fbcee0326a95338e","source":"Call end"},

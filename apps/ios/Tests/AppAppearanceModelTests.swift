@@ -87,6 +87,8 @@ struct AppAppearanceModelTests {
         #expect(owner.appearance == nil)
         owner.prepareSync(scope: .init(gatewayID: "gateway-a", profileID: "alice"))
         owner.selectAccent("#5a9bef")
+        #expect(owner.appearance?.light.colors[.accent] == 0xFF5A_9BEF)
+        #expect(owner.appearance?.light.colors[.canvas] == nil)
         let edit = try #require(owner.pending.first)
         let revisionsBeforeRead = owner.revisions
 
