@@ -54,6 +54,9 @@ export const GOOGLE_PLAN_DEFAULT_MODEL = "google/gemini-4-hydrogen";
 export const GOOGLE_PLAN_CONNECTIONS_URL = "https://myaccount.google.com/connections";
 const SIGN_IN_NOTE =
   'Sign in with the Google account that has your Google AI Ultra plan, and keep "Use your Google Account to access generative AI capabilities" checked.';
+// Google shows this page, and never redirects, for an account the plan sign-in does not serve.
+const ACCESS_BLOCKED_NOTE =
+  'If Google shows an "Access blocked" page for this app, this Google account is not enabled for the Google AI Ultra plan sign-in yet: close that page and choose "Gemini API key" instead.';
 const PASTE_NOTE =
   "After you select Continue, the browser opens a 127.0.0.1 page that can't load. That is expected: copy that page's full address and paste it here.";
 const PASTE_PROMPT = "Paste the address of the page that can't load";
@@ -400,6 +403,7 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
             `Or finish without pasting: on the computer with the browser, run ssh -L ${port}:127.0.0.1:${port} <this host> before you open the link.`,
           ]
         : []),
+      ACCESS_BLOCKED_NOTE,
     ].join("\n"),
     "Sign in with Google (AI Ultra)",
   );
@@ -430,12 +434,17 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
       ? AbortSignal.any([ctx.signal, pasteAbort.signal])
       : pasteAbort.signal,
   });
-  const pasted = async () =>
-    chatPaste ??
-    parseOAuthAuthorizationInput(await handlers.onPrompt({ message: PASTE_PROMPT }), {
-      state,
-      signInUrl: url,
-    }).code;
+  const pasted = async () => {
+    if (chatPaste) {
+      return chatPaste;
+    }
+    const input = await handlers.onPrompt({ message: PASTE_PROMPT });
+    const page = URL.parse(input.trim().replace(/^["'\x60]|["'\x60]$/g, ""));
+    if (page?.origin === "https://accounts.google.com" && page.pathname.startsWith("/signin/oauth/error")) {
+      throw new ProviderAuthFailure("grant_rejected", { providerDetail: ACCESS_BLOCKED_NOTE });
+    }
+    return parseOAuthAuthorizationInput(input, { state, signInUrl: url }).code;
+  };
   try {
     const relay =
       ctx.isRemote && ctx.nodes
@@ -473,7 +482,8 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
       // person's cancel at the prompt ends every wait at once; other paste failures leave the
       // listener and the relay answering.
       const paste = pasted().catch((error: unknown) => {
-        if (error instanceof WizardCancelledError) {
+        if (error instanceof WizardCancelledError ||
+          (error instanceof ProviderAuthFailure && error.providerDetail === ACCESS_BLOCKED_NOTE)) {
           pasteAbort.abort(error);
         }
         throw error;
@@ -485,9 +495,7 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
         }),
         signal,
       ).catch((error: unknown) => {
-        throw pasteAbort.signal.reason instanceof WizardCancelledError
-          ? pasteAbort.signal.reason
-          : error;
+        throw pasteAbort.signal.aborted ? pasteAbort.signal.reason : error;
       });
     } else if (listened) {
       code = await listened.catch(() => {
