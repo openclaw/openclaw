@@ -13,6 +13,7 @@ import { throwSettledAggregate } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { PluginRuntimeCloseRetainedError } from "../plugins/runtime-close-error.js";
+import type { DiagnosticToolAwaiting } from "../sessions/session-controller.watchdog.types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
@@ -53,6 +54,7 @@ export type CodeModeBridgeDispatchState = {
 export type PendingBridgeState = PendingBridgeRequest & {
   startedAtMs: number;
   liveness: DiagnosticToolExecutionLiveness;
+  readAwaitingBeforeClose?: () => readonly DiagnosticToolAwaiting[] | undefined;
   reply: CodeModeReplyLease;
   onSettlement?: () => void;
   settled?: boolean;
@@ -518,6 +520,7 @@ export function createPendingBridgeStates(
     activeRunId?: string;
     signal: AbortSignal;
     bridgeDispatch: CodeModeBridgeDispatchState;
+    observeAwaiting?: boolean;
   },
 ): PendingBridgeState[] {
   const deadline = performance.now() + params.remainingMs;
@@ -569,9 +572,16 @@ export function createPendingBridgeStates(
         liveness.run(() => recordDiagnosticToolExecutionDeadline(deadlineAtMs)),
     };
     // Observe nested execution deadlines without publishing a new watchdog allowance.
-    const liveness = createDiagnosticToolExecutionLiveness(signal, undefined, (view) => {
-      state.liveness = view;
-    });
+    const liveness = createDiagnosticToolExecutionLiveness(
+      signal,
+      undefined,
+      (view, readAwaiting) => {
+        state.liveness = view;
+        if (params.observeAwaiting) {
+          state.readAwaitingBeforeClose = readAwaiting;
+        }
+      },
+    );
     const bridgeCall = liveness.run(() =>
       loadCodeModeBridge().then(({ runBridgeRequest }) => {
         // Cold loading consumes the existing call budget rather than extending it.
@@ -601,6 +611,7 @@ export function createPendingBridgeStates(
       params.signal.removeEventListener("abort", onAbort);
       state.settledSequence = ++nextPendingBridgeSettlementSequence;
       state.settled = true;
+      state.readAwaitingBeforeClose = undefined;
       state.cancel = undefined;
       // Only the response is needed until guest replay; live calls keep their own request.
       state.args = [];

@@ -15,7 +15,7 @@ export type DiagnosticToolAwaiting =
     }>
   | Readonly<{
       kind: "exec";
-      phase: "preparing" | "running";
+      phase: "preparing" | "waiting-approval" | "running";
       deadlineSource: "default" | "explicit" | "none";
     }>;
 

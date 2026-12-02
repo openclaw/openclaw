@@ -11,11 +11,16 @@ export type DiagnosticToolExecutionLiveness = Readonly<{
 }>;
 export const TOOL_EXECUTION_LIVENESS_METADATA_KEY = "toolExecutionLiveness";
 
+type ObserveChild = (
+  view: DiagnosticToolExecutionLiveness,
+  readAwaitingBeforeClose: () => readonly DiagnosticToolAwaiting[] | undefined,
+) => void;
+
 // Released runtime chunks still call this carrier while their invocations drain.
 type ToolExecutionDeadlineOwner = ((deadlineAtMs: number | undefined) => void) & {
   register?: (deadlineAtMs: number) => () => void;
   awaiting?: (read: () => readonly DiagnosticToolAwaiting[]) => () => void;
-  observeChild?: (view: DiagnosticToolExecutionLiveness) => void;
+  observeChild?: ObserveChild;
 };
 
 const noop = () => {};
@@ -26,7 +31,7 @@ function createDeadlineCarrier(record: ToolExecutionDeadlineOwner) {
   const carrier: ToolExecutionDeadlineOwner = (deadline) => current?.(deadline);
   carrier.register = (deadline) => current?.register?.(deadline) ?? noop;
   carrier.awaiting = (read) => current?.awaiting?.(read) ?? noop;
-  carrier.observeChild = (view) => current?.observeChild?.(view);
+  carrier.observeChild = (view, readAwaiting) => current?.observeChild?.(view, readAwaiting);
   return {
     carrier,
     close() {
@@ -47,7 +52,7 @@ const state = resolveGlobalSingleton(
 export function createDiagnosticToolExecutionLiveness(
   signal?: AbortSignal,
   ownedTool?: { attempt: SessionControllerWatchdogAttempt; toolCallId: string; toolName: string },
-  observeChild?: (view: DiagnosticToolExecutionLiveness) => void,
+  observeChild?: ObserveChild,
 ) {
   let active = true;
   let deadlineAtMs: number | undefined;
@@ -103,7 +108,9 @@ export function createDiagnosticToolExecutionLiveness(
     };
   };
   record.observeChild = observeChild;
-  state.context.getStore()?.observeChild?.(view);
+  // A parent can sample the last active wait synchronously during abort, when
+  // the ordinary liveness view already hides aborting work.
+  state.context.getStore()?.observeChild?.(view, () => readAwaiting?.());
   const carrier = createDeadlineCarrier(record);
   return {
     view,
