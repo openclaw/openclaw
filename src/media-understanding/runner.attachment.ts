@@ -1,6 +1,5 @@
 import { ok } from "@openclaw/normalization-core/result";
 import { isMediaUnderstandingSkipError } from "../../packages/media-understanding-common/src/errors.js";
-import { normalizeDecisionReason } from "../../packages/media-understanding-common/src/format.js";
 import type {
   MediaAttachment,
   MediaAttachmentDisposition,
@@ -27,26 +26,35 @@ function describeModelDecision(decision: MediaUnderstandingModelDecision): strin
   return model && model !== provider ? `${provider}/${model}` : provider;
 }
 
+/** Names the failure by category only: error text can carry CLI arguments and transcript output. */
+function describeFailureCategory(error: unknown): string {
+  // A configured profile with no stored credentials throws a plain Error with this fixed lead.
+  if (
+    isProviderAuthError(error) ||
+    (error instanceof Error && error.message.startsWith("No credentials found for profile"))
+  ) {
+    return "missing auth";
+  }
+  const disposition = failedAttachmentDisposition(error);
+  if (disposition.kind === "failed" && disposition.status !== undefined) {
+    return `HTTP ${disposition.status}${disposition.code ? ` ${disposition.code}` : ""}`;
+  }
+  const exitCode =
+    typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+  return typeof exitCode === "number" ? `exit ${exitCode}` : "failed";
+}
+
 /** A later entry that succeeds hides earlier failures from the default log, so name them at warn. */
 function warnEarlierFailures(
   capability: string,
   chosen: MediaUnderstandingModelDecision,
-  attempts: MediaUnderstandingModelDecision[],
+  failedEntries: string[],
 ): void {
-  const failures = attempts.filter((attempt) => attempt.outcome === "failed");
-  if (failures.length === 0) {
+  if (failedEntries.length === 0) {
     return;
   }
-  const failed = failures
-    .map((attempt) => {
-      const reason = normalizeDecisionReason(attempt.reason);
-      return reason
-        ? `${describeModelDecision(attempt)} (${reason})`
-        : describeModelDecision(attempt);
-    })
-    .join("; ");
   logWarn(
-    `media-understanding: ${capability} used ${describeModelDecision(chosen)} after earlier entries failed: ${failed}`,
+    `media-understanding: ${capability} used ${describeModelDecision(chosen)} after earlier entries failed: ${failedEntries.join("; ")}`,
   );
 }
 
@@ -69,6 +77,7 @@ export async function runAttachmentEntries(
   const { entries, capability } = params;
   const attachmentIndex = params.attachment.index;
   const attempts: MediaUnderstandingModelDecision[] = [];
+  const failedEntries: string[] = [];
   let processing: MediaAttachmentProcessing = "omitted";
   // The first failure is the one the operator summary reports, so the marker keeps the same one.
   let failed: MediaAttachmentDisposition | undefined;
@@ -89,9 +98,14 @@ export async function runAttachmentEntries(
     failed ??= provider
       ? { kind: "failed", apiKeyRequired: provider }
       : failedAttachmentDisposition(error);
-    attempts.push(
-      buildModelDecision({ entry, entryType, outcome: "failed", reason: String(error) }),
-    );
+    const decision = buildModelDecision({
+      entry,
+      entryType,
+      outcome: "failed",
+      reason: String(error),
+    });
+    attempts.push(decision);
+    failedEntries.push(`${describeModelDecision(decision)} (${describeFailureCategory(error)})`);
   };
   for await (const candidate of entries) {
     const { entry } = candidate;
@@ -126,7 +140,7 @@ export async function runAttachmentEntries(
         if (result.observedBackend) {
           decision.observedBackend = result.observedBackend;
         }
-        warnEarlierFailures(capability, decision, attempts);
+        warnEarlierFailures(capability, decision, failedEntries);
         attempts.push(decision);
         return { output: result, attempts, processing };
       }
