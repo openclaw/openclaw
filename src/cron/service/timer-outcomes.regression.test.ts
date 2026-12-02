@@ -835,3 +835,34 @@ it("leaves a newer operator edit alone when a pause result is stale", () => {
   expect(job.enabled).toBe(true);
   expect(deferredNotifications.filter((notice) => notice.kind === "auto-disabled")).toEqual([]);
 });
+
+it("tells an unrouted job's agent session once per sign-in outage and keeps it scheduled", async () => {
+  const enqueueSessionEvent = vi.fn();
+  const { state, job, apply, deferredNotifications } = outcomeFixture(
+    startedAt,
+    { delivery: { mode: "none" } },
+    { enqueueSessionEvent },
+  );
+  const signedOut = (at: number) =>
+    apply({
+      status: "error",
+      error: "No account is signed in.",
+      errorClassification: { kind: "reason", reason: "auth" },
+      startedAt: startedAt + at,
+      endedAt: startedAt + at + 10,
+    });
+  for (const at of [0, 60_000, 120_000]) {
+    signedOut(at);
+  }
+  expect(job.enabled).toBe(true);
+  expect(job.state.nextRunAtMs).toBeGreaterThan(startedAt + 120_000);
+  await runPostPersistCronNotifications(state, structuredClone(deferredNotifications));
+  expect(enqueueSessionEvent).toHaveBeenCalledOnce();
+  expect(enqueueSessionEvent.mock.calls[0]?.[0]).toContain(
+    "It stays scheduled and runs again by itself once an account is signed in.",
+  );
+  // A new outage after a successful run is news again.
+  apply({ status: "ok", startedAt: startedAt + 180_000, endedAt: startedAt + 180_010 });
+  signedOut(240_000);
+  expect(deferredNotifications.filter((notice) => notice.kind === "auto-disabled")).toHaveLength(2);
+});

@@ -266,6 +266,11 @@ type FailureAlertIncident = NonNullable<CronJob["state"]["failureAlertIncident"]
 /** One notification-worthy failure: its dedupe signature and recovery scope. */
 type FailureAlertSignal = Required<FailureAlertIncident>;
 
+/** The run could not sign in to its provider: no usable account, or one that needs a new login. */
+function isSignInFailure(reason: FailoverReason | undefined): boolean {
+  return reason === "auth" || reason === "auth_permanent";
+}
+
 function buildFailureAlertPayload(params: {
   job: CronJob;
   error?: string;
@@ -303,8 +308,7 @@ function buildFailureAlertPayload(params: {
       : `Automation "${safeJobName}" ${statusVerb}`,
     ...detailLines,
   ].join("\n");
-  const signInFailure =
-    params.status === "error" && (errorReason === "auth" || errorReason === "auth_permanent");
+  const signInFailure = params.status === "error" && isSignInFailure(errorReason);
   const oauthRefreshFailure = params.error ? classifyOAuthRefreshFailure(params.error) : null;
   const providerLoginRecovery = signInFailure
     ? buildProviderLoginRecovery({
@@ -446,6 +450,32 @@ function maybeEmitFailureAlert(
   const terminal = params.terminalOneShot === true;
   const alertConfig = params.alertConfig;
   if (!alertConfig) {
+    // A job with no alert route, owner or alert config still tells its agent session, once per
+    // outage, that it waits for a sign-in: the reach the signed-out-account notice had.
+    if (
+      params.status === "error" &&
+      isSignInFailure(params.errorReason) &&
+      params.consecutiveCount === 1 &&
+      isJobEnabled(params.job) &&
+      params.job.failureAlert !== false &&
+      resolveCronFailureAlertDefaults(
+        resolveCronDeliveryDefaultsScope(
+          state.deps.cronConfig,
+          params.job,
+          state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
+        ),
+      )?.enabled !== false
+    ) {
+      params.deferredNotifications.push({
+        kind: "auto-disabled",
+        job: cronNotificationJob(params.job),
+        text: [
+          `⚠️ Automation "${params.job.name || params.job.id}" could not run: no account is signed in for its model.`,
+          "It stays scheduled and runs again by itself once an account is signed in.",
+          AUTH_INVALID_TOKEN_USER_TEXT,
+        ].join("\n"),
+      });
+    }
     return;
   }
   if (!terminal && params.consecutiveCount < alertConfig.after) {
@@ -503,8 +533,7 @@ function maybeEmitFailureAlert(
     !alert.plainOnly &&
     // A sign-in failure needs no repair turn, which would usually run on the same signed-out
     // account: the plain alert names the sign-in step.
-    params.errorReason !== "auth" &&
-    params.errorReason !== "auth_permanent" &&
+    !isSignInFailure(params.errorReason) &&
     // Command jobs and on-exit or stream schedules are operator-only, so they alert as before.
     hasFailureRepairOwner(params.job) &&
     (terminal || isJobEnabled(params.job))
