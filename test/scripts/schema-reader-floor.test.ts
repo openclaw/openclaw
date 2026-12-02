@@ -339,12 +339,19 @@ it("fails a PostgreSQL catalog change without a version bump", () => {
 });
 
 it("ignores generated SQLite catalogs when checking PostgreSQL version bumps", () => {
-  for (const store of ["agent", "state", "client", "daemon", "memory"]) {
+  for (const name of [
+    ...["agent", "state", "client", "daemon", "memory"].flatMap((store) => [
+      `sqlite-${store}-catalogs.ts`,
+      `sqlite-${store}-catalogs.json`,
+    ]),
+    "sqlite-catalogs.ts",
+    "manifest.json",
+    "portability-report.json",
+    "portability-report.md",
+  ]) {
     expect(
       evaluate("agent", {
-        changedPostgresCatalogFiles: [
-          `src/state/postgres-schema.generated/sqlite-${store}-catalogs.ts`,
-        ],
+        changedPostgresCatalogFiles: [`src/state/postgres-schema.generated/${name}`],
       }),
     ).toEqual([]);
   }
