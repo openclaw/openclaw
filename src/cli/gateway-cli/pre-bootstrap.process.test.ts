@@ -232,6 +232,111 @@ describe("Gateway config selection before migration admission", () => {
     });
   }, 75_000);
 
+  it.each(["retired-only", "changed", "added", "undeclared", "core"] as const)(
+    "admits only plugin-declared retirement projections (%s)",
+    async (change) => {
+      const { configPath, env, options } = createFixture("openclaw-startup-plugin-retirement-");
+      // The isolated candidate is newer than the published config writer.
+      const packagePath = path.join(options.runtimeRoot, "package.json");
+      writeJson(packagePath, {
+        ...JSON.parse(fs.readFileSync(packagePath, "utf8")),
+        version: "2026.12.2",
+      });
+      const bundledDir = path.join(options.runtimeRoot, "dist", "extensions");
+      fs.cpSync(path.resolve("extensions/memory-wiki"), path.join(bundledDir, "memory-wiki"), {
+        recursive: true,
+        filter: (source) => path.basename(source) !== "node_modules",
+      });
+      fs.symlinkSync(
+        path.resolve("extensions/memory-wiki/node_modules"),
+        path.join(bundledDir, "memory-wiki", "node_modules"),
+        process.platform === "win32" ? "junction" : "dir",
+      );
+      writeJson(configPath, {
+        meta: { lastTouchedVersion: "2026.12.1" },
+        gateway: { mode: "local", port: 18736 },
+        plugins: {
+          enabled: false,
+          entries: {
+            "memory-wiki": {
+              config: {
+                ingest: { autoCompile: false, maxConcurrentJobs: 4, allowUrlIngest: false },
+                render: { createBacklinks: false, preserveHumanBlocks: false },
+                obsidian: { useOfficialCli: false, openAfterWrites: true },
+              },
+            },
+          },
+        },
+      });
+      const result = await runIsolatedModuleScript(
+        {
+          ...env,
+          OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+          OPENCLAW_BUNDLED_PLUGINS_DIR: bundledDir,
+        },
+        `
+        import fs from "node:fs";
+        // Load the actual startup owners inside the isolated native process.
+        const { selectGatewayRunEnvironment, prepareGatewayRunBootstrap, recheckGatewayRunBootstrap } = await import("./src/cli/gateway-cli/pre-bootstrap.ts");
+        const { runStartupConfigPreflight } = await import("./src/commands/startup-config-preflight.ts");
+        const { ExitError } = await import("./src/runtime.ts");
+        const errors = [];
+        const runtime = { log() {}, error(message) { errors.push(message); }, exit(code) { throw new ExitError(code); } };
+        const params = { opts: {}, runtime };
+        if (!await selectGatewayRunEnvironment(params)) throw new Error("selection refused");
+        if (!await prepareGatewayRunBootstrap(params)) throw new Error("preparation refused");
+        let refused = false;
+        try {
+          const ready = await runStartupConfigPreflight({
+            gateway: true, observe: false,
+            beforeStatePreparation: (snapshot) => {
+              const change = ${JSON.stringify(change)};
+              if (change !== "retired-only") {
+                const sourceConfig = structuredClone(snapshot.sourceConfig);
+                if (change === "changed") sourceConfig.gateway.port = 18737;
+                if (change === "added") sourceConfig.gateway.verbose = true;
+                if (change === "undeclared") delete sourceConfig.plugins.entries["memory-wiki"].config.ingest.autoCompile;
+                if (change === "core") delete sourceConfig.gateway.port;
+                snapshot = { ...snapshot, sourceConfig };
+              }
+              return recheckGatewayRunBootstrap({ ...params, snapshot });
+            },
+          });
+          if (!ready.snapshot.valid) throw new Error(JSON.stringify(ready.snapshot.issues));
+        } catch (error) {
+          if (!(error instanceof ExitError)) throw error;
+          refused = error.code === 1;
+        }
+        const stored = JSON.parse(fs.readFileSync(process.env.OPENCLAW_CONFIG_PATH, "utf8"));
+        console.log("__RESULT__" + JSON.stringify({
+          refused, errors, wiki: stored.plugins.entries["memory-wiki"].config,
+        }));
+        `,
+        options,
+      );
+      const observed = readResult(result);
+      if (change === "retired-only") {
+        expect(observed.refused).toBe(false);
+        expect(observed.errors).toEqual([]);
+        expect(observed.wiki).toEqual({
+          ingest: { autoCompile: false },
+          render: { createBacklinks: false },
+          obsidian: { useOfficialCli: false },
+        });
+        expect(`${result.stdout}\n${result.stderr}`).toContain(
+          "Removed memory-wiki ingest.maxConcurrentJobs.",
+        );
+      } else {
+        expect(observed.refused).toBe(true);
+        expect(observed.errors).toContain(
+          "Refusing to run gateway state preparation because the selected config changed during startup (resolved config values changed). Retry startup so the new config can be validated.",
+        );
+        expect(observed.wiki.ingest.maxConcurrentJobs).toBe(4);
+      }
+    },
+    75_000,
+  );
+
   it("accepts a Doctor-repaired escaped reference and refuses later config drift", async () => {
     const { configPath, env, options } = createFixture("openclaw-startup-reference-repair-");
     const apiKey = "$${STARTUP_MEMORY_KEY}";

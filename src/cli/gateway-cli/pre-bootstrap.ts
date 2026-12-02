@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import {
   cloneEnvWithPlatformSemantics,
@@ -705,12 +706,24 @@ export async function recheckGatewayRunBootstrap(
   if (!current) {
     return false;
   }
+  let retiredPluginSettingsOnly = false;
+  if (
+    params.snapshot &&
+    prepared.snapshot.valid &&
+    current.valid &&
+    !isDeepStrictEqual(prepared.snapshot.sourceConfig, current.sourceConfig)
+  ) {
+    // Load runtime-selected plugin repair contracts only for a projected config change.
+    const { hasOnlyRetiredPluginConfigRemovals } =
+      await import("./config-retirement-projection.js");
+    retiredPluginSettingsOnly = hasOnlyRetiredPluginConfigRemovals(prepared.snapshot, current);
+  }
   // Selection already admitted any current-config backup. Later authored drift
   // must be validated by a new startup attempt.
   // A projection changes the normalized view, not its authored, env-resolved inputs.
   // Compare the same pre-migration view so implicit roster defaults are not authored drift.
   const change =
-    !prepared.snapshot.valid && current.valid
+    (!prepared.snapshot.valid && current.valid) || retiredPluginSettingsOnly
       ? describeConfigSnapshotInputChange(
           {
             ...prepared.snapshot,
