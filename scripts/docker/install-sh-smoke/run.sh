@@ -461,9 +461,13 @@ run_update_candidate() {
   local update_stderr_file
   local update_stderr
   update_stderr_file="$(mktemp)"
-  local build_info installed_build_before prepared_run_file
+  local package_root build_info installed_build_before prepared_run_file
   prepared_run_file="$(mktemp)"
-  build_info="$(quiet_npm root -g)/$PACKAGE_NAME/dist/build-info.json"
+  package_root="$(quiet_npm root -g)/$PACKAGE_NAME"
+  if [[ -f "$package_root/.openclaw-launcher" ]]; then
+    package_root="$HOME/.openclaw/git-install/openclaw"
+  fi
+  build_info="$package_root/dist/build-info.json"
   installed_build_before="$(node -p 'require(process.argv[1]).buildId' "$build_info" 2>/dev/null || true)"
   set +e
   UPDATE_JSON="$(
@@ -544,7 +548,7 @@ if (!["applied", "already-current"].includes(expectedOutcome)) {
 const noOp = expectedOutcome === "already-current";
 // Release-aware updaters (src/update) report their update run record instead.
 if (noOp && typeof payload.runId === "string") {
-  if (payload.status !== "skipped" || payload.reason !== "already-current") {
+  if (payload.phase !== "finished" || payload.status !== "skipped" || payload.reason !== "already-current") {
     throw new Error(
       `expected skipped already-current update record, got ${JSON.stringify([payload.status, payload.reason, payload.phase])}`,
     );
@@ -562,7 +566,7 @@ if (noOp && typeof payload.runId === "string") {
   const fs = require("node:fs");
   const before = String(process.env.INSTALLED_BUILD_BEFORE || "");
   const after = JSON.parse(fs.readFileSync(String(process.env.BUILD_INFO || ""), "utf8")).buildId;
-  if (!before || after !== before) {
+  if (!before || payload.before?.buildId !== before || after !== before) {
     throw new Error(`already-current update changed or omitted installed build identity: ${before} -> ${after}`);
   }
   console.log("Verified already-current no-op: artifact staged, installed build unchanged, no activation");
