@@ -200,6 +200,13 @@ export function InstalledSkillPage(props: {
           <Show when={!props.skill.disabled && !isSkillAvailable(props.skill)}>
             <SettingsStatus kind="warn" label={t("skillsPage.tabs.needsSetup")} />
           </Show>
+          <Show
+            when={
+              !props.skill.disabled && isSkillAvailable(props.skill) && props.skill.missingFiles
+            }
+          >
+            <SettingsStatus kind="muted" label={t("skillsPage.missingFiles")} />
+          </Show>
         </>
       }
       actions={<SkillEnabledSwitch skill={props.skill} view={props.view} />}

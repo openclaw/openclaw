@@ -32,6 +32,8 @@ const catalog = {
     adding: "Adding…",
     addNamed: "Add {name}",
     requirements: "Requirements",
+    missingFiles: "Missing files",
+    missingFilesCount: "{count} with missing files",
     binary: "Binary",
     environmentVariable: "Environment variable",
     configuration: "Configuration",
