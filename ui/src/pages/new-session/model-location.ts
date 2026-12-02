@@ -3,11 +3,8 @@ import {
   parseModelCatalogRef,
 } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
-import {
-  newSessionLocationFromSearch,
-  newSessionSearch,
-  type NewSessionRouteData,
-} from "./location.ts";
+import { routeSearch } from "../../app-route-paths.ts";
+import { newSessionLocationFromSearch, type NewSessionRouteData } from "./location.ts";
 
 function requestedModel(value: string | null): string | undefined {
   if (!value || value.length > 2048 || containsAsciiControlCharacter(value)) {
@@ -18,12 +15,7 @@ function requestedModel(value: string | null): string | undefined {
 }
 
 export function newSessionModelSearch(agentId: string, model: string): string {
-  const params = new URLSearchParams(newSessionSearch(agentId));
-  const validatedModel = requestedModel(model);
-  if (validatedModel) {
-    params.set("model", validatedModel);
-  }
-  return params.size > 0 ? `?${params.toString()}` : "";
+  return routeSearch({ agent: agentId, model: requestedModel(model) });
 }
 
 export function newSessionModelLocationFromSearch(
@@ -33,5 +25,5 @@ export function newSessionModelLocationFromSearch(
   const model = location.catalogId
     ? undefined
     : requestedModel(new URLSearchParams(search).get("model"));
-  return { ...location, ...(model ? { requestedModel: model } : {}) };
+  return model ? { ...location, requestedModel: model } : location;
 }
