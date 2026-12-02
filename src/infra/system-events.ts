@@ -490,23 +490,10 @@ export function enqueueAutomationSystemEvent(
   return "queued";
 }
 
-/** Withdraws one queued notice before a turn adopts it. */
-export function withdrawAutomationSystemEvent(sessionKey: string, durableKey: string): void {
-  const event = getSessionQueue(sessionKey)?.queue.find((candidate) => {
-    const owner = turnOwners.get(candidate);
-    return !owner?.started && owner?.automation?.durableKey === durableKey;
-  });
-  if (event) {
-    consumeSelectedSystemEventEntries(sessionKey, [event]);
-  }
-}
-
-/** A receiver can still have queued notices at an earlier session target. */
-export function withdrawAutomationReceiverNotices(receiverKey: string): void {
+/** Withdraws an unsaved notice or all notices for a receiver, including earlier session targets. */
+export function withdrawAutomationSystemEvents(field: "durableKey" | "receiverKey", key: string) {
   for (const [sessionKey, { queue }] of queues) {
-    const notices = queue.filter(
-      (event) => turnOwners.get(event)?.automation?.receiverKey === receiverKey,
-    );
+    const notices = queue.filter((event) => turnOwners.get(event)?.automation?.[field] === key);
     if (notices.length) {
       consumeSelectedSystemEventEntries(sessionKey, notices);
     }

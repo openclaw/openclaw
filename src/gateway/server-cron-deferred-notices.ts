@@ -7,13 +7,13 @@ import {
 import { prepareSessionEventTargetForHost } from "../auto-reply/reply/session-event-target.js";
 import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../cron/execution-error-constants.js";
+import { isJobEnabled } from "../cron/service/jobs-scheduling.js";
 import type { CronServiceDeps } from "../cron/service/state.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
 import {
   enqueueAutomationSystemEvent,
-  withdrawAutomationReceiverNotices,
-  withdrawAutomationSystemEvent,
+  withdrawAutomationSystemEvents,
 } from "../infra/system-events.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
@@ -225,7 +225,7 @@ export function createScheduledNoticeOwner(
         );
       } catch (error) {
         // An unsaved notice is not accepted: withdraw it so the refusal leaves nothing to deliver.
-        withdrawAutomationSystemEvent(queueKey, notice.durableKey);
+        withdrawAutomationSystemEvents("durableKey", notice.durableKey);
         throw error;
       }
       coalescing?.onOutcome(outcome);
@@ -244,7 +244,7 @@ export function createScheduledNoticeOwner(
   const discardDeferredSessionEvents = (jobId: string) => {
     const key = jobKey(jobId);
     return turns.enqueue(key, async () => {
-      withdrawAutomationReceiverNotices(key);
+      withdrawAutomationSystemEvents("receiverKey", key);
       await store.delete(key);
       for (const [noticeKey, receiverKey] of adopted) {
         if (receiverKey === key) {
@@ -265,7 +265,7 @@ export function createScheduledNoticeOwner(
     const key = jobKey(job.id);
     return turns.enqueue(key, async () => {
       // A manual run can see notices that an older Gateway left on a disabled job.
-      if (runAtMs === undefined || job.enabled === false) {
+      if (runAtMs === undefined || !isJobEnabled(job)) {
         return undefined;
       }
       const saved = (await store.lookup(key)) ?? [];
