@@ -325,6 +325,47 @@ describe("Gateway service readiness", () => {
     },
   );
 
+  it("stops waiting for HTTP readiness when the Windows Gateway stays stopped", async () => {
+    mockProcessPlatform("win32");
+    const fail = vi.fn();
+    const warnings: string[] = [];
+    runServiceStart.mockImplementation(async ({ postStartCheck }) => {
+      await postStartCheck({ warnings, fail });
+    });
+    waitForGatewayHealthyRestart.mockResolvedValue({
+      healthy: false,
+      runtime: { status: "stopped" },
+      portUsage: { port: 18789, status: "free", listeners: [], hints: [] },
+      staleGatewayPids: [],
+      waitOutcome: "stopped-free",
+    });
+    const latest = { healthz: 200, readyz: 503 };
+    const readiness = Promise.withResolvers<typeof latest>();
+    waitForGatewayHttpReadiness.mockImplementation(({ signal, onObservation }) => {
+      onObservation?.(latest);
+      signal?.addEventListener(
+        "abort",
+        () => readiness.reject(new Error("aborted", { cause: signal.reason })),
+        { once: true },
+      );
+      return readiness.promise;
+    });
+
+    const start = Promise.allSettled([runDaemonStart({ json: true })]);
+    try {
+      await vi.waitFor(() =>
+        expect(fail).toHaveBeenCalledWith(
+          expect.stringMatching(/service stayed stopped/),
+          expect.any(Array),
+        ),
+      );
+      expect(warnings).toContain("Gateway HTTP readiness: /healthz=200; /readyz=503.");
+    } finally {
+      readiness.resolve(latest);
+      await start;
+    }
+  });
+
   it.each([
     { outcome: "still-starting", code: 2, message: /still starting.*openclaw gateway status/ },
     { outcome: "stopped-free", runtime: "stopped", code: 1 },
