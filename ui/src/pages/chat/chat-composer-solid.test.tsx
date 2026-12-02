@@ -48,7 +48,7 @@ function mountComposer(initial: Partial<ChatComposerProps>) {
   };
 }
 
-function inputEvent(target: HTMLTextAreaElement, value: string, init: InputEventInit = {}) {
+function inputEvent(target: HTMLTextAreaElement, value: string, init: InputEventInit) {
   target.value = value;
   target.dispatchEvent(new InputEvent("input", { bubbles: true, ...init }));
 }

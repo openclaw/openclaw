@@ -80,10 +80,24 @@ const ciVolumeTargets = [
 const ciFailedTests = "test/scripts/ci-failed-tests.test.ts";
 const prProvision = "test/scripts/pr-worktree-provision.test.ts";
 const changedLanes = "test/scripts/changed-lanes.test.ts";
+const googleMeetStartup = "extensions/google-meet/src/transports/chrome-startup.test.ts";
+const extensions = "test/vitest/vitest.extensions.config.ts";
 const lifecycleCheck = "test/scripts/check-runtime-process-lifecycle.test.ts";
 const ciGitChecks = ["test/scripts/ci-git-owner.test.ts", "test/scripts/ci-linux-git.test.ts"];
+const toolingDiscovery = [
+  "test/scripts/test-projects-routing.test.ts",
+  "test/scripts/native-glob-coordinates.test.ts",
+];
 
 it.each([
+  { name: "Google Meet startup", config: extensions, files: [googleMeetStartup], runtime: true },
+  { name: "broad extensions", config: extensions, files: [], runtime: false },
+  {
+    name: "mixed Google Meet startup",
+    config: extensions,
+    files: [googleMeetStartup, "extensions/google-meet/src/unknown.test.ts"],
+    runtime: false,
+  },
   {
     name: "GitHub publication target reads",
     config: gatewayMethods,
@@ -370,6 +384,7 @@ it.each([
 });
 
 it.each([
+  { name: "Google Meet startup", targets: [googleMeetStartup], config: extensions },
   {
     name: "changed-file check routing",
     targets: [changedLanes],
@@ -379,6 +394,12 @@ it.each([
   {
     name: "CI Git process fixtures",
     targets: ciGitChecks,
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
+  {
+    name: "test routing and native discovery",
+    targets: toolingDiscovery,
     config: "test/vitest/vitest.tooling.config.ts",
     preset: "tooling",
   },
@@ -436,6 +457,9 @@ it.each([
 });
 
 it.each([
+  { targets: [googleMeetStartup], extraArgs: false, preset: "runtime" },
+  { targets: [googleMeetStartup, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [googleMeetStartup], extraArgs: true, preset: "full" },
   { targets: [changedLanes], extraArgs: false, preset: "tooling" },
   { targets: [changedLanes, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [changedLanes], extraArgs: true, preset: "full" },
@@ -444,6 +468,9 @@ it.each([
   { targets: ciGitChecks, extraArgs: false, preset: "tooling" },
   { targets: [...ciGitChecks, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: ciGitChecks, extraArgs: true, preset: "full" },
+  { targets: toolingDiscovery, extraArgs: false, preset: "tooling" },
+  { targets: [...toolingDiscovery, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: toolingDiscovery, extraArgs: true, preset: "full" },
   { targets: [lifecycleCheck], extraArgs: false, preset: "tooling" },
   { targets: [lifecycleCheck, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [lifecycleCheck], extraArgs: true, preset: "full" },
