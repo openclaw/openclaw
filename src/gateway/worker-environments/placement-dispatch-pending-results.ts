@@ -582,9 +582,15 @@ export async function recoverPendingWorkspaceResults(
                 return;
               }
               recovery.assertCurrent();
+              let error = workerDisappearanceError(environment);
+              if (environment && error && pending.workspaceAcceptedAtMs === null) {
+                error = new Error(
+                  `Workspace recovery ended before the result was accepted: ${error.message}`,
+                );
+              }
               const failed = await placements.failWorkspaceResultAndReleaseTurn(
                 pending,
-                workerDisappearanceError(environment) ??
+                error ??
                   new Error(`Pending cloud workspace result lost its worker: ${pending.sessionId}`),
                 recovery.assertCurrent,
               );
