@@ -177,11 +177,12 @@ export function resolveOpenAIModelReasoningEfforts(
   return undefined;
 }
 
-/**
- * Return whether a model accepts temperature. GPT-5.6 and known GPT-6 models
- * reject it with a 400; catalog compat can override per model.
- */
-export function supportsOpenAITemperature(model: OpenAIReasoningModel): boolean {
+/** Check model support, or a specific temperature against the effort sent on the wire. */
+export function supportsOpenAITemperature(
+  model: OpenAIReasoningModel,
+  temperature?: number,
+  effort?: string,
+): boolean {
   const compat = model.compat;
   if (compat && typeof compat === "object") {
     const declared = (compat as { supportsTemperature?: unknown }).supportsTemperature;
@@ -190,6 +191,13 @@ export function supportsOpenAITemperature(model: OpenAIReasoningModel): boolean 
     }
   }
   const id = normalizeModelId(typeof model.id === "string" ? model.id : undefined);
+  if (id === "gpt-5.5" && temperature !== undefined && temperature !== 1) {
+    const api = resolveOpenAIThinkingApi(model.api);
+    if (api === "openai-completions" || api === "openai-responses") {
+      // Omitting effort lets the endpoint choose its default reasoning.
+      return effort === "none";
+    }
+  }
   return (
     (!isOpenAIGpt6Model(model) ||
       resolveOpenAIThinkingApi(model.api) === "azure-openai-responses") &&

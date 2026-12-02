@@ -115,10 +115,6 @@ export function applyCommonResponsesParams<TApi extends Api>(
     params.max_output_tokens = clampMaxTokensToModel(model, Math.max(options.maxTokens, 16));
   }
 
-  if (options?.temperature !== undefined && supportsOpenAITemperature(model)) {
-    params.temperature = options.temperature;
-  }
-
   if (options?.responseFormat !== undefined) {
     params.text = {
       ...params.text,
@@ -136,10 +132,6 @@ export function applyCommonResponsesParams<TApi extends Api>(
     }
   }
 
-  if (!model.reasoning) {
-    return;
-  }
-
   const requestedEffort =
     options?.reasoningEffort ??
     (options?.reasoningSummary
@@ -148,9 +140,15 @@ export function applyCommonResponsesParams<TApi extends Api>(
         ? "off"
         : undefined);
   const effort =
-    requestedEffort === undefined
+    !model.reasoning || requestedEffort === undefined
       ? undefined
       : resolveOpenAIRequestReasoning(model, requestedEffort).effort;
+  if (
+    options?.temperature !== undefined &&
+    supportsOpenAITemperature(model, options.temperature, effort)
+  ) {
+    params.temperature = options.temperature;
+  }
   if (effort === undefined) {
     return;
   }

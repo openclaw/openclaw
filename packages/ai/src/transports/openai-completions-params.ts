@@ -197,6 +197,8 @@ type CompletionsRequest = Record<string, unknown> & {
   messages: unknown[];
   stream: boolean;
   tools?: ReturnType<typeof convertTools>["tools"];
+  reasoning?: { effort?: string; enabled?: boolean };
+  reasoning_effort?: string;
 };
 
 const contextOutputBudgets = new WeakMap<
@@ -318,9 +320,6 @@ export function buildOpenAICompletionsRequest(
   }
   if (policy.mode === "direct" || (compat.supportsPromptCacheKey && promptCacheKey)) {
     params.prompt_cache_key = compat.supportsPromptCacheKey ? promptCacheKey : undefined;
-  }
-  if (options?.temperature !== undefined && supportsOpenAITemperature(model)) {
-    params.temperature = options.temperature;
   }
   if (policy.mode === "managed" && options?.topP !== undefined && !isOpenAIGpt6Model(model)) {
     params.top_p = options.topP;
@@ -586,6 +585,16 @@ export function buildOpenAICompletionsRequest(
   }
   if (params.tools?.length && isKnownOpenAIEndpoint(model)) {
     applyOpenAICompletionsToolReasoning(params, model);
+  }
+  if (
+    options?.temperature !== undefined &&
+    supportsOpenAITemperature(
+      model,
+      options.temperature,
+      params.reasoning_effort ?? params.reasoning?.effort,
+    )
+  ) {
+    params.temperature = options.temperature;
   }
   if (contextOutputCap !== undefined) {
     contextOutputBudgets.set(params, {
