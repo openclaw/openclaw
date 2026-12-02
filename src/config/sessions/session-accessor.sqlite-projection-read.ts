@@ -40,6 +40,7 @@ import type {
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
 import {
   readTranscriptPayload,
+  transcriptEventJsonSql,
   transcriptPredicateSql,
   type TranscriptPayloadRecord,
 } from "./transcript-payload.js";
@@ -183,6 +184,20 @@ export function selectActiveTranscriptMetadataRows(database: Pick<TranscriptRead
         .whereRef("event.session_id", "=", "active.session_id")
         .whereRef("event.seq", "=", "active.event_seq")} END`.as("serialized_bytes"),
     ]);
+}
+
+/** Reset navigation omits placement data; the active-facts owner (else the full row) supplies it. */
+export function selectResetPlacementFactsSql(database: Pick<TranscriptReadDatabase, "db">) {
+  const facts = getActiveTranscriptKysely(database)
+    .selectFrom("session_transcript_active_event_facts as facts")
+    .select("facts.dependency_navigation_json")
+    .where("facts.session_id", "=", sql.ref<string>("transcript_events.session_id"))
+    .where("facts.seq", "=", sql.ref<number>("transcript_events.seq"));
+  const type = transcriptPredicateSql(database.db, "navigation_type");
+  return /* kysely-allow-raw: only custom rows and assistant messages can carry placement facts. */ sql<
+    string | null
+  >`CASE WHEN ${type} = 'custom' OR (${type} = 'message' AND ${transcriptPredicateSql(database.db, "message_role")} = 'assistant')
+    THEN coalesce((${facts}), ${transcriptEventJsonSql(database.db)}) END`;
 }
 
 /** Materialize only physical events already selected in the caller's admitted snapshot. */
