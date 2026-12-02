@@ -203,6 +203,7 @@ public struct OpenClawChatView: View {
             ChatSelectableTextSheet(text: ChatMessageVisibleText.copyText(in: $0))
         }
         #endif
+        .environment(self.viewModel)
     }
 }
 
@@ -427,7 +428,7 @@ extension OpenClawChatView {
                 ChatOlderHistoryBoundaryRow(viewModel: self.viewModel, load: self.loadOlderHistory)
                 Group {
                     self.messageListRows(transcript: transcript)
-                        .environment(\.openClawToolRowContext, transcript.tools)
+                        .environment(\.openClawToolRepeats, transcript.repeats)
                     if self.usesInlineProgressCard { self.progressCard }
                     self.subagentWaitRow
                 }
@@ -892,7 +893,7 @@ extension OpenClawChatView {
                     transcript.toolItems(for: $0, live: self.viewModel.toolActivities)
                 } ?? [] : []
                 let pending = items.last(where: \.isPending)
-                let name = pending?.addressedSessionKey.flatMap(transcript.tools.names.name(for:))
+                let name = pending?.addressedSessionKey.flatMap(self.viewModel.addressedChatName(for:))
                 ChatTypingIndicatorBubble(
                     showsAssistantAvatar: self.showsAssistantAvatars,
                     status: self.viewModel.runWorkingLabel,

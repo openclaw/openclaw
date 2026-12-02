@@ -22,8 +22,12 @@ final class ChatHistoryProjectionTests: XCTestCase {
             AssistantTextParser.hasVisibleContent(in: $0, includeThinking: options.contains(.reasoning))
         } ?? false
         return Projection.Inputs(
-            model.transcriptMessages, model: model, displayOptions: options, searchActive: search,
-            collapsesWork: collapse, streamingTextRunID: visibleTail ? model.streamingAssistantRunID : nil)
+            model.transcriptMessages,
+            model: model,
+            displayOptions: options,
+            searchActive: search,
+            collapsesWork: collapse,
+            streamingTextRunID: visibleTail ? model.streamingAssistantRunID : nil)
     }
 
     /// Project from scratch and through the same reader. Inspection and footers can change even
@@ -36,7 +40,7 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertEqual(actual.rows, fresh.rows, file: file, line: line)
         XCTAssertEqual(actual.inspectionRows, fresh.inspectionRows, file: file, line: line)
         XCTAssertEqual(actual.metadata, fresh.metadata, file: file, line: line)
-        XCTAssertEqual(actual.tools, fresh.tools, file: file, line: line)
+        XCTAssertEqual(actual.repeats, fresh.repeats, file: file, line: line)
         XCTAssertEqual(actual.narratedStretch?.run, fresh.narratedStretch?.run, file: file, line: line)
         XCTAssertEqual(actual.narratedStretch?.messages, fresh.narratedStretch?.messages, file: file, line: line)
         return actual
@@ -86,8 +90,11 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertNil(completed.narratedStretch)
         XCTAssertEqual(completed.rows.map(\.id), sealed.inspectionRows.map(\.id), "The completed call keeps its place")
         model.handleTransportEvent(.chat(.init(
-            runId: "route", sessionKey: "main", state: "final",
-            message: .init(["role": "assistant", "content": "The route is ready."]), errorMessage: nil)))
+            runId: "route",
+            sessionKey: "main",
+            state: "final",
+            message: .init(["role": "assistant", "content": "The route is ready."]),
+            errorMessage: nil)))
         let settled = self.checked(self.inputs(model))
         let answer = try XCTUnwrap(settled.rows.last?.workMessage)
         XCTAssertEqual(ChatMessageVisibleText.visibleText(in: answer), "The route is ready.")

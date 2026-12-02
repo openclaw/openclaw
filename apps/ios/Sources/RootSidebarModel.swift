@@ -246,6 +246,7 @@ final class RootSidebarModel {
     private var sessionObserverSync: Task<Void, Never>?
     @ObservationIgnored private var snoozeWakeUpdatesActive = false
     @ObservationIgnored private var snoozeWakeTask: Task<Void, Never>?
+    @ObservationIgnored private var scheduledSnoozeWake: Date?
 
     @ObservationIgnored private let sessionRefreshCoordinator = OpenClawChatSessionRefreshCoordinator()
     private var sessionChangesDuringLoad: [String: OpenClawChatSessionsChangedEvent] = [:]
@@ -318,12 +319,19 @@ final class RootSidebarModel {
     }
 
     private func updateSnoozeWakeDeadline() {
+        // The visible clock only changes when a row crosses from snoozed to visible.
+        let current = Date.now
+        var next = OpenClawChatSessionSnooze.nextWake(in: self.sessions, now: self.now)
+        if let date = next, date <= current {
+            self.now = current
+            next = OpenClawChatSessionSnooze.nextWake(in: self.sessions, now: current)
+        }
+        let target = self.snoozeWakeUpdatesActive ? next : nil
+        guard target != self.scheduledSnoozeWake else { return }
+        self.scheduledSnoozeWake = target
         self.snoozeWakeTask?.cancel()
         self.snoozeWakeTask = nil
-        self.now = .now
-        guard self.snoozeWakeUpdatesActive,
-              let wakeAt = OpenClawChatSessionSnooze.nextWake(in: self.sessions, now: self.now)
-        else { return }
+        guard let wakeAt = target else { return }
 
         self.snoozeWakeTask = Task { @MainActor [weak self] in
             do {
