@@ -813,7 +813,7 @@ private struct RootSidebarAgentIdentity: View {
         HStack(spacing: 9) {
             self.agentAvatarBadge(agent, size: 36)
             Text(verbatim: AgentIdentityPresentation.displayName(for: agent))
-                .font(OpenClawType.subheadSemiBold)
+                .font(OpenClawType.subheadSemiBold(growingBelowDefaultBy: 2))
                 .foregroundStyle(OpenClawSidebarPalette.textStrong)
                 .lineLimit(1)
             if showsPicker {
