@@ -16,8 +16,12 @@ import {
   projectedHistoryTurnBoundary,
 } from "./chat-display-projection.history.js";
 import { getMaxChatHistoryMessagesBytes } from "./chat-history-budget.js";
+import { decodeChatHistoryPageCursor } from "./chat-history-page-cursor.js";
 import { attachChatHistoryReplyMessages } from "./chat-history-reply-messages.js";
-import { isChatHistoryResponsePageByteLimited } from "./chat-history-response-page.js";
+import {
+  isChatHistoryResponsePageByteLimited,
+  prepareChatHistoryResponsePage,
+} from "./chat-history-response-page.js";
 import type { CurrentUserProfileDisplayResolver } from "./current-user-profile-display.js";
 import {
   dropChatHistoryOverreadContextMessage,
@@ -62,6 +66,71 @@ export async function readChatHistoryPageKernel(
   params: ChatHistoryPageParams,
   options: ChatHistoryPageKernelOptions,
 ): Promise<ChatHistoryPage> {
+  const hint = params.restoreRange;
+  const range =
+    params.messageId && hint ? await options.readers.verifyRestoreRange?.(hint) : undefined;
+  const page = await readChatHistoryPageChunk(params, options, range);
+  const sequence = options.readMessageSequence;
+  if (!range || !hint || !sequence || !page.anchor) {
+    return page;
+  }
+
+  // Stored rows can be much larger than their display previews. Fill at least the
+  // ordinary backward span from bounded reads while the projected page still fits.
+  let endSeq = range.endSeq;
+  while (true) {
+    const oldestId = page.anchor.oldestMessageId;
+    if (!oldestId || oldestId === hint.startMessageId) {
+      break;
+    }
+    const oldest = page.messages.find((message) => readChatHistoryMessageId(message) === oldestId);
+    const nextSeq = oldest === undefined ? undefined : sequence(oldest);
+    if (
+      nextSeq === undefined ||
+      nextSeq <= range.startSeq ||
+      nextSeq >= endSeq ||
+      range.endSeq - nextSeq >= hint.fallbackLimit
+    ) {
+      break;
+    }
+    const response = prepareChatHistoryResponsePage(page, params, sequence);
+    const cursor = decodeChatHistoryPageCursor(response.olderCursor);
+    if (!cursor || cursor.messageId !== oldestId || response.omission?.byteLimited) {
+      break;
+    }
+    const older = await readChatHistoryPageChunk(
+      { ...params, messageId: cursor.messageId, pageCursor: cursor },
+      options,
+      { startSeq: range.startSeq, endSeq: nextSeq },
+    );
+    if (older.windowReset) {
+      return older;
+    }
+    const olderAnchor = older.anchor;
+    if (
+      !olderAnchor?.oldestMessageId ||
+      !older.messages.some(
+        (message) => readChatHistoryMessageId(message) === olderAnchor.oldestMessageId,
+      )
+    ) {
+      break;
+    }
+    page.messages = older.messages.concat(page.messages);
+    if (older.activity?.length) {
+      page.activity = older.activity.concat(page.activity ?? []);
+    }
+    page.anchor.oldestMessageId = olderAnchor.oldestMessageId;
+    page.anchor.hasOlder = olderAnchor.hasOlder;
+    endSeq = nextSeq;
+  }
+  return page;
+}
+
+async function readChatHistoryPageChunk(
+  params: ChatHistoryPageParams,
+  options: ChatHistoryPageKernelOptions,
+  verifiedRange: ChatHistoryPage["verifiedRange"],
+): Promise<ChatHistoryPage> {
   const {
     entry,
     sessionId,
@@ -99,8 +168,6 @@ export async function readChatHistoryPageKernel(
   const readSequence = options.readMessageSequence ?? readChatHistoryMessageSeq;
   if (messageId) {
     const direction = pageCursor?.direction;
-    const verifiedRange =
-      params.restoreRange && (await options.readers.verifyRestoreRange?.(params.restoreRange));
     const pageLimit = verifiedRange
       ? verifiedRange.endSeq - verifiedRange.startSeq
       : (params.restoreRange?.fallbackLimit ?? max);

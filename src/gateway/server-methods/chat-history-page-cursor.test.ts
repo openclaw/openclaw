@@ -173,6 +173,28 @@ it("restores a loaded range from fresh merged positions without widening on hidd
     }
   }));
 
+it("fills an older range with previews of large stored replies in one response", () =>
+  withCliHistory(async ({ scope, native, append, write, timestamp }) => {
+    await append("user", "Unread", timestamp, {}, "unread");
+    await append("user", "First loaded", timestamp + 1, {}, "start");
+    const ids = Array.from({ length: 9 }, (_, i) => `reply-${i}`);
+    await write(
+      ids.map((id, i) => native(id, "assistant", id + "x".repeat(800_000), timestamp + 2 + i)),
+    );
+    await append("user", "Latest", timestamp + 20, {}, "end");
+    const request = historyRpc(await createHistoryReadContext(), scope.sessionKey);
+    const read = async (params: Record<string, unknown>) =>
+      historyPayload(await request("chat.history", params));
+    const { olderCursor: cursor } = await read({ limit: 1 });
+    const restored = await read({
+      cursor,
+      limit: 10,
+      restoreRange: { startMessageId: "start", fallbackLimit: 9 },
+    });
+    expect(messageIds(restored)).toEqual(["start", ...ids]);
+    expect(messageIds(await read({ cursor: restored.olderCursor }))).toEqual(["unread"]);
+  }));
+
 const scope = {
   agentId: "main",
   sessionKey: "agent:main:anchored-page-cursor",
