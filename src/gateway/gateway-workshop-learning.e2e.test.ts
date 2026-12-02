@@ -17,6 +17,7 @@ import { createExperienceReviewCandidate } from "../skills/test-support/workshop
 import { listWorkshopChanges } from "../skills/workshop-changes/changes.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
+import { TINY_PNG_BASE64 } from "./server-methods/chat-message.test-fixtures.js";
 import { createStartupGate } from "./server-startup-state.test-support.js";
 import { captureGatewayKernel } from "./server.capture-kernel.test-support.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
@@ -203,6 +204,10 @@ Retain the distinct rollback procedure after verifying the previous public gener
       const originalSupport = `# Activation\n\n${oldRule}\nKeep the activation receipt until verification completes.\n`;
       try {
         await fs.writeFile(outsideFile, outsideContent);
+        await fs.writeFile(
+          path.join(state.workspaceDir, "chart.png"),
+          Buffer.from(TINY_PNG_BASE64, "base64"),
+        );
         await Promise.all(
           Array.from({ length: 9 }, (_, index) =>
             fs.writeFile(
@@ -233,6 +238,14 @@ Retain the distinct rollback procedure after verifying the previous public gener
                   responseId: "foreground_done",
                 });
               }
+              return;
+            }
+            if (body.includes("Show the publication chart.")) {
+              writeOpenAiResponsesText(response, {
+                text: "Here is the chart.\nMEDIA:./chart.png",
+                messageId: "chart",
+                responseId: "chart",
+              });
               return;
             }
             reviewRequests.push(payload);
@@ -344,7 +357,28 @@ Retain the distinct rollback procedure after verifying the previous public gener
               45_000,
               "The idle Workshop review did not reach the provider.",
             );
-            releaseReview.resolve();
+            try {
+              await gateway!.client.request("chat.send", {
+                sessionKey,
+                message: "Show the publication chart.",
+                idempotencyKey: randomUUID(),
+              });
+              await expect
+                .poll(() => loadTranscriptEventsSync(source), { timeout: 30_000 })
+                .toEqual(
+                  expect.arrayContaining([
+                    expect.objectContaining({
+                      message: expect.objectContaining({
+                        openclawDisplayContent: expect.arrayContaining([
+                          expect.objectContaining({ type: "image" }),
+                        ]),
+                      }),
+                    }),
+                  ]),
+                );
+            } finally {
+              releaseReview.resolve();
+            }
             await expect
               .poll(() => JSON.stringify(loadTranscriptEventsSync(source)), {
                 timeout: 80_000,

@@ -193,6 +193,13 @@ describe("collectWorkspaceStatusHealthFindings", () => {
             code: "channel-setup-failure",
           },
           { level: "info", pluginId: "selected", message: "explicit plugin source selected" },
+          {
+            level: "warn",
+            pluginId: "bundled-demo",
+            code: "plugin-install-path-missing",
+            message: "The saved install path is missing.",
+            source: "/old/bundled-demo",
+          },
         ],
       }),
     });
@@ -224,7 +231,15 @@ describe("collectWorkspaceStatusHealthFindings", () => {
         target: "selected",
         message: "explicit plugin source selected",
       }),
+      expect.objectContaining({
+        target: "bundled-demo",
+        source: "/old/bundled-demo",
+        category: "fix-now",
+      }),
     ]);
+    expect(findings.find((finding) => finding.target === "bundled-demo")).not.toHaveProperty(
+      "path",
+    );
   });
 
   it("labels workspace diagnostics for the affected secondary agent", () => {

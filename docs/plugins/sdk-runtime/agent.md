@@ -437,7 +437,7 @@ Each `SessionTranscriptMessageEntry` contains:
     const workspaceDir = api.runtime.agent.resolveAgentWorkspaceDir(cfg, agentId);
 
     // Get agent identity
-    const identity = api.runtime.agent.resolveAgentIdentity(cfg);
+    const identity = api.runtime.agent.resolveAgentIdentity(cfg, agentId);
 
     // Get default thinking level
     const thinking = api.runtime.agent.resolveThinkingDefault({
@@ -455,7 +455,7 @@ Each `SessionTranscriptMessageEntry` contains:
 
     // Resolve a synchronous create target for a session catalog
     const target = api.runtime.agent.resolveSessionCatalogCreateTarget({
-      config: api.runtime.config.current(),
+      config: cfg,
       requestedAgentId: agentId,
       provider: "example",
       modelIds: ["example-model"],
@@ -463,18 +463,20 @@ Each `SessionTranscriptMessageEntry` contains:
     });
 
     // Get agent timeout
-    const timeoutMs = api.runtime.agent.resolveAgentTimeoutMs(cfg);
+    const timeoutMs = api.runtime.agent.resolveAgentTimeoutMs({ cfg });
 
     // Create the workspace if needed
-    await api.runtime.agent.ensureAgentWorkspace(cfg);
+    await api.runtime.agent.ensureAgentWorkspace({ dir: workspaceDir });
 
     // Run an embedded agent turn
     const result = await api.runtime.agent.runEmbeddedAgent({
+      agentId,
+      config: cfg,
       sessionId: "my-plugin:task-1",
       runId: crypto.randomUUID(),
-      workspaceDir: api.runtime.agent.resolveAgentWorkspaceDir(cfg, agentId),
+      workspaceDir,
       prompt: "Summarize the latest changes",
-      timeoutMs: api.runtime.agent.resolveAgentTimeoutMs(cfg),
+      timeoutMs,
     });
     ```
 
