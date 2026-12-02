@@ -16,6 +16,7 @@ it("generates identical executable assets across dependency store locations", as
   const root = tempDirs.make("runtime-script-assets-");
   const checkout = path.join(root, "checkout");
   fs.mkdirSync(path.join(checkout, "src/node-host"), { recursive: true });
+  fs.mkdirSync(path.join(checkout, "src/state"), { recursive: true });
   fs.mkdirSync(path.join(checkout, "apps/linux/ui"), { recursive: true });
   const put = (file: string, contents: string) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -26,6 +27,7 @@ it("generates identical executable assets across dependency store locations", as
     ["src/shared/provider-rejection-text.ts", "plainTextProviderRejection"],
     ["src/shared/keyboard-shortcuts.ts", "createKeyboardShortcutMatcher"],
     ["src/gateway/mcp-app-standalone-host.ts", "runStandaloneMcpAppHost"],
+    ["src/infra/update-run-read.kernel.ts", "createUpdateRunStatusReader"],
     [
       "src/gateway/worker-environments/repository-node-requirement.ts",
       "resolveRepositoryNodeRequirement",

@@ -182,8 +182,17 @@ export function canReconcileUpdateRunCandidates(
   );
 }
 
-export function readUpdateRunStatusInDatabase(db: EngineConnection) {
-  return { activeRun: readActiveUpdateRun(db), lastRun: readLatestUpdateRun(db) };
+/** Binding the snapshot helper at preparation keeps ordinary ledger queries independent of it. */
+export function createUpdateRunStatusReader(
+  readSnapshot: typeof import("./sqlite-transaction.js").runSqliteReadSnapshotSync,
+) {
+  return (db: EngineConnection) => ({
+    type: "updateRuns.status" as const,
+    status: readSnapshot(db, () => ({
+      activeRun: readActiveUpdateRun(db),
+      lastRun: readLatestUpdateRun(db),
+    })),
+  });
 }
 
 export function readUpdateRunHistoryStatusInDatabase(db: EngineConnection) {

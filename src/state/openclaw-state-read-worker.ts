@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { stat } from "node:fs/promises";
+import { getEmbeddedStandaloneRuntimeRoot } from "../../cli-invocation.mjs";
 import { getDatabaseProcessRole } from "../infra/database-engine/admission-scope.js";
 import { withStateDatabaseColdAdmissionAsync } from "../infra/gateway-state-owner-cold-admission.js";
 import { getPostgresPool } from "../infra/postgres-sync/pool.js";
@@ -9,6 +10,7 @@ import { acquireSqliteDatabaseAdmissionTurn } from "../infra/sqlite-database-adm
 import { resolveSqliteDatabaseFilePath } from "../infra/sqlite-database-admission.js";
 import { throwSqliteLifecycleErrors } from "../infra/sqlite-lifecycle-errors.js";
 import { assertDatabaseFileIdentity } from "../infra/sqlite-worker-identity.js";
+import { UPDATE_RUN_STATUS_PROGRAM } from "../infra/update-run-status-program.generated.js";
 import {
   captureRetainedNativeWorkerSource,
   type RetainedNativeWorkerSource,
@@ -44,6 +46,19 @@ import {
   hydrateOpenClawStateWorkerError,
   retainOpenClawStateWorkerErrorPayload,
 } from "./openclaw-state-worker-error.js";
+
+// Structured cloning shares one backing store across status reads without copying it to idle readers.
+let statusProgram: SharedArrayBuffer | undefined;
+
+function shareStatusProgram() {
+  if (!statusProgram) {
+    const source = Buffer.from(UPDATE_RUN_STATUS_PROGRAM);
+    const bytes = new SharedArrayBuffer(source.byteLength);
+    new Uint8Array(bytes).set(source);
+    statusProgram = bytes;
+  }
+  return statusProgram;
+}
 
 function decodeOpenClawStateReadReply(reply: OpenClawStateReadReply): OpenClawStateReadOutcome {
   if (reply.ok) {
@@ -327,6 +342,14 @@ class StateReadTransport {
         postgresSnapshot,
         command: readCommand,
       };
+      // Embedded readers keep their whole query graph in the image, including strict AOT builds.
+      if (
+        readCommand.type === "updateRuns.status" &&
+        getDatabaseProcessRole() === "gateway" &&
+        !getEmbeddedStandaloneRuntimeRoot()
+      ) {
+        request.updateStatusProgram = shareStatusProgram();
+      }
       const pool = readPool(this.source.state, this.source.ownsAdmission(), this.awaitedOnly);
       if (
         getDatabaseProcessRole() === "gateway" &&

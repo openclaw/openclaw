@@ -5,6 +5,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { threadId } from "node:worker_threads";
 import { expect, it, vi } from "vitest";
+import * as invocation from "../../cli-invocation.mjs";
+import * as databaseRole from "../infra/database-engine/admission-scope.js";
 import * as pathExistence from "../infra/path-existence.js";
 import * as sqliteIdentity from "../infra/sqlite-worker-identity.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -28,6 +30,47 @@ import type {
 } from "./openclaw-state-read.types.js";
 import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
 import { encodeOpenClawStateWorkerError } from "./openclaw-state-worker-error.js";
+
+it.each(["package", "embedded"] as const)(
+  "sends the original status command in one admitted task for the %s runtime",
+  async (runtime) => {
+    using imageRoot = vi.spyOn(invocation, "getEmbeddedStandaloneRuntimeRoot");
+    imageRoot.mockReturnValue(runtime === "embedded" ? "/embedded-openclaw" : undefined);
+    using role = vi.spyOn(databaseRole, "getDatabaseProcessRole");
+    role.mockReturnValue("gateway");
+    const { pathname, options } = source();
+    const context = captureOpenClawStateWorkerContext(options);
+    const command = { type: "updateRuns.status" } as const;
+    const task = queueTask();
+    const transport = captureOpenClawStateReadSource().createTransport(command);
+    try {
+      const result = transport.startRead(
+        { context, location: pathname, checkFreshAdmission: true },
+        {
+          signal: new AbortController().signal,
+          assertCurrent: () => context.admission.assertCurrent(),
+        },
+      );
+      const captured = await task.captured;
+      expect(captured).toMatchObject({ command, checkFreshAdmission: true });
+      if (runtime === "embedded") {
+        expect(captured.updateStatusProgram).toBeUndefined();
+      } else {
+        expect(captured.updateStatusProgram).toBeInstanceOf(SharedArrayBuffer);
+      }
+      const reply = {
+        ok: true,
+        type: command.type,
+        status: { activeRun: undefined, lastRun: undefined },
+      } as const;
+      task.result.resolve(reply);
+      expect(await result).toEqual({ value: reply });
+      expect(mock.runTask).toHaveBeenCalledOnce();
+    } finally {
+      await transport.startClose();
+    }
+  },
+);
 
 it.each(["complete", "cancel", "revoke", "consumer-error", "worker-failure"] as const)(
   "joins asynchronous stream consumption before releasing its reader (%s)",

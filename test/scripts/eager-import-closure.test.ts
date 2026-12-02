@@ -739,7 +739,13 @@ const deferredOwnerCases: Array<[string, string[], string[], boolean?]> = [
   [
     "shared-state read worker startup",
     ["src/state/openclaw-state-read.worker.ts"],
-    ["src/infra/state-migrations.cron-run-logs.ts", "src/cron/run-history-detail.ts"],
+    [
+      "src/infra/state-migrations.cron-run-logs.ts",
+      "src/cron/run-history-detail.ts",
+      "src/infra/update-run-read.kernel.ts",
+      "src/infra/update-run-schema.ts",
+      "src/infra/update-run-status-program.generated.ts",
+    ],
   ],
   [
     "state and session readiness",

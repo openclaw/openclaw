@@ -249,6 +249,8 @@ export type OpenClawStateReadCommand =
       conflictBindings: readonly WorkerPlacementConflictBinding[];
     };
 export type OpenClawStateReadRequest = {
+  /** Only the selected status task receives a reference to this build-pinned program. */
+  updateStatusProgram?: SharedArrayBuffer;
   context: SqliteWorkerStateContext;
   databasePath: string;
   location: string;
