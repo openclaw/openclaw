@@ -170,6 +170,9 @@ suite.define(() => {
           )
           .toMatchObject({ ready: true, routeReady: true, rosterReady: true, published: true });
       }
+      const chat = `${suite.server.baseUrl}chat`;
+      await page.route(chat, (route) => route.fulfill({ status: 400, body: "Request refused" }));
+      await expect(page.goto(chat)).rejects.toThrow("HTTP 400");
       expect(await page.goto("about:blank")).toBeNull();
       expect(await page.reload()).toBeNull();
     });
