@@ -72,7 +72,7 @@ const descriptions = async (input = request(), watch = true) =>
 const write = (description: string, dir = workspace, relative = "skills/guide") =>
   writeSkill({ dir: path.join(dir, relative), name: path.basename(relative), description });
 async function waitForLiveWatch(directory: string, workspaceDir = workspace) {
-  const tasks = vi.spyOn(WorkerTaskPool.prototype, "run");
+  using tasks = vi.spyOn(WorkerTaskPool.prototype, "run");
   const marker = path.join(directory, ".watch-ready");
   // Native registration can miss startup writes. Establish the live stream before
   // the single edit under test; missed events are covered by safety reconciliation.
@@ -89,8 +89,11 @@ async function waitForLiveWatch(directory: string, workspaceDir = workspace) {
     await expect.poll(scanned, { timeout: 10_000 }).toBe(true);
   } finally {
     clearInterval(pulse);
-    tasks.mockRestore();
-    await fs.rm(marker, { force: true });
+  }
+  // Complete the marker-triggered scans before editing. Removing the marker
+  // would start another scan, so leave it for temporary directory cleanup.
+  for (const task of tasks.mock.results) {
+    await task.value;
   }
 }
 function observeWatchAdmission() {
