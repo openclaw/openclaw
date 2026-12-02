@@ -44,6 +44,7 @@ import type {
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
 export type ChatHistoryResponsePage = {
+  restoreRangeContinues?: true;
   messages: unknown[];
   activity?: AgentHistoryActivity[];
   messagesBytes: number;
@@ -73,6 +74,8 @@ export type ChatHistoryPageAnchor = Pick<ChatHistoryPageCursor, "sessionId" | "s
 };
 
 export type ChatHistoryPage = {
+  /** One-based merged positions from the same current index as this page. */
+  verifiedRange?: { startSeq: number; endSeq: number };
   messageModelIndex?: SerializedJsonArrayIndex;
   encodedResponse?: Omit<ChatHistoryResponsePage, "messages" | "activity"> & {
     messages: Uint8Array<ArrayBuffer>;

@@ -7,7 +7,6 @@ import type { ChatHistoryParams } from "../../../packages/gateway-protocol/src/s
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import {
   appendTranscriptEvent,
-  appendTranscriptMessage,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
@@ -19,97 +18,23 @@ import { applyLoggingConfig } from "../../logging/logger.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../../logging/secret-redaction-registry.test-support.js";
 import { withEnvAsync } from "../../test-utils/env.js";
-import {
-  withOpenClawTestState,
-  type OpenClawTestState,
-} from "../../test-utils/openclaw-test-state.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { chatHistoryActivityBytes } from "../chat-history-budget.js";
 import { serializeGatewayFrame } from "../serialized-json.js";
 import { readChatHistoryMessageId } from "../session-history-tail.js";
 import { readSessionMessageByIdAsync } from "../session-transcript-readers.js";
 import { claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
-import { historyPayload, historyRpc } from "./chat-history-fixture.test-support.js";
+import {
+  appendLocal,
+  historyPayload,
+  historyRpc,
+  seedCliHistory,
+  withCliHistory,
+  writeCliRows,
+} from "./chat-history-fixture.test-support.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { captureRpcTargetForTest } from "./rpc-source-fixtures.test-support.js";
-
-function appendLocal(
-  scope: Parameters<typeof appendTranscriptMessage>[0],
-  role: string,
-  content: unknown,
-  timestamp?: number,
-  extra: Record<string, unknown> = {},
-  eventId?: string,
-) {
-  return appendTranscriptMessage(scope, {
-    message: { role, content, timestamp, ...extra },
-    eventId,
-  });
-}
-
-async function seedCliHistory(
-  state: OpenClawTestState,
-  sessionKey: string,
-  incognito = false,
-  entry: Parameters<typeof upsertSessionEntryCore>[1] = {},
-  projectsDir = path.join(state.home, ".claude", "projects"),
-) {
-  await captureRuntimeConfigAsyncReader()();
-  const scope = { agentId: "main", sessionKey, sessionId: randomUUID() };
-  const cliSessionId = randomUUID();
-  const timestamp = Date.parse("2026-09-01T10:00:00Z");
-  await upsertSessionEntryCore(scope, {
-    sessionId: scope.sessionId,
-    updatedAt: incognito ? Date.now() : timestamp,
-    ...(incognito ? { incognito: true as const } : {}),
-    providerOverride: "claude-cli",
-    modelOverride: "claude-sonnet-4-6",
-    cliSessionBindings: { "claude-cli": { sessionId: cliSessionId } },
-    ...entry,
-  });
-  const projectDir = path.join(projectsDir, "synthetic-history");
-  await fs.mkdir(projectDir, { recursive: true });
-  const sourcePath = path.join(projectDir, `${cliSessionId}.jsonl`);
-  return {
-    scope,
-    cliSessionId,
-    timestamp,
-    sourcePath,
-    append: appendLocal.bind(null, scope),
-    native: cliMessage.bind(null, cliSessionId),
-    write: (rows: unknown[]) => writeCliRows(sourcePath, rows),
-  };
-}
-
-function cliMessage(
-  sessionId: string,
-  uuid: string,
-  role: string,
-  content: string | Record<string, unknown>[],
-  timestamp: number,
-  parentUuid: string | null = null,
-) {
-  return {
-    type: role,
-    uuid,
-    parentUuid,
-    sessionId,
-    timestamp: new Date(timestamp).toISOString(),
-    message: { role, content },
-  };
-}
-
-function writeCliRows(sourcePath: string, rows: unknown[]) {
-  return fs.writeFile(sourcePath, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
-}
-
-function withCliHistory(
-  run: (fixture: Awaited<ReturnType<typeof seedCliHistory>>) => Promise<void>,
-) {
-  return withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    await run(await seedCliHistory(state, "agent:main:cli-history"));
-  });
-}
 
 it("keeps delivered replies and only omits the acknowledgement after a final source send", () =>
   withCliHistory(async ({ scope, timestamp, native, append, write }) => {
@@ -569,7 +494,7 @@ it("retains metadata-only imports on anchored history reads", async () => {
 it("advances offset pages when imports only add metadata", async () => {
   await withCliHistory(async ({ scope, timestamp, append, native, write }) => {
     const localIds: string[] = [];
-    const importedRows: ReturnType<typeof cliMessage>[] = [];
+    const importedRows: ReturnType<typeof native>[] = [];
     for (let index = 0; index < 6; index += 1) {
       const content = `Deduplicated answer ${index}`;
       const messageTimestamp = timestamp + index;
@@ -655,42 +580,6 @@ it.each([
     );
   },
 );
-
-it("restores a loaded range from fresh merged positions without widening on hidden or lost IDs", () =>
-  withCliHistory(async ({ scope, native, append, write, timestamp }) => {
-    await upsertSessionEntryCore(scope, { sessionStartedAt: timestamp - 1 });
-    await append(
-      "assistant",
-      "Run-owned output",
-      timestamp - 1,
-      { __openclaw: { runId: "private-run" } },
-      "contextual",
-    );
-    await append("user", "Earlier", timestamp, {}, "earlier");
-    await append("assistant", "Hidden", timestamp + 1, { display: false }, "hidden");
-    await append("user", "First loaded", timestamp + 2, {}, "start");
-    await append("user", "Newest", timestamp + 9, {}, "end");
-    const imports = ["a", "b", "c"].map((id, i) =>
-      native(id, i === 0 ? "assistant" : "user", id, timestamp + 3 + i),
-    );
-    await write(imports);
-    const read = await historyReader(scope.sessionKey);
-    const restore = async (startMessageId: string, limit = 6) => {
-      const { olderCursor: cursor } = await read({ limit: 1 });
-      return read({ cursor, limit, restoreRange: { startMessageId, fallbackLimit: 2 } });
-    };
-    const full = await restore("start");
-    expect(ids(full)).toEqual(["start", "a", "b", "c"]);
-    expect(ids(await read({ cursor: full.olderCursor, limit: 2 }))).toEqual(["earlier"]);
-    expect(ids(await restore("start", 3))).toEqual(["a", "b", "c"]);
-    expect(ids(await restore("a"))).toEqual(["a", "b", "c"]);
-    for (const id of ["hidden", "contextual", "missing", "end"]) {
-      expect(ids(await restore(id))).toEqual(["b", "c"]);
-    }
-    await write(imports.slice(1));
-    expect(ids(await restore("start"))).toEqual(["start", "b", "c"]);
-    expect(ids(await restore("a"))).toEqual(["b", "c"]);
-  }));
 
 it("walks a byte-limited history tool anchor across local and imported rows", async () => {
   await withImportedHistory(

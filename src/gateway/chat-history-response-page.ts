@@ -19,7 +19,10 @@ import {
   createChatHistoryByteCounter,
   replaceOversizedChatHistoryMessages,
 } from "./chat-history-budget.js";
-import { resolveChatHistoryPageCursors } from "./chat-history-page-cursor.js";
+import {
+  decodeChatHistoryPageCursor,
+  resolveChatHistoryPageCursors,
+} from "./chat-history-page-cursor.js";
 import {
   readChatHistoryMessageId,
   readChatHistoryMessageSeq,
@@ -364,6 +367,31 @@ export function prepareChatHistoryResponsePage(
   };
 }
 
+export function tryPrepareChatHistoryResponsePage(
+  page: ChatHistoryPage,
+  params: ChatHistoryPageParams,
+  measureJsonBytes = jsonUtf8Bytes,
+): ChatHistoryResponsePage | undefined {
+  const response = prepareChatHistoryResponsePage(page, params, undefined, measureJsonBytes);
+  const range = page.verifiedRange;
+  if (!range) {
+    return response;
+  }
+  const next = decodeChatHistoryPageCursor(response.olderCursor);
+  const nextSeq = next && page.anchor?.messageSequences?.[`id:${next.messageId}`];
+  const atStart = response.messages.some(
+    (message) => readChatHistoryMessageId(message) === params.restoreRange?.startMessageId,
+  );
+  if (atStart) {
+    return nextSeq === range.startSeq || (!next && range.startSeq === 1) ? response : undefined;
+  }
+  // The index admitted an unambiguous span. Only the cursor actually issued by
+  // this page can prove partial progress, even if the fallback would fit as many rows.
+  return nextSeq != null && nextSeq > range.startSeq && nextSeq < range.endSeq
+    ? { ...response, restoreRangeContinues: true }
+    : undefined;
+}
+
 export function encodeChatHistoryResponsePage(
   page: ChatHistoryPage,
   params: ChatHistoryPageParams,
@@ -397,13 +425,17 @@ export function encodeChatHistoryResponsePage(
     }
     return serialized.get(value);
   };
-  const response = prepareChatHistoryResponsePage(page, params, undefined, (value) => {
+  const response = tryPrepareChatHistoryResponsePage(page, params, (value) => {
     try {
       return Buffer.byteLength(serialize(value) ?? String(value), "utf8");
     } catch {
       return Buffer.byteLength(String(value), "utf8");
     }
   });
+  if (!response) {
+    // The request owner will read the ordinary fallback; do not transfer rejected rows.
+    return { messages: [], verifiedRange: page.verifiedRange };
+  }
   const encoder = new TextEncoder();
   let modelRangeCount = 0;
   const encodeArray = (values: unknown[], modelRanges?: number[]) => {

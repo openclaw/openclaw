@@ -4736,16 +4736,25 @@ class ChatController internal constructor(
           try {
             history =
               try {
+                // A rejected hint stays spent even if cursor recovery reopens the tail.
+                var canStartRange = true
+                var nextRangeCursor: String? = null
+
                 suspend fun readHistory(
                   cursor: String?,
                   limit: Int? = null,
                   directional: Boolean = false,
                   boundaryId: String? = null,
                 ): ChatHistory {
+                  val useRange = cursor != null && boundaryId != null && limit != CHAT_HISTORY_MAX_ENTRIES && (canStartRange || cursor == nextRangeCursor)
+                  if (useRange) {
+                    canStartRange = false
+                    nextRangeCursor = null
+                  }
                   val historyParams =
                     sessionRequestParams(sessionKey, requestAgentId) {
                       cursor?.let { put("cursor", JsonPrimitive(it)) }
-                      if (cursor != null && boundaryId != null) {
+                      if (useRange) {
                         put("limit", JsonPrimitive(CHAT_HISTORY_MAX_ENTRIES))
                         put(
                           "restoreRange",
@@ -4756,8 +4765,8 @@ class ChatController internal constructor(
                         )
                       } else {
                         limit?.let { put("limit", JsonPrimitive(it)) }
-                        boundaryId?.let {
-                          put("messageId", JsonPrimitive(it))
+                        if (cursor == null && boundaryId != null) {
+                          put("messageId", JsonPrimitive(boundaryId))
                           put("sessionId", JsonPrimitive(checkNotNull(window?.history?.sessionId)))
                         }
                       }
@@ -4774,7 +4783,9 @@ class ChatController internal constructor(
                         }
                       }
                     }
-                  return parseHistory(historyJson, sessionKey, if (directional) emptyList() else _messages.value, window?.history.takeIf { cursor != null && !directional }, directional = directional)
+                  val page = parseHistory(historyJson, sessionKey, if (directional) emptyList() else _messages.value, window?.history.takeIf { cursor != null && !directional }, directional = directional)
+                  if (useRange && page.restoreRangeContinues) nextRangeCursor = page.olderCursor
+                  return page
                 }
                 // Only advertised cursors opt into incremental reads. Invalid
                 // replies never publish or advance the last accepted cursor.
@@ -8229,6 +8240,7 @@ class ChatController internal constructor(
       activeLeafEntryId = infoObject.nonBlankString("activeLeafEntryId"),
       hasActiveLeafEntryId = infoObject?.containsKey("activeLeafEntryId") == true,
       isDelta = delta,
+      restoreRangeContinues = directional && root["restoreRangeContinues"] == JsonPrimitive(true),
       loadedOlder = delta && previousHistory?.loadedOlder == true,
       olderComplete =
         if (delta) {

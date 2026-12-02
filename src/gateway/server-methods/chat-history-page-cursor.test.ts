@@ -18,8 +18,160 @@ import {
   seedHistorySession,
   seedHistoryTranscript,
   withHistoryState,
+  withCliHistory,
 } from "./chat-history-fixture.test-support.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
+
+it("restores a loaded range from fresh merged positions without widening on hidden or lost IDs", () =>
+  withCliHistory(async ({ scope: target, native, append, write, timestamp }) => {
+    await upsertSessionEntryCore(target, { sessionStartedAt: timestamp - 1 });
+    await append("user", "Earlier", timestamp, {}, "earlier");
+    await append("user", "Worker update", timestamp + 1, {
+      __openclaw: { idempotencyKey: "worker-run:user" },
+      provenance: { kind: "inter_session", sourceTool: "sessions_send", sourceRole: "subagent" },
+    });
+    await append(
+      "assistant",
+      "Worker acknowledgement",
+      timestamp + 2,
+      {
+        __openclaw: { runId: "worker-run" },
+      },
+      "hidden",
+    );
+    await append(
+      "assistant",
+      "First loaded".repeat(40),
+      timestamp + 3,
+      {
+        __openclaw: { runId: "visible-run" },
+      },
+      "start",
+    );
+    await append("user", "Newest", timestamp + 9, {}, "end");
+    const imports = ["a", "b", "c"].map((id, i) =>
+      native(id, "user", id.repeat(300), timestamp + 4 + i),
+    );
+    await write([
+      native("native-prompt", "user", "Worker update", timestamp + 1),
+      native(
+        "native-hidden",
+        "assistant",
+        "Private native acknowledgement",
+        timestamp + 2,
+        "native-prompt",
+      ),
+      ...imports,
+    ]);
+    const rpc = historyRpc(await createHistoryReadContext(), target.sessionKey);
+    const read = async (params: Record<string, unknown>, acceptsSerializedJson = true) => {
+      const payload = historyPayload(await rpc("chat.history", params, { acceptsSerializedJson }));
+      return JSON.parse(serializeGatewayFrame({ type: "res", payload }).toString())
+        .payload as Record<string, unknown>;
+    };
+    expect(messageIds(await read({ limit: 20 }))).toEqual([
+      "earlier",
+      "start",
+      "a",
+      "b",
+      "c",
+      "end",
+    ]);
+    const { olderCursor: cursor } = await read({ limit: 1 });
+    const restore = (startMessageId: string, limit = 6, maxBytes?: number) => ({
+      cursor,
+      limit,
+      maxBytes,
+      restoreRange: { startMessageId, fallbackLimit: 2 },
+    });
+    const full = await read(restore("start"));
+    expect(messageIds(full)).toEqual(["start", "a", "b", "c"]);
+    expect(full).not.toHaveProperty("restoreRangeContinues");
+    expect(messageIds(await read({ cursor: full.olderCursor, limit: 4 }))).toEqual(["earlier"]);
+    const expectFallback = (page: Record<string, unknown>, ordinary: Record<string, unknown>) => {
+      expect(page).toMatchObject({
+        messages: ordinary.messages,
+        olderCursor: ordinary.olderCursor,
+        newerCursor: ordinary.newerCursor,
+      });
+      expect(page).not.toHaveProperty("restoreRangeContinues");
+    };
+    const fallback = await read({ cursor, limit: 2 });
+    expect(messageIds(fallback)).toEqual(["b", "c"]);
+    for (const params of [
+      restore("start", 3),
+      restore("hidden", 8),
+      restore("native-hidden", 8),
+      restore("a"),
+      restore("missing"),
+      restore("end"),
+    ]) {
+      expectFallback(await read(params), fallback);
+    }
+    const maxBytes = Math.max(
+      1024,
+      Buffer.byteLength(JSON.stringify((await read({ cursor, limit: 3 })).messages)),
+    );
+    const clipped = await read({ cursor, limit: 4, maxBytes });
+    expect(messageIds(clipped)).toEqual(["a", "b", "c"]);
+    for (const encoded of [true, false]) {
+      const partial = await read(restore("start", 6, maxBytes), encoded);
+      expect(partial).toMatchObject({
+        messages: clipped.messages,
+        olderCursor: clipped.olderCursor,
+        restoreRangeContinues: true,
+      });
+      const last = await read(
+        {
+          cursor: partial.olderCursor,
+          limit: 6,
+          maxBytes,
+          restoreRange: { startMessageId: "start", fallbackLimit: 1 },
+        },
+        encoded,
+      );
+      expect(messageIds(last)).toEqual(["start"]);
+      expect(last).not.toHaveProperty("restoreRangeContinues");
+    }
+    for (const id of ["hidden", "native-hidden", "missing"]) {
+      expectFallback(await read(restore(id, 8, maxBytes)), fallback);
+    }
+    const sameCount = await read({
+      cursor,
+      limit: 6,
+      maxBytes,
+      restoreRange: { startMessageId: "start", fallbackLimit: 3 },
+    });
+    expect(sameCount).toMatchObject({
+      messages: clipped.messages,
+      olderCursor: clipped.olderCursor,
+      restoreRangeContinues: true,
+    });
+    await write([
+      native("earlier", "assistant", "A colliding cutoff", timestamp + 4),
+      ...imports.slice(1),
+      native("hidden", "user", "Different visible row, same ID", timestamp + 7),
+    ]);
+    const stale = await read({ cursor, limit: 2 });
+    expect(stale.windowReset).toBe(true);
+    expect(await read(restore("start"))).toMatchObject({
+      messages: stale.messages,
+      windowReset: true,
+    });
+    const fresh = (await read({ limit: 1 })).olderCursor;
+    const next = await read({ cursor: fresh, limit: 2 });
+    expect(messageIds(next)).toEqual(["c", "hidden"]);
+    const four = await read({ cursor: fresh, limit: 4 });
+    expect(messageIds(four)).toEqual(["earlier", "b", "c", "hidden"]);
+    const ambiguousCut = await read({
+      ...restore("start", 6, Buffer.byteLength(JSON.stringify(four.messages))),
+      cursor: fresh,
+    });
+    expectFallback(ambiguousCut, next);
+    for (const id of ["start", "a", "hidden"]) {
+      expectFallback(await read({ ...restore(id), cursor: fresh }), next);
+    }
+  }));
 
 const scope = {
   agentId: "main",

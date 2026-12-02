@@ -90,6 +90,7 @@ class ChatControllerHistoryCursorTest {
   private fun TestScope.openChatAndLoadOlder(
     anchor: ((String) -> String)? = null,
     rangeDistance: ((String, String) -> Int?)? = null,
+    pageCap: Int = Int.MAX_VALUE,
     reply: suspend (cursor: String?, limit: Int) -> String,
   ): ChatController {
     val controller =
@@ -99,13 +100,16 @@ class ChatControllerHistoryCursorTest {
         request["messageId"]?.jsonPrimitive?.content?.let { return@createChatController requireNotNull(anchor)(it) }
         val cursor = request["cursor"]?.jsonPrimitive?.content
         val limit = request["limit"]?.jsonPrimitive?.int ?: 200
-        val count =
-          request["restoreRange"]?.jsonObject?.let { range ->
-            val fallback = range.getValue("fallbackLimit").jsonPrimitive.int
-            val distance = requireNotNull(rangeDistance)(requireNotNull(cursor), range.getValue("startMessageId").jsonPrimitive.content)
-            (distance ?: fallback).coerceIn(fallback, limit)
-          }
-        reply(cursor, count ?: limit)
+        val range = request["restoreRange"]?.jsonObject ?: return@createChatController reply(cursor, limit)
+        val fallback = range.getValue("fallbackLimit").jsonPrimitive.int
+        val distance = requireNotNull(rangeDistance)(requireNotNull(cursor), range.getValue("startMessageId").jsonPrimitive.content)
+        val count = distance?.takeIf { it in (fallback + 1)..limit } ?: fallback
+        val response = reply(cursor, count)
+        if (count > fallback && count > pageCap) {
+          JsonObject(chatControllerTestJson.parseToJsonElement(response).jsonObject + ("restoreRangeContinues" to JsonPrimitive(true))).toString()
+        } else {
+          response
+        }
       }
     controller.load(key)
     runCurrent()
@@ -272,6 +276,7 @@ class ChatControllerHistoryCursorTest {
     return openChatAndLoadOlder(
       anchor = { id -> ids.indexOf(id).let { slice(it, it + 1) } },
       rangeDistance = { cursor, id -> ids.indexOf(id).takeIf { it >= 0 }?.let { ids.indexOf(cursor.removePrefix("before:")) - it } },
+      pageCap = pageCap,
     ) { cursor, limit ->
       val count = minOf(limit, pageCap)
       if (cursor != null && cursor.startsWith("after:")) {
@@ -308,6 +313,39 @@ class ChatControllerHistoryCursorTest {
 
   @Test
   fun refreshBatchesImportedRowsBetweenAdjacentLocalPositions() = checkMixedPageRefresh(listOf(201, 302), appended = 101, firstLoaded = 201)
+
+  @Test
+  fun refreshDoesNotRepeatARejectedRangeHintWhenTheCursorResets() =
+    runTest {
+      var tail = pageWithOlder("old", positioned("b", 2))
+      var hints = 0
+      var attempts = 0
+      val controller =
+        openChatAndLoadOlder(rangeDistance = { _, _ ->
+          hints++
+          null
+        }) { cursor, _ ->
+          when (cursor) {
+            null -> tail
+            "old" -> pageWithOlder("unread", positioned("a", 1), row("x"), row("y"))
+            "fresh" -> pageWithOlder("before-y", row("y"))
+            "before-y" -> if (++attempts == 1) """{"windowReset":true}""" else pageWithOlder("before-x", row("x"))
+            "before-x" -> pageWithOlder("unread", positioned("a", 1))
+            "unread" -> page(row("unread"))
+            else -> error("Unexpected cursor $cursor")
+          }
+        }
+      tail = pageWithOlder("fresh", positioned("b", 2), row("new"))
+      controller.refresh()
+      runCurrent()
+      val restored = listOf("a", "x", "y", "b", "new")
+      assertEquals(restored, controller.messages.value.map { it.entryId })
+      assertEquals(2, attempts)
+      assertEquals(1, hints)
+      controller.loadHistoryPage(older = true)
+      runCurrent()
+      assertEquals(listOf("unread") + restored, controller.messages.value.map { it.entryId })
+    }
 
   @Test
   fun refreshingLoadedImportsKeepsLargePagesWithAnUnreadPage() = checkMixedPageRefresh((1..2200 step 2).toList(), appended = 0, firstLoaded = 201, initialSize = 2200, loadedPages = 10)
