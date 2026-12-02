@@ -82,11 +82,29 @@ final class ChatHistoryProjectionTests: XCTestCase {
         words("Opening the map\n\nThe route", 5)
         let running = self.inputs(model)
         XCTAssertEqual(model.displayedStreamingAssistantText, "The route")
-        XCTAssertFalse(self.checked(running).rows.contains { $0.id == callID })
+        let active = self.checked(running)
+        XCTAssertFalse(active.rows.contains { $0.id == callID })
+        let list = ChatAssistantListCell.History()
+        func liveEnd(_ projection: Projection) -> ChatAssistantListCell.LiveEnd {
+            let cells = list.project(
+                rows: projection.rows,
+                model: model,
+                liveRunID: "route",
+                hasLive: true,
+                search: false)
+            return ChatAssistantListCell.LiveEnd(cells, runID: "route")
+        }
+        let beforeReceipt = liveEnd(active)
+        XCTAssertNil(beforeReceipt.receipt)
+        XCTAssertEqual(beforeReceipt.live?.id, .live)
         model.handleTransportEvent(.agent(.init(runId: "route", seq: 6, stream: "tool", ts: 6, data: [
             "phase": .init("result"), "name": .init("read"), "toolCallId": .init("map"), "result": .init("Found it"),
         ])))
         let completed = self.checked(self.inputs(model))
+        let afterReceipt = liveEnd(completed)
+        XCTAssertEqual(afterReceipt.history.map(\.id), beforeReceipt.history.map(\.id))
+        XCTAssertEqual(afterReceipt.receipt?.id, .row(callID))
+        XCTAssertEqual(afterReceipt.live?.id, .live)
         XCTAssertNil(completed.narratedStretch)
         XCTAssertEqual(completed.rows.map(\.id), sealed.inspectionRows.map(\.id), "The completed call keeps its place")
         model.handleTransportEvent(.chat(.init(

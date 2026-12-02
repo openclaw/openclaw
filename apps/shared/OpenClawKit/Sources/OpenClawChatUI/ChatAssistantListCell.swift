@@ -15,6 +15,30 @@ struct ChatAssistantListCell: Identifiable {
     let joinsAbove: Bool
     let joinsBelow: Bool
 
+    #if os(iOS)
+    /// The live tail has a place for its last tool receipt. Filling it resizes a cell instead
+    /// of inserting one above the working line and making List re-estimate history under a drag.
+    struct LiveEnd {
+        var history: ArraySlice<ChatAssistantListCell>
+        var receipt: ChatAssistantListCell?
+        var live: ChatAssistantListCell?
+
+        init(_ cells: [ChatAssistantListCell], runID: String?) {
+            self.history = cells[...]
+            guard self.history.last?.id == .live else { return }
+            self.live = self.history.popLast()
+            guard let runID, let last = self.history.last, last.part?.runID == runID,
+                  case let .row(row) = last.part else { return }
+            switch row {
+            case let .message(message) where message.isActivityRow: break
+            case let .completedWork(work) where work.isActivityRun: break
+            default: return
+            }
+            self.receipt = self.history.popLast()
+        }
+    }
+    #endif
+
     private static func rowID(_ row: ChatTranscriptRow) -> ID {
         #if os(iOS)
         if case let .completedWork(work) = row, work.isActivityRun, let first = work.messages.first,
