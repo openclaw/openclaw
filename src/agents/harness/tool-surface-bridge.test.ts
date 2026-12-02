@@ -286,6 +286,40 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
     }
   });
 
+  it("keeps constructed directory controls and catalog selection stable after caller edits", async () => {
+    const selected = { name: "fixture_*" };
+    const excluded = { name: "fixture_skip" };
+    const settings = {
+      mode: "directory" as "directory" | "tools",
+      searchDefaultLimit: 1,
+      maxSearchLimit: 2,
+      include: [selected],
+      exclude: [excluded],
+    };
+    const runtime = rawRuntime({ config: { tools: { codeMode: false, toolSearch: settings } } });
+    const targets = tools(["fixture_alpha", "fixture_beta", "fixture_gamma", "fixture_skip"]);
+    const initial = runtime.compactTools(targets);
+    const search = getTool(initial.tools, "tool_search");
+
+    settings.mode = "tools";
+    settings.searchDefaultLimit = 3;
+    settings.maxSearchLimit = 3;
+    selected.name = "gone";
+    excluded.name = "fixture_alpha";
+    settings.include.push({ name: "new" });
+    settings.exclude.length = 0;
+
+    const updated = runtime.compactTools(targets);
+    expect(catalogNames(runtime)).toEqual(["fixture_alpha", "fixture_beta", "fixture_gamma"]);
+    expect(updated.promptToolPolicy.apply().toolSchemaDirectoryPrompt).toContain(
+      "Call a unique name directly",
+    );
+    const defaultResult = await search.execute("retained-default", { query: "fixture" });
+    const limitedResult = await search.execute("retained-maximum", { query: "fixture", limit: 10 });
+    expect(defaultResult.details).toHaveLength(1);
+    expect(limitedResult.details).toHaveLength(2);
+  });
+
   it("keeps a transported Tool Search presentation within the protocol cap", () => {
     const presentation = preparePresentation({ config: { tools: { codeMode: false } } });
     const incoming = {

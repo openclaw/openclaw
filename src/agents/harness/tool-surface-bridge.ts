@@ -16,7 +16,7 @@ import {
 } from "../local-model-lean.js";
 import type { ScheduledToolPolicyContext } from "../scheduled-tool-policy.js";
 import { filterRuntimeCompatibleTools } from "../tool-schema-projection.js";
-import { boundPreparedToolSearchConfig } from "../tool-search-config.js";
+import { boundPreparedToolSearchConfig, copyToolSearchConfig } from "../tool-search-config.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../tool-search-protocol.js";
 import {
   clearToolSearchCatalog,
@@ -100,7 +100,7 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
       ...plan.toolSearchRuntimeConfig,
       tools: {
         ...plan.toolSearchRuntimeConfig?.tools,
-        toolSearch: plan.toolSearchConfig,
+        toolSearch: copyToolSearchConfig(plan.toolSearchConfig),
       },
     };
   }

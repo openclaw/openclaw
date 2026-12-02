@@ -11,7 +11,11 @@ import { isLocalModelLeanEnabled } from "./local-model-lean.js";
 import { resolveBuiltInModelProfile } from "./model-profile.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
 import { normalizeToolPolicyName, readToolAllowlistIntersection } from "./tool-policy-shared.js";
-import { resolveToolSearchConfig, type ToolSearchLimitAdjustment } from "./tool-search-config.js";
+import {
+  copyToolSearchConfig,
+  resolveToolSearchConfig,
+  type ToolSearchLimitAdjustment,
+} from "./tool-search-config.js";
 import type { ToolSearchConfig } from "./tool-search-protocol.js";
 import { applyToolSchemaDirectoryCatalog, applyToolSearchCatalog } from "./tool-search.js";
 
@@ -139,7 +143,10 @@ export function prepareAgentToolSurfacePresentation(
   const plan = resolveAgentToolSurfacePlan(params);
   return {
     codeMode: { ...plan.codeModeConfig, enabled: plan.codeModeControlsEnabled },
-    toolSearch: { ...plan.toolSearchConfig, enabled: plan.toolSearchControlsEnabled },
+    toolSearch: {
+      ...copyToolSearchConfig(plan.toolSearchConfig),
+      enabled: plan.toolSearchControlsEnabled,
+    },
     forceDirectMessageTool: params.forceDirectMessageTool,
   };
 }
