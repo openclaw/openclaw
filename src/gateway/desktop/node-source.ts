@@ -17,6 +17,7 @@ type NodeDesktopSession = {
   pairingGeneration: string;
   ownerEpoch: number;
   active: Set<ActiveNodeDesktopStream>;
+  takeovers: Set<string>;
 };
 
 /** Combines node command policy, ticket redemption, and desktop session ownership. */
@@ -63,6 +64,7 @@ export function createNodeDesktopService(params: {
       pairingGeneration: request.pairingGeneration,
       ownerEpoch,
       active: new Set(),
+      takeovers: new Set(),
     };
     sessions.set(request.nodeId, session);
     try {
@@ -86,7 +88,47 @@ export function createNodeDesktopService(params: {
     }
   };
 
+  const assertAvailable = (nodeId: string) => {
+    const node = params.nodeRegistry.get(nodeId);
+    if (!node?.pairingGeneration || !commandAllowed(node)) {
+      throw new Error(
+        "Node desktop is unavailable; reconnect, enable Desktop Sharing, and approve its capability request",
+      );
+    }
+    return node;
+  };
+  const currentSession = (nodeId: string) => {
+    const node = params.nodeRegistry.get(nodeId);
+    const session = sessions.get(nodeId);
+    return node &&
+      session?.connId === node.connId &&
+      session.pairingGeneration === node.pairingGeneration
+      ? session
+      : undefined;
+  };
+  const assertComputerInputAllowed = (nodeId: string) => {
+    const session = currentSession(nodeId);
+    if (session && params.desktopRegistry.hasController(`node:${nodeId}`, session.ownerEpoch)) {
+      throw new Error(
+        "Computer input paused while the operator has control; use take_control to resume",
+      );
+    }
+  };
   return {
+    assertAvailable,
+    assertComputerInputAllowed,
+    takeControl(this: void, nodeId: string, idempotencyKey: string) {
+      assertAvailable(nodeId);
+      const session = currentSession(nodeId);
+      if (!session) {
+        return;
+      }
+      if (!session.takeovers.has(idempotencyKey)) {
+        params.desktopRegistry.takeControl(`node:${nodeId}`, session.ownerEpoch);
+        session.takeovers.add(idempotencyKey);
+      }
+      assertComputerInputAllowed(nodeId);
+    },
     stopNode,
     async reconcileRuntimePolicy(): Promise<void> {
       await Promise.all(

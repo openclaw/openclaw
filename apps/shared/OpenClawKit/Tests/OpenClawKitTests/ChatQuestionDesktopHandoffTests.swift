@@ -5,7 +5,8 @@ import Testing
 
 @MainActor
 struct ChatQuestionDesktopHandoffTests {
-    private func record() throws -> QuestionRecord {
+    private func record(source: String = #"{"kind": "environment", "environmentId": "cbx_owned"}"#) throws
+    -> QuestionRecord {
         let json = #"""
         {
           "id": "ask_desktop",
@@ -18,7 +19,7 @@ struct ChatQuestionDesktopHandoffTests {
             "questionId": "required_action",
             "header": "Manual step",
             "question": "Complete the manual step on this desktop.",
-            "desktop": {"source": {"kind": "environment", "environmentId": "cbx_owned"}},
+            "desktop": {"source": \#(source)},
             "options": [{"label": "Ready to recheck"}, {"label": "Stop this task"}],
             "isOther": false
           }]
@@ -43,7 +44,7 @@ struct ChatQuestionDesktopHandoffTests {
         #expect(handoff.questionID == "required_action")
         #expect(handoff.sessionKey == "agent:main:main")
         #expect(handoff.runID == "run_desktop")
-        #expect(handoff.environmentID == "cbx_owned")
+        #expect(handoff.sourceID == "cbx_owned")
 
         let card = try #require(viewModel.visibleQuestionCards.first)
         // Reading/reopening a desktop is presentation, never a ready answer.
@@ -58,6 +59,26 @@ struct ChatQuestionDesktopHandoffTests {
         #expect(viewModel.input == "Keep this unsent draft")
     }
 
+    @Test(arguments: [
+        (#"{"kind":"host"}"#, "gateway"),
+        (#"{"kind":"node","nodeId":"exact-node"}"#, "node:exact-node"),
+        (#"{"kind":"environment","environmentId":"exact-environment"}"#, "exact-environment"),
+    ]) func `source projection routes the exact desktop`(source: String, expected: String) throws {
+        let record = try self.record(source: source)
+        let handoff = try #require(OpenClawQuestionDesktopHandoff(record: record, question: record.questions[0]))
+        #expect(handoff.sourceID == expected)
+        #expect(handoff.runID == "run_desktop")
+    }
+
+    @Test(arguments: [
+        #"{"kind":"other"}"#, #"{"kind":"node","nodeId":" "}"#,
+        #"{"kind":"environment","environmentId":""}"#, #"{"kind":"node"}"#,
+        #"{"kind":"host","nodeId":"unexpected"}"#,
+    ]) func `invalid sources cannot present a desktop`(source: String) throws {
+        let record = try self.record(source: source)
+        #expect(OpenClawQuestionDesktopHandoff(record: record, question: record.questions[0]) == nil)
+    }
+
     @Test func `a child question cannot open in its parent conversation and retirement clears its target`() throws {
         let viewModel = OpenClawChatViewModel(
             sessionKey: "agent:main:parent", transport: TestChatTransport(historyResponses: []))
@@ -66,7 +87,7 @@ struct ChatQuestionDesktopHandoffTests {
         #expect(viewModel.pendingDesktopHandoffs.isEmpty)
 
         viewModel.syncSession(to: "agent:main:main")
-        #expect(viewModel.pendingDesktopHandoffs.first?.environmentID == "cbx_owned")
+        #expect(viewModel.pendingDesktopHandoffs.first?.sourceID == "cbx_owned")
         viewModel.retireQuestionAuthority()
         #expect(viewModel.activeDesktopHandoffs.isEmpty)
     }

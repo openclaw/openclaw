@@ -12,15 +12,16 @@ The `screen` tool lets an agent arrange the browser-based Control UI. It is a
 typed layout and navigation surface, not screenshot capture or browser
 automation.
 
-The tool is exposed only when the originating client advertises the
-`ui-commands` capability. The selected person's requesting Control UI must still be
+The full tool is exposed when the originating client advertises the
+`ui-commands` capability. iOS and Android advertise `ui-desktop-commands` for
+the narrower desktop presentation surface described below. The selected person's requesting Control UI must still be
 connected when the tool runs; otherwise the Gateway returns `UNAVAILABLE`.
 
 A client advertises `ui-commands` in the `caps` array it sends during the
 Gateway connect handshake (see
 [Gateway protocol](/gateway/protocol/rpc-methods#rpc-method-families)). The
 bundled Control UI advertises it already, so there is nothing to turn on there.
-A client that does not advertise it is never offered `screen`, so the tool is
+A client that advertises neither capability is never offered `screen`, so the tool is
 absent rather than failing at call time.
 
 ## Actions
@@ -82,6 +83,27 @@ application from the portal list.
 
 A successful command returns `{ "ok": true }` after the Gateway sends
 the typed `ui.command` event to the requesting browser.
+
+## Native desktop presentation
+
+iOS and Android expose only `desktop_show` and `desktop_hide`. A show command
+requires the exact `environmentId` source ID:
+
+```json
+{ "action": "desktop_show", "environmentId": "gateway" }
+```
+
+Use `node:<nodeId>` for a paired Mac, Windows, or Linux node, and the observed
+cloud environment ID for an attached desktop. The native shell presents its
+existing view-only desktop viewer. The human chooses **Take control** explicitly.
+This route is for requests to see a desktop; it does not create or answer a
+required-action question. A dispatched command confirms delivery to the requesting
+connection, not that authentication or the first visible image has completed.
+
+The command is consumed only by the requesting foreground conversation on the
+current Gateway connection. Session changes, backgrounding, and reconnects do
+not replay it. Desktop authentication, pairing, provider setup, OS permissions,
+and Android's refusal of fingerprint-pinned embedded pages remain unchanged.
 
 ## Routing and security
 

@@ -366,13 +366,6 @@ export class ComputerToolSession {
       capabilities?.actions ?? COMPUTER_TOOL_ACTIONS,
       this.options.registerRunCleanup !== undefined,
     );
-    if (
-      params.action === "take_control" &&
-      !this.options.transport &&
-      !(binding.host.host === "node" && binding.host.environmentId)
-    ) {
-      throw new Error("take_control is only available for an attached or session desktop");
-    }
     const providerAction = params.action === "take_control" ? "screenshot" : params.action;
     if (!advertisedActions.includes(providerAction)) {
       return { unavailableAction: params.action, availableActions: advertisedActions };

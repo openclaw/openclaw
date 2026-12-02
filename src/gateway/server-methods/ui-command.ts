@@ -124,7 +124,13 @@ export function dispatchUiCommandToRequester({
         !recipient.connectionSignal?.aborted &&
         (!target.profileId || recipient.authenticatedUserProfile?.profileId === target.profileId) &&
         isControlUiClient(recipient.connect.client) &&
-        hasGatewayClientCap(recipient.connect.caps, GATEWAY_CLIENT_CAPS.UI_COMMANDS) &&
+        (hasGatewayClientCap(recipient.connect.caps, GATEWAY_CLIENT_CAPS.UI_COMMANDS) ||
+          (normalizedParams.command.kind === "panel" &&
+            normalizedParams.command.panel === "desktop" &&
+            hasGatewayClientCap(
+              recipient.connect.caps,
+              GATEWAY_CLIENT_CAPS.UI_DESKTOP_COMMANDS,
+            ))) &&
         (!requiredCommandCapability ||
           hasGatewayClientCap(recipient.connect.caps, requiredCommandCapability));
       if (selected) {

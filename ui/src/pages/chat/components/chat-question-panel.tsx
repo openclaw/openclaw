@@ -434,7 +434,12 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
                         open: true,
                         requestId: model().requestKey,
                         sessionKey: model().sessionKey,
-                        environmentId: source.environmentId,
+                        environmentId:
+                          source.kind === "host"
+                            ? "gateway"
+                            : source.kind === "node"
+                              ? `node:${source.nodeId}`
+                              : source.environmentId,
                       };
                       window.dispatchEvent(new CustomEvent(DESKTOP_PANEL_TOGGLE_EVENT, { detail }));
                       // Keep the child-targeted intent in the existing buffer

@@ -85,13 +85,27 @@ describe("createComputerTool node resolution", () => {
     sleepMock.mockResolvedValue(undefined);
   });
 
-  it("never forwards attached-desktop takeover to an ordinary paired node", async () => {
+  it("takes over the selected paired node and freshly observes that same source", async () => {
     listNodesMock.mockResolvedValue([macComputerNode()]);
+    callGatewayToolMock.mockImplementation(async (_method, _opts, body) =>
+      body.command === "computer.act" ? { payload: { ok: true } } : screenshotPayload(),
+    );
     const tool = createComputerTool();
-    await expect(
-      tool.execute("takeover", { action: "take_control", target: "node" }),
-    ).rejects.toThrow("only available for an attached or session desktop");
-    expect(callGatewayToolMock).not.toHaveBeenCalled();
+    const result = await tool.execute("takeover", {
+      action: "take_control",
+      target: "node",
+      node: "mac-1",
+    });
+    expect(
+      callGatewayToolMock.mock.calls.map(([method, , body]) => [method, body.command, body.nodeId]),
+    ).toEqual([
+      ["node.invoke", "computer.act", "mac-1"],
+      ["node.invoke", "screen.snapshot", "mac-1"],
+    ]);
+    expect(callGatewayToolMock.mock.calls[0]?.[2].params).toMatchObject({
+      action: "__take_control",
+    });
+    expect(result.details).toMatchObject({ action: "take_control", node: "mac-1" });
   });
 
   it("takes over the selected conversation attachment through its admitted binding", async () => {

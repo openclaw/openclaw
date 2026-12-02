@@ -7,7 +7,7 @@ public struct OpenClawQuestionDesktopHandoff: Identifiable, Hashable, Sendable {
     public let questionID: String
     public let sessionKey: String
     public let runID: String?
-    public let environmentID: String
+    public let sourceID: String
 
     public var id: String {
         self.requestID + "/" + self.questionID
@@ -17,15 +17,31 @@ public struct OpenClawQuestionDesktopHandoff: Identifiable, Hashable, Sendable {
         // Inline schema objects are dictionaries in the generated Swift protocol. Decode once here.
         guard let desktop = question.desktop,
               let source = desktop["source"]?.value as? [String: AnyCodable],
-              source["kind"]?.value as? String == "environment",
-              let environmentID = source["environmentId"]?.value as? String,
+              let kind = source["kind"]?.value as? String,
               let sessionKey = record.sessionkey
         else { return nil }
+        let sourceID: String
+        switch kind {
+        case "host" where source.keys.count == 1:
+            sourceID = "gateway"
+        case "node" where Set(source.keys) == ["kind", "nodeId"]:
+            guard let nodeID = source["nodeId"]?.value as? String,
+                  !nodeID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { return nil }
+            sourceID = "node:" + nodeID
+        case "environment" where Set(source.keys) == ["kind", "environmentId"]:
+            guard let environmentID = source["environmentId"]?.value as? String,
+                  !environmentID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { return nil }
+            sourceID = environmentID
+        default:
+            return nil
+        }
         self.requestID = record.id
         self.questionID = question.questionid
         self.sessionKey = sessionKey
         self.runID = record.runid
-        self.environmentID = environmentID
+        self.sourceID = sourceID
     }
 }
 

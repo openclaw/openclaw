@@ -32,6 +32,13 @@ export function normalizeAskUserParams(value: unknown) {
     if (!action.reason.trim() || !action.instructions.trim()) {
       throw new ToolInputError("requiredAction needs a specific blocker and supported manual step");
     }
+    const source = action.desktop?.source;
+    if (
+      (source?.kind === "environment" && !source.environmentId.trim()) ||
+      (source?.kind === "node" && !source.nodeId.trim())
+    ) {
+      throw new ToolInputError("requiredAction desktop needs an exact nonblank source ID");
+    }
     questions.push({
       questionId: "required_action",
       header: "Manual step",

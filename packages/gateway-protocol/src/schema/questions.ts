@@ -1,6 +1,7 @@
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
+import { DesktopSourceSchema } from "./desktop.js";
 import { NonEmptyString } from "./primitives.js";
 import { withSince } from "./since.js";
 // Gateway Protocol schema module defines transient operator questions.
@@ -79,7 +80,7 @@ const QuestionInputFields = {
     withSince(
       "2026.11",
       closedObject({
-        source: closedObject({ kind: Type.Literal("environment"), environmentId: NonEmptyString }),
+        source: DesktopSourceSchema,
       }),
     ),
   ),

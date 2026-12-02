@@ -144,14 +144,18 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -176,6 +180,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import java.util.Collections
@@ -1124,6 +1129,22 @@ class NodeRuntime internal constructor(
     val normal: VoiceE2eSliceResult?,
     val realtime: VoiceE2eSliceResult?,
   )
+
+  data class DesktopCommandPresentation(
+    val id: String =
+      java.util.UUID
+        .randomUUID()
+        .toString(),
+    val sourceID: String?,
+    val open: Boolean,
+    val sessionKey: String,
+    val page: GatewayControlPage,
+    val selectionGeneration: Long,
+  )
+
+  private val _desktopCommands =
+    MutableSharedFlow<DesktopCommandPresentation>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+  val desktopCommands: SharedFlow<DesktopCommandPresentation> = _desktopCommands.asSharedFlow()
 
   private val _gatewayControlPage = MutableStateFlow<GatewayControlPage?>(null)
   val gatewayControlPage: StateFlow<GatewayControlPage?> = _gatewayControlPage.asStateFlow()
@@ -5542,6 +5563,19 @@ class NodeRuntime internal constructor(
     event: String,
     payloadJson: String?,
   ) {
+    if (event == "ui.command" && operatorConnected && _isForeground.value) {
+      val payload = parseJsonParamsObject(payloadJson)
+      val command = payload?.get("command") as? JsonObject
+      val sourceID = command?.get("environmentId").asJsonStringOrNull()?.takeIf { it.isNotBlank() }
+      val open = (command?.get("open") as? JsonPrimitive)?.booleanOrNull
+      val sessionKey = payload?.get("sessionKey").asJsonStringOrNull()?.takeIf { it.isNotBlank() }
+      val page = _gatewayControlPage.value
+      if (command.nonBlankString("kind") == "panel" && command.nonBlankString("panel") == "desktop" &&
+        open != null && (!open || sourceID != null) && sessionKey != null && chat.normalizeRequestedSessionKey(sessionKey) == chat.normalizeRequestedSessionKey(chat.sessionKey.value) && page != null
+      ) {
+        _desktopCommands.tryEmit(DesktopCommandPresentation(sourceID = sourceID, open = open, sessionKey = sessionKey, page = page, selectionGeneration = chat.selectionGeneration.value))
+      }
+    }
     if (event == "update.available") {
       _gatewayUpdateAvailable.value = parseGatewayUpdateAvailable(payloadJson)
     }

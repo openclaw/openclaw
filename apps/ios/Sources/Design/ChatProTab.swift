@@ -35,6 +35,7 @@ struct ChatProTab: View {
 
     @State private var desktopHandoff: OpenClawQuestionDesktopHandoff?
     @State private var desktopOwnerID: UUID?
+    @State private var desktopCommand: NodeAppModel.DesktopCommandPresentation?
     @State private var lastAutomaticallyPresentedDesktop: OpenClawQuestionDesktopHandoff?
     @State private var showsQuestionDesktop = false
     @State private var isChatVisible = false
@@ -94,7 +95,25 @@ struct ChatProTab: View {
             }
             self.presentPendingDesktopIfNeeded()
         }
+        .onChange(of: self.appModel.pendingDesktopCommand) { _, intent in
+            guard self.isCurrentRoute, let intent else { return }
+            self.appModel.pendingDesktopCommand = nil
+            guard self.canPresentQuestionDesktop, let model = self.viewModel,
+                  model.matchesCurrentSessionKey(incoming: intent.sessionKey, current: model.sessionKey),
+                  intent.authorityGeneration == self.appModel.operatorAuthorityGeneration
+            else { return }
+            guard intent.open else {
+                self.showsQuestionDesktop = false
+                return
+            }
+            self.desktopHandoff = nil
+            self.desktopCommand = intent
+            self.desktopOwnerID = self.appModel.chatPresentation.presentationID
+            self.showsQuestionDesktop = true
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
         .onChange(of: self.appModel.chatPresentation.presentationID) { _, _ in
+            self.desktopCommand = nil
             self.desktopHandoff = nil
             self.showsQuestionDesktop = false
             self.lastAutomaticallyPresentedDesktop = nil
@@ -114,6 +133,13 @@ struct ChatProTab: View {
     }
 
     private var hasCurrentQuestionDesktop: Bool {
+        if let desktopCommand {
+            guard let model = self.viewModel else { return false }
+            return self.desktopOwnerID == self.appModel.chatPresentation.presentationID &&
+                self.appModel.chatPresentation.isCurrent(appModel: self.appModel) &&
+                desktopCommand.authorityGeneration == self.appModel.operatorAuthorityGeneration &&
+                model.matchesCurrentSessionKey(incoming: desktopCommand.sessionKey, current: model.sessionKey)
+        }
         guard let desktopHandoff else { return false }
         // Do not rebind a retained viewer to replacement Gateway credentials before reconciliation renders.
         return self.desktopOwnerID == self.appModel.chatPresentation.presentationID &&
@@ -150,6 +176,7 @@ struct ChatProTab: View {
               self.appModel.chatPresentation.isCurrent(appModel: self.appModel),
               self.pendingDesktopHandoffs.contains(handoff)
         else { return }
+        self.desktopCommand = nil
         self.desktopHandoff = handoff
         self.desktopOwnerID = self.appModel.chatPresentation.presentationID
         self.showsQuestionDesktop = true
@@ -158,9 +185,11 @@ struct ChatProTab: View {
 
     @ViewBuilder
     private var questionDesktop: some View {
-        if let desktopHandoff, self.hasCurrentQuestionDesktop {
-            let page = ControlUIHubPage.desktop(
-                source: desktopHandoff.environmentID, session: desktopHandoff.sessionKey)
+        if self.hasCurrentQuestionDesktop,
+           let sourceID = self.desktopCommand?.sourceID ?? self.desktopHandoff?.sourceID,
+           let sessionKey = self.desktopCommand?.sessionKey ?? self.desktopHandoff?.sessionKey
+        {
+            let page = ControlUIHubPage.desktop(source: sourceID, session: sessionKey)
             let compact = self.verticalSizeClass == .compact
             // Change only layout, retaining the authenticated web view across rotation.
             let layout = compact
@@ -199,7 +228,7 @@ struct ChatProTab: View {
                 }
             }
             // A new request for the same environment must still start a new, view-only viewer.
-            .id(desktopHandoff.id)
+            .id(self.desktopCommand?.id.uuidString ?? self.desktopHandoff?.id)
             .ignoresSafeArea(.container, edges: .bottom)
             .opacity(self.isQuestionDesktopVisible ? 1 : 0)
             .allowsHitTesting(self.isQuestionDesktopVisible)

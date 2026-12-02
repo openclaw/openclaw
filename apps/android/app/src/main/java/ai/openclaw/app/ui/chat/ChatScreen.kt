@@ -5,6 +5,7 @@ import ai.openclaw.app.GatewayModelSummary
 import ai.openclaw.app.GatewayModelUnavailableReason
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
+import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.PendingAssistantAutoSend
 import ai.openclaw.app.ProviderAuthController
 import ai.openclaw.app.R
@@ -527,6 +528,7 @@ internal fun ChatScreen(
   // Keep stale rendered owners disabled until all presentation flows catch up to the runtime.
   val composerOwnerReady = !gatewayHandoff.pending && viewModel.isCurrentChatComposerOwner(composerOwner)
   val sessionQuestions = questionsForSession(questions, sessionKey, mainSessionKey, activeAgentId)
+  var presentedDesktopCommand by remember(composerOwner, controlPage) { mutableStateOf<NodeRuntime.DesktopCommandPresentation?>(null) }
   val desktopQuestions = sessionQuestions.filter { it.desktopHandoffQuestion() != null }
   var desktopPromptOwner by remember(composerOwner, controlPage) { mutableStateOf<Any?>(null) }
   var dismissedDesktopOwners by remember(composerOwner, controlPage) { mutableStateOf<Set<Any>>(emptySet()) }
@@ -535,8 +537,28 @@ internal fun ChatScreen(
     val owners = desktopQuestions.map { it.promptOwner }.toSet()
     dismissedDesktopOwners = dismissedDesktopOwners.intersect(owners)
     if (desktopPromptOwner !in owners) desktopPromptOwner = null
-    if (foreground && composerOwnerReady && allowDesktopHandoffPresentation && desktopPromptOwner == null) {
+    if (foreground && composerOwnerReady && allowDesktopHandoffPresentation && desktopPromptOwner == null && presentedDesktopCommand == null) {
       desktopPromptOwner = desktopQuestions.firstOrNull { it.promptOwner !in dismissedDesktopOwners }?.promptOwner
+    }
+  }
+  LaunchedEffect(composerOwner, controlPage, foreground, composerOwnerReady, allowDesktopHandoffPresentation) {
+    viewModel.desktopCommands.collect { intent ->
+      if (foreground && composerOwnerReady && allowDesktopHandoffPresentation && intent.page === controlPage && intent.selectionGeneration == selectionGeneration) {
+        presentedDesktopCommand = intent.takeIf { it.open }
+        if (!intent.open) desktopPromptOwner?.let { dismissedDesktopOwners = dismissedDesktopOwners + it }
+        desktopPromptOwner = null
+      }
+    }
+  }
+  presentedDesktopCommand?.takeIf { composerOwnerReady && allowDesktopHandoffPresentation }?.let { intent ->
+    key(intent.id) {
+      ChatDesktopCommand(
+        sourceID = intent.sourceID ?: return@let,
+        page = controlPage,
+        connected = gatewayConnectionDisplay.isConnected,
+        foreground = foreground,
+        onDismiss = { presentedDesktopCommand = null },
+      )
     }
   }
   desktopQuestions.firstOrNull { it.promptOwner === desktopPromptOwner }?.takeIf { composerOwnerReady }?.let { prompt ->

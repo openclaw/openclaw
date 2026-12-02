@@ -2,6 +2,9 @@ package ai.openclaw.app.chat
 
 import ai.openclaw.app.gateway.Question
 import ai.openclaw.app.gateway.QuestionRecord
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 enum class ChatQuestionStatus {
   Pending,
@@ -40,7 +43,20 @@ data class ChatQuestionPrompt(
 internal fun ChatQuestionPrompt.desktopHandoffQuestion(): Question? {
   if (record.sessionKey.isNullOrBlank() || record.runId.isNullOrBlank()) return null
   if (status() !in setOf(ChatQuestionStatus.Pending, ChatQuestionStatus.Submitting)) return null
-  return record.questions.singleOrNull()?.takeIf { it.desktop != null }
+  return record.questions.singleOrNull()?.takeIf { it.desktopSourceID() != null }
+}
+
+/** Viewer route projection only; desktop.observe retains authority over the exact source. */
+internal fun Question.desktopSourceID(): String? {
+  val source = desktop?.source as? JsonObject ?: return null
+
+  fun string(key: String): String? = (source[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+  return when (string("kind")) {
+    "host" -> "gateway".takeIf { source.keys == setOf("kind") }
+    "node" -> string("nodeId")?.takeIf { it.isNotBlank() && source.keys == setOf("kind", "nodeId") }?.let { "node:$it" }
+    "environment" -> string("environmentId")?.takeIf { it.isNotBlank() && source.keys == setOf("kind", "environmentId") }
+    else -> null
+  }
 }
 
 data class ChatQuestionDraft(
