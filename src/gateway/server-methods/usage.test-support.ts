@@ -1,5 +1,7 @@
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { expect, vi } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { persistSessionTranscriptTurn } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry, SessionSystemPromptReport } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -147,7 +149,7 @@ export const contextReport = (generatedAt: number, ordinal = 0): SessionSystemPr
 
 export const usageRoleConfig = (
   base: OpenClawConfig,
-  others: "none" | "view" = "none",
+  others: "none" | "invited" | "view" = "none",
 ): OpenClawConfig => ({
   ...base,
   gateway: {
@@ -175,10 +177,15 @@ export type UsageSessionStoreFixture = Pick<
   "store" | "targetsBySessionKey"
 >;
 
+export function createUsageStorePaths() {
+  const root = useAutoCleanupTempDirTracker(onTestFinished).make("openclaw-usage-store-");
+  return (agentId: string) => path.join(root, "agents", agentId, "agent", "openclaw-agent.sqlite");
+}
+
 export const createUsageSessionStoreFixture = (
   store: Record<string, SessionEntry>,
   owners: ReadonlyArray<readonly [string, string]>,
-  storePathForAgent = (agentId: string) => `/tmp/agents/${agentId}/agent/openclaw-agent.sqlite`,
+  storePathForAgent = createUsageStorePaths(),
 ): UsageSessionStoreFixture => ({
   store,
   targetsBySessionKey: new Map(

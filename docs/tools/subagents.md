@@ -33,6 +33,9 @@ follow-up thread.
 </Note>
 
 The Control UI shows the assigned task without model-only subagent instructions.
+When a Claude CLI session spawns a child with forked context, the child can use
+the message that requested the spawn. It receives that message as history
+alongside its delegated task.
 Named subagent sessions use their task title without an automatic “Subagent:”
 prefix; their parent relationship and view-only state still identify the run.
 
@@ -53,10 +56,12 @@ with `visible: true` are ordinary sessions in the session tree: they keep their
 parent for navigation and completion announcements, and you can always type in
 them and steer them like any other session.
 
-Visible spawned sessions can use the `message` tool for user-approved replies.
-Hidden helpers still communicate through the announce chain. Configured subagent,
-inherited sender, sandbox, and channel restrictions continue to apply, and every
-other subagent hard deny stays in place.
+Visible spawned sessions are interactive, so they do not get the built-in
+sub-agent tool denies: they can use `message`, session and conversation tools,
+and receive background exec completion wakes like any other session. Hidden
+helpers still communicate through the announce chain. Configured
+`tools.subagents.tools`, inherited sender, sandbox, and channel restrictions
+continue to apply, and spawn depth and child limits still govern their own spawns.
 
 Use ordinary subagents for internal QA, research, coding, review, and test lanes,
 with results returning to the parent task. Create a persistent visible session

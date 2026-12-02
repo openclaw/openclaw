@@ -4,6 +4,7 @@ import {
   GetPromptResultSchema as LegacyGetPromptResultSchema,
   type CallToolResult as LegacyCallToolResult,
 } from "@modelcontextprotocol/sdk/types.js";
+import { publishRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -14,11 +15,14 @@ import {
 } from "../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../plugins/hooks.test-fixtures.js";
 import { copyPluginToolMeta } from "../plugins/tool-metadata.js";
+import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import { materializeBundleMcpToolsForRun } from "./agent-bundle-mcp-materialize.js";
-import type { McpToolCatalog, SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
+import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
+import { getPreparedCodeModeCatalog } from "./code-mode-prepared-catalog.js";
 import {
   applyCodeModeCatalog,
+  buildCodeModeCatalogPrompt,
   createCodeModeTools,
   runCodeModeScriptHeadless,
 } from "./code-mode.js";
@@ -79,6 +83,50 @@ afterEach(async () => {
 });
 
 describe("Code Mode MCP namespace", () => {
+  it("reuses MCP declarations when unrelated plugin descriptions change", () => {
+    const prepare = (pluginDescription: string, field: string) => {
+      const schema = publishRuntimeToolInputSchema({
+        type: "object",
+        properties: { [field]: { type: "string" } },
+        required: [field],
+      });
+      const mcp = mcpTool({
+        name: "fixture__lookup",
+        serverName: "fixture",
+        toolName: "lookup",
+        parameters: schema.schema as AnyAgentTool["parameters"],
+      });
+      const { ctx, catalogRef, tools } = createCatalogCodeModeHarness([
+        pluginTool("fixture_plugin", pluginDescription),
+        mcp,
+      ]);
+      const entries = expectDefined(catalogRef.current, "prepared tool catalog").entries;
+      return {
+        prompt: buildCodeModeCatalogPrompt(ctx, entries),
+        tools: JSON.stringify(
+          tools.map(({ name, description, parameters }) => ({
+            name,
+            description,
+            parameters,
+          })),
+        ),
+        namespace: getPreparedCodeModeCatalog(entries).namespaceRuntime,
+      };
+    };
+    const first = prepare("First plugin description", "query");
+    const same = prepare("First plugin description", "query");
+    const differentPlugin = prepare("Second plugin description", "query");
+    const refreshedMcp = prepare("Second plugin description", "id");
+    expect(same.prompt).toBe(first.prompt);
+    expect(same.tools).toBe(first.tools);
+    expect(differentPlugin.namespace.apiFiles).toEqual(first.namespace.apiFiles);
+    expect(differentPlugin.namespace).toBe(first.namespace);
+    const header = (run: typeof first) =>
+      run.namespace.apiFiles.find((file) => file.path === "mcp/fixture.d.ts")?.content;
+    expect(header(refreshedMcp)).toContain("id: string");
+    expect(header(first)).toContain("query: string");
+  });
+
   it("preserves native MCP results through bundled materialization and the guest namespace", async () => {
     // SessionMcpRuntime retains its published v1 result shapes during the deprecation window.
     const success: LegacyCallToolResult = {

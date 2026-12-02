@@ -1,6 +1,20 @@
 import { Type, type Static } from "typebox";
+import { ExpectedHash } from "./hash-fence.js";
 import { BODY_INPUT_MAX_CHARS } from "./limits.js";
-import { text, name, Evidence, Envelope, id, strings, RecordAnnotations, Recall } from "./model.js";
+import {
+  text,
+  name,
+  Evidence,
+  Envelope,
+  id,
+  strings,
+  RecordAnnotations,
+  CreateAnnotations,
+  Recall,
+  isObject,
+  schemaErrors,
+} from "./model.js";
+import { PageBudget } from "./page-budget.js";
 export const requestId = Type.String({
   pattern: "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$",
 });
@@ -12,7 +26,7 @@ const requiredMutationRequestId = Type.String({
 });
 export const SavePage = Type.Object(
   {
-    ...RecordAnnotations.properties,
+    ...CreateAnnotations.properties,
     requestId: Type.Optional(
       Type.String({
         ...requiredMutationRequestId,
@@ -35,7 +49,7 @@ export const SavePage = Type.Object(
     id: Type.Optional(Type.String({ pattern: "^[a-zA-Z0-9][a-zA-Z0-9_-]{7,95}$" })),
     expectedVaultId: Type.Optional(requestId),
     expectedRevision: Type.Optional(Type.Integer({ minimum: 1 })),
-    expectedHash: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
+    expectedHash: Type.Optional(ExpectedHash),
     expectedOntologyFingerprint: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
     aliases: Type.Optional(strings),
     tags: Type.Optional(strings),
@@ -56,7 +70,7 @@ export const SavePage = Type.Object(
 type SavePageInput = Static<typeof SavePage>;
 export type SavePage = Omit<SavePageInput, "requestId"> & { requestId: string };
 const common = {
-  ...RecordAnnotations.properties,
+  ...CreateAnnotations.properties,
   requestId: requiredMutationRequestId,
   expectedVaultId: Type.Optional(requestId),
   expectedOntologyFingerprint: Type.String({ pattern: "^[a-f0-9]{64}$" }),
@@ -104,14 +118,14 @@ const target = {
   requestId,
   id,
   expectedRevision: Type.Integer({ minimum: 1 }),
-  expectedHash: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+  expectedHash: ExpectedHash,
   expectedVaultId: Type.Optional(requestId),
   reason: Type.String({ minLength: 1, maxLength: 2000 }),
 };
 export const AnnotateInput = Type.Object(
   {
     ...target,
-    annotations: RecordAnnotations,
+    annotations: Type.Optional(RecordAnnotations),
     entities: Type.Optional(
       Type.Array(id, {
         maxItems: 100,
@@ -121,6 +135,19 @@ export const AnnotateInput = Type.Object(
       }),
     ),
     addEvidence: Type.Optional(Type.Array(Evidence, { minItems: 1, maxItems: 100 })),
+    aliases: Type.Optional(
+      Type.Object(
+        {
+          add: Type.Optional(Type.Array(text(), { minItems: 1, maxItems: 100 })),
+          remove: Type.Optional(Type.Array(text(), { minItems: 1, maxItems: 100 })),
+        },
+        {
+          additionalProperties: false,
+          description:
+            "Active pages only. Adds or removes names and identity keys (email:<address>, slack:<user id>) while keeping the other aliases, title and body. Matching ignores case.",
+        },
+      ),
+    ),
   },
   { additionalProperties: false },
 );
@@ -132,7 +159,7 @@ const pageFence = (description: string) =>
     {
       id,
       expectedRevision: Type.Integer({ minimum: 1 }),
-      expectedHash: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+      expectedHash: ExpectedHash,
     },
     { additionalProperties: false, description },
   );
@@ -184,6 +211,70 @@ export const UnmergeInput = Type.Object(
   { additionalProperties: false },
 );
 export type UnmergeInput = Static<typeof UnmergeInput>;
+export const ExtractSectionInput = Type.Object(
+  {
+    requestId,
+    expectedVaultId: requestId,
+    expectedOntologyFingerprint: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+    source: pageFence("The page that keeps a summary line; current revision and hash."),
+    sectionStart: Type.Integer({
+      minimum: 0,
+      description:
+        "UTF-16 offset of the section's heading line in the source body, from a page-budget rejection or a fresh full read. The section runs to the next heading of the same or a higher level.",
+    }),
+    destination: Type.Union([
+      pageFence(
+        "An existing page connected to the source by a body link or typed relationship. The section is appended to its body.",
+      ),
+      Type.Object(
+        {
+          title: Type.String({ minLength: 1, maxLength: 200 }),
+          type: name,
+          aliases: Type.Optional(strings),
+        },
+        { additionalProperties: false, description: "Create a new page holding the section." },
+      ),
+    ]),
+    summary: Type.String({
+      minLength: 1,
+      maxLength: 500,
+      pattern: "^(?=.*\\S)[^\\r\\n]+$",
+      description:
+        "One line that replaces the section body on the source page, followed by a link to the destination.",
+    }),
+    reason: Type.String({ minLength: 1, maxLength: 2000 }),
+    evidence: Type.Optional(
+      Type.Array(Evidence, {
+        minItems: 1,
+        maxItems: 100,
+        description:
+          "Extra retained citations for the destination. Source-page evidence whose quote, path or filename appears in the section is carried automatically.",
+      }),
+    ),
+  },
+  { additionalProperties: false },
+);
+export type ExtractSectionInput = Static<typeof ExtractSectionInput>;
+export const SupersedeInput = Type.Object(
+  {
+    ...mergeCommon,
+    by: pageFence(
+      "The existing active claim that replaces them (usually the outcome), with its current revision and hash. It is not rewritten.",
+    ),
+    superseded: Type.Array(
+      pageFence("An earlier active claim it replaces, with its current revision and hash."),
+      { minItems: 1, maxItems: 25 },
+    ),
+    undo: Type.Optional(
+      Type.Boolean({
+        description:
+          "Restore the listed claims, superseded by `by` through this tool, to active. Their fences come from the supersede receipt's items or knowledge_record.",
+      }),
+    ),
+  },
+  { additionalProperties: false },
+);
+export type SupersedeInput = Static<typeof SupersedeInput>;
 const MergeReport = Type.Object(
   {
     survivorId: id,
@@ -208,7 +299,7 @@ const recallTarget = {
   requestId,
   id,
   expectedRevision: Type.Integer({ minimum: 1 }),
-  expectedHash: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+  expectedHash: ExpectedHash,
 };
 const RecallSet = Type.Object(
   {
@@ -224,34 +315,60 @@ export const RecallInput = Type.Union([
   Type.Object({ ...recallTarget, clear: Type.Literal(true) }, { additionalProperties: false }),
 ]);
 export type RecallInput = Static<typeof RecallInput>;
+const replacementFences = ["requestId", "expectedVaultId", "expectedOntologyFingerprint"] as const;
+const replacements = {
+  claim: Type.Object(
+    {
+      kind: Type.Literal("claim"),
+      ...Type.Omit(ClaimInput, replacementFences).properties,
+    },
+    { additionalProperties: false },
+  ),
+  relationship: Type.Object(
+    {
+      kind: Type.Literal("relationship"),
+      ...Type.Omit(RelationshipInput, replacementFences).properties,
+    },
+    { additionalProperties: false },
+  ),
+};
+const correctFields = {
+  ...target,
+  expectedOntologyFingerprint: common.expectedOntologyFingerprint,
+};
 export const CorrectInput = Type.Object(
   {
-    ...target,
-    expectedOntologyFingerprint: common.expectedOntologyFingerprint,
-    replacement: Type.Union([
-      Type.Object(
-        {
-          kind: Type.Literal("claim"),
-          ...Type.Omit(ClaimInput, ["requestId", "expectedVaultId", "expectedOntologyFingerprint"])
-            .properties,
-        },
-        { additionalProperties: false },
-      ),
-      Type.Object(
-        {
-          kind: Type.Literal("relationship"),
-          ...Type.Omit(RelationshipInput, [
-            "requestId",
-            "expectedVaultId",
-            "expectedOntologyFingerprint",
-          ]).properties,
-        },
-        { additionalProperties: false },
-      ),
-    ]),
+    ...correctFields,
+    replacement: Type.Union([replacements.claim, replacements.relationship]),
   },
   { additionalProperties: false },
 );
+/** The tool schema names the replacement shape instead of repeating both write inputs; correct() validates CorrectInput. */
+export const CorrectToolInput = Type.Object(
+  {
+    ...correctFields,
+    replacement: Type.Object(
+      { kind: Type.Union([Type.Literal("claim"), Type.Literal("relationship")]) },
+      {
+        additionalProperties: true,
+        description:
+          "kind plus the knowledge_create_claim or knowledge_create_relationship input for that kind, without requestId, expectedVaultId or expectedOntologyFingerprint.",
+      },
+    ),
+  },
+  { additionalProperties: false },
+);
+/** Validation failures for a correction, checking the replacement against its own kind. */
+export function correctInputErrors(input: unknown): string[] {
+  const replacement = isObject(input) ? input.replacement : undefined;
+  const kind = isObject(replacement) ? replacement.kind : undefined;
+  return [
+    ...schemaErrors(CorrectToolInput, input),
+    ...(kind === "claim" || kind === "relationship"
+      ? schemaErrors(replacements[kind], replacement, "/replacement")
+      : []),
+  ];
+}
 export type CorrectInput = Static<typeof CorrectInput>;
 const LifecycleImpact = Type.Object(
   {
@@ -300,6 +417,7 @@ export const Receipt = Type.Object(
       Type.Literal("accepted"),
       Type.Literal("published"),
       Type.Literal("conflict"),
+      Type.Literal("rejected"),
     ]),
     id: text(96),
     path: text(500),
@@ -313,6 +431,9 @@ export const Receipt = Type.Object(
         Type.Literal("withdraw"),
         Type.Literal("merge"),
         Type.Literal("unmerge"),
+        Type.Literal("extract"),
+        Type.Literal("supersede"),
+        Type.Literal("unsupersede"),
       ]),
     ),
     merge: Type.Optional(MergeReport),
@@ -330,7 +451,19 @@ export const Receipt = Type.Object(
     reason: Type.Optional(text(2000)),
     impact: Type.Optional(LifecycleImpact),
     indexed: Type.Literal(false),
+    ontologyFingerprint: Type.Optional(
+      Type.String({
+        maxLength: 64,
+        description:
+          "The ontology fingerprint this write was validated against; pass it as the next write's expectedOntologyFingerprint.",
+      }),
+    ),
     git: Type.Optional(GitCheckpoint),
+    budget: Type.Optional({
+      ...PageBudget,
+      description:
+        "Present when state is rejected: nothing was saved because these page bodies would grow past their budget. id/path/revision/hash then describe the unchanged target (empty when it would have been created).",
+    }),
   },
   { additionalProperties: false },
 );

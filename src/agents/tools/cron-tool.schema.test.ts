@@ -42,38 +42,12 @@ describe("cron model schema regressions", () => {
     ).toBe(true);
   });
 
-  it("reuses policy-equivalent schemas across sessions and refreshes changed policy", () => {
-    const first = createCronToolSchema({ agentSessionKey: "agent:one:main" });
-    expect(createCronToolSchema({ agentSessionKey: "agent:two:main" })).toBe(first);
-    expect(propertyAt(first, "job.agentId")).toBeUndefined();
-    const unscoped = createCronToolSchema();
-    expect(unscoped).not.toBe(first);
-    expect(propertyAt(unscoped, "job.agentId")).toBeDefined();
-    for (const options of [
-      { triggersEnabled: false },
-      { management: "only" as const },
-      { management: "also" as const },
-      { selfRemoveOnly: true },
-      { readOnly: true },
-    ]) {
-      const changed = createCronToolSchema(options);
-      expect(changed).not.toEqual(unscoped);
-      expect(createCronToolSchema({ ...options })).toBe(changed);
-    }
-    const recovery = createCronToolSchema({ readOnly: true });
-    expect(Value.Check(unscoped, { action: "remove", jobId: "saved-job" })).toBe(true);
-    for (const [action, accepted] of [
-      ["list", true],
-      ["get", true],
-      ["status", false],
-      ["remove", false],
-    ] as const) {
-      expect(Value.Check(recovery, { action, jobId: "saved-job" })).toBe(accepted);
-    }
-  });
-
   it("does not advertise forbidden automation management inside a scheduled run", () => {
-    const restricted = createCronTool({ selfRemoveOnlyJobId: "current", runId: "run-current" });
+    const restricted = createCronTool({
+      agentSessionKey: "agent:main:cron:current",
+      selfRemoveOnlyJobId: "current",
+      runId: "run-current",
+    });
     expect(restricted.parameters).toHaveProperty("properties.action.enum", [
       "status",
       "list",
@@ -85,7 +59,7 @@ describe("cron model schema regressions", () => {
       expect(restricted.parameters).not.toHaveProperty(`properties.${field}`);
     }
     expect(restricted.description).not.toContain("ADD: job");
-    expect(restricted.description).not.toContain("delayed self-wakeups");
+    expect(restricted.description).not.toContain("Schedule saved reminders");
     expect(restricted.description).toContain("remove");
     const active = createCronToolSchema({ selfRemoveOnly: true, activeRun: true });
     const paced = createCronToolSchema({
@@ -93,20 +67,46 @@ describe("cron model schema regressions", () => {
       activeRun: true,
       nextCheckEnabled: true,
     });
-    const recovery = createCronToolSchema({
-      selfRemoveOnly: true,
-      activeRun: true,
-      nextCheckEnabled: true,
-      readOnly: true,
-    });
     for (const action of ["scratch_get", "scratch_set", "record_result"]) {
       expect(Value.Check(restricted.parameters, { action })).toBe(false);
       expect(Value.Check(active, { action })).toBe(true);
-      expect(Value.Check(recovery, { action })).toBe(false);
     }
     expect(Value.Check(active, { action: "next_check" })).toBe(false);
     expect(Value.Check(paced, { action: "next_check" })).toBe(true);
-    expect(Value.Check(recovery, { action: "next_check" })).toBe(false);
+  });
+
+  it("keeps conversation definitions stable while scheduled calls stay self-scoped", async () => {
+    const agentSessionKey = "agent:main:prefix-proof";
+    const user = createCronTool({ agentSessionKey });
+    const scheduled = createCronTool({
+      agentSessionKey,
+      selfRemoveOnlyJobId: "current",
+      runId: "run-current",
+    });
+    expect(scheduled.description).toBe(user.description);
+    expect(scheduled.parameters).toEqual(user.parameters);
+    for (const action of ["scratch_get", "scratch_set", "record_result", "next_check"]) {
+      expect(Value.Check(user.parameters, { action })).toBe(true);
+      await expect(user.execute(action, { action })).rejects.toThrow(
+        /only available (?:inside|to) the currently running/,
+      );
+    }
+    for (const action of ["add", "update", "run", "wake"]) {
+      const args = { action, jobId: "current" };
+      expect(Value.Check(scheduled.parameters, args)).toBe(true);
+      await expect(scheduled.execute(action, args)).rejects.toThrow(
+        "Automations tool is restricted to the current automation.",
+      );
+    }
+    await expect(
+      scheduled.execute("other-job", { action: "remove", jobId: "other" }),
+    ).rejects.toThrow("Automations tool is restricted to the current automation.");
+    expect(callGatewayMock).not.toHaveBeenCalled();
+    await scheduled.execute("own-job", { action: "remove", jobId: "current" });
+    expect(callGatewayMock).toHaveBeenCalledWith(
+      { method: "cron.remove", params: { id: "current" } },
+      expect.anything(),
+    );
   });
 
   it("advertises timeout clears while retaining numeric bounds", () => {
@@ -239,6 +239,41 @@ describe("cron model schema regressions", () => {
     expect(disabled.description).toContain("say it is unsupported");
   });
 
+  it.each([
+    [
+      "gateway",
+      { cron: { delivery: { channel: "telegram", to: "group" } } },
+      "agent:main:main",
+      true,
+    ],
+    [
+      "owner agent",
+      { cron: { agents: { ops: { delivery: { channel: "telegram", to: "group" } } } } },
+      "agent:ops:main",
+      true,
+    ],
+    [
+      "another agent",
+      { cron: { agents: { ops: { delivery: { channel: "telegram", to: "group" } } } } },
+      "agent:main:main",
+      false,
+    ],
+    ["no", { cron: { enabled: true } }, "agent:main:main", false],
+  ] as const)(
+    "describes result routing for a %s default destination",
+    (_, config, agentSessionKey, configured) => {
+      const { description } = createCronTool({ config, agentSessionKey });
+      const defaultCopy = [
+        "the configured default destination when the job names no route",
+        "Route-less announce jobs use the configured default destination; any route field, even channel alone, opts out.",
+      ];
+      for (const copy of defaultCopy) {
+        expect(description.includes(copy)).toBe(configured);
+      }
+      expect(description.includes("(this conversation by default)")).toBe(!configured);
+    },
+  );
+
   it("keeps the full trigger surface and approval guidance when config omits cron.triggers", () => {
     const defaults = createCronTool({ config: { cron: { enabled: true } } });
     expect(propertyAt(defaults.parameters, "job.trigger.script")).toMatchObject({ type: "string" });
@@ -325,7 +360,11 @@ describe("cron shorthand and schedule recovery", () => {
         const identity = {
           agentId: "main",
           sessionKey: "agent:main:watcher-control",
-          receiptAuthority: () => current,
+          receiptAuthority: () => {
+            if (!current) {
+              throw new Error("The requesting turn is no longer active.");
+            }
+          },
         };
         // The harness host binds the admitted caller after a plugin builds its tools.
         const tool = wrapToolWithGatewayCallerIdentity(

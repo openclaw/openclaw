@@ -18,6 +18,20 @@ struct GatewayConnectConfig: Sendable {
     let password: String?
     var nodeOptions: GatewayConnectOptions
     var ingressAuthorization: GatewayIngressAuthorization?
+    /// Control UI mount advertised by the connected operator session's hello-ok.
+    /// Learned after connect, so it stays out of the connection and WebView identity inputs.
+    var controlUiBasePath: String?
+    /// Saved per-Gateway choice. The operator session and the Dashboard omit the shared
+    /// token and password, so the Gateway admits the verified Tailscale person instead.
+    var personalTailscaleAuthentication = false
+
+    /// Credentials for the operator session and the Dashboard. The node session keeps the shared ones.
+    var operatorCredentials: GatewayNodeSessionCredentials {
+        GatewayNodeSessionCredentials(
+            token: self.personalTailscaleAuthentication ? nil : self.token,
+            bootstrapToken: self.bootstrapToken,
+            password: self.personalTailscaleAuthentication ? nil : self.password)
+    }
 
     /// Stable, non-empty route identifier used for UI/event ownership.
     /// If the caller doesn't provide a stableID, fall back to URL identity.
@@ -55,8 +69,8 @@ struct GatewayConnectConfig: Sendable {
             tlsExpectedFingerprint: self.tls?.expectedFingerprint,
             tlsAllowTOFU: self.tls?.allowTOFU,
             tlsStoreKey: self.tls?.storeKey,
-            token: self.token,
-            password: self.password,
+            token: self.operatorCredentials.token,
+            password: self.operatorCredentials.password,
             clientId: self.nodeOptions.clientId,
             includeDeviceIdentity: self.nodeOptions.includeDeviceIdentity,
             allowStoredDeviceAuth: self.nodeOptions.allowStoredDeviceAuth,
@@ -76,6 +90,7 @@ struct GatewayConnectConfig: Sendable {
             self.token == other.token &&
             self.bootstrapToken == other.bootstrapToken &&
             self.password == other.password &&
+            self.personalTailscaleAuthentication == other.personalTailscaleAuthentication &&
             self.ingressAuthorization?.origin == other.ingressAuthorization?.origin &&
             self.ingressAuthorization?.revision == other.ingressAuthorization?.revision &&
             self.ingressAuthorization?.registrationID == other.ingressAuthorization?.registrationID &&

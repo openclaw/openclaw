@@ -7,7 +7,7 @@ import {
 } from "../shared/widget-input-preview.js";
 import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
 import type { EmbeddedAgentSubscribeContext } from "./embedded-agent-subscribe.handlers.types.js";
-import { findToolSearchCatalogEntry } from "./tool-search-catalog.js";
+import { findToolSearchCatalogEntry } from "./tool-search-catalog-lookup.js";
 import { readToolSearchCallArgs } from "./tool-search-request.js";
 import type { ToolSearchCatalogRef } from "./tool-search-types.js";
 

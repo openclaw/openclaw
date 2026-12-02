@@ -30,6 +30,7 @@ import type { CronJob, CronStoredJob } from "../types.js";
 import { updateWithPrecondition } from "./ops-mutations.js";
 import { list } from "./ops-read.js";
 import { createCronRunHandle } from "./run-history.js";
+import * as runtimeMutation from "./runtime-mutation.js";
 import type { TimedCronRunOutcome } from "./timer-execution-timeout.js";
 import { authorCronRunCompletion } from "./timer-job-runner.js";
 import { finalizeCompletedCronRunOutcomes } from "./timer-outcome-finalization.js";
@@ -92,6 +93,46 @@ function completion(
 }
 
 describe("cron outcome receipt finalization", () => {
+  it.each([false, true])(
+    "only acquires schedule maintenance for a stale sibling (%s)",
+    async (repairSibling) => {
+      const { storePath } = fixtures.makeStorePath();
+      const startedAt = Date.now();
+      const job = dueJob("completed-request", startedAt);
+      job.schedule = { kind: "every", everyMs: 60_000, anchorMs: startedAt };
+      const sibling: CronStoredJob = {
+        ...job,
+        id: "sibling",
+        runtimeAuthority: structuredClone(runtimeAuthority),
+        state: { nextRunAtMs: startedAt + 60_000 },
+      };
+      if (repairSibling) {
+        delete sibling.state.nextRunAtMs;
+      }
+      await saveCronStore(storePath, { version: 1, jobs: [job, sibling] });
+      const receipt = claimReceipt(storePath, job, startedAt);
+      const state = createState(storePath, startedAt + 10);
+      const mutations = vi.spyOn(runtimeMutation, "runCronRuntimeMutation");
+      await finalizeCompletedCronRunOutcomes(state, [
+        completion(job, startedAt, startedAt + 10, receipt, {
+          request: { executionJob: job, preserveCadence: false, scheduleOwnershipAtMs: startedAt },
+        }),
+      ]);
+      const stored = await loadCronStore(storePath);
+      expect(stored.jobs.map((entry) => entry.state.nextRunAtMs)).toEqual([
+        startedAt + 60_000,
+        startedAt + 60_000,
+      ]);
+      expect(state.store?.jobs.find((entry) => entry.id === "sibling")?.runtimeAuthority).toEqual(
+        runtimeAuthority,
+      );
+      expect(receiptStatus(receipt)).toEqual({ status: "ok" });
+      expect(
+        mutations.mock.calls.filter(([params]) => params.type === "cron.scheduleUnowned"),
+      ).toHaveLength(repairSibling ? 1 : 0);
+    },
+  );
+
   it.each([
     { classification: undefined, reason: "timeout", errors: 3 },
     { classification: { kind: "permanent" }, reason: undefined, errors: 3 },
@@ -191,7 +232,7 @@ describe("cron outcome receipt finalization", () => {
     },
   );
 
-  it.each(["definition", "authority", "run identity"] as const)(
+  it.each(["definition", "authority", "recovery flag", "run identity"] as const)(
     "rejects a guarded update when the observed %s changes",
     async (change) => {
       const { storePath } = fixtures.makeStorePath();
@@ -199,7 +240,10 @@ describe("cron outcome receipt finalization", () => {
       const job: CronStoredJob = dueJob("guarded-change", now);
       job.state.runningAtMs = now;
       job.state.runningReceiptId = "observed-run";
-      job.runtimeAuthority = structuredClone(runtimeAuthority);
+      if (change !== "recovery flag") {
+        job.runtimeAuthority = structuredClone(runtimeAuthority);
+      }
+      const changesAuthority = change === "authority" || change === "recovery flag";
       await saveCronStore(storePath, { version: 1, jobs: [job] });
       const state = createState(storePath, now);
       const precondition = vi.fn(async () => {
@@ -207,7 +251,7 @@ describe("cron outcome receipt finalization", () => {
         const changed = current.jobs[0]!;
         if (change === "definition") {
           changed.name = "changed by another writer";
-        } else if (change === "authority") {
+        } else if (changesAuthority) {
           delete changed.runtimeAuthority;
           changed.runtimeAuthorityRecoveryRequired = true;
         } else {
@@ -225,7 +269,7 @@ describe("cron outcome receipt finalization", () => {
       expect(retained.enabled).toBe(true);
       if (change === "definition") {
         expect(retained.name).toBe("changed by another writer");
-      } else if (change === "authority") {
+      } else if (changesAuthority) {
         expect(retained.runtimeAuthority).toBeUndefined();
         expect(retained.runtimeAuthorityRecoveryRequired).toBe(true);
       } else {

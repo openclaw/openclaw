@@ -70,14 +70,15 @@
       const hasContent =
         // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- Sizing needs rendered text, excluding styles and hidden content.
         root.innerText.trim() ||
-        Array.from(
-          root.querySelectorAll(
-            "svg path, svg rect, svg circle, svg ellipse, svg line, svg polyline, svg polygon, svg text",
-          ),
-        ).some((element) => {
-          const rect = element.getBoundingClientRect();
-          return rect.width > 0 || rect.height > 0;
-        });
+        Array.from(root.getElementsByTagNameNS("http://www.w3.org/2000/svg", "*")).some(
+          (element) => {
+            if (!(element instanceof SVGGeometryElement || element instanceof SVGTextElement)) {
+              return false;
+            }
+            const rect = element.getBoundingClientRect();
+            return rect.width > 0 || rect.height > 0;
+          },
+        );
       host.postMessage(
         {
           type: "openclaw:widget-size",

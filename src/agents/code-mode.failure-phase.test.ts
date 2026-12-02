@@ -4,6 +4,7 @@ import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as diagnostics from "../logging/code-mode-diagnostic.js";
+import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import { createApplyPatchTool } from "./apply-patch.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { execSchema } from "./bash-tools.schemas.js";
@@ -16,13 +17,42 @@ import {
   resetCodeModeTestState,
   testing,
 } from "./code-mode.test-support.js";
+import { createAgentRunDirectAbortError } from "./run-termination.js";
 import { fakeTool } from "./test-helpers/fake-tool.js";
 import { jsonResult, ToolInputError } from "./tools/common.js";
 
 afterEach(resetCodeModeTestState);
 afterEach(() => vi.restoreAllMocks());
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-const dispatched = { bridgeDispatchStarted: true, replaySafe: false };
+const dispatched = { bridgeDispatchStarted: true };
+
+it("records explicit Code Mode Stop at debug and a separate timeout at error", async () => {
+  const file = path.join(tempDirs.make("code-mode-stop-"), "gateway.log");
+  setLoggerOverride({ level: "trace", consoleLevel: "silent", file });
+  try {
+    const { tools } = createCatalogCodeModeHarness();
+    const exec = tools[0]!;
+    for (const [id, reason] of [
+      ["explicit-stop", createAgentRunDirectAbortError("user-stop")],
+      ["timeout", new DOMException("timed out", "TimeoutError")],
+    ] as const) {
+      const result = await exec.execute(id, { code: "return 1;" }, AbortSignal.abort(reason));
+      expect(result.details).toMatchObject({ status: "failed" });
+    }
+    await flushLogger();
+    const records = (await fs.readFile(file, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .filter((record) => record["1"]?.failurePhase === "host");
+    expect(records.map((record) => [record["1"].toolCallId, record._meta.logLevelName])).toEqual([
+      ["explicit-stop", "DEBUG"],
+      ["timeout", "ERROR"],
+    ]);
+  } finally {
+    setLoggerOverride(null);
+  }
+});
 
 function phaseHarness(executor: "node" | "quickjs", reject: boolean) {
   const target = pluginToolWithExecute("phase_fixture", "Failure origin fixture", async () => {
@@ -174,12 +204,11 @@ describe.each(["node", "quickjs"] as const)("Code Mode %s failure origin", (exec
       const { target, run, resume } = phaseHarness(executor, reject);
       let details = await run(code, "failure-origin");
       if (parked) {
-        expect(details).toMatchObject({ status: "waiting", replaySafe: false });
+        expect(details).toMatchObject({ status: "waiting" });
         details = await resume(details, "failure-origin-wait");
       }
       expectFailure(details, phase, phase === "input" ? "invalid_input" : "internal_error", {
         bridgeDispatchStarted: phase !== "input",
-        replaySafe: false,
       });
       expect(log).toHaveBeenLastCalledWith(
         expect.any(Error),
@@ -215,7 +244,7 @@ describe.each(["node", "quickjs"] as const)("Code Mode %s failure origin", (exec
         expect(details).toMatchObject({ status: "waiting" });
         details = await resume(details, "settlement-failure-wait");
       }
-      expectFailure(details, "input", "invalid_input", { replaySafe: false });
+      expectFailure(details, "input", "invalid_input");
       expect(target.execute).toHaveBeenCalledOnce();
       expect(log).toHaveBeenCalledExactlyOnceWith(
         expect.any(ToolInputError),
@@ -235,7 +264,7 @@ describe.each(["node", "quickjs"] as const)("Code Mode %s failure origin", (exec
     const input =
       "*** Begin Patch\n*** Update File: source.txt\n@@\n-missing\n+replacement\n*** End Patch";
     const details = await run(`await apply_patch(${JSON.stringify({ input })});`, "bad-anchor");
-    expectFailure(details, "bridge", "invalid_input", { replaySafe: false });
+    expectFailure(details, "bridge", "invalid_input");
     expect(details.error).toContain("Failed to find expected lines");
     expect(execute).toHaveBeenCalledOnce();
     expect(await fs.readFile(file, "utf8")).toBe("original\n");
@@ -265,9 +294,7 @@ describe.each(["node", "quickjs"] as const)("Code Mode %s failure origin", (exec
           : "await failure_fixture({});",
         "logged-failure",
       ),
-    ).toMatchObject(
-      caught ? { status: "completed", value: true } : { status: "failed", replaySafe: false },
-    );
+    ).toMatchObject(caught ? { status: "completed", value: true } : { status: "failed" });
     expect(target.execute).toHaveBeenCalledOnce();
     expect(log).toHaveBeenCalledExactlyOnceWith(
       failure,

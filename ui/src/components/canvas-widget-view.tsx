@@ -7,13 +7,16 @@ import { registerEnglishCatalog } from "../lib/reactive/i18n.ts";
 import { createDocumentVisibility } from "../lib/reactive/platform.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import { CanvasWidgetFrame, resolveCanvasWidgetFrameSource } from "./canvas-widget-frame.tsx";
-import { createCanvasWidget, type CanvasWidgetViewProps } from "./canvas-widget-view-owner.ts";
+import type { WidgetInspectionListener } from "./canvas-widget-inspection.ts";
+import { createCanvasWidget } from "./canvas-widget-view-owner.ts";
+import type { CanvasWidgetViewProps } from "./canvas-widget-view.types.ts";
 
 registerEnglishCatalog(registerBoardEnglish);
 
 type CanvasWidgetViewContent = {
   readonly documentHtml: string | undefined;
   readonly previewFrame: HTMLIFrameElement | undefined;
+  startInspection: (listener: WidgetInspectionListener) => (() => void) | undefined;
 };
 export type OpenClawCanvasWidgetView = SolidBridgeElement<
   CanvasWidgetViewProps,
@@ -65,10 +68,6 @@ export const CanvasWidgetView = defineSolidBridge<CanvasWidgetViewProps, CanvasW
         widget.notify();
       },
     );
-    createEffect(
-      () => [projection.revision(), props.presentationActive, documentVisible()],
-      (inputs) => widget.syncSandbox(inputs[2]),
-    );
     onCleanup(() => {
       Object.defineProperty(host, "allowScripts", scriptProperty);
     });
@@ -79,11 +78,27 @@ export const CanvasWidgetView = defineSolidBridge<CanvasWidgetViewProps, CanvasW
     };
     const source = createMemo(() =>
       resolveCanvasWidgetFrameSource(
-        read().view,
+        props.allowScripts && !read().scriptFrameAdmitted ? undefined : read().view,
         read().inputShell,
         props.allowScripts,
         context.gateway.connection.gatewayUrl,
       ),
+    );
+    createEffect(
+      () => [projection.revision(), props.presentationActive, documentVisible()] as const,
+      (inputs) => {
+        widget.syncSandbox(inputs[2]);
+        const state = read();
+        if (
+          state.pending ||
+          state.error ||
+          state.runtimeError ||
+          state.resourceError ||
+          source()?.error
+        ) {
+          host.onPresentationReady?.();
+        }
+      },
     );
     const height = () =>
       read().contentHeight ?? props.preferredHeight ?? (props.inputPreview ? 0 : 420);
@@ -98,6 +113,11 @@ export const CanvasWidgetView = defineSolidBridge<CanvasWidgetViewProps, CanvasW
         onRetry={retry}
         onFrame={widget.setFrame}
         onFrameError={widget.syncFrameError}
+        onLoad={() => {
+          if (!props.allowScripts && !props.inputPreview && read().view) {
+            host.onPresentationReady?.();
+          }
+        }}
       />
     );
   },
@@ -109,6 +129,7 @@ export const CanvasWidgetView = defineSolidBridge<CanvasWidgetViewProps, CanvasW
       title: { default: "" },
       preferredHeight: { default: undefined, type: Number },
       onHeightChange: { default: undefined, attribute: false },
+      onPresentationReady: { default: undefined, attribute: false },
       connectionGeneration: { default: 0 },
       presentationActive: { default: true },
       allowScripts: { default: true },

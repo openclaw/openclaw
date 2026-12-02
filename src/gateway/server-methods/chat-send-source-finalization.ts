@@ -10,6 +10,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { captureChatAbortRegistrationGuard } from "../chat-abort-lifecycle-internal.js";
 import { appendChatCanvasBlocksToMessage } from "../chat-display-projection.canvas.js";
 import { attachManagedOutgoingMediaToMessage } from "../managed-image-attachments.js";
+import { captureNotificationRunFacts } from "../notification-run-facts.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import {
   extractAssistantDisplayText,
@@ -22,6 +23,7 @@ import {
 import {
   broadcastChatDelta,
   broadcastChatFinal,
+  broadcastChatQueueNotice,
   broadcastChatTerminal,
   isSourceReplyTranscriptMirrorPayload,
 } from "./chat-broadcast.js";
@@ -76,27 +78,71 @@ export function createChatSendLateReplyFinalizer(
   return async ({
     runId: runtimeRunId,
     clientRunId: runId,
-    payloads,
+    payloads: initialPayloads,
     completion,
     isCurrent: isBatchCurrent,
   }: Pick<QueuedFollowupReplyBatch, "runId" | "payloads" | "completion"> & {
     clientRunId: string;
     isCurrent: () => boolean;
   }): Promise<ChatSendAgentReplyFinalization> => {
+    let payloads = initialPayloads;
     const { context, session } = params;
     const isCurrent = () =>
       isBatchCurrent() && (runId !== session.clientRunId || sourceIsCurrent());
+    const runFacts =
+      completion.kind !== "progress" ? captureNotificationRunFacts(runtimeRunId) : undefined;
+    // Session-message delivery owns model text, so this final may carry no message; the
+    // run's own reply payloads still show that it answered.
+    const replied = payloads.some((payload) => {
+      const metadata = getReplyPayloadMetadata(payload);
+      return (
+        metadata?.assistantTranscriptOwned === true || metadata?.assistantMessageIndex !== undefined
+      );
+    });
+    const notificationRun =
+      runFacts && replied ? { ...runFacts, replied: true as const } : runFacts;
     const broadcastParams = {
       // Recovery uses its new run's lifecycle owner, not the original source admission.
       terminalEntry: runId === session.clientRunId ? params.terminalEntry : undefined,
       context,
       runId,
+      ...(notificationRun ? { notificationRun } : {}),
       sessionKey: session.sessionKey,
       agentId: session.agentId,
     };
     const terminal = completion.kind !== "progress";
     let publicationStarted = false;
     try {
+      if (!terminal) {
+        const queueNotices = payloads.filter(
+          (payload) => getReplyPayloadMetadata(payload)?.queueAdmissionNotice === "queued",
+        );
+        if (queueNotices.length > 0) {
+          const noticeResult = await finalizeChatSendAgentReplyPayloads({
+            ...params,
+            terminalEntry: broadcastParams.terminalEntry,
+            emitFirstAssistantServerTiming: () => {},
+            inputs: queueNotices.map((payload) => ({ kind: "raw", payload })),
+            isCurrent,
+            session: { ...session, clientRunId: runId },
+            publishMessage: (message) => {
+              publicationStarted = true;
+              const text = typeof message?.text === "string" ? message.text : undefined;
+              if (text) {
+                // Keep the existing final delivery checks, but never seed an answer buffer.
+                broadcastChatQueueNotice({ ...broadcastParams, text });
+              }
+              return false;
+            },
+          });
+          payloads = payloads.filter(
+            (payload) => getReplyPayloadMetadata(payload)?.queueAdmissionNotice !== "queued",
+          );
+          if (payloads.length === 0) {
+            return noticeResult;
+          }
+        }
+      }
       const result = await finalizeChatSendAgentReplyPayloads({
         ...params,
         terminalEntry: broadcastParams.terminalEntry,

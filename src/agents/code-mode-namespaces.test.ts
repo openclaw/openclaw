@@ -11,11 +11,9 @@ type McpCatalogEntry = NonNullable<Parameters<typeof createCodeModeNamespaceRunt
 function mcpCatalogEntry(params: {
   id: string;
   serverName?: string;
-  safeServerName?: string;
   toolName?: string;
   description?: string;
   parameters?: unknown;
-  operation?: NonNullable<McpCatalogEntry["mcp"]>["operation"];
   node?: NonNullable<McpCatalogEntry["mcp"]>["node"];
 }): McpCatalogEntry {
   const serverName = params.serverName ?? "github";
@@ -28,9 +26,9 @@ function mcpCatalogEntry(params: {
     parameters: params.parameters ?? { type: "object", properties: {} },
     mcp: {
       serverName,
-      safeServerName: params.safeServerName ?? serverName,
+      safeServerName: serverName,
       toolName,
-      operation: params.operation ?? "tool",
+      operation: "tool",
       ...(params.node ? { node: params.node } : {}),
     },
   };
@@ -43,7 +41,14 @@ describe("Code Mode MCP namespace model", () => {
       content: [{ type: "text", text: "Repository 名称" }],
       structuredContent: { path: "README.md", lines: [1, 2] },
     };
-    const transcript = snapshotToolSearchTargetTranscriptResult(projectMcpCallToolResult(source));
+    const projected = projectMcpCallToolResult(source);
+    const values = vi.spyOn(Object, "values");
+    const transcript = snapshotToolSearchTargetTranscriptResult(projected);
+    const copiedResultArrays = values.mock.calls.filter(
+      ([value]) => Array.isArray(value) && value[0] === 1,
+    );
+    values.mockRestore();
+    expect(copiedResultArrays).toHaveLength(0);
     const transcriptBytes = JSON.stringify(transcript);
     const guest = consumeMcpCodeModeGuestResult(transcript);
     const result = await runtime.invoke("mcp", ["github", "readFile"], [{}], async () => guest);

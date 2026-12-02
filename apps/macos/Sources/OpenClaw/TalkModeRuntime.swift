@@ -4,6 +4,7 @@ import Foundation
 import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
+import os
 import OSLog
 import Speech
 
@@ -32,6 +33,28 @@ actor TalkModeRuntime {
             stopBuffered: { TalkBufferedAudioPlayer.shared.stop() },
             stopSystem: { await TalkSystemSpeechSynthesizer.shared.stop() },
             stopMLX: { await TalkMLXSpeechSynthesizer.shared.cancelCurrent() })
+    }
+
+    var chimeLifecycle = TalkChimeLifecycle()
+
+    /// True only when the latest assistant reply played to its end (not failed, interrupted or replaced).
+    private var assistantSpeechCompleted = false
+
+    func chimeEnabled(_ cue: TalkChimeLifecycle.Cue) async -> Bool {
+        if cue == .follow, self.realtimeSession != nil || self.realtimeRelayStartGeneration != nil { return false }
+        return await MainActor.run {
+            guard let state = self.state() else { return false }
+            guard !state.isPreview else { return false }
+            switch cue {
+            case .wake: return state.talkStartChimeEnabled
+            case .bye: return state.talkEndChimeEnabled
+            case .follow: return state.talkReplyChimeEnabled
+            }
+        }
+    }
+
+    func playChime(_ cue: TalkChimeLifecycle.Cue) async {
+        await self.controller()?.playChime(cue)
     }
 
     let state: AppVoiceRuntime.State
@@ -136,10 +159,19 @@ actor TalkModeRuntime {
         self.isEnabled = enabled
         self.lifecycleGeneration &+= 1
         resetRealtimeRecoveryState()
+        let generation = self.lifecycleGeneration
         if enabled {
+            await MainActor.run { self.controller()?.stopChime() }
+            guard self.isCurrent(generation) else { return }
             await start()
         } else {
-            await self.stop(lifecycleGeneration: nil)
+            let wasReady = self.chimeLifecycle.end(clean: self.phase != .idle || self.isPaused, enabled: true)
+            await self.stop(lifecycleGeneration: generation)
+            if let cue = wasReady, await self.chimeEnabled(.bye),
+               self.lifecycleGeneration == generation, !self.isEnabled
+            {
+                await self.playChime(cue)
+            }
         }
     }
 
@@ -289,7 +321,10 @@ actor TalkModeRuntime {
         let generation: Int
     }
 
-    func startRecognition(lifecycleGeneration: Int) async -> Bool {
+    func startRecognition(
+        lifecycleGeneration: Int,
+        chimeGate: OSAllocatedUnfairLock<Bool>? = nil) async -> Bool
+    {
         guard let recognitionAttempt = beginRecognitionAttempt(
             lifecycleGeneration: lifecycleGeneration)
         else { return false }
@@ -318,6 +353,11 @@ actor TalkModeRuntime {
             lifecycleGeneration: lifecycleGeneration,
             recognitionAttempt: recognitionAttempt) else { return false }
 
+        // The native pause window must follow the recognizer, including automatic locale fallback.
+        self.silenceWindow = Self.nativeSilenceWindow(
+            configuredTimeoutMs: self.config?.snapshot.silenceTimeoutMs ?? Self.defaultSilenceTimeoutMs,
+            recognitionLocale: recognizer.locale)
+
         // AVAudioEngine materializes inputNode from the system default before CurrentDevice can bind.
         // Without a usable default, accessing inputNode can SIGABRT even when another UID is alive.
         guard selection.resolvedUID != nil, AudioInputDeviceObserver.hasUsableDefaultInputDevice() else {
@@ -334,7 +374,8 @@ actor TalkModeRuntime {
             prepare: { enableVoiceProcessing in
                 try self.prepareStartedRecognitionCapture(
                     selection: selection,
-                    enableVoiceProcessing: enableVoiceProcessing)
+                    enableVoiceProcessing: enableVoiceProcessing,
+                    chimeGate: chimeGate)
             },
             discard: { $0.discard() },
             publish: { preparedCapture in
@@ -504,8 +545,8 @@ actor TalkModeRuntime {
 
     private func prepareStartedRecognitionCapture(
         selection: AudioInputDeviceResolution,
-        enableVoiceProcessing: Bool)
-        throws -> PreparedRecognitionCapture
+        enableVoiceProcessing: Bool,
+        chimeGate: OSAllocatedUnfairLock<Bool>?) throws -> PreparedRecognitionCapture
     {
         let request = SFSpeechAudioBufferRecognitionRequest()
         SpeechRecognitionRequestPolicy.configureInteractiveTranscription(request)
@@ -533,7 +574,8 @@ actor TalkModeRuntime {
                 onBus: 0,
                 bufferSize: 2048,
                 format: format)
-            { [weak request, meter] buffer, _ in
+            { [weak request, meter, chimeGate] buffer, _ in
+                guard !(chimeGate?.withLock { $0 } ?? false) else { return }
                 request?.append(SpeechAudioBufferNormalizer.speechCompatibleBuffer(from: buffer))
                 let rms = TalkAudioLevel.rms(buffer: buffer)
                 meter.withValue { $0 = rms }
@@ -575,13 +617,17 @@ extension TalkModeRuntime {
         do {
             let route = try await self.gateway.captureRequiredRoute()
             guard self.isCurrent(gen), !Task.isCancelled else { return }
-            let response = try await self.gateway.chatSend(
-                sessionKey: sessionKey,
-                message: prompt,
-                thinking: nil,
-                idempotencyKey: runId,
-                attachments: [],
-                ifCurrentRoute: route)
+            let response = try await withGatewayStartupAdmission(method: "chat.send") {
+                guard self.isCurrent(gen) else { throw CancellationError() }
+                return try await self.gateway.chatSend(
+                    sessionKey: sessionKey,
+                    message: prompt,
+                    thinking: nil,
+                    idempotencyKey: runId,
+                    attachments: [],
+                    useTalkSettings: true,
+                    ifCurrentRoute: route)
+            }
             guard self.isCurrent(gen) else { return }
             let normalizedStatus = ChatSendStatus.normalized(response.status)
             if ChatSendStatus.acceptance(of: response.status) == .terminalFailure {
@@ -616,9 +662,9 @@ extension TalkModeRuntime {
             }
             guard !self.isPaused else { return }
 
-            await self.playAssistant(text: assistantText)
-            guard self.isCurrent(gen) else { return }
-            await self.resumeListeningIfNeeded()
+            let spoke = await self.playAssistant(text: assistantText)
+            guard self.isCurrent(gen), !Task.isCancelled else { return }
+            await self.resumeListeningIfNeeded(afterNativeReply: spoke)
             return
         } catch {
             self.logger.error("talk chat.send failed: \(error.localizedDescription, privacy: .public)")
@@ -628,7 +674,7 @@ extension TalkModeRuntime {
         }
     }
 
-    private func resumeListeningIfNeeded() async {
+    private func resumeListeningIfNeeded(afterNativeReply: Bool = false) async {
         if self.isPaused {
             self.lastTranscript = ""
             self.lastHeard = nil
@@ -639,8 +685,22 @@ extension TalkModeRuntime {
             return
         }
         let lifecycleGeneration = self.lifecycleGeneration
-        guard await self.startRecognition(lifecycleGeneration: lifecycleGeneration),
+        let replyEnabled = afterNativeReply ? await self.chimeEnabled(.follow) : false
+        guard self.isCurrent(lifecycleGeneration), !self.isPaused,
+              self.realtimeSession == nil, self.realtimeRelayStartGeneration == nil
+        else { return }
+        if afterNativeReply {
+            self.chimeLifecycle.replyFinished(isRealtime: false)
+        }
+        let cue = self.chimeLifecycle.resumedListening(isRealtime: false, enabled: replyEnabled)
+        let gate = cue != nil ? OSAllocatedUnfairLock(initialState: true) : nil
+        defer { gate?.withLock { $0 = false } }
+        guard await self.startRecognition(lifecycleGeneration: lifecycleGeneration, chimeGate: gate),
               self.isCurrent(lifecycleGeneration), !self.isPaused else { return }
+        if let cue {
+            await self.playChime(cue)
+            guard self.isCurrent(lifecycleGeneration), !self.isPaused else { return }
+        }
         await self.startListening()
     }
 
@@ -785,7 +845,7 @@ extension TalkModeRuntime {
                 inputConsumptions: history.inputConsumptions) else { return nil }
             if assistant.isTruncated {
                 guard let messageID = assistant.transcriptMessageID, !messageID.isEmpty else { return nil }
-                let request = try MacGatewayChatTransport.fullMessageRequest(
+                let request = OpenClawChatGatewayRequests.fullMessage(
                     sessionKey: sessionKey, agentID: nil, messageID: messageID)
                 let data = try await self.gateway.request(request, ifCurrentRoute: route)
                 let result = try JSONDecoder().decode(ChatMessageGetResult.self, from: data)
@@ -806,7 +866,15 @@ extension TalkModeRuntime {
         }
     }
 
-    private func playAssistant(text: String) async {
+    /// Returns true only when the reply was spoken to completion.
+    @discardableResult
+    private func playAssistant(text: String) async -> Bool {
+        self.assistantSpeechCompleted = false
+        await self.speakAssistant(text: text)
+        return self.assistantSpeechCompleted
+    }
+
+    private func speakAssistant(text: String) async {
         guard let input = await preparePlaybackInput(text: text) else { return }
 
         switch Self.playbackPlan(provider: input.provider, apiKey: input.apiKey, voiceId: input.voiceId) {
@@ -1024,6 +1092,7 @@ extension TalkModeRuntime {
                 NSLocalizedDescriptionKey: "audio playback failed",
             ])
         }
+        if result.finished { self.assistantSpeechCompleted = true }
         if !result.finished, let interruptedAt = result.interruptedAt, phase == .speaking {
             if self.config?.interruptOnSpeech ?? true {
                 self.lastInterruptedAtSeconds = interruptedAt
@@ -1082,6 +1151,7 @@ extension TalkModeRuntime {
                 "talk gateway audio provider=\(result.provider, privacy: .public) " +
                     "format=\(result.outputformat ?? "unknown", privacy: .public) " +
                     "finished=\(playback.finished, privacy: .public)")
+        if playback.finished { self.assistantSpeechCompleted = true }
         if !playback.finished, playback.interruptedAt == nil {
             throw NSError(domain: "TalkSpeak", code: 2, userInfo: [
                 NSLocalizedDescriptionKey: "gateway talk.speak audio playback failed",
@@ -1100,6 +1170,7 @@ extension TalkModeRuntime {
             try await TalkSystemSpeechSynthesizer.shared.speak(
                 text: input.cleanedText,
                 language: ttsLanguage)
+            self.assistantSpeechCompleted = self.isCurrent(input.generation)
             self.ttsLogger.info("talk system voice done")
         } catch {
             self.ttsLogger.error("talk system voice failed: \(error.localizedDescription, privacy: .public)")
@@ -1140,6 +1211,7 @@ extension TalkModeRuntime {
             await self.dependencies.stopMLX()
             throw TalkMLXSpeechSynthesizer.SynthesizeError.audioPlaybackFailed
         }
+        if result.finished { self.assistantSpeechCompleted = true }
         self.ttsLogger.info("talk mlx done")
     }
 
@@ -1348,29 +1420,16 @@ extension TalkModeRuntime {
     }
 
     func applyTalkConfig(_ cfg: TalkModeGatewayConfigState) async {
-        guard let locale = await MainActor.run(body: { () -> String? in
-            guard let state = self.state() else { return nil }
-            state.seamColorHex = cfg.seamColorHex
-            return state.voiceWakeLocaleID
-        }) else { return }
-        self.commitTalkConfig(cfg, locale: locale)
+        guard await MainActor.run(body: { self.state() != nil }) else { return }
+        self.commitTalkConfig(cfg)
     }
 
-    func commitTalkConfig(_ cfg: TalkModeGatewayConfigState, locale: String) {
+    func commitTalkConfig(_ cfg: TalkModeGatewayConfigState) {
         self.config = cfg
         if !self.voiceOverrideActive {
             self.currentVoiceId = cfg.voiceId
         }
-        let configuredSilenceMs = cfg.snapshot.silenceTimeoutMs
-        let isCJKLocale = locale.hasPrefix("ko") || locale.hasPrefix("ja") || locale.hasPrefix("zh")
-        let effectiveSilenceMs = isCJKLocale ? max(configuredSilenceMs, 2000) : configuredSilenceMs
-        if isCJKLocale, configuredSilenceMs < 2000 {
-            self.logger
-                .info(
-                    "talk CJK locale: silence timeout clamped " +
-                        "\(configuredSilenceMs, privacy: .public)ms -> 2000ms")
-        }
-        self.silenceWindow = TimeInterval(effectiveSilenceMs) / 1000
+        self.silenceWindow = TimeInterval(cfg.snapshot.silenceTimeoutMs) / 1000
         let hasApiKey = (cfg.apiKey?.isEmpty == false)
         let voiceLabel = cfg.voiceId.flatMap { $0.isEmpty ? nil : $0 } ?? "none"
         let modelLabel = cfg.modelId.flatMap { $0.isEmpty ? nil : $0 } ?? "none"
@@ -1388,6 +1447,12 @@ extension TalkModeRuntime {
                     "realtimeTransport=\(cfg.snapshot.realtime.transport ?? "default", privacy: .public) " +
                     "realtimeBrain=\(cfg.snapshot.realtime.brain ?? "default", privacy: .public) " +
                     "macOSRealtimeOptIn=\(self.macOSRealtimeRelayOptIn, privacy: .public)")
+    }
+
+    static func nativeSilenceWindow(configuredTimeoutMs: Int, recognitionLocale: Locale) -> TimeInterval {
+        let language = recognitionLocale.language.languageCode?.identifier
+        let isCJK = language == "ko" || language == "ja" || language == "zh"
+        return TimeInterval(isCJK ? max(configuredTimeoutMs, 2000) : configuredTimeoutMs) / 1000
     }
 
     // MARK: - Audio level handling

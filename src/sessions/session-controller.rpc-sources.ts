@@ -2,8 +2,8 @@ import {
   asDateTimestampMs,
   isFutureDateTimestampMs,
   resolveDateTimestampMs,
-  resolveExpiresAtMsFromDurationMs,
 } from "@openclaw/normalization-core/number-coercion";
+import { readAgentRunAbortCause } from "../agents/run-termination.js";
 import {
   resolveAgentRunExpiresAtMs,
   resolveChatRunExpiresAtMs,
@@ -14,6 +14,7 @@ import { captureGatewayScopeMatcher } from "../gateway/session-runtime-scope.js"
 import { registerAgentRunDeadlineRenewer } from "../infra/agent-run-deadline.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import { getGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
+import { monotonicNow, remainingMonotonicMs } from "../shared/monotonic-time.js";
 import { getSessionControllerSourceIdentity } from "./session-controller.identity.js";
 import {
   isSessionControllerSourceQueued,
@@ -162,22 +163,15 @@ export function hasRpcSource(runId: string): boolean {
 /** Reports whether an indexed source can still own the matching protocol attempt. */
 export function hasUnretiredRpcSource(
   runId: string,
-  scope: Partial<RpcSourceIdentity>,
   resolveGatewayContext: GatewayContextResolver | undefined,
 ): boolean {
   const ref = getRpcSourceForGateway(runId, resolveGatewayContext);
-  if (!ref) {
-    return false;
-  }
-  const identity = getRpcSourceIdentity(ref);
   return (
+    ref !== undefined &&
     ref.input.phase !== "consumed" &&
     !ref.input.retirementRequested &&
     !ref.input.custody.cancellationRetired &&
-    !ref.input.abortSignal.aborted &&
-    (scope.sessionId === undefined || identity.sessionId === scope.sessionId) &&
-    (scope.sessionKey === undefined || identity.sessionKey === scope.sessionKey) &&
-    (scope.agentId === undefined || identity.agentId === scope.agentId)
+    !ref.input.abortSignal.aborted
   );
 }
 
@@ -257,6 +251,11 @@ export function isRpcSourceQueued(ref: RpcSourceRef | undefined): boolean {
   );
 }
 
+/** Queue custody, unlike a preparing reservation, carries the input through a new admission. */
+export function isEnqueuedRpcSource(ref: RpcSourceRef): boolean {
+  return ref.input.custody.enqueued === true && isRpcSourceQueued(ref);
+}
+
 /** Waiting input may be discarded by a committed history cut; producers must settle first. */
 export function isRpcSourceWaitingForTurn(ref: RpcSourceRef): boolean {
   return (
@@ -292,7 +291,7 @@ export function isRpcSourceActive(ref: RpcSourceRef | undefined): boolean {
   return isRpcSourceExecuting(ref) && getRpcSourceProjectSessionActive(ref) !== false;
 }
 
-/** Registered preparation and queued input stay visible until their exact source settles. */
+/** Accepted startup stays active; only an actual turn/lane wait projects as queued. */
 export function resolveRpcSourceSessionProgressState(
   ref: RpcSourceRef | undefined,
 ): "queued" | "running" | undefined {
@@ -317,7 +316,9 @@ export function resolveRpcSourceSessionProgressState(
   ) {
     return undefined;
   }
-  return isRpcSourceExecuting(ref) ? "running" : "queued";
+  return ref.input.phase === "waiting" || operation?.phase === "waiting_for_global_lane"
+    ? "queued"
+    : "running";
 }
 
 /** Reads the active-session presentation fact from the exact controller attachment. */
@@ -423,9 +424,7 @@ export function initializeRpcSourceTiming(
             timeoutMs: params.timeoutMs,
           })
         : (asDateTimestampMs(params.expiresAtMs) ?? 0),
-    queueDeadlineAtMs: params.onQueueTimeout
-      ? (resolveExpiresAtMsFromDurationMs(params.timeoutMs, { nowMs: now }) ?? 0)
-      : undefined,
+    queueDeadlineAtMs: params.onQueueTimeout ? monotonicNow() + params.timeoutMs : undefined,
     timeoutMs: params.timeoutMs,
     cancelQueueDeadline,
     expireQueue() {
@@ -462,10 +461,10 @@ export function initializeRpcSourceTiming(
   };
   ref.input.abortSignal.addEventListener("abort", dispose, { once: true });
   void ref.input.settlement.promise.then(dispose, dispose);
-  if (params.onQueueTimeout && canStartRpcSource(ref)) {
+  if (timing.queueDeadlineAtMs !== undefined && canStartRpcSource(ref)) {
     queueTimer = setTimeout(
       timing.expireQueue,
-      Math.max(0, (timing.queueDeadlineAtMs ?? 0) - Date.now()),
+      Math.max(0, remainingMonotonicMs(timing.queueDeadlineAtMs)),
     );
     queueTimer.unref();
   }
@@ -480,7 +479,7 @@ export function markRpcSourceExecutionStarted(ref: RpcSourceRef): boolean {
   const now = Date.now();
   if (
     timing.queueDeadlineAtMs !== undefined &&
-    !isFutureDateTimestampMs(timing.queueDeadlineAtMs, { nowMs: now })
+    remainingMonotonicMs(timing.queueDeadlineAtMs) <= 0
   ) {
     timing.expireQueue();
     return false;
@@ -497,12 +496,13 @@ export function markRpcSourceExecutionStarted(ref: RpcSourceRef): boolean {
 /** Exact owner operation, not a run-ID lookup; controller owns cancellation and settlement. */
 export function requestRpcSourceCancellation(
   ref: RpcSourceRef,
-  reason?: unknown,
+  reason: unknown,
   assertCurrent: () => void = () => {},
 ): boolean {
   const capture = captureSessionControllerStop({ inputs: [ref.input] });
   return cancelCapturedSessionControllerSource(capture, {
     reason,
+    cause: readAgentRunAbortCause(reason),
     assertCurrent,
   }).abortedInputs.includes(ref.input);
 }

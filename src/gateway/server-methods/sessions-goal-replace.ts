@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   ErrorCodes,
   errorShape,
@@ -35,12 +34,12 @@ import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-aut
 import type { resolveSessionSharingTargetAsync } from "../session-sharing.js";
 import { getWorkerInferenceSessionControl } from "../worker-environments/inference-control-internal.js";
 import { handleChatAbortRequestWithLifecycle } from "./chat-abort-handler.js";
-import { isDirectChatGoalSession } from "./chat-restart-recovery.js";
+import { isDirectChatGoalSession } from "./chat-send-goal-admission.js";
 import { handleSessionGoalResumeChat } from "./chat-send-handler.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
 import { publishCommittedSessionGoalChange } from "./session-goal-change.js";
 import { bindGatewayRequestHandlerMutationAuthority } from "./session-mutation-guards.js";
-import type { GatewayRequestHandlerOptions } from "./types.js";
+import type { GatewayRequestHandlerOptions, SessionMutationAuthorization } from "./types.js";
 
 type Replacement = Extract<SessionsGoalUpdateParams, { action: "replace" }>;
 type Target = NonNullable<Awaited<ReturnType<typeof resolveSessionSharingTargetAsync>>>;
@@ -51,6 +50,7 @@ export async function replaceExecutingSessionGoal(params: {
   request: Replacement;
   target: Target;
   source: SessionSourceAssertion;
+  resumeAuthorization: SessionMutationAuthorization;
   requestFingerprint: string;
 }): Promise<void> {
   const { options, request, target, source, requestFingerprint } = params;
@@ -136,7 +136,7 @@ export async function replaceExecutingSessionGoal(params: {
     return await handleSessionGoalResumeChat(
       {
         ...options,
-        sessionMutationAuthorization: { assertCurrent: source, assertTargetCurrent: source },
+        sessionMutationAuthorization: params.resumeAuthorization,
         params: {
           sessionKey: target.canonicalKey,
           agentId: target.agentId,
@@ -203,6 +203,7 @@ export async function replaceExecutingSessionGoal(params: {
                 entry.goal.updatedAt !== request.expectedGoalUpdatedAt ||
                 !isDirectChatGoalSession({
                   entry,
+                  allowVisibleSpawn: true,
                   acpMeta: entry.acp ?? null,
                   sessionKey: target.canonicalKey,
                   requestedSessionId: request.sessionId,
@@ -291,10 +292,7 @@ export async function replaceExecutingSessionGoal(params: {
                       params: abortParams,
                       sessionMutationAuthorization: authorization.authorization,
                       sessionMutationCommitGuard: assertInterrupt,
-                      respond: (ok, payload, error) => {
-                        if (isRecord(payload) && typeof payload.warning === "string") {
-                          interruptionWarning = payload.warning;
-                        }
+                      respond: (ok, _payload, error) => {
                         if (!ok) {
                           abortFailure = new Error(
                             error?.message ?? "Interruption was not confirmed.",
@@ -328,6 +326,9 @@ export async function replaceExecutingSessionGoal(params: {
                 }
                 if (active) {
                   await waitForChatAbortTerminalPersistence(active);
+                  // The stopped run's producer saves its partial and reports a lost one.
+                  const save = active.adapter.abortedPartialSave;
+                  interruptionWarning = save && (await waitForChatAbortAcknowledgment(save));
                 }
                 source();
                 // Stop permits partial-history warnings; replacement must not silently
@@ -428,7 +429,7 @@ export async function replaceExecutingSessionGoal(params: {
       throw new Error("The replacement's resume target is unavailable.");
     }
     // This preimage belongs in the atomic writer, not the accepted input authority:
-    // its own successful Resume changes both the goal and lifecycleRunId.
+    // its own successful Resume changes the goal before runtime dispatch.
     const replacementSource = { runId: request.expectedRunId, goal: resumeGuard.entry!.goal! };
     resumeGuard.release();
     resumeGuard = undefined;

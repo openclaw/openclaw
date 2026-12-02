@@ -3,10 +3,14 @@ import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import type { GatewaySchedulerClock } from "../infra/gateway-scheduler.js";
+import * as hostMemory from "../infra/host-memory.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
 import { pluginProcessRuntimeEntrypoints } from "../plugins/process-runtime.test-support.js";
 import { createInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
+import { getQueueSize } from "../process/command-queue.js";
+import { getActiveGatewayRootWorkHolders } from "../process/gateway-work-admission.js";
+import { CommandLane } from "../process/lanes.js";
 import { createGatewaySchedulerClock } from "../test-utils/gateway-scheduler-clock.js";
 import { getFreePort } from "../test-utils/ports.js";
 import type { GatewayServer } from "./server-public.js";
@@ -66,6 +70,8 @@ it.each(["settles", "closes", "repair-closes"] as const)(
     const startupModule = await import("./server-startup-finish.js");
     const finishStartup = startupModule.finishGatewayStartup;
     vi.spyOn(startupModule, "finishGatewayStartup").mockImplementation(async (params) => {
+      // Keep scheduler ordering independent of native Cron worker startup.
+      vi.spyOn(params.kernelRuntime.runtimeState.cronState.cron, "start").mockResolvedValue();
       const result = await finishStartup(params);
       realStartup = result.startupSettled;
       const owner = params.kernelRuntime;
@@ -79,6 +85,8 @@ it.each(["settles", "closes", "repair-closes"] as const)(
       return { ...result, startupSettled };
     });
     try {
+      // Pressure deferral has its own coverage; this suite exercises admitted maintenance.
+      vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
       const token = "gateway-post-ready-maintenance-token";
       await state.writeConfig({
         gateway: fixture.gatewayStartupTestConfig(port, token),
@@ -116,7 +124,15 @@ it.each(["settles", "closes", "repair-closes"] as const)(
         await vi.waitFor(
           () => {
             repairWake = clock.advanceBy(1_000) ?? repairWake;
-            expect(optionalRepair).toHaveBeenCalledOnce();
+            expect(
+              optionalRepair,
+              JSON.stringify({
+                holders: getActiveGatewayRootWorkHolders(),
+                background: getQueueSize(CommandLane.Background),
+                restart: getQueueSize(CommandLane.RestartRecovery),
+                armedAtMs: clock.armedAtMs,
+              }),
+            ).toHaveBeenCalledOnce();
           },
           { timeout: 10_000, interval: 10 },
         );

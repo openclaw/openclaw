@@ -17,6 +17,7 @@ const fail = (message: string) => async () => {
 };
 const lifecycleLease = (leaseId: string) => ({
   leaseId,
+  assertCurrent: expect.any(Function),
   profile: { region: "test" },
   signal: expect.any(AbortSignal),
 });
@@ -44,7 +45,7 @@ function transition(
   return testState.store.transition({ environmentId, from, to, patch });
 }
 
-function tunnels(overrides: Partial<WorkerTunnelManager> = {}) {
+function tunnels(overrides: Partial<WorkerTunnelManager>) {
   return {
     start: vi.fn(),
     stop: vi.fn(async () => {}),

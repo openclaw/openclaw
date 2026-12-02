@@ -16,6 +16,7 @@ export function CanvasWidgetFrame(props: {
   onRetry: () => void;
   onFrame: (frame: HTMLIFrameElement) => void;
   onFrameError: () => void;
+  onLoad: () => void;
 }) {
   return (
     <Show
@@ -23,7 +24,7 @@ export function CanvasWidgetFrame(props: {
       fallback={
         <div class="board-widget__error" role="alert">
           {props.state.error}
-          <Show when={!props.state.accessDenied}>
+          <Show when={!props.state.accessDenied && !props.state.unavailable}>
             <button class="btn btn--small" onClick={() => props.onRetry()}>
               {t("common.retry")}
             </button>
@@ -35,7 +36,7 @@ export function CanvasWidgetFrame(props: {
         when={Boolean(props.source)}
         fallback={
           <Show
-            when={props.state.pending}
+            when={props.state.pending || Boolean(props.state.view)}
             fallback={
               // Preserve the empty reserved box across the lazy element's upgrade.
               <div
@@ -50,11 +51,13 @@ export function CanvasWidgetFrame(props: {
               role="status"
               style={{ "min-height": `${props.height}px` }}
             >
-              {t(
-                props.state.awaitingResult
-                  ? "board.widget.waitingForResult"
-                  : "board.widget.waitingForConnection",
-              )}
+              {props.state.view
+                ? t("common.loading")
+                : t(
+                    props.state.awaitingResult
+                      ? "board.widget.waitingForResult"
+                      : "board.widget.waitingForConnection",
+                  )}
             </div>
           </Show>
         }
@@ -109,6 +112,7 @@ export function CanvasWidgetFrame(props: {
                 }}
                 ref={props.onFrame}
                 onError={() => props.onFrameError()}
+                onLoad={() => props.onLoad()}
               />
             )}
           </Show>

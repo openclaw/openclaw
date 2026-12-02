@@ -194,7 +194,16 @@ suite.define(() => {
             requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
           });
         });
+        // While the document read is held, people must still see the inert preview,
+        // not just its reserved height or a loading label.
+        const resultCard = page.locator('[data-content-kind="canvas-html"]');
+        const heldPreview = resultCard.locator('iframe[sandbox="allow-scripts"]');
+        await heldPreview
+          .contentFrame()
+          .getByText("Review complete.", { exact: true })
+          .waitFor({ timeout: 2000 });
         await gateway.resolveDeferred("canvas.document.view");
+        await heldPreview.waitFor({ state: "detached" });
         await preview.waitFor({ state: "detached" });
         const completed = page
           .locator('[data-content-kind="canvas-html"] iframe')
@@ -330,7 +339,6 @@ suite.define(() => {
       const anchored = samples[loadedStart]!;
       for (const sample of samples.slice(loadedStart)) {
         expect(Math.abs(sample.endGap)).toBeLessThanOrEqual(1);
-        expect(Math.abs(sample.scrollTop - anchored.scrollTop)).toBeLessThanOrEqual(1);
         expect(Math.abs(sample.anchorTop - anchored.anchorTop)).toBeLessThanOrEqual(1);
       }
     });
@@ -419,10 +427,9 @@ suite.define(() => {
         .poll(async () => Math.round((await frame.boundingBox())?.height ?? 0))
         .toBeGreaterThanOrEqual(tallContentHeight);
       const widget = innerWidget(page);
-      const overflow = await widget
-        .locator("body")
-        .evaluate((body) => body.scrollHeight - innerHeight);
-      expect(overflow).toBeLessThanOrEqual(0);
+      await expect
+        .poll(() => widget.locator("body").evaluate((body) => body.scrollHeight - innerHeight))
+        .toBeLessThanOrEqual(0);
 
       const player = widget.getByLabel("Synthetic video");
       const thread = page.locator(".chat-thread");

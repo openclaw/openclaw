@@ -18,27 +18,10 @@ particular behavior. Keep the approval and deprecation rules in
    callers; an incorrect key can return a convincing zero. Trace grouped facades,
    SDK helpers, and registration readers as well: a flat alias can have zero direct
    plugin calls while implementing a supported grouped method.
-2. Scan every bundled plugin in a clean OpenClaw checkout using Plugin Inspector's
-   static source analysis. Reuse an installed Inspector 0.4.3 or newer; otherwise
-   install it in a separate temporary directory, without lifecycle scripts:
-
-   ```sh
-   inspector_dir=$(mktemp -d)
-   npm install --prefix "$inspector_dir" --ignore-scripts @openclaw/plugin-inspector@0.4.3
-   node {baseDir}/scripts/scan-bundled.mjs \
-     --inspector "$inspector_dir/node_modules/@openclaw/plugin-inspector" \
-     --out /tmp/openclaw-bundled-sdk-usage.json
-   ```
-
-   The scanner defaults to this skill's checkout; `--root <checkout>` selects
-   another. It discovers `extensions/*/openclaw.plugin.json`, never executes
-   plugin code, and records the commit, input fingerprint, Inspector version,
-   every plugin, and incomplete analyses. A failed or timed-out scan remains a
-   gap. Plugins without declared entrypoints also remain coverage gaps, because
-   Inspector may miss implicit entrypoints. An interrupted corpus scan cannot be
-   used as a finished inventory. Reuse the report for multiple queries while its
-   source remains unchanged. A changed commit, plugin roster, or uncommitted source
-   invalidates it; rescan instead of editing the receipt.
+2. Obtain a complete, current bundled inventory. Read the [bundled scan procedure](references/bundled-scan.md)
+   before creating or reusing a report. Reuse only a completed report for unchanged
+   checkout source; failed, timed-out, interrupted, and missing-entrypoint analyses
+   remain coverage gaps.
 
 3. Query each canonical key with both sources:
 
@@ -47,34 +30,15 @@ particular behavior. Keep the approval and deprecation rules in
      --bundled /tmp/openclaw-bundled-sdk-usage.json
    ```
 
-   For “updated within the last three months”, add `--months 3`. This means the
-   latest eligible public release was uploaded within three calendar months of
-   now, measured in UTC (month ends are clamped). Listing edits and rescans do not
-   count as updates. The stored release date is its creation/upload time; public
-   approval can happen later. `--since 2026-07-16T12:00:00Z` accepts an explicit cutoff.
-   Report the exact inclusive cutoff from `releaseWindow`, not a guessed date.
-   Public consumers and coverage use the same window on every page. Bundled
-   source has no comparable upload date: report it separately, unfiltered, even
-   for a recent-release question. The combined count is the union of that public
-   release window and current bundled source, not a count of recent releases.
-
-   The helper follows all usage and coverage pages, including empty intermediate
-   pages. Counts and coverage include every result; `items`, `gaps`, and `warnings`
-   contain bounded examples with omitted counts in `output.omitted`. Mixed
-   references count in both runtime and type totals. For an investigation needing
-   every consumer or gap, save `--full` output to a file and read it in sections:
-
-   ```sh
-   node {baseDir}/scripts/query.mjs 'api-member:api.registerTool' \
-     --bundled /tmp/openclaw-bundled-sdk-usage.json --full > sdk-usage.json
-   ```
-
-   `--help` documents local endpoint and traversal limits.
+   For release-date filters, pagination, bounded examples, or full output, read
+   [query windows and complete output](references/querying.md). Date filters apply
+   only to public releases; report bundled source separately and unfiltered.
 
 4. Inspect matched evidence against the proposed change. A method call may not use
    the behavior being changed. Type-only consumers still matter for type/export
    removal. Query related members separately; a module import does not prove use
    of every export. Repeated references in a plugin count as one consumer.
+   Mixed references count in both runtime and type totals.
 5. For a usage-count question, report the key, query time, exact release window
    (if requested), ClawHub and bundled counts, their combined count, bundled commit,
    and both coverage gaps. Top-level `distinctPlugins` and `coverage` remain

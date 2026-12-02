@@ -22,12 +22,15 @@ import {
   applyMessageSendingHook,
   type ReplyPayloadSuppressedObserver,
 } from "../../infra/outbound/deliver-hooks.js";
-import { normalizeEmptyPayloadForDelivery } from "../../infra/outbound/deliver-payload.js";
+import { normalizeEmptyPayloadForDelivery } from "../../infra/outbound/deliver-payload-normalize.js";
 import {
   isPlatformMessageNotDispatchedError,
   isPlatformMessageRejectedError,
 } from "../../infra/outbound/deliver-types.js";
-import { settlePendingFinalDelivery } from "../../infra/outbound/delivery-completion.js";
+import {
+  settleDurableDelivery,
+  settlePendingFinalDelivery,
+} from "../../infra/outbound/delivery-completion.js";
 import {
   createMessageSentEmitter,
   type MessageSentEvent,
@@ -42,7 +45,7 @@ import { copyChannelParticipantAdmissionEvidence } from "../message-access/admis
 import { resolveMessageReceiptPrimaryId } from "../message/receipt.js";
 import { createChannelReplyPipeline } from "../message/reply-pipeline.js";
 import { recordInboundSession } from "../session.js";
-import { bindChannelDeliveryOwner } from "./delivery-owner.js";
+import { bindChannelDeliveryOwner, bindChannelReplyOptionsOwner } from "./delivery-owner.js";
 import {
   createSuppressedChannelDeliveryResult,
   isChannelPartialDeliveryError,
@@ -144,9 +147,10 @@ function resolveAssembledReplyPipeline(
   params: AssembledChannelTurn | RoutedAssembledChannelTurn,
 ): Pick<AssembledChannelTurn, "dispatcherOptions" | "replyOptions"> {
   const adoption = params.turnAdoptionLifecycle ?? params.replyOptions?.turnAdoptionLifecycle;
+  const channelReplyOptions = bindChannelReplyOptionsOwner(params.replyOptions);
   let replyOptions = adoption
-    ? { ...params.replyOptions, turnAdoptionLifecycle: adoption }
-    : params.replyOptions;
+    ? { ...channelReplyOptions, turnAdoptionLifecycle: adoption }
+    : channelReplyOptions;
   if (params.routeSessionKey !== params.ctxPayload.SessionKey) {
     replyOptions = withReplySystemEventContext(replyOptions ?? {}, {
       sessionKey: params.routeSessionKey,
@@ -257,7 +261,7 @@ async function settleFailedPendingFinalDelivery(
     return;
   }
   if (isPlatformMessageRejectedError(error)) {
-    await settlePendingFinalDelivery(completion, "suppressed", ["prepared", "queued", "unknown"]);
+    await settleDurableDelivery(completion, { rejectionError: error.message });
   } else if (isPlatformMessageNotDispatchedError(error)) {
     await settlePendingFinalDelivery(completion, "prepared", ["queued", "unknown"]);
   } else {
@@ -550,7 +554,10 @@ async function dispatchChannelTurnWithDeliveryOwner(
           const custody = await createDirectPendingFinalCustody(effectivePayload, params.storePath);
           releaseCustody = custody?.release;
           await custody?.onPlatformSendDispatch();
-          result = await operation.deliver(effectiveValue, toCoreManagedDeliveryInfo(info));
+          result = await operation.deliver(
+            effectiveValue,
+            toCoreManagedDeliveryInfo(info, effectivePayload),
+          );
         }
       }
     } catch (error: unknown) {

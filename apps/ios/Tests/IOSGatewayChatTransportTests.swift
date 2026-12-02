@@ -123,6 +123,7 @@ struct IOSGatewayChatTransportTests {
     }
 
     private func withSessionTransport(
+        gateway: GatewayNodeSession = GatewayNodeSession(),
         unreadAckAdvertisement: Bool? = true,
         _ run: @MainActor (IOSGatewayChatTransport, RequestRecorder) async throws -> Void) async throws
     {
@@ -181,7 +182,6 @@ struct IOSGatewayChatTransportTests {
                 return try .data(JSONSerialization.data(withJSONObject: frame))
             })
         })
-        let gateway = GatewayNodeSession()
         var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
         options.allowStoredDeviceAuth = false
         do {
@@ -198,6 +198,58 @@ struct IOSGatewayChatTransportTests {
         } catch {
             await gateway.disconnect()
             throw error
+        }
+    }
+
+    @Test func `active chat subscription moves and releases on the same socket`() async throws {
+        try await self.withSessionTransport { transport, recorder in
+            try await transport.setActiveSessionKey("agent:reviewer:first")
+            try await transport.setActiveSessionKey("agent:reviewer:first")
+            try await transport.setActiveSessionKey("agent:reviewer:next")
+            await transport.releaseActiveSessionSubscription()
+            let requests = await recorder.all()
+            #expect(requests.map(\.method) == [
+                "sessions.messages.subscribe", "sessions.messages.subscribe",
+                "sessions.messages.unsubscribe", "sessions.messages.unsubscribe",
+            ])
+            #expect(requests.map { $0.params["key"]?.value as? String } == [
+                "agent:reviewer:first", "agent:reviewer:next", "agent:reviewer:first", "agent:reviewer:next",
+            ])
+        }
+    }
+
+    @Test @MainActor func `reconnecting subscribes only the active chat on the replacement socket`() async throws {
+        let gateway = GatewayNodeSession()
+        let transport = IOSGatewayChatTransport(gateway: gateway)
+        let active = "agent:reviewer:active"
+        try await self.withSessionTransport(gateway: gateway) { _, _ in
+            try await transport.setActiveSessionKey("agent:reviewer:retired")
+            try await transport.setActiveSessionKey(active)
+        }
+        try await self.withSessionTransport(gateway: gateway) { _, recorder in
+            try await transport.setActiveSessionKey(active)
+            try await transport.setActiveSessionKey(active)
+            let replay = await recorder.all()
+            #expect(replay.map(\.method) == ["sessions.messages.subscribe"])
+            #expect(replay.first?.params["key"]?.value as? String == active)
+        }
+    }
+
+    @Test func `shared chat stays subscribed until the last presentation releases it`() async throws {
+        try await self.withSessionTransport { original, recorder in
+            let shared = IOSChatMessageSubscriptions()
+            let first = IOSGatewayChatTransport(gateway: original.gateway, subscriptions: shared)
+            let other = IOSGatewayChatTransport(gateway: original.gateway, subscriptions: shared)
+            let key = "agent:reviewer:next"
+            try await first.setActiveSessionKey(key)
+            try await other.setActiveSessionKey(key)
+            await first.releaseActiveSessionSubscription()
+            let retained = await recorder.all()
+            #expect(retained.map(\.method) == ["sessions.messages.subscribe"])
+            await other.releaseActiveSessionSubscription()
+            let released = await recorder.all()
+            #expect(released.map(\.method) == ["sessions.messages.subscribe", "sessions.messages.unsubscribe"])
+            #expect(released.allSatisfy { $0.params["key"]?.value as? String == key })
         }
     }
 
@@ -601,6 +653,17 @@ struct IOSGatewayChatTransportTests {
             #expect(request.params["key"]?.value as? String == "global")
             #expect(request.params["agentId"]?.value as? String == "reviewer")
             #expect(request.params["thinkingLevel"]?.value as? String == "high")
+        }
+    }
+
+    @Test func `write-scoped operators can change thinking and fast mode but not tool details`() async throws {
+        try await self.withSessionTransport { transport, _ in
+            let catalog = await transport.loadComposerCapabilityCatalog(sessionKey: "main", agentID: nil)
+            // sessions.patch accepts thinkingLevel and fastMode with operator.write, as it does model;
+            // verboseLevel still needs operator.admin.
+            #expect(catalog.modelMutationAvailable)
+            #expect(catalog.effortMutationAvailable)
+            #expect(!catalog.verboseMutationAvailable)
         }
     }
 
@@ -1113,5 +1176,82 @@ struct LocalFixtureChatTransportTests {
             try await transport.listSessions(limit: nil, search: nil, archived: false).sessions.first)
         #expect(session.permissionMode == .workspace)
         #expect(session.toolOverrides == overrides)
+    }
+}
+
+extension IOSGatewayChatTransportTests {
+    @Test func `incremental history uses cursor and decodes delta envelope`() async throws {
+        let recorder = ProgressRequestRecorder()
+        let socketSession = GatewayTestWebSocketSession(taskFactory: {
+            GatewayTestWebSocketTask(
+                sendHook: { socket, message, sendIndex in
+                    guard sendIndex > 0 else { return }
+                    let data: Data = switch message {
+                    case let .data(value): value
+                    case let .string(value): Data(value.utf8)
+                    @unknown default: throw URLError(.cannotParseResponse)
+                    }
+                    let frame = try #require(JSONSerialization
+                        .jsonObject(with: data) as? [String: Any])
+                    let id = try #require(frame["id"] as? String)
+                    let params = try #require(frame["params"] as? [String: Any])
+                    #expect(frame["method"] as? String == "chat.history")
+                    try await recorder.append(JSONSerialization.data(withJSONObject: params))
+                    let payload = #"""
+                    {
+                      "kind":"delta","deltaCursor":"tip-2",
+                      "messages":[{"sessionKey":"agent:main:main","messageId":"m2",
+                        "message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}],
+                      "sessionInfo":{"hasActiveRun":false}
+                    }
+                    """#
+                    socket
+                        .emitReceiveSuccess(
+                            .data(
+                                Data(
+                                    #"{"type":"res","id":"\#(id)","ok":true,"payload":\#(payload)}"#
+                                        .utf8)))
+                },
+                receiveHook: { socket, receiveIndex in
+                    if receiveIndex ==
+                        0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+                    return .data(GatewayWebSocketTestSupport.connectOkData(
+                        id: socket.snapshotConnectRequestID() ?? "connect",
+                        methods: ["chat.history"]))
+                })
+        })
+        let gateway = GatewayNodeSession()
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        do {
+            try await gateway.connect(
+                url: #require(URL(string: "ws://history-test.invalid")),
+                credentials: .init(),
+                connectOptions: options,
+                sessionBox: WebSocketSessionBox(session: socketSession),
+                onConnected: {},
+                onDisconnected: { _ in },
+                onInvoke: { BridgeInvokeResponse(
+                    id: $0.id,
+                    ok: true) })
+            let transport = IOSGatewayChatTransport(
+                gateway: gateway,
+                globalAgentId: "main")
+            let payload = try await transport.requestHistory(
+                sessionKey: "main",
+                cursor: "tip-1")
+            #expect(payload.kind == "delta")
+            #expect(payload.deltaCursor == "tip-2")
+            #expect(payload.messages?.count == 1)
+            let data = try #require(await recorder.snapshot().first)
+            let params = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(params["cursor"] as? String == "tip-1")
+            #expect(params["maxBytes"] as? Int == 256 * 1024)
+            #expect(params["limit"] == nil)
+            await gateway.disconnect()
+        } catch {
+            await gateway.disconnect()
+            throw error
+        }
     }
 }

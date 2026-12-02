@@ -1,4 +1,3 @@
-import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import { getAgentScopedMediaLocalRoots } from "../../../media/local-roots.js";
 import { isImageMediaFact, readPersistedMediaFacts } from "../../../media/media-facts.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
@@ -51,18 +50,15 @@ export async function prepareEmbeddedAttemptPromptExecution(input: {
     imageOrder: attempt.imageOrder,
     media: attempt.media,
     userTurnTranscriptRecorder: attempt.userTurnTranscriptRecorder,
-    maxBytes: MAX_IMAGE_BYTES,
     maxDimensionPx: resolveImageSanitizationLimits(attempt.config).maxDimensionPx,
     workspaceOnly: input.effectiveFsWorkspaceOnly,
-    // The loader reads these only when hydrating a file, not for text or inline images.
-    get localRoots() {
-      return input.effectiveFsWorkspaceOnly
-        ? undefined
-        : (localRoots ??= getAgentScopedMediaLocalRoots(
+    localRoots: input.effectiveFsWorkspaceOnly
+      ? undefined
+      : () =>
+          (localRoots ??= getAgentScopedMediaLocalRoots(
             attempt.config ?? {},
             input.mediaOwnerAgentId,
-          ));
-    },
+          )),
     sandbox:
       input.sandbox?.enabled && input.sandbox.fsBridge
         ? { root: input.sandbox.workspaceDir, bridge: input.sandbox.fsBridge }

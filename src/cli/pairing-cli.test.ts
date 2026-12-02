@@ -2,14 +2,17 @@ import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { createTestConfigSnapshot } from "../commands/test-runtime-config-helpers.js";
+import { formatCliFailureLines } from "./failure-output.js";
 import type { runWithLocalStateOwner } from "./local-state-owner.js";
 import { registerPairingCli } from "./pairing-cli.js";
+import { expectNoCalls } from "./program/program.test-helpers.js";
 
 const mocks = vi.hoisted(() => ({
   runWithLocalStateOwner: vi.fn<typeof runWithLocalStateOwner>(),
   listChannelPairingRequests: vi.fn(),
   approveChannelPairingCode: vi.fn(),
   notifyPairingApproved: vi.fn(),
+  resolveCommandConfigWithSecrets: vi.fn(),
   readConfigFileSnapshotForWrite: vi.fn(),
   replaceConfigFile: vi.fn(),
   normalizeChannelId: vi.fn((raw: string) =>
@@ -71,6 +74,11 @@ vi.mock("../channels/plugins/pairing.js", () => ({
   getPairingAdapter: mocks.getPairingAdapter,
 }));
 
+vi.mock("./command-config-resolution.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./command-config-resolution.js")>()),
+  resolveCommandConfigWithSecrets: mocks.resolveCommandConfigWithSecrets,
+}));
+
 vi.mock("../channels/plugins/index.js", () => ({
   normalizeChannelId: mocks.normalizeChannelId,
 }));
@@ -100,6 +108,9 @@ beforeEach(() => {
   readConfigFileSnapshotForWrite.mockResolvedValue(configSnapshot());
   replaceConfigFile.mockResolvedValue(undefined);
   notifyPairingApproved.mockResolvedValue(undefined);
+  mocks.resolveCommandConfigWithSecrets.mockImplementation(async ({ config }) => ({
+    effectiveConfig: config,
+  }));
 });
 
 async function runPairing(command: "list" | "approve", ...args: string[]) {
@@ -147,12 +158,15 @@ it("defaults list to the sole available channel", async () => {
   );
 });
 
-it("redirects to openclaw devices when no pairing channels are configured", async () => {
+it("renders the no-channel devices redirect without dispatch", async () => {
   listPairingChannels.mockReturnValueOnce([]);
-
-  const listing = runPairing("list");
-  await expect(listing).rejects.toThrow("openclaw devices");
-  await expect(listing).rejects.not.toThrow(/expected one of: \)|\(\)/);
+  const error = await runPairing("list").catch((caught: unknown) => caught);
+  const title = "The CLI command failed.";
+  const argv = ["node", "openclaw", "pairing", "list"];
+  const output = formatCliFailureLines({ title, error, argv, env: {} }).join("\n");
+  expect(output).toContain("No chat DM pairing channels are configured.");
+  expect(output).toContain("openclaw devices approve");
+  expect(output).not.toMatch(/The CLI command failed\.|expected one of: \)|\(\)/u);
   expect(listChannelPairingRequests).not.toHaveBeenCalled();
 });
 
@@ -205,9 +219,7 @@ it("rejects a whitespace-only --account for approve", async () => {
     runPairing("approve", "--channel", "telegram", "--account", "   ", "ABCDEFGH"),
   ).rejects.toThrow("--account must not be blank");
 
-  expect(approveChannelPairingCode).not.toHaveBeenCalled();
-  expect(readConfigFileSnapshotForWrite).not.toHaveBeenCalled();
-  expect(replaceConfigFile).not.toHaveBeenCalled();
+  expectNoCalls(approveChannelPairingCode, readConfigFileSnapshotForWrite, replaceConfigFile);
 });
 
 it("keeps approve usage error when multiple channels exist and channel is omitted", async () => {
@@ -220,7 +232,24 @@ it("does not bootstrap, notify, or approve locally after OUTCOME_UNKNOWN", async
 
   await expect(runPairing("approve", "telegram", "ABCDEFGH", "--notify")).rejects.toThrow(reason);
 
-  expect(approveChannelPairingCode).not.toHaveBeenCalled();
-  expect(replaceConfigFile).not.toHaveBeenCalled();
-  expect(notifyPairingApproved).not.toHaveBeenCalled();
+  expectNoCalls(approveChannelPairingCode, replaceConfigFile, notifyPairingApproved);
+});
+
+it("notifies the requester with the channel's resolved secrets", async () => {
+  const resolvedConfig = { channels: { telegram: { botToken: "resolved-token" } } };
+  mocks.resolveCommandConfigWithSecrets.mockResolvedValueOnce({ effectiveConfig: resolvedConfig });
+
+  await runPairing("approve", "telegram", "ABCDEFGH", "--notify");
+
+  expect(mocks.resolveCommandConfigWithSecrets).toHaveBeenCalledWith(
+    expect.objectContaining({ commandName: "pairing approve" }),
+  );
+  expect(
+    mocks.resolveCommandConfigWithSecrets.mock.calls[0]?.[0].targetIds.has(
+      "channels.telegram.botToken",
+    ),
+  ).toBe(true);
+  expect(notifyPairingApproved).toHaveBeenCalledWith(
+    expect.objectContaining({ channelId: "telegram", id: "123", cfg: resolvedConfig }),
+  );
 });
