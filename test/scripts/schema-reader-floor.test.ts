@@ -253,6 +253,7 @@ it("reads the base catalog from the base SQL, not the head's generated catalogs"
       base: sides(baseSql),
       head: sides(addColumn(baseSql, "session_windows", "floor_probe TEXT")),
       changedGuardFiles: [],
+      changedPostgresCatalogFiles: [],
     }),
   ).toEqual([]);
 });

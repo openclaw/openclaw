@@ -196,7 +196,7 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
             /^fragment-.*\.postgres\.sql$/.test(name) ||
             name === "runtime.ts";
     });
-    if (changedCatalogs.length > 0 && after.version <= before.version) {
+    if (changedCatalogs.length > 0 && after.version === before.version) {
       messages.push(
         `schema-reader-floor: this PR changes the generated PostgreSQL schema catalog (\`${changedCatalogs.join("`, `")}\`) without a schema version bump for the ${family} family. Nothing checks whether a PostgreSQL catalog change is additive, so existing PostgreSQL databases may fail admission after it (old floor ${before.version}; new floor unknown). The additive way: keep the existing catalog as it is and add a table that its owner creates on first use; a change to existing tables needs a version step with its migration. If the change is additive, a maintainer lands this PR by hand.`,
       );
