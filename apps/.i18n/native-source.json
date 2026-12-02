@@ -3186,6 +3186,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatSessionSidebarModel.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.1eb5cb3fa091bfaa","source":"Working"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatSessionSidebarModel.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.45144cd5e508fedf","source":"You: %@"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatSessionSidebarModel.swift","kind":"ui-named-argument","surface":"apple","id":"native.apple.a44693e976a74ae8","source":"Pinned"},
+    {"path":"apps/ios/Sources/Design/ChatPeoplePill.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.1046d11236499e78","source":"%lld people viewing"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatTranscriptCache.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.ce58dacfa6a8c3a8","source":"'queued', 'sending', 'awaiting_confirmation'"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatTranscriptCache.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.becc65af91619178","source":"'queued', 'sending', 'awaiting_confirmation', 'failed'"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatTranscriptCache.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.58f41eeef539d8f6","source":"A previous app version could not safely send this message. Review and retry it."},

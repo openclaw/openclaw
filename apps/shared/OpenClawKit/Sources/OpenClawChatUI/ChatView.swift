@@ -699,7 +699,9 @@ extension OpenClawChatView {
         transcript: TranscriptPresentation,
         groups shownGroups: ArraySlice<ChatAssistantRunGroup> = []) -> some View
     {
-        let inputs = self.rowPassInputs
+        let inputs = self.rowPassInputs.with(peers: ChatPeerAuthorship.placements(
+            in: transcript.rows,
+            model: self.viewModel))
         if let introText = visibleEmptyAssistantIntro {
             ChatAssistantIntroCard(
                 text: introText,
@@ -724,8 +726,9 @@ extension OpenClawChatView {
             liveRunID: runs.count == 1 ? runs.first : nil,
             hasLive: self.showsWorkingIndicator || self.hasVisibleStreamingAssistantText,
             search: self.isSearchPresented)
+        let spacing = ChatRowSpacing(cells, peers: inputs.peers)
         ForEach(cells) { cell in
-            let bottom = cell.joinsBelow ? 0 : Layout.messageSpacing / 2
+            let bottom = spacing.bottom(cell)
             let working = cell.id == .live && self.showsWorkingIndicator
             Group {
                 if cell.group.runID != nil {
@@ -740,7 +743,7 @@ extension OpenClawChatView {
                     self.listCellContent(cell, transcript: transcript, inputs: inputs)
                 }
             }
-            .padding(.top, cell.joinsAbove ? 0 : Layout.messageSpacing / 2)
+            .padding(.top, spacing.top(cell))
             // A List clips hit testing at the cell edge. Give the live control the existing bottom margin.
             .padding(.bottom, bottom - (working ? ChatTypingIndicatorBubble.inspectionPadding : 0))
             .background(ChatReadingRowMarker(
@@ -967,6 +970,8 @@ extension OpenClawChatView {
         let actionMessage = msg.presentationBlockIndex == nil ? msg :
             self.viewModel.transcriptMessages.first(where: { $0.id == msg.id }) ?? msg
         let isUser = msg.role.lowercased() == "user"
+        let peer = inputs.peers[msg.presentationID]
+        let isOwn = isUser && peer == nil
         #if os(iOS)
         let isAssistant = msg.role.lowercased() == "assistant"
         #endif
@@ -993,7 +998,7 @@ extension OpenClawChatView {
                 sessionTarget: self.viewModel.currentSessionTarget,
                 sessionGeneration: self.viewModel.sessionGeneration),
             mediaPlaybackAllowed: self.mediaPlaybackAllowed), actionMessage: actionMessage)
-        let row = VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
+        let row = VStack(alignment: isOwn ? .trailing : .leading, spacing: 4) {
             Group {
                 #if os(iOS)
                 // Streaming revisions invalidate the transcript container. Keep completed
@@ -1007,7 +1012,7 @@ extension OpenClawChatView {
                 bubble
                 #endif
             }
-            .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
+            .frame(maxWidth: .infinity, alignment: isOwn ? .trailing : .leading)
             #if os(iOS)
             .environment(\.openClawOpenToolSheet) {
                 self.selectedWork = .calls($0, source: msg.id, runID: msg.workRunID)
@@ -1060,7 +1065,7 @@ extension OpenClawChatView {
             }
             #endif
         }
-        .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
+        .frame(maxWidth: .infinity, alignment: isOwn ? .trailing : .leading)
         .onHover { hovering in
             if hovering {
                 self.hoveredMessageID = msg.id
@@ -1072,7 +1077,7 @@ extension OpenClawChatView {
         // A user bubble carries its own menu. A held agent reply opens the same menu over its
         // opening lines; a reply with no text lifts as it is.
         if isUser {
-            row
+            row.modifier(ChatPeerRow(placement: peer))
         } else if isAssistant {
             row.chatAgentReplyMenu(previewText: ChatMessageVisibleText.visibleText(in: actionMessage)) {
                 ChatDeferredContent { self.messageMenuActions(for: actionMessage) }
