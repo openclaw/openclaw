@@ -1,5 +1,4 @@
 import { createAgentRegistry } from "acpx/agent-registry";
-import type { AcpxNativeAgentId } from "./config-schema.js";
 
 type NativeCliLaunch = {
   argv: readonly string[];
@@ -11,7 +10,7 @@ type NativeCliLaunch = {
 // needs no separate registry runtime, harness helper, or settings file. Presence on PATH
 // selects it, like every other native agent, unless the agent's own registry launch is
 // already installed: an existing standalone runtime keeps its separate sign-in.
-const NATIVE_CLI_LAUNCHES: Partial<Record<AcpxNativeAgentId, NativeCliLaunch>> = {
+const NATIVE_CLI_LAUNCHES: Readonly<Record<string, NativeCliLaunch>> = {
   antigravity: { argv: ["agy", "acp"], signInArgs: ["--login"] },
 };
 
@@ -19,7 +18,7 @@ const NATIVE_CLI_LAUNCHES: Partial<Record<AcpxNativeAgentId, NativeCliLaunch>> =
 export function resolveNativeCliLaunch(
   agentId: string,
 ): { argv: string[]; signInCommand: string[] } | undefined {
-  const launch = NATIVE_CLI_LAUNCHES[agentId as AcpxNativeAgentId];
+  const launch = Object.hasOwn(NATIVE_CLI_LAUNCHES, agentId) ? NATIVE_CLI_LAUNCHES[agentId] : null;
   if (!launch || createAgentRegistry().inspect(agentId)?.launch.kind === "installed") {
     return undefined;
   }
