@@ -56,6 +56,9 @@ const GOOGLE_PLAN_DEFAULT_MODEL = "google/gemini-4-hydrogen";
 const GOOGLE_PLAN_CONNECTIONS_URL = "https://myaccount.google.com/connections";
 const SIGN_IN_NOTE =
   'Sign in with the Google account that has your Google AI Ultra plan, and keep "Use your Google Account to access generative AI capabilities" checked.';
+// Google shows this page, and never redirects, for an account the plan sign-in does not serve.
+const ACCESS_BLOCKED_NOTE =
+  'If Google shows an "Access blocked" page for this app, this Google account is not enabled for the Google AI Ultra plan sign-in yet: close that page and choose "Gemini API key" instead.';
 const PASTE_NOTE =
   "After you select Continue, the browser opens a 127.0.0.1 page that can't load. That is expected: copy that page's full address and paste it here.";
 const PASTE_PROMPT = "Paste the address of the page that can't load";
@@ -399,6 +402,7 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
             `Or finish without pasting: on the computer with the browser, run ssh -L ${port}:127.0.0.1:${port} <this host> before you open the link.`,
           ]
         : []),
+      ACCESS_BLOCKED_NOTE,
     ].join("\n"),
     "Sign in with Google (AI Ultra)",
   );
@@ -455,7 +459,19 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
       server,
       paste: chatPaste
         ? () => chatPaste
-        : (pasteSignal) => handlers.onPrompt({ message: PASTE_PROMPT }, pasteSignal),
+        : async (pasteSignal) => {
+            const input = await handlers.onPrompt({ message: PASTE_PROMPT }, pasteSignal);
+            const page = URL.parse(input.trim().replace(/^["'`]|["'`]$/g, ""));
+            if (
+              page?.hostname === "accounts.google.com" &&
+              page.pathname.startsWith("/signin/oauth/error")
+            ) {
+              throw new ProviderAuthFailure("account_unavailable", {
+                providerDetail: ACCESS_BLOCKED_NOTE,
+              });
+            }
+            return input;
+          },
       expectedState: state,
       signInUrl: url,
       signal,

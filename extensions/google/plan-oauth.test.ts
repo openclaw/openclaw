@@ -365,6 +365,33 @@ describe("Sign in with Google (AI Ultra)", () => {
     server.close(() => closed.resolve());
     await closed.promise;
   });
+
+  const accessBlocked =
+    'If Google shows an "Access blocked" page for this app, this Google account is not enabled for the Google AI Ultra plan sign-in yet: close that page and choose "Gemini API key" instead.';
+
+  it("tells the person what Google's Access blocked page means before they open the link", async () => {
+    const ctx = signInContext(async () => {
+      throw new WizardCancelledError();
+    });
+    const note = vi.spyOn(ctx.prompter, "note");
+
+    await expect(googlePlanAuthMethod.run(ctx)).rejects.toThrow();
+
+    expect(note.mock.calls[0]?.[0]).toContain(accessBlocked);
+  });
+
+  it("ends the sign-in with the Gemini API key step when Google's error page is pasted", async () => {
+    const prompt = vi.fn(
+      async () =>
+        "https://accounts.google.com/signin/oauth/error/v2?authError=ChVhY2Nlc3NfZGVuaWVk&client_id=x",
+    );
+
+    await expect(googlePlanAuthMethod.run(signInContext(prompt))).rejects.toMatchObject({
+      reason: "account_unavailable",
+      message: accessBlocked,
+    });
+    expect(prompt).toHaveBeenCalledOnce();
+  });
 });
 
 describe("signing in again to a Google AI Ultra plan account", () => {
