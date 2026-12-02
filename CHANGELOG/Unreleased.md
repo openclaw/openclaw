@@ -8,7 +8,6 @@
 
 ### Fixes
 
-- Config: an image, video or music generation model in `mediaModels` (for example `google/gemini-nano-banana-2.1` as `mediaModels.image.primary`, a fallback, or a per-agent override) is valid config again. Since 2026.11.13 the chat catalog's "not for chat" rule refused it, so updates stopped with "configuration is invalid". The same model as a chat model is still refused. (#210939)
 - Google: `google/gemini-4-neon` and `google/gemini-4-carbon` run with a Gemini API key again. Since 2026.12.1, a run with only a Gemini API key stopped before the request with "This model route requires a subscription account, but this run requires an API key." With both a Google AI Ultra plan sign-in and a key, OpenClaw still uses the plan and does not move a plan turn to the key unless an explicit auth order allows it.
 - Google: usage reports price Gemini API key requests on `google/gemini-4-neon` ($3 input, $15 output, $0.15 cached input per million tokens) and `google/gemini-4-carbon` ($4, $20, $0.20) at Google's Standard paid-tier rates instead of $0. Google AI Ultra plan requests still cost $0.
 - Models: every config write that moves a configured model to another billing route now writes a "Billing route changed" line to the log, for example an `agents.update` model change that moves an agent from a plan sign-in to a metered API key. Before, only `config.set`, `config.patch` and `config.apply` reported it. Changes that only touch saved credentials or per-agent auth order are still not compared. (#197368)
