@@ -1558,6 +1558,7 @@ private fun GatewaySettingsScreen(
   var pendingSetupResetPlan by remember { mutableStateOf<GatewayConnectPlan?>(null) }
   var pendingForgetStableId by remember { mutableStateOf<String?>(null) }
   var pendingRenameStableId by rememberSaveable { mutableStateOf<String?>(null) }
+  var pendingEditStableId by rememberSaveable { mutableStateOf<String?>(null) }
   val renameScope = rememberCoroutineScope()
   val transport =
     remember(hostInput, tlsInput) {
@@ -1641,6 +1642,143 @@ private fun GatewaySettingsScreen(
             renameScope.launch {
               if (viewModel.renameGateway(entry.stableId, name)) pendingRenameStableId = null else failed = true
               saving = false
+            }
+          },
+        ) { Text(nativeString("Save")) }
+      },
+      containerColor = ClawTheme.colors.surface,
+    )
+  }
+
+  pairedGateways.firstOrNull { it.stableId == pendingEditStableId }?.let { entry ->
+    var hostInput by rememberSaveable(entry.stableId) { mutableStateOf(entry.host.orEmpty()) }
+    var portInput by rememberSaveable(entry.stableId) { mutableStateOf(entry.port?.toString().orEmpty()) }
+    var tlsInput by rememberSaveable(entry.stableId) { mutableStateOf(entry.tls) }
+    var tokenInput by rememberSaveable(entry.stableId) { mutableStateOf("") }
+    var bootstrapTokenInput by rememberSaveable(entry.stableId) { mutableStateOf("") }
+    var passwordInput by rememberSaveable(entry.stableId) { mutableStateOf("") }
+    var validationText by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    val editScope = rememberCoroutineScope()
+    val editTransport =
+      remember(hostInput, tlsInput) {
+        gatewayManualTransportPresentation(hostInput = hostInput, requestedTls = tlsInput)
+      }
+    FoldAwarePrompt(
+      onDismissRequest = { if (!saving) pendingEditStableId = null },
+      title = nativeString("Edit gateway"),
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(entry.address, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ClawTextField(
+              value = hostInput,
+              onValueChange = {
+                hostInput = it
+                validationText = null
+              },
+              placeholder = "",
+              label = nativeString("Host"),
+              modifier = Modifier.weight(1f),
+              enabled = !saving,
+            )
+            ClawTextField(
+              value = portInput,
+              onValueChange = {
+                portInput = it
+                validationText = null
+              },
+              placeholder = "",
+              label = nativeString("Port"),
+              modifier = Modifier.weight(0.62f),
+              enabled = !saving,
+            )
+          }
+          Text(text = nativeString("Connection security"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+          ClawSegmentedControl(
+            options = listOf(false, true),
+            selected = editTransport.effectiveTls,
+            onSelect = { tlsInput = it },
+            enabledOptions = if (editTransport.requiresTls) setOf(true) else setOf(false, true),
+            optionLabel = { if (it) nativeString("Secure (TLS)") else nativeString("Unencrypted") },
+          )
+          editTransport.helperText?.let { helperText ->
+            Text(text = helperText, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+          }
+          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ClawTextField(
+              value = tokenInput,
+              onValueChange = {
+                tokenInput = it
+                validationText = null
+              },
+              placeholder = "",
+              label = nativeString("Token"),
+              modifier = Modifier.weight(1f),
+              secret = true,
+              enabled = !saving,
+            )
+            ClawTextField(
+              value = bootstrapTokenInput,
+              onValueChange = {
+                bootstrapTokenInput = it
+                validationText = null
+              },
+              placeholder = "",
+              label = nativeString("Bootstrap"),
+              modifier = Modifier.weight(1.05f),
+              secret = true,
+              enabled = !saving,
+            )
+          }
+          ClawTextField(
+            value = passwordInput,
+            onValueChange = {
+              passwordInput = it
+              validationText = null
+            },
+            placeholder = "",
+            label = nativeString("Password"),
+            secret = true,
+            enabled = !saving,
+          )
+          Text(
+            text = nativeString("Leave credentials blank to keep the current values."),
+            style = ClawTheme.type.caption,
+            color = ClawTheme.colors.textMuted,
+          )
+          validationText?.let {
+            Text(text = it, style = ClawTheme.type.caption, color = ClawTheme.colors.warning)
+          }
+        }
+      },
+      actions = {
+        TextButton(enabled = !saving, onClick = { pendingEditStableId = null }) { Text(nativeString("Cancel")) }
+        TextButton(
+          enabled = !saving,
+          onClick = {
+            val parsed =
+              composeGatewayManualUrl(hostInput, portInput, editTransport.effectiveTls)
+                ?.let { parseGatewayEndpointResult(it).config }
+            if (parsed == null) {
+              validationText = nativeString("Enter a valid gateway address.")
+            } else {
+              saving = true
+              editScope.launch {
+                viewModel.editGatewayAndReconnect(
+                  oldStableId = entry.stableId,
+                  host = parsed.host,
+                  port = parsed.port,
+                  tls = parsed.tls,
+                  // A pasted full URL carries its own path; a host/port edit keeps the original path.
+                  contextPath = parsed.contextPath.ifEmpty { entry.contextPath },
+                  token = tokenInput.trim(),
+                  bootstrapToken = bootstrapTokenInput.trim(),
+                  password = passwordInput.trim(),
+                )
+                saving = false
+                pendingEditStableId = null
+              }
             }
           },
         ) { Text(nativeString("Save")) }
@@ -1797,6 +1935,7 @@ private fun GatewaySettingsScreen(
               },
           )
           FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = { pendingEditStableId = entry.stableId }) { Text(nativeString("Edit")) }
             TextButton(onClick = { pendingRenameStableId = entry.stableId }) { Text(nativeString("Rename")) }
             TextButton(onClick = { pendingForgetStableId = entry.stableId }) { Text(nativeString("Forget")) }
           }

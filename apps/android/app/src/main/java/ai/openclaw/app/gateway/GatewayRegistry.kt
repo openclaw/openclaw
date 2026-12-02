@@ -104,6 +104,57 @@ class GatewayRegistryStore(
       persist()
     }
 
+  /**
+   * Atomically replaces a gateway's connection config and migrates identity-derived state.
+   * Host/port/contextPath changes alter the stable id, so active + connected ids must follow the
+   * new id while the user's local name and last-connected timestamp are preserved. Returns false
+   * when the old entry is gone or the durable commit fails.
+   */
+  fun replaceConfig(
+    oldStableId: String,
+    newEntry: GatewayRegistryEntry,
+  ): Boolean =
+    synchronized(mutationLock) {
+      if (!mutationsAllowed) return@synchronized false
+      val oldId = oldStableId.trim()
+      val newId = newEntry.stableId.trim()
+      require(newId.isNotEmpty()) { "Gateway stable id cannot be empty" }
+      val existing = _entries.value.firstOrNull { it.stableId == oldId } ?: return@synchronized false
+      val normalized =
+        newEntry.copy(
+          stableId = newId,
+          name = newEntry.name.trim().ifEmpty { newId },
+          // Reconnect/discovery metadata never owns the user's local name.
+          localName = existing.localName,
+          host = newEntry.host?.trim()?.takeIf { it.isNotEmpty() },
+          contextPath = normalizeGatewayContextPath(newEntry.contextPath),
+          lastConnectedAtMs =
+            if (newEntry.lastConnectedAtMs == 0L) {
+              existing.lastConnectedAtMs
+            } else {
+              newEntry.lastConnectedAtMs
+            },
+        )
+      // Drop the old id and any entry already occupying the new id (merge on conflict).
+      val nextEntries =
+        (_entries.value.filterNot { it.stableId == oldId || it.stableId == newId } + normalized).sortedForStorage()
+      val nextActive =
+        (if (_activeStableId.value == oldId) newId else _activeStableId.value)
+          ?.takeIf { id -> nextEntries.any { it.stableId == id } }
+      val nextConnected =
+        _connectedStableIds.value
+          .map { if (it == oldId) newId else it }
+          .distinct()
+      if (!prefs.putStringSynchronously(STORAGE_KEY, encodedRegistry(nextEntries, nextActive, nextConnected))) {
+        return@synchronized false
+      }
+      // Publish only after the durable commit.
+      _entries.value = nextEntries
+      _activeStableId.value = nextActive
+      _connectedStableIds.value = nextConnected
+      true
+    }
+
   fun rename(
     stableId: String,
     name: String,
