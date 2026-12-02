@@ -940,6 +940,14 @@ recovery, or an actionable failure. Lost ownership, named data risk, and
 unverifiable runtime identity still keep the Gateway stopped. The helper that starts the update must contain this
 change; staging a newer candidate cannot repair an older helper.
 
+If an explicit update timeout stops the migrated finalizer, the managed helper
+uses the same interrupted recovery path as it does when the waiting updater or
+worker exits unexpectedly. It waits within the recovery budget for the worker
+to release its lease, then restores and verifies the appropriate installation.
+When authenticated health is required, HTTP readiness alone cannot establish
+recovery: the health RPC must verify the expected version and recorded build.
+A named risk to data still prevents automatic recovery.
+
 During overlapping Gateway restarts, config recovery reads health facts through
 the same isolated read-only transaction used for startup plugin metadata while
 the previous database owner is verified alive. It avoids copying unrelated

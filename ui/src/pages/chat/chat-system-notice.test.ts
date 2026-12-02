@@ -68,7 +68,7 @@ it.each([
   const items = projectChatSystemNotice(
     { kind: "message", key: "message", message: { role: "user", content: "Retained request" } },
     undefined,
-    { status: "cancelled", key: "notice", timestamp: 1000, endCause },
+    { status: "cancelled", key: "notice", timestamp: 1000, endCause, canResend: true },
   );
   expect(items.filter((item) => item.kind === "notice")).toEqual([
     { kind: "notice", key: "notice", timestamp: 1000, text },

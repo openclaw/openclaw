@@ -911,6 +911,8 @@ export interface Model<TApi extends Api = Api> {
         : never;
   /** Provider-documented media input limits used by attachment preprocessing. */
   mediaInput?: ModelDataMediaInputConfig;
+  /** Image accounting selected by the provider for the resolved request route. */
+  imageTokenProfile?: "openai-astra-patches";
 }
 
 export interface ImagesModel<TApi extends ImagesApi = ImagesApi> extends Omit<
