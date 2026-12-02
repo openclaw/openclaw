@@ -584,6 +584,12 @@ it
         await expectFile(mirrorWorkspaceDir, `${protectedDirectory}/host-only.txt`, "private\n");
       }
 
+      await writeFile(mirrorWorkspaceDir, "config.json", "host config");
+      await expect(
+        exec(mirrorBackend, "ln -sf mirror-seed.txt config.json && test -L config.json"),
+      ).rejects.toThrow('OpenShell mirror conflict at "config.json"');
+      await expectFile(mirrorWorkspaceDir, "config.json", "host config");
+
       const mirrorBridge = createBridge(mirrorBackend, mirrorWorkspaceDir);
       await mirrorBridge.writeFile({
         filePath: "nested/mirror-note.txt",

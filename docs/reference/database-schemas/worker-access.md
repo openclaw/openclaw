@@ -50,16 +50,7 @@ recorders remain non-enumerable symbol properties, consumed before serialization
 
 ## Rules for code changes
 
-Shared-state read producers hand over commands that remain unchanged until completion.
-Fresh selectors and registry-owned immutable topology need no transport copy or
-immutability scan. A producer borrowing mutable arrays, records, or configuration
-captures them before handing the command to the reader; native worker messaging
-still serializes the command. Capture before lazy snapshot preparation can yield.
-
-- Kysely for ordinary SQLite; raw SQL only for schema, migrations, bootstrap, justified primitives. Write transactions synchronous: plan async work first, reread authoritative rows, then write; no Promise or `await` in transaction callbacks.
-- Database access: worker threads (read-only worker scope, SQLite writer broker), never Gateway main thread; main thread only awaits results and installs published facts. Exceptions: boot admission, migrations, Doctor/CLI one-shots, lock primitives. Existing main-thread access = legacy: never add more; migrate what you touch.
-- SQLite format/schema/integrity/index/table checks: once per physical DB per process load, shared across workers/handles; never add repeats, remove when touched. Clean-close seals skip startup validation; Doctor/explicit verification keep checks. [Lifecycle](/reference/database-schemas/integrity-and-recovery#integrity-checks).
-- Gateway owns every DB/state; writer receipts invalidate caches, uncovered reads stay direct. No foreign-commit probes; remove when touched. Outside writers use Gateway or exclusive offline custody. Keep live authority/snapshots; [contract](/reference/database-schemas/integrity-and-recovery#gateway-database-ownership).
+See [Database code change rules](/reference/database-schemas/code-change-rules).
 
 Agent schema admission promotes the existing publication owner when another
 worker checks the same physical database. Concurrent session creation and patch
@@ -108,7 +99,11 @@ projection and decodes its fingerprint bytes once for receipt and acknowledgemen
 Checkpoint bytes, rollback journals, and persistence timing are unchanged.
 
 Idle session reclamation workers retain their admitted connection, not completed
-deletion plans or the caller's async context. Retirement callbacks capture only
+deletion plans or the caller's async context. The process retains at most four
+ordinary reclamation workers, reusing recently visited databases. Before admitting
+another database, it joins the least recently used worker's native cleanup;
+failed cleanup retains ownership and its capacity slot for retry.
+Retirement callbacks capture only
 the worker's registry key. Request handlers release completed replies before
 waiting for the next message, including buffered admission replies. Lazy plugin
 capture imports reuse the shared detached maintenance context rather than

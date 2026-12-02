@@ -139,6 +139,7 @@ export function projectChatTranscript(
         : undefined,
     showToolCalls: props.showToolCalls,
     persistCommentary: props.persistCommentary,
+    revealedMessageKeys: props.replyMessageAccess?.revealedMessageKeys,
     runWorking: Boolean(props.runWorking),
     runFinalizing: props.runFinalizing,
     runActive: Boolean(props.runActive),
@@ -149,6 +150,7 @@ export function projectChatTranscript(
     replyLocalPerson: localParticipantIdentityKey(props.userId),
     searchOpen: search.open,
     searchQuery: search.query,
+    skillCommands: searchFiltering ? props.skillCommands : undefined,
     messageRecovery: searchFiltering
       ? {
           messages: expandedAssistantMessages,
@@ -180,6 +182,7 @@ export function projectChatTranscript(
     activeRunIds: activeSession?.hasActiveRun ? activeSession.activeRunIds : undefined,
     runWorking: Boolean(props.runWorking),
     searchActive: searchFiltering,
+    showToolCalls: props.showToolCalls,
     bubbleMode: props.chatBubbleMode === true,
     session: props.transcriptMetadata ?? activeSession,
   };
@@ -227,7 +230,12 @@ export function projectChatTranscript(
   );
   const replyNavigationId = props.replyMessageAccess?.navigationId;
   if (replyNavigationId) {
-    expandReplyTargetWork(transcriptItems, expandedToolCards, replyNavigationId);
+    expandReplyTargetWork(
+      transcriptItems,
+      expandedToolCards,
+      replyNavigationId,
+      props.replyMessageAccess?.revealedMessageKeys,
+    );
   }
   const readerExpandedWork = state.readerExpandedWork?.keys;
   const isWorkExpanded = (key: string) =>
@@ -247,6 +255,10 @@ export function projectChatTranscript(
     expandedToolCards.get(id);
   const toggleToolCardExpanded = (id: string, expanded?: boolean) =>
     toggleExpansionState(expandedToolCards, id, expanded);
+  const showingSearchResults = searchFiltering && !props.loading;
+  // A retained stream can be highlighted, but it isn't a saved history row to return to.
+  const noSearchHistoryRows =
+    showingSearchResults && transcriptItems.every((item) => item.kind === "stream-run");
   const hasTypingActors = (props.typingActors?.length ?? 0) > 0;
   // An empty page is not an empty conversation. Keep the transcript mounted
   // while older history exists so the reader can request the next page.
@@ -498,6 +510,44 @@ export function projectChatTranscript(
     props.queuedMessageAction?.onDiscard,
     props.replyMessageAccess?.navigationId ?? "",
   ]);
+  transcript.entryAnimations.project(chatItems);
+  transcript.syncMessageRows(messageRowKeysById, transcriptMessageKeys, {
+    messages: props.messages,
+    showToolCalls: props.showToolCalls,
+    search: search.open ? { query: search.query.trim(), empty: noSearchHistoryRows } : null,
+  });
+  const contentRows: PlacedContentRow[] = [];
+  const appendContent = (key: string, content: NativeTranscriptView, after?: string | null) =>
+    contentRows.push({
+      kind: "content",
+      key,
+      content: new GuardedTranscriptItem([content], content),
+      after,
+    });
+  for (const { afterMessageId, content } of realtimeConversation.blocks()) {
+    appendContent(
+      afterMessageId === undefined ? "realtime-talk" : `realtime-talk:${afterMessageId ?? ""}`,
+      content,
+      afterMessageId ? messageRowKeysById.get(afterMessageId) : afterMessageId,
+    );
+  }
+  if (subagents.wait && !subagents.placedWait && !searchFiltering) {
+    appendContent("waiting-subagents", {
+      kind: "wait",
+      sessionKey: props.sessionKey,
+      wait: subagents.wait,
+      options: streamGroupOptions,
+    });
+  }
+  if (props.typingActors?.length) {
+    appendContent("presence:typing", {
+      kind: "typing",
+      actors: props.typingActors,
+      avatarPlacement,
+      overflow: props.typingOverflow,
+    });
+  }
+  const transcriptRows = projectTranscriptRows(rows, contentRows, !searchFiltering);
   const renderDependencies = createTranscriptRenderDependencies(
     state.transcriptRenderDependencies,
     (item) => {
@@ -595,40 +645,6 @@ export function projectChatTranscript(
     }
     return undefined;
   });
-  transcript.entryAnimations.project(chatItems);
-  transcript.syncMessageRows(messageRowKeysById, transcriptMessageKeys);
-  const contentRows: PlacedContentRow[] = [];
-  const appendContent = (key: string, content: NativeTranscriptView, after?: string | null) =>
-    contentRows.push({
-      kind: "content",
-      key,
-      content: new GuardedTranscriptItem([content], content),
-      after,
-    });
-  for (const { afterMessageId, content } of realtimeConversation.blocks()) {
-    appendContent(
-      afterMessageId === undefined ? "realtime-talk" : `realtime-talk:${afterMessageId ?? ""}`,
-      content,
-      afterMessageId ? messageRowKeysById.get(afterMessageId) : afterMessageId,
-    );
-  }
-  if (subagents.wait && !subagents.placedWait && !searchFiltering) {
-    appendContent("waiting-subagents", {
-      kind: "wait",
-      sessionKey: props.sessionKey,
-      wait: subagents.wait,
-      options: streamGroupOptions,
-    });
-  }
-  if (props.typingActors?.length) {
-    appendContent("presence:typing", {
-      kind: "typing",
-      actors: props.typingActors,
-      avatarPlacement,
-      overflow: props.typingOverflow,
-    });
-  }
-  const transcriptRows = projectTranscriptRows(rows, contentRows);
   state.transcriptRenderContext.threadMediaMessages = snapshot.threadMediaMessages;
   state.transcriptRenderContext.onSetReply = props.onSetReply;
   state.transcriptRenderContext.onOpenReply = (replyToId) => {
@@ -689,6 +705,7 @@ export function projectChatTranscript(
               : message,
         },
     isEmpty,
+    noSearchMatches: showingSearchResults && transcriptItems.length === 0,
     isLoading,
     showLoadingSkeleton,
     searchOpen: search.open,

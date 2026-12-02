@@ -20,7 +20,7 @@ type ReaderOptions = {
   blockedStorage?: boolean;
   messages?: unknown[];
 };
-function openReader(options: ReaderOptions = {}) {
+function openReader(options: ReaderOptions) {
   const basePath = options.basePath ?? "/control";
   const dom = new JSDOM(
     renderPublicSessionDocument({

@@ -245,6 +245,9 @@ export async function prepareModelsListResult({
         get refreshFailed() {
           return snapshot.refreshFailed;
         },
+        get refreshFailures() {
+          return snapshot.refreshFailures;
+        },
       },
       // A complete catalog and its synthetic-auth probes cross the worker boundary together.
       preparedSyntheticAuthComplete: publishedOwner
@@ -400,7 +403,6 @@ export async function prepareModelsListResult({
       decisions: ReturnType<typeof createModelCatalogDecisions>,
       modelCatalog: ModelCatalogEntry[],
     ) => {
-      const projectionSnapshot = decisions.snapshot;
       const accountCatalog = preparedProjectionOwner?.accountCatalog;
       const includeDetails = params.params.includeDetails;
       const preserveUnknownAvailability = view === "provider-config" || includeDetails;
@@ -512,7 +514,7 @@ export async function prepareModelsListResult({
           config: cfg,
           agentId,
           pluginRegistry: preparedPluginRegistry,
-          snapshot: projectionSnapshot,
+          snapshot: decisions.snapshot,
           entry,
           evaluation,
           runtimeId,
@@ -548,7 +550,7 @@ export async function prepareModelsListResult({
             : projectModelCatalogAccessPrograms({
                 config: cfg,
                 agentId,
-                snapshot: projectionSnapshot,
+                snapshot: decisions.snapshot,
                 entry,
                 evaluation,
                 runtimeId,
@@ -632,7 +634,9 @@ export async function prepareModelsListResult({
         cfg,
         isCurrent: () => isCurrent() && projector.isCurrent(),
         metadataSnapshot,
-        catalog,
+        // The all view projects exactly its input rows. Scope expensive per-row auth and
+        // runtime preparation here while retaining the complete catalog for policy and diagnostics.
+        catalog: view === "all" && providerFilter ? catalog.filter(matchesProvider) : catalog,
         defaultProvider: DEFAULT_PROVIDER,
         defaultModel,
         agentId,

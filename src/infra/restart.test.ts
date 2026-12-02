@@ -6,12 +6,13 @@ import {
 } from "../process/gateway-work-admission.js";
 import { captureFullEnv, withEnv } from "../test-utils/env.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
+import { hasPendingGatewayRestart } from "./restart-pending.js";
 
 const spawnSyncMock = vi.hoisted(() => vi.fn());
 const spawnMock = vi.hoisted(() => vi.fn());
 
 const launchdArgs = ["/usr/bin/node", "/state/git-install/openclaw-launcher.mjs", "gateway"];
-function launchdPrint(args = launchdArgs) {
+function launchdPrint(args = launchdArgs, ...environment: string[]) {
   const uid = typeof process.getuid === "function" ? process.getuid() : 501;
   return {
     status: 0,
@@ -20,6 +21,11 @@ function launchdPrint(args = launchdArgs) {
       `\tprogram = ${args[0]}`,
       "\targuments = {",
       ...args.map((arg) => `\t\t${arg}`),
+      "\t}",
+      "\tenvironment = {",
+      "\t\tXPC_SERVICE_NAME => ai.openclaw.gateway",
+      "\t\tOSLogRateLimit => 64",
+      ...environment,
       "\t}",
       "}",
     ].join("\n"),
@@ -46,7 +52,6 @@ vi.mock("../config/paths.js", () => ({
 
 const {
   consumeGatewayRestartAuthorization,
-  hasPendingGatewayRestart,
   normalizeGatewayRestartDelayMs,
   requestGatewayRestartWithSignalAdmission,
   resetGatewayRestartStateForInProcessRestart,
@@ -109,22 +114,39 @@ it.each([0, 37])("handles launchctl bootstrap status %s", (bootstrapStatus) => {
   );
 });
 
-it.each(["matching", "staged"] as const)(
+it.each(["matching", "staged arguments", "staged inline environment", "duplicate key"] as const)(
   "uses the %s launchd definition for a Gateway's own restart",
   (definition) => {
     mockProcessPlatform("darwin");
+    const notes = '{\n\t"group": {\n\t\t"enabled": true\n\t}\n\n}\n';
+    const mapping = "mapping = {\n\t\tCOLOR => blue\n}";
     withEnv(
       { VITEST: undefined, NODE_ENV: undefined, HOME: "/Users/test", OPENCLAW_PROFILE: "default" },
       () => {
         spawnSyncMock.mockImplementation((command: string, args: string[]) => {
           if (command === "/usr/bin/plutil") {
-            return { status: 0, stdout: JSON.stringify({ ProgramArguments: launchdArgs }) };
+            return {
+              status: 0,
+              stdout: JSON.stringify({
+                ProgramArguments: launchdArgs,
+                EnvironmentVariables: {
+                  NOTES: notes,
+                  MAPPING: mapping,
+                  OPENCLAW_GATEWAY_PORT:
+                    definition === "staged inline environment" ? "18882" : "18881",
+                },
+              }),
+            };
           }
           if (command === "launchctl" && args[0] === "print") {
             return launchdPrint(
-              definition === "staged"
+              definition === "staged arguments"
                 ? ["/usr/bin/node", "/checkout/dist/index.js", "gateway"]
                 : launchdArgs,
+              "\t\tOPENCLAW_GATEWAY_PORT => 18881",
+              ...(definition === "duplicate key" ? ["\t\tOPENCLAW_GATEWAY_PORT => 18881"] : []),
+              `\t\tNOTES => ${notes}`,
+              `\t\tMAPPING => ${mapping}`,
             );
           }
           return { status: 0, stdout: "" };
@@ -135,7 +157,7 @@ it.each(["matching", "staged"] as const)(
         const kickstarts = spawnSyncMock.mock.calls.filter(
           ([command, args]) => command === "launchctl" && args[0] === "kickstart",
         );
-        if (definition === "staged") {
+        if (definition === "staged arguments" || definition === "staged inline environment") {
           expect(kickstarts).toEqual([]);
           expect(spawnMock).toHaveBeenCalledWith(
             "/bin/sh",

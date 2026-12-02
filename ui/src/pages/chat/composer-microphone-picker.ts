@@ -34,6 +34,8 @@ function voiceApiKeyProviders({ realtime, transcription }: TalkCatalogResult, sp
 
 export type ComposerTalkCapabilityStatus = "checking" | "ready" | "unavailable" | "unknown";
 
+type SplitTalkMissing = "transcription" | "speech" | "both";
+
 export type MicrophonePickerProps = {
   devices: RealtimeTalkInputDevice[];
   loading: boolean;
@@ -41,14 +43,13 @@ export type MicrophonePickerProps = {
   selectedDeviceId: string;
   voiceActive: boolean;
   issue: RealtimeTalkDeviceIssue | null;
-  holdToDictate?: boolean;
   showRealtimeCapability?: boolean;
   realtimeStatus: ComposerTalkCapabilityStatus;
   dictationStatus: ComposerTalkCapabilityStatus;
+  splitTalkMissing?: SplitTalkMissing;
   onOpen: () => void;
   onClose: () => void;
   onSelect: (deviceId: string) => void;
-  onHoldToDictateChange?: (enabled: boolean) => void;
   onOpenTalkSettings?: () => void;
   onOpenDictationSettings?: () => void;
   apiKeyProviders?: VoiceApiKeyProviders;
@@ -73,8 +74,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
   realtimeStatus: ComposerTalkCapabilityStatus = "unknown";
   dictationStatus: ComposerTalkCapabilityStatus = "unknown";
   apiKeyProviders: VoiceApiKeyProviders = {};
-  /** Tapping Talk without its key explains why instead of opening the picker. */
-  talkApiKeyNotice = false;
+  splitTalkMissing: SplitTalkMissing | undefined;
   // Terminal login changes credentials without replacing the Gateway connection.
   private readonly refreshOnFocus = (): void => void this.loadCatalog();
 
@@ -110,7 +110,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.realtimeStatus = canRead ? "unknown" : "unavailable";
     this.dictationStatus = canRead || canDictate ? "unknown" : "unavailable";
     this.apiKeyProviders = {};
-    this.talkApiKeyNotice = false;
+    this.splitTalkMissing = undefined;
     if (!client || !catalogConnected) {
       return;
     }
@@ -136,13 +136,6 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.open = false;
     this.dispatchEvent(new Event("change"));
   };
-
-  setTalkApiKeyNotice(open: boolean): void {
-    if (this.talkApiKeyNotice !== open) {
-      this.talkApiKeyNotice = open;
-      this.dispatchEvent(new Event("change"));
-    }
-  }
 
   /** Drops the devicechange subscription so a closed picker stops refreshing. */
   release(): void {
@@ -214,6 +207,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
         return;
       }
       if (talk?.realtime?.mode !== "stt-tts") {
+        this.splitTalkMissing = undefined;
         this.realtimeStatus = catalog.realtime?.ready === true ? "ready" : "unavailable";
         return;
       }
@@ -243,8 +237,15 @@ export class ComposerMicrophoneOwner extends EventTarget {
             speechProvider,
           );
         }
-        this.realtimeStatus =
-          this.dictationStatus === "ready" && speechReady ? "ready" : "unavailable";
+        const transcriptionReady = this.dictationStatus === "ready";
+        this.splitTalkMissing = transcriptionReady
+          ? speechReady
+            ? undefined
+            : "speech"
+          : speechReady
+            ? "transcription"
+            : "both";
+        this.realtimeStatus = this.splitTalkMissing ? "unavailable" : "ready";
       }
     } catch {
       if (request === this.catalogRequest) {
@@ -252,7 +253,6 @@ export class ComposerMicrophoneOwner extends EventTarget {
       }
     } finally {
       if (request === this.catalogRequest) {
-        this.talkApiKeyNotice &&= Boolean(this.apiKeyProviders.talk ?? this.apiKeyProviders.speech);
         this.dispatchEvent(new Event("change"));
       }
     }

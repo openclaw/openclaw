@@ -198,6 +198,34 @@ function normalizeCliMessageToolPolicyHash(value: string | undefined): string | 
     : hash;
 }
 
+export function resolveCliSessionAuthMismatch(params: {
+  binding?: CliSessionBinding;
+  authProfileId?: string;
+  authEpoch?: string;
+  authEpochVersion: number;
+}): "auth-profile" | "auth-epoch" | undefined {
+  const { binding } = params;
+  const currentAuthProfileId = normalizeOptionalString(params.authProfileId);
+  const currentAuthEpoch = normalizeOptionalString(params.authEpoch);
+  const storedAuthProfileId = normalizeOptionalString(binding?.authProfileId);
+  const storedAuthEpoch = normalizeOptionalString(binding?.authEpoch);
+  const hasMatchingVersionedAuthEpoch =
+    binding?.authEpochVersion === params.authEpochVersion &&
+    storedAuthEpoch !== undefined &&
+    currentAuthEpoch !== undefined &&
+    storedAuthEpoch === currentAuthEpoch;
+  if (storedAuthProfileId !== currentAuthProfileId && !hasMatchingVersionedAuthEpoch) {
+    return "auth-profile";
+  }
+  if (
+    binding?.authEpochVersion === params.authEpochVersion &&
+    storedAuthEpoch !== currentAuthEpoch
+  ) {
+    return "auth-epoch";
+  }
+  return undefined;
+}
+
 export function resolveCliSessionReuse(params: {
   binding?: CliSessionBinding;
   authProfileId?: string;
@@ -218,8 +246,10 @@ export function resolveCliSessionReuse(params: {
   if (binding?.forceReuse === true) {
     return { mode: "reuse" as const, sessionId };
   }
-  const currentAuthProfileId = normalizeOptionalString(params.authProfileId);
-  const currentAuthEpoch = normalizeOptionalString(params.authEpoch);
+  const authMismatch = resolveCliSessionAuthMismatch(params);
+  if (authMismatch) {
+    return { mode: "invalidate" as const, invalidatedReason: authMismatch };
+  }
   const currentExtraSystemPromptHash = normalizeOptionalString(params.extraSystemPromptHash);
   const currentMessageToolPolicyHash = normalizeCliMessageToolPolicyHash(
     params.messageToolPolicyHash,
@@ -228,22 +258,6 @@ export function resolveCliSessionReuse(params: {
   const currentCwdHash = normalizeOptionalString(params.cwdHash);
   const currentMcpConfigHash = normalizeOptionalString(params.mcpConfigHash);
   const currentMcpResumeHash = normalizeOptionalString(params.mcpResumeHash);
-  const storedAuthProfileId = normalizeOptionalString(binding?.authProfileId);
-  const storedAuthEpoch = normalizeOptionalString(binding?.authEpoch);
-  const hasMatchingVersionedAuthEpoch =
-    binding?.authEpochVersion === params.authEpochVersion &&
-    storedAuthEpoch !== undefined &&
-    currentAuthEpoch !== undefined &&
-    storedAuthEpoch === currentAuthEpoch;
-  if (storedAuthProfileId !== currentAuthProfileId && !hasMatchingVersionedAuthEpoch) {
-    return { mode: "invalidate" as const, invalidatedReason: "auth-profile" as const };
-  }
-  if (
-    binding?.authEpochVersion === params.authEpochVersion &&
-    storedAuthEpoch !== currentAuthEpoch
-  ) {
-    return { mode: "invalidate" as const, invalidatedReason: "auth-epoch" as const };
-  }
   const storedMessageToolPolicyHash = normalizeCliMessageToolPolicyHash(
     binding?.messageToolPolicyHash,
   );
