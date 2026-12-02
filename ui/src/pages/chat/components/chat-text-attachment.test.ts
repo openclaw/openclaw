@@ -387,7 +387,6 @@ it.each([
 type RejectedAttachment = {
   failure: "metadata" | "advertised" | "streamed" | "bytes" | "unavailable" | "timeout";
   content?: Partial<Extract<SidebarContent, { kind: "attachment" }>>;
-  limit?: number;
   bytes?: Uint8Array<ArrayBuffer>;
 };
 
@@ -405,7 +404,8 @@ it.each<RejectedAttachment>([
   { failure: "timeout" },
 ])(
   "preserves the download fallback for $failure: $content $bytes",
-  async ({ failure, content, limit = 256 * 1024, bytes }) => {
+  async ({ failure, content, bytes }) => {
+    const limit = 256 * 1024;
     const fetchMock = vi.fn<typeof fetch>();
     const cancel = vi.fn();
     if (failure === "advertised" || failure === "streamed") {

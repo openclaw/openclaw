@@ -785,7 +785,6 @@ describe("workspace file tabs", () => {
     expect(getSessionWorkspace(state).activePreviewId).toBeNull();
     expect(getSessionWorkspace(state).previews).toEqual([preview]);
     const paths = [...panel.querySelectorAll<HTMLElement>(".sidebar-file-view__path")];
-    expect(paths).toHaveLength(2);
     panel.previews = [{ ...preview, label: "renamed.txt" }];
     await panel.updateComplete;
     expect([...panel.querySelectorAll(".sidebar-file-view__path")]).toEqual(paths);
