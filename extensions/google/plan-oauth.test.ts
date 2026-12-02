@@ -161,6 +161,8 @@ describe("Sign in with Google (AI Ultra)", () => {
             notes.push(message);
           },
           progress: () => ({ update: () => {}, stop: () => {} }),
+          text: async () =>
+            `"${authorizeUrl?.searchParams.get("redirect_uri")}?code=auth-code&state=${authorizeUrl?.searchParams.get("state")}"`,
         },
         existingProfiles: [],
         oauth: {
@@ -258,6 +260,18 @@ describe("Sign in with Google (AI Ultra)", () => {
       prompter: {
         note: async () => {},
         progress: () => ({ update: () => {}, stop: () => {} }),
+        // Like the real prompt: an address its validator refuses never returns.
+        text: async (params: {
+          validate?: (value: string) => string | undefined;
+          signal?: AbortSignal;
+        }) => {
+          const value = await onPrompt(authorizeUrl!, params.signal);
+          const problem = params.validate?.(value);
+          if (problem) {
+            throw new Error(`The prompt stays open: ${problem}`);
+          }
+          return value;
+        },
       },
       existingProfiles: [],
       oauth: {

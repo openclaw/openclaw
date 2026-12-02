@@ -460,12 +460,32 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
       paste: chatPaste
         ? () => chatPaste
         : async (pasteSignal) => {
-            const input = await handlers.onPrompt({ message: PASTE_PROMPT }, pasteSignal);
-            const page = URL.parse(input.trim().replace(/^["'`]|["'`]$/g, ""));
-            if (
-              page?.hostname === "accounts.google.com" &&
-              page.pathname.startsWith("/signin/oauth/error")
-            ) {
+            // Google's "Access blocked" page never redirects. Its address has no code, so the
+            // prompt accepts it here and the sign-in ends with the API-key step instead.
+            const accessBlocked = (value: string) => {
+              const page = URL.parse(value.trim().replace(/^["'`]|["'`]$/g, ""));
+              return (
+                page?.hostname === "accounts.google.com" &&
+                page.pathname.startsWith("/signin/oauth/error")
+              );
+            };
+            const input = await ctx.prompter.text({
+              message: PASTE_PROMPT,
+              placeholder: `${redirectUri}?code=...&state=...`,
+              signal: pasteSignal,
+              validate: (value) => {
+                if (accessBlocked(value)) {
+                  return undefined;
+                }
+                try {
+                  parseOAuthAuthorizationInput(value, { state, signInUrl: url });
+                  return undefined;
+                } catch (error) {
+                  return error instanceof Error ? error.message : String(error);
+                }
+              },
+            });
+            if (accessBlocked(input)) {
               // Restart recovery: starting again offers the "Gemini API key" choice the sentence names.
               throw new ProviderAuthFailure("grant_rejected", {
                 providerDetail: ACCESS_BLOCKED_NOTE,
