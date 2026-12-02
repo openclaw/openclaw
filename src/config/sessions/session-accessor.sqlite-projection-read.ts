@@ -1,6 +1,7 @@
 import { sql, type InferResult, type RawBuilder } from "kysely";
+import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import type { TranscriptDisplayPosition } from "../../chat/transcript-display-position.js";
-import { jsonArrayElements } from "../../infra/database-engine/json-values.js";
+import { jsonArrayElements, jsonPathValue } from "../../infra/database-engine/json-values.js";
 import {
   createSqliteQueryCache,
   executeSqliteQuerySync,
@@ -41,6 +42,7 @@ import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js"
 import {
   readTranscriptPayload,
   transcriptEventDependencyNavigationSql,
+  transcriptEventResetNavigationSql,
   transcriptPredicateSql,
   type TranscriptPayloadRecord,
 } from "./transcript-payload.js";
@@ -187,7 +189,30 @@ export function selectActiveTranscriptMetadataRows(database: Pick<TranscriptRead
 }
 
 /** Reset navigation omits placement data; the active-facts owner (else its bodiless projection) supplies it. */
-export function selectResetPlacementFactsSql(database: Pick<TranscriptReadDatabase, "db">) {
+export function selectResetPlacementFactsSql(
+  database: Pick<TranscriptReadDatabase, "db">,
+  sessionId: string,
+) {
+  // Sessions without a placement marker read reset navigation alone, as before placement.
+  const marker = getActiveTranscriptKysely(database)
+    .selectFrom("transcript_event_identities as identity")
+    .innerJoin("transcript_events as event", (join) =>
+      join
+        .onRef("event.session_id", "=", "identity.session_id")
+        .onRef("event.seq", "=", "identity.seq"),
+    )
+    .select("identity.seq")
+    .where("identity.session_id", "=", sessionId)
+    .where("identity.event_type", "=", "custom")
+    .where(
+      jsonPathValue(
+        database.db,
+        transcriptEventResetNavigationSql(database.db, "event"),
+        sql.lit("$.customType"),
+      ),
+      "=",
+      BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+    );
   const facts = getActiveTranscriptKysely(database)
     .selectFrom("session_transcript_active_event_facts as facts")
     .select("facts.dependency_navigation_json")
@@ -207,8 +232,8 @@ export function selectResetPlacementFactsSql(database: Pick<TranscriptReadDataba
   // Placement lives on custom rows and on results kept out of context (or not yet classified).
   return /* kysely-allow-raw: facts row first, else the same bodiless projection the facts owner stores. */ sql<
     string | null
-  >`CASE WHEN ${type} = 'custom'
-      OR (${type} = 'message' AND ${transcriptPredicateSql(database.db, "message_role")} = 'assistant' AND coalesce((${eligible}), 0) = 0)
+  >`CASE WHEN EXISTS ${marker} AND (${type} = 'custom'
+      OR (${type} = 'message' AND ${transcriptPredicateSql(database.db, "message_role")} = 'assistant' AND coalesce((${eligible}), 0) = 0))
     THEN coalesce((${facts}), ${fallback}) END`;
 }
 

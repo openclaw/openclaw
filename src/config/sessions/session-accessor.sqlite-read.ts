@@ -1,12 +1,10 @@
 import { createHash } from "node:crypto";
 import { parseDateFirstTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { sql } from "kysely";
 import {
   BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
   isPendingBackgroundResultMessage,
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
-import { jsonPathValue } from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -338,32 +336,6 @@ function readTranscriptEventsFromDatabase<T>(
   options: TranscriptEventReadOptions = {},
 ): T {
   return readHotSessionTranscriptSnapshot(database, sessionId, "events", () => {
-    // Sessions without a placement marker read reset navigation alone, as before placement.
-    const placement =
-      options.projection === "reset-boundary" &&
-      executeSqliteQueryTakeFirstSync(
-        database.db,
-        getSessionKysely(database.db)
-          .selectFrom("transcript_event_identities as identity")
-          .innerJoin("transcript_events as event", (join) =>
-            join
-              .onRef("event.session_id", "=", "identity.session_id")
-              .onRef("event.seq", "=", "identity.seq"),
-          )
-          .select("identity.seq")
-          .where("identity.session_id", "=", sessionId)
-          .where("identity.event_type", "=", "custom")
-          .where(
-            jsonPathValue(
-              database.db,
-              transcriptEventResetNavigationSql(database.db, "event"),
-              sql.lit("$.customType"),
-            ),
-            "=",
-            BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
-          )
-          .limit(1),
-      ) !== undefined;
     const rows = iterateSqliteQuerySync(
       database.db,
       prepareTranscriptEventReadQuery(database, sessionId, options)
@@ -372,8 +344,8 @@ function readTranscriptEventsFromDatabase<T>(
             ? transcriptEventResetNavigationSql(database.db).as("event_json")
             : transcriptEventJsonSql(database.db).as("event_json"),
         ])
-        .$if(placement, (query) =>
-          query.select(selectResetPlacementFactsSql(database).as("placement_json")),
+        .$if(options.projection === "reset-boundary", (query) =>
+          query.select(selectResetPlacementFactsSql(database, sessionId).as("placement_json")),
         )
         .orderBy("seq", "asc"),
     );
