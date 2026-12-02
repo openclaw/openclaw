@@ -108,7 +108,13 @@ export type InviteReport = {
   resolution?: "approved" | "denied" | "expired";
   resolved_at?: number;
   /** Owner-selected local profile; never part of a signed cap or Discovery publication. */
-  existingProfile?: { id: string; displayName: string | null; fallbackReason?: string };
+  existingProfile?: {
+    id: string;
+    displayName: string | null;
+    fallbackReason?: string;
+    /** The Gateway created this unlinked profile for the invite. */
+    placeholder?: true;
+  };
 };
 
 /** Refuses recovery if an awaited lookup belongs to a root or binding that has since changed. */
