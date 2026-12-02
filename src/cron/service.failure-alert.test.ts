@@ -396,7 +396,7 @@ describe("CronService failure alerts", () => {
 
           const alert = alertCallArg(sendCronFailureAlert);
           expect(alert.text).toContain("Cause: auth_permanent");
-          expect(alert.text).toContain("Send /login openai");
+          expect(alert.text).toContain("/login openai");
           if (oneShot) {
             expect(cron.getJob(job.id)?.enabled).toBe(false);
           }

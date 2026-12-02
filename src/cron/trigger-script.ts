@@ -298,7 +298,8 @@ async function prepareTriggerRuntime(
               operationalRunInstance: admitted.operationalRunInstance,
               messageActionTurnCapability,
               abortSignal: signal,
-              // No conversation collects a backgrounded command, so exec waits for its result.
+              // A short yieldMs still waits: no later turn collects that handle.
+              // With the process tool, explicit background requests stay detached on supported hosts.
               exec: { config, allowBackground: false },
 
               sandbox,

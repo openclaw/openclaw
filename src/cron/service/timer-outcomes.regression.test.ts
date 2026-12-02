@@ -137,7 +137,6 @@ const operatorSource: RestartRecoveryOperatorSource = {
 it.each(["aborted", "internal_error"] as const)(
   "a key-linked watcher whose condition ends with %s stays enabled",
   (code) => {
-
     const { job, apply } = outcomeFixture(startedAt, {
       trigger: { script: "return { fire: false }" },
       operatorSource: { source: operatorSource, executionRevision: "fixture-revision" },
@@ -530,7 +529,6 @@ it.each([
 );
 
 it.each([
-
   { name: "stale", options: { scheduleOwnership: "stale" } },
   { name: "forced", options: { scheduleMode: "preserve" } },
 ] as const)("keeps a $name schedule enabled while alerting on its tenth failure", ({ options }) => {
