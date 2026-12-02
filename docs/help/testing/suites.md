@@ -451,11 +451,15 @@ optional missing-browser skips remain unchanged. If later Gateway readiness
 expires, its error also retains the last completed HTTP failure so a final
 deadline-edge timeout does not hide useful status and error-category evidence.
 
-Gateway-hosted exec can inherit the [secret egress proxy](/gateway/secrets/secret-store-and-egress#secret-egress-proxy). Its plain-HTTP refusal also applies to a test process calling its own loopback fixture. A Gateway can therefore log that it is ready while its parent receives a proxy error from `/readyz`. Building the UI again or increasing the readiness timeout does not repair that transport mismatch.
+Gateway-hosted exec can inherit the [secret egress proxy](/gateway/secrets/secret-store-and-egress#secret-egress-proxy). Loopback HTTP still uses that proxy’s authentication and traffic policy. A fixture can be ready while its client receives a proxy error instead of the fixture response. Rebuilding the UI or increasing the readiness timeout does not repair that transport mismatch.
 
-A passing Node preflight does not prove the browser can reach the same server. A WebKit navigation can receive an HTTP error from the proxy before the fixture sees a request. In that case, run the unchanged test in isolation rather than increasing the timeout or changing proxy policy.
+A successful Node preflight does not establish that WebKit can reach the preview. On a Linux Gateway runner with a credentialed proxy, use the focused keyless preset. It runs the original test and its real preview server together on private loopback, without sending fixture requests or proxy credentials outside the job:
 
-For trusted, keyless local tests, run the complete invocation in an isolated Linux container instead. Select an already prepared, trusted image by its full image ID or digest; the runner never pulls an image or falls back to the host:
+```bash
+pnpm test:ui:e2e:isolated ui/src/e2e/chat-history-reading-stability.e2e.test.ts -t "accepts queued composer input"
+```
+
+The preset uses the pinned Playwright image and the offline prerequisites below. It does not change the host proxy or pull an image. For other trusted, keyless local tests, run the complete invocation in an isolated Linux container instead. Select an already prepared, trusted image by its full image ID or digest; the runner never pulls an image or falls back to the host:
 
 ```bash
 node scripts/run-vitest.mjs --isolated-image "$IMAGE_ID" run \

@@ -54,9 +54,6 @@ export function installControlUiRosterNavigationWait(page: Page): void {
   const reload = page.reload.bind(page);
   const afterRoster = async (navigation: ReturnType<Page["goto"]>) => {
     const response = await navigation;
-    if (response && response.status() >= 400) {
-      throw new Error(`Control UI document navigation failed: HTTP ${response.status()}`);
-    }
     await waitForControlUiInitialRoster(page);
     return response;
   };

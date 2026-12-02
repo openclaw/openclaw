@@ -68,7 +68,19 @@ For run/execution/decision evidence, read
 ## Running a focused test
 
 Use the current scripts in `package.json` and
-[testing policy](../openclaw-testing/SKILL.md). For a worktree's focused browser test:
+[testing policy](../openclaw-testing/SKILL.md). For a focused, keyless browser test
+on a Linux Gateway runner with a credentialed HTTP proxy, use the isolated setup:
+
+```bash
+pnpm test:ui:e2e:isolated ui/src/e2e/chat-history-reading-stability.e2e.test.ts -t "accepts queued composer input"
+```
+
+The browser and preview share private loopback. The parent keeps its proxy; do not
+change `NO_PROXY` or forward proxy credentials to the browser. Use the
+[offline prerequisites](../../../docs/help/testing/suites.md#network-isolated-local-e2e);
+a missing image or build input is a setup failure, not a reason to retry on the host.
+
+For an ordinary worktree without this restriction:
 
 ```bash
 node scripts/run-vitest.mjs run --config test/vitest/vitest.ui-e2e.config.ts --configLoader runner ui/src/e2e/chat-flow.messaging.e2e.test.ts
