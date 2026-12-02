@@ -711,6 +711,7 @@ export function* assembleOpenClawCodingTools(
   };
   const finalizedTools = finalizeAgentTools({
     ...options,
+    abortSignal: options?.deferToolAbortWrapping ? undefined : options?.abortSignal,
     // Route omission is presentation, not a durable child or scheduled deny.
     tools:
       messageToolAvailable || options?.retainUnavailableMessageTool
