@@ -42,7 +42,6 @@ import "../../styles/settings.css";
 import "../../styles/hub-tabs.css";
 import { WorktreeReferenceChoice } from "./reference-choice.tsx";
 import { cleanupReason, WorktreesModel } from "./worktrees-model.ts";
-import "./worktrees.css";
 
 const WORKTREES_DOCS_URL = "https://docs.openclaw.ai/concepts/managed-worktrees";
 
