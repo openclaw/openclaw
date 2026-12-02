@@ -1,11 +1,34 @@
-import { onSettled } from "solid-js";
+import { createMemo, onSettled, Show } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import "../../../components/tooltip.ts";
+import { createChatSearchMatcher } from "../chat-thread-items.ts";
+import type { buildCachedChatItems } from "../chat-thread.ts";
+import { prepareChatStreamRender } from "./chat-message-markdown-view.tsx";
 import type { TranscriptSearchProps } from "./chat-transcript-search.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
+
+export function TranscriptSearchStatus(props: {
+  source: () => { items: ReturnType<typeof buildCachedChatItems> };
+  query: string;
+}) {
+  const matches = createMemo(() => createChatSearchMatcher(props.query));
+  const empty = () =>
+    !props
+      .source()
+      .items.some(
+        (item) => item.kind === "stream" && matches()(prepareChatStreamRender(item).message),
+      );
+  return (
+    <Show when={empty()}>
+      <div class="chat-thread-inner agent-chat__empty" role="status">
+        {t("chat.thread.noMatches")}
+      </div>
+    </Show>
+  );
+}
 
 export function TranscriptSearchContent(props: TranscriptSearchProps & { query: string }) {
   onSettled(() => {

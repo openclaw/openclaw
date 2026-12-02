@@ -161,7 +161,7 @@ export function projectChatTranscript(
         }
       : undefined,
   } satisfies Parameters<typeof buildCachedChatItems>[0];
-  const { snapshot, live, resolveLiveStream, liveReplyMissesSearch } = createTranscriptStreamSource(
+  const { snapshot, live, resolveLiveStream, source } = createTranscriptStreamSource(
     chatItemsInput,
     searchFiltering,
   );
@@ -705,8 +705,7 @@ export function projectChatTranscript(
               : message,
         },
     isEmpty,
-    noSearchMatches: () =>
-      noSearchHistoryRows && (transcriptItems.length === 0 || liveReplyMissesSearch()),
+    emptySearch: noSearchHistoryRows && (!transcriptItems.length || transcriptChain.live) && source,
     isLoading,
     showLoadingSkeleton,
     searchOpen: search.open,

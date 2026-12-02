@@ -1,7 +1,6 @@
 import { createMemo } from "solid-js";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { createDocumentVisibility } from "../../../lib/reactive/platform.ts";
-import { createChatSearchMatcher } from "../chat-thread-items.ts";
 import {
   buildCachedChatItems,
   findLiveStreamIndex,
@@ -62,12 +61,5 @@ export function createTranscriptStreamSource(
     const current = live().part;
     return current?.key === part.key ? current : part;
   };
-  const matchesSearch = searchFiltering && createChatSearchMatcher(input.searchQuery ?? "");
-  const liveReplyMissesSearch = () =>
-    matchesSearch &&
-    live().part !== undefined &&
-    !source().items.some(
-      (item) => item.kind === "stream" && matchesSearch(prepareChatStreamRender(item).message),
-    );
-  return { snapshot, live, resolveLiveStream, liveReplyMissesSearch };
+  return { snapshot, live, resolveLiveStream, source };
 }
