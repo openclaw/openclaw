@@ -239,6 +239,10 @@ describe("acpx plugin", () => {
       modelProvider: { endpointOverrides: "none" },
     } as const;
     expect(opencode.supports(selection).supported).toBe(true);
+    const defaultRuntime = { ...selection, requestedRuntime: "auto" } as const;
+    expect(opencode.autoSelection?.providerIds).toEqual(["acp-opencode"]);
+    expect(opencode.supports(defaultRuntime).supported).toBe(true);
+    expect(opencode.supports({ ...defaultRuntime, provider: "other" }).supported).toBe(false);
     const missing = harnesses.get("acp-kilocode");
     if (!missing?.loadModelCatalog) {
       throw new Error("Missing native catalog operation");
