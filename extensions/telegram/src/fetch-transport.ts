@@ -280,6 +280,30 @@ export function shouldRetryTelegramTransportFallback(err: unknown): boolean {
   );
 }
 
+// A reset or refused socket fails within moments of the request, unlike a
+// header or body timeout, so retrying it does not multiply a download deadline.
+const DOWNLOAD_CONNECTION_RESET_CODES = ["ECONNRESET", "EPIPE", "ECONNREFUSED", "UND_ERR_SOCKET"];
+const DOWNLOAD_TIMEOUT_OR_ABORT_CODES = [
+  "ETIMEDOUT",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "UND_ERR_ABORTED",
+  "ABORT_ERR",
+];
+
+/** True when a file download died on a reset socket rather than a timeout or abort. */
+export function isTelegramDownloadConnectionReset(err: unknown): boolean {
+  if (findTelegramRequestAuthorityError(err)) {
+    return false;
+  }
+  const codes = collectErrorCodes(err);
+  return (
+    DOWNLOAD_CONNECTION_RESET_CODES.some((code) => codes.has(code)) &&
+    !DOWNLOAD_TIMEOUT_OR_ABORT_CODES.some((code) => codes.has(code))
+  );
+}
+
 // undici's ProxyAgent reports a non-200 CONNECT reply as a generic
 // RequestAbortedError (`UND_ERR_ABORTED`, the code an aborted in-flight request
 // also carries) and a socket failure while the tunnel is still being set up as

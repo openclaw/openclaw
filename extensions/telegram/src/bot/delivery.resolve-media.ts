@@ -10,6 +10,7 @@ import { logVerbose, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { TelegramBotApiFileTooLargeError } from "../bot-handlers.media.js";
 import {
+  isTelegramDownloadConnectionReset,
   resolveTelegramApiBase,
   shouldRetryTelegramTransportFallback,
   type TelegramTransport,
@@ -146,6 +147,12 @@ async function resolveTelegramFileWithRetry(
 
 const TELEGRAM_DOWNLOAD_IDLE_TIMEOUT_MS = 30_000;
 const TELEGRAM_DOWNLOAD_RESPONSE_HEADER_TIMEOUT_MS = 120_000;
+const TELEGRAM_DOWNLOAD_RESET_RETRY = {
+  attempts: 3,
+  minDelayMs: 500,
+  maxDelayMs: 2_000,
+  jitter: 0.2,
+} as const;
 
 function resolveTrustedLocalTelegramRoot(
   filePath: string,
@@ -312,8 +319,15 @@ export async function resolveMedia(params: {
           (attempt) => attempt.dispatcherPolicy?.mode === "explicit-proxy",
         ) ?? false,
       shouldRetryFetchError: shouldRetryTelegramTransportFallback,
-      // The update spool and best-effort album/reply callers own failure handling.
-      // Nested retries would multiply this header deadline before those owners act.
+      // A reset socket fails fast, so a short retry rides out a flaky link while
+      // the lane stays bounded to a few seconds. Timeouts, aborts and HTTP errors
+      // keep one attempt: nested retries would multiply the header deadline, and
+      // the update spool and best-effort album/reply callers own those failures.
+      retry: {
+        ...TELEGRAM_DOWNLOAD_RESET_RETRY,
+        label: "telegram:media-download",
+        shouldRetry: (err) => !signal.aborted && isTelegramDownloadConnectionReset(err),
+      },
       requestInit: { signal },
       filePathHint: filePath,
       maxBytes: downloadOptions.maxBytes,
