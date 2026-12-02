@@ -39,8 +39,8 @@ const bundle = {
 };
 
 const options = () => ({ path: path.join(tempDirs.make("openclaw-refresh-"), "state.sqlite") });
-const readCatalog = (options: Parameters<typeof workerContext>[0]) =>
-  readAsync(workerContext(options));
+const readCatalog = (contextOptions: Parameters<typeof workerContext>[0]) =>
+  readAsync(workerContext(contextOptions));
 let databaseOptions: ReturnType<typeof options>;
 async function expectRefresh(
   expected: Partial<Awaited<ReturnType<typeof refreshCatalog>>>,
