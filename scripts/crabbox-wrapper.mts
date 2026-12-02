@@ -98,8 +98,7 @@ if (args[0] === "--") {
 }
 if (args[0] === "staging") {
   const { runStagingCommand } = await import("./crabbox-staging.mts");
-  process.exit(
-    await runStagingCommand(args.slice(1), fullCheckoutSyncRoot(false), {
+  const status = await runStagingCommand(args.slice(1), fullCheckoutSyncRoot(false), {
       cwd: repoRoot,
       binary:
         findCrabboxBinary({
@@ -107,8 +106,11 @@ if (args[0] === "staging") {
             process.env.OPENCLAW_CRABBOX_WRAPPER_IGNORE_REPO_BINARY === "1" ? undefined : repoRoot,
           pathEnv: process.env[resolvePathEnvKey(process.env)],
         }) ?? "crabbox",
-    }),
-  );
+    });
+  await new Promise<void>((resolve, reject) => {
+    process.stdout.write("", (error) => error ? reject(error) : resolve());
+  });
+  process.exit(status);
 }
 const CRABBOX_METADATA_PROBE_TIMEOUT_MS = 5_000;
 const MAX_TIMING_JSON_LINE_CHARS = 1024 * 1024;
