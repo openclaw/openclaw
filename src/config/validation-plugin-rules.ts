@@ -394,6 +394,10 @@ export function validatePreparedConfigWithPlugins(
     }
     const seen = new Set<string>();
     for (const ref of configuredRefs) {
+      // Generation selectors do not select models from the chat catalog.
+      if (ref.path.startsWith("agents.defaults.mediaModels.")) {
+        continue;
+      }
       const slashIndex = ref.value.indexOf("/");
       if (slashIndex <= 0 || slashIndex >= ref.value.length - 1) {
         continue;

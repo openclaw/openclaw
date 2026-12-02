@@ -82,6 +82,19 @@ describe("config model reference validation", () => {
     ]);
   });
 
+  it("allows generation selections independently of chat catalog suppression", () => {
+    const model = "openai/gpt-5.3-codex-spark";
+    const res = validateConfigObjectWithPlugins(
+      {
+        agents: {
+          defaults: { mediaModels: { image: { primary: model, fallbacks: [model] } } },
+        },
+      },
+      { pluginMetadataSnapshot: { manifestRegistry: createModelSuppressionRegistry() } },
+    );
+    expect(res.ok ? [] : res.issues).toEqual([]);
+  });
+
   it("loads model normalization policies when plugin validation is skipped", () => {
     const res = validateConfigObjectWithPlugins(
       {
