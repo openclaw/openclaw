@@ -82,7 +82,7 @@ import {
 import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import {
-  readStateSchemaContentVersionRow,
+  readStateSchemaVersionMetadata,
   readStateSchemaMinReader,
 } from "./openclaw-state-db-schema-version.js";
 import { resolveOpenClawRegisteredAgentDatabasePath } from "./openclaw-state-db.paths.js";
@@ -100,18 +100,25 @@ export type DatabaseTarget = {
 export type StateUpgradeInventory = {
   targets: DatabaseTarget[];
   metadataRows: PluginMetadataStateRow[];
+  stateAppVersion?: string;
 };
 
-function readVersion(db: DatabaseSync, kind: DatabaseTarget["kind"]): number {
+function readVersion(
+  db: DatabaseSync,
+  kind: DatabaseTarget["kind"],
+): { version: number; appVersion?: string } {
   const user = readSqliteUserVersion(db);
   if (kind !== "state") {
-    return user;
+    return { version: user };
   }
   try {
-    const row = readStateSchemaContentVersionRow(db);
-    return Math.max(user, Number(row?.value_json ?? 0) || 0);
+    const row = readStateSchemaVersionMetadata(db);
+    return {
+      version: Math.max(user, Number(row?.value_json ?? 0) || 0),
+      appVersion: row?.app_version ?? undefined,
+    };
   } catch {
-    return user;
+    return { version: user };
   }
 }
 
@@ -122,6 +129,7 @@ export async function discoverDatabases(
 ): Promise<StateUpgradeInventory> {
   const targets: DatabaseTarget[] = [];
   let metadataRows: PluginMetadataStateRow[] = [];
+  let stateAppVersion: string | undefined;
   let retainedAgentIds = new Set<string>();
   let registeredAgents: Array<{ agentId: string; path: string }> = [];
   const add = async (kind: DatabaseTarget["kind"], inputPath: string, agentId?: string) => {
@@ -146,9 +154,10 @@ export async function discoverDatabases(
     }
     const inspect = (readable: string) => {
       using db = openNodeSqliteDatabase(readable, { readOnly: true });
+      const version = readVersion(db, kind);
       return {
         engine: readEngineAnchorIdentity(db, pathname).engine,
-        version: readVersion(db, kind),
+        version: version.version,
         minReader:
           kind === "state"
             ? readStateSchemaMinReader(db)
@@ -156,6 +165,7 @@ export async function discoverDatabases(
         state:
           kind === "state"
             ? {
+                appVersion: version.appVersion,
                 metadataRows: readPluginMetadataStateRowsInDatabase(db, [
                   "plugins.installedIndex",
                   "plugins.bundledDiscovery",
@@ -196,6 +206,7 @@ export async function discoverDatabases(
     }
     if (image.state) {
       metadataRows = image.state.metadataRows;
+      stateAppVersion = image.state.appVersion;
       retainedAgentIds = image.state.retainedIds;
       registeredAgents = image.state.registered;
     }
@@ -203,6 +214,7 @@ export async function discoverDatabases(
     if (engine === "postgres") {
       const physical = await inspectPostgresUpgrade(pathname, config);
       if (kind === "state") {
+        stateAppVersion = physical.appVersion;
         retainedAgentIds = new Set(physical.retainedAgentIds);
         registeredAgents = physical.registeredAgentDatabases.map((entry) => ({
           ...entry,
@@ -257,7 +269,7 @@ export async function discoverDatabases(
     }
   }
   if (!targets.some((target) => target.version === 0)) {
-    return { targets, metadataRows };
+    return { targets, metadataRows, stateAppVersion };
   }
 
   // Fresh catalogs belong to bootstrap, not schema rollback. Only retained
@@ -268,6 +280,7 @@ export async function discoverDatabases(
       ? targets
       : targets.filter((target) => target.version !== 0),
     metadataRows,
+    stateAppVersion,
   };
 }
 
