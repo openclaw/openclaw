@@ -960,7 +960,9 @@ extension OnboardingAISetupModel {
                     before: persistedStateBeforeActivation,
                     originalServerLease: lease)
             } else {
-                let failure = Self.failure(label: request.label, status: result.status, error: result.error)
+                let failure = Self.failure(
+                    label: request.label, status: result.status, error: result.error, kind: request.kind,
+                    recovery: result.activationRecovery)
                 await self.settleFailedActivation(
                     failure, request: request, context: context, activationOwner: activationOwner, serverLease: lease)
             }
@@ -968,7 +970,7 @@ extension OnboardingAISetupModel {
             guard self.isCurrentAttempt(context) else { return }
             // Confirmed wizard cancellation is an operator outcome; only other
             // errors need transport diagnostics and may require reconciliation.
-            let failure = Self.activationFailure(error, label: request.label)
+            let failure = Self.activationFailure(error, label: request.label, kind: request.kind)
             if Self.activationFailureIsDefinitive(error) {
                 await self.settleFailedActivation(
                     failure, request: request, context: context, activationOwner: activationOwner, serverLease: lease)
@@ -1331,7 +1333,8 @@ extension OnboardingAISetupModel {
                     error: result.error,
                     preparedModelRef: result.preparedmodelref,
                     modelActivation: result.modelactivation,
-                    activationRejection: result.activationrejection)
+                    activationRejection: result.activationrejection,
+                    activationRecovery: result.activationrecovery)
             } catch {
                 if Self.setupAdmissionIsBusy(error) {
                     guard token == self.attemptToken, authAttemptID == self.authAttemptID else { return }
@@ -1463,7 +1466,8 @@ extension OnboardingAISetupModel {
                     error: result.error,
                     preparedModelRef: result.preparedmodelref,
                     modelActivation: result.modelactivation,
-                    activationRejection: result.activationrejection)
+                    activationRejection: result.activationrejection,
+                    activationRecovery: result.activationrecovery)
             } catch {
                 // Admission already succeeded. A later callback's non-dispatch,
                 // auth, or TLS error cannot prove the original activation never started.
@@ -1521,7 +1525,8 @@ extension OnboardingAISetupModel {
         error: String?,
         preparedModelRef: String?,
         modelActivation: [String: AnyCodable]? = nil,
-        activationRejection: [String: AnyCodable]? = nil)
+        activationRejection: [String: AnyCodable]? = nil,
+        activationRecovery: String? = nil)
     {
         guard let option = self.activeAuthOption,
               let kind = self.providerWizardKind else { return }
@@ -1535,7 +1540,8 @@ extension OnboardingAISetupModel {
                 error: error,
                 preparedModelRef: preparedModelRef,
                 modelActivation: modelActivation,
-                activationRejection: activationRejection)
+                activationRejection: activationRejection,
+                activationRecovery: activationRecovery)
             self.finishActivationWizard(result)
             self.clearProviderAuth()
             return

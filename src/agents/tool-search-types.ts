@@ -27,6 +27,11 @@ export type ToolSearchCallOptions = CatalogVisibilityOptions &
     mcpNamespaceGuest?: boolean;
   };
 
+export type ToolSearchExactCallOptions = Pick<
+  ToolSearchCallOptions,
+  "parentToolCallId" | "signal" | "onUpdate" | "recoverySurface" | "mcpNamespaceGuest"
+>;
+
 export type ToolSearchCatalogToolExecutor = (params: {
   tool: CatalogTool;
   /** Stable catalog identity captured by the catalog owner before execution. */

@@ -239,6 +239,8 @@ export const Envelope = Type.Object(
           "^\\d{4}-\\d{2}-\\d{2}(?:T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,3})?(?:Z|[+-]\\d{2}:\\d{2}))?$",
       }),
     ),
+    // Authored frontmatter is extensible. Only the tagged claim block carries Knowledge dates.
+    claim_occurrence: Type.Optional(Type.Unknown()),
     valid_from: Type.Optional(timestamp),
     valid_until: Type.Optional(timestamp),
     expires_at: Type.Optional(timestamp),

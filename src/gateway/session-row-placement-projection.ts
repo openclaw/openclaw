@@ -190,6 +190,12 @@ export function createSessionRowPlacementProjection(
   };
   const missing = (ids: readonly string[]) =>
     reader ? [...new Set(ids)].filter((id) => !resident.has(id)) : [];
+  const invalidateResidentPlacements = () => {
+    resident.clear();
+    for (const id of registered) {
+      dirty.add(id);
+    }
+  };
   const owner = {
     getProjectionFacts: (id: string) => resident.get(id) ?? exact?.get(id),
     isPrepared: (id: string) => !reader || exact?.has(id) === true || resident.has(id),
@@ -250,25 +256,33 @@ export function createSessionRowPlacementProjection(
       return true;
     },
     invalidate(id?: string) {
+      // A dispatched read may return the previous snapshot. Queued reads still see the change.
+      for (const read of reads) {
+        if (read.started) {
+          if (id) {
+            read.ids.delete(id);
+          } else {
+            read.ids.clear();
+          }
+        }
+      }
       if (id) {
         resident.delete(id);
         if (registered.has(id)) {
           dirty.add(id);
         }
       } else {
-        resident.clear();
-        for (const registeredId of registered) {
-          dirty.add(registeredId);
-        }
+        invalidateResidentPlacements();
       }
     },
     invalidateChange(change: SessionRowChange) {
-      if (
-        "all" in change &&
-        (change.scope === "worker-placements" ||
-          change.scope === "worker-environments" ||
-          change.scope === "stores")
-      ) {
+      if (!("all" in change)) {
+        return;
+      }
+      if (change.scope === "stores") {
+        // Store discovery reselects the rows. In-flight placement reads still cover matching session IDs.
+        invalidateResidentPlacements();
+      } else if (change.scope === "worker-placements" || change.scope === "worker-environments") {
         owner.invalidate();
       }
     },
@@ -501,10 +515,9 @@ export function createSessionRowPlacementProjection(
             assertActive();
           }
           const prepared = new Map(
-            requested.map((id) => [
-              id,
-              resident.get(id) ?? read.ids.get(id) ?? select(snapshot, id),
-            ]),
+            requested
+              .filter((id) => read.ids.has(id))
+              .map((id) => [id, resident.get(id) ?? read.ids.get(id) ?? select(snapshot, id)]),
           );
           if (selectedIds.some((id) => !resident.has(id) && !prepared.has(id))) {
             continue;
@@ -542,7 +555,7 @@ export function createSessionRowPlacementProjection(
           return;
         }
         for (const id of requested) {
-          if (registered.has(id) && !dirty.has(id)) {
+          if (read.ids.has(id) && registered.has(id) && !dirty.has(id)) {
             resident.set(id, resident.get(id) ?? read.ids.get(id) ?? select(snapshot, id));
           }
         }

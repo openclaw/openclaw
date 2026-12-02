@@ -8,6 +8,7 @@ import { readClawHubSkillsLockfileStatusSync } from "../lifecycle/clawhub-store.
 import { resolveSkillSource } from "../loading/source.js";
 import { resolveSkillKey } from "../skill-key.js";
 import type { SkillEntry } from "../types.js";
+import { findMissingSkillFiles } from "./missing-files.js";
 import type { WorkspaceSkillStatusFacts } from "./status.types.js";
 
 /** Read beside the skill files; Gateway configuration still determines eligibility. */
@@ -23,6 +24,17 @@ export function readWorkspaceSkillStatusFacts(params: {
     managedParent === path.resolve(params.workspaceDir)
       ? workspaceLock
       : readClawHubSkillsLockfileStatusSync(managedParent);
+  let missingFiles = new Set<string>();
+  try {
+    missingFiles = new Set(
+      findMissingSkillFiles(
+        params.entries.flatMap(({ skill }) => (skill.readContent === undefined ? [skill] : [])),
+        [params.workspaceDir],
+      ).map((finding) => finding.file),
+    );
+  } catch {
+    // An unreadable skill file must not fail the status read; `openclaw skills lint` reports it.
+  }
   return {
     workspaceDir: params.workspaceDir,
     managedSkillsDir: params.managedSkillsDir,
@@ -51,6 +63,7 @@ export function readWorkspaceSkillStatusFacts(params: {
         filePath: entry.skill.filePath,
         ...(clawhub ? { clawhub } : {}),
         ...(card ? { skillCard: { ...card, ...(content !== undefined ? { content } : {}) } } : {}),
+        ...(missingFiles.has(entry.skill.filePath) ? { missingFiles: true as const } : {}),
       };
     }),
   };
