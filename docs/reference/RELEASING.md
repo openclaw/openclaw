@@ -281,7 +281,11 @@ prerequisites separately; local green is not a hosted receipt.
 ## Packages and apps can become available at different times
 
 Selected official npm plugins publish before core (except explicit beta deferrals
-above). ClawHub starts at its existing dispatch point, then runs independently;
+above). Core starts once npm has accepted every plugin publish and at least 90%
+of them read back with exact bytes and selectors; the run summary lists the rest,
+and postpublish verification still requires every plugin before the release
+completes. An unaccepted publish (an `ENEEDAUTH` checkpoint) must still be
+readable or explicitly deferred before core starts. ClawHub starts at its existing dispatch point, then runs independently;
 its planning/authorization/dispatch/publication/verification/recovery never block
 core npm, GitHub finalization, main closeout, or retrospective PR. Keep pending/
 failed ClawHub work visible with owner/follow-up; core success does not complete it.
