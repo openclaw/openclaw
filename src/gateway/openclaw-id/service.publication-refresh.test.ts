@@ -138,15 +138,15 @@ async function commitLink() {
   ).toMatchObject({ ok: true, publication: { state: "published" } });
 }
 
-// Check the caller-visible publication, not private scheduler state.
-async function expectArmed() {
+// Check the public deadline against the scheduling window, not the polling time.
+async function expectArmed(startedAt: number) {
   const publication = (await service.linkStatus()).publication;
   expect(publication?.state).toBe("published");
   if (publication?.state !== "published") {
     throw new Error("not published");
   }
   const refreshAt = "refreshAt" in publication ? publication.refreshAt : undefined;
-  expect(refreshAt).toBeGreaterThanOrEqual(Date.now() + PUBLICATION_REFRESH_MS * 0.9);
+  expect(refreshAt).toBeGreaterThanOrEqual(startedAt + PUBLICATION_REFRESH_MS * 0.9);
   expect(refreshAt).toBeLessThanOrEqual(Date.now() + PUBLICATION_REFRESH_MS);
 }
 
@@ -298,8 +298,9 @@ describe("service publication refresh scheduling", () => {
   });
 
   it("arms after a successful fresh commitLink", async () => {
+    const startedAt = Date.now();
     await commitLink();
-    await expectArmed();
+    await expectArmed(startedAt);
   });
 
   it.each(["matching", "wrong root", "wrong binding", "temporary outage"])(
@@ -307,6 +308,8 @@ describe("service publication refresh scheduling", () => {
     async (scenario) => {
       await commitLink();
       await service.stop();
+      // Exercise the earliest legal refresh even if the observer runs later.
+      vi.spyOn(Math, "random").mockReturnValue(0);
       service = startService();
       const committed = authority.current()!;
       await authority.recordDiscovery({
@@ -357,11 +360,12 @@ describe("service publication refresh scheduling", () => {
         writes.push(url);
         return new Response(null, { status: 204 });
       });
+      const startedAt = Date.now();
       await service.reconcileRuntimePolicy();
       // Startup publication runs beside the lifecycle; wait for its public outcome.
       await vi.waitFor(async () => {
         if (scenario === "matching") {
-          await expectArmed();
+          await expectArmed(startedAt);
         } else {
           expect((await service.linkStatus()).publication).toMatchObject({ state: "failed" });
         }
@@ -376,13 +380,14 @@ describe("service publication refresh scheduling", () => {
         // The timer starts async signing/file I/O; wait for the public completion, not timer delivery.
         await vi.waitFor(async () => {
           expect(lookups).toBe(2);
-          await expectArmed();
+          await expectArmed(startedAt);
         });
       }
       if (scenario === "matching" || scenario === "temporary outage") {
         expect(authority.current()?.discovery.owner_account_id).toBe("acct-owner");
         expect(writes.some((url) => url.endsWith("/snapshot"))).toBe(true);
-        await expectArmed();
+        await vi.advanceTimersByTimeAsync(1_000);
+        await expectArmed(startedAt);
       } else {
         expect(authority.current()?.discovery.owner_account_id).toBeNull();
         expect(writes).toEqual([]);
@@ -398,11 +403,13 @@ describe("service publication refresh scheduling", () => {
     await commitLink();
     await service.stop();
     service = startService();
+    const startedAt = Date.now();
     await service.reconcileRuntimePolicy();
-    await vi.waitFor(expectArmed);
+    await vi.waitFor(() => expectArmed(startedAt));
     await vi.advanceTimersByTimeAsync(PUBLICATION_REFRESH_MS / 2);
+    const publishedAt = Date.now();
     expect(await service.publish()).toMatchObject({ state: "published" });
-    await expectArmed();
+    await expectArmed(publishedAt);
   });
 
   it("keeps refreshing after a same-second restart publication is refused as stale", async () => {
@@ -443,11 +450,12 @@ describe("service publication refresh scheduling", () => {
       });
     });
     expect(snapshots).toHaveLength(1);
+    const startedAt = Date.now();
     await vi.advanceTimersByTimeAsync(PUBLICATION_REFRESH_MS);
     await vi.waitFor(async () => {
       expect(snapshots).toHaveLength(2);
       expect(snapshots[1]!.body.issued_at).toBeGreaterThan(issuedAt);
-      await expectArmed();
+      await expectArmed(startedAt);
     });
   });
 });
