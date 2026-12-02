@@ -78,7 +78,6 @@
 }
 
 .person-activity-card__guest {
-  flex: none;
   padding: 0 5px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
@@ -97,7 +96,6 @@
 }
 
 .person-activity-card h2 {
-  min-width: 0;
   color: var(--text-strong);
   font-size: calc(15px * var(--control-ui-text-scale));
   font-weight: 600;
@@ -166,15 +164,10 @@
   text-decoration: none;
 }
 
-.person-activity-card__session-name {
-  display: block;
-  min-width: 0;
-  overflow: hidden;
-  font-weight: 500;
-}
-
 .person-activity-card__session-name.hover-marquee {
   --hover-marquee-fade-width: 18px;
+
+  font-weight: 500;
 }
 
 @media (hover: none), (pointer: coarse), (prefers-reduced-motion: reduce) {
