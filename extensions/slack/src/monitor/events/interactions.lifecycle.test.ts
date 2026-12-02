@@ -103,24 +103,29 @@ describe("Slack interaction lifecycle", () => {
     expect(app.client.chat.update).not.toHaveBeenCalled();
   });
 
-  it("gives the agent an unclaimed agent button as data without the mark", async () => {
-    dispatchPluginInteractiveHandlerMock.mockResolvedValue({
-      matched: false,
-      handled: false,
-      duplicate: false,
-    });
-    const { getHandler } = setupInteractions();
+  it("hands an agent button to the message owner as the tapper's message", async () => {
+    const { getHandler, handleSlackMessage } = setupInteractions();
     await getHandler()({
       ack,
       body: actionBody({ text: "Choose", blocks: [] }),
       action: {
         type: "button",
         action_id: "openclaw:callback_button:1:1",
+        action_ts: "1700000000.000100",
         value: "::/pick a",
         text: plainText("Choose"),
       },
     });
-    expect(dispatchPluginInteractiveHandlerMock.mock.calls[0]?.[0].data).toBe("::/pick a");
-    expect(enqueueSessionEventMock.mock.calls[0]?.[0]).toBe("callback_data: /pick a");
+    expect(handleSlackMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        channel: "C1",
+        user: "U123",
+        text: "callback_data: /pick a",
+        ts: "1700000000.000100",
+      }),
+      expect.objectContaining({ source: "message", wasMentioned: true, awaitDispatch: true }),
+    );
+    expect(dispatchPluginInteractiveHandlerMock).not.toHaveBeenCalled();
+    expect(enqueueSessionEventMock).not.toHaveBeenCalled();
   });
 });

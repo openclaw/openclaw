@@ -12,7 +12,7 @@ import {
   parsePluginBindingApprovalCustomId,
   resolvePluginConversationBindingApproval,
 } from "openclaw/plugin-sdk/conversation-runtime";
-import { isApprovalNotFoundError } from "openclaw/plugin-sdk/error-runtime";
+import { formatErrorMessage, isApprovalNotFoundError } from "openclaw/plugin-sdk/error-runtime";
 import { agentControlText } from "openclaw/plugin-sdk/interactive-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -41,6 +41,8 @@ import { resolveSlackChannelConfig } from "../channel-config.js";
 import type { SlackMonitorContext } from "../context.js";
 import { resolveSlackDeferredActionTarget } from "../deferred-action-routing.js";
 import { resolveSlackInteractionEventScope } from "../event-scope.js";
+import { resolveSlackSenderAuthentication } from "../ingress.js";
+import type { SlackMessageHandler } from "../message-handler.js";
 import { escapeSlackMrkdwn } from "../mrkdwn.js";
 import {
   captureSlackInteractionEventRoute,
@@ -466,6 +468,7 @@ async function updateSlackLegacyBlockAction(params: SlackBlockActionContext): Pr
 
 export function registerSlackBlockActionHandler(params: {
   ctx: SlackMonitorContext;
+  handleSlackMessage: SlackMessageHandler;
   trackEvent?: () => void;
 }): void {
   params.ctx.app.action(/.+/, async (args: SlackBlockActionHandlerArgs) => {
@@ -526,6 +529,46 @@ export function registerSlackBlockActionHandler(params: {
       actionId: parsed.actionId,
       summary: parsed.actionSummary,
     });
+    const agentText = agentControlText(pluginInteractionData);
+    if (agentText !== undefined) {
+      // An agent-authored button is the tapper's reply in that conversation: Slack's
+      // message owner admits it as their typed text would be, addressed to the bot.
+      // Slack's action_ts names this tap, so a redelivered action dedupes as one message.
+      const refusedSilently = parsed.channelId
+        ? await params
+            .handleSlackMessage(
+              {
+                type: "message",
+                channel: parsed.channelId,
+                user: parsed.userId,
+                text: agentText,
+                ts: normalizeOptionalString(parsed.typedActionWithText.action_ts),
+                ...(parsed.threadTs ? { thread_ts: parsed.threadTs } : {}),
+              },
+              {
+                source: "message",
+                wasMentioned: true,
+                senderAuthentication: resolveSlackSenderAuthentication(args.context),
+                eventScope,
+                awaitDispatch: true,
+              },
+            )
+            .catch((error: unknown) => {
+              runtimeContext.runtime.error?.(
+                `slack:interaction agent button failed: ${formatErrorMessage(error)}`,
+              );
+              return undefined;
+            })
+        : undefined;
+      if (refusedSilently === undefined) {
+        await respondEphemeral(respond, "This button didn't reach the agent. Try again.");
+      } else if (refusedSilently) {
+        await respondEphemeral(respond, "You are not authorized to use this control.");
+      } else if (runtimeContext.isRuntimePolicyCurrent()) {
+        await updateSlackLegacyBlockAction(actionContext);
+      }
+      return;
+    }
     if (pluginInteractionData && isSlackReplyActionId(parsed.actionId)) {
       const handledExecApproval = await handleSlackLegacyApprovalInteraction({
         ...actionContext,
@@ -664,7 +707,7 @@ export function registerSlackBlockActionHandler(params: {
       normalizeOptionalString(parsed.typedActionWithText.action_ts) ?? parsed.typedBody.trigger_id,
     ].filter(Boolean);
     const accepted = await enqueueSlackInteractionEvent(
-      agentControlText(pluginInteractionData) ?? eventPayload,
+      eventPayload,
       route,
       {
         contextKey: contextParts.join(":"),

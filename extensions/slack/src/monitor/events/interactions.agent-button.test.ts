@@ -1,0 +1,141 @@
+import type { App } from "@slack/bolt";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { afterEach, expect, it, vi } from "vitest";
+import { installSlackTestRuntime } from "../../test-runtime.test-support.js";
+import { createSlackMessageHandler } from "../message-handler.js";
+import { createSlackSessionStoreFixture } from "../message-handler/prepare.test-helpers.js";
+import type { PreparedSlackMessage } from "../message-handler/types.js";
+import { createMonitorTestContext } from "../monitor-context.test-support.js";
+import type { SlackBlockActionHandlerArgs } from "./interactions.block-actions.context.js";
+import { registerSlackInteractionEvents } from "./interactions.js";
+
+const dispatched = vi.hoisted(() => vi.fn(async (_prepared: PreparedSlackMessage) => {}));
+vi.mock("../message-handler/pipeline.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../message-handler/pipeline.runtime.js")>()),
+  dispatchPreparedSlackMessage: dispatched,
+}));
+vi.mock("openclaw/plugin-sdk/system-event-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/system-event-runtime")>()),
+  enqueueRoutedSystemEvent: vi.fn(),
+}));
+
+const store = createSlackSessionStoreFixture("slack-agent-button-");
+const OWNER = "U0OWNER";
+afterEach(() => {
+  clearRuntimeConfigSnapshot();
+  dispatched.mockClear();
+});
+
+let tapId = 0;
+function setup() {
+  const cfg: OpenClawConfig = {
+    session: { store: store.makeTmpStorePath().storePath },
+    messages: { inbound: { debounceMs: 0 } },
+    channels: {
+      slack: {
+        enabled: true,
+        groupPolicy: "open",
+        channels: { C0OPEN: { requireMention: true }, C0OWNERS: { users: [OWNER] } },
+      },
+    },
+  };
+  setRuntimeConfigSnapshot(cfg, cfg);
+  let handler: ((args: SlackBlockActionHandlerArgs) => Promise<void>) | undefined;
+  const respond = vi.fn(async () => {});
+  const app = {
+    action: (_: unknown, listener: typeof handler) => {
+      handler = listener;
+    },
+    shortcut: () => {},
+    view: () => {},
+    client: {
+      chat: { update: vi.fn(async () => ({ ok: true })) },
+      reactions: { add: vi.fn(async () => ({ ok: true })) },
+      conversations: { replies: vi.fn(async () => ({ messages: [] })) },
+    },
+  } as unknown as App;
+  const runtime = installSlackTestRuntime({
+    channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+  });
+  const ctx = createMonitorTestContext({
+    cfg,
+    app,
+    channelRuntime: runtime.channel,
+    allowFrom: [OWNER],
+    groupPolicy: "open",
+    channelsConfig: cfg.channels?.slack?.channels,
+  });
+  ctx.readRuntimeContext = async () => ctx;
+  ctx.isRuntimePolicyCurrent = () => true;
+  ctx.resolveUserName = async (id) => ({ name: `name-${id}` });
+  ctx.resolveChannelName = async (id) => ({ name: id.toLowerCase(), type: "channel" });
+  registerSlackInteractionEvents({ ctx, handleSlackMessage: createSlackMessageHandler({ ctx }) });
+  const actionTs = `1700000000.${String(++tapId).padStart(6, "0")}`;
+  const tap = (userId: string, channelId: string) =>
+    handler!({
+      ack: async () => {},
+      respond,
+      context: {},
+      body: {
+        type: "block_actions",
+        user: { id: userId },
+        channel: { id: channelId },
+        container: { channel_id: channelId, message_ts: "1699999999.000001" },
+        message: { ts: "1699999999.000001", text: "Pick one", blocks: [] },
+      },
+      action: {
+        type: "button",
+        action_id: "openclaw:callback_button:1:1",
+        action_ts: actionTs,
+        value: "::pick:a",
+        text: { type: "plain_text", text: "A" },
+      },
+    } as unknown as SlackBlockActionHandlerArgs);
+  return { tap, respond };
+}
+
+it("runs the owner's DM tap as the owner's command-authorized message", async () => {
+  const { tap } = setup();
+  await tap(OWNER, "D0OWNER");
+  expect(dispatched).toHaveBeenCalledOnce();
+  expect(dispatched.mock.calls[0]?.[0].ctxPayload).toMatchObject({
+    SenderId: OWNER,
+    CommandAuthorized: true,
+    BodyForAgent: "callback_data: pick:a",
+  });
+});
+
+it("runs an allowed non-owner's channel tap as theirs, without owner authority", async () => {
+  const { tap, respond } = setup();
+  await tap("U0OTHER", "C0OPEN");
+  expect(dispatched).toHaveBeenCalledOnce();
+  expect(dispatched.mock.calls[0]?.[0].ctxPayload).toMatchObject({
+    SenderId: "U0OTHER",
+    CommandAuthorized: false,
+  });
+  expect(respond).not.toHaveBeenCalled();
+});
+
+it("refuses a tap from someone the channel does not admit, and tells them", async () => {
+  const { tap, respond } = setup();
+  await tap("U0STRANGER", "C0OWNERS");
+  expect(dispatched).not.toHaveBeenCalled();
+  expect(respond).toHaveBeenCalledWith(
+    expect.objectContaining({
+      response_type: "ephemeral",
+      text: "You are not authorized to use this control.",
+    }),
+  );
+});
+
+it("runs one turn when Slack redelivers the same action", async () => {
+  const { tap } = setup();
+  await tap(OWNER, "D0OWNER");
+  await tap(OWNER, "D0OWNER");
+  expect(dispatched).toHaveBeenCalledOnce();
+});
