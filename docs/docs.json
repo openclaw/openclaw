@@ -1327,6 +1327,10 @@
       "destination": "/tools/lobster"
     },
     {
+      "source": "/cli/fleet",
+      "destination": "/install/updating#retired-tenant-container-management"
+    },
+    {
       "source": "/cli/tasks",
       "destination": "/automation#background-execution-and-workflows"
     },
