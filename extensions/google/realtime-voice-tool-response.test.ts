@@ -149,6 +149,45 @@ describe("Google Live consult result scheduling", () => {
     ]);
   });
 
+  it.each([
+    [
+      "none",
+      [],
+      [
+        ["first", "WHEN_IDLE", undefined],
+        ["repeated", "SILENT", undefined],
+      ],
+    ],
+    ["the first", ["first"], [["repeated", "WHEN_IDLE", undefined]]],
+  ] as const)(
+    "asks for the answer once when it was queued for a reconnect and the provider cancels %s call",
+    async (_case, cancelled, sent) => {
+      vi.useFakeTimers();
+      const results = await connectBridge();
+      receive({ sessionResumptionUpdate: { resumable: true, newHandle: "resume-1" } });
+      callConsult("first");
+      callConsult("repeated");
+      // The resumed transport opens but is not set up yet, so results wait in the queue.
+      connect.mockImplementationOnce(async ({ callbacks }: LiveConnectParameters) => {
+        callbacks.onopen?.();
+        return { close: vi.fn(), sendClientContent: vi.fn(), sendToolResponse };
+      });
+      connect.mock.calls
+        .at(-1)?.[0]
+        .callbacks.onclose?.(new CloseEvent("close", { code: 1011, reason: "temporary" }));
+      await vi.advanceTimersByTimeAsync(250);
+      const answer = { text: "It starts at 3." };
+      results.final("first", answer);
+      results.final("repeated", answer);
+      expect(sentScheduling()).toEqual([]);
+
+      receive({ toolCallCancellation: { ids: [...cancelled] } });
+      receive({ setupComplete: {} });
+
+      expect(sentScheduling()).toEqual(sent);
+    },
+  );
+
   it("does not carry spoken-turn state into a resumed transport", async () => {
     vi.useFakeTimers();
     const results = await connectBridge();

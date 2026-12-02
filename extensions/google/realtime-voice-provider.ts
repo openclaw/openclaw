@@ -75,6 +75,7 @@ import { GoogleLiveOutputAudio } from "./realtime-voice-output-audio.js";
 import {
   buildGoogleLiveFunctionResponse,
   type GoogleLiveSerializedFunctionResponse,
+  silenceGoogleLiveFunctionResponse,
 } from "./realtime-voice-tool-response.js";
 
 const GOOGLE_REALTIME_DEFAULT_VOICE = "Kore";
@@ -352,6 +353,7 @@ type GoogleLiveConnectionAttempt = {
 type GooglePendingToolResponse = {
   payload: FunctionResponse;
   byteLength: number;
+  consultAnswer?: object;
 };
 
 class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
@@ -374,7 +376,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
   // also reflects audio that follows the call in the same turn.
   private modelTurn = { spoke: false };
   private pendingFunctionCalls = new Map<string, { name: string; turn: { spoke: boolean } }>();
-  /** Final consult results by identity: the host submits one result to every call of a consult. */
+  /** Final consult results sent, by identity: the host submits one result to every call of a consult. */
   private submittedConsultAnswers = new WeakSet<object>();
   private seenFunctionCallIds = new Set<string>();
   private pendingToolResponses: GooglePendingToolResponse[] = [];
@@ -670,13 +672,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
         callId,
         name,
         result,
-        consult: schedulesConsult
-          ? {
-              interim,
-              spokeInCallingTurn: call.turn.spoke,
-              answerSubmitted: isRecord(result) && this.submittedConsultAnswers.has(result),
-            }
-          : undefined,
+        consult: schedulesConsult ? { interim, spokeInCallingTurn: call.turn.spoke } : undefined,
       });
     } catch (cause) {
       this.rejectToolResult(
@@ -684,18 +680,16 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
       );
     }
 
+    const consultAnswer = schedulesConsult && !interim && isRecord(result) ? result : undefined;
     try {
       const session = this.session;
       if (session && (!this.resumingSession || this.sessionConfigured)) {
-        session.sendToolResponse({ functionResponses: [response.payload] });
+        this.sendToolResponse(session, response.payload, consultAnswer);
       } else {
-        this.queueToolResponseForReconnect(response.payload, response.serialized);
+        this.queueToolResponseForReconnect(response.payload, response.serialized, consultAnswer);
       }
       if (!interim) {
         this.pendingFunctionCalls.delete(callId);
-        if (schedulesConsult && isRecord(result)) {
-          this.submittedConsultAnswers.add(result);
-        }
       }
     } catch (error) {
       const sendError =
@@ -1025,7 +1019,29 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     this.pendingToolResponseBytes = 0;
   }
 
-  private queueToolResponseForReconnect(payload: FunctionResponse, serialized: string): void {
+  /**
+   * Sends one function response. A consult answer counts as submitted only once it was
+   * sent: a response still queued for a reconnect can be cancelled with its call.
+   */
+  private sendToolResponse(
+    session: Session,
+    payload: FunctionResponse,
+    consultAnswer: object | undefined,
+  ): void {
+    if (consultAnswer && this.submittedConsultAnswers.has(consultAnswer)) {
+      silenceGoogleLiveFunctionResponse(payload);
+    }
+    session.sendToolResponse({ functionResponses: [payload] });
+    if (consultAnswer) {
+      this.submittedConsultAnswers.add(consultAnswer);
+    }
+  }
+
+  private queueToolResponseForReconnect(
+    payload: FunctionResponse,
+    serialized: string,
+    consultAnswer: object | undefined,
+  ): void {
     const payloadBytes = Buffer.byteLength(serialized, "utf8");
     if (
       this.pendingToolResponses.length >= GOOGLE_REALTIME_MAX_PENDING_TOOL_RESPONSES ||
@@ -1033,7 +1049,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     ) {
       throw new Error("Google Live reconnect tool-response buffer limit exceeded");
     }
-    this.pendingToolResponses.push({ payload, byteLength: payloadBytes });
+    this.pendingToolResponses.push({ payload, byteLength: payloadBytes, consultAnswer });
     this.pendingToolResponseBytes += payloadBytes;
   }
 
@@ -1063,9 +1079,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
         if (!response) {
           break;
         }
-        session.sendToolResponse({
-          functionResponses: [response.payload],
-        });
+        this.sendToolResponse(session, response.payload, response.consultAnswer);
         this.pendingToolResponses.shift();
         this.pendingToolResponseBytes -= response.byteLength;
       }
