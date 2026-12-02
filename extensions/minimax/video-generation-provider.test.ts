@@ -611,6 +611,95 @@ function expectDownloadFetchTimeout(url: string, totalTimeoutMs: number): void {
 }
 
 describe("minimax music generation provider", () => {
+  it.each(["minimax", "minimax-portal"])(
+    "advertises music-3.0 and music-3.0-free alongside music-2.6 on %s",
+    (providerId) => {
+      const provider = buildMinimaxMusicGenerationProvider(providerId);
+      expect(provider.defaultModel).toBe("music-2.6");
+      expect(provider.models).toEqual([
+        "music-2.6",
+        "music-2.6-free",
+        "music-3.0",
+        "music-3.0-free",
+        "music-cover",
+        "music-cover-free",
+      ]);
+    },
+  );
+
+  it.each([
+    [
+      "music-3.0 vocal with explicit lyrics",
+      {
+        model: "music-3.0",
+        prompt: "dreamy synthwave with airy vocals",
+        lyrics: "[Verse]\nNeon rain on glass",
+      },
+      {
+        model: "music-3.0",
+        prompt: "dreamy synthwave with airy vocals",
+        lyrics: "[Verse]\nNeon rain on glass",
+      },
+      { instrumental: false, requestedLyrics: true },
+    ],
+    [
+      "music-3.0 vocal with lyrics_optimizer",
+      {
+        model: "music-3.0",
+        prompt: "indie folk ballad",
+      },
+      {
+        model: "music-3.0",
+        prompt: "indie folk ballad",
+        lyrics_optimizer: true,
+      },
+      { instrumental: false },
+    ],
+    [
+      "music-3.0-free instrumental",
+      {
+        model: "music-3.0-free",
+        prompt: "ambient piano and strings",
+        instrumental: true,
+      },
+      {
+        model: "music-3.0-free",
+        prompt: "ambient piano and strings",
+        is_instrumental: true,
+      },
+      { instrumental: true },
+    ],
+  ] as const)(
+    "streams %s over hex SSE responses",
+    async (_label, overrides, expectedBody, expectedMetadata) => {
+      const chunkA = Buffer.from("ID3\x04\x00m3-a");
+      const chunkB = Buffer.from("m3-b");
+      mockResponse(
+        streamFrame({ status: 1, audio: chunkA.toString("hex") }) +
+          streamFrame({ status: 1, audio: chunkB.toString("hex") }) +
+          streamFrame({ status: 2, audio: Buffer.concat([chunkA, chunkB]).toString("hex") }),
+      );
+      const result = await generateMusic(overrides);
+      const request = mockCallArg(post);
+      expect(request.url).toBe("https://api.minimax.io/v1/music_generation");
+      expect(request.body).toEqual({
+        ...expectedBody,
+        stream: true,
+        output_format: "hex",
+        audio_setting: { sample_rate: 44100, bitrate: 256000, format: "mp3" },
+      });
+      expect(result.model).toBe(overrides.model);
+      expect(result.tracks).toEqual([
+        {
+          buffer: Buffer.concat([chunkA, chunkB]),
+          mimeType: "audio/mpeg",
+          fileName: "track-1.mp3",
+        },
+      ]);
+      expect(result.metadata).toEqual(expectedMetadata);
+    },
+  );
+
   it("streams generated music chunks from MiniMax", async () => {
     using clock = vi.spyOn(performance, "now");
     clock.mockReturnValue(0);
