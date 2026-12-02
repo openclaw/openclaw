@@ -8,6 +8,7 @@ import { detectChangedLanes } from "./changed-lanes.mts";
 import { createChangedCheckPlan } from "./check-changed.mts";
 import {
   createOxlintShards,
+  filterOxlintShards,
   selectCoreOxlintStripe,
   selectExtensionOxlintStripe,
 } from "./run-oxlint-shards.mts";
@@ -18,7 +19,8 @@ if (process.argv.length > 2) {
     throw new Error("Expected --extension-row=1 through --extension-row=5");
   }
   const stripes = row === 1 ? [1, 6] : [row];
-  const shards = createOxlintShards({ splitExtensions: true, only: new Set(["extensions"]) });
+  const only = new Set(["extensions"]);
+  const shards = filterOxlintShards(createOxlintShards({ splitExtensions: true, only }), only);
   const targets = stripes.flatMap((index) =>
     selectExtensionOxlintStripe(shards, { index, total: 6 }).flatMap(({ args }) => args.slice(2)),
   );
@@ -34,7 +36,9 @@ if (process.argv.length > 2) {
     spawnSync(
       process.execPath,
       [
-        "scripts/run-oxlint-shards.mjs",
+        "--import",
+        "./scripts/tsx.mjs",
+        "scripts/run-oxlint-shards.mts",
         "--only=extensions",
         `--extension-stripe=${stripe}/6`,
         "--threads=1",
