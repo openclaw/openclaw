@@ -622,7 +622,11 @@ it("consumes the original qualified package in another run without a source inst
   let verificationAttempt = 0;
   let firstPackumentRead: (() => void) | undefined;
   const deferral = { packageName: entry.packageName, version, sourceSha };
-  const verify = (requirePublished: boolean, corePluginDeferrals: (typeof deferral)[] = []) =>
+  const verify = (
+    requirePublished: boolean,
+    corePluginDeferrals: (typeof deferral)[] = [],
+    deferredAuthExtensionIds: string[] = [],
+  ) =>
     selectUnpublishedPreparedNpmPackages({
       ...consumeParams,
       outputDir: join(root, `registry-verification-${++verificationAttempt}`),
@@ -630,6 +634,7 @@ it("consumes the original qualified package in another run without a source inst
       packages: [consumeParams.package],
       requirePublished,
       corePluginDeferrals,
+      deferredAuthExtensionIds,
       fetchImpl: async (url: string) => {
         if (!url.startsWith("https://registry.npmjs.org/")) {
           return consumeParams.fetchImpl(url);
@@ -663,6 +668,8 @@ it("consumes the original qualified package in another run without a source inst
       `@openclaw/demo@${version}: exact version is not visible at https://registry.npmjs.org/%40openclaw%2Fdemo; verification pending. Retry readback, not publication.`,
   );
   expect(await verify(true, [deferral])).toEqual([]);
+  // The child's ENEEDAUTH checkpoint defers core-start readback without operator approval.
+  expect(await verify(true, [], [entry.extensionId])).toEqual([]);
   await expect(
     verify(true, [{ ...deferral, packageName: "@openclaw/unselected" }]),
   ).rejects.toThrow("outside the original qualified roster");

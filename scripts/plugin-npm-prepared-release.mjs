@@ -688,7 +688,11 @@ export async function selectUnpublishedPreparedNpmPackages(params) {
       sourcePackageJson: join(params.sourceRoot, entry.packageDir, "package.json"),
       outputDir: join(params.outputDir, entry.extensionId),
     });
-    const deferred = deferrals.some((deferral) => deferral.packageName === entry.packageName);
+    // The child's ENEEDAUTH checkpoints defer without approval: npm refused
+    // the publish, so waiting cannot help, and core must not be held back.
+    const deferred =
+      deferrals.some((deferral) => deferral.packageName === entry.packageName) ||
+      (params.deferredAuthExtensionIds ?? []).includes(entry.extensionId);
     // The final roster runs after the plugin child completes. A missing version
     // here is pending readback, not discovery of unpublished work.
     const requireVisible = params.requirePublished && !deferred;
@@ -1142,6 +1146,7 @@ async function runPreparedNpmCommand(argv) {
             outputDir: options["--output-dir"],
             requirePublished,
             corePluginDeferrals,
+            deferredAuthExtensionIds: JSON.parse(options["--deferred-auth-extensions"] ?? "[]"),
           })
         : selectedPackages;
     await requireFanoutCapacity(

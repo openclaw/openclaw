@@ -134,6 +134,15 @@ in the authenticated dispatch receipt and incomplete ClawHub proof. GitHub,
 Docker, and platform activation may continue; full release remains incomplete
 until independent recovery verifies original artifacts. No repacking/replacement.
 
+### Automatic plugin authentication deferrals
+
+When npm returns exact `ENEEDAUTH` for an `npm-oidc` plugin during a beta or
+stable parent publication, the plugin child records a
+`plugin-npm-deferred-auth-*` checkpoint. Core publication continues without a
+rerun or extra approval; the package stays unpublished, final readback reports
+it as deferred, and `report_deferred_plugin_npm` fails so the run finishes red
+until selected-package recovery publishes it. Extended-stable and other npm errors still block.
+
 ### Explicit beta plugin authentication deferrals
 
 Only original all-package core beta publication with prepared qualification may
