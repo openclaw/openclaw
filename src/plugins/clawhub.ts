@@ -16,7 +16,6 @@ import {
   ClawHubRequestError,
   isDefaultClawHubBaseUrl,
   resolveClawHubBaseUrl,
-  type ClawHubFetchOptions,
 } from "../infra/clawhub-client.js";
 import { checkClawHubPackageTrust } from "../infra/clawhub-install-trust.js";
 import {
@@ -40,7 +39,6 @@ import { formatErrorMessage } from "../infra/errors.js";
 import type { ExtractedArchiveVerification } from "../infra/install-flow.js";
 import type { TimedInstallModeOptions } from "../infra/install-mode-options.js";
 import { withInstallActivity } from "../infra/install-progress.js";
-import { resolveCommandProcessSignal } from "../process/exec-spawn.js";
 import { resolveCompatibilityHostVersion } from "../version.js";
 import type { RuntimeVersionEnv } from "../version.js";
 import {
@@ -340,7 +338,9 @@ function resolveClawHubArchiveVerification(
 async function resolveCompatiblePackageVersion(params: {
   detail: ClawHubPackageDetail;
   requestedVersion?: string;
-  request: ClawHubFetchOptions;
+  baseUrl?: string;
+  token?: string;
+  timeoutMs?: number;
 }): Promise<({ ok: true } & ClawHubInstallArtifactDecision) | ClawHubInstallFailure> {
   const requestedVersion = params.requestedVersion
     ? (params.detail.package?.tags?.[params.requestedVersion] ?? params.requestedVersion)
@@ -354,9 +354,11 @@ async function resolveCompatiblePackageVersion(params: {
   let artifactResponse: ClawHubPackageArtifactResolverResponse;
   try {
     artifactResponse = await fetchClawHubPackageArtifact({
-      ...params.request,
       name: params.detail.package?.name ?? "",
       version: requestedVersion,
+      baseUrl: params.baseUrl,
+      token: params.token,
+      timeoutMs: params.timeoutMs,
     });
   } catch (error) {
     if (
@@ -366,9 +368,11 @@ async function resolveCompatiblePackageVersion(params: {
     ) {
       try {
         const versionDetail = await fetchClawHubPackageVersion({
-          ...params.request,
           name: params.detail.package?.name ?? "",
           version: requestedVersion,
+          baseUrl: params.baseUrl,
+          token: params.token,
+          timeoutMs: params.timeoutMs,
         });
         artifactResponse = { version: versionDetail.version };
       } catch (versionError) {
@@ -415,9 +419,11 @@ async function resolveCompatiblePackageVersion(params: {
   if (!artifactVersion.compatibility && resolvedVersion !== latestVersion) {
     try {
       const selectedVersion = await fetchClawHubPackageVersion({
-        ...params.request,
         name: params.detail.package?.name ?? "",
         version: resolvedVersion,
+        baseUrl: params.baseUrl,
+        token: params.token,
+        timeoutMs: params.timeoutMs,
       });
       versionEndpointCompatibility = selectedVersion.version?.compatibility ?? null;
     } catch (error) {
@@ -510,16 +516,15 @@ export async function installPluginFromClawHub(
   }
 
   params.logger?.info?.(`Resolving ${formatClawHubSpecifier(parsed)}…`);
-  const request = {
-    baseUrl: params.baseUrl,
-    token: params.token,
-    timeoutMs: params.timeoutMs,
-    signal: resolveCommandProcessSignal(),
-  };
   const resolved = await withInstallActivity(params.logger, "resolve", async () => {
     let detail: ClawHubPackageDetail;
     try {
-      detail = await fetchClawHubPackageDetail({ ...request, name: parsed.name });
+      detail = await fetchClawHubPackageDetail({
+        name: parsed.name,
+        baseUrl: params.baseUrl,
+        token: params.token,
+        timeoutMs: params.timeoutMs,
+      });
     } catch (error) {
       return mapClawHubRequestError(error, {
         stage: "package",
@@ -529,7 +534,9 @@ export async function installPluginFromClawHub(
     const versionState = await resolveCompatiblePackageVersion({
       detail,
       requestedVersion: parsed.version,
-      request,
+      baseUrl: params.baseUrl,
+      token: params.token,
+      timeoutMs: params.timeoutMs,
     });
     if (!versionState.ok) {
       return versionState;
@@ -653,9 +660,11 @@ export async function installPluginFromClawHub(
     officialClawHubPackage && !params.requireClawHubTrust
       ? null
       : await checkClawHubPackageTrust({
-          ...request,
           subject: { kind: "plugin", packageName: canonicalPackageName },
           version: versionState.version,
+          baseUrl: params.baseUrl,
+          token: params.token,
+          timeoutMs: params.timeoutMs,
           logger: params.logger,
           mode: params.mode,
         });
@@ -684,10 +693,12 @@ export async function installPluginFromClawHub(
   try {
     archive = await withInstallActivity(params.logger, "download", () =>
       downloadClawHubPackageArchive({
-        ...request,
         name: canonicalPackageName,
         version: versionState.version,
         artifact: expectedClawPackSha256 ? "clawpack" : "archive",
+        baseUrl: params.baseUrl,
+        token: params.token,
+        timeoutMs: params.timeoutMs,
       }),
     );
   } catch (error) {

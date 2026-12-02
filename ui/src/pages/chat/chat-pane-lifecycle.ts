@@ -69,7 +69,10 @@ import { resolveChatAttachmentLimits } from "./components/chat-attachment-admiss
 import { getChatComposerState, resetChatComposerState } from "./components/chat-composer-state.ts";
 import { dismissConfirmedActionPopovers } from "./components/chat-message-confirmation-view.tsx";
 import { openSessionWorkspaceFile } from "./components/chat-session-workspace.ts";
-import { resetThreadPresentation } from "./components/chat-thread-interactions.ts";
+import {
+  getTranscriptState,
+  resetThreadPresentation,
+} from "./components/chat-thread-interactions.ts";
 import { retainCreatedIncognitoComposerScope } from "./composer-persistence-state.ts";
 import {
   admitInitialChatTurn,
@@ -338,6 +341,8 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     // must resolve through the same transcript owner.
     pageState.chatIsProgrammaticScroll = () => this.transcript.isProgrammaticScroll;
     pageState.chatIsMaintenanceScroll = () => this.transcript.isMaintenanceScroll;
+    pageState.chatIsTranscriptFiltered = () =>
+      Boolean(getTranscriptState(this.presentationId).search.snapshot.query.trim());
     pageState.chatScrollElement = () => this.transcript.scrollElement;
     pageState.chatScrollToEnd = (options) => this.transcript.scrollToEnd(options);
     pageState.chatCancelScroll = () => this.transcript.cancelScroll();

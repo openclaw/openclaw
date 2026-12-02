@@ -88,6 +88,7 @@ packages/gateway-protocol/src/theme.ts
 packages/gateway-protocol/src/update-run-vocabulary.ts
 packages/gateway-protocol/src/validation-errors.ts
 packages/gateway-protocol/src/worker-capacity.ts
+packages/gateway-protocol/src/worktree-session-owner-limit.ts
 packages/llm-core/package.json
 packages/llm-core/src/index.ts
 packages/llm-core/src/model-contracts/anthropic.ts
@@ -2050,6 +2051,7 @@ src/secrets/channel-contract-api.ts
 src/secrets/channel-env-var-names.ts
 src/secrets/channel-env-vars.ts
 src/secrets/channel-secret-basic-runtime.ts
+src/secrets/egress-proxy/environment.ts
 src/secrets/exact-hostname.ts
 src/secrets/model-provider-header-policy.ts
 src/secrets/official-external-channel-secret-contract.ts

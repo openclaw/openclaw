@@ -157,7 +157,6 @@ export function registerAlreadyCurrentUpdateTests() {
           "--timeout",
           expect.stringMatching(/^\d+$/),
           ...(expected.changed ? ["--accept-capabilities"] : []),
-          ...(process.platform === "win32" ? ["--maintenance-parent", "updater"] : []),
         ]);
         const record = await getUpdateRunAsync(run.runId);
         expect(record).toMatchObject({ status: "skipped", reason: "already-current" });

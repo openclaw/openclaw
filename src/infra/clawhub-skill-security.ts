@@ -24,7 +24,6 @@ type FetchExactSkillSecurityParams = {
   token?: string;
   skipAuth?: boolean;
   timeoutMs?: number;
-  signal?: AbortSignal;
 };
 
 function normalizeOwnerHandle(ownerHandle: string | null | undefined): string | undefined {
@@ -206,7 +205,6 @@ export async function fetchExactClawHubSkillSecurityVerdicts(
     token: params.token,
     ...(params.skipAuth !== undefined ? { skipAuth: params.skipAuth } : {}),
     timeoutMs: params.timeoutMs,
-    signal: params.signal,
   };
   const keys = new Set<string>();
   for (const target of targets) {

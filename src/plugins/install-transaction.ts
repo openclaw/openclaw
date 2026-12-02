@@ -8,6 +8,7 @@ export type PluginInstallTransaction = {
 /** Private updater facts recorded before a fresh managed npm generation is published. */
 export type PluginCohortInstallObserver = {
   forceFreshGeneration: true;
+  deferRecordPublication?: true;
   beforeManagedNpmPublish(facts: {
     pluginId: string;
     packageName: string;
@@ -29,7 +30,6 @@ type PluginInstallTransactionRequest = {
   assertOwned?: () => void;
   prepareSettlement?: () => void | Promise<void>;
   cohort?: PluginCohortInstallObserver;
-  deferRecordPublication?: true;
 };
 
 export function attachPluginInstallTransaction<T extends object>(
@@ -61,7 +61,7 @@ export function requestDeferredPluginInstall<T extends object>(
   transactionSink?: PluginInstallTransaction[],
   assertOwned?: () => void,
   prepareSettlement?: () => void | Promise<void>,
-  publication?: Pick<PluginInstallTransactionRequest, "cohort" | "deferRecordPublication">,
+  cohort?: PluginCohortInstallObserver,
 ): T {
   Object.defineProperty(params, PLUGIN_INSTALL_TRANSACTION_REQUEST, {
     configurable: false,
@@ -71,7 +71,7 @@ export function requestDeferredPluginInstall<T extends object>(
       ...(transactionSink ? { transactionSink } : {}),
       ...(assertOwned ? { assertOwned } : {}),
       ...(prepareSettlement ? { prepareSettlement } : {}),
-      ...publication,
+      ...(cohort ? { cohort } : {}),
     } satisfies PluginInstallTransactionRequest,
   });
   return params;
@@ -88,7 +88,7 @@ export function copyPluginInstallTransactionRequest<T extends object>(
         request.transactionSink,
         request.assertOwned,
         request.prepareSettlement,
-        { cohort: request.cohort, deferRecordPublication: request.deferRecordPublication },
+        request.cohort,
       )
     : target;
 }
@@ -180,7 +180,7 @@ export async function withPluginInstallTransactions<
     request ? request.transactionSink : transactions,
     assertCurrent,
     prepareEffect,
-    { cohort, deferRecordPublication: request?.deferRecordPublication },
+    cohort,
   );
   let result: R;
   try {

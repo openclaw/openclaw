@@ -1,4 +1,3 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
@@ -17,7 +16,6 @@ import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
 import type { LegacyTrial } from "./legacy-trial-record.js";
 import {
   collectReleases,
-  isActiveTrialPhase,
   readTrial,
   readUpdateLock,
   retireDeadUpdateLock,
@@ -32,7 +30,8 @@ const log = createSubsystemLogger("gateway/update-run");
 export function schedulePluginMaintenance(): void {
   wakeUpdateRunWatcher(undefined, () =>
     withCommandProcessScope(async () => {
-      if (isActiveTrialPhase((await readTrial())?.phase)) {
+      const phase = (await readTrial(resolvePrefix()))?.phase;
+      if (phase === "pending" || phase === "trial" || phase === "restoring") {
         return;
       }
       let pluginIds: string[] = [];
@@ -65,11 +64,11 @@ export function schedulePluginMaintenance(): void {
           root,
           node: process.execPath,
           env: process.env,
-          maintenanceParent: "gateway",
           channel: resolveEffectiveUpdateChannel({
-            ...status,
             configChannel: storedChannel,
             currentVersion: VERSION,
+            installKind: status.installKind,
+            git: status.git,
           }).channel,
           timeoutMs: 10 * 60_000,
         });
@@ -137,7 +136,12 @@ export function schedulePluginMaintenance(): void {
 // IPC also reaches Windows, where POSIX signals cannot request a graceful child stop.
 if (process.env.OPENCLAW_LAUNCHER_IPC === "1") {
   process.on("message", (message: unknown) => {
-    if (isRecord(message) && message.type === "openclaw.stop") {
+    if (
+      message &&
+      typeof message === "object" &&
+      "type" in message &&
+      message.type === "openclaw.stop"
+    ) {
       process.kill(process.pid, "SIGTERM");
     }
   });
@@ -211,8 +215,15 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
     return;
   }
   // Preparation refuses an active trial after taking its lock.
-  if (isActiveTrialPhase(trial?.phase)) {
-    return;
+  switch (trial?.phase) {
+    case "pending":
+    case "trial":
+    case "restoring":
+      return;
+    case undefined:
+    case "committed":
+    case "rolled-back":
+      break;
   }
   const lock = await readUpdateLock(prefix);
   if (lock?.dead) {
@@ -241,7 +252,13 @@ export async function announceReady(buildId: string | null): Promise<void> {
   }
   const { promise, resolve, reject } = Promise.withResolvers<Trial | null>();
   const onMessage = (message: unknown) => {
-    if (isRecord(message) && message.type === "openclaw.trial" && "trial" in message) {
+    if (
+      message &&
+      typeof message === "object" &&
+      "type" in message &&
+      message.type === "openclaw.trial" &&
+      "trial" in message
+    ) {
       // SAFETY: the launcher is the only peer on this private Node IPC channel and sends its trial record.
       resolve(message.trial as Trial | null);
     }

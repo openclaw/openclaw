@@ -4,7 +4,6 @@
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import {
@@ -45,7 +44,6 @@ import {
   resolveInstalledPackageFrontend,
 } from "./installation-identity.js";
 import { writeLauncher } from "./launcher.js";
-import type { PluginMaintenanceOptions } from "./plugins.js";
 import { preflight } from "./preflight.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
@@ -60,7 +58,6 @@ import {
   allocateStaging,
   createTrialPending,
   hasReleaseUpdateOwner,
-  isActiveTrialPhase,
   publishStaging,
   readTrial,
   resolvePrefix,
@@ -102,16 +99,14 @@ export async function prepareUpdate(params: {
   const prefix = resolvePrefix(env);
   const node = params.node ?? process.execPath;
   let serving: ServingRelease;
+  // Already current: plugins are still maintained, by the running core; the caller restarts
+  // a running Gateway only when they changed.
   const current = async (version: string): Promise<UpdateRunOutcome> => {
     await verifyServingRelease(serving);
-    // Only our physical release is known to accept our private Windows stop option.
-    const ownWindowsCli =
-      process.platform === "win32" && serving.root === (await fs.realpath(params.runningRoot));
     const { plugins, step, nextAction } = await runPluginMaintenance({
       root: serving.root,
       node,
       env,
-      maintenanceParent: ownWindowsCli ? "updater" : undefined,
       channel: params.channel,
       timeoutMs: remainingMs(),
       acceptCapabilities: params.acceptCapabilities,
@@ -159,7 +154,7 @@ export async function prepareUpdate(params: {
     }
     try {
       const trial = await readTrial(prefix);
-      if (isActiveTrialPhase(trial?.phase)) {
+      if (trial && ["pending", "trial", "restoring"].includes(trial.phase)) {
         return await fail(
           "update-running",
           "Another update is switching releases; if no Gateway is starting, it is waiting for one. Restart the service with `openclaw gateway restart`, or if you run it yourself, stop it if it is running, then start it with `openclaw gateway run`; then update again.",
@@ -602,8 +597,11 @@ function npmBesideNode(node: string): string {
 /** The new code judges itself, at the path it will serve from. */
 async function runCheckRelease(releaseRoot: string, node: string, env: NodeJS.ProcessEnv) {
   const result = await runReleaseCommand(
-    { root: releaseRoot, node, env, timeoutMs: CHECK_RELEASE_TIMEOUT_MS },
+    releaseRoot,
+    node,
+    env,
     ["check-release", "--json"],
+    CHECK_RELEASE_TIMEOUT_MS,
   );
   // SAFETY: the child is this release's own `update check-release --json`, which writes checkRelease's result.
   const parsed = result.parsed as Awaited<ReturnType<typeof checkRelease>> | undefined;
@@ -623,15 +621,19 @@ async function runCheckRelease(releaseRoot: string, node: string, env: NodeJS.Pr
   };
 }
 
-type ReleaseInvocation = {
+/** Reports plugin maintenance separately from core activation. */
+export async function runPluginMaintenance(params: {
   root: string;
   node: string;
   env: NodeJS.ProcessEnv;
+  channel: UpdateChannel;
   timeoutMs: number;
-};
-
-/** Reports plugin maintenance separately from core activation. */
-export async function runPluginMaintenance(params: ReleaseInvocation & PluginMaintenanceOptions) {
+  acceptCapabilities?: boolean;
+}): Promise<{
+  plugins: PostCorePluginUpdateResult | undefined;
+  step: UpdateRunStep;
+  nextAction?: string;
+}> {
   const startedAtMs = Date.now();
   const args = [
     "plugins",
@@ -641,9 +643,16 @@ export async function runPluginMaintenance(params: ReleaseInvocation & PluginMai
     "--timeout",
     String(Math.max(1, Math.ceil(params.timeoutMs / 1000))),
     ...(params.acceptCapabilities ? ["--accept-capabilities"] : []),
-    ...(params.maintenanceParent ? ["--maintenance-parent", params.maintenanceParent] : []),
   ];
-  const result = await runReleaseCommand(params, args);
+  const result = await runReleaseCommand(
+    params.root,
+    params.node,
+    params.env,
+    args,
+    params.timeoutMs,
+    // The maintenance CLI must unwind package work and release its lease before the next boot.
+    5_000,
+  );
   // SAFETY: the child is this release's own `update plugins --json`, which writes updatePluginsAfterCoreUpdate's result.
   const plugins = result.parsed as PostCorePluginUpdateResult | undefined;
   if (plugins) {
@@ -658,14 +667,17 @@ export async function runPluginMaintenance(params: ReleaseInvocation & PluginMai
     result.code !== 0 ||
     !plugins ||
     plugins.status === "error" ||
-    Boolean(plugins.sync.errors.length || failures.length);
-  const messages = [
-    ...(plugins?.warnings ?? []).map((warning) => warning.message),
-    ...(plugins?.sync.warnings ?? []),
-    ...(plugins?.sync.errors ?? []),
-    ...failures.map((outcome) => outcome.message),
-    ...(plugins?.reason ? [plugins.reason] : []),
-  ];
+    plugins.sync.errors.length > 0 ||
+    failures.length > 0;
+  const messages = plugins
+    ? [
+        ...(plugins.warnings ?? []).map((warning) => warning.message),
+        ...plugins.sync.warnings,
+        ...plugins.sync.errors,
+        ...failures.map((outcome) => outcome.message),
+        ...(plugins.reason ? [plugins.reason] : []),
+      ]
+    : [];
   if (failed && messages.length === 0) {
     // The CLI's failure renderer owns this prefix; earlier stderr may be runtime warnings.
     const reason = /^\[openclaw\] Reason: (.*)$/mu.exec(stripAnsi(result.stderr))?.[1];
@@ -684,36 +696,36 @@ export async function runPluginMaintenance(params: ReleaseInvocation & PluginMai
       endedAtMs: Date.now(),
       ...(retry ? { failureFacts: [retry.fact] } : {}),
       ...(messages.length > 0 ? { detail: messages.join("\n") } : {}),
-    } satisfies UpdateRunStep,
+    },
   };
 }
 
 /** Runs one of the release's own `openclaw update` subcommands; its JSON is the last stdout line. */
 async function runReleaseCommand(
-  { root, node, env, timeoutMs }: ReleaseInvocation,
+  root: string,
+  node: string,
+  env: NodeJS.ProcessEnv,
   args: string[],
+  timeoutMs: number,
+  killGraceMs?: number,
 ) {
   // The child is not a launcher child, whatever this process is.
   const childEnv = { ...env };
   delete childEnv.OPENCLAW_LAUNCHER_IPC;
-  const pluginMaintenance = args[0] === "plugins";
   // The process owner ends the whole tree (npm and its children too) and waits for it at timeout.
   const result = await runCommandWithTimeout(
     [node, path.join(root, "openclaw.mjs"), "update", ...args],
-    {
-      cwd: root,
-      baseEnv: childEnv,
-      timeoutMs,
-      killProcessTree: true,
-      // Give maintenance time to unwind package work and release its lease.
-      killGraceMs: pluginMaintenance ? 5_000 : undefined,
-      windowsCooperativeStop:
-        pluginMaintenance && process.platform === "win32" ? "stdin-eof" : undefined,
-    },
+    { cwd: root, baseEnv: childEnv, timeoutMs, killProcessTree: true, killGraceMs },
   );
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(result.stdout.trim().split("\n").at(-1) ?? "");
+  } catch {
+    parsed = undefined;
+  }
   return {
     code: result.termination === "exit" ? result.code : null,
-    parsed: safeParseJson(result.stdout.trim().split("\n").at(-1) ?? ""),
+    parsed,
     stderr: result.stderr.slice(-8192),
   };
 }

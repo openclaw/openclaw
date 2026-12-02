@@ -1,5 +1,4 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveCommandProcessSignal } from "../process/exec-spawn.js";
 import { resolveDefaultPluginExtensionsDir } from "./install-paths.js";
 import { attachPluginInstallOwnerMigrations } from "./install-transaction.js";
 import { repairInstalledOpenClawHostLinks } from "./plugin-peer-link.js";
@@ -19,8 +18,6 @@ export async function finalizePluginUpdateSummary(params: {
   beforePersistentApply?: () => void;
   beforePersistentEffect?: () => void | Promise<void>;
 }): Promise<PluginUpdateSummary> {
-  const signal = resolveCommandProcessSignal();
-  signal?.throwIfAborted();
   let changed = params.changed;
   if (params.ranNpmInstaller) {
     const repaired = await repairInstalledOpenClawHostLinks({
@@ -37,7 +34,6 @@ export async function finalizePluginUpdateSummary(params: {
       },
     });
     changed = repaired.registeredRepaired > 0 || changed;
-    signal?.throwIfAborted();
   }
   const summary = { config: params.config, changed, outcomes: params.outcomes };
   return Object.keys(params.installOwnerMigrations).length > 0

@@ -6,7 +6,6 @@ import path from "node:path";
 import { assertDirectoryIdentitySync, readDirectoryIdentity } from "@openclaw/fs-safe/advanced";
 import type { MovePathPublicationReceipt } from "@openclaw/fs-safe/atomic";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { resolveCommandProcessSignal } from "../process/exec-spawn.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { hasErrnoCode } from "./errno.js";
 import { isRemovalIoError, removePathWithinRoot } from "./fs-safe-remove.js";
@@ -266,11 +265,6 @@ export async function installPackageDir<
     assertRollbackOwned();
     return params.beforePersistentApply?.();
   });
-  const workSignal = resolveCommandProcessSignal();
-  const assertPublish = () => {
-    workSignal?.throwIfAborted();
-    assertPersistentApply();
-  };
   const removeInstallTree = async (removal: {
     directory: string;
     identity: { dev: bigint; ino: bigint };
@@ -608,7 +602,7 @@ export async function installPackageDir<
       originalIdentity = await readDirectoryIdentity(canonicalTargetDir);
       await movePackageRoot(canonicalTargetDir, backupPath, {
         operation: "plugin backup",
-        assertCaller: assertPublish,
+        assertCaller: assertPersistentApply,
         onPublished: (receipt) => {
           published.backup = receipt;
         },
@@ -646,7 +640,7 @@ export async function installPackageDir<
     }
     await movePackageRoot(stageDir, canonicalTargetDir, {
       operation: "plugin install",
-      assertCaller: assertPublish,
+      assertCaller: assertPersistentApply,
       onPublished: (receipt) => {
         published.install = receipt;
       },

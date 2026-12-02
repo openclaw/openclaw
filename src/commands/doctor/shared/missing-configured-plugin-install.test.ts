@@ -668,10 +668,10 @@ describe("repairMissingConfiguredPluginInstalls", () => {
           undefined,
           undefined,
           {
+            forceFreshGeneration: true,
             deferRecordPublication: true,
-            cohort: {
-              forceFreshGeneration: true,
-              beforeManagedNpmPublish: async () => expect.unreachable("plugins disabled"),
+            beforeManagedNpmPublish: async () => {
+              throw new Error("Disabled fixture plugins must not install packages");
             },
           },
         ),

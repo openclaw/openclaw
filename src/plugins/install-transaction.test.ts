@@ -135,7 +135,7 @@ it.each(["commit", "rollback", "refusal"] as const)(
           install(async (owned) => {
             const request = resolvePluginInstallTransactionRequest(owned);
             expect(request?.cohort).toBe(observer);
-            expect(request?.deferRecordPublication).toBeUndefined();
+            expect(request?.cohort?.deferRecordPublication).toBeUndefined();
             retainTransaction(owned, transaction);
             if (outcome === "rollback") {
               throw failedPublication;

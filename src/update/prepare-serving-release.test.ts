@@ -20,7 +20,7 @@ const exec = promisify(execFile);
 const servingVersion = "2026.11.20";
 const targetVersion = "2026.11.21";
 
-async function selectedRelease(nextVersion = targetVersion) {
+async function selectedRelease() {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
   const fixture = await repository(false, ">=1", true, undefined, undefined, servingVersion);
   const git = (...args: string[]) => exec("git", ["-C", fixture.checkout, ...args]);
@@ -45,7 +45,7 @@ async function selectedRelease(nextVersion = targetVersion) {
   );
   const packagePath = path.join(fixture.checkout, "package.json");
   const metadata = JSON.parse(await fs.readFile(packagePath, "utf8"));
-  await fs.writeFile(packagePath, `${JSON.stringify({ ...metadata, version: nextVersion })}\n`);
+  await fs.writeFile(packagePath, JSON.stringify({ ...metadata, version: targetVersion }));
   await git("add", "package.json");
   await git("commit", "-m", "next release");
   const targetSha = (await git("rev-parse", "HEAD")).stdout.trim();
@@ -72,33 +72,6 @@ afterEach(async () => {
 });
 
 describe("preparing the selected Git release", () => {
-  it("runs an already-current selected CLI without assuming it accepts the updater's options", async () => {
-    const { serving, servingSha, updater } = await selectedRelease(servingVersion);
-    await fs.appendFile(
-      path.join(serving, "openclaw.mjs"),
-      "\nfs.writeFileSync('plugins-argv.json', JSON.stringify(process.argv.slice(2)));",
-    );
-    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
-    const outcome = await prepareUpdate({
-      runId,
-      runningRoot: updater,
-      runningVersion: servingVersion,
-      channel: "dev",
-      sha: servingSha,
-      node: process.execPath,
-    });
-    expect(outcome).toMatchObject({ status: "current" });
-    expect(JSON.parse(await fs.readFile(path.join(serving, "plugins-argv.json"), "utf8"))).toEqual([
-      "update",
-      "plugins",
-      "--json",
-      "--channel",
-      "dev",
-      "--timeout",
-      expect.stringMatching(/^\d+$/),
-    ]);
-  });
-
   it.each(["implicit", "merge", "conflicting tip", "pinned"] as const)(
     "prepares the %s dev target without rewriting local branches",
     async (selection) => {

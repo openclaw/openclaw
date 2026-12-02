@@ -28,7 +28,7 @@ export function createCommandTerminationController(params: {
   cancelController: AbortController;
   baseEnv?: NodeJS.ProcessEnv;
   env?: NodeJS.ProcessEnv;
-  processTree?: { mode: "graceful"; requestWindowsStop?: () => void } | { mode: "force" };
+  processTree?: { mode: "graceful" } | { mode: "force" };
   killGraceMs: number;
   killSignal?: NodeJS.Signals | number;
   isChildExited: () => boolean;
@@ -76,30 +76,13 @@ export function createCommandTerminationController(params: {
       // Best-effort Windows cleanup still joins every attempted helper.
     }
   };
-  const startWindowsTermination = (childPid: number, tree?: typeof params.processTree): void => {
-    cleanup = "forced";
+  const startWindowsTermination = (childPid: number, graceful: boolean): void => {
     const taskkills: Promise<unknown>[] = [];
     windowsTerminationPromise = (async () => {
-      if (tree?.mode === "graceful") {
-        const requestStop = tree.requestWindowsStop;
-        if (requestStop) {
-          await new Promise<void>((resolve) => {
-            const timer = setTimeout(resolve, params.killGraceMs);
-            params.child.once("exit", () => {
-              clearTimeout(timer);
-              resolve();
-            });
-            requestStop();
-          });
-          if (!isDirectChildAlive()) {
-            cleanup = "cooperative";
-            return;
-          }
-        } else {
-          taskkills.push(spawnTaskkill(["/PID", String(childPid), "/T"]));
-          // Awaited cleanup stays live after both the child and taskkill handles close.
-          await sleep(params.killGraceMs);
-        }
+      if (graceful) {
+        taskkills.push(spawnTaskkill(["/PID", String(childPid), "/T"]));
+        // Awaited cleanup stays live after both the child and taskkill handles close.
+        await sleep(params.killGraceMs);
         if (isDirectChildAlive()) {
           taskkills.push(spawnTaskkill(["/PID", String(childPid), "/T", "/F"]));
         }
@@ -132,7 +115,7 @@ export function createCommandTerminationController(params: {
     }
     if (params.processTree && typeof childPid === "number") {
       if (process.platform === "win32") {
-        startWindowsTermination(childPid, params.processTree);
+        startWindowsTermination(childPid, params.processTree.mode !== "force");
         return true;
       }
       const force =
@@ -230,7 +213,7 @@ export function createCommandTerminationController(params: {
       return false;
     }
     if (process.platform === "win32" && typeof childPid === "number") {
-      startWindowsTermination(childPid);
+      startWindowsTermination(childPid, false);
       return true;
     }
     return false;
@@ -238,7 +221,11 @@ export function createCommandTerminationController(params: {
 
   const settle = async (): Promise<"normal" | "cooperative" | "forced" | "uncertain"> => {
     await identityReady;
-    await (windowsTerminationPromise ?? processTreeSettlement);
+    if (windowsTerminationPromise) {
+      await windowsTerminationPromise;
+      return "forced";
+    }
+    await processTreeSettlement;
     return cleanup;
   };
 
@@ -246,7 +233,7 @@ export function createCommandTerminationController(params: {
     const abortDeferred = terminate();
     if (!abortDeferred) {
       params.cancelController.abort();
-    } else if (!windowsTerminationPromise) {
+    } else {
       // Async tree observation can confirm absence after cancellation deferred its abort.
       void settle().then(
         () => {

@@ -1,14 +1,7 @@
-import { isDeepStrictEqual } from "node:util";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   prepareDoctorConfigReferenceSource,
   restoreDoctorConfigEnvRefs,
 } from "../../commands/doctor/shared/config-flow-steps.js";
-import {
-  getConfigValueAtPath,
-  setConfigValueAtPath,
-  unsetConfigValueAtPath,
-} from "../../config/config-paths.js";
 import { readConfigFileSnapshot } from "../../config/config.js";
 import {
   getDeferredPluginMigrationConfigFacts,
@@ -23,49 +16,6 @@ import { commitPluginInstallRecordsOnly } from "../../plugins/install-record-com
 import type { PluginInstallBatchTarget } from "../../plugins/install-runtime-batch.js";
 import { hashStableJson } from "../../plugins/installed-plugin-index-hash.js";
 import { artifactKey } from "../../plugins/installs.js";
-
-export class PluginFinalizationConfigConflictError extends ConfigMutationConflictError {
-  constructor(field: readonly string[]) {
-    super(`Plugin finalization conflicts with changed config field ${field.join(".")}`, {
-      retryable: false,
-    });
-  }
-}
-
-/** Reapply only planned plugin config changes to the author's latest config. */
-export function rebasePluginConfigChanges(
-  currentConfig: OpenClawConfig,
-  baseline: OpenClawConfig,
-  nextConfig: OpenClawConfig,
-  changedPaths: readonly (readonly string[])[],
-): OpenClawConfig {
-  const candidate = structuredClone(currentConfig);
-  for (const changedPath of changedPaths) {
-    const before = getConfigValueAtPath(baseline, changedPath);
-    const after = getConfigValueAtPath(nextConfig, changedPath);
-    const value = getConfigValueAtPath(currentConfig, changedPath);
-    const parentChanged = changedPath.slice(0, -1).some((_, index) => {
-      const parent = changedPath.slice(0, index + 1);
-      return (
-        isRecord(getConfigValueAtPath(baseline, parent)) &&
-        !isRecord(getConfigValueAtPath(currentConfig, parent))
-      );
-    });
-    if (!isDeepStrictEqual(value, after) && (parentChanged || !isDeepStrictEqual(value, before))) {
-      throw new PluginFinalizationConfigConflictError(changedPath);
-    }
-    if (after === undefined) {
-      unsetConfigValueAtPath(candidate, [...changedPath]);
-    } else {
-      setConfigValueAtPath(candidate, changedPath, structuredClone(after));
-    }
-  }
-  setDeferredPluginMigrationConfigFacts(
-    candidate,
-    getDeferredPluginMigrationConfigFacts(nextConfig),
-  );
-  return candidate;
-}
 
 /** Project the records just published by the caller's continuously held lifecycle lease. */
 export function collectPluginReloadTargets(
