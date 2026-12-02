@@ -296,37 +296,24 @@ export function canonicalMainHistoryFor(section: string) {
   return commit;
 }
 
-// Evidence that recorded exclusions shipped in an immutable baseline tag: squash-merge
-// subjects reachable from the tag plus contribution rows from any record at or before
-// the baseline version, including beta records whose work reached stable via backports.
+// Evidence that a recorded exclusion shipped in an immutable stable tag: a PR number
+// cited by any commit (squash subject or backport carrier body) reachable from the tag.
+// Beta record rows are not evidence; they can describe work that never reached stable.
 // This only accepts an existing exclusion; it never widens the stable shipped set.
 export function loadShippedBaselineEvidencePullRequests(ref: string, rootDir = process.cwd()) {
-  const tagRef = "refs/tags/" + ref;
+  const messages = execFileSync(
+    "git",
+    ["log", "--format=%s%n%b%x00", "--end-of-options", "refs/tags/" + ref],
+    {
+      cwd: rootDir,
+      encoding: "utf8",
+      maxBuffer: 512 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
   const numbers = new Set<number>();
-  const subjects = execFileSync("git", ["log", "--format=%s", "--end-of-options", tagRef], {
-    cwd: rootDir,
-    encoding: "utf8",
-    maxBuffer: 256 * 1024 * 1024,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  for (const match of subjects.matchAll(/ \(#(\d+)\)$/gmu)) {
+  for (const match of messages.matchAll(/(?<![\w/])#(\d+)\b/gu)) {
     numbers.add(Number(match[1]));
-  }
-  const baseline = parseReleaseVersion(ref.slice(1));
-  const changelog = loadChangelogCollection({ rootDir, ref: tagRef, recordsOnly: true });
-  for (const section of extractChangelogReleaseSections(changelog)) {
-    const parsed = parseReleaseVersion(section.version);
-    if (
-      !parsed ||
-      !baseline ||
-      (compareReleaseVersions(parsed.version, baseline.version) ?? 1) > 0 ||
-      !section.source.includes("\n### Complete contribution record")
-    ) {
-      continue;
-    }
-    for (const match of section.source.matchAll(/^- \*\*PR #(\d+)\*\*/gmu)) {
-      numbers.add(Number(match[1]));
-    }
   }
   return numbers;
 }
