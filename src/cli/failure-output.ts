@@ -7,7 +7,12 @@ import { isTruthyEnvValue } from "../infra/env.js";
 import { collectNestedErrorCandidates } from "../infra/error-graph-internal.js";
 import { extractErrorCode, formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { runFatalErrorHooks } from "../infra/fatal-error-hooks.js";
-import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
+import {
+  findStartupMaintenanceRequiredError,
+  serializeStartupMaintenanceRequiredError,
+  type StartupMaintenanceDetails,
+  type StartupMaintenanceKind,
+} from "../infra/startup-maintenance-required.js";
 import {
   isBenignUncaughtExceptionError,
   isUncaughtExceptionHandled,
@@ -96,6 +101,8 @@ export type CliJsonFailure = {
     type: "cli_error";
     message: string;
     code?: string;
+    maintenance?: StartupMaintenanceDetails;
+    kind?: StartupMaintenanceKind;
     databases?: readonly UpdateSchemaRefusalDatabase[];
     updaterVersion?: string;
     targetVersion?: string;
@@ -210,6 +217,17 @@ export function formatCliJsonFailure(
 ): CliJsonFailure {
   if (error instanceof ReportedCliCommandError) {
     return formatCliJsonFailure(error.cause, options);
+  }
+  const maintenance =
+    error instanceof UpdateSchemaRefusalError
+      ? undefined
+      : findStartupMaintenanceRequiredError(error);
+  if (maintenance) {
+    return {
+      ok: false,
+      ...readCliGatewayRunFailure(error),
+      error: { type: "cli_error", ...serializeStartupMaintenanceRequiredError(maintenance) },
+    };
   }
   const message = isExpectedCliError(error)
     ? formatErrorMessage(resolveExpectedCliOutput(error).machineOutput.trimEnd())

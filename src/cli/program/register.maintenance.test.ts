@@ -98,6 +98,47 @@ afterEach(() => {
 });
 
 describe("registered maintenance commands", () => {
+  it.each(["--plan", "", "--database-migrations-only --plan", "--apply-plan obsolete-plan"])(
+    "never repairs without a complete update-phase mutation plan: %s",
+    async (plan) => {
+      await runCli(`doctor --repair --non-interactive --update-phase --json ${plan}`);
+      expectNoCalls(doctorCommand, runDoctorLintCli, mocks.prepareStartupClientCredentials);
+      expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith({
+        schema: "openclaw.doctor.update-phase.v1",
+        result: "blocked",
+        reason: plan.startsWith("--apply-plan") ? "stale-plan" : "mutation-surface-unsupported",
+        maintenance: {
+          version: 1,
+          direction: "unknown",
+          stores: [],
+          action: "diagnostics",
+        },
+        message: expect.any(String),
+      });
+      expect(runtime.exit).toHaveBeenCalledWith(78);
+    },
+  );
+
+  it.each([
+    "--update-phase --json",
+    "--update-phase --repair --json",
+    "--update-phase --repair --non-interactive",
+    "--update-phase --repair --non-interactive --json --force",
+  ])("rejects incomplete or broader update-phase requests: %s", async (args) => {
+    await runCli(`doctor ${args}`);
+    expectNoCalls(doctorCommand, runDoctorLintCli);
+    expect(runtime.exit).toHaveBeenCalledWith(2);
+    if (args.includes("--json")) {
+      expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          schema: "openclaw.doctor.update-phase.v1",
+          result: "blocked",
+          reason: "invalid-options",
+        }),
+      );
+    }
+  });
+
   it("bounds a leaked handle only for the executable's Doctor", async () => {
     const { withCliProcessScope } = await import("../runtime-cleanup-scope.js");
     await runCli("doctor --fix --non-interactive");

@@ -1,6 +1,7 @@
 import { resolveCliArgvInvocation } from "./argv-invocation.js";
 import { getCommandPositionalsWithRootOptions, getFlagValue, hasFlag } from "./argv.js";
 import { resolveCliDatabaseProcessRole } from "./database-process-role.js";
+import { hasDoctorUpdatePhaseOptions } from "./doctor-output-mode.js";
 
 const OWNED_DATABASE_SELECTION = new Set([
   // Bare-root routing selects under its existing onboarding/TUI owner.
@@ -152,7 +153,10 @@ export async function prepareCliDatabaseEngine(argv: string[]): Promise<boolean>
       getFlagValue(argv, "--client-credentials") !== undefined
     ) {
       command = "doctor explicit-store";
-    } else if (process.env.OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH?.trim()) {
+    } else if (
+      hasDoctorUpdatePhaseOptions(argv) ||
+      process.env.OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH?.trim()
+    ) {
       command = "doctor update";
     } else if (hasFlag(argv, "--post-upgrade")) {
       command = "doctor post-upgrade";

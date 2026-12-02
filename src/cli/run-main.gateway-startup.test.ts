@@ -32,6 +32,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createNewerSqliteSchemaVersionError } from "../infra/sqlite-user-version.js";
 import { buildUpdateRehearsalPathEnv } from "../infra/update-rehearsal-paths.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { getGatewayRunRuntimeHooks } from "./gateway-cli/runtime-hooks.js";
 import { makeProxyHandle } from "./run-main.proxy-exit.test-support.js";
 
@@ -83,7 +84,9 @@ describe("runCli exit behavior", () => {
         tryRouteCliMock.mockResolvedValueOnce(false);
       }
       await withCliExitSpies(async (errorSpy, exitSpy) => {
-        await expect(runCli(argv)).rejects.toMatchObject({ name: "ExitError", code: 78 });
+        await withMockedPlatform("darwin", () =>
+          expect(runCli(argv)).rejects.toMatchObject({ name: "ExitError", code: 78 }),
+        );
 
         expect(parkCurrentLaunchAgentForMaintenanceMock).toHaveBeenCalledOnce();
         expect(exitSpy).toHaveBeenCalledWith(78);

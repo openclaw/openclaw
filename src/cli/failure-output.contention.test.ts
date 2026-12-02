@@ -15,6 +15,68 @@ it("preserves a worker migration refusal and its recovery command", () => {
     "[openclaw] Command failed",
     `[openclaw] Reason: ${cause.message}`,
   ]);
+  expect(formatCliJsonFailure(error, { env: {} })).toEqual({
+    ok: false,
+    error: {
+      type: "cli_error",
+      code: "gateway.maintenance_required",
+      kind: "state-migrations",
+      message: cause.message,
+      maintenance: { version: 1, direction: "unknown", stores: [], action: "diagnostics" },
+    },
+  });
+});
+
+it("prioritizes a nested newer schema over repairable maintenance in JSON", () => {
+  const newer = new OpenClawDatabaseSchemaPreflightError([
+    { kind: "agent", path: "/state/agent.sqlite", foundVersion: 999, supportedVersion: 44 },
+  ]);
+  const error = new AggregateError(
+    [
+      new StartupMaintenanceRequiredError("state-migrations", "Run openclaw doctor --fix."),
+      new Error("worker failed", { cause: newer }),
+    ],
+    "Startup failed",
+  );
+  expect(formatCliJsonFailure(error, { env: {} })).toEqual({
+    ok: false,
+    error: {
+      type: "cli_error",
+      code: "gateway.maintenance_required",
+      kind: "newer-schema",
+      message: newer.message,
+      maintenance: {
+        version: 1,
+        direction: "newer",
+        stores: [{ kind: "agent", foundVersion: 999, supportedVersion: 44 }],
+        action: "upgrade",
+      },
+    },
+  });
+});
+
+it("does not classify a maintenance lookalike message as a typed refusal", () => {
+  const error = new Error("gateway.maintenance_required: Run openclaw doctor --fix.");
+  expect(formatCliJsonFailure(error, { env: {} })).toEqual({
+    ok: false,
+    error: { type: "cli_error", message: error.message },
+  });
+});
+
+it("redacts wrapped maintenance JSON without changing the original diagnostic", () => {
+  const token = "sk-abcdefghijklmnopqrstuv";
+  const message = `Offline migration required. Authorization: Bearer ${token}`;
+  const maintenance = new StartupMaintenanceRequiredError("state-migrations", message);
+  const output = formatCliJsonFailure(new Error("worker failed", { cause: maintenance }));
+
+  expect(output.error).toMatchObject({
+    type: "cli_error",
+    code: "gateway.maintenance_required",
+    kind: "state-migrations",
+    message: expect.stringContaining("Offline migration required. Authorization: Bearer"),
+  });
+  expect(JSON.stringify(output)).not.toContain(token);
+  expect(maintenance.message).toBe(message);
 });
 
 it.each([

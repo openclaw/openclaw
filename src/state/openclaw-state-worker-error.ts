@@ -8,6 +8,10 @@ import {
   retainSqliteWorkerErrorCode,
   SqliteWorkerError,
 } from "../infra/sqlite-worker-error.js";
+import {
+  StartupMaintenanceRequiredError,
+  type StartupMaintenanceStore,
+} from "../infra/startup-maintenance-required.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
   DATABASE_QUARANTINE_READ_CLEANUP_ERROR_NAME,
@@ -36,6 +40,7 @@ type ErrorNode = ErrorIdentity & {
   errno?: number;
   nativeOpen?: true;
   stateDatabasePath?: string;
+  maintenanceStores?: readonly StartupMaintenanceStore[];
   cause?: ErrorValue;
   errors?: ErrorValue[];
 };
@@ -48,6 +53,38 @@ export type OpenClawStateWorkerErrorPayload = {
 };
 
 type ErrorGraphOptions = { includeOrdinary?: boolean };
+
+function readMaintenanceStores(value: unknown): StartupMaintenanceStore[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const stores: StartupMaintenanceStore[] = [];
+  for (const entry of value) {
+    const store: unknown = entry;
+    if (
+      !store ||
+      typeof store !== "object" ||
+      !("kind" in store) ||
+      (store.kind !== "agent" && store.kind !== "state") ||
+      !("foundVersion" in store) ||
+      typeof store.foundVersion !== "number" ||
+      !Number.isInteger(store.foundVersion) ||
+      store.foundVersion < 0 ||
+      !("supportedVersion" in store) ||
+      typeof store.supportedVersion !== "number" ||
+      !Number.isInteger(store.supportedVersion) ||
+      store.supportedVersion < 0
+    ) {
+      return undefined;
+    }
+    stores.push({
+      kind: store.kind,
+      foundVersion: store.foundVersion,
+      supportedVersion: store.supportedVersion,
+    });
+  }
+  return stores;
+}
 
 function isScalar(value: unknown): value is string | number | boolean | null {
   return (
@@ -99,6 +136,13 @@ export function encodeOpenClawStateWorkerError(
         return undefined;
       }
       const identity = identifyError(current);
+      const maintenanceStores =
+        current instanceof StartupMaintenanceRequiredError
+          ? readMaintenanceStores(current.stores)
+          : undefined;
+      if (current instanceof StartupMaintenanceRequiredError && !maintenanceStores) {
+        return undefined;
+      }
       // Only the typed identity's known nested fields may carry objects. Keep
       // hostile diagnostic values and JSON hooks out of the transport at its source.
       if (
@@ -142,6 +186,7 @@ export function encodeOpenClawStateWorkerError(
             ? "Error"
             : name,
         message,
+        ...(maintenanceStores ? { maintenanceStores } : {}),
         ...(typeof code === "string" || (typeof code === "number" && Number.isFinite(code))
           ? { code }
           : {}),
@@ -202,6 +247,13 @@ function decodeErrorGraph(
       "ref" in entry ? errors[entry.ref] : "value" in entry ? entry.value : undefined;
     for (const [index, node] of nodes.entries()) {
       const error = errors[index]!;
+      if (node.maintenanceStores !== undefined) {
+        const stores = readMaintenanceStores(node.maintenanceStores);
+        if (!(error instanceof StartupMaintenanceRequiredError) || !stores) {
+          return undefined;
+        }
+        Object.defineProperty(error, "stores", { value: stores, configurable: true });
+      }
       error.name = node.name;
       error.message = node.message;
       if (node.nativeOpen) {

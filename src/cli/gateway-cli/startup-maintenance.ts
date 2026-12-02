@@ -5,13 +5,19 @@ import { hasErrnoCode } from "../../infra/errno.js";
 import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import { formatErrorMessage, readErrorName } from "../../infra/errors.js";
 import { GatewayLockError } from "../../infra/gateway-lock.js";
+import { readInstallOwner } from "../../infra/install-owner.js";
+import { resolveOpenClawPackageRootSync } from "../../infra/openclaw-root.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
-import { findStartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
+import {
+  findStartupMaintenanceRequiredError,
+  serializeStartupMaintenanceRequiredError,
+} from "../../infra/startup-maintenance-required.js";
 import { isTailscaleRouteOwnershipConflictError } from "../../infra/tailscale-route-ownership-error.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { defaultRuntime } from "../../runtime.js";
 import { OpenClawDatabaseSchemaPreflightError } from "../../state/openclaw-database-preflight.messages.js";
 import { formatCliCommand } from "../command-format.js";
+import { isJsonOutputModeActive } from "../json-output-mode.js";
 
 const gatewayLog = createSubsystemLogger("gateway");
 
@@ -56,20 +62,39 @@ export async function handleGatewayStartupMaintenance(error: unknown): Promise<b
     }
   }
   const stop = `Stop the service with ${formatCliCommand("openclaw gateway stop")} (or its service owner), then`;
-  const guidance =
-    reason === "a newer OpenClaw build"
+  const packageOwned =
+    process.platform === "win32" &&
+    (await readInstallOwner(resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url })))
+      ?.owner === "desktop-app";
+  const guidance = packageOwned
+    ? maintenance.kind === "newer-schema"
+      ? "Update the installed OpenClaw package through Microsoft Store. Database repair cannot open schemas from a newer build."
+      : "Use the installed OpenClaw package's recovery action (clawctl gateway-service repair), or update it through Microsoft Store."
+    : reason === "a newer OpenClaw build"
       ? `${stop} restore your pre-update backup created with ${formatCliCommand("openclaw backup create")}, then start it again with ${formatCliCommand("openclaw gateway start")}. See https://docs.openclaw.ai/install/updating#rollback.`
       : `${stop} run ${formatCliCommand("openclaw doctor --fix")}, then start it again with ${formatCliCommand("openclaw gateway start")}.`;
   let parked = false;
-  try {
-    // launchd ignores exit 78 under KeepAlive. Park without opening the database,
-    // which may also be unavailable to the persisted crash-loop counter.
-    const { parkCurrentLaunchAgentForMaintenance } = await import("../../daemon/launchd.js");
-    parked = await parkCurrentLaunchAgentForMaintenance();
-  } catch (parkError) {
-    gatewayLog.error(`failed to park the managed LaunchAgent: ${formatErrorMessage(parkError)}`);
+  if (process.platform === "darwin") {
+    try {
+      // launchd ignores exit 78 under KeepAlive. Park without opening the database,
+      // which may also be unavailable to the persisted crash-loop counter.
+      const { parkCurrentLaunchAgentForMaintenance } = await import("../../daemon/launchd.js");
+      parked = await parkCurrentLaunchAgentForMaintenance();
+    } catch (parkError) {
+      gatewayLog.error(`failed to park the managed LaunchAgent: ${formatErrorMessage(parkError)}`);
+    }
   }
-  if (refusal instanceof OpenClawDatabaseSchemaPreflightError) {
+  if (packageOwned) {
+    const stores = refusal.stores
+      .map(
+        (store) =>
+          `${store.kind} schema ${store.foundVersion} (supported ${store.supportedVersion})`,
+      )
+      .join(", ");
+    const diagnostic = `Gateway requires ${reason}${stores ? `: ${stores}` : ""}. ${guidance}`;
+    gatewayLog.error(diagnostic);
+    defaultRuntime.error(`Gateway failed to start: ${diagnostic}`);
+  } else if (refusal instanceof OpenClawDatabaseSchemaPreflightError) {
     gatewayLog.error(
       `${formatErrorMessage(refusal)}${parked ? " Parked the managed LaunchAgent." : ""}`,
     );
@@ -79,6 +104,16 @@ export async function handleGatewayStartupMaintenance(error: unknown): Promise<b
       `gateway requires ${reason}${parked ? "; parked the managed LaunchAgent" : ""}. ${guidance}`,
     );
     defaultRuntime.error(`Gateway failed to start: ${formatErrorMessage(error)}. ${guidance}`);
+  }
+  if (isJsonOutputModeActive(process.argv)) {
+    const receipt = serializeStartupMaintenanceRequiredError(maintenance);
+    if (refusal !== maintenance) {
+      receipt.maintenance = serializeStartupMaintenanceRequiredError(refusal).maintenance;
+    }
+    defaultRuntime.writeJson({
+      ok: false,
+      error: { type: "cli_error", ...receipt },
+    });
   }
   // systemd's RestartPreventExitStatus already treats EX_CONFIG as terminal.
   defaultRuntime.exit(78);

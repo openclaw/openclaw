@@ -9,17 +9,20 @@ import {
   createBuiltRuntime,
   runBuiltRuntime,
 } from "../commands/doctor-config-preflight.process.test-support.js";
+import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   listOpenClawRegisteredAgentDatabases,
   openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
+import { OPENCLAW_AGENT_SCHEMA_V25_SQL } from "../state/openclaw-agent-schema-v25.test-support.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { resolveTestNodeExecPath, spawnNodeEvalSync } from "../test-utils/node-process.js";
 import { cliRecoveryEntrypoints, doctorOutputEntrypoints } from "./cli-entrypoint.test-support.js";
 import { getCliProcessTestTimeout } from "./cli-process-child.test-helpers.js";
 import { cliChildEnv, cliOutputScript } from "./cli-process-fixture.test-support.js";
+import { createCliProcessFixture } from "./isolated-process-fixture.test-support.js";
 
 const childTimeout = 60_000;
 const doctorEntrypoint = resolveRuntimeWorkerUrl(cliRecoveryEntrypoints.cli);
@@ -83,6 +86,98 @@ function fixture(label: string) {
   const configPath = path.join(root, "openclaw.json");
   return { root, stateDir, configPath, env: { OPENCLAW_STATE_DIR: stateDir } };
 }
+
+it.each<{
+  flags: string[];
+  reason: string;
+  code: number;
+  rawConfig?: string;
+  json?: boolean;
+  updatePhase?: boolean;
+}>([
+  { flags: ["--plan"], reason: "mutation-surface-unsupported", code: 78 },
+  {
+    flags: ["--database-migrations-only", "--plan"],
+    reason: "mutation-surface-unsupported",
+    code: 78,
+  },
+  { flags: ["--apply-plan", "unissued-plan"], reason: "stale-plan", code: 78 },
+  { flags: ["--plan", "--force"], reason: "invalid-options", code: 2 },
+  { flags: ["--plan", "--post-upgrade"], reason: "invalid-options", code: 2 },
+  {
+    flags: ["--plan"],
+    reason: "mutation-surface-unsupported",
+    code: 78,
+    rawConfig: "{broken config",
+  },
+  {
+    flags: ["--plan"],
+    reason: "invalid-options",
+    code: 2,
+    rawConfig: 'unexpected prefix\n{"plugins":{"enabled":false}}',
+    json: false,
+  },
+  {
+    flags: ["--plan"],
+    reason: "invalid-options",
+    code: 2,
+    rawConfig: "{broken config",
+    updatePhase: false,
+  },
+])("refuses update-phase $reason without changing persisted state ($flags)", async (testCase) => {
+  const { root, stateDir, configPath } = fixture("update-phase");
+  fs.mkdirSync(stateDir, { recursive: true });
+  const agentPath = path.join(stateDir, "agent.sqlite");
+  const authPath = path.join(stateDir, "auth.json");
+  fs.writeFileSync(configPath, testCase.rawConfig ?? '{"gatway":{"port":12345}}');
+  writeJson(authPath, { fixture: "not-a-real-credential" });
+  {
+    using database = new DatabaseSync(agentPath);
+    database.exec(OPENCLAW_AGENT_SCHEMA_V25_SQL);
+    database.exec("PRAGMA user_version = 25");
+    database.exec(
+      "INSERT INTO schema_meta VALUES ('primary', 'agent', 25, 'main', '2026.10.9', 1, 1)",
+    );
+  }
+  const files = [configPath, authPath, agentPath];
+  const before = files.map((file) => fs.readFileSync(file));
+  const child = createCliProcessFixture(root, {
+    APPDATA: path.join(root, "appdata"),
+    LOCALAPPDATA: path.join(root, "localappdata"),
+    OPENCLAW_HOME: root,
+    NODE_DISABLE_COMPILE_CACHE: "1",
+  });
+  const result = await child.run([
+    "doctor",
+    "--repair",
+    "--non-interactive",
+    ...(testCase.updatePhase === false ? [] : ["--update-phase"]),
+    ...(testCase.json === false ? [] : ["--json"]),
+    ...testCase.flags,
+  ]);
+  expectExit(result, testCase.code);
+  if (testCase.json === false) {
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("Update-phase repair requires");
+  } else {
+    expect(JSON.parse(result.stdout)).toEqual({
+      schema: "openclaw.doctor.update-phase.v1",
+      result: "blocked",
+      reason: testCase.reason,
+      maintenance: { version: 1, direction: "unknown", stores: [], action: "diagnostics" },
+      message: expect.any(String),
+    });
+  }
+  expect(result.stdout).not.toContain(root);
+  expect(files.map((file) => fs.readFileSync(file))).toEqual(before);
+  expect(fs.readdirSync(root).filter((name) => name.startsWith("openclaw.json"))).toEqual([
+    "openclaw.json",
+  ]);
+  expect(listDirectoryTreeStrictSync(stateDir).map(({ relativePath }) => relativePath)).toEqual([
+    "agent.sqlite",
+    "auth.json",
+  ]);
+});
 
 function expectExit(
   result: { signal: string | null; code: number | null; stderr: string; stdout: string },

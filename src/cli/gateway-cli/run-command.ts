@@ -64,6 +64,9 @@ export async function bootstrapGatewayRun(params: {
 }
 
 export function addGatewayRunCommand(cmd: Command, hooks: GatewayRunCommandHooks = {}): Command {
+  if (cmd.name() === "run") {
+    cmd.option("--json", "Output startup failures as JSON", false);
+  }
   return cmd
     .option("--port <port>", "Port for the gateway WebSocket")
     .option(

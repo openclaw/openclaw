@@ -366,8 +366,14 @@ describe("shared-state worker error transport", () => {
       fields: { kind: "state-migrations", reason: "state migration" },
     },
     {
-      error: new SqliteSchemaVersionError("newer schema"),
-      fields: { kind: "newer-schema", reason: "a newer OpenClaw build" },
+      error: new SqliteSchemaVersionError("newer schema", [
+        { kind: "state", foundVersion: 999, supportedVersion: 42 },
+      ]),
+      fields: {
+        kind: "newer-schema",
+        reason: "a newer OpenClaw build",
+        stores: [{ kind: "state", foundVersion: 999, supportedVersion: 42 }],
+      },
     },
     ...(
       [

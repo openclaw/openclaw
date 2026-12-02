@@ -797,6 +797,27 @@ it("stops cold admission when the repair owner retires before native open return
   );
 });
 
+it("defers older-schema inspection without changing the agent store", async () => {
+  const databasePath = createLegacyDatabaseFixture({
+    env: state.env,
+    schemaVersion: 25,
+    eventsBySession: { deferred: [] },
+  });
+  const original = fs.readFileSync(databasePath);
+  const inspected = vi.fn();
+  const result = await repairLegacySessionEntryStates({
+    apply: false,
+    cfg: {},
+    env: state.env,
+    deferSchemaRepair: true,
+    targets: [{ agentId: "main", storePath: databasePath, sqlitePath: databasePath }],
+    onInspectedTargets: inspected,
+  });
+  expect(result).toEqual({ found: 0, repaired: 0, scannedStores: 1 });
+  expect(inspected).toHaveBeenCalledExactlyOnceWith([]);
+  expect(fs.readFileSync(databasePath)).toEqual(original);
+});
+
 it("reuses inspected raw targets while preserving deferred schema repair", async () => {
   const currentPath = seedEntry("current", {}).databasePath;
   const deferredPath = createLegacyDatabaseFixture({
