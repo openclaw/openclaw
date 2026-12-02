@@ -19,17 +19,21 @@ Referral link for MiniMax Coding Plan (10% off): [MiniMax Coding Plan](https://p
 
 ## Built-in catalog
 
-| Model                        | Type             | Description                                |
-| ---------------------------- | ---------------- | ------------------------------------------ |
-| `MiniMax-M3`                 | Chat (reasoning) | Default hosted reasoning model             |
-| `MiniMax-M3.1-Flash`         | Chat (reasoning) | Adjustable effort, 1M context              |
-| `MiniMax-M3.1-Flash-Preview` | Chat (reasoning) | Legacy Preview id for saved configurations |
-| `MiniMax-VL-01`              | Vision           | Image understanding model                  |
-| `image-01`                   | Image generation | Text-to-image and image-to-image editing   |
-| `MiniMax-H3-Image`           | Image generation | Text-to-image and multi-image editing      |
-| `MiniMax-H3-Image-Highspeed` | Image generation | Faster H3 tier with the same parameters    |
-| `music-2.6`                  | Music generation | Default music model                        |
-| `MiniMax-Hailuo-2.3`         | Video generation | Text-to-video and image-to-video flows     |
+| Model                        | Type             | Description                                                                    |
+| ---------------------------- | ---------------- | ------------------------------------------------------------------------------ |
+| `MiniMax-M3`                 | Chat (reasoning) | Default hosted reasoning model                                                 |
+| `MiniMax-M3.1-Flash`         | Chat (reasoning) | Adjustable effort, 1M context                                                  |
+| `MiniMax-M3.1-Flash-Preview` | Chat (reasoning) | Legacy Preview id for saved configurations                                     |
+| `MiniMax-VL-01`              | Vision           | Image understanding model                                                      |
+| `image-01`                   | Image generation | Text-to-image and image-to-image editing                                       |
+| `MiniMax-H3-Image`           | Image generation | Text-to-image and multi-image editing                                          |
+| `MiniMax-H3-Image-Highspeed` | Image generation | Faster H3 tier with the same parameters                                        |
+| `music-2.6`                  | Music generation | Default music model                                                            |
+| `MiniMax-Hailuo-2.3`         | Video generation | Default V1 video model (text-to-video and single-image flows)                  |
+| `MiniMax-H3`                 | Video generation | V2 text, first/last-frame, and multimodal reference video (`768P`/`2K`, 4–15s) |
+| `MiniMax-H3-Highspeed`       | Video generation | Faster V2 H3 tier (`480P`/`768P`, 4–15s)                                       |
+| `MiniMax-H3-Lite`            | Video generation | Lightweight V2 H3 tier (`480P`/`768P`, 4–15s)                                  |
+| `MiniMax-H3-Max`             | Video generation | High-fidelity V2 H3 tier (`480P`/`768P`, 5–15s)                                |
 
 Model refs follow the auth path: `minimax/<model>` for API-key setups, `minimax-portal/<model>` for OAuth setups.
 
@@ -270,9 +274,12 @@ See [Music Generation](/tools/music-generation) for shared tool parameters, prov
 The bundled MiniMax plugin registers video generation through the shared `video_generate` tool for both `minimax` and `minimax-portal`.
 
 - Default video model: `minimax/MiniMax-Hailuo-2.3` (OAuth: `minimax-portal/MiniMax-Hailuo-2.3`)
-- Also supports `MiniMax-Hailuo-2.3-Fast`, `MiniMax-Hailuo-02`, `I2V-01-Director`, `I2V-01-live`, and `I2V-01`
-- Modes: text-to-video and single-image reference flows
-- Supports `resolution` (`768P` or `1080P` on Hailuo 2.3/02 models); `aspectRatio` is not supported and is ignored
+- V1 models (`/v1/video_generation`): `MiniMax-Hailuo-2.3`, `MiniMax-Hailuo-2.3-Fast`, `MiniMax-Hailuo-02`, `I2V-01-Director`, `I2V-01-live`, and `I2V-01`
+  - Modes: text-to-video and single-image reference flows
+  - Supports `resolution` (`768P` or `1080P` on Hailuo 2.3/02 models) and `duration` (`6` or `10` seconds on Hailuo 2.3/02); `aspectRatio` is not supported and is ignored
+- V2 H3 models (`/v2/video_generation`): `MiniMax-H3`, `MiniMax-H3-Highspeed`, `MiniMax-H3-Lite`, and `MiniMax-H3-Max`
+  - Modes: text-to-video, first/last-frame image-to-video (1–2 images, including lone `first_frame`, lone `last_frame`, or both), and multimodal reference-to-video (up to 9 images, 3 videos, and 3 audios; 12 total references; `first_frame`/`last_frame` cannot be mixed with `reference_*` roles)
+  - Supports `resolution` (`768P` or `2K` on `MiniMax-H3`; `480P` or `768P` on `MiniMax-H3-Highspeed`, `MiniMax-H3-Lite`, and `MiniMax-H3-Max`), `duration` (`4`–`15` seconds; `5`–`15` seconds on `MiniMax-H3-Max`), and `aspectRatio` (`16:9`, `9:16`, `1:1`, `4:3`, `3:4`, `21:9`; defaults to `16:9` for text-to-video, `adaptive` for reference-to-video except `16:9` on `MiniMax-H3-Lite`, and omitted for first/last-frame image-to-video)
 
 ```json5
 {

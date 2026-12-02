@@ -481,7 +481,6 @@ extensions/minimax/music-generation-provider.ts	2
 extensions/minimax/oauth.ts	1
 extensions/minimax/onboard.ts	1
 extensions/minimax/src/minimax-web-search-provider.runtime.ts	4
-extensions/minimax/video-generation-provider.ts	3
 extensions/moonshot/index.ts	2
 extensions/moonshot/native-video.ts	2
 extensions/msteams/doctor-contract-api.ts	1
