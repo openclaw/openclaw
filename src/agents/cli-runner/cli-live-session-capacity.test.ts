@@ -168,4 +168,14 @@ describe("a local CLI live-session refusal versus a provider rate limit", () => 
       expect(notice).toBe(message);
     }
   });
+
+  it("still cools the saved login when the CLI reports an expired session", async () => {
+    const expired = createCliExitFailoverError({
+      context: { provider: "claude-cli", model: "sonnet" },
+      candidates: ["session expired"],
+      retryEmptyFailure: false,
+    });
+
+    expect(await settleWithSavedLogin(expired)).toEqual(["session_expired"]);
+  });
 });
