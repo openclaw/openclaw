@@ -708,26 +708,25 @@ export async function recheckGatewayRunBootstrap(
   // Selection already admitted any current-config backup. Later authored drift
   // must be validated by a new startup attempt.
   // A projection changes the normalized view, not its authored, env-resolved inputs.
-  // Compare the same pre-migration view so implicit roster defaults are not authored drift.
-  const change =
-    !prepared.snapshot.valid && current.valid
-      ? describeConfigSnapshotInputChange(
-          {
-            ...prepared.snapshot,
-            sourceConfig:
-              prepared.snapshot.sourceConfigBeforeMigrations ?? prepared.snapshot.sourceConfig,
-          },
-          {
-            ...current,
-            sourceConfig: current.sourceConfigBeforeMigrations ?? current.sourceConfig,
-          },
-          { allowPathChange: params.snapshot !== undefined },
-        )
-      : describeGatewayRunConfigChange(prepared.snapshot, current, {
-          allowPathChange: params.snapshot !== undefined,
-          // Startup preflight passes its plugin-validated read; rereads here stay core-only.
-          currentValidatesPlugins: params.snapshot !== undefined,
-        });
+  // Even a core-valid selection can need plugin repair; compare its pre-migration inputs.
+  const change = current.valid
+    ? describeConfigSnapshotInputChange(
+        {
+          ...prepared.snapshot,
+          sourceConfig:
+            prepared.snapshot.sourceConfigBeforeMigrations ?? prepared.snapshot.sourceConfig,
+        },
+        {
+          ...current,
+          sourceConfig: current.sourceConfigBeforeMigrations ?? current.sourceConfig,
+        },
+        { allowPathChange: params.snapshot !== undefined },
+      )
+    : describeGatewayRunConfigChange(prepared.snapshot, current, {
+        allowPathChange: params.snapshot !== undefined,
+        // Startup preflight passes its plugin-validated read; rereads here stay core-only.
+        currentValidatesPlugins: params.snapshot !== undefined,
+      });
   if (!change) {
     // A projected repair retains the admitted authored revision until its owner writes it.
     prepared.snapshot = current;
