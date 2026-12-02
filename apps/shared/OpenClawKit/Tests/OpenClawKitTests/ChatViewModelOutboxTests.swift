@@ -130,6 +130,7 @@ actor OutboxTransportState {
     var sessionListGate: DeleteGate?
     let sessionListStarted = DeleteGate()
     var staleHistoryRows: [AnyCodable]?
+    var historyForRequestedInput: (id: String, payload: Data)?
     /// With `staleHistoryRows`, full pages carry this cursor and cursor reads
     /// answer with an empty delta at the same tip.
     var historyDeltaCursor: String?
@@ -270,6 +271,19 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
 
     func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
         try await self.requestHistory(sessionKey: sessionKey, agentID: nil, expectedRoute: nil)
+    }
+
+    func requestHistory(
+        sessionKey: String,
+        cursor: String?,
+        inputRunIDs: [String]) async throws -> OpenClawChatHistoryPayload
+    {
+        if let fixture = await self.state.historyForRequestedInput, inputRunIDs.contains(fixture.id) {
+            await self.state.update { $0.historyForRequestedInput = nil }
+            return try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: fixture.payload)
+        }
+        if let cursor { return try await self.requestHistory(sessionKey: sessionKey, cursor: cursor) }
+        return try await self.requestHistory(sessionKey: sessionKey)
     }
 
     func requestHistory(sessionKey: String, cursor: String) async throws -> OpenClawChatHistoryPayload {

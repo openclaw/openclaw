@@ -313,7 +313,12 @@ public struct OpenClawChatTransportRouteLease: Sendable {
         _ agentID: String?) async throws -> OpenClawChatHistoryPayload
 
     private let sendTargetedMessageImpl: SendTargetedMessage
-    private let requestTargetedHistoryImpl: RequestTargetedHistory
+    public typealias RequestHistoryWithReceipts = @Sendable (
+        _ sessionKey: String,
+        _ agentID: String?,
+        _ inputRunIDs: [String]) async throws -> OpenClawChatHistoryPayload
+
+    private let requestTargetedHistoryImpl: RequestHistoryWithReceipts
     public let sessionRoutingContract: String?
     public let supportsSessionSettingsCAS: Bool
 
@@ -323,10 +328,23 @@ public struct OpenClawChatTransportRouteLease: Sendable {
         sessionRoutingContract: String? = nil,
         supportsSessionSettingsCAS: Bool = false)
     {
+        self.init(
+            sendTargetedMessage: sendTargetedMessage,
+            requestHistoryWithReceipts: { key, agentID, _ in try await requestTargetedHistory(key, agentID) },
+            sessionRoutingContract: sessionRoutingContract,
+            supportsSessionSettingsCAS: supportsSessionSettingsCAS)
+    }
+
+    public init(
+        sendTargetedMessage: @escaping SendTargetedMessage,
+        requestHistoryWithReceipts: @escaping RequestHistoryWithReceipts,
+        sessionRoutingContract: String? = nil,
+        supportsSessionSettingsCAS: Bool = false)
+    {
+        self.sendTargetedMessageImpl = sendTargetedMessage
+        self.requestTargetedHistoryImpl = requestHistoryWithReceipts
         self.sessionRoutingContract = sessionRoutingContract
         self.supportsSessionSettingsCAS = supportsSessionSettingsCAS
-        self.sendTargetedMessageImpl = sendTargetedMessage
-        self.requestTargetedHistoryImpl = requestTargetedHistory
     }
 
     public func sendMessage(
@@ -365,9 +383,10 @@ public struct OpenClawChatTransportRouteLease: Sendable {
 
     public func requestHistory(
         sessionKey: String,
-        agentID: String? = nil) async throws -> OpenClawChatHistoryPayload
+        agentID: String? = nil,
+        inputRunIDs: [String] = []) async throws -> OpenClawChatHistoryPayload
     {
-        try await self.requestTargetedHistoryImpl(sessionKey, agentID)
+        try await self.requestTargetedHistoryImpl(sessionKey, agentID, inputRunIDs)
     }
 }
 
@@ -852,6 +871,8 @@ public protocol OpenClawChatTransport: Sendable {
 
     func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload
     func requestHistory(sessionKey: String, cursor: String) async throws -> OpenClawChatHistoryPayload
+    func requestHistory(sessionKey: String, cursor: String?, inputRunIDs: [String]) async throws
+        -> OpenClawChatHistoryPayload
     /// Tri-state hello-catalog negotiation: true/false when the connected
     /// gateway's advertised method set answers, nil when no catalog is known
     /// (disconnected, pre-catalog gateway, or non-gateway transport).
@@ -997,6 +1018,13 @@ public protocol OpenClawChatTransport: Sendable {
 }
 
 extension OpenClawChatTransport {
+    public func requestHistory(sessionKey: String, cursor: String?, inputRunIDs _: [String]) async throws
+        -> OpenClawChatHistoryPayload
+    {
+        if let cursor { return try await self.requestHistory(sessionKey: sessionKey, cursor: cursor) }
+        return try await self.requestHistory(sessionKey: sessionKey)
+    }
+
     public func requestHistory(sessionKey: String, cursor _: String) async throws -> OpenClawChatHistoryPayload {
         try await self.requestHistory(sessionKey: sessionKey)
     }
@@ -1133,8 +1161,8 @@ extension OpenClawChatTransport {
                     idempotencyKey: idempotencyKey,
                     attachments: attachments)
             },
-            requestTargetedHistory: { sessionKey, _ in
-                try await self.requestHistory(sessionKey: sessionKey)
+            requestHistoryWithReceipts: { sessionKey, _, runIDs in
+                try await self.requestHistory(sessionKey: sessionKey, cursor: nil, inputRunIDs: runIDs)
             }))
     }
 
