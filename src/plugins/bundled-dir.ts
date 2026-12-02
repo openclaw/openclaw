@@ -166,6 +166,7 @@ function resolveTrustedExistingOverride(resolvedOverride: string): string | null
 export function isPluginInPackageBundledRoots(params: {
   rootDir: string;
   packageRoot: string;
+  directChild?: boolean;
 }): boolean {
   const realPluginRoot = safeRealpathSync(params.rootDir);
   const realPackageRoot = safeRealpathSync(params.packageRoot);
@@ -178,23 +179,10 @@ export function isPluginInPackageBundledRoots(params: {
       (trustedRoot) =>
         trustedRoot !== null &&
         isPathInside(realPackageRoot, trustedRoot) &&
-        isPathInside(trustedRoot, realPluginRoot),
+        (params.directChild
+          ? path.dirname(realPluginRoot) === trustedRoot
+          : isPathInside(trustedRoot, realPluginRoot)),
     );
-}
-
-/** A package's native verifier must belong to a distributed plugin, not a nested dependency. */
-export function isPackageBundledPluginDirectory(params: {
-  rootDir: string;
-  packageRoot: string;
-}): boolean {
-  const directory = safeRealpathSync(params.rootDir);
-  return (
-    directory !== null &&
-    isPluginInPackageBundledRoots(params) &&
-    trustedBundledPluginRootsForPackageRoot(params.packageRoot).some(
-      (root) => safeRealpathSync(root) === path.dirname(directory),
-    )
-  );
 }
 
 /** Recognizes compiled bundle ownership only; this never confers plugin trust. */

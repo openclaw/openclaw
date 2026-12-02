@@ -1,7 +1,7 @@
 import path from "node:path";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { isPathInside } from "../infra/path-guards.js";
-import { isPackageBundledPluginDirectory } from "./bundled-dir.js";
+import { isPluginInPackageBundledRoots } from "./bundled-dir.js";
 import type { PluginRuntimeRecovery } from "./loader-types.js";
 /** Binds selected artifacts and completed registration to their loaded runtime record. */
 import type { OpenClawPackageManifest } from "./manifest.js";
@@ -134,7 +134,7 @@ export function hasHostDistributedToolEntry(record: PluginRecord): boolean {
     source &&
     packageRoot &&
     isPathInside(rootDir, source) &&
-    isPackageBundledPluginDirectory({ rootDir, packageRoot }),
+    isPluginInPackageBundledRoots({ rootDir, packageRoot, directChild: true }),
   );
 }
 
