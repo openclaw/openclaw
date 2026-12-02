@@ -38,3 +38,7 @@ it("terminalText preserves literal layout and theme colors while encoding values
   expect(report).not.toContain("\u009b");
   expect(colors.green(report)).toContain("\u001b[32m");
 });
+
+it("escapes Unicode separators in values and preserves literal layout", () => {
+  expect(terminalText`a\u2028${"b\u2028c\u2029d"}\u2029e`).toBe("a\u2028b\\u2028c\\u2029d\u2029e");
+});

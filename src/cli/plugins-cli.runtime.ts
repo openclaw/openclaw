@@ -483,7 +483,7 @@ export async function runPluginsDoctorCommand(opts: PluginDoctorOptions = {}): P
       const docs = formatDocsLink("/plugin", "docs.openclaw.ai/plugin");
       lines.push("");
       lines.push(`${theme.muted("Docs:")} ${docs}`);
-      return lines.join("\n").replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
+      return lines.join("\n");
     },
   );
   process.exitCode = exitCode;
