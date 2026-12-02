@@ -167,7 +167,7 @@ helper's absolute path.
 Sign in once through the runtime's Google sign-in, then select that method in
 `~/.gemini/antigravity-acp/settings.json` (the directory follows `GEMINI_HOME`):
 
-```json
+```json validate=false
 { "auth": { "type": "oauth-personal" } }
 ```
 
