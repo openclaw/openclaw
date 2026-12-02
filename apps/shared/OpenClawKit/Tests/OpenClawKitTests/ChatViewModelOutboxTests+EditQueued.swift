@@ -547,8 +547,13 @@ extension ChatViewModelOutboxTests {
             switch cursor {
             case nil:
                 return OpenClawChatHistoryPayload(
-                    sessionKey: key, sessionId: "session", messages: [canonicalRow("recent")], thinkingLevel: nil,
-                    deltaCursor: "tip", olderCursor: "older", hasMore: true)
+                    sessionKey: key, sessionId: "session",
+                    messages: [canonicalRow("already delivered", idempotencyKey: "another:user")], thinkingLevel: nil,
+                    deltaCursor: "tip", olderCursor: "middle", hasMore: true)
+            case "middle":
+                return OpenClawChatHistoryPayload(
+                    sessionKey: key, sessionId: "session", messages: [canonicalRow("middle")], thinkingLevel: nil,
+                    olderCursor: "older", hasMore: true)
             case "older":
                 return OpenClawChatHistoryPayload(
                     sessionKey: key, sessionId: "session",
@@ -572,11 +577,14 @@ extension ChatViewModelOutboxTests {
         vm.setComposerPresentationActive(true)
 
         await reloadHistory(vm)
-        #expect(vm.canEditOutboxMessage(messageID))
+        _ = await vm.olderHistoryLoad?.task.value
         #expect(vm.input.isEmpty && vm.composerNotice == nil)
-        #expect(await vm.loadOlderHistory())
-        #expect(vm.messages.first?.idempotencyKey == "landed:user")
-        // Reaching the end by scrolling does not turn a tail delta into proof of absence.
+        #expect(vm.messages.compactMap(\.idempotencyKey) == ["landed:user", "another:user"])
+        #expect(vm.messages.filter { $0.idempotencyKey == "landed:user" }.map(\.id) == [messageID])
+        #expect(vm.messages.first?.id == messageID)
+        #expect(vm.outboxState(for: messageID) == nil)
+        #expect(await store.loadCommands().isEmpty)
+        // A later delta must not resurrect the rejected draft.
         await reloadHistory(vm)
         #expect(vm.input.isEmpty && vm.composerNotice == nil)
 

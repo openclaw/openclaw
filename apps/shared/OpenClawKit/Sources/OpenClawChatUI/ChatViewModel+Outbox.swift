@@ -760,7 +760,8 @@ extension OpenClawChatViewModel {
                     // snapshot. Reload so unrelated surviving rows still paint.
                     continue
                 }
-                self.presentOutboxCommands(commands.filter { self.commandMatchesTarget($0, session: session) })
+                let visible = commands.filter { self.commandMatchesTarget($0, session: session) }
+                self.presentOutboxCommands(visible)
                 // The FIFO send gate assumes a backlog until this point.
                 self.hasRestoredOutboxMessages = true
                 self.restoreRejectedOutboxMessageIfProven()
@@ -768,6 +769,18 @@ extension OpenClawChatViewModel {
                 // healthy transition, so kick the flush here as well.
                 if self.healthOK, commands.contains(where: { $0.status == .queued }) {
                     self.reconcilePendingOutboxBranchScopes()
+                }
+                // Only a previously attempted send can have a receipt on an older page.
+                // Share pagination with the reader; a miss never authorizes another send.
+                let attempted = visible.filter { $0.status != .queued || $0.attemptVersion > 1 || $0.retryCount > 0 }
+                while self.isCurrentSession(session), !self.isTransportDetached, !Task.isCancelled,
+                      !self.olderHistoryLoadFailed, let cursor = self.historyOlderCursor,
+                      attempted.contains(where: { self.outboxMessageIDsByCommandID[$0.id] != nil &&
+                              !self.canonicalOutboxMessageKeys.contains(Self.outboxUserIdempotencyKey($0.id))
+                      })
+                {
+                    await self.loadOlderHistory()
+                    if self.historyOlderCursor == cursor { break }
                 }
                 return
             }
