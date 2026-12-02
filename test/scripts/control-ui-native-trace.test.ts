@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { summarizeControlUiNativeTrace } from "../../scripts/lib/control-ui-native-trace.ts";
 
-const thread = (pid = 7, tid = 1) => ({
+const thread = (pid = 7) => ({
   name: "thread_name",
   ph: "M",
   ts: 0,
   pid,
-  tid,
+  tid: 1,
   args: { name: "CrRendererMain" },
 });
 const event = (name: string, ts: number, dur: number, extra: object = {}) => ({

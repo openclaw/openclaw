@@ -95,6 +95,19 @@ it.each([
   },
 );
 
+it("keeps the previous script checkpoint when recovered delivery is unconfirmed", () => {
+  const { job, restore } = repairFixture({
+    sessionTarget: "isolated",
+    payload: { kind: "script", script: "return { state: 2 }" },
+    state: { runningAtMs, triggerState: 1 },
+  });
+  restore(
+    { completionStatus: "unknown", deliveryStatus: "unknown" },
+    { scriptResult: { scriptStateChanged: true, scriptState: 2 } },
+  );
+  expect(job.state.triggerState).toBe(1);
+});
+
 it("buffers quiet-trigger repair notifications until the recovery commit", () => {
   const { state, job, deferredNotifications, restore } = repairFixture({
     schedule: { kind: "cron", expr: "invalid" },

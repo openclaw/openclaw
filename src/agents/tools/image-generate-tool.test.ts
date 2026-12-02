@@ -63,6 +63,7 @@ let imageGenerationRuntime: typeof import("../../image-generation/runtime.js");
 let mediaGenerationToolProviders: typeof import("./media-generation-tool-providers.js");
 let mediaGenerationRegistry: typeof import("../../media-generation/registry.js");
 let imageOps: typeof import("../../media/media-services.js");
+let imageHeaderMetadata: typeof import("../../media/image-header-metadata.js");
 let splitMediaFromOutput: typeof import("../../media/parse.js").splitMediaFromOutput;
 let mediaStore: typeof import("../../media/store.js");
 let webMedia: typeof import("../../media/web-media.js");
@@ -439,6 +440,7 @@ describe("createImageGenerateTool", () => {
     mediaGenerationToolProviders = await import("./media-generation-tool-providers.js");
     mediaGenerationRegistry = await import("../../media-generation/registry.js");
     imageOps = await import("../../media/media-services.js");
+    imageHeaderMetadata = await import("../../media/image-header-metadata.js");
     ({ splitMediaFromOutput } = await import("../../media/parse.js"));
     mediaStore = await import("../../media/store.js");
     webMedia = await import("../../media/web-media.js");
@@ -714,7 +716,7 @@ describe("createImageGenerateTool", () => {
     expect(cap).toBe(maxBytes);
     expect(fileName).toBe("cat.jpg");
     expect(saved?.byteLength).toBeLessThanOrEqual(maxBytes);
-    expect(imageOps.readImageMetadataFromHeader(saved as Buffer)).toEqual({
+    expect(imageHeaderMetadata.readImageMetadataFromHeader(saved as Buffer)).toEqual({
       width: 1024,
       height: 1024,
     });
@@ -754,15 +756,12 @@ describe("createImageGenerateTool", () => {
     });
     const terminalError = new Error("image persistence failed");
     const lateSavedMedia = savedMedia("late.png", 4);
-    let resolveLateSave!: (saved: typeof lateSavedMedia) => void;
-    const lateSave = new Promise<typeof lateSavedMedia>((resolve) => {
-      resolveLateSave = resolve;
-    });
+    const lateSave = createDeferred<typeof lateSavedMedia>();
     const immediatelySavedMedia = savedMedia("saved.png", 5);
     const saveMediaBuffer = vi
       .spyOn(mediaStore, "saveMediaBuffer")
       .mockRejectedValueOnce(terminalError)
-      .mockImplementationOnce(() => lateSave)
+      .mockImplementationOnce(() => lateSave.promise)
       .mockResolvedValueOnce(immediatelySavedMedia);
     const deleteMediaBuffer = vi
       .spyOn(mediaStore, "deleteMediaBuffer")
@@ -776,7 +775,7 @@ describe("createImageGenerateTool", () => {
     await Promise.resolve();
     expect(executionSettled()).toBe(false);
 
-    resolveLateSave(lateSavedMedia);
+    lateSave.resolve(lateSavedMedia);
     await expect(execution).rejects.toBe(terminalError);
     expect(deleteMediaBuffer).toHaveBeenCalledTimes(2);
     expect(deleteMediaBuffer).toHaveBeenCalledWith("late.png", "tool-image-generation");
@@ -2109,6 +2108,74 @@ describe("createImageGenerateTool", () => {
     const result = await tool.execute("call-list-model-limits", { action: "list" });
 
     expect(resultText(result)).toContain("editing up to 14 refs depending on model");
+  });
+
+  it("surfaces capabilitiesByModel overrides in list summary and catalog entries", async () => {
+    const baseCapabilities: ImageGenerationProvider["capabilities"] = {
+      generate: {
+        maxCount: 9,
+        supportsSize: false,
+        supportsAspectRatio: true,
+        supportsResolution: false,
+      },
+      edit: {
+        enabled: true,
+        maxCount: 9,
+        maxInputImages: 1,
+        supportsSize: false,
+        supportsAspectRatio: true,
+        supportsResolution: false,
+      },
+      geometry: { aspectRatios: ["1:1", "16:9"] },
+    };
+    const h3Capabilities: ImageGenerationProvider["capabilities"] = {
+      generate: {
+        maxCount: 10,
+        supportsSize: true,
+        supportsAspectRatio: true,
+        supportsResolution: true,
+      },
+      edit: {
+        enabled: true,
+        maxCount: 10,
+        maxInputImages: 16,
+        supportsSize: true,
+        supportsAspectRatio: true,
+        supportsResolution: true,
+      },
+      geometry: { aspectRatios: ["1:1", "16:9"], resolutions: ["1K", "2K", "4K"] },
+      output: { formats: ["png", "jpeg", "webp"] },
+    };
+    vi.spyOn(imageGenerationRuntime, "listRuntimeImageGenerationProviders").mockReturnValue([
+      {
+        id: "minimax",
+        label: "MiniMax",
+        defaultModel: "image-01",
+        models: ["image-01", "MiniMax-H3-Image"],
+        capabilities: baseCapabilities,
+        capabilitiesByModel: { "MiniMax-H3-Image": h3Capabilities },
+        generateImage: vi.fn(async () => {
+          throw new Error("not used");
+        }),
+      },
+    ]);
+    const tool = createToolWithPrimaryImageModel("minimax/image-01");
+
+    const result = await tool.execute("call-list-capabilities-by-model", { action: "list" });
+    const text = resultText(result);
+
+    expect(text).toContain("editing up to 16 refs depending on model");
+    expect(text).toContain(
+      "model MiniMax-H3-Image: modes=generate/edit, editing up to 16 refs; resolutions 1K/2K/4K; aspect ratios 1:1, 16:9; formats png/jpeg/webp",
+    );
+    const details = resultDetails(result);
+    const providers = details.providers as Array<Record<string, unknown>>;
+    const minimax = providers[0] as Record<string, unknown>;
+    expect(minimax.capabilitiesByModel).toEqual({ "MiniMax-H3-Image": h3Capabilities });
+    const catalog = minimax.catalog as Array<Record<string, unknown>>;
+    expect(catalog.find((entry) => entry.model === "MiniMax-H3-Image")?.capabilities).toEqual(
+      h3Capabilities,
+    );
   });
 
   it("skips auth hints for prototype-like provider ids", async () => {

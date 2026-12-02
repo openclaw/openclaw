@@ -1,4 +1,4 @@
-import type { PersistedUserTurnMessage } from "../../sessions/user-turn-transcript.types.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import type { SessionActivitySummary } from "./activity-summary.js";
 import type { ConversationPublication } from "./session-accessor.sqlite-conversation-publication.js";
 import type { SessionActorTranscriptRow } from "./session-actor-bounded-history.js";
@@ -271,19 +271,24 @@ export type SessionActorOutcome<Value> =
     };
 
 export type SessionActorCommitObserver<Value> = {
+  /** Immutable body matching the prepared append's messageJson, retained only by the caller. */
+  preparedAppendMessage?: object;
   /** Called once with read-only native evidence before fallible publication or cleanup. */
   committed(outcome: Extract<SessionActorOutcome<Value>, { kind: "committed" }>): void;
 };
 
+export type SessionActorWorkerInput<Phase extends SessionActorPhase> = SessionActorCommandContext &
+  SessionActorPhaseInputs[Phase] & {
+    target: SessionActorTarget;
+    /** Command-local immutable preimage retained by the host; never grants authority. */
+    entryReference?: string;
+    reusePreparedAppendMessage?: true;
+  };
+
 /** Private durable worker commands; the actor reconstructs outcomes from native receipts. */
 export type SessionActorOperations = {
   [Phase in SessionActorPhase as `session.actor.${Phase}`]: {
-    input: SessionActorCommandContext &
-      SessionActorPhaseInputs[Phase] & {
-        target: SessionActorTarget;
-        /** Command-local immutable preimage retained by the host; never grants authority. */
-        entryReference?: string;
-      };
+    input: SessionActorWorkerInput<Phase>;
     /** Native settlement owns committed data; the reply only acknowledges it. */
     output:
       | Exclude<SessionActorOutcome<never>, { kind: "committed" }>

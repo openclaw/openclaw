@@ -21,6 +21,11 @@ import {
 /** Buffer for token-estimation inaccuracy, shared by admission and compaction. */
 export const SAFETY_MARGIN = 1.2;
 
+/** Express the send window in the same units as a buffered compaction estimate. */
+export function compactionEstimateLimit(contextWindow: number): number {
+  return Math.ceil(contextWindow * SAFETY_MARGIN);
+}
+
 const JSON_PAYLOAD_CHARS_PER_TOKEN = 3;
 const MESSAGE_BOUNDARY_OVERHEAD_TOKENS = 12;
 const CONTENT_BLOCK_OVERHEAD_TOKENS = 6;
@@ -83,6 +88,9 @@ export function estimateToolSchemaTokens(tools: readonly ToolSchema[] | undefine
   return tools?.length
     ? estimateJsonPayloadTokenPressure(
         tools.map(({ name, description, parameters }) => ({ name, description, parameters })),
+        // Lexical pressure already prices JSON delimiters and dense runs; schema
+        // descriptions should not also pay the arbitrary-JSON density premium.
+        CHARS_PER_TOKEN_ESTIMATE,
       )
     : 0;
 }

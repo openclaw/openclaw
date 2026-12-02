@@ -15,10 +15,6 @@ import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/ge
 import { appendConfigPathSegment } from "../../shared/dot-path.js";
 import { SYSTEM_AGENT_ID } from "../../system-agent/agent-id.js";
 import { DelegatedChangeApprovalRequiredError } from "../../system-agent/delegated-change-policy.js";
-import {
-  isDeliverableMessageChannel,
-  normalizeMessageChannel,
-} from "../../utils/message-channel.js";
 import { formatOperatorMcpOAuthLinkResult } from "../agent-bundle-mcp-requester-connect.js";
 import { resolveAgentConfig } from "../agent-scope.js";
 import type { ResolvedExecDefaults } from "../exec-defaults.js";
@@ -71,6 +67,7 @@ type DelegateToolOptions = Pick<
   | "currentThreadTs"
   | "agentThreadId"
   | "config"
+  | "readDelegationConfig"
   | "execSession"
   | "execOverrides"
   | "fsPolicy"
@@ -134,10 +131,11 @@ export function createOpenClawDelegateToolsForRun(
   const sessionKey = options.runSessionKey ?? options.agentSessionKey;
   const defaultSessionId = stableDelegationSessionId(sessionKey, options.sessionAgentId);
   const execPolicy = preparedExecDefaults ?? resolveExecDefaultsLegacy(execDefaultsParams(options));
-  const readConfig = options.config
-    ? createRuntimeConfigReader(options.config)
-    : () => selectLiveRuntimeConfig();
-  const capturedConfig = readConfig();
+  const readConfig =
+    options.readDelegationConfig ??
+    (options.config ? createRuntimeConfigReader(options.config) : () => selectLiveRuntimeConfig());
+  // Containment is compared with admission, not a newer live config.
+  const capturedConfig = options.config ?? readConfig();
   const assertAutoApproveChangesCurrent = () => {
     options.abortSignal?.throwIfAborted();
     options.assertInvocationCurrent?.();
@@ -212,13 +210,6 @@ export function createOpenClawDelegateToolsForRun(
   const turnSourceTo =
     options.currentMessagingTarget ?? options.currentChannelId ?? options.agentTo;
   const turnSourceThreadId = options.currentThreadTs ?? options.agentThreadId;
-  // Only messaging channels receive approval prompts; Webchat and terminal runs
-  // decide in the Control UI or the OpenClaw apps.
-  const approvalLocation = isDeliverableMessageChannel(
-    normalizeMessageChannel(options.agentChannel) ?? "",
-  )
-    ? "in this chat (approval buttons or `/approve`)"
-    : "in the Control UI or OpenClaw apps";
   const tool: AnyAgentTool = {
     name: "openclaw",
     label: "OpenClaw",
@@ -233,7 +224,7 @@ export function createOpenClawDelegateToolsForRun(
       "Setup flows use masked entry, which keeps keys out of model context; if the user already gave a key or token in chat, pass it along and OpenClaw stores it without echoing it. " +
       "For shared MCP OAuth, set connectMcpServer to the server name to return its sign-in link after setup in this same call; only the owner in an untainted direct chat can start it. Sign-in still needs the human's consent. " +
       "Report each requested part separately; unsupported, unperformed, or pending parts are not done. " +
-      `Changes wait for the user to approve ${approvalLocation} unless current Full Access or a standing delegation grant permits application without asking for approval. Returns the final outcome.`,
+      "Changes wait for the user to approve unless current Full Access or a standing delegation grant permits application without asking for approval. Approve in the requesting messaging chat (buttons or `/approve`), or in the Control UI or OpenClaw apps for other requests. Returns the final outcome.",
     parameters: OpenClawDelegateSchema,
     outputSchema: OpenClawDelegateOutputSchema,
     execute: async (_toolCallId, args, signal) => {

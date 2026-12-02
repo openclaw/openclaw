@@ -8,7 +8,6 @@ import { asNullableRecord as asRecord } from "@openclaw/normalization-core/recor
 import { projectAssistantDisplayContent } from "../../../../src/shared/assistant-display-content.js";
 import { resolveAssistantMessagePhase } from "../../../../src/shared/chat-message-content.js";
 import { t } from "../../i18n/index.ts";
-import { rememberLiveAutomationInjection } from "../../lib/chat/automation-creation-card.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
@@ -77,25 +76,18 @@ function resolveGatewayErrorText(
 ): string {
   const errorText = payload.errorMessage?.trim();
   if (errorText) {
-    if (
-      payload.state === "error" &&
-      (payload.errorKind === "state_contention" ||
-        payload.stopReason === "aborted-partial-persistence-failed")
-    ) {
-      return errorText;
-    }
-    const summary =
-      errorText.startsWith("⚠️") || errorText.startsWith("Error:")
-        ? errorText
-        : `Error: ${errorText}`;
     const detail = formatGatewayErrorDetail(payload);
-    return detail ? `${summary}\n\n${detail}` : summary;
+    return detail ? `${errorText}\n\n${detail}` : errorText;
   }
   const messageText = message ? extractText(message)?.trim() : null;
   return messageText || "chat error";
 }
 
-export function handleChatGatewayEvent(state: ChatState, incoming?: ChatEventPayload) {
+export function handleChatGatewayEvent(
+  state: ChatState,
+  incoming?: ChatEventPayload,
+  eventSeq?: number,
+) {
   if (!incoming) {
     return null;
   }
@@ -130,6 +122,15 @@ export function handleChatGatewayEvent(state: ChatState, incoming?: ChatEventPay
         : payload.errorDetail?.providerRuntimeFailureKind === "auth_refresh"
           ? "auth_refresh"
           : chatgptUsageLimitKind;
+  const recoveryProvider = errorKind === "auth_refresh" ? payload.errorDetail?.provider : undefined;
+  const publishError = (message: Record<string, unknown> | null) =>
+    setChatRunError(
+      state,
+      resolveGatewayErrorText(payload, message),
+      payload.runId,
+      errorKind,
+      recoveryProvider,
+    );
   const injectedMessageId =
     payload.state === "final" && payload.seq === 0 && payload.runId?.startsWith("inject-")
       ? payload.runId.slice("inject-".length)
@@ -223,7 +224,6 @@ export function handleChatGatewayEvent(state: ChatState, incoming?: ChatEventPay
         (message) => readSessionMessageIdentity(message)?.id === injectedMessageId,
       )
     ) {
-      rememberLiveAutomationInjection(normalizedFinalMessage);
       reduceChatSessionProjection(state, {
         type: "messagePersisted",
         message: normalizedFinalMessage,
@@ -261,6 +261,7 @@ export function handleChatGatewayEvent(state: ChatState, incoming?: ChatEventPay
           getChatSessionProjection(state, scope),
           normalizedFinalMessage ? { ...payload, message: normalizedFinalMessage } : payload,
           scope,
+          eventSeq,
         )
       : null;
   if (projectedRun) {
@@ -335,11 +336,12 @@ export function handleChatGatewayEvent(state: ChatState, incoming?: ChatEventPay
         diagnosticOwnerRunId === payload.runId &&
         payload.errorMessage?.trim() &&
         (projectedRun.currentRun?.errorMessage !== previousTerminalRun.errorMessage ||
-          (chatgptUsageLimitKind && state.chatRunError?.kind !== errorKind))
+          (errorKind && state.chatRunError?.kind !== errorKind) ||
+          (errorKind === "auth_refresh" && state.chatRunError?.provider !== recoveryProvider))
       ) {
         // Late diagnostics belong to the active, pending, or latest locally terminal run;
         // publishing them over a newer response falsely marks the new run failed.
-        setChatRunError(state, resolveGatewayErrorText(payload, null), payload.runId, errorKind);
+        publishError(null);
       }
       if (payload.state === "error") {
         reconcileOwnedTerminalRun();
@@ -506,7 +508,7 @@ export function handleChatGatewayEvent(state: ChatState, incoming?: ChatEventPay
       publishInterruptedStream();
     }
     if (payload.errorMessage?.trim()) {
-      setChatRunError(state, resolveGatewayErrorText(payload, null), payload.runId, errorKind);
+      publishError(null);
     }
     reconcileOwnedTerminalRun();
   } else if (payload.state === "error") {
@@ -543,12 +545,7 @@ export function handleChatGatewayEvent(state: ChatState, incoming?: ChatEventPay
     // when publishing selected-session and sidebar terminal status.
     reconcileOwnedTerminalRun();
     if (!payload.suppressErrorNotice) {
-      setChatRunError(
-        state,
-        resolveGatewayErrorText(payload, projectedErrorMessage ? visiblePayloadMessage : null),
-        payload.runId,
-        errorKind,
-      );
+      publishError(projectedErrorMessage ? visiblePayloadMessage : null);
     }
   }
   if (payload.state !== "delta") {

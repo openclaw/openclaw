@@ -380,6 +380,7 @@ class SidebarGatewayPickerTest {
     val owner = model.captureChatShareOwner()
     model.chatComposerState.textDrafts[owner] = "Keep Alpha"
     showSidebarAndComposer(showComposer = false)
+    awaitFocus(alpha)
     model.openGatewayAddition()
     val request = requireNotNull(model.gatewayAdditionRequest.value)
     val config = GatewayConnectConfig(requireNotNull(beta.host), requireNotNull(beta.port), false, "", "fixture-replacement-token", "")

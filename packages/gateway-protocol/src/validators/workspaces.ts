@@ -22,6 +22,10 @@ export const validateTemplatesDraftsSaveParams = createProtocolValidator(
   S.TemplatesDraftsSaveParamsSchema,
   Checks.isTemplatesDraftsSaveParams,
 );
+export const validateTemplatesDraftsSignInParams = createProtocolValidator(
+  S.TemplatesDraftsSignInParamsSchema,
+  Checks.isTemplatesDraftsSignInParams,
+);
 export const validateTemplatesDraftsReviewParams = createProtocolValidator(
   S.TemplatesDraftsReviewParamsSchema,
   Checks.isTemplatesDraftsReviewParams,
@@ -118,6 +122,18 @@ export const validateProjectsRemoveParams = createProtocolValidator(
   S.ProjectsRemoveParamsSchema,
   Checks.isProjectsRemoveParams,
 );
+export const validateProjectsMoveSessionOptionsParams = createProtocolValidator(
+  S.ProjectsMoveSessionOptionsParamsSchema,
+  Checks.isProjectsMoveSessionOptionsParams,
+);
+export const validateProjectsMoveSessionParams = createProtocolValidator(
+  S.ProjectsMoveSessionParamsSchema,
+  Checks.isProjectsMoveSessionParams,
+);
+export const validateProjectsRenameParams = createProtocolValidator(
+  S.ProjectsRenameParamsSchema,
+  Checks.isProjectsRenameParams,
+);
 export const validateWorktreesListParams = createProtocolValidator(
   S.WorktreesListParamsSchema,
   Checks.isWorktreesListParams,
@@ -201,4 +217,8 @@ export const validateFsListDirParams = createProtocolValidator(
 export const validateFsListDirResult = createProtocolValidator(
   S.FsListDirResultSchema,
   Checks.isFsListDirResult,
+);
+export const validateTemplatesAddStatusParams = createProtocolValidator(
+  S.TemplatesAddStatusParamsSchema,
+  Checks.isTemplatesAddStatusParams,
 );

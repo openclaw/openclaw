@@ -4,7 +4,7 @@ import "./system-agent-transcript.mocks.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
@@ -90,11 +90,7 @@ describe("Full Access delegated chat", () => {
     manager: ExecApprovalManager<SystemAgentApprovalRequestPayload>;
     databasePath: string;
   }> = [];
-  let pluginMetadataSnapshot: SystemAgentPluginMetadataTestSnapshot | undefined;
-
-  beforeAll(() => {
-    pluginMetadataSnapshot = createSystemAgentPluginMetadataTestSnapshot(verifiedConfig);
-  });
+  let preparedInventory: SystemAgentPluginMetadataTestSnapshot | undefined;
 
   afterEach(async () => {
     for (const { manager, databasePath } of approvalManagers.splice(0)) {
@@ -120,7 +116,10 @@ describe("Full Access delegated chat", () => {
     vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(stateDir, "openclaw.json"));
     fs.writeFileSync(path.join(stateDir, "openclaw.json"), JSON.stringify(verifiedConfig));
 
-    const fixture = await pluginMetadataSnapshot!.run(() =>
+    // Discover plugins once, under fixture state rather than the shared worker home.
+    const metadata = (preparedInventory ??=
+      createSystemAgentPluginMetadataTestSnapshot(verifiedConfig));
+    const fixture = await metadata.run(() =>
       createSystemAgentVerifiedInferenceTestFixture(verifiedConfig),
     );
     setupInferenceMocks.resolvePersistentApplyInference.mockResolvedValue(
@@ -214,7 +213,7 @@ describe("Full Access delegated chat", () => {
     const invokeChat = async (message: string) => {
       const respond = vi.fn<(ok: boolean, payload?: unknown, error?: unknown) => void>();
       const handler = expectDefined(systemAgentHandlers["openclaw.chat"], "chat handler");
-      await pluginMetadataSnapshot!.run(() =>
+      await metadata.run(() =>
         handler({
           params: { sessionId: "delegate-full", message, delegation },
           respond,
@@ -242,6 +241,7 @@ describe("Full Access delegated chat", () => {
       applyPluginRuntime,
       authority,
       delegatedSession,
+      sessions,
       runConfigSet: vi.mocked(runConfigSetCommand),
       broadcast,
       callChat,
@@ -542,27 +542,37 @@ describe("Full Access delegated chat", () => {
     },
   );
 
-  it.each([false, true])(
-    "bounds Full Access repair when the correction fails=%s",
-    async (fails) => {
+  it.each(["applied", "correction-failed", "session-replaced"] as const)(
+    "bounds Full Access repair with outcome %s",
+    async (outcome) => {
       const fixture = await createDelegatedChatFixture(createTestGatewayScheduler(), "repair");
-      fixture.runConfigSet.mockRejectedValueOnce(
-        new Error("Config validation failed: fixture write rejected"),
-      );
-      if (fails) {
+      fixture.runConfigSet.mockImplementationOnce(async () => {
+        if (outcome === "session-replaced") {
+          fixture.sessions.set("delegate-full", { ...fixture.delegatedSession });
+        }
+        throw new Error("Config validation failed: fixture write rejected");
+      });
+      if (outcome === "correction-failed") {
         fixture.runConfigSet.mockRejectedValue(new Error("fixture correction failed"));
       }
-      const reply = await fixture.callChat("Set the Gateway port to banana.", {
+      const reply = fixture.callChat("Set the Gateway port to banana.", {
         assertAutoApproveChangesCurrent: () => {},
       });
-      expect(fixture.runConfigSet).toHaveBeenCalledTimes(2);
+      if (outcome === "session-replaced") {
+        await expect(reply).rejects.toThrow(
+          "This OpenClaw chat changed while the change was being saved. Check the current settings before making a new request.",
+        );
+      } else {
+        expectReplyParts(
+          (await reply).payload,
+          outcome === "correction-failed"
+            ? "stopped after one corrective attempt"
+            : "[openclaw] done: config.set",
+        );
+      }
+      expect(fixture.runConfigSet).toHaveBeenCalledTimes(outcome === "session-replaced" ? 1 : 2);
       expect(await fixture.manager.listPendingRecords()).toEqual([]);
       expect(fixture.engine.getPendingOperatorProposal()).toBeNull();
-      expect(reply.payload).toMatchObject({
-        reply: expect.stringContaining(
-          fails ? "stopped after one corrective attempt" : "[openclaw] done: config.set",
-        ),
-      });
     },
   );
 
