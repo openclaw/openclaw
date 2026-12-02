@@ -601,6 +601,15 @@ class ShellScreenLogicTest {
   }
 
   @Test
+  fun overviewActiveAgentIdPrefersSelectionOverGatewayDefault() {
+    assertEquals("scout", overviewActiveAgentId(selectedAgentId = "scout", defaultAgentId = "main"))
+    assertEquals("main", overviewActiveAgentId(selectedAgentId = null, defaultAgentId = "main"))
+    assertEquals("main", overviewActiveAgentId(selectedAgentId = "", defaultAgentId = "main"))
+    assertEquals("main", overviewActiveAgentId(selectedAgentId = "   ", defaultAgentId = "main"))
+    assertNull(overviewActiveAgentId(selectedAgentId = null, defaultAgentId = null))
+  }
+
+  @Test
   fun overviewAgentBadgeUsesEmojiBeforeInitials() {
     val agents =
       listOf(
