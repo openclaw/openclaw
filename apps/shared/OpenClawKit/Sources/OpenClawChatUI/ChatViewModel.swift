@@ -710,6 +710,7 @@ public final class OpenClawChatViewModel {
         self.retireQuestionAuthority()
         self.resetSessionReactions()
         self.isTransportDetached = true
+        self.resetSessionPullRequests()
         self.invalidateProgressCardTarget()
         self.historyRefresh?.task.cancel()
         self.historyRefresh = nil
@@ -1309,6 +1310,7 @@ extension OpenClawChatViewModel {
 
     /// Clears state owned by the current session/agent before a new identity can consume events.
     func clearSessionOwnedState(preservingTranscriptPresentation: Bool = false) {
+        self.resetSessionPullRequests()
         self.activityChildren = ChatActivityChildren()
         self.goalActivity = ChatGoalActivity()
         let retained = preservingTranscriptPresentation ? self.retainedTranscriptPresentation : []

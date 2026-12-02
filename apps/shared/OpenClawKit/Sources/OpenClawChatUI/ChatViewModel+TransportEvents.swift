@@ -72,6 +72,7 @@ extension OpenClawChatViewModel {
             self.invalidateAgentCatalog(clear: true)
             switch evt {
             case .routeChanged, .reconnected:
+                self.resetSessionPullRequests()
                 self.questionAttentionOwnerID = UUID()
                 self.outboxRestoreEvidence.connectionHistoryFloor = self.lastIssuedHistoryRequestID
                 self.applyProgressCard(nil)
@@ -81,7 +82,7 @@ extension OpenClawChatViewModel {
             // Old known-absent state must not authorize legacy plans on the new Gateway.
             self.progressCardStoreAvailable = nil
             self.invalidateProgressCardTarget()
-            // A new connection watches nothing yet; the last snapshot stays until the next push replaces it.
+            // A sequence gap also needs a fresh watch, but does not change the owner.
             self.pullRequestWatch.key = nil
             self.modelAvailabilityIsSessionScoped = false
             self.invalidateComposerCapabilities()
