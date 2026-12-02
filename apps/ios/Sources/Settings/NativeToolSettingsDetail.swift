@@ -76,9 +76,9 @@ struct NativeToolSettingsDetail: View {
                     artwork: .plugin(id: plugin.id, category: plugin.category),
                     name: plugin.name,
                     byline: plugin.origin == "bundled" ? "OpenClaw" : plugin.sourceLabel,
-                    verified: plugin.origin == "bundled",
-                    status: status)
-                if let problem = plugin.problem {
+                    verified: plugin.origin == "bundled")
+                // The switch below is the on/off state; only a problem earns a line of its own.
+                if let problem = plugin.problem ?? (status.tone == .failure ? status.label : nil) {
                     self.problem(problem, tone: status.tone)
                 } else if plugin.state == "needs-setup" {
                     self.problem(
@@ -131,14 +131,12 @@ struct NativeToolSettingsDetail: View {
         let skill = self.inventory.skills.first(where: { $0.id == self.id })
         return self.page(title: skill?.name) {
             if let skill {
-                let status = NativeToolStatus.skill(skill)
                 let unavailableReason = NativeToolSettingsScreen.unavailableReason(skill)
                 self.hero(
                     artwork: .skill(emoji: skill.emoji),
                     name: skill.name,
                     byline: Self.skillByline(skill),
-                    verified: false,
-                    status: status)
+                    verified: false)
                 if let unavailableReason, !skill.disabled {
                     self.problem(unavailableReason, tone: .warning)
                 }
@@ -225,8 +223,7 @@ struct NativeToolSettingsDetail: View {
         artwork: NativeToolArtwork.Subject,
         name: String,
         byline: String?,
-        verified: Bool,
-        status: NativeToolStatus) -> some View
+        verified: Bool) -> some View
     {
         Section {
             VStack(spacing: 12) {
@@ -248,7 +245,6 @@ struct NativeToolSettingsDetail: View {
                         .foregroundStyle(SettingsInk.secondary)
                     }
                 }
-                NativeToolStatusLabel(status: status, font: OpenClawType.subheadMedium)
             }
             .frame(maxWidth: .infinity)
             .padding(.top, 4)
@@ -269,34 +265,48 @@ struct NativeToolSettingsDetail: View {
     }
 
     /// The on/off switch. Turning a plugin off asks first: everything it provides stops at once.
+    /// The footer exists only when it has something to say; an empty one still takes up space.
+    @ViewBuilder
     private func enabledSection(isOn: Bool, confirmsDisable: Bool) -> some View {
-        Section {
-            Toggle(isOn: Binding(
-                get: { self.pendingTarget ?? isOn },
-                set: { newValue in
-                    if !newValue, confirmsDisable {
-                        self.confirmingDisable = true
-                    } else {
-                        self.apply(newValue)
+        if (self.inventory.hasLoaded && !self.inventory.canEdit) || self.inventory.failure != nil
+            || self.inventory.notice != nil
+        {
+            Section {
+                self.enabledToggle(isOn: isOn, confirmsDisable: confirmsDisable)
+            } footer: {
+                VStack(alignment: .leading, spacing: 4) {
+                    if self.inventory.hasLoaded, !self.inventory.canEdit {
+                        SettingsFootnote("Read-only access")
                     }
-                })) {
-                    HStack(spacing: 8) {
-                        Text("Enabled").font(SettingsType.label)
-                        if self.inventory.pendingID == self.id {
-                            ProgressView().controlSize(.small)
-                        }
-                    }
+                    NativeToolSettingsFeedback(inventory: self.inventory)
                 }
-                .tint(OpenClawBrand.switchOn)
-                    .disabled(!self.inventory.canEdit || self.inventory.pendingID != nil || self.inventory.isLoading)
-        } footer: {
-            VStack(alignment: .leading, spacing: 4) {
-                if self.inventory.hasLoaded, !self.inventory.canEdit {
-                    SettingsFootnote("Read-only access")
-                }
-                NativeToolSettingsFeedback(inventory: self.inventory)
+            }
+        } else {
+            Section {
+                self.enabledToggle(isOn: isOn, confirmsDisable: confirmsDisable)
             }
         }
+    }
+
+    private func enabledToggle(isOn: Bool, confirmsDisable: Bool) -> some View {
+        Toggle(isOn: Binding(
+            get: { self.pendingTarget ?? isOn },
+            set: { newValue in
+                if !newValue, confirmsDisable {
+                    self.confirmingDisable = true
+                } else {
+                    self.apply(newValue)
+                }
+            })) {
+                HStack(spacing: 8) {
+                    Text("Enabled").font(SettingsType.label)
+                    if self.inventory.pendingID == self.id {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+            }
+            .tint(OpenClawBrand.switchOn)
+                .disabled(!self.inventory.canEdit || self.inventory.pendingID != nil || self.inventory.isLoading)
     }
 
     @ViewBuilder

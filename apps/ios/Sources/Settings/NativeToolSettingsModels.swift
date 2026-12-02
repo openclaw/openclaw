@@ -3,7 +3,7 @@ import Observation
 import OpenClawKit
 import OpenClawProtocol
 
-/// One word for where a plugin or skill stands, with the tone the row and the detail page draw it in.
+/// One word for where a plugin or skill stands, with the tone its list row draws it in.
 struct NativeToolStatus: Equatable {
     enum Tone: Equatable {
         case ready
