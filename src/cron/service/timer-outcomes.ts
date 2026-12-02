@@ -8,7 +8,6 @@ import { normalizeCronRunDiagnostics, summarizeCronRunDiagnostics } from "../run
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import type { CronRunFinalizationOutcome } from "../store/runtime-worker.types.js";
 import type { CronJob, CronStoredJob, CronTriggerEvalOutcome } from "../types.js";
-import { autoDisableCronJob } from "./auto-disable.js";
 import {
   finalizeCronFailureNotifications,
   resolveFailureIncident,
