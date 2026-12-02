@@ -1,0 +1,58 @@
+import fs from "node:fs/promises";
+import { expect, it } from "vitest";
+import { resolveConfiguredPrimaryModelForAgent } from "../agents/utility-model.js";
+import { createConfigIO } from "../config/io.factory.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { applySystemAgentModelSelection } from "../system-agent/setup-model-selection.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { runStartupConfigPreflight } from "./startup-config-preflight.js";
+
+const freshConfig: OpenClawConfig = {
+  gateway: { mode: "local" },
+  plugins: { allow: ["openai"] },
+  models: {
+    providers: {
+      "local-fixture": {
+        baseUrl: "http://127.0.0.1:9/v1",
+        api: "openai-completions",
+        models: [{ id: "local", name: "Local fixture", contextWindow: 8192, maxTokens: 1024 }],
+      },
+    },
+  },
+};
+
+it("keeps first-run model setup pending through the Workshop migration, an unrelated write, and two starts", async () => {
+  await withOpenClawTestState({ label: "fresh-model-intent" }, async (state) => {
+    await state.writeConfig(freshConfig);
+    const io = createConfigIO({ configPath: state.configPath, env: state.env, observe: false });
+    const read = async (): Promise<OpenClawConfig> =>
+      JSON.parse(await fs.readFile(state.configPath, "utf8"));
+    const first = await runStartupConfigPreflight({ gateway: true, observe: false });
+    expect(first.snapshot.valid).toBe(true);
+    const afterFirst = await read();
+    expect(afterFirst.plugins?.allow).toEqual(["openai", "skill-workshop"]);
+    expect(afterFirst.agents?.defaults?.model).toBeUndefined();
+    expect(afterFirst.meta?.lastTouchedVersion).toBeUndefined();
+    expect(
+      resolveConfiguredPrimaryModelForAgent({ cfg: afterFirst, agentId: "main" }),
+    ).toBeUndefined();
+    await io.writeConfigFile({ ...afterFirst, gateway: { ...afterFirst.gateway, port: 19097 } });
+    const second = await runStartupConfigPreflight({ gateway: true, observe: false });
+    expect(second.snapshot.valid).toBe(true);
+    const afterSecond = await read();
+    expect(afterSecond.agents?.defaults?.model).toBeUndefined();
+    expect(afterSecond.meta?.lastTouchedVersion).toBeUndefined();
+    expect(afterSecond.meta?.migrations?.utilityModelSeparation).toBeUndefined();
+    expect(
+      resolveConfiguredPrimaryModelForAgent({ cfg: afterSecond, agentId: "main" }),
+    ).toBeUndefined();
+
+    const chosen = await applySystemAgentModelSelection({
+      config: afterSecond,
+      model: "local-fixture/local",
+    });
+    await io.writeConfigFile(chosen);
+    expect((await read()).agents?.defaults?.model).toEqual({ primary: "local-fixture/local" });
+    expect((await read()).meta?.lastTouchedVersion).not.toBeUndefined();
+  });
+});

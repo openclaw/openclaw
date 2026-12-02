@@ -69,10 +69,16 @@ describe("config write metadata stamping", () => {
     );
   });
 
-  it("keeps an unversioned existing config eligible for the implicit-model migration", () => {
+  it("keeps an unversioned existing config unstamped until a primary is configured", () => {
     const unrelated: OpenClawConfig = { gateway: { port: 18_880 } };
-    expect(stampConfigWriteMetadata(unrelated, "2026.11.7", {}).meta?.lastTouchedVersion).toBe(
-      "2026.11.6",
+    const first = stampConfigWriteMetadata(unrelated, "2026.11.7", {});
+    expect(first.meta?.lastTouchedVersion).toBeUndefined();
+    expect(
+      stampConfigWriteMetadata(first, "2026.11.7", first).meta?.lastTouchedVersion,
+    ).toBeUndefined();
+    const chosen = { ...first, agents: { defaults: { model: "local-fixture/chat" } } };
+    expect(stampConfigWriteMetadata(chosen, "2026.11.7", first).meta?.lastTouchedVersion).toBe(
+      "2026.11.7",
     );
     expect(stampConfigWriteMetadata(unrelated, "2026.11.7", null).meta?.lastTouchedVersion).toBe(
       "2026.11.7",
