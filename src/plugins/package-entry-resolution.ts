@@ -460,9 +460,17 @@ export function configuredPackEntryId(candidate: PluginCandidate, config: Normal
   if (!candidate.runtimeIdHint) {
     return candidate.effectivePluginId;
   }
-  const named = (id: string) =>
-    Object.hasOwn(config.entries, id) || config.allow.includes(id) || config.deny.includes(id);
-  return named(candidate.runtimeIdHint.toLowerCase()) && !named(candidate.idHint.toLowerCase())
+  const named = (id: string) => {
+    const key = id.toLowerCase();
+    return (
+      Object.hasOwn(config.entries, key) ||
+      config.allow.includes(key) ||
+      config.deny.includes(key) ||
+      config.slots.memory === id ||
+      config.slots.contextEngine === id
+    );
+  };
+  return named(candidate.runtimeIdHint) && !named(candidate.idHint)
     ? candidate.runtimeIdHint
     : candidate.effectivePluginId;
 }

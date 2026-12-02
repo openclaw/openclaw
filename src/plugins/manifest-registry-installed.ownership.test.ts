@@ -120,24 +120,20 @@ describe("loadPluginManifestRegistryForInstalledIndex", () => {
     const enabledEntries = loadRegistry(registryParams);
     expect(enabledEntries.plugins.map(({ id }) => id)).toEqual(["pack/one"]);
 
-    const releasedConfig = {
-      plugins: {
-        entries: {
-          "pack/one-bundle": { enabled: true, config: { label: "saved" } },
-          "pack/two": { enabled: false },
-        },
-      },
-    };
-    const releasedIndex = loadInstalledPluginIndex({
-      config: releasedConfig,
-      env,
-      installRecords,
-      stateDir,
-    });
-    expect(releasedIndex.plugins.map((row) => [row.pluginId, row.enabled])).toEqual([
-      ["pack/one-bundle", true],
-      ["pack/two", false],
-    ]);
+    for (const plugins of [
+      { entries: { "pack/one-bundle": { enabled: true, config: { label: "saved" } } } },
+      { slots: { memory: "pack/one-bundle" } },
+    ]) {
+      const released = loadInstalledPluginIndex({
+        config: { plugins },
+        env,
+        installRecords,
+        stateDir,
+      });
+      expect(released.plugins.find((row) => row.pluginId === "pack/one-bundle")?.enabled).toBe(
+        true,
+      );
+    }
 
     const ownerless = {
       ...persisted,
