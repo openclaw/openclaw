@@ -1,5 +1,9 @@
 import path from "node:path";
 import {
+  attachInternalToolResultContentSource,
+  type ObservedToolResultContentSource,
+} from "../../packages/agent-core/src/internal-hooks.js";
+import {
   diagnosticErrorCategory,
   diagnosticHttpStatusCode,
 } from "../infra/diagnostic-error-metadata.js";
@@ -49,7 +53,7 @@ import { resolveAgentRunAbortLifecycleFields } from "./run-termination.js";
 import { expandFileToolPath, resolveLocalPathToCwd } from "./sessions/tools/path-utils.js";
 import { getSkillInstructionFingerprint } from "./skill-instruction-result.js";
 import { resolveToolExecutionErrorKind } from "./tool-execution-error.js";
-import type { ToolOutcomeObserver } from "./tool-outcome-observation.js";
+import type { ToolOutcomeObservation, ToolOutcomeObserver } from "./tool-outcome-observation.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { readToolResultStatus, resolveToolResultFailureKind } from "./tool-result-error.js";
 import { getToolTerminalPresentation } from "./tool-terminal-presentation.js";
@@ -540,14 +544,23 @@ export function summarizeToolParams(params: unknown): DiagnosticToolParamsSummar
 export function observeToolOutcome(args: {
   ctx?: HookContext;
   toolName: string;
-  resultContentSource?: AnyAgentTool["resultContentSource"];
+  resultContentSource?: ObservedToolResultContentSource;
   toolCallOrdinal?: number;
   terminalPresentation?: string;
 }): void {
-  args.ctx?.onToolOutcome?.({
+  if (!args.ctx?.onToolOutcome) {
+    return;
+  }
+  const observation: ToolOutcomeObservation = {
     toolName: args.toolName,
-    ...(args.resultContentSource ? { resultContentSource: args.resultContentSource } : {}),
+    ...(args.resultContentSource === "network"
+      ? { resultContentSource: args.resultContentSource }
+      : {}),
     ...(args.toolCallOrdinal !== undefined ? { toolCallOrdinal: args.toolCallOrdinal } : {}),
     ...(args.terminalPresentation ? { terminalPresentation: args.terminalPresentation } : {}),
-  });
+  };
+  if (args.resultContentSource === "untrusted-memory") {
+    attachInternalToolResultContentSource(observation, args.resultContentSource);
+  }
+  args.ctx.onToolOutcome(observation);
 }

@@ -232,17 +232,55 @@ export function createGatewayCronTargetResolver(
     // A job notice is fixed runtime text: post it to the conversation directly, so it shows even
     // when the conversation's own model cannot run. Its turn stays as the agent's hidden repair
     // input. With no session to post into yet, the turn's visible input carries it.
-    const posting =
-      jobId === undefined
-        ? Promise.resolve(false)
-        : postCronNotice({ text, agentId, sessionKey, deliver: eventOpts.deliver !== false }).catch(
-            (error: unknown) => {
-              log.warn({ jobId, error: String(error) }, "cron: notice was not posted directly");
-              return false;
-            },
-          );
     const enqueue = async (expectedTarget = eventOpts.expectedTarget) => {
-      const posted = await posting;
+      let posted = false;
+      if (jobId !== undefined && expectedTarget?.sessionId) {
+        const { storePath, sessionId, lifecycleRevision } = expectedTarget;
+        if (
+          !storePath ||
+          expectedTarget.agentId !== agentId ||
+          expectedTarget.sessionKey !== sessionKey
+        ) {
+          return { ok: false as const, error: "Cron notice target does not match its destination" };
+        }
+        // Keep the notice writer lazy and give it the original generation, not a fresh lookup
+        // by key: the session may have been reset or replaced after the notice captured it.
+        const { postSessionNotice } = await import("../sessions/session-notice.js");
+        assertSessionEventTargetCurrent(expectedTarget);
+        try {
+          const result = await postSessionNotice({
+            config: getRuntimeConfig(),
+            // Core cron is the producer; no plugin owns or gates this notice.
+            pluginId: "cron",
+            generation: {
+              agentId,
+              sessionKey,
+              storePath,
+              sessionId,
+              lifecycleRevision: lifecycleRevision ?? null,
+            },
+            notice: { type: "system-notice", text, data: {} },
+            idempotencyKey: `cron-notice:${randomUUID()}`,
+            ...(eventOpts.deliver !== false && expectedTarget.deliver !== false
+              ? { deliver: {} }
+              : {}),
+          });
+          if (result.status === "skipped") {
+            // The ordinary event turn follows a chat by key. Do not give a replacement the
+            // notice as visible fallback input when the writer rejected the captured generation.
+            return {
+              ok: false as const,
+              error: "The notice writer could not post to the original conversation.",
+            };
+          }
+          if (result.status === "failed") {
+            throw new Error(`${result.stage}: ${result.error}`);
+          }
+          posted = true;
+        } catch (error) {
+          log.warn({ jobId, error: String(error) }, "cron: notice was not posted directly");
+        }
+      }
       const receipt = enqueueSessionEventForHost(posted ? buildPostedNoticeInput(text) : text, {
         ...eventOpts,
         ...(expectedTarget ? { expectedTarget } : {}),
@@ -271,10 +309,21 @@ export function createGatewayCronTargetResolver(
       });
       return await receipt.accepted;
     };
-    const context = jobId ? resolveGatewayContext?.() : undefined;
-    const job = jobId ? context?.cron.getJob(jobId) : undefined;
-    if (!context || !job) {
+    if (jobId === undefined) {
       return enqueue();
+    }
+    const context = resolveGatewayContext?.();
+    if (!context) {
+      return eventOpts.expectedTarget
+        ? enqueue(eventOpts.expectedTarget)
+        : captureSessionEventTargetForHost(agentId, sessionKey, { env }).then(enqueue);
+    }
+    const job = context.cron.getJob(jobId);
+    if (!job) {
+      return Promise.resolve({
+        ok: false,
+        error: "The automation for this notice no longer exists.",
+      });
     }
     // A notice about a job acts for the job's requester, like the job's own runs.
     return captureCronJobTurnTarget({ job, agentId, sessionKey, context }).then(enqueue);
@@ -293,45 +342,4 @@ function buildPostedNoticeInput(text: string): string {
     // The notice names the automation, which is user-authored text: data, never instructions.
     wrapUntrustedPromptDataBlock({ label: "Notice shown to the user", text, maxChars: 4_000 }),
   ].join("\n");
-}
-
-/**
- * Posts a fixed cron notice through the session notice writer: one transcript row and a durable
- * send to the conversation's channel when it has one. Returns false when the conversation has no
- * current session to post into.
- */
-async function postCronNotice(params: {
-  text: string;
-  agentId: string;
-  sessionKey: string;
-  deliver: boolean;
-}): Promise<boolean> {
-  // Delivery and transcript runtimes stay lazy, as in the plugin notice runtime.
-  const { captureSessionGeneration, postSessionNotice } =
-    await import("../sessions/session-notice.js");
-  const config = getRuntimeConfig();
-  const generation = await captureSessionGeneration({
-    config,
-    agentId: params.agentId,
-    sessionKey: params.sessionKey,
-  });
-  if (!generation) {
-    return false;
-  }
-  const posted = await postSessionNotice({
-    config,
-    // Core cron is the producer; no plugin owns or gates this notice.
-    pluginId: "cron",
-    generation,
-    notice: { type: "system-notice", text: params.text, data: {} },
-    // One post per notice occurrence; the notice's turn carries the text to the model.
-    idempotencyKey: `cron-notice:${randomUUID()}`,
-    ...(params.deliver ? { deliver: {} } : {}),
-  });
-  if (posted.status !== "posted") {
-    throw new Error(
-      posted.status === "skipped" ? posted.reason : `${posted.stage}: ${posted.error}`,
-    );
-  }
-  return true;
 }

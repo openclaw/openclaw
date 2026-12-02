@@ -31,6 +31,10 @@ before the session can continue. Queued messages stay held; review and retry eac
 message separately after continuation is accepted. A session stopped without
 reviewable findings cannot continue.
 
+Chat shows a system notice when it switches to a fallback model or returns to
+the selected model. The notice names both models and shows the reason, if one was
+recorded. It doesn't repeat while chat keeps using the same fallback model.
+
 An existing session with an empty transcript shows **No messages yet** and keeps
 the composer available. The agent welcome and recent sessions appear only on the
 **New session** page. If no model is configured, the existing session's composer
@@ -519,11 +523,9 @@ Clearing pending comments preserves ordinary attachments, the message draft,
 and comments already sent in the conversation.
 Archiving another split pane leaves the current comment editor and keyboard focus in place.
 Saved comments and their source markers follow the composer's existing draft and
-queue recovery behavior. When you send, each comment is attached as a text file
-containing the selection, comment, and source message reference; its draft marker is removed.
-Hover, keyboard-focus, or tap the sent comment count to read its selection and
-comment in a compact, scrollable preview. Sent comments remain read-only.
-Press Escape or tap outside the preview to dismiss it.
+queue recovery behavior. When you send, the selected passage appears as a quote in your message,
+followed by your comment, and its draft marker is removed. Markdown characters
+in the selection are shown literally; your comment can still use Markdown.
 
 The headline owns that run's sidebar subtitle instead of heuristic live activity. It is shared with the official iOS and Android session lists. A final done or failed digest remains visible while the session is unread, then the row returns to its normal work subtitle.
 
@@ -643,7 +645,7 @@ Select **+** beside the chat composer to open attachments and session capabiliti
 - **Web search** enables or disables managed web search plus native OpenAI and Codex search for this session.
 - **Plugins → Manage plugins** opens the Plugins page.
 
-These controls are sparse session overrides, like the model and thinking settings in the chat header. A capability with no override inherits the current agent or global configuration, and OpenClaw applies the resolved values when the next run materializes its tools and skills. When overrides are set, open **+** and select **Reset** at the bottom of the menu to clear all capability overrides for this session and return to inherited settings.
+These controls are sparse session overrides, like the model and thinking settings in the chat header. A capability with no override inherits the current agent or global configuration, and OpenClaw applies the resolved values when the next run materializes its tools and skills. When you customize a tool setting, open **+ → Tools for this session** to see your saved choices. Select **Restore tool defaults** to clear them all for this session.
 
 When `tools.web.search.enabled` is `false`, **Web search** stays off in Chat and New session. The disabled control explains the global setting. If a session has an older enable override, selecting the control clears that override while search stays off. An explicit session disable remains saved.
 
@@ -959,6 +961,9 @@ group-targeted New session remains immediate.
 
 Panes share outbox recovery for the same conversation. Activity in another
 conversation does not restart that recovery; reconnecting checks every saved outbox.
+In **Inbox → System**, an outbox item shows the conversation title when
+available or **Conversation** otherwise. Select **Review** to open that
+conversation without sending or discarding the message.
 Messages refused while an agent prepares after a Gateway restart stay queued and
 retry automatically, including after the five-minute request deadline. Retries
 keep the original conversation and message identity. Remove the queued message
@@ -1029,7 +1034,7 @@ Other chat error banners, including cloud runner startup failures, show short me
 
 When an active run compacts the conversation while your next message is being prepared, OpenClaw follows the verified continuation automatically, even if the earlier run finishes before preparation does. This keeps the original message and send identity without displaying a retry error.
 
-When a reply fails and its thread notice is unavailable, the card above the composer shows the redacted error on one line, cut off with an ellipsis when it does not fit. It has no details or expansion control. **Refresh** reloads the conversation without resending a message or replacing your draft; **X** dismisses the card. Sign-in failures offer **Open Models**, and busy-state failures offer **Check status**. Reporting a bug remains available from Help. If the conversation changes before a message can run, OpenClaw does not automatically redirect that message into a replacement conversation.
+When a reply fails and its thread notice is unavailable, the card above the composer shows the redacted error on one line, cut off with an ellipsis when it does not fit. It has no details or expansion control; **X** dismisses the card. Sign-in failures offer **Open Models**, and busy-state failures offer **Check status**. If the conversation changes before your message can run, OpenClaw does not redirect the message to a replacement conversation. Select **Refresh** to load the updated history without replacing your draft, then send the message again. Reporting a bug remains available from Help.
 
 <AccordionGroup>
   <Accordion title="Send and history semantics">

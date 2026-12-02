@@ -19,7 +19,10 @@ import {
   ProviderAuthFailure,
   type OAuthCredential,
 } from "openclaw/plugin-sdk/provider-auth";
-import { startProviderOAuthLoopbackCallbackServer } from "openclaw/plugin-sdk/provider-auth-runtime";
+import {
+  startProviderOAuthLoopbackCallbackServer,
+  waitForOAuthRedirect,
+} from "openclaw/plugin-sdk/provider-auth-runtime";
 import { readProviderJsonObjectResponse } from "openclaw/plugin-sdk/provider-http";
 import {
   createOAuthRefreshError,
@@ -29,7 +32,6 @@ import {
   readOAuthRefreshErrorReason,
   withOAuthLoginAbort,
 } from "openclaw/plugin-sdk/provider-oauth-runtime";
-import { WizardCancelledError } from "openclaw/plugin-sdk/setup";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { waitForGooglePlanChatPaste } from "./plan-chat-paste.js";
@@ -374,16 +376,13 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
   }
 
   // Google needs a loopback redirect. Locally a busy 8787 falls back to a free port; a remote
-  // host keeps 8787 so the SSH hint stays stable, and the paste step covers a busy port.
+  // host keeps 8787 so the SSH hint stays stable. The paste step covers a port that stays busy.
   let server: Awaited<ReturnType<typeof startLoopback>> | undefined;
   try {
     server = await startLoopback(LOOPBACK_PORT, state, ctx);
-  } catch (error) {
+  } catch {
     ctx.signal?.throwIfAborted();
     server = ctx.isRemote ? undefined : await startLoopback(0, state, ctx).catch(() => undefined);
-    if (!server && !ctx.isRemote) {
-      throw error;
-    }
   }
   const redirectUri = server?.redirectUrl ?? `http://127.0.0.1:${LOOPBACK_PORT}/oauth2callback`;
   const port = new URL(redirectUri).port;
@@ -392,18 +391,18 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
       chatLogin
         ? 'Keep "Use your Google Account to access generative AI capabilities" checked. After you allow access, the browser shows a page that can\'t load. That is expected.'
         : SIGN_IN_NOTE,
+      chatLogin
+        ? "Send that page's full address (it starts with http://127.0.0.1:8787) here."
+        : PASTE_NOTE,
       ...(ctx.isRemote
         ? [
-            chatLogin
-              ? "Send that page's full address (it starts with http://127.0.0.1:8787) here."
-              : PASTE_NOTE,
             `Or finish without pasting: on the computer with the browser, run ssh -L ${port}:127.0.0.1:${port} <this host> before you open the link.`,
           ]
         : []),
     ].join("\n"),
     "Sign in with Google (AI Ultra)",
   );
-  const progress = ctx.prompter.progress("Starting Google sign-in…");
+  let progress = ctx.prompter.progress("Starting Google sign-in…");
   const pasteAbort = new AbortController();
   const url = authorizeUrl(redirectUri);
   const signal = ctx.signal ? AbortSignal.any([ctx.signal, pasteAbort.signal]) : pasteAbort.signal;
@@ -425,17 +424,8 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
     spin: progress,
     openUrl: ctx.openUrl,
     localBrowserMessage: "Complete sign-in in your browser…",
-    manualPromptMessage: PASTE_PROMPT,
-    manualPromptSignal: ctx.signal
-      ? AbortSignal.any([ctx.signal, pasteAbort.signal])
-      : pasteAbort.signal,
+    manualPromptSignal: signal,
   });
-  const pasted = async () =>
-    chatPaste ??
-    parseOAuthAuthorizationInput(await handlers.onPrompt({ message: PASTE_PROMPT }), {
-      state,
-      signInUrl: url,
-    }).code;
   try {
     const relay =
       ctx.isRemote && ctx.nodes
@@ -459,48 +449,31 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
     } else {
       await withOAuthLoginAbort(handlers.onAuth({ url }), signal);
     }
-    const listened = server?.waitForCallback().then((callback) => {
-      if (callback.type === "oauth_error") {
-        return parseOAuthAuthorizationInput(`?error=${encodeURIComponent(callback.error)}`, {
-          state,
-        }).code;
-      }
-      return callback.code;
-    });
-    let code: string;
-    if (ctx.isRemote) {
-      // A browser on this host, an SSH tunnel or a paste: the first valid answer wins. The
-      // person's cancel at the prompt ends every wait at once; other paste failures leave the
-      // listener and the relay answering.
-      const paste = pasted().catch((error: unknown) => {
-        if (error instanceof WizardCancelledError) {
-          pasteAbort.abort(error);
-        }
-        throw error;
-      });
-      const answers = [paste, ...(listened ? [listened] : []), ...(relay ? [relay] : [])];
-      code = await withOAuthLoginAbort(
-        Promise.any(answers).catch((error: unknown) => {
-          throw error instanceof AggregateError ? error.errors[0] : error;
-        }),
-        signal,
-      ).catch((error: unknown) => {
-        throw pasteAbort.signal.reason instanceof WizardCancelledError
-          ? pasteAbort.signal.reason
-          : error;
-      });
-    } else if (listened) {
-      code = await listened.catch(() => {
-        ctx.signal?.throwIfAborted();
-        progress.update("The browser did not return to OpenClaw; paste the address after sign-in.");
-        return pasted();
-      });
-    } else {
-      code = await pasted();
-    }
+    // A browser on this host, an SSH tunnel, a paste or a paired computer: the first answer
+    // wins. The person's cancel at the prompt ends every wait; a failed relay leaves the others.
+    const redirect = waitForOAuthRedirect({
+      server,
+      paste: chatPaste
+        ? () => chatPaste
+        : (pasteSignal) => handlers.onPrompt({ message: PASTE_PROMPT }, pasteSignal),
+      expectedState: state,
+      signInUrl: url,
+      signal,
+    }).then((callback) =>
+      callback.type === "oauth_error"
+        ? parseOAuthAuthorizationInput(`?error=${encodeURIComponent(callback.error)}`, { state })
+            .code
+        : callback.code,
+    );
+    const code = await withOAuthLoginAbort(
+      relay ? Promise.race([redirect, relay.catch(() => new Promise<never>(() => {}))]) : redirect,
+      signal,
+    );
     pasteAbort.abort();
     await server?.close();
-    progress.update("Connecting your Google AI Ultra plan…");
+    // The link step ended the first progress line before the paste prompt opened.
+    progress.stop();
+    progress = ctx.prompter.progress("Connecting your Google AI Ultra plan…");
     const result = await exchangeCode(ctx, { code, verifier, redirectUri, nonce });
     const email = result.profiles[0]?.credential.email;
     progress.stop(connectedMessage(email));

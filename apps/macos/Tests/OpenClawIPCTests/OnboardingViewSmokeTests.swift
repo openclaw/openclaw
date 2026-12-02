@@ -1,6 +1,6 @@
 import AppKit
 import Foundation
-import OpenClawDiscovery
+@testable import OpenClawDiscovery
 import OpenClawIPC
 import OpenClawKit
 import Testing
@@ -225,7 +225,7 @@ struct OnboardingViewSmokeTests {
 
         #expect(foreign.subtitle ==
             "Port 55636 already in use (node pid 1402). Choose a different Gateway port for profile p2380.")
-        #expect(managed.subtitle == "Existing gateway detected (node pid 2380). Will attach.")
+        #expect(managed.subtitle == "OpenClaw is already running here. Setup will use it.")
         #expect(inactiveUnexpected.subtitle == "Port 18789 already in use (python pid 3301). Will attach.")
     }
 
@@ -589,6 +589,11 @@ struct OnboardingViewSmokeTests {
             aiPageIndex: 3,
             connectionMode: .remote,
             connected: false))
+    }
+
+    @Test func `nearby leaves out this Mac's own Gateway`() {
+        let view = OnboardingView(state: AppState(preview: true))
+        #expect(view.gatewayDiscovery.filterLocalGateways)
     }
 
     @Test func `unresolved nearby gateway preserves the saved SSH target`() async {

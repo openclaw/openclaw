@@ -103,8 +103,6 @@ final class IOSChatViewModelOwner {
         self.capturePresentationIdentity(appModel: appModel)
         let offlineStore = appModel.makeChatOfflineStore()
         let voiceNoteRecorder = appModel.voiceNoteRecorder
-        let agentName = self.presentationAgentName
-        let agentBadge = self.presentationAgentBadge
         let viewModel = OpenClawChatViewModel(
             sessionKey: appModel.chatSessionKey,
             transport: appModel.makeChatTransport(outboxGatewayID: offlineStore?.gatewayID),
@@ -120,18 +118,6 @@ final class IOSChatViewModelOwner {
             outbox: appModel.isScreenshotFixtureModeEnabled ? ScreenshotFixtureMode.queueMenuOutbox : offlineStore,
             onSessionChanged: { [weak appModel] sessionKey in
                 appModel?.focusChatSession(sessionKey)
-            },
-            onToolActivity: { [weak self] id, name, isActive, toolSessionKey in
-                if isActive {
-                    LiveActivityManager.shared.showTool(
-                        id: id,
-                        name: name,
-                        agentName: self?.presentationAgentName ?? agentName,
-                        agentBadge: self?.presentationAgentBadge ?? agentBadge,
-                        sessionKey: toolSessionKey)
-                } else {
-                    LiveActivityManager.shared.endTool(id: id, sessionKey: toolSessionKey)
-                }
             },
             diagnosticsLog: { message in GatewayDiagnostics.log(message) })
         if let previousPresentation { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
