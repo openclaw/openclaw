@@ -44,21 +44,9 @@ import {
   type ModelProviderRowMessage,
 } from "./config-mutation.ts";
 import type { ModelProviderCard } from "./data.ts";
+import { installedAgentStatus, type InstalledAgent } from "./installed-agent-status.ts";
 
 const INSTALLED_AGENTS_METHOD = "acpx.agents.list";
-
-type InstalledAgent = {
-  id: string;
-  name: string;
-  runtimeId: string;
-  installation: "installed" | "missing" | "unverified";
-  enabled: boolean;
-};
-
-const INSTALLATION_STATUS = {
-  installed: { kind: "muted", labelKey: "modelProviders.installedAgents.status.installed" },
-  unverified: { kind: "warn", labelKey: "modelProviders.installedAgents.status.unverified" },
-} as const;
 
 type InstalledInventory = {
   agents: InstalledAgent[] | null;
@@ -459,27 +447,13 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
         enabling || (typeof configuredEnabled === "boolean" ? configuredEnabled : agent.enabled);
       const card = getCards().find((entry) => entry.id === agent.runtimeId);
       // Rows render only for detected apps; missing ones share one line below the list.
-      let status: { kind: "ok" | "muted" | "warn" | "danger"; labelKey: string } =
-        INSTALLATION_STATUS[agent.installation === "unverified" ? "unverified" : "installed"];
-      let hint = "";
-      if (agent.installation === "unverified") {
-        hint = t("modelProviders.installedAgents.unverifiedHint");
-      } else if (!enabled) {
-        hint = t("modelProviders.installedAgents.disabledHint");
-      } else if (card?.catalogStatus === "auth-rejected") {
-        status = { kind: "danger", labelKey: "modelProviders.installedAgents.status.signIn" };
-        hint = t("modelProviders.installedAgents.signInHint", { name: agent.name });
-      } else if (card?.catalogStatus === "unavailable") {
-        // An app on by default that lists nothing is just not set up yet; warn only after a choice.
-        if (typeof configuredEnabled === "boolean") {
-          status = { kind: "warn", labelKey: "modelProviders.status.modelsUnavailable" };
-        }
-        hint = t("modelProviders.installedAgents.discoveryHint", { name: agent.name });
-      } else if (card && card.availableModelCount > 0) {
-        status = { kind: "ok", labelKey: "modelProviders.installedAgents.status.modelsAvailable" };
-      } else if (!card?.checkingModels && !catalogDiscovering()) {
-        hint = t("modelProviders.installedAgents.signInHint", { name: agent.name });
-      }
+      const { status, hint } = installedAgentStatus({
+        agent,
+        enabled,
+        configuredEnabled,
+        card,
+        discovering: catalogDiscovering,
+      });
       return {
         agent,
         pending: snapshot.pending.has(agent.id),
