@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { pluginCommandSchedule } from "../cron/plugin-command-schedule.test-support.js";
 import { PLUGIN_COMMAND_SCHEDULE_MESSAGE } from "../cron/plugin-command-schedule.types.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../cron/scheduled-occurrence.test-support.js";
@@ -270,19 +270,25 @@ describe("scheduled plugin command loaded-owner checks", () => {
       cron: { getJob: () => ({ ...job, enabled }) },
       resolveGatewayContext: () => context,
     } as unknown as GatewayRequestContext;
-    await expect(
-      runPluginCommandScheduledTurn({
-        request: {
-          occurrence: TEST_SCHEDULED_OCCURRENCE,
-          job,
-          message: PLUGIN_COMMAND_SCHEDULE_MESSAGE,
-          deliveryAttemptFence: { assertCurrent: () => {} } as never,
-        },
-        cfg: {},
-        agentId: "main",
-        resolveGatewayContext: () => context,
-        resolvePluginRegistry: () => registry,
-      }),
-    ).resolves.toMatchObject({ status: "error", error: expect.stringContaining(error) });
+    // The schedule's deadline is one minute after `now`.
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      await expect(
+        runPluginCommandScheduledTurn({
+          request: {
+            occurrence: TEST_SCHEDULED_OCCURRENCE,
+            job,
+            message: PLUGIN_COMMAND_SCHEDULE_MESSAGE,
+            deliveryAttemptFence: { assertCurrent: () => {} } as never,
+          },
+          cfg: {},
+          agentId: "main",
+          resolveGatewayContext: () => context,
+          resolvePluginRegistry: () => registry,
+        }),
+      ).resolves.toMatchObject({ status: "error", error: expect.stringContaining(error) });
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
