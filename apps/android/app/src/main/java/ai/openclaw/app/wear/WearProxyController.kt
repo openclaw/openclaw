@@ -358,6 +358,7 @@ internal class WearProxyController(
         .orEmpty()
     val selectedSessionValid =
       selectedSessionKey
+        ?.takeIf { selectedKey -> agentId != null && resolveAgentIdFromMainSessionKey(selectedKey) == agentId }
         ?.takeIf { selectedKey -> sessions.none { session -> session.stringOrNull("key") == selectedKey } }
         ?.let { selectedKey ->
           val lookupResult =
@@ -368,11 +369,7 @@ internal class WearProxyController(
               put("includeUnknown", false)
               agentId?.let { put("agentId", it.takeCodePoints(MAX_AGENT_ID_CHARS)) }
             }
-          val resolvedKey = lookupResult.stringOrNull("key")
-          lookupResult["ok"].booleanPrimitiveOrNull() == true &&
-            resolvedKey == selectedKey &&
-            agentId != null &&
-            resolveAgentIdFromMainSessionKey(resolvedKey) == agentId
+          lookupResult["ok"].booleanPrimitiveOrNull() == true && lookupResult.stringOrNull("key") == selectedKey
         } ?: false
     return buildJsonObject {
       put("sessions", JsonArray(sessions))

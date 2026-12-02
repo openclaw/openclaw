@@ -11,22 +11,49 @@ export async function removeAgentSessionStores(
 ): Promise<void> {
   const { previewSessionStoreReset, resetSessionStore } =
     await import("../config/sessions/session-accessor.sqlite-reset.js");
-  const { resolveAllAgentSessionStoreTargetsSync } = await import("../config/sessions/targets.js");
-  const failures: string[] = [];
-  const skippedStores = new Set<string>();
-  const targets = resolveAllAgentSessionStoreTargetsSync(cfg, {
-    onResolvedTarget(selected, physical) {
-      if (skippedPaths.some((db) => isSameOpenClawAgentDatabasePath(db, physical.storePath))) {
-        skippedStores.add(selected.storePath);
-      }
-    },
-  });
+  const { prepareSessionStoreTargetInventory } =
+    await import("../config/sessions/session-store-target-inventory.js");
+  const { prepareSessionStoreTargetInventoryRead } =
+    await import("../config/sessions/session-store-target-runtime.js");
+  const { listConfiguredSessionStoreAgentIds } =
+    await import("../config/sessions/targets-configured-agents.js");
+  // Recovery discovery pairs each selected store with the physical owner resolved by the worker.
+  const request = prepareSessionStoreTargetInventory(
+    cfg,
+    listConfiguredSessionStoreAgentIds(cfg),
+    process.env,
+    "recovery",
+  );
+  const targets = await prepareSessionStoreTargetInventoryRead(request).withRead(
+    async ({ agents }) =>
+      agents.flatMap(({ result, reads }) =>
+        result.available
+          ? result.targets.map((selected, index) => {
+              const physical = reads[index]!.target;
+              return {
+                ...selected,
+                database: { agentId: physical.agentId, path: physical.storePath },
+              };
+            })
+          : [],
+      ),
+  );
+  // Discovery skips stores held for recovery. Reset must report their pending history.
+  const held = request.recoveryExclusions;
+  const failures = (held?.agentIds ?? []).map(
+    (id) => `Session store for ${id} is unavailable for reset`,
+  );
+  const configured = [
+    ...targets.map(({ database }) => database.path),
+    ...(held?.databasePaths ?? []),
+  ];
+  const previouslyReset: string[] = [];
   for (const target of targets) {
-    if (skippedStores.has(target.storePath)) {
+    if (skippedPaths.some((db) => isSameOpenClawAgentDatabasePath(db, target.database.path))) {
       continue;
     }
     try {
-      const preview = previewSessionStoreReset(target);
+      const preview = previewSessionStoreReset(target, { configured, previouslyReset });
       const label = shortenHomePath(preview.databasePath);
       if (dryRun) {
         runtime.log(
@@ -38,8 +65,13 @@ export async function removeAgentSessionStores(
         for (const artifact of preview.artifactPaths) {
           runtime.log(`[dry-run] remove ${shortenHomePath(artifact)}`);
         }
+        if (preview.unverifiedSibling) {
+          throw new Error(preview.unverifiedSibling);
+        }
+        // In a batch, the last selected owner releases a file shared by multiple stores.
+        previouslyReset.push(preview.databasePath);
       } else {
-        await resetSessionStore(target);
+        await resetSessionStore(target, { configured });
         runtime.log(`Removed session history from ${label}`);
       }
     } catch (error) {
