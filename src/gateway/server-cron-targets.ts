@@ -325,7 +325,7 @@ export function createGatewayCronTargetResolver(
     createIfMissing,
   ) => {
     await restoreAndEnqueueNotices(job, {
-      notice: { text, notBeforeRunAtMs, revision: coalescing?.revision },
+      notice: { text, notBeforeRunAtMs, ...(coalescing && { revision: coalescing.revision }) },
       expectedTarget,
       assertCurrent,
       coalescing,
