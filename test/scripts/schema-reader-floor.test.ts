@@ -210,6 +210,19 @@ it("passes an additive step with a version bump next to unchanged existing steps
   ).toEqual([]);
 });
 
+it("reads the base catalog from the base SQL, not the head's generated catalogs", () => {
+  // Regenerated head catalogs drop the base SQL hash; the base keeps a column the head assets lack.
+  const baseSql = addColumn(current.agent.sql, "session_windows", "floor_base TEXT");
+  const sides = (sql: string) => ({ agent: { ...current.agent, sql }, state: current.state });
+  expect(
+    evaluateSchemaReaderFloor({
+      base: sides(baseSql),
+      head: sides(addColumn(baseSql, "session_windows", "floor_probe TEXT")),
+      changedGuardFiles: [],
+    }),
+  ).toEqual([]);
+});
+
 it("fails any classifier edit", () => {
   const [message] = evaluate("agent", {}, ["src/infra/sqlite-schema-contract.ts"]);
   expect(message).toContain("cannot be decided cheaply");

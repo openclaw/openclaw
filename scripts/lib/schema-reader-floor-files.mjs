@@ -20,6 +20,7 @@ export const SCHEMA_READER_FLOOR_GUARD_FILES = [
   "scripts/check-schema-reader-floor.mts",
   "scripts/lib/schema-reader-floor.mts",
   "scripts/lib/schema-reader-floor-files.mjs",
+  "scripts/lib/sqlite-schema-catalog.mts",
 ];
 
 /** Modules whose exported compatibility objects decide what the classifier tolerates. */

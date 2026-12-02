@@ -7,6 +7,7 @@ import {
   type SqliteSchemaCompatibility,
   type SqliteSchemaIssue,
 } from "../../src/infra/sqlite-schema-contract.ts";
+import { readSqliteSchemaCatalog } from "./sqlite-schema-catalog.mts";
 
 export type SchemaFamily = "agent" | "state";
 export type CompatibilityExports = Readonly<Record<string, SqliteSchemaCompatibility>>;
@@ -189,10 +190,15 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
     }
     const baseCatalog = openCatalog(before.sql);
     const headCatalog = openCatalog(after.sql);
+    // The base SQL hash need not be in the head's generated catalogs, so pass its own catalog.
     const issues =
       before.sql === after.sql
         ? []
-        : collectSqliteSchemaIssues(headCatalog.db, before.sql, compatibility);
+        : collectSqliteSchemaIssues(
+            headCatalog.db,
+            readSqliteSchemaCatalog(baseCatalog.db),
+            compatibility,
+          );
     const causes = describeIssues(issues, baseCatalog, headCatalog);
     if (after.version > before.version) {
       // Per-agent SQLite keeps the old floor only for a step the classifier accepts.
