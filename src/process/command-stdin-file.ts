@@ -39,11 +39,11 @@ export function resolveCommandStdin(
     // A synchronous Windows pipe blocks a descendant opening its inherited stdin until EOF.
     return "overlapped";
   }
-  // SAFETY: Execa passes numeric descriptors through to Node despite its fd-0 type.
-  return (
-    (stdinFileDescriptor as 0 | undefined) ??
-    (stdinFile ? undefined : hasInput ? "pipe" : "inherit")
-  );
+  if (stdinFileDescriptor !== undefined) {
+    // SAFETY: Execa passes numeric descriptors through to Node despite its fd-0 type.
+    return stdinFileDescriptor as 0;
+  }
+  return stdinFile ? undefined : hasInput ? "pipe" : "inherit";
 }
 
 const readFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | constants.O_NONBLOCK;

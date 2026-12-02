@@ -739,6 +739,7 @@ describe("installPluginFromNpmSpec", () => {
 
   it("keeps an active same-resolution artifact intact while an outer cohort owns publication", async () => {
     const packageName = "cohort-generation-plugin";
+    const intentFile = "cohort-intent.txt";
     let priorPackageDir = "";
     for (const version of ["1.0.0", "2.0.0"]) {
       mockPackage({ spec: `${packageName}@${version}`, packageName, version });
@@ -769,17 +770,16 @@ describe("installPluginFromNpmSpec", () => {
         undefined,
         undefined,
         {
-          forceFreshGeneration: true,
-          beforeManagedNpmPublish: async (facts) => {
-            expect(facts.pluginId).toBe(packageName);
-            expect(readText(facts.stagedPackageDir, "dist", "index.js")).toContain("candidate");
-            expect(readTextFileTree(priorProjectRoot)).toEqual(priorBytes);
-            expectAbsent(facts.targetNpmRoot);
-            preparedProjectRoot = facts.targetNpmRoot;
-            writeText(
-              path.join(facts.stagedNpmRoot, "cohort-intent.txt"),
-              "prepared before publish",
-            );
+          cohort: {
+            forceFreshGeneration: true,
+            beforeManagedNpmPublish: async (facts) => {
+              expect(facts.pluginId).toBe(packageName);
+              expect(readText(facts.stagedPackageDir, "dist", "index.js")).toContain("candidate");
+              expect(readTextFileTree(priorProjectRoot)).toEqual(priorBytes);
+              expectAbsent(facts.targetNpmRoot);
+              preparedProjectRoot = facts.targetNpmRoot;
+              writeText(path.join(facts.stagedNpmRoot, intentFile), "prepared before publish");
+            },
           },
         },
       ),
@@ -787,7 +787,7 @@ describe("installPluginFromNpmSpec", () => {
     assert(result.ok, JSON.stringify(result));
     expect(consentMode).toBe("update");
     expect(result.targetDir).not.toBe(priorPackageDir);
-    expect(readText(preparedProjectRoot, "cohort-intent.txt")).toBe("prepared before publish");
+    expect(readText(preparedProjectRoot, intentFile)).toBe("prepared before publish");
     expect(readTextFileTree(priorProjectRoot)).toEqual(priorBytes);
     const transaction = takePluginInstallTransaction(result);
     assert(transaction);

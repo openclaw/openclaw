@@ -175,7 +175,7 @@ it("restores the replaced ClawHub plugin when boot maintenance stops before reco
     using boundary = vi.spyOn(releaseCohort, "convergePluginReleaseCohort");
     boundary.mockImplementation(async (params) => {
       const result = await converge(params);
-      expect(result.config.plugins?.installs?.demo.version).toBe("2026.3.22");
+      expect(result.config.plugins?.installs?.demo?.version).toBe("2026.3.22");
       expect(await readSource()).toBe(DEMO_PLUGIN_ARCHIVE_ENTRIES["index.js"]);
       expect(await readPersistedInstalledPluginIndexInstallRecordsAsync()).toEqual(records);
       stop();
@@ -197,7 +197,7 @@ it("keeps the published ClawHub plugin when boot maintenance stops during regist
     const refresh = registryRefresh.refreshPluginRegistryAfterConfigMutation;
     using boundary = vi.spyOn(registryRefresh, "refreshPluginRegistryAfterConfigMutation");
     boundary.mockImplementation(async (params) => {
-      expect((await readPersistedInstalledPluginIndexInstallRecordsAsync()).demo).toMatchObject({
+      expect((await readPersistedInstalledPluginIndexInstallRecordsAsync())?.demo).toMatchObject({
         installPath,
         version: "2026.3.22",
       });
@@ -208,7 +208,7 @@ it("keeps the published ClawHub plugin when boot maintenance stops during regist
       maintainPlugins({ channel: "stable", timeoutMs: 30_000, acceptCapabilities: true }),
     ).rejects.toThrow(/abort/i);
     await withPluginLifecycleLease({ waitMs: 0 }, async () => {
-      expect((await readPersistedInstalledPluginIndexInstallRecordsAsync()).demo).toMatchObject({
+      expect((await readPersistedInstalledPluginIndexInstallRecordsAsync())?.demo).toMatchObject({
         installPath,
         version: "2026.3.22",
       });
