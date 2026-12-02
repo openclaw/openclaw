@@ -13,8 +13,86 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   fetchClawRouterCapabilityOffers,
+  type ClawRouterCapabilityOffer,
   resolveClawRouterCapabilityHttpContext,
 } from "./capability-offers.js";
+
+export const MINIMAX_H3_IMAGE_TIMEOUT_MS = 610_000;
+export const MINIMAX_H3_IMAGE_MODELS = [
+  "minimax/MiniMax-H3-Image",
+  "minimax/MiniMax-H3-Image-Highspeed",
+];
+export const MINIMAX_H3_IMAGE_CAPABILITIES: ImageGenerationProvider["capabilities"] = {
+  generate: {
+    maxCount: 10,
+    supportsSize: true,
+    supportsAspectRatio: true,
+    supportsResolution: true,
+  },
+  edit: {
+    enabled: true,
+    maxCount: 10,
+    maxInputImages: 16,
+    supportsSize: true,
+    supportsAspectRatio: true,
+    supportsResolution: true,
+  },
+  geometry: {
+    aspectRatios: [],
+    resolutions: ["1K", "2K", "4K"],
+  },
+  output: {
+    formats: ["png", "jpeg", "webp"],
+  },
+};
+
+export function isClawRouterMiniMaxH3ImageModel(model: string) {
+  return MINIMAX_H3_IMAGE_MODELS.includes(model);
+}
+
+function matchesMiniMaxH3OfferMode(
+  offer: ClawRouterCapabilityOffer,
+  mode?: "generate" | "edit",
+): boolean {
+  const isGenerate =
+    offer.endpoint === "images_generations" &&
+    offer.path === "/v1/images/generations" &&
+    offer.requestFormat === "minimax.h3_images_generations";
+  const isEdit =
+    offer.endpoint === "images_edits" &&
+    offer.path === "/v1/images/edits" &&
+    offer.requestFormat === "minimax.h3_images_edits";
+  if (mode === "generate") {
+    return isGenerate;
+  }
+  if (mode === "edit") {
+    return isEdit;
+  }
+  return isGenerate || isEdit;
+}
+
+export function qualifiedMiniMaxH3ImageOffers(
+  offers: ClawRouterCapabilityOffer[],
+  mode?: "generate" | "edit",
+) {
+  return offers
+    .filter((offer) => {
+      const upstream = offer.model?.upstream;
+      return (
+        offer.providerId === "minimax" &&
+        matchesMiniMaxH3OfferMode(offer, mode) &&
+        (offer.routeKind === "native" || offer.routeKind === "manifest") &&
+        offer.methods.includes("POST") &&
+        offer.responseFormat === "minimax.h3_images" &&
+        typeof upstream === "string" &&
+        offer.model?.id === "minimax/" + upstream &&
+        isClawRouterMiniMaxH3ImageModel("minimax/" + upstream) &&
+        Array.isArray(offer.model.capabilities) &&
+        offer.model.capabilities.includes("image.generate")
+      );
+    })
+    .toSorted((a, b) => Number(a.routeKind === "manifest") - Number(b.routeKind === "manifest"));
+}
 
 // Qualified by ClawRouter's JSON Images API contract; not a list of key grants.
 const SUPPORTED_IMAGE_MODELS = new Set([
@@ -56,7 +134,7 @@ type ImageLimits = {
   maxAspectRatio: number;
 };
 type ImageCatalogEntry = UnifiedModelCatalogEntry<ImageGenerationProvider["capabilities"]> & {
-  limits: ImageLimits;
+  limits?: ImageLimits;
 };
 
 function parseImageLimits(value: unknown): ImageLimits | undefined {
@@ -162,6 +240,27 @@ export async function fetchClawRouterImageModels(params: {
 }): Promise<ImageCatalogEntry[]> {
   const offers = await fetchClawRouterCapabilityOffers(params);
   const result = new Map<string, ImageCatalogEntry>();
+  for (const offer of qualifiedMiniMaxH3ImageOffers(offers)) {
+    const model = normalizeOptionalString(offer.model?.id);
+    if (!model) {
+      continue;
+    }
+    const mode = offer.endpoint === "images_edits" ? "edit" : "generate";
+    const existing = result.get(model);
+    const modes = [...new Set([...(existing?.modes ?? []), mode])];
+    result.set(model, {
+      kind: "image_generation",
+      provider: "clawrouter",
+      model,
+      label: normalizeOptionalString(offer.model?.displayName) ?? existing?.label ?? model,
+      source: "live",
+      modes,
+      capabilities: {
+        ...MINIMAX_H3_IMAGE_CAPABILITIES,
+        edit: modes.includes("edit") ? MINIMAX_H3_IMAGE_CAPABILITIES.edit : { enabled: false },
+      },
+    });
+  }
   for (const offer of offers) {
     const model = offer.model;
     const id = normalizeOptionalString(model?.id);

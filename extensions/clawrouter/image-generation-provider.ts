@@ -21,6 +21,10 @@ import {
   CLAWROUTER_IMAGE_CAPABILITIES,
   fetchClawRouterImageModels,
   isSupportedClawRouterImageModel,
+  isClawRouterMiniMaxH3ImageModel,
+  MINIMAX_H3_IMAGE_CAPABILITIES,
+  MINIMAX_H3_IMAGE_MODELS,
+  MINIMAX_H3_IMAGE_TIMEOUT_MS,
   resolveClawRouterImageHttpContext,
 } from "./image-model-catalog.js";
 
@@ -32,11 +36,30 @@ export function buildClawRouterImageGenerationProvider(): ImageGenerationProvide
   return {
     id: "clawrouter",
     label: "ClawRouter",
-    defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+    // Provider defaults differ by model; do not override the H3 budget here.
     // No credential-independent models/default: callers select an entitled live row.
     models: [],
     capabilities: CLAWROUTER_IMAGE_CAPABILITIES,
+    capabilitiesByModel: Object.fromEntries(
+      MINIMAX_H3_IMAGE_MODELS.map((model) => [model, MINIMAX_H3_IMAGE_CAPABILITIES]),
+    ),
     async generateImage(req) {
+      if (isClawRouterMiniMaxH3ImageModel(req.model)) {
+        req.signal?.throwIfAborted();
+        const deadline = createProviderOperationDeadline({
+          timeoutMs: req.timeoutMs ?? MINIMAX_H3_IMAGE_TIMEOUT_MS,
+          label: "ClawRouter MiniMax H3 images",
+        });
+        const { generateClawRouterMiniMaxH3Image } = await import("./image-minimax-h3.js");
+        req.signal?.throwIfAborted();
+        const remaining = () =>
+          resolveProviderOperationTimeoutMs({
+            deadline,
+            defaultTimeoutMs: MINIMAX_H3_IMAGE_TIMEOUT_MS,
+          });
+        remaining();
+        return generateClawRouterMiniMaxH3Image(req, remaining);
+      }
       const inputImages = req.inputImages ?? [];
       const mode = inputImages.length ? "edit" : "generate";
       if (!isSupportedClawRouterImageModel(req.model)) {
@@ -150,7 +173,7 @@ export function buildClawRouterImageGenerationProvider(): ImageGenerationProvide
         ssrfPolicy: req.ssrfPolicy,
       });
       const selected = catalog.find((row) => row.model === req.model && row.modes?.includes(mode));
-      if (!selected) {
+      if (!selected?.limits) {
         throw new Error(
           "ClawRouter image " +
             mode +
