@@ -342,7 +342,10 @@ openclaw gateway stop
 Native Windows managed startup uses a Scheduled Task named `OpenClaw Gateway`
 (or `OpenClaw Gateway (<profile>)` for named profiles). If Scheduled Task
 creation is denied, OpenClaw falls back to a per-user Startup-folder launcher
-that points at `gateway.cmd` inside the state directory.
+that points at `gateway.cmd` inside the state directory. New installs use a hidden VBS launcher.
+Reinstalling an older generated CMD login item keeps that file, so the Gateway
+can still start at sign-in when Windows Script Host is disabled. If a CMD and VBS already exist for the same Gateway
+in Startup, reinstall leaves both files in place, including operator edits.
 
   </Tab>
 
