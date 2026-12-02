@@ -3,11 +3,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readAcceptedRunWarning } from "../../packages/gateway-client/src/agent-run-warning.js";
-import {
-  validateAgentWaitResult,
-  type AgentWaitResult,
-  type EventFrame,
-} from "../../packages/gateway-protocol/src/index.js";
+import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
   hasCompletionMessageSessionSpawn,
@@ -104,15 +100,13 @@ export async function printGatewayAgentReply(
     }
   }
 }
-/** How the follow-up ended. A `reply` without `payloads` completed but its result was unreadable. */
+
+/** How the follow-up ended. A `reply` without `payloads` completed, but its result was unread. */
 type YieldFollowUp =
-  | { kind: "reply"; payloads?: NonNullable<AgentWaitResult["payloads"]> }
+  | { kind: "reply"; payloads?: unknown[] }
   | { kind: "failed"; reason: string }
   | { kind: "timeout" }
   | { kind: "disconnected" };
-
-/** Reads one run's outcome from the Gateway's `agent.wait` owner, by exact run id. */
-export type FollowUpRunReader = (runId: string) => Promise<unknown>;
 
 function messageText(message: unknown): string | undefined {
   return (
@@ -124,21 +118,15 @@ function messageText(message: unknown): string | undefined {
 }
 
 /**
- * Waits for the session's follow-up after a turn yields to its subagents. Both routes feed it
- * `agent` lifecycle events: the Gateway route from its connection (an unscoped session-event
- * audience; see server-broadcast.transport.test.ts "visits only the session audience"), and
- * `--local` from the in-process agent event bus. They are observed from the first event: no
- * subscription, no gap before the yield.
- *
- * End rule: the follow-up is the first run that starts in the session after one of the turn's
- * children ends; it ends with its own lifecycle `end` or `error`. Its outcome and, for --json,
- * its final payloads then come from `agent.wait` for that exact run id. A follow-up that yields
- * again is followed on. Accepted edge: another turn (heartbeat, inbound message) starting in
- * that idle window is taken for the follow-up. Exact matching needs the settle run's identity,
- * which the `agent` response does not carry.
- *
- * Text mode prints the follow-up's `chat` final text, as before. The connection delivers frames
- * in order and the `chat` final precedes the `agent.wait` reply. --json never uses chat text.
+ * Waits for a yielded turn's follow-up. The Gateway connection (an unscoped session-event
+ * audience; see server-broadcast.transport.test.ts) and `--local`'s in-process event bus feed it
+ * `agent` lifecycle events from the first frame: no subscription, no gap before the yield.
+ * The follow-up is the first run that starts in the session after one of the turn's children
+ * ends, and ends with its own lifecycle `end`/`error`; its outcome and final payloads then come
+ * from `agent.wait` for that exact run id. A follow-up that yields again is followed on.
+ * Accepted edge: another turn (heartbeat, inbound message) starting in that idle window is taken
+ * for the follow-up; exact matching needs the settle run's identity, which `agent` does not carry.
+ * Text mode prints the follow-up's `chat` final text, which precedes the `agent.wait` reply.
  */
 export function createYieldFollower(params: {
   json?: boolean;
@@ -197,7 +185,8 @@ export function createYieldFollower(params: {
       gatewayRunId?: string;
       sessionKey: string | undefined;
       connection: AbortSignal;
-      readRun: FollowUpRunReader;
+      /** The follow-up run's `agent.wait` result, read by its exact run id. */
+      readRun: (runId: string) => Promise<unknown>;
       /** Text mode prints the turn's own reply before the wait. */
       printTurnReply?: () => Promise<void>;
       progress?: ProgressReporter;
@@ -229,22 +218,23 @@ export function createYieldFollower(params: {
       });
       const done = Promise.withResolvers<YieldFollowUp>();
       const settle = async (runId: string, phase: unknown) => {
-        const read: unknown = await input.readRun(runId).catch(() => undefined);
-        const run = validateAgentWaitResult(read) ? read : undefined;
-        // Existing agent.wait fields; only `payloads` is new and typed by the result schema.
-        const observed = asOptionalRecord(run);
-        const status = observed?.status;
-        if (status === "ok" && observed?.yielded === true) {
+        // agent.wait's existing fields plus `payloads` (absent from a Gateway without it).
+        const run = asOptionalRecord(await input.readRun(runId).catch(() => undefined));
+        const status = run?.status;
+        if (status === "ok" && run?.yielded === true) {
           return;
         }
         settledRunId = runId;
         if (status === "ok") {
-          done.resolve({ kind: "reply", payloads: run?.payloads });
+          done.resolve({
+            kind: "reply",
+            payloads: Array.isArray(run?.payloads) ? run.payloads : undefined,
+          });
           return;
         }
         // A run's own timeout or abort carries its end time; a bare `timeout` is the wait's.
-        if (status === "error" || (status === "timeout" && observed?.endedAt !== undefined)) {
-          const reason = observed?.error;
+        if (status === "error" || (status === "timeout" && run?.endedAt !== undefined)) {
+          const reason = run?.error;
           done.resolve({
             kind: "failed",
             reason:
@@ -303,10 +293,8 @@ export function createYieldFollower(params: {
       return true;
     },
     /**
-     * After a follow() that waited. Text mode prints the follow-up's reply; --json writes one
-     * document: the turn's envelope plus `followUpPayloads`, the follow-up's final payloads in the
-     * `result.payloads` shape. A failed follow-up or a wait that ends early says where the result
-     * goes and writes the standard failure envelope with no payloads.
+     * After a follow() that waited. --json writes one document: the turn's envelope plus
+     * `followUpPayloads` (the `result.payloads` shape), or the standard failure envelope.
      */
     finish(sessionKey: string | undefined): void {
       const where = sessionKey ? `session ${sessionKey}` : "the session";
@@ -338,9 +326,7 @@ export function createYieldFollower(params: {
             : `Stopped waiting for the subagents. Their result will still be added to ${where}.`;
       if (json) {
         const failure = new Error(message);
-        if (gatewayRunId) {
-          recordCliGatewayRunFailure(failure, gatewayRunId);
-        }
+        recordCliGatewayRunFailure(failure, gatewayRunId);
         writeRuntimeJson(runtime, formatCliJsonFailure(failure));
       }
       runtime.error?.(message);

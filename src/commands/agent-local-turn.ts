@@ -109,7 +109,7 @@ export async function runLocalAgentCliTurn(
           timeoutMs: AGENT_WAIT_DEFAULT_TIMEOUT_MS,
           source: "agent",
         });
-        return snapshot ? { runId, ...projectAgentJobObservation(snapshot) } : undefined;
+        return snapshot ? projectAgentJobObservation(snapshot) : undefined;
       },
     });
     if (followed) {
