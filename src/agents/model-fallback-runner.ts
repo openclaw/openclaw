@@ -436,7 +436,7 @@ async function runWithModelFallbackInternal<T>(
               : `Provider ${candidate.provider} is in cooldown`;
           const rateLimitReset =
             !hasFallbackCandidates && decision.reason === "rate_limit"
-              ? authRuntime.getStoredRateLimitReset(authStore, profileIds, candidate.model)
+              ? rateLimit.cooldownReset(candidate, authStore)
               : undefined;
           pushSkippedAttempt(decision.reason, { error, authMode, ...rateLimitReset });
 
@@ -734,6 +734,7 @@ async function runWithModelFallbackInternal<T>(
       `${provider}/${model}: ${error}${reason ? ` (${reason})` : ""}`,
     ...(await resolveFallbackCooldownSummary({
       singleModelError: candidates.length === 1 ? lastError : undefined,
+      accountReset: rateLimit.cooldownReset,
       authRuntime,
       userLockedAuthProfileId,
       ...scope,

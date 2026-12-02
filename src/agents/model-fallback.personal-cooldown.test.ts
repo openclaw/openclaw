@@ -79,9 +79,15 @@ describe("personal account fallback cooldown summaries", () => {
     },
   );
 
-  it.each(["fresh", "skipped"] as const)(
-    "names the first account to reset on a %s failure",
-    async (stage) => {
+  it.each([
+    ["fresh", false, 10],
+    ["skipped", false, 10],
+    ["fresh", true, 10],
+    ["skipped", true, 10],
+    ["skipped", true, 90],
+  ] as const)(
+    "reports only route-eligible accounts on a %s failure (bound to B: %s, A resets in %i minutes)",
+    async (stage, bound, minutesA) => {
       await withOpenClawTestState(
         { layout: "home", prefix: "skipped-accounts-" },
         async (state) => {
@@ -94,7 +100,7 @@ describe("personal account fallback cooldown summaries", () => {
             cooldownModel: model,
             rateLimitReset: { at, model },
           });
-          const first = now + 600_000;
+          const first = now + minutesA * 60_000;
           const last = now + 3_600_000;
           const profiles = { "anthropic:a": key, "anthropic:b": key };
           const usageStats = { "anthropic:a": limited(first), "anthropic:b": limited(last) };
@@ -106,7 +112,20 @@ describe("personal account fallback cooldown summaries", () => {
           const agentDir = state.agentDir();
           markProbeAttempt(now, resolveProbeThrottleKey("anthropic", agentDir));
           const err = await runWithModelFallback({
-            cfg: { plugins: { enabled: false } },
+            cfg: {
+              plugins: { enabled: false },
+              ...(bound && {
+                models: {
+                  providers: {
+                    anthropic: {
+                      baseUrl: "https://api.anthropic.com",
+                      apiKey: "anthropic:b",
+                      models: [],
+                    },
+                  },
+                },
+              }),
+            },
             provider: "anthropic",
             model,
             fallbacksOverride: [],
@@ -131,6 +150,11 @@ describe("personal account fallback cooldown summaries", () => {
             sessionCtx: { ChatType: "group" },
             resolvedVerboseLevel: undefined,
           })?.text;
+          if (bound) {
+            expect(text).toMatch(/retry in (?:60 minutes|1 hour)/);
+            expect(text).not.toContain("account 1");
+            return;
+          }
           expect(text).toMatch(
             /^⚠️ Retry with account 1 in 10 minutes .*Account 2 resets in (?:60 minutes|1 hour)/,
           );

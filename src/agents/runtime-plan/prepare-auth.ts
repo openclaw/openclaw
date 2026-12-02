@@ -75,6 +75,7 @@ export function createAuthProfileCooldownError(params: {
   provider: string;
   modelId: string;
   profileIds: string[];
+  resetProfileIds?: string[];
 }): FailoverError {
   const { store, profileIds, provider } = params;
   const reason = (store && resolveProfilesUnavailableReason({ store, profileIds })) ?? "unknown";
@@ -86,7 +87,7 @@ export function createAuthProfileCooldownError(params: {
       status: resolveFailoverStatus(reason),
       code: AUTH_PROFILE_COOLDOWN_ERROR_CODE,
       ...(reason === "rate_limit" && store
-        ? getStoredRateLimitReset(store, profileIds, params.modelId)
+        ? getStoredRateLimitReset(store, params.resetProfileIds ?? profileIds, params.modelId)
         : {}),
       provider: params.provider,
       model: params.modelId,
@@ -632,6 +633,7 @@ export function prepareAgentRuntimeAuth(
         provider: params.provider,
         modelId: params.modelId,
         profileIds: [decision.source.profileId],
+        resetProfileIds: decision.cooldownProfiles?.map((profile) => profile.profileId),
       });
     }
     const fenceError = resolveProviderModelRouteFenceError({

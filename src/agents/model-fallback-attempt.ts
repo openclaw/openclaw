@@ -21,6 +21,7 @@ import {
   type FallbackAttemptRecord,
 } from "./failover-error.js";
 import { isLikelyContextOverflowError } from "./failover/classify.js";
+import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "./failover/error.js";
 import {
   MissingAgentHarnessError,
   isAgentHarnessPreflightError,
@@ -676,11 +677,14 @@ export function throwFallbackFailureSummary(params: {
 
 export async function resolveFallbackCooldownSummary(params: {
   singleModelError: unknown;
+  accountReset: ReturnType<
+    typeof import("./model-fallback-rate-limit.js").prepareModelFallbackRateLimit
+  >["cooldownReset"];
   authRuntime: ModelFallbackAuthRuntime | null;
   userLockedAuthProfileId?: string;
   agentDir?: string;
   cfg: OpenClawConfig | undefined;
-  profileIdsByCandidate: ReadonlyMap<ModelCandidate, string[]>;
+  profileIdsByCandidate: ReadonlyMap<ModelFallbackCandidate, string[]>;
 }) {
   if (!params.authRuntime || params.profileIdsByCandidate.size === 0) {
     return { soonestCooldownExpiry: null };
@@ -702,16 +706,11 @@ export async function resolveFallbackCooldownSummary(params: {
   for (const [candidate, ids] of params.profileIdsByCandidate) {
     const error = params.singleModelError;
     if (
-      ids.length > 1 &&
       isFailoverError(error) &&
       error.reason === "rate_limit" &&
-      (!error.profileId || ids.includes(error.profileId))
+      error.code !== AUTH_PROFILE_COOLDOWN_ERROR_CODE
     ) {
-      rateLimitAccounts = params.authRuntime.getStoredRateLimitReset(
-        refreshedStore,
-        ids,
-        candidate.model,
-      ).rateLimitAccounts;
+      rateLimitAccounts = params.accountReset(candidate, refreshedStore).rateLimitAccounts;
     }
     const candidateSoonest = params.authRuntime.getSoonestCooldownExpiry(refreshedStore, ids, {
       forModel: candidate.model,
