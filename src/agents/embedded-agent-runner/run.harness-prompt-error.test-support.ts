@@ -98,16 +98,15 @@ describe("harness prompt failure presentation", () => {
   it.each([true, false])(
     "limits quota guidance to explicitly public errors: %s",
     async (isPublic) => {
-      const error = Object.assign(
-        new Error(
-          "Codex reported a usage or quota limit. You’ve reached your weekly Codex limit. Next reset in 2 days, Wed, Dec 2 at 12:50 AM. You can switch Codex accounts or choose another model.",
-        ),
-        { status: 429 },
-      );
+      const guidance =
+        "Codex reported a usage or quota limit. You’ve reached your weekly Codex limit. Next reset in 2 days, Wed, Dec 2 at 12:50 AM. You can switch Codex accounts or choose another model.";
+      // The shared harness describes failures by message alone. Keep the HTTP
+      // status visible to its classifier in both disclosure cases.
+      const error = Object.assign(new Error(`HTTP 429: ${guidance}`), { status: 429 });
       if (isPublic) {
         Object.assign(error, {
           providerAuthoredUserMessage: true,
-          userMessage: `⚠️ ${error.message}`,
+          userMessage: `⚠️ ${guidance}`,
         });
       }
       registerAgentHarness({

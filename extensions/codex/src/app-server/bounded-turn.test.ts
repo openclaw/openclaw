@@ -207,10 +207,12 @@ it.each([
     });
     await expect(runRestricted(fake)).rejects.toMatchObject({
       ...(status === undefined ? {} : { status }),
-      message:
-        status === 429
-          ? expect.stringContaining(`Codex reported a usage or quota limit. ${message}`)
-          : message,
+      ...(status === 429
+        ? {
+            nativeMessage: message,
+            userMessage: expect.stringContaining("Codex reported a usage or quota limit."),
+          }
+        : { message }),
     });
   },
 );
