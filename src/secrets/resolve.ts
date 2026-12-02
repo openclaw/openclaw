@@ -13,6 +13,7 @@ import type {
 } from "../config/types.secrets.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { FsSafeError, readSecureFile } from "../infra/fs-safe.js";
+import { retryAsync } from "../infra/retry.js";
 import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import {
   loadPluginManifestRegistryCore,
@@ -176,12 +177,21 @@ async function readFileProviderPayload(params: {
     );
     const maxBytes = normalizePositiveInt(params.providerConfig.maxBytes, DEFAULT_FILE_MAX_BYTES);
     try {
-      const { buffer: payload } = await readSecureFile({
-        filePath,
-        label: `secrets.providers.${params.providerName}.path`,
-        io: { maxBytes, timeoutMs },
-        permissions: { allowInsecure: false },
-      });
+      const { buffer: payload } = await retryAsync(
+        () =>
+          readSecureFile({
+            filePath,
+            label: `secrets.providers.${params.providerName}.path`,
+            io: { maxBytes, timeoutMs },
+            permissions: { allowInsecure: false },
+          }),
+        {
+          attempts: 3,
+          minDelayMs: 250,
+          maxDelayMs: 1000,
+          shouldRetry: (error) => error instanceof FsSafeError && error.code === "timeout",
+        },
+      );
       const text = payload.toString("utf8").replace(/^\uFEFF/, "");
       if (params.providerConfig.mode === "singleValue") {
         return text.replace(/\r?\n$/, "");
