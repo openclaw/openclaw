@@ -1698,9 +1698,14 @@ assert(terminal && terminal.status !== "running", "release update did not finish
 assertTerminalUpdateReceipt({ ...terminal, runId: terminal.run_id }, "succeeded");
 NODE
   local cli=(node "$OPENCLAW_STATE_DIR/git-install/openclaw/openclaw.mjs")
-  openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" "${cli[@]}" update status --json \
-    >"$status_json" || return "$?"
-  node --input-type=module - "$receipt" "$status_json" "$settled_json" <<'NODE' || return "$?"
+  # The fixture must observe post-ready plugin work before stopping the Gateway.
+  # The existing offline assertion still verifies the install and its artifact.
+  local maintenance_deadline=$((SECONDS + 12 * 60)) status_check
+  while true; do
+    openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" "${cli[@]}" update status --json \
+      >"$status_json" || return "$?"
+    status_check=0
+    node --input-type=module - "$receipt" "$status_json" "$settled_json" "${OPENCLAW_CLAWHUB_URL:-}" <<'NODE' || status_check=$?
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { assertTerminalUpdateReceipt } from "./scripts/lib/update-receipt.mjs";
@@ -1708,8 +1713,23 @@ const original = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const { lastRun } = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
 assert.equal(lastRun?.runId, original.runId, "activation settled a different update");
 assertTerminalUpdateReceipt(lastRun, "succeeded");
+if (process.argv[5] && !lastRun.steps.some(({ step, status }) =>
+  step === "plugins" && (status === "completed" || status === "failed"))) {
+  process.exit(75); // Maintenance for this run is not terminal yet.
+}
 fs.writeFileSync(process.argv[4], `${JSON.stringify(lastRun, null, 2)}\n`);
 NODE
+    case "$status_check" in
+      0) break ;;
+      75) ;;
+      *) return "$status_check" ;;
+    esac
+    if [ "$SECONDS" -ge "$maintenance_deadline" ]; then
+      echo "Timed out waiting for plugin maintenance on the activated update run." >&2
+      return 1
+    fi
+    sleep 1
+  done
   openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" "${cli[@]}" gateway probe \
     --url ws://127.0.0.1:18789 --token "$GATEWAY_AUTH_TOKEN_REF" --json \
     >"$probe_json" 2>"${probe_json}.err" || return "$?"

@@ -142,6 +142,7 @@ it.each<{
   persistedChannel?: string;
   pendingActivation?: boolean;
   settlement?: "succeeded" | "failed" | "running";
+  pluginFixture?: boolean;
 }>([
   {},
   { baseline: "2026.8.33", switchChannel: true },
@@ -156,6 +157,7 @@ it.each<{
   { future: true, repaired: true },
   { replacement: false },
   { baseline: "2026.12.1-beta.1", candidate: "2026.11.12", pendingActivation: true },
+  { pendingActivation: true, pluginFixture: true },
   { pendingActivation: true, settlement: "failed" },
   { pendingActivation: true, settlement: "running" },
 ])(
@@ -171,6 +173,7 @@ it.each<{
     persistedChannel = "stable",
     pendingActivation = false,
     settlement = "succeeded",
+    pluginFixture = false,
   }) => {
     const root = tempDirs.make("survivor-restart-result-");
     const state = join(root, "state");
@@ -228,6 +231,9 @@ REPLACEMENT="$5"
 update_repair_required="$6"
 SCENARIO="$7"
 PENDING_ACTIVATION="\${11}"
+PLUGIN_FIXTURE="\${12}"
+unset OPENCLAW_CLAWHUB_URL
+if [ "$PLUGIN_FIXTURE" = 1 ]; then OPENCLAW_CLAWHUB_URL=http://127.0.0.1:1; fi
 UPDATE_RESTART_MODE=auto-auth
 [ "$PENDING_ACTIVATION" != 1 ] || UPDATE_RESTART_MODE=manual
 OPENCLAW_STATE_DIR="$ARTIFACT_ROOT/state"
@@ -259,7 +265,11 @@ openclaw_e2e_maybe_timeout() {
     case "$*" in
       "update status --json")
         printf 'update-status\n' >>"$ARTIFACT_ROOT/events"
-        cat "$ARTIFACT_ROOT/status-receipt.json"
+        if [ "$PLUGIN_FIXTURE" = 1 ] && [ "$(grep -c ^update-status$ "$ARTIFACT_ROOT/events")" -gt 1 ]; then
+          "$FIXTURE_NODE" -e 'const f=require("node:fs"), j=JSON.parse(f.readFileSync(process.argv[1]));j.lastRun.steps.push({step:"plugins",status:"completed"});console.log(JSON.stringify(j));' "$ARTIFACT_ROOT/status-receipt.json"
+        else
+          cat "$ARTIFACT_ROOT/status-receipt.json"
+        fi
         ;;
       "gateway probe --url ws://127.0.0.1:18789 --token fixture-token --json")
         printf 'gateway-probe\n' >>"$ARTIFACT_ROOT/events"
@@ -314,6 +324,7 @@ exit "$result_status"
         baseline,
         candidate,
         pendingActivation ? "1" : "0",
+        pluginFixture ? "1" : "0",
       ],
       {
         ...execOptions,
@@ -359,7 +370,13 @@ exit "$result_status"
     expect(events).toEqual([
       "update",
       ...(pendingActivation
-        ? ["gateway-ready", "update-status", "gateway-probe", "gateway-stop"]
+        ? [
+            "gateway-ready",
+            "update-status",
+            ...(pluginFixture ? ["update-status"] : []),
+            "gateway-probe",
+            "gateway-stop",
+          ]
         : []),
       ...(!future ? [`assert-recoverable-update-json|${expectedVersion}`] : []),
       ...(outcome === "success" ? [`assert-successful-update-json|${expectedVersion}`] : []),
