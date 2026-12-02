@@ -601,6 +601,8 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         var recordTimestampMs: Double?
         /// What woke a row that resumes this session's own work (web `chat-turn-boundary.ts:91-99`).
         var continuation: Continuation?
+        /// People this message names, as the sender picked them (`chat.send` `mentions`).
+        var humanMentions: [OpenClawChatHumanMention]?
 
         struct Continuation: Codable, Hashable, Sendable {
             let source: String?
@@ -983,7 +985,8 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
                     transport: self.sourceMetadata?.transport,
                     seq: self.sourceMetadata?.seq,
                     recordTimestampMs: self.sourceMetadata?.recordTimestampMs,
-                    continuation: self.sourceMetadata?.continuation),
+                    continuation: self.sourceMetadata?.continuation,
+                    humanMentions: self.sourceMetadata?.humanMentions),
                 forKey: .openClaw)
         }
         try container.encodeIfPresent(self.provenance, forKey: .provenance)
@@ -1046,6 +1049,7 @@ extension OpenClawChatMessage.OpenClawMetadata {
         self.seq = (try? container.decode(AnyCodable.self, forKey: .seq))?.intValue
         self.recordTimestampMs = (try? container.decode(AnyCodable.self, forKey: .recordTimestampMs))?.doubleValue
         self.continuation = try? container.decode(Continuation.self, forKey: .continuation)
+        self.humanMentions = try? container.decode([OpenClawChatHumanMention].self, forKey: .humanMentions)
     }
 }
 
