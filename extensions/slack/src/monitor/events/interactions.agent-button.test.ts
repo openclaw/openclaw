@@ -1,6 +1,7 @@
 import type { App } from "@slack/bolt";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -14,7 +15,12 @@ import { createMonitorTestContext } from "../monitor-context.test-support.js";
 import type { SlackBlockActionHandlerArgs } from "./interactions.block-actions.context.js";
 import { registerSlackInteractionEvents } from "./interactions.js";
 
-const dispatched = vi.hoisted(() => vi.fn(async (_prepared: PreparedSlackMessage) => {}));
+// The real dispatch adopts the turn when its session run starts; the replay claim commits there.
+const dispatched = vi.hoisted(() =>
+  vi.fn(async (prepared: PreparedSlackMessage) => {
+    await prepared.turnAdoptionLifecycle?.onAdopted();
+  }),
+);
 vi.mock("../message-handler/pipeline.runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../message-handler/pipeline.runtime.js")>()),
   dispatchPreparedSlackMessage: dispatched,
@@ -90,17 +96,28 @@ function setup() {
         user: { id: userId },
         channel: { id: channelId },
         container: { channel_id: channelId, message_ts: "1699999999.000001" },
-        message: { ts: "1699999999.000001", text: "Pick one", blocks: [] },
+        message: {
+          ts: "1699999999.000001",
+          text: "Pick one",
+          blocks: [
+            {
+              type: "actions",
+              block_id: "choices",
+              elements: [{ type: "button", action_id: "openclaw:callback_button:1:1" }],
+            },
+          ],
+        },
       },
       action: {
         type: "button",
         action_id: "openclaw:callback_button:1:1",
+        block_id: "choices",
         action_ts: actionTs,
         value: "::pick:a",
         text: { type: "plain_text", text: "A" },
       },
     } as unknown as SlackBlockActionHandlerArgs);
-  return { tap, respond };
+  return { tap, respond, update: vi.mocked(app.client.chat.update) };
 }
 
 it("runs the owner's DM tap as the owner's command-authorized message", async () => {
@@ -139,10 +156,32 @@ it.each([
   },
 );
 
+it("changes the button once the tap is admitted, while the turn still runs", async () => {
+  const { tap, update } = setup();
+  const turn = createDeferred<void>();
+  dispatched.mockImplementationOnce(async (prepared) => {
+    await prepared.turnAdoptionLifecycle?.onAdopted();
+    await turn.promise;
+  });
+  const tapping = tap("U0OTHER", "C0OPEN");
+  await vi.waitFor(() => expect(dispatched).toHaveBeenCalledOnce());
+  expect(update).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      channel: "C0OPEN",
+      ts: "1699999999.000001",
+      blocks: [expect.objectContaining({ type: "context" })],
+    }),
+  );
+  turn.resolve();
+  await tapping;
+  expect(update).toHaveBeenCalledOnce();
+});
+
 it("refuses a tap from someone the channel does not admit, and tells them", async () => {
-  const { tap, respond } = setup();
+  const { tap, respond, update } = setup();
   await tap("U0STRANGER", "C0OWNERS");
   expect(dispatched).not.toHaveBeenCalled();
+  expect(update).not.toHaveBeenCalled();
   expect(respond).toHaveBeenCalledWith(
     expect.objectContaining({
       response_type: "ephemeral",

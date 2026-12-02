@@ -11,6 +11,7 @@ import type { SlackBlockActionContext } from "./interactions.block-actions.conte
  * Delivers an agent-authored button tap that no plugin handled as the tapper's reply in
  * that conversation. Slack's message owner admits it as their typed text would be,
  * addressed to the bot. action_ts names the tap, so a redelivery dedupes as one message.
+ * `onAdmitted` runs once the owner has admitted the tap, before the turn starts.
  *
  * Resolves true when the message owner refused the tap without telling the tapper, and
  * undefined when the tap could not be delivered.
@@ -21,6 +22,7 @@ export async function deliverSlackAgentButtonTap(params: {
   text: string;
   senderAuthentication: "verified" | "asserted";
   handleSlackMessage: SlackMessageHandler;
+  onAdmitted: () => Promise<void>;
 }): Promise<boolean | undefined> {
   const { ctx, eventScope, parsed } = params.action;
   if (!parsed.channelId) {
@@ -63,6 +65,17 @@ export async function deliverSlackAgentButtonTap(params: {
         senderAuthentication: params.senderAuthentication,
         eventScope,
         awaitDispatch: true,
+        // An interaction is not a durable ingress row, so adoption has nothing to settle.
+        // The owner calls onSessionRouted after its gate admits the message and before
+        // the turn runs: the tapper sees the button change without waiting for the reply.
+        turnAdoptionLifecycle: {
+          admission: "exclusive",
+          abortSignal: new AbortController().signal,
+          onAdopted: () => {},
+          onDeferred: () => {},
+          onAbandoned: () => {},
+          onSessionRouted: params.onAdmitted,
+        },
       },
     );
   } catch (error) {

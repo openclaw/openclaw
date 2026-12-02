@@ -548,13 +548,16 @@ export function registerSlackBlockActionHandler(params: {
         text,
         senderAuthentication: resolveSlackSenderAuthentication(args.context),
         handleSlackMessage: params.handleSlackMessage,
+        onAdmitted: async () => {
+          if (runtimeContext.isRuntimePolicyCurrent()) {
+            await updateSlackLegacyBlockAction(actionContext);
+          }
+        },
       });
       if (refusedSilently === undefined) {
         await respondEphemeral(respond, "This button didn't reach the agent. Try again.");
       } else if (refusedSilently) {
         await respondEphemeral(respond, "You are not authorized to use this control.");
-      } else if (runtimeContext.isRuntimePolicyCurrent()) {
-        await updateSlackLegacyBlockAction(actionContext);
       }
     };
     const auth = await authorizeSlackBlockAction(actionContext);
