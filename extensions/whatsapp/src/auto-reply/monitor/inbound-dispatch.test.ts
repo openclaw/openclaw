@@ -368,9 +368,10 @@ describe("WhatsApp reply delivery", () => {
     { replyToId: "explicit", expected: "explicit" },
     { replyToId: undefined, expected: "trigger-message" },
     { mode: "off" as const, replyToId: undefined, expected: null },
+    { mode: "batched" as const, replyToId: undefined, expected: null },
     { replyToId: null, expected: null },
   ])(
-    "resolves durable reply target $replyToId to $expected without quoting the earlier bot reply",
+    "resolves durable reply target $replyToId to $expected in mode $mode without quoting the earlier bot reply",
     async ({ mode, replyToId, expected }) => {
       const { plan } = await fixture({
         context: {

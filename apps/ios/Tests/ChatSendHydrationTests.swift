@@ -48,11 +48,11 @@ private actor ChatSendHydrationGateway {
         await withCheckedContinuation { self.historyEntered = $0 }
     }
 
-    func releaseHistory() throws {
+    func releaseHistory(text: String? = nil) throws {
         guard let (socket, id, held) = self.heldHistory else { return }
         self.heldHistory = nil
         var payload = held
-        payload["messages"] = []
+        payload["messages"] = text.map { [["role": "assistant", "content": [["type": "text", "text": $0]]]] } ?? []
         try self.respond(socket: socket, id: id, payload: payload)
     }
 
@@ -216,9 +216,13 @@ final class ChatSendHydrationTests: XCTestCase {
     }
 
     func testHydrationRetainsOnlyProvenConversationWhileReplacementHistoryWaits() async throws {
-        for transition in TranscriptTransition.allCases {
+        for transition in TranscriptTransition.allCases where transition != .rapidSwitch {
             try await self.checkTranscriptHandoff(transition)
         }
+    }
+
+    func testRapidChatSelectionKeepsLateHistoryOutOfTheReturnedChat() async throws {
+        try await self.checkTranscriptHandoff(.rapidSwitch)
     }
 
     private func checkTranscriptHandoff(_ transition: TranscriptTransition) async throws {
@@ -322,17 +326,35 @@ final class ChatSendHydrationTests: XCTestCase {
                 XCTAssertEqual(original.input, "Still typing")
             }
             if transition == .rapidSwitch {
-                appModel.focusChatSession("agent:main:other")
-                owner.sync(appModel: appModel)
+                try await gateway.releaseHistory(text: "Previously accepted answer")
+                await replacementBootstrap?.value
+                let home = replacement.sessionKey
+                let other = "agent:main:other"
+                await gateway.armHistory()
+                appModel.openChat(sessionKey: other)
+                // No SwiftUI refresh between the selection and the read: the owner has already switched.
+                XCTAssertEqual(replacement.sessionKey, other)
+                guard replacement.sessionKey == other else { throw CancellationError() }
                 XCTAssertTrue(replacement.messages.isEmpty)
+                let otherBootstrap = replacement.bootstrapTask
+                await gateway.waitForHeldHistory()
+                appModel.openChat(sessionKey: home)
+                XCTAssertEqual(replacement.sessionKey, home)
+                guard replacement.sessionKey == home else { throw CancellationError() }
                 await replacement.bootstrapTask?.value
+                XCTAssertEqual(
+                    replacement.messages.flatMap { $0.content.compactMap(\.text) },
+                    ["Previously accepted answer"])
+                try await gateway.releaseHistory(text: "Late answer from the other chat")
+                await otherBootstrap?.value
+                XCTAssertEqual(
+                    replacement.messages.flatMap { $0.content.compactMap(\.text) },
+                    ["Previously accepted answer"])
+            } else {
+                try await gateway.releaseHistory()
+                await replacementBootstrap?.value
+                XCTAssertTrue(replacement.messages.isEmpty, "Fresh empty history replaces retained display")
             }
-            try await gateway.releaseHistory()
-            await replacementBootstrap?.value
-            XCTAssertTrue(
-                replacement.messages.isEmpty,
-                "Fresh empty history or a newer destination replaces retained display")
-            if transition == .rapidSwitch { XCTAssertEqual(replacement.sessionKey, "agent:main:other") }
             releaseCache.finish()
             await original.pendingCacheWriteTask?.value
             owner.viewModel?.detachTransport()

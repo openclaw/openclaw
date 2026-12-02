@@ -6,7 +6,6 @@ import {
   type ResponsesInputItem,
   type QaMockProviderDispatchRequest,
   type MockOpenAiRequestKind,
-  QA_IMAGE_GENERATION_PROMPT_RE,
   QA_SETTLED_TOOL_TERMINAL_CONTINUATION_NEEDLE,
   QA_SUBAGENT_TERMINAL_MATRIX_PROMPT_RE,
   QA_SUBAGENT_TERMINAL_MATRIX_WORKER_RE,
@@ -27,38 +26,38 @@ export { countImageInputs } from "../shared/image-inputs.js";
 
 const QA_STREAMING_TOOL_PROGRESS_FAMILY_PROMPT_RE =
   /(?:partial|quiet) streaming qa check|final-only marker streaming qa check|block streaming qa check|tool progress(?: error)? qa check/i;
-const QA_STREAMING_TOOL_PROGRESS_CONTINUATION_RE =
+const QA_SCENARIO_CONTINUATION_RE =
   /^Continue with (?:the current Matrix QA scenario|the QA scenario plan and report worked, failed, and blocked items)\.$/i;
 
-function isStreamingToolProgressContinuationText(text: string) {
-  const trimmed = text.trim();
-  return (
-    QA_STREAMING_TOOL_PROGRESS_CONTINUATION_RE.test(trimmed) ||
-    trimmed.includes(QA_SETTLED_TOOL_TERMINAL_CONTINUATION_NEEDLE)
-  );
+// The projector emits one role header per message, with optional sender metadata on user turns.
+function projectedTurns(history: string) {
+  const parts = history.split(/(?:^|\n\n)\[([a-zA-Z]+)(?: sender=\{[^\n]*\})?\]\n/u);
+  const turns = [];
+  for (let i = 1; i < parts.length; i += 2) {
+    turns.push({ role: parts[i], text: parts[i + 1] ?? "" });
+  }
+  return turns;
 }
 
-function appendProjectedUserTexts(texts: string[], history: string) {
-  for (const match of history.matchAll(
-    /(?:^|\n\n)\[user\]\n([\s\S]*?)(?=\n\n\[[a-zA-Z]+\]\n|$)/g,
-  )) {
-    if (match[1]) {
-      texts.push(match[1]);
+export function* scenarioHistory(input: ResponsesInputItem[]) {
+  for (let index = input.findLastIndex(isUserTurn); index >= 0; index--) {
+    const item = input[index];
+    if (item && isUserTurn(item)) {
+      const { current, history } = splitMockConversationContext(extractInputText(item.content));
+      yield { role: "user", text: current.replace(/^\[user sender=\{[^\n]*\}\]\n/u, "") };
+      yield* projectedTurns(history).toReversed();
+    } else if (item?.role === "assistant") {
+      yield { role: "assistant", text: extractInputText(item.content, "output_text") };
     }
   }
 }
 
-export function isImageGenerationRequest(currentPrompt: string, userTexts: string[]) {
-  if (QA_IMAGE_GENERATION_PROMPT_RE.test(currentPrompt)) {
-    return true;
-  }
-  if (!isContinuationUserText(currentPrompt)) {
-    return false;
-  }
-  const prompts = userTexts.slice(0, -1).map((text) => splitMockConversationContext(text).current);
-  appendProjectedUserTexts(prompts, splitMockConversationContext(userTexts.at(-1) ?? "").history);
-  const task = prompts.findLast((text) => !isContinuationUserText(text));
-  return QA_IMAGE_GENERATION_PROMPT_RE.test(task ?? "");
+function isStreamingToolProgressContinuationText(text: string) {
+  const trimmed = text.trim();
+  return (
+    QA_SCENARIO_CONTINUATION_RE.test(trimmed) ||
+    trimmed.includes(QA_SETTLED_TOOL_TERMINAL_CONTINUATION_NEEDLE)
+  );
 }
 
 function isSystemPromptUpdateText(text: string) {
@@ -321,7 +320,11 @@ export function extractMockSubagentContext(input: ResponsesInputItem[]) {
     return undefined;
   }
   const inheritedUserTexts = extractUserTurnTexts(input.slice(0, turn.index));
-  appendProjectedUserTexts(inheritedUserTexts, history);
+  for (const entry of projectedTurns(history)) {
+    if (entry.role === "user" && entry.text) {
+      inheritedUserTexts.push(entry.text);
+    }
+  }
   return { task, inheritedUserTexts };
 }
 
@@ -346,8 +349,29 @@ function isContinuationUserText(text: string) {
   ).trim();
   // formatSystemTurnPrompt prefixes internal follow-ups; the wrapper alone is not recovery.
   const instruction = trimmed.replace(/^\[System\]\s*/u, "");
-  // Mentioning retry (especially "do not retry") must not reuse an older result.
+  // Tool results also survive authored follow-ups such as "Continue with …".
+  // A new task in that form still fences the previous scenario's instructions.
   return (
+    classifyScenarioContinuation(instruction) !== undefined ||
+    /^(?:continue|keep going|resume|retry|carry on)\s+(?:from|after|with)\b/iu.test(instruction)
+  );
+}
+
+export function classifyScenarioContinuation(instruction: string) {
+  if (
+    [
+      "You wrote a tool call as text, so nothing ran for that call.",
+      "The previous assistant turn stopped for tool use but contained no tool call, so nothing ran.",
+      "The previous assistant turn's tool call was rejected before it ran because the provider returned incomplete or malformed tool-call arguments, so nothing ran for that call.",
+    ].some((prefix) => instruction.startsWith(prefix))
+  ) {
+    return "tool-retry";
+  }
+  const continuation =
+    QA_SCENARIO_CONTINUATION_RE.test(instruction) ||
+    /^(?:continue|keep going|resume|retry|carry on) (?:(?:from )?where (?:you|we) left off|from (?:the )?(?:(?:current|previous|latest|last) )?(?:tool results?|results?|state|transcript|checkpoint)|after (?:the )?(?:compaction|(?:gateway )?restart))[.!?]?$/iu.test(
+      instruction,
+    ) ||
     isSubagentRecoveryText(instruction) ||
     instruction === "Continue the OpenClaw runtime event." ||
     // annotateInterSessionPromptText wraps runtime-event wakes; other payloads still fence output.
@@ -355,7 +379,6 @@ function isContinuationUserText(text: string) {
       instruction,
     ) ||
     instruction === "Protocol note: acknowledged. Continue with the QA scenario plan." ||
-    /^(?:continue|keep going|resume|retry|carry on)\s+(?:from|after|with)\b/iu.test(instruction) ||
     [
       "Your previous turn was interrupted. Continue the user's request from the transcript ",
       "Your previous turn was interrupted by a gateway restart while ",
@@ -363,11 +386,8 @@ function isContinuationUserText(text: string) {
       "Advance the active goal; keep it active until fully achieved.",
       "Your previous turn was cut off at the output token limit before it finished, so the task may be incomplete.",
       "Your turn ended before completing the task.",
-      "You wrote a tool call as text, so nothing ran for that call.",
-      "The previous assistant turn stopped for tool use but contained no tool call, so nothing ran.",
-      "The previous assistant turn's tool call was rejected before it ran because the provider returned incomplete or malformed tool-call arguments, so nothing ran for that call.",
-    ].some((prefix) => instruction.startsWith(prefix))
-  );
+    ].some((prefix) => instruction.startsWith(prefix));
+  return continuation ? "continue" : undefined;
 }
 
 function readFunctionCallOutputText(record: Record<string, unknown>) {
@@ -376,7 +396,7 @@ function readFunctionCallOutputText(record: Record<string, unknown>) {
   );
 }
 
-function stringifyFunctionCallOutput(output: unknown): string {
+export function stringifyFunctionCallOutput(output: unknown): string {
   if (typeof output === "string") {
     return output;
   }
@@ -506,7 +526,10 @@ export function extractFollowthroughEvidenceText(input: ResponsesInputItem[]): s
     .join("\n");
 }
 
-function extractInputText(content: unknown): string {
+function extractInputText(
+  content: unknown,
+  textType: "input_text" | "output_text" = "input_text",
+): string {
   if (typeof content === "string") {
     return content.trim();
   }
@@ -515,10 +538,10 @@ function extractInputText(content: unknown): string {
   }
   return content
     .filter(
-      (entry): entry is { type: "input_text"; text: string } =>
+      (entry): entry is { text: string } =>
         Boolean(entry) &&
         typeof entry === "object" &&
-        (entry as { type?: unknown }).type === "input_text" &&
+        (entry as { type?: unknown }).type === textType &&
         typeof (entry as { text?: unknown }).text === "string",
     )
     .map((entry) => entry.text)

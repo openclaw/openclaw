@@ -13,7 +13,6 @@ import { resolveSubscriptionAuthModeForProfiles } from "./auth-profiles/profile-
 import { hasAnyAuthProfileStoreSourceAsync } from "./auth-profiles/source-check.js";
 import {
   FailoverError,
-  buildProviderReauthCommand,
   coerceToFailoverError,
   describeFailoverError,
   isFailoverError,
@@ -82,6 +81,7 @@ import {
   type ModelFallbackRouteResolution,
 } from "./model-fallback.types.js";
 import type { ModelManifestNormalizationContext } from "./model-ref-shared.js";
+import { buildProviderReauthCommand } from "./provider-reauth-command.js";
 import {
   resolveSessionSuspensionReason,
   suspendSession,

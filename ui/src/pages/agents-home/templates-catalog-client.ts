@@ -1,4 +1,5 @@
 import type {
+  TemplatesAddApplyResult,
   TemplateLifecyclePlanResult,
   TemplatePluginAcknowledgement,
   TemplateSkillAcknowledgement,
@@ -17,16 +18,6 @@ export type TemplateCatalogEntry = ClawHubTemplateCatalogEntry;
 export type TemplateCatalogDetail = ClawHubTemplateCatalogDetail;
 export type TemplateCatalogIntegration = TemplateCatalogDetail["contents"]["integrations"][number];
 export type TemplateCatalogSource = { packageName: string; version: string };
-
-export type TemplateAddApplyResult = {
-  agentId: string;
-  status: "complete" | "partial";
-  agentRetained?: true;
-  initializationPending?: true;
-  sessionKey?: string;
-  readiness: { ready: boolean; requirements?: Array<{ kind: string; owner: string }> };
-  error?: { code: string; message: string };
-};
 
 function isPublicEntry(entry: TemplateCatalogEntry): boolean {
   return entry.channel === "official" || entry.channel === "community";
@@ -162,8 +153,8 @@ export async function applyTemplateAdd(
     acknowledgeClawHubRisk?: boolean;
     onSent?: (requestId: string) => void;
   },
-): Promise<TemplateAddApplyResult> {
-  return await client.request<TemplateAddApplyResult>(
+): Promise<TemplatesAddApplyResult> {
+  return await client.request<TemplatesAddApplyResult>(
     "templates.add.apply",
     {
       mode: "chat",
@@ -197,8 +188,8 @@ export async function applyTemplateUpload(
   client: GatewayBrowserClient,
   source: TemplateUploadSource,
   plan: TemplateAddReviewPlan,
-): Promise<TemplateAddApplyResult> {
-  return await client.request<TemplateAddApplyResult>("templates.add.apply", {
+): Promise<TemplatesAddApplyResult> {
+  return await client.request<TemplatesAddApplyResult>("templates.add.apply", {
     source,
     planIntegrity: plan.planIntegrity,
     ...(plan.riskAcknowledgementRequired ? { acknowledgeClawHubRisk: true } : {}),

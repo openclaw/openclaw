@@ -457,7 +457,7 @@
       "text": "sessions.invitedTools"
     },
     {
-      "count": 1,
+      "count": 2,
       "kind": "html-text",
       "name": "text",
       "path": "ui/src/pages/roles/role-editor.tsx",

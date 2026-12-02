@@ -451,6 +451,8 @@ A failed creation releases its slot after confirmed cleanup. If the caller crash
 
 Live owner leases protect active runs. If creation would require evicting an active run, OpenClaw refuses it and names the cap and live owners. Let those runs finish or raise `worktreeMaxCount`, then retry. Background cleanup and create admission share the same capacity owner, including concurrent creates and snapshot restoration. Removed checkouts and their retained snapshots no longer consume a live-worktree slot.
 
+At the cap, concurrent creates and restores on the same Gateway share repository inspection and retry admission as slots open. Their eviction work does not wait for background Git ranking or block unrelated checkout preparation. With a cap of 32 or more, background cleanup starts at the cap and aims to free 5% of the slots (at least 16 and at most 256), if enough idle checkouts can be safely evicted. Missing that headroom target does not mean the configured cap was exceeded. Below the cap, background cleanup does not rank checkouts for count eviction.
+
 Eviction preserves source repositories and Git storage needed by other managed checkouts, including objects borrowed through `git clone --shared`. Creation and snapshot restoration also hold source custody, so freeing their slot cannot purge the object donor they need.
 
 Lowering the setting applies the eviction policy to existing checkouts. Disk-space checks still apply independently: raising the count does not bypass the measured allocation and snapshot reserves. See [`worktreeMaxCount`](/gateway/config-runtime#worktreemaxcount).
