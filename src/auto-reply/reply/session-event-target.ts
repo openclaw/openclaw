@@ -39,7 +39,6 @@ import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { lookupCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
-import { listSessionBindingsBySessionAsync } from "../../infra/outbound/session-binding-service.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
 import {
   bindGatewayContextResolver,
@@ -60,6 +59,7 @@ import {
   type PreparedCommandOwnerAuthority,
 } from "../command-owner-facts.js";
 import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
+import { isHiddenSubagentTurn } from "./hidden-subagent-turn.js";
 import type { SessionEventTarget } from "./session-event-contract.js";
 import { narrowSessionEventSettings } from "./session-event-policy-inheritance.js";
 
@@ -253,16 +253,12 @@ export async function captureSessionEventTargetForHost(
     // A hidden subagent reports to its requester through the completion handoff, so its event
     // turns (an exec wake after sessions_yield) stay out of the chat. A session bound to its own
     // conversation (a thread-bound spawn, a persistent ACP session) still replies there.
-    // Loaded lazily: subagent capabilities import this module's graph (runtime import cycle).
-    const { isSubagentEnvelopeSession, isVisibleSpawnedSession } =
-      await import("../../agents/subagents/spawn/subagent-capabilities.js");
-    const hiddenSubagent =
-      deliver === undefined &&
-      isSubagentEnvelopeSession(sessionKey, { cfg, entry }) &&
-      !isVisibleSpawnedSession(sessionKey, { cfg, entry }) &&
-      !(await listSessionBindingsBySessionAsync(sessionKey)).some(
-        (binding) => binding.status === "active",
-      );
+    const hiddenSubagent = await isHiddenSubagentTurn(
+      deliver === undefined,
+      sessionKey,
+      cfg,
+      entry,
+    );
     assertCaptureCurrent();
     const target: SessionEventTarget = {
       agentId,
