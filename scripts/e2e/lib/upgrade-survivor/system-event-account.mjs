@@ -301,7 +301,9 @@ try {
           .prepare("SELECT run_id AS runId, phase, status FROM update_runs WHERE run_id = ?")
           .get(update.runId),
       );
-      if (receipt && receipt.status !== "running") break;
+      if (receipt && receipt.status !== "running") {
+        break;
+      }
       await delay(250);
     }
     assert.equal(receipt?.runId, update.runId);
@@ -470,7 +472,9 @@ try {
         await call(["cron", "runs", "--id", job.id, "--limit", "1", "--json"]),
       );
       finished = entries.find((entry) => entry.runAtMs >= due);
-      if (finished) break;
+      if (finished) {
+        break;
+      }
       await delay(2000);
     }
     assert.equal(finished?.status, "ok", "upgraded reminder did not complete");
