@@ -408,6 +408,8 @@ const CronDeliveryTraceSchema = closedObject({
         accountId: Type.Optional(Type.String()),
         threadId: Type.Optional(Type.Union([Type.String(), Type.Number()])),
         messageId: Type.String(),
+        /** Status the provider reported when it accepted the send, such as Twilio's `queued`. */
+        providerStatus: Type.Optional(Type.String()),
       }),
     ),
   ),

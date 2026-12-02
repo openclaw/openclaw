@@ -191,12 +191,18 @@ export async function sendCronAnnouncePayloadStrict(params: {
                 results: [deliveryResult],
               });
               for (const part of receipt.parts) {
+                // A provider such as Twilio accepts a send as `queued` and reports the final
+                // outcome later, so keep that status visible beside the receipt.
+                const providerStatus = part.raw?.meta?.status;
                 params.onDeliveryReceipt({
                   channel: part.raw?.channel ?? deliveryResult.channel,
                   to: part.raw?.target?.id ?? deliveryResult.target?.id ?? delivery.to,
                   accountId: delivery.accountId,
                   threadId: part.threadId ?? delivery.threadId,
                   messageId: part.platformMessageId,
+                  ...(typeof providerStatus === "string" && providerStatus
+                    ? { providerStatus }
+                    : {}),
                 });
               }
             }

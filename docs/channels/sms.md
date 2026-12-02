@@ -356,6 +356,8 @@ After each successful outbound send, OpenClaw stores the initial Twilio API stat
 
 Later delivery callbacks update the same plugin-scoped SQLite record. Semantic retries are deduplicated, older transitions cannot regress a terminal state, and conflicting terminal observations are reported as `conflicted` instead of choosing a false winner. Records contain message SIDs, status/error metadata, and timestamps, but not message bodies or phone-number addresses. Each record is retained for up to 30 days after its latest observation, subject to the plugin-wide 5,000-message cap and oldest-record eviction.
 
+A scheduled job's run history marks an SMS announcement `delivered` once Twilio accepts the message. Each run receipt carries the message SID as `messageId` and Twilio's acceptance status as `providerStatus`, usually `queued`. A later callback can still report the message `undelivered` or `failed`, for example WhatsApp error `63016` outside the 24-hour window; that outcome lives in the delivery record above, not in run history. OpenClaw never resends a message because of it.
+
 ## Verify Setup
 
 After the Gateway starts:

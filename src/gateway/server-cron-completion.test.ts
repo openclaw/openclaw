@@ -465,6 +465,26 @@ describe("completion announcement", () => {
     },
   );
 
+  it("records the provider's acceptance status with the run receipt", async () => {
+    await withCompletionFixture("script", async (fixture) => {
+      // Twilio accepts a WhatsApp send as `queued`; a later status callback can still fail it.
+      fixture.sendText.mockResolvedValue({
+        channel: "telegram",
+        messageId: "provider-accepted",
+        meta: { status: "queued" },
+      });
+
+      const result = await fixture.finalize();
+
+      expect(await fixture.recordHistory(result)).toMatchObject({
+        delivery: {
+          receipts: [{ messageId: "provider-accepted", providerStatus: "queued" }],
+        },
+      });
+      expect(fixture.sendText).toHaveBeenCalledOnce();
+    });
+  });
+
   it.each(["binding failure", "cross-agent destination"] as const)(
     "delivers without conversation writes after %s",
     async (reason) => {
