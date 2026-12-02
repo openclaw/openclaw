@@ -1,4 +1,5 @@
 import type { SessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.types.js";
+import type { SessionEntryReadSource } from "../config/sessions/session-entry-read-source.types.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { LruCache } from "../infra/lru-cache.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -15,12 +16,22 @@ function forkKey(target: SessionTranscriptRuntimeTarget): string {
 }
 
 export function rememberCliForkRequester(
-  target: { agentId: string; canonicalKey: string; storePath: string },
+  target: { agentId: string; canonicalKey: string; readSource?: SessionEntryReadSource },
   child: Pick<SessionEntry, "sessionId" | "cliSessionBindings">,
   requester: { userEntryId: string; runId?: string } | undefined,
 ): void {
-  if (requester?.runId && child.cliSessionBindings?.["claude-cli"]?.forkNextResume) {
-    const key = forkKey({ ...target, sessionKey: target.canonicalKey, sessionId: child.sessionId });
+  if (
+    target.readSource &&
+    requester?.runId &&
+    child.cliSessionBindings?.["claude-cli"]?.forkNextResume
+  ) {
+    // Replay uses the selected database. Its configured sessions.json address can also move.
+    const key = forkKey({
+      agentId: target.agentId,
+      sessionKey: target.canonicalKey,
+      sessionId: child.sessionId,
+      storePath: target.readSource.path,
+    });
     requesters.set(key, { userEntryId: requester.userEntryId, runId: requester.runId });
   }
 }

@@ -15,7 +15,10 @@ import type {
   PreparedGatewaySessionLifecycle,
 } from "./session-create-service.types.js";
 import { invalidSessionRequest, unavailableSessionRequest } from "./session-request-error.js";
-import type { GatewaySessionStoreTarget } from "./session-utils-store.types.js";
+import type {
+  GatewaySessionStoreTarget,
+  GatewaySessionStoreTargetWithStore,
+} from "./session-utils-store.types.js";
 
 /** Prepare the selected source history under the destination's creation and workspace custody. */
 export async function prepareGatewaySessionFork(params: {
@@ -23,7 +26,7 @@ export async function prepareGatewaySessionFork(params: {
     CreateGatewaySessionParams,
     "cfg" | "creation" | "spawnDepth" | "forkFrom" | "loadGatewayModelCatalogSnapshot"
   >;
-  target: GatewaySessionStoreTarget;
+  target: GatewaySessionStoreTargetWithStore;
   entry: SessionEntry;
   existingEntry?: SessionEntry;
   parent: { entry: SessionEntry; target: GatewaySessionStoreTarget };

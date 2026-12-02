@@ -70,10 +70,9 @@ export async function prepareSubagentSessionContext(params: {
       parentTarget.canonicalKey,
       params.requesterAgentId,
     );
-    const storePath = childTarget.readSource?.path ?? childTarget.storePath;
     const forkedResult = await forkSessionEntryFromParent({
       commitGuard: params.assertActive,
-      storePath,
+      storePath: childTarget.readSource?.path ?? childTarget.storePath,
       parentSessionKey: parentTarget.canonicalKey,
       parentStoreKeys: parentTarget.storeKeys,
       sessionKey: childTarget.canonicalKey,
@@ -111,7 +110,7 @@ export async function prepareSubagentSessionContext(params: {
         forkFallbackNote,
       };
     }
-    rememberCliForkRequester({ ...childTarget, storePath }, forkedResult.sessionEntry, requester);
+    rememberCliForkRequester(childTarget, forkedResult.sessionEntry, requester);
     return {
       status: "ok",
       mode: "fork",

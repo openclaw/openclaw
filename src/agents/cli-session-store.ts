@@ -158,15 +158,20 @@ export function buildCliSessionForkRunParams(
   );
   const expected =
     "expectedSession" in params ? params.expectedSession : params.sessionStore[sessionKey];
-  let claimed: SessionEntry | undefined;
+  let claimed: { entry: SessionEntry; storePath: string } | undefined;
   return {
     claimCliSessionFork: async () => {
       if (!expected || !getCliSessionForkSource(expected, params)) {
         return false;
       }
+      let selectedStorePath = storePath;
       const current = await readSessionEntryInWorker(
         { agentId, sessionKey, storePath, readConsistency: "latest" },
         assertCurrent,
+        undefined,
+        (selected) => {
+          selectedStorePath = selected.storePath;
+        },
       );
       if (
         claimed ||
@@ -176,7 +181,7 @@ export function buildCliSessionForkRunParams(
       ) {
         return false;
       }
-      claimed = current;
+      claimed = { entry: current, storePath: selectedStorePath };
       return true;
     },
     persistCliSessionForkSuccessor: async (successorCliSessionId: string) => {
@@ -189,16 +194,16 @@ export function buildCliSessionForkRunParams(
             binding.forkNextResume
               ? { ...binding, sessionId: successorCliSessionId, forkNextResume: undefined }
               : undefined,
-          claimed,
+          claimed.entry,
         ));
       if (!persisted) {
         throw new Error("CLI session fork successor could not be persisted");
       }
-      if (params.provider === "claude-cli") {
+      if (claimed && params.provider === "claude-cli") {
         forgetLiveCliForkRequester({
           agentId,
           sessionKey,
-          storePath,
+          storePath: claimed.storePath,
           sessionId: persisted.sessionId,
         });
       }
