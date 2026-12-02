@@ -41,6 +41,7 @@ export const SessionFileEntrySchema = closedObject({
   mimeType: Type.Optional(NonEmptyString),
   contentEncoding: Type.Optional(SessionFileContentEncodingSchema),
   previewKind: Type.Optional(SessionFilePreviewKindSchema),
+  pluginPreviewText: Type.Optional(Type.String({ maxLength: 65536 })),
 });
 
 export const SessionFileBrowserEntrySchema = closedObject({
@@ -88,6 +89,7 @@ const sessionFilePathProperties = {
 export const SessionsFilesGetParamsSchema = closedObject({
   ...sessionFilePathProperties,
   messageEntryId: Type.Optional(NonEmptyString),
+  includePluginPreview: Type.Optional(Type.Boolean()),
 });
 
 const SessionFileSourceSchema = closedObject({

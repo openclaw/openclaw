@@ -1389,8 +1389,8 @@ var External = [
     /(^key$|^sessionId$|^label$|^reference$|^shortId$|^slugHint$|^agentId$|^spawnedBy$|^includeGlobal$|^includeUnknown$|^allowMissing$)/u,
     /(^key$|^slug$)/u,
     /(^sessionKey$|^agentId$|^path$|^search$)/u,
-    /(^sessionKey$|^path$|^agentId$|^messageEntryId$)/u,
-    /(^sessionKey$|^path$|^agentId$|^messageEntryId$|^refs$)/u,
+    /(^sessionKey$|^path$|^agentId$|^messageEntryId$|^includePluginPreview$)/u,
+    /(^sessionKey$|^path$|^agentId$|^messageEntryId$|^includePluginPreview$|^refs$)/u,
     /(^sessionKey$|^path$|^agentId$|^expectedSource$|^content$|^expectedHash$)/u,
     /(^workspaceId$|^root$|^fileRoot$)/u,
     /(^key$|^agentId$)/u,
@@ -1525,10 +1525,10 @@ var External = [
     /(^sessionKey$|^agentId$|^requestId$)/u,
     /(^sessionKey$|^agentId$|^requestId$|^generation$|^account$|^requestDigest$)/u,
     /^[a-f0-9]+$/u,
-    /(^sessionKey$|^path$|^agentId$|^messageEntryId$|^html$|^allowScripts$)/u,
+    /(^sessionKey$|^path$|^agentId$|^messageEntryId$|^includePluginPreview$|^html$|^allowScripts$)/u,
     /(^sessionKey$|^agentId$|^files$)/u,
     /(^path$|^messageEntryId$)/u,
-    /(^sessionKey$|^path$|^agentId$|^messageEntryId$|^previewId$)/u,
+    /(^sessionKey$|^path$|^agentId$|^messageEntryId$|^includePluginPreview$|^previewId$)/u,
     /(^action$|^channelId$)/u,
     /(^action$|^channelId$|^accountId$|^browserNonce$)/u,
     /(^action$|^channelId$|^accountId$|^requestId$)/u,
@@ -15362,7 +15362,10 @@ var External = [
     (value.agentId === void 0 || !("agentId" in value) || check_65(value.agentId)) &&
     (value.messageEntryId === void 0 ||
       !("messageEntryId" in value) ||
-      check_65(value.messageEntryId)),
+      check_65(value.messageEntryId)) &&
+    (value.includePluginPreview === void 0 ||
+      !("includePluginPreview" in value) ||
+      check_64(value.includePluginPreview)),
   check_2298 = (value) => check_2297(value),
   check_2299 = (value) => check_2300(value),
   check_2300 = (value) =>
@@ -15381,6 +15384,9 @@ var External = [
     (value.messageEntryId === void 0 ||
       !("messageEntryId" in value) ||
       check_65(value.messageEntryId)) &&
+    (value.includePluginPreview === void 0 ||
+      !("includePluginPreview" in value) ||
+      check_64(value.includePluginPreview)) &&
     check_2301(value.refs),
   check_2301 = (value) =>
     Array.isArray(value) &&
@@ -17828,6 +17834,9 @@ var External = [
     (value.messageEntryId === void 0 ||
       !("messageEntryId" in value) ||
       check_65(value.messageEntryId)) &&
+    (value.includePluginPreview === void 0 ||
+      !("includePluginPreview" in value) ||
+      check_64(value.includePluginPreview)) &&
     check_2687(value.html) &&
     (value.allowScripts === void 0 || !("allowScripts" in value) || check_64(value.allowScripts)),
   check_2687 = (value) =>
@@ -17880,6 +17889,9 @@ var External = [
     (value.messageEntryId === void 0 ||
       !("messageEntryId" in value) ||
       check_65(value.messageEntryId)) &&
+    (value.includePluginPreview === void 0 ||
+      !("includePluginPreview" in value) ||
+      check_64(value.includePluginPreview)) &&
     check_40(value.previewId),
   check_2694 = (value) => check_2695(value),
   check_2695 = (value) =>

@@ -163,6 +163,7 @@ async function toSessionFileEntry(
   fileRoot: string | undefined,
   opts: {
     includeContent?: boolean;
+    includePluginPreview?: boolean;
     /** Without content, still open the file so the reader's admission rules decide "missing". */
     admitRead?: boolean;
     workspaceRoot?: WorkspaceRoot;
@@ -233,6 +234,13 @@ async function toSessionFileEntry(
   entry.updatedAtMs = toUpdatedAtMs(read.stat.mtimeMs);
   if (inline) {
     await populateSessionFilePreview(entry, read.buffer);
+    if (opts.includePluginPreview && entry.previewKind === "unsupported") {
+      const { renderSessionFilePluginPreview } = await import("./session-file-plugin-preview.js");
+      const preview = await renderSessionFilePluginPreview(entry, read.buffer);
+      if (preview !== undefined) {
+        entry.pluginPreviewText = preview;
+      }
+    }
     if (read.readOnly || target.outside) {
       delete entry.hash;
     }
@@ -436,6 +444,7 @@ export async function getSessionWorkspaceFile(
     path: string;
     assertCurrent?: () => void;
     includeContent?: boolean;
+    includePluginPreview?: boolean;
     admitRead?: boolean;
   },
 ): Promise<{ root?: string; file?: SessionFileEntry; reason?: "outside_session_boundary" }> {
@@ -443,6 +452,7 @@ export async function getSessionWorkspaceFile(
   const options = {
     readRoot: params.readRoot,
     includeContent: params.includeContent !== false,
+    includePluginPreview: params.includePluginPreview,
     admitRead: params.admitRead,
     assertCurrent: params.assertCurrent,
     authorizeHostRead: params.authorizeHostRead,

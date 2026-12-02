@@ -289,6 +289,9 @@ export type PluginRegistry = {
   modelCatalogProviders: PluginOwnedProviderRegistration<
     import("./types.js").UnifiedModelCatalogProviderPlugin
   >[];
+  filePreviewProviders: PluginOwnedProviderRegistration<
+    import("./file-preview-provider.types.js").FilePreviewProvider
+  >[];
   sessionCatalogs: PluginOwnedProviderRegistration<SessionCatalogProvider>[];
   cliBackends: (PluginRegistrationOwner & {
     builtWithOpenClawVersion?: string;

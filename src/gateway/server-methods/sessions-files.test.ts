@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as identityFile from "../../agents/identity-file.js";
@@ -14,6 +14,10 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { root as openSafeRoot } from "../../infra/fs-safe.js";
 import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
+import { loadOpenClawPlugins } from "../../plugins/loader.js";
+import { useNoBundledPlugins, writePlugin } from "../../plugins/loader.test-fixtures.js";
+import { globalAfterEach0, globalAfterAll1 } from "../../plugins/loader.test-harness.js";
+import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { sessionsFilesHandlers } from "./sessions-files.js";
 import {
   assistantToolCall,
@@ -102,6 +106,61 @@ afterEach(() => {
 });
 
 describe("sessions.files RPC handlers", () => {
+  describe("installed Files preview provider", () => {
+    afterEach(globalAfterEach0);
+    afterAll(globalAfterAll1);
+
+    it("adds passive preview text only for opted-in, unsupported files", async () => {
+      useNoBundledPlugins();
+      const plugin = writePlugin({
+        id: "fixture-file-preview",
+        filename: "index.cjs",
+        registration: `api.registerFilePreviewProvider({
+          extensions: [".fixture", ".pdf", ".txt", ".bad"],
+          render({ bytes, filename }) {
+            if (filename.endsWith(".bad")) throw new Error("decoder failure");
+            return "<b>Fixture</b> " + bytes[0];
+          },
+        });`,
+      });
+      const registry = loadOpenClawPlugins({
+        cache: false,
+        activate: false,
+        onlyPluginIds: [plugin.id],
+        config: {
+          plugins: {
+            load: { paths: [plugin.file] },
+            allow: [plugin.id],
+            entries: { [plugin.id]: { enabled: true } },
+          },
+        },
+      });
+      const binary = Buffer.from([255, 0, 128]);
+      for (const name of ["sample.fixture", "sample.bad", "sample.pdf", "sample.other"]) {
+        fs.writeFileSync(workspacePath(name), binary);
+      }
+      writeWorkspace("native.txt", "Native text");
+      await withPluginRuntimeRegistryScope(registry, async () => {
+        const read = async (name: string) =>
+          (await files.ok("get", { path: name, includePluginPreview: true })).file;
+        expect(await read("sample.fixture")).toMatchObject({
+          previewKind: "unsupported",
+          pluginPreviewText: "<b>Fixture</b> 255",
+        });
+        expect((await files.ok("get", "sample.fixture")).file).not.toHaveProperty(
+          "pluginPreviewText",
+        );
+        for (const name of ["sample.bad", "sample.pdf", "sample.other"]) {
+          expect(await read(name)).not.toHaveProperty("pluginPreviewText");
+        }
+        expect(await read("native.txt")).toMatchObject({
+          previewKind: "text",
+          content: "Native text",
+        });
+      });
+    });
+  });
+
   function mockSession(
     entry: Record<string, unknown>,
     agentId = "main",

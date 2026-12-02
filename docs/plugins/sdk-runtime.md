@@ -1315,3 +1315,32 @@ metaschema admission, and `duplicateIds: "reject"` when a new schema cannot reus
 registered root ID. The defaults preserve MCP's existing schema-admission behavior.
 Keep one provider per reference namespace; use a new provider when schemas must not
 retain references to previously registered IDs.
+
+### Native Files preview providers
+
+An explicitly enabled code plugin can register a passive workspace file reader
+in its full runtime entry:
+
+```ts
+api.registerFilePreviewProvider({
+  extensions: [".example"],
+  render({ bytes }, signal) {
+    signal.throwIfAborted();
+    return `Example document: ${bytes.byteLength} bytes`;
+  },
+});
+```
+
+The native Files viewer opts into this reader through the existing session file
+read. Built-in text, image, and PDF previews keep priority. The first matching
+registered provider receives the basename, detected MIME type (when available),
+and up to 256 KiB of complete file bytes. Return a plain string of at most 64 KiB
+(UTF-8), or return `undefined` to retain the normal unavailable-preview state.
+The viewer inserts the string as text, not as HTML, Markdown, or a URL. The
+original download is separate and unchanged. Repository artifacts do not use
+this hook.
+
+Thrown errors, invalid results, and asynchronous reads exceeding one second
+fall back to the normal download view. Honor the abort signal and avoid blocking
+work: like other installed code plugins, providers run in the Gateway process;
+the asynchronous time budget does not interrupt synchronous code.

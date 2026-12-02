@@ -4,7 +4,7 @@ import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
 import type { EmbedSandboxMode } from "../../../lib/chat/canvas-embed-policy.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
-import { isSvgImageMediaPath, isTextAttachment } from "../../../lib/media-file-extension.ts";
+import { isSvgImageMediaPath } from "../../../lib/media-file-extension.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { AttachmentStateCard, CompactAttachmentCard } from "./chat-attachment-card-solid.tsx";
 import "./chat-audio-player.tsx";
@@ -17,11 +17,12 @@ import {
   safeMediaAttachmentHref,
 } from "./chat-attachment-href.ts";
 import { FileDownloadButton } from "./chat-file-download-button.tsx";
+import { selectFilePreviewProvider } from "./chat-file-preview-provider.ts";
 import type { FileSessionAttachment } from "./chat-file-session-attachment.ts";
 import { FileSessionMenu } from "./chat-file-session-menu.tsx";
 import { openResolvedImage } from "./chat-image-presentation.ts";
 import { releaseChatMediaResourceOwner } from "./chat-message-media.ts";
-import { ChatPdfPreview, isPdfAttachment } from "./chat-pdf-preview.tsx";
+import { ChatPdfPreview } from "./chat-pdf-preview.tsx";
 import type {
   AttachmentSidebarRuntime,
   SidebarContent,
@@ -196,6 +197,9 @@ function AttachmentPreview(props: SidebarAttachmentProps) {
     "prop:authToken": model().source?.authToken ?? null,
     "prop:sizeBytes": model().source?.sizeBytes ?? props.content.sizeBytes,
   });
+  const provider = createMemo(() =>
+    selectFilePreviewProvider({ mimeType: model().mimeType, filename: props.content.title }),
+  );
   const preview = (
     <Switch
       fallback={
@@ -212,7 +216,7 @@ function AttachmentPreview(props: SidebarAttachmentProps) {
         when={
           (model().src || model().pending || props.content.file) &&
           model().kind === "document" &&
-          isPdfAttachment(model().mimeType, props.content.title) &&
+          provider()?.id === "pdf" &&
           !isCrossOriginHttpSource(model().src ?? "")
         }
       >
@@ -231,7 +235,7 @@ function AttachmentPreview(props: SidebarAttachmentProps) {
       <Match
         when={
           (model().src || model().pending) &&
-          isTextAttachment(model().mimeType, props.content.title) &&
+          provider()?.id === "text" &&
           !isCrossOriginHttpSource(model().src ?? "")
         }
       >
@@ -256,6 +260,11 @@ function AttachmentPreview(props: SidebarAttachmentProps) {
           prop:mediaWidth={model().source?.width ?? props.content.width}
           prop:mediaHeight={model().source?.height ?? props.content.height}
         />
+      </Match>
+      <Match when={props.content.pluginPreviewText !== undefined}>
+        <pre class="sidebar-attachment-preview__text" data-plugin-file-preview="true">
+          {props.content.pluginPreviewText}
+        </pre>
       </Match>
       <Match when={!model().src || model().imagePreview}>
         <AttachmentStateCard

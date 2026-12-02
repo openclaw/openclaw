@@ -28,6 +28,65 @@ const previewArtifact = {
 };
 
 suite.define(() => {
+  it("renders passive plugin output in Files and keeps original download available", async () => {
+    const name = "example.fixture";
+    const pluginText = "<img src=x onerror=alert(1)> Fixture text";
+    const evidence = createControlUiE2eArtifactDir("native-file-preview-provider");
+    console.log("Files preview evidence:", evidence);
+    for (const enabled of [false, true]) {
+      await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          methodResponses: {
+            "artifacts.list": { artifacts: [] },
+            "sessions.files.list": {
+              sessionKey: "main",
+              root: "/workspace",
+              files: [],
+              browser: { path: "", entries: [{ kind: "file", name, path: name, size: 3 }] },
+            },
+            "sessions.files.get": {
+              sessionKey: "main",
+              root: "/workspace",
+              file: {
+                name,
+                path: name,
+                size: 3,
+                missing: false,
+                previewKind: "unsupported",
+                ...(enabled ? { pluginPreviewText: pluginText } : {}),
+              },
+            },
+          },
+        });
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await page.goto(`${suite.server.baseUrl}chat`);
+        await openChatSidePanelType(page, "Files");
+        await page.locator(".workspace-desktop").getByRole("button", { name, exact: true }).click();
+        expect((await gateway.waitForRequest("sessions.files.get")).params).toMatchObject({
+          includePluginPreview: true,
+        });
+        const preview = page.locator("[data-plugin-file-preview]");
+        if (enabled) {
+          await preview.waitFor().catch(async (error) => {
+            await page.screenshot({ path: path.join(evidence, "failed.png") });
+            console.log(await page.locator(".chat-files-panel__reader:visible").allTextContents());
+            throw error;
+          });
+          expect((await preview.textContent())?.trim()).toBe(pluginText);
+          expect(await preview.locator("img").count()).toBe(0);
+        } else {
+          await page.getByText("Preview unavailable", { exact: false }).first().waitFor();
+          expect(await preview.count()).toBe(0);
+        }
+        await page
+          .getByRole("button", { name: /download/i })
+          .first()
+          .waitFor();
+        await page.screenshot({ path: path.join(evidence, enabled ? "after.png" : "before.png") });
+      });
+    }
+  });
+
   it("shows scratch expiry in Files and when opening its artifact", async () => {
     const evidence = createControlUiE2eArtifactDir("scratch-expiry");
     for (const expired of [false, true]) {
