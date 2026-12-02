@@ -17,6 +17,13 @@ import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/se
 import { appendSqliteSessionTranscriptEventForTest } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nestedToolActivityFixture } from "../test/nested-tool-activity-fixture.js";
+import { createQaBusState } from "./bus-state.js";
+import { splitQaModelRef } from "./model-selection.js";
+import { createQaChannelTransport } from "./qa-channel-transport.js";
+import { readQaScenarioById } from "./scenario-catalog.js";
+import { runLoadedScenarioFlow } from "./scenario-flow-runner.test-support.js";
+import { writeQaSuiteArtifacts } from "./suite-artifacts.js";
+import * as sessionApi from "./suite-runtime-agent-session.js";
 import {
   readRawQaSessionStore as readStore,
   readSubagentHandoffReply,
@@ -25,6 +32,8 @@ import {
   seedQaSessionEntries,
   seedQaSessionTranscript as seedTranscript,
 } from "./suite-runtime-agent-session.js";
+import { runQaSuiteScenarioSteps } from "./suite-runtime-flow.js";
+import { recordQaSuiteTestResults } from "./suite-test-helpers.js";
 import { createTempDirHarness } from "./temp-dir.test-helper.js";
 import type { readQaNestedToolActivity } from "./tool-activity.js";
 
@@ -570,6 +579,142 @@ describe("qa suite runtime agent session helpers", () => {
       textResult("finish", "wait", "Script completed", 30),
     ]);
     expect(await pending()).toBe(false);
+  });
+
+  it.each([
+    ["completed", "matched"],
+    ["nested only", "not-recorded"],
+    ["terminated", "not-recorded"],
+    ["partial", "unknown"],
+    ["failed", "unconfirmed"],
+  ])("reports the missed second checkpoint from a %s turn", async (mode, expected) => {
+    const scenario = readQaScenarioById("gateway-restart-multi-live");
+    const header = (status: string) => `${status}\nWall time 1.0 seconds\nOutput:\n`;
+    const execCell = (id: string, source: string) => [
+      call(id, "exec", { input: source }),
+      textResult(id, "exec", header(`Script running with cell ID ${id}`), 10),
+    ];
+    const poll = (id: string, cell: string, terminate = false) =>
+      call(id, "wait", { arguments: JSON.stringify({ cell_id: cell, terminate }) });
+    const transcript = await makeTranscript([
+      textMessage("user", "LIVE-MULTI-RESTART-OK", 1),
+      ...execCell(
+        "first",
+        "await tools.qa_restart_wait({}); return ['CHECKPOINT-1', 'CHECKPOINT-2'][0]",
+      ),
+      poll("first-poll", "first"),
+      textResult("first-poll", "wait", header("Script running with cell ID first"), 11),
+    ]);
+    const restart = vi.fn(async () => {
+      await transcript.appendMany([
+        textMessage("user", String(scenario.execution.config?.resumeNeedle), 20),
+        nestedTool("nested", "qa_restart_wait", "second", 21),
+        ...execCell("unrelated", "return 'unrelated'"),
+        poll("other-poll", "unrelated"),
+        textResult("other-poll", "wait", header("Script completed"), 22),
+      ]);
+      if (mode !== "nested only") {
+        await transcript.appendMany(
+          execCell("second", "await tools.qa_restart_wait({}); return 'CHECKPOINT-2'"),
+        );
+      }
+    });
+    const finishBetweenReads = async () => {
+      if (mode === "partial") {
+        return;
+      }
+      if (mode !== "nested only") {
+        await transcript.appendMany([
+          poll("poll", "second", mode === "terminated"),
+          textResult("poll", "wait", header(`Script ${mode}`), 24),
+        ]);
+      }
+      await transcript.append({
+        ...textMessage("assistant", "private final text", 25),
+        __openclaw: { runTerminal: true },
+        stopReason: "stop",
+      });
+    };
+    const state = createQaBusState();
+    const channel = createQaChannelTransport(state);
+    const transport = {
+      ...channel,
+      waitForCondition: async <T>(check: () => Promise<T | undefined>) => {
+        const first = await check();
+        if (first !== undefined) {
+          return first;
+        }
+        await finishBetweenReads();
+        if (mode === "partial") {
+          return vi.fn<() => Promise<never>>().mockRejectedValue("private non-error rejection")();
+        }
+        return channel.waitForCondition(
+          async () => {
+            if (mode === "nested only") {
+              state.addOutboundMessage({
+                accountId: channel.accountId,
+                to: "dm:synthetic",
+                text: "status: failed private outbound error",
+              });
+            }
+            return check();
+          },
+          1,
+          0,
+        );
+      },
+    };
+    const primaryModel = "openai/gpt-5.4";
+    const result = await runLoadedScenarioFlow(scenario.id, {
+      state,
+      api: {
+        ...sessionApi,
+        fs,
+        path,
+        transport,
+        waitForCondition: transport.waitForCondition,
+        env: {
+          cfg: {},
+          gateway: {
+            tempRoot,
+            workspaceDir: tempRoot,
+            runtimeEnv: { OPENAI_API_KEY: "synthetic" },
+          },
+          transport,
+          runtimeId: "codex",
+          providerMode: "live-frontier",
+          primaryModel,
+        },
+        splitModelRef: splitQaModelRef,
+        buildAgentSessionKey: () => transcript.sessionKey,
+        markGatewayLogCursor: () => 0,
+        restartGatewayWithConfigPatch: restart,
+        runScenario: runQaSuiteScenarioSteps,
+      },
+    });
+    expect(restart).toHaveBeenCalledTimes(1);
+    expect(result.status).toBe("fail");
+    const recorded = recordQaSuiteTestResults(undefined, [scenario], [result]);
+    const artifacts = await writeQaSuiteArtifacts({
+      ...recorded,
+      recordedEvidence: recorded.evidence,
+      outputDir: tempRoot,
+      transport: channel,
+      providerMode: "mock-openai",
+      primaryModel,
+      alternateModel: primaryModel,
+      fastMode: false,
+      concurrency: 1,
+      startedAt: new Date(0),
+      finishedAt: new Date(1),
+    });
+    const trace = `Pending restart checkpoint not observed; checkpoint=2 nativeWait=${expected}`;
+    expect(result.details).toBe(trace);
+    for (const file of [artifacts.reportPath, artifacts.summaryPath, artifacts.evidencePath]) {
+      const report = await fs.readFile(file, "utf8");
+      expect(report).toContain(trace);
+      expect(report).not.toMatch(/private (?:final text|outbound error|non-error rejection)/u);
+    }
   });
 
   it("separates native-blocks cell controls from unmatched waits and physical exec", async () => {

@@ -322,17 +322,20 @@ public struct OpenClawChatTransportRouteLease: Sendable {
     private let requestTargetedHistoryImpl: RequestHistoryWithReceipts
     public let sessionRoutingContract: String?
     public let supportsSessionSettingsCAS: Bool
+    public let supportsInputCustody: Bool
 
     public init(
         sendTargetedMessage: @escaping SendTargetedMessage,
         requestHistoryWithReceipts: @escaping RequestHistoryWithReceipts,
         sessionRoutingContract: String? = nil,
-        supportsSessionSettingsCAS: Bool = false)
+        supportsSessionSettingsCAS: Bool = false,
+        supportsInputCustody: Bool = false)
     {
         self.sendTargetedMessageImpl = sendTargetedMessage
         self.requestTargetedHistoryImpl = requestHistoryWithReceipts
         self.sessionRoutingContract = sessionRoutingContract
         self.supportsSessionSettingsCAS = supportsSessionSettingsCAS
+        self.supportsInputCustody = supportsInputCustody
     }
 
     public func sendMessage(
