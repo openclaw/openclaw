@@ -5,6 +5,50 @@ import Testing
 
 @MainActor
 struct ChatSessionSidebarModelTests {
+    @Test func `expanded parents show overflow only when at least two children are hidden`() {
+        for count in 4...7 {
+            let children = (0..<count).map { OpenClawChatSessionEntry(key: "child-\($0)") }
+            var parent = OpenClawChatSessionEntry(key: "parent")
+            parent.childSessions = children.map(\.key)
+            let roots = ChatSessionSidebarModel.rosterTree(from: [parent] + children)
+            let limited = ChatSessionSidebarModel.expansionRows(roots, fullyShown: [], showsChildren: { _ in true })
+            let expected = ["session:parent"] +
+                children.prefix(count == 5 ? 5 : 4).map { "session:\($0.key)" } +
+                (count >= 6 ? ["more:parent"] : [])
+            #expect(limited.map(\.id) == expected)
+            if count >= 6 {
+                #expect(limited.last == .showMore(parentID: "parent", count: count - 4, depth: 1))
+            }
+            let full = ChatSessionSidebarModel.expansionRows(
+                roots, fullyShown: ["parent"], showsChildren: { _ in true })
+            #expect(full.count == count + 1)
+            if count >= 6 {
+                var activeChildren = children
+                activeChildren[5].hasActiveRun = true
+                activeChildren[4].unread = true
+                let activeRoots = ChatSessionSidebarModel.rosterTree(from: [parent] + activeChildren)
+                let active = ChatSessionSidebarModel.expansionRows(
+                    activeRoots, fullyShown: [], showsChildren: { _ in true })
+                #expect(active.map(\.id).contains("session:child-5"))
+                if count == 6 { #expect(active.count == count + 1) }
+                if count == 7 {
+                    #expect(active.map(\.id).contains("session:child-4"))
+                    #expect(active.map(\.id) == full.map(\.id))
+                    for rows in [
+                        ChatSessionSidebarModel.expansionRows(
+                            roots, fullyShown: [], selectedSessionKey: "child-6", showsChildren: { _ in true }),
+                        ChatSessionSidebarModel.expansionRows(
+                            roots, fullyShown: [], needsAttention: { $0.key == "child-6" },
+                            showsChildren: { _ in true }),
+                    ] {
+                        #expect(rows.map(\.id).contains("session:child-6"))
+                        #expect(rows.last == .showMore(parentID: "parent", count: 2, depth: 1))
+                    }
+                }
+            }
+        }
+    }
+
     @Test func `conversation clock prefers the latest valid activity`() {
         var row = OpenClawChatSessionEntry(key: "draft", updatedAt: 900)
         row.createdAt = 50
@@ -39,6 +83,22 @@ struct ChatSessionSidebarModelTests {
         #expect(ChatSessionSidebarModel.rows(roots, showsChildren: { _ in true }).map(\.depth) == [0, 1])
         #expect(ChatSessionSidebarModel.rows(roots, showsChildren: { _ in false }).map(\.id) == ["child"])
 
+    }
+
+    @Test func `roster tree keeps explicit placements and uses only fresh child links`() throws {
+        let sessions = try JSONDecoder().decode(OpenClawChatSessionsListResponse.self, from: Data(#"""
+        {"sessions":[
+          {"key":"child"},
+          {"key":"parent","category":"Work","childSessions":["child","pinned","grouped"]},
+          {"key":"pinned","pinned":true,"childSessions":["grandchild"]},
+          {"key":"grouped","category":"Other"},
+          {"key":"grandchild"},
+          {"key":"stale","parentSessionKey":"parent"}
+        ]}
+        """#.utf8)).sessions
+        let roots = ChatSessionSidebarModel.rosterTree(from: sessions)
+        #expect(roots.map(\.id) == ["parent", "pinned", "grouped", "stale"])
+        #expect(roots.map { $0.children.map(\.id) } == [["child"], ["grandchild"], [], []])
     }
 
     private func mixedRoster() throws -> [OpenClawChatSessionEntry] {

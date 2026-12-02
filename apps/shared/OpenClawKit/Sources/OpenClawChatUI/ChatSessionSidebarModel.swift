@@ -164,11 +164,7 @@ public enum ChatSessionSidebarModel {
     public static func rows(
         _ nodes: [Node], depth: Int = 0, byConversationActivity: Bool = false, showsChildren: (Node) -> Bool) -> [Row]
     {
-        let siblings = byConversationActivity ? nodes.sorted { lhs, rhs in
-            let left = self.activityTimestamp(for: lhs.session) ?? 0
-            let right = self.activityTimestamp(for: rhs.session) ?? 0
-            return left == right ? lhs.id.utf16.lexicographicallyPrecedes(rhs.id.utf16) : left > right
-        } : nodes
+        let siblings = byConversationActivity ? nodes.sorted(by: self.activityComesBefore) : nodes
         return siblings.flatMap { node in
             [Row(node: node, depth: depth)] + (showsChildren(node)
                 ? self.rows(
@@ -178,6 +174,74 @@ public enum ChatSessionSidebarModel {
                     showsChildren: showsChildren)
                 : [])
         }
+    }
+
+    private static func activityComesBefore(_ lhs: Node, _ rhs: Node) -> Bool {
+        let left = self.activityTimestamp(for: lhs.session) ?? 0
+        let right = self.activityTimestamp(for: rhs.session) ?? 0
+        return left == right ? lhs.id.utf16.lexicographicallyPrecedes(rhs.id.utf16) : left > right
+    }
+
+    /// The overflow row is separate from a session row and follows the visible child subtrees.
+    public enum ExpansionRow: Identifiable, Equatable, Sendable {
+        case session(Row)
+        case showMore(parentID: String, count: Int, depth: Int)
+
+        public var id: String {
+            switch self {
+            case let .session(row): "session:\(row.id)"
+            case let .showMore(parentID, _, _): "more:\(parentID)"
+            }
+        }
+    }
+
+    static func workspaceConflicts(_ session: OpenClawChatSessionEntry) -> Int {
+        let conflict = session.placement?.workspaceResultConflict?.value as? [String: AnyCodable]
+        return max(
+            (conflict?["paths"]?.value as? [AnyCodable])?.count ?? 0,
+            conflict?["totalCount"]?.value as? Int ?? 0)
+    }
+
+    private static let visibleChildLimit = 4
+
+    public static func expansionRows(
+        _ roots: [Node],
+        fullyShown: Set<String>,
+        sortChildrenByActivity: Bool = false,
+        selectedSessionKey: String? = nil,
+        needsAttention: (OpenClawChatSessionEntry) -> Bool = { _ in false },
+        showsChildren: (Node) -> Bool) -> [ExpansionRow]
+    {
+        // Mirror web rowDemandsVisibility(Any). Native derives descendant state from the roster.
+        func bypassesChildLimit(_ node: Node) -> Bool {
+            node.id == selectedSessionKey || node.session.hasActiveRun == true ||
+                node.session.hasActiveSubagentRun == true || node.session.unread == true ||
+                Self.workspaceConflicts(node.session) > 0 ||
+                needsAttention(node.session) || node.children.contains(where: bypassesChildLimit)
+        }
+
+        var rows: [ExpansionRow] = []
+        func append(_ node: Node, depth: Int) {
+            rows.append(.session(Row(node: node, depth: depth)))
+            guard showsChildren(node) else { return }
+            let ordered = sortChildrenByActivity ? node.children.sorted(by: self.activityComesBefore) : node.children
+            let visible = ordered.enumerated().filter { index, child in
+                fullyShown.contains(node.id) || index < self.visibleChildLimit || bypassesChildLimit(child)
+            }
+            let omitted = node.children.count - visible.count
+            // An overflow control would take the same space as the only omitted child.
+            let children = omitted == 1 ? ordered : visible.map(\.element)
+            let hiddenCount = node.children.count - children.count
+            for child in children {
+                append(child, depth: depth + 1)
+            }
+            if hiddenCount > 0 {
+                rows.append(.showMore(parentID: node.id, count: hiddenCount, depth: depth + 1))
+            }
+        }
+
+        for root in roots { append(root, depth: 0) }
+        return rows
     }
 
     public struct Section: Identifiable, Equatable, Sendable {
@@ -342,9 +406,19 @@ public enum ChatSessionSidebarModel {
         return result
     }
 
+    /// Projects fresh child links before section placement. An explicitly placed child
+    /// stays a root, but can still bring its own unplaced descendants.
+    public static func rosterTree(from sessions: [OpenClawChatSessionEntry]) -> [Node] {
+        let explicitlyPlaced = Set(sessions.filter {
+            $0.pinned == true || ChatPayloadDecoding.trimmedNonEmptyString($0.category) != nil
+        }.map(\.key))
+        return self.tree(from: sessions, excludingChildIDs: explicitlyPlaced)
+    }
+
     static func tree(
         from sessions: [OpenClawChatSessionEntry],
-        identity: (OpenClawChatSessionEntry) -> String = { $0.key }) -> [Node]
+        identity: (OpenClawChatSessionEntry) -> String = { $0.key },
+        excludingChildIDs: Set<String> = []) -> [Node]
     {
         let hierarchyPresent = sessions.contains { session in
             ChatPayloadDecoding.trimmedNonEmptyString(session.spawnedBy) != nil ||
@@ -367,7 +441,7 @@ public enum ChatSessionSidebarModel {
                 child.key = childKey
                 child.agentId = OpenClawChatSessionKey.agentID(from: parent.key) ?? parent.agentId
                 let childID = identity(child)
-                if sessionKeys.contains(childID), parentByChild[childID] == nil {
+                if sessionKeys.contains(childID), !excludingChildIDs.contains(childID), parentByChild[childID] == nil {
                     parentByChild[childID] = identity(parent)
                 }
             }

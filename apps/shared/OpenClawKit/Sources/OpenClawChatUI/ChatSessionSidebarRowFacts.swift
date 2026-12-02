@@ -222,10 +222,7 @@ struct ChatSessionSidebarRowFacts {
     }
 
     static func workspaceConflicts(_ session: OpenClawChatSessionEntry) -> Int {
-        let conflict = session.placement?.workspaceResultConflict?.value as? [String: AnyCodable]
-        return max(
-            (conflict?["paths"]?.value as? [AnyCodable])?.count ?? 0,
-            conflict?["totalCount"]?.value as? Int ?? 0)
+        ChatSessionSidebarModel.workspaceConflicts(session)
     }
 
     private static func workSubtitle(_ session: OpenClawChatSessionEntry) -> String? {
