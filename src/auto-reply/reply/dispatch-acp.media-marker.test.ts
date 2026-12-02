@@ -25,7 +25,8 @@ vi.mock("./dispatch-acp-manager.runtime.js", async (importOriginal) => ({
   readAcpSessionEntryAsync: async () => null,
 }));
 
-vi.mock("./dispatch-acp-transcript.runtime.js", () => ({
+vi.mock("./dispatch-acp-transcript.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./dispatch-acp-transcript.runtime.js")>()),
   persistAcpDispatchTranscript: persistTranscript,
 }));
 
