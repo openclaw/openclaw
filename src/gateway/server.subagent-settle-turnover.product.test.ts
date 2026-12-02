@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { afterEach, expect, it } from "vitest";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
@@ -65,13 +66,20 @@ function toolOutput(body: unknown, name: string): string | undefined {
   return output === undefined ? undefined : strings(output).join("");
 }
 
-/** Input added since the model last answered: the current turn's new messages. */
-function newestInput(body: unknown): string {
-  const all = items(body);
+function newInputText(all: Item[], failedInput?: Item[]): string[] {
   const last = all.findLastIndex(
     (item) => item?.type === "function_call_output" || item?.role === "assistant",
   );
-  return strings(all.slice(last + 1)).join("\n");
+  // After a model error there is no assistant item. An extended request can
+  // still carry the exact previous input, followed by this turn's new messages.
+  const retained =
+    failedInput &&
+    failedInput.length < all.length &&
+    failedInput.every((item, i) => isDeepStrictEqual(item, all[i]))
+      ? failedInput.length
+      : 0;
+  const start = Math.max(last + 1, retained);
+  return all.slice(start).map((item) => strings(item).join("\n"));
 }
 
 async function startModel(markerPath: string, ending: Revocation) {
@@ -86,6 +94,7 @@ async function startModel(markerPath: string, ending: Revocation) {
   const control: { turnoverAnswers?: string[]; beforeEffect?: () => Promise<void> } = {};
   const receivedAnswers: string[] = [];
   let turnoverWakes = 0;
+  let failedRunnerInput: Item[] | undefined;
   async function handle(request: IncomingMessage, response: ServerResponse) {
     const raw = await readRequestText(request);
     const body = JSON.parse(raw) as unknown;
@@ -95,9 +104,9 @@ async function startModel(markerPath: string, ending: Revocation) {
         messageId: `msg_${randomUUID()}`,
         responseId: `resp_${randomUUID()}`,
       });
-    const newest = newestInput(body);
+    const input = items(body);
     if (raw.includes(ROOT)) {
-      if (newest.includes(ROOT_FOLLOWUP)) {
+      if (newInputText(input).some((text) => text.includes(ROOT_FOLLOWUP))) {
         writeToolCall(response, "sessions_send", {
           sessionKey: (await runnerSpawned.promise).childSessionKey,
           message: RUNNER_FOLLOWUP,
@@ -118,13 +127,17 @@ async function startModel(markerPath: string, ending: Revocation) {
       return;
     }
     if (raw.includes(RUNNER)) {
-      const answers = LEAF_ANSWERS.filter((answer) => newest.includes(answer));
+      const added = newInputText(input, failedRunnerInput);
+      const answers = added.flatMap((text) =>
+        LEAF_ANSWERS.filter((answer) => text.includes(answer)),
+      );
       receivedAnswers.push(...answers);
       if (control.turnoverAnswers?.every((answer) => answers.includes(answer))) {
         turnoverWakes += 1;
         settleAccepted.resolve();
         await control.beforeEffect?.();
         if (ending === "model error") {
+          failedRunnerInput = input;
           response.writeHead(400, { "Content-Type": "application/json" });
           response.end(
             JSON.stringify({
@@ -140,7 +153,7 @@ async function startModel(markerPath: string, ending: Revocation) {
         reply("RUNNER-DONE");
         return;
       }
-      if (newest.includes(RUNNER_FOLLOWUP)) {
+      if (added.some((text) => text.includes(RUNNER_FOLLOWUP))) {
         followupStarted.resolve();
         await allowFollowupReply.promise;
         reply("Follow-up noted.");
