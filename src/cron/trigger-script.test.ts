@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -274,53 +275,114 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it("returns an explicit background exec before the command exits", async () => {
-  const hold = `${JSON.stringify(process.execPath)} -e ${JSON.stringify("setTimeout(() => {}, 20000)")}`;
-  const started = Date.now();
-  const evaluated = await execEvaluator("gateway")({
-    ...INPUT,
-    toolsAllow: ["exec", "process"],
-    scheduledToolPolicy: { version: 1, mode: "trusted" },
-    script: `
-          const started = Date.now();
-          const result = await exec({
-            command: ${JSON.stringify(hold)},
-            background: true,
-            yieldMs: 1000,
-            timeoutSeconds: 0,
-          });
-          if (result.sessionId) {
-            await process({ action: "kill", sessionId: result.sessionId });
-          }
-          return {
-            fire: false,
-            state: {
-              status: result.status,
-              sessionId: result.sessionId ?? null,
-              ms: Date.now() - started,
-            },
-          };
-        `,
-  });
-  expect(evaluated).toMatchObject({
-    kind: "evaluated",
-    fire: false,
-    state: {
-      status: "running",
-      sessionId: expect.any(String),
+// The child writes its pid after spawn; a detached spawn can return before that write lands.
+async function readChildPid(pidFile: string): Promise<number> {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const text = fs.existsSync(pidFile) ? fs.readFileSync(pidFile, "utf8").trim() : "";
+    if (text) {
+      return Number(text);
+    }
+    await delay(20);
+  }
+  throw new Error("the background child never recorded its pid");
+}
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function execPayload() {
+  return createCronScriptRuntime({
+    config: {
+      agents: { defaults: { workspace: tempDirs.make("openclaw-cron-exec-") } },
+      tools: { exec: { host: "gateway", security: "full", ask: "off" } },
     },
-  });
-  const scriptMs =
-    evaluated.kind === "evaluated" &&
-    evaluated.state !== null &&
-    typeof evaluated.state === "object" &&
-    "ms" in evaluated.state &&
-    typeof evaluated.state.ms === "number"
-      ? evaluated.state.ms
-      : Number.POSITIVE_INFINITY;
-  expect(scriptMs).toBeLessThan(10_000);
-  expect(Date.now() - started).toBeLessThan(45_000);
-});
+  }).executePayload;
+}
+
+it.skipIf(process.platform === "win32").each([
+  {
+    name: "after the script ends",
+    after:
+      "return { state: { fast: ms < 1500, status: r.status ?? null, sessionId: r.sessionId ?? null, pid: r.pid ?? null } };",
+    code: undefined,
+  },
+  // The script outlives its own budget after the call returned; the abort must spare the service.
+  {
+    name: "after a script timeout",
+    after: 'await exec({ host: "gateway", command: "sleep 30" });',
+    code: "timeout",
+  },
+] as const)(
+  "returns an explicit background exec at once and keeps it running $name (#210803)",
+  async ({ after, code }) => {
+    const pidFile = path.join(tempDirs.make("openclaw-cron-bg-"), "child.pid");
+    // The child records its own pid; `exec` keeps that pid for the sleep.
+    const command = `echo $$ > ${JSON.stringify(pidFile)}; exec sleep 30`;
+    let pid: number | undefined;
+    try {
+      const result = await execPayload()({
+        ...INPUT,
+        toolsAllow: ["exec", "process"],
+        scheduledToolPolicy: { version: 1, mode: "trusted" },
+        timeoutSeconds: 4,
+        script: `
+          const t0 = Date.now();
+          const r = await exec({ host: "gateway", command: ${JSON.stringify(command)},
+                                 background: true, timeoutSeconds: 0, yieldMs: 1000 });
+          const ms = Date.now() - t0;
+          ${after}
+        `,
+      });
+      pid = await readChildPid(pidFile);
+      expect(result).toMatchObject(
+        code
+          ? { kind: "error", code }
+          : {
+              kind: "completed",
+              state: { fast: true, status: "running", sessionId: expect.any(String), pid },
+            },
+      );
+      expect(isAlive(pid)).toBe(true);
+    } finally {
+      if (pid !== undefined && isAlive(pid)) {
+        process.kill(pid, "SIGKILL");
+      }
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "keeps an explicit background exec in the foreground when the script has no process tool",
+  async () => {
+    // Nothing in this run could poll or stop a detached command.
+    await expect(
+      execPayload()({
+        ...INPUT,
+        toolsAllow: ["exec"],
+        scheduledToolPolicy: { version: 1, mode: "trusted" },
+        script: `
+          const r = await exec({ command: "sleep 0.3; printf fg-done", background: true, yieldMs: 10 });
+          return { state: { status: r.status, out: r.aggregated, warning: r.warningText ?? null } };
+        `,
+      }),
+    ).resolves.toMatchObject({
+      kind: "completed",
+      state: {
+        status: "completed",
+        out: "fg-done",
+        warning: expect.stringContaining(
+          "Warning: continuation options are unavailable; running synchronously.",
+        ),
+      },
+    });
+  },
+);
 
 it.skipIf(process.platform === "win32")(
   "gives a trigger only the command's output when the command leaves a process running",

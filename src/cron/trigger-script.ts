@@ -306,7 +306,8 @@ async function prepareTriggerRuntime(
               abortSignal: signal,
               prepareHostFileMutation: assertSource?.prepareSessionSourceStorageEffect,
               // A short yieldMs still waits: no later turn collects that handle.
-              // Explicit background: true stays detached and survives this script's abort.
+              // With the process tool, explicit background: true stays detached and survives
+              // this script's abort.
               exec: { config, allowBackground: false },
               sandbox,
               sessionKey,

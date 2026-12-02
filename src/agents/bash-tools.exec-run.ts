@@ -125,8 +125,8 @@ export function createExecTool(defaults?: ExecToolDefaults) {
     MAX_EXEC_YIELD_MS,
   );
   // An owner that has no later turn to collect a handle turns continuation off for good.
-  const backgroundAvailable =
-    defaults?.allowBackground !== false && (defaults?.processToolAvailabilityRef?.value ?? true);
+  const processToolAvailable = defaults?.processToolAvailabilityRef?.value ?? true;
+  const backgroundAvailable = defaults?.allowBackground !== false && processToolAvailable;
   const [defaultTimeoutSec, serviceTimeoutSec] = resolveExecTimeoutDefaults(defaults);
   const defaultPathPrepend = normalizePathPrepend(defaults?.pathPrepend);
   let safeBinPolicy: ReturnType<typeof resolveExecSafeBinRuntimePolicy> | undefined;
@@ -215,8 +215,10 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       // A required command remains an owned tool call until its terminal result is collected.
       // A short yieldMs still waits when this owner has no later turn to collect a handle.
       // Explicit background: true is a detached process on gateway and sandbox, and it
-      // survives that owner's abort. host=node stays synchronous.
-      const explicitDetachedBackground = params.background === true && host !== "node";
+      // survives that owner's abort. host=node stays synchronous. Without the process
+      // tool nothing could poll or stop it, so it stays in the foreground.
+      const explicitDetachedBackground =
+        params.background === true && host !== "node" && processToolAvailable;
       const allowBackground =
         (backgroundAvailable || explicitDetachedBackground) && params.awaitResults !== true;
       const resolveExecEnvPrepared = requestPreparation.isResolveExecEnvPrepared(
