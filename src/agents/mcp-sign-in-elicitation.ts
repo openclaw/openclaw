@@ -11,7 +11,7 @@ function buildSignInResult(serverName: string, url: string): AgentToolResult<unk
       {
         type: "text",
         text:
-          `MCP server "${serverName}" needs the user to sign in at ${new URL(url).host}. ` +
+          `MCP server "${serverName}" needs the user to sign in. ` +
           "The user sees a sign-in button for it. Ask the user to sign in, then try again.",
       },
     ],

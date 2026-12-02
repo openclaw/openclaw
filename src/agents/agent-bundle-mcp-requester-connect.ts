@@ -13,6 +13,7 @@ import type { AgentToolResult } from "./runtime/index.js";
 async function connectRequesterOAuthServer(params: {
   serverName: string;
   publicOrigin?: string;
+  assertCurrent?: () => void;
   authorize: (
     redirectUrl: string,
   ) => ReturnType<(typeof import("./mcp-oauth.js"))["startMcpOAuthAuthorization"]>;
@@ -29,7 +30,9 @@ async function connectRequesterOAuthServer(params: {
   const result = await params
     .authorize(new URL("/oauth/mcp/callback", params.publicOrigin).href)
     .catch(() => {
-      // Authorization errors can carry server text; connect results stay OpenClaw-authored.
+      // A stopped or steered turn keeps its own message. Other authorization errors can
+      // carry server text; connect results stay OpenClaw-authored.
+      params.assertCurrent?.();
       throw new Error("MCP sign-in could not be started. Try connecting again.");
     });
   if (result.status === "authorized") {
@@ -54,7 +57,7 @@ async function connectRequesterOAuthServer(params: {
 /** The sign-in address reaches the human only as a button; model text never carries it. */
 function connectButtonText(serverName: string): string {
   return (
-    `The user now sees a "Connect ${serverName}" sign-in button with your reply. ` +
+    `The user now sees a sign-in button for ${serverName} with your reply. ` +
     "Ask them to tap it; do not write a sign-in link yourself. " +
     `After the page says they're connected, ${serverName} works on their next message.`
   );
@@ -199,6 +202,7 @@ export async function createRequesterMcpConnect(params: {
       connectRequesterOAuthServer({
         serverName,
         publicOrigin: params.cfg?.gateway?.publicOrigin,
+        assertCurrent,
         authorize: (redirectUrl) =>
           startMcpOAuthAuthorization(
             requesterMcpOAuthIdentity(serverName, resolved.url, params.requesterScope),

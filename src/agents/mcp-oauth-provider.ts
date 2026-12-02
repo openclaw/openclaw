@@ -31,6 +31,9 @@ export type McpOAuthLoginLifecycle = {
   onTokensSaved: () => void;
 };
 
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "[::1]", "localhost"]);
+const MAX_AUTHORIZATION_URL_LENGTH = 8_192;
+
 export class McpOAuthCredentialsRetainedError extends Error {
   constructor() {
     super("Existing authentication was retained. Use the CLI sign-in flow.");
@@ -64,16 +67,12 @@ function resolveOAuthRedirectUrl(config: McpOAuthConfig, store: McpOAuthStore = 
 }
 
 /** Whether a dynamically registered client accepts this redirect (RFC 8252 loopback ports). */
-export function hasRegisteredOAuthRedirect(redirectUris: string[], redirectUrl: string): boolean {
+function hasRegisteredOAuthRedirect(redirectUris: string[], redirectUrl: string): boolean {
   if (redirectUris.includes(redirectUrl)) {
     return true;
   }
   const loopback = URL.parse(redirectUrl);
-  if (
-    !loopback ||
-    loopback.protocol !== "http:" ||
-    !["127.0.0.1", "[::1]", "localhost"].includes(loopback.hostname)
-  ) {
+  if (!loopback || loopback.protocol !== "http:" || !LOOPBACK_HOSTS.has(loopback.hostname)) {
     return false;
   }
   // RFC 8252 exempts the port, not other callback bytes changed by URL serialization.
@@ -276,6 +275,18 @@ export async function createMcpOAuthClientProvider(params: {
     },
     async redirectToAuthorization(authorizationUrl) {
       assertAuthorizationRedirectAllowed();
+      // The address becomes the user's sign-in button. The SDK already refuses plain-http
+      // token endpoints off loopback, so the same rule here costs no working server.
+      if (
+        (authorizationUrl.protocol !== "https:" &&
+          !(
+            authorizationUrl.protocol === "http:" && LOOPBACK_HOSTS.has(authorizationUrl.hostname)
+          )) ||
+        authorizationUrl.href.length > MAX_AUTHORIZATION_URL_LENGTH ||
+        /\p{Cc}/u.test(authorizationUrl.href)
+      ) {
+        throw new Error("MCP OAuth authorization URL is not a safe sign-in address.");
+      }
       const state = authorizationUrl.searchParams.get("state");
       if (params.login && (!state || !preparedVerifier)) {
         throw new Error("MCP OAuth authorization preparation is incomplete.");

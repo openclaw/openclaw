@@ -131,7 +131,7 @@ it("returns the sign-in link only after the Gateway applies the committed server
       reply: expect.stringContaining("[openclaw] done: config.set"),
     });
     expect(result.details).toMatchObject({
-      reply: expect.stringContaining('"Connect linear" sign-in button'),
+      reply: expect.stringContaining("sign-in button for linear"),
       mcpConnect: { serverName: "linear", authorizationUrl },
     });
     expect(JSON.stringify(result.content)).not.toContain(authorizationUrl);

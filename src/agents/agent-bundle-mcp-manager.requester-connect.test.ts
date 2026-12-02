@@ -125,7 +125,7 @@ describe("requester MCP connect runtime", () => {
     });
     const result = await first.tools[0]!.execute("shared-connect", {});
     expect(result.content).toEqual([
-      { type: "text", text: expect.stringContaining('"Connect calendar" sign-in button') },
+      { type: "text", text: expect.stringContaining("sign-in button for calendar") },
     ]);
     expect(result.content[0]).toMatchObject({
       text: expect.stringContaining("paste the address from their browser here"),
@@ -250,7 +250,7 @@ describe("requester MCP connect runtime", () => {
     );
     expect(guest.status, JSON.stringify(guest)).toBe("completed");
     expect(guest.value).toEqual({
-      signIn: guestText('"Connect calendar" sign-in button'),
+      signIn: guestText("sign-in button for calendar"),
       connected: guestText('"calendar" is connected'),
     });
     expect(disconnected.tools[0]?.resultContentSource).toBeUndefined();
