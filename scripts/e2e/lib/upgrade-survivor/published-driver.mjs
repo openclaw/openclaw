@@ -15,7 +15,11 @@ import { runCancelableCommand } from "../../../lib/cancelable-command.mts";
 import { toErrorObject } from "../../../lib/error-format.mts";
 import { hasUnjoinedWork, runManagedCommand } from "../../../lib/managed-child-process.mts";
 import { createPackageDistContentInventoryEntry } from "../../../lib/package-dist-inventory-contract.mts";
-import { classifyReleaseTrain, parseReleaseVersion } from "../../../lib/release-version.mjs";
+import {
+  classifyReleaseTrain,
+  compareReleaseVersions,
+  parseReleaseVersion,
+} from "../../../lib/release-version.mjs";
 import {
   packFirstHopUpdateFixture,
   packTransformedFixture,
@@ -644,9 +648,12 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       throw updateFailure;
     }
     const result = output("update");
+    // Since 2026.12.1 the driver's JSON output is the durable run, not its legacy wrapper.
+    const reportsRun = compareReleaseVersions(driverVersion, "2026.12.1") >= 0;
+    const resultRun = reportsRun ? result : result.run;
     const recorded = output("recorded-run").lastRun;
     assert(recorded, "Update omitted its durable run");
-    for (const record of [result.run, recorded].filter(Boolean)) {
+    for (const record of [resultRun, recorded].filter(Boolean)) {
       assert(
         !/candidate-startup-failed|authority-check-failed/i.test(JSON.stringify(record)),
         "Update recorded startup or authority failure",
@@ -661,8 +668,8 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       }
     }
     assert.equal(update.status, 0, "Published updater failed");
-    assert.equal(result.status, "ok");
-    assert.equal(recorded.runId, result.run?.runId, "Status read a different update run");
+    assert.equal(result.status, reportsRun ? "succeeded" : "ok");
+    assert.equal(recorded.runId, resultRun?.runId, "Status read a different update run");
     assert.equal(recorded.phase, "finished");
     assert.equal(recorded.status, "succeeded");
     assert.equal(result.after?.version, build.version);
