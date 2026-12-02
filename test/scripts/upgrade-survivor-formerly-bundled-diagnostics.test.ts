@@ -1,7 +1,10 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { publishDiagnostics } from "../../scripts/e2e/lib/upgrade-survivor/diagnostics.mjs";
+import {
+  publishDiagnostics,
+  recordFormerlyBundledDoctorLogs,
+} from "../../scripts/e2e/lib/upgrade-survivor/diagnostics.mjs";
 import { redactSensitiveText } from "../../src/logging/redact.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
@@ -49,6 +52,10 @@ it.each(["failed", "passed"] as const)(
         }),
       );
     }
+    recordFormerlyBundledDoctorLogs(artifacts);
+    // The host cannot traverse the root-managed proof directory. Only the
+    // collector's readable private snapshot crosses that identity boundary.
+    rmSync(proof, { recursive: true });
     const published = path.join(root, "published");
     publishDiagnostics(artifacts, published, redactSensitiveText, outcome);
     const report = readJson(

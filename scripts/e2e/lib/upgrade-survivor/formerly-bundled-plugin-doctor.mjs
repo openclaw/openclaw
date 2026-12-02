@@ -12,6 +12,7 @@ import { createBuildSmokeEnv } from "../../../lib/build-smoke-env.mts";
 import { runManagedCommand, terminateManagedChild } from "../../../lib/managed-child-process.mts";
 import { readJson } from "../fixtures/common.mjs";
 import { readPluginInstallRecords } from "../plugin-index-sqlite.mjs";
+import { recordFormerlyBundledDoctorLogs } from "./diagnostics.mjs";
 
 // The supervisor stays responsive while the proof's synchronous CLI children run.
 if (process.argv[2] === "--managed") {
@@ -317,4 +318,5 @@ try {
     terminateManagedChild(registry, "SIGKILL");
   }
   await registryRun;
+  recordFormerlyBundledDoctorLogs(artifactRoot);
 }

@@ -1477,6 +1477,23 @@ function writeReport(artifactRoot, directory, name, report, limit) {
   }
 }
 
+// The proof owns a private directory inside root-managed containers. Snapshot
+// its allowlisted logs there; the host must not need access to that directory.
+export function recordFormerlyBundledDoctorLogs(artifactRoot) {
+  writeReport(
+    artifactRoot,
+    path.join(artifactRoot, "diagnostics"),
+    "formerly-bundled-doctor.json",
+    {
+      logs: Object.fromEntries(
+        formerlyBundledDoctorLogs.map((name) => [name, readOwned(artifactRoot, name, name)]),
+      ),
+      omissions,
+    },
+    privateLimit,
+  );
+}
+
 function integrityObservation(value) {
   if (
     typeof value?.readerId !== "string" ||
@@ -1967,6 +1984,22 @@ function publishedSuccessSummary(artifactRoot, sanitize) {
   const nativeAssignments = publishedNativeAssignments(snapshot);
   const nativePluginUi = publishedNativePluginUi(snapshot, sanitize);
   const deferredSchemaDoctor = publishedDeferredSchemaDoctor(snapshot, sanitize);
+  const formerlyBundledDoctor =
+    snapshot.scenario === "legacy-operator-state"
+      ? JSON.parse(
+          readOwned(
+            artifactRoot,
+            "diagnostics/formerly-bundled-doctor.json",
+            "formerly bundled Doctor snapshot",
+            privateLimit,
+          ) ?? "{}",
+        )
+      : {};
+  for (const name of formerlyBundledDoctorLogs) {
+    if (reasons.includes(formerlyBundledDoctor.omissions?.[name])) {
+      omissions[name] = formerlyBundledDoctor.omissions[name];
+    }
+  }
   let packageActivationRecovery;
   if (
     ["package-publication-recovery", "package-verification-recovery"].includes(snapshot.scenario)
@@ -2166,7 +2199,15 @@ function publishedSuccessSummary(artifactRoot, sanitize) {
         snapshot.baseline.version === "2026.9.4"
           ? restoredIndexLogs
           : []),
-      ].map((name) => [name, sanitize(readOwned(artifactRoot, name, name), name)]),
+      ].map((name) => [
+        name,
+        sanitize(
+          formerlyBundledDoctorLogs.includes(name)
+            ? formerlyBundledDoctor.logs?.[name]
+            : readOwned(artifactRoot, name, name),
+          name,
+        ),
+      ]),
     ),
     omissions,
   };
