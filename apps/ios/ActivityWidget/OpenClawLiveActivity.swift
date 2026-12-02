@@ -85,7 +85,7 @@ private struct Model {
         return value.isEmpty ? "OC" : value.uppercased()
     }
 
-    var controls: OpenClawActivityControls<AnyView, AnyView, AnyView, AnyView> {
+    var controls: OpenClawActivityControls<AnyView, AnyView, AnyView> {
         let state = self.state
         let link = self.link
         return OpenClawActivityControls(
@@ -96,6 +96,14 @@ private struct Model {
                     return AnyView(Button(intent: OpenClawActivityApprovalIntent(
                         approvalID: state.approvalID ?? "",
                         decision: decision))
+                    {
+                        OpenClawActivityButtonLabel(title: action.title, primary: action.isPrimary)
+                    }
+                    .buttonStyle(.plain))
+                case let .option(number, _):
+                    return AnyView(Button(intent: OpenClawActivityAnswerIntent(
+                        questionID: state.questionID ?? "",
+                        optionNumber: number))
                     {
                         OpenClawActivityButtonLabel(title: action.title, primary: action.isPrimary)
                     }
@@ -120,12 +128,6 @@ private struct Model {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text("End call")))
-            },
-            stop: {
-                AnyView(Button(intent: OpenClawActivityStopWorkIntent()) {
-                    OpenClawActivityStopLabel()
-                }
-                .buttonStyle(.plain))
             })
     }
 }

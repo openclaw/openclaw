@@ -80,6 +80,12 @@ enum LiveActivityFixture {
         case "question":
             var turn = self.planTurn(current: 0)
             turn.question = "Which branch should I start from?"
+            turn.questionID = "fixture-question"
+            turn.questionOptions = ["release/2.4", "main"]
+            manager.updateTurn(self.input(turn))
+        case "question-open":
+            var turn = self.planTurn(current: 0)
+            turn.question = "Which of the 4 failing tests matter?"
             manager.updateTurn(self.input(turn))
         case "subagents":
             var turn = self.toolTurn()

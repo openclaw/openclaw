@@ -1,5 +1,6 @@
 import Foundation
 import OpenClawKit
+import OpenClawProtocol
 
 /// What the open chat's turn is doing now, in the words the chat already shows. The iOS Live
 /// Activity reads it, so the island and the Lock Screen never invent a step the chat would not name.
@@ -46,6 +47,10 @@ public struct OpenClawChatLiveTurn: Equatable, Sendable {
     public var plan: [PlanStep]
     /// The first open question the agent asked in this chat.
     public var question: String?
+    /// That question's card, so an answer can reach it.
+    public var questionID: String?
+    /// The question's two choices, when one tap can answer it. Empty otherwise.
+    public var questionOptions: [String]
     /// Direct subagents that have not finished.
     public var workingSubagents: Int
     /// Why the last turn stopped, when it failed.
@@ -63,6 +68,8 @@ public struct OpenClawChatLiveTurn: Equatable, Sendable {
         steps: [Step] = [],
         plan: [PlanStep] = [],
         question: String? = nil,
+        questionID: String? = nil,
+        questionOptions: [String] = [],
         workingSubagents: Int = 0,
         errorText: String? = nil,
         lastReply: String? = nil,
@@ -75,6 +82,8 @@ public struct OpenClawChatLiveTurn: Equatable, Sendable {
         self.steps = steps
         self.plan = plan
         self.question = question
+        self.questionID = questionID
+        self.questionOptions = questionOptions
         self.workingSubagents = workingSubagents
         self.errorText = errorText
         self.lastReply = lastReply
@@ -107,12 +116,11 @@ extension OpenClawChatViewModel {
             }
             return OpenClawChatLiveTurn.PlanStep(text: text, status: status)
         }
-        let question = self.questionCards
-            .first { $0.record.status == .pending }
-            .flatMap { card in
-                ChatPayloadDecoding.trimmedNonEmptyString(card.record.questions.first?.question) ??
-                    ChatPayloadDecoding.trimmedNonEmptyString(card.record.message)
-            }
+        let card = self.questionCards.first { $0.record.status == .pending }
+        let question = card.flatMap { card in
+            ChatPayloadDecoding.trimmedNonEmptyString(card.record.questions.first?.question) ??
+                ChatPayloadDecoding.trimmedNonEmptyString(card.record.message)
+        }
         let reply = self.messages.last { $0.role == "assistant" }
         return OpenClawChatLiveTurn(
             sessionKey: self.sessionKey,
@@ -122,6 +130,8 @@ extension OpenClawChatViewModel {
             steps: steps,
             plan: plan,
             question: question,
+            questionID: card?.id,
+            questionOptions: card.map { Self.liveTurnOptions($0.record) } ?? [],
             workingSubagents: self.activityChildren.rows.values.count { !ChatActivityChild.state(of: $0).isFinished },
             errorText: ChatPayloadDecoding.trimmedNonEmptyString(self.errorText),
             lastReply: reply.flatMap(Self.liveTurnReplyText),
@@ -145,5 +155,34 @@ extension OpenClawChatViewModel {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !plain.isEmpty else { return nil }
         return plain.count > 180 ? String(plain.prefix(180)) : plain
+    }
+}
+
+extension OpenClawChatViewModel {
+    /// The choices a single tap can answer: one question, one choice, exactly two options, nothing
+    /// to type. Anything else is answered in the chat.
+    static func liveTurnOptions(_ record: QuestionRecord) -> [String] {
+        guard record.questions.count == 1, let question = record.questions.first,
+              question.multiselect != true, question.issecret != true,
+              question.presentation != "form",
+              question.options.count == 2
+        else { return [] }
+        return question.options.map(\.label)
+    }
+
+    /// Answers the open question with one of its two choices, the way a tap on the card would.
+    /// Returns false when the question is gone or already answered.
+    @discardableResult
+    public func answerLiveQuestion(id: String, optionNumber: Int) async -> Bool {
+        guard let card = self.questionCards.first(where: { $0.id == id && $0.record.status == .pending }),
+              Self.liveTurnOptions(card.record).indices.contains(optionNumber - 1),
+              let question = card.record.questions.first
+        else { return false }
+        let option = question.options[optionNumber - 1]
+        if card.selectedOptions[question.questionid]?.contains(option.value ?? option.label) != true {
+            guard card.toggleOption(questionID: question.questionid, optionNumber: optionNumber) else { return false }
+        }
+        await self.submitQuestion(card)
+        return true
     }
 }

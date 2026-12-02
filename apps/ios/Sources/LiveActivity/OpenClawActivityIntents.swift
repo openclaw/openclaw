@@ -9,7 +9,7 @@ enum OpenClawActivityIntentRouter {
         case approval(id: String, decision: OpenClawActivityDecision)
         case toggleMute
         case endCall
-        case stopWork
+        case answerQuestion(id: String, optionNumber: Int)
     }
 
     static var handler: (@MainActor (Command) async -> Void)?
@@ -69,14 +69,30 @@ struct OpenClawActivityEndCallIntent: LiveActivityIntent {
     }
 }
 
-/// Stops the work the call started. The call stays on.
-struct OpenClawActivityStopWorkIntent: LiveActivityIntent {
-    static let title: LocalizedStringResource = "Stop"
+/// One of the question's two choices, sent as if tapped on the card in the chat. Works only after
+/// the iPhone is unlocked.
+struct OpenClawActivityAnswerIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Answer question"
     static let isDiscoverable = false
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+
+    @Parameter(title: "Question")
+    var questionID: String
+
+    @Parameter(title: "Choice")
+    var optionNumber: Int
+
+    init() {}
+
+    init(questionID: String, optionNumber: Int) {
+        self.questionID = questionID
+        self.optionNumber = optionNumber
+    }
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        await OpenClawActivityIntentRouter.perform(.stopWork)
+        await OpenClawActivityIntentRouter.perform(
+            .answerQuestion(id: self.questionID, optionNumber: self.optionNumber))
         return .result()
     }
 }

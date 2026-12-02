@@ -376,7 +376,7 @@ struct OpenClawActivityRoundButtonLabel: View {
                 OpenClawActivityPalette.ink,
                 OpenClawActivityPalette.fill)
         case .endCall:
-            ("phone.down.fill", OpenClawActivityPalette.ink, OpenClawActivityPalette.red)
+            ("xmark", OpenClawActivityPalette.ink, OpenClawActivityPalette.fill)
         }
     }
 
@@ -390,30 +390,12 @@ struct OpenClawActivityRoundButtonLabel: View {
     }
 }
 
-struct OpenClawActivityStopLabel: View {
-    var body: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "stop.fill")
-                .font(OpenClawActivityType.symbol(size: 11, weight: .semibold))
-            Text("Stop")
-                .font(OpenClawActivityType.button)
-        }
-        .foregroundStyle(OpenClawActivityPalette.ink)
-        .padding(.leading, 16)
-        .padding(.trailing, 18)
-        .frame(height: OpenClawActivityMetrics.buttonHeight)
-        .background(OpenClawActivityPalette.fill, in: Capsule())
-        .contentShape(Capsule())
-    }
-}
-
 /// How the body asks for its buttons. The widget supplies intents and links; the preview supplies
 /// plain labels, so both share one layout.
-struct OpenClawActivityControls<ActionButton: View, MuteButton: View, EndButton: View, StopButton: View> {
+struct OpenClawActivityControls<ActionButton: View, MuteButton: View, EndButton: View> {
     var action: (OpenClawActivityPresentation.Action) -> ActionButton
     var mute: (Bool, CGFloat) -> MuteButton
     var endCall: (CGFloat) -> EndButton
-    var stop: () -> StopButton
 }
 
 extension OpenClawActivityPresentation.Action {
@@ -423,20 +405,25 @@ extension OpenClawActivityPresentation.Action {
         case .allowOnce: String(localized: "Allow once")
         case .review: String(localized: "Review")
         case .answer: String(localized: "Answer")
+        case let .option(_, label): label
         }
     }
 
+    /// Deny and the question's choices are gray; the answer that moves on is white.
     var isPrimary: Bool {
-        self != .deny
+        switch self {
+        case .deny, .option: false
+        case .allowOnce, .review, .answer: true
+        }
     }
 }
 
 /// Everything below the caption: the line or lines, the reply, then the buttons.
-struct OpenClawActivityContentView<A: View, M: View, E: View, S: View>: View {
+struct OpenClawActivityContentView<A: View, M: View, E: View>: View {
     var presentation: OpenClawActivityPresentation
     var surface: OpenClawActivitySurface
     var samples: [Double]
-    var controls: OpenClawActivityControls<A, M, E, S>
+    var controls: OpenClawActivityControls<A, M, E>
     var spins = false
 
     private var lines: [OpenClawActivityPresentation.Line] {
@@ -445,23 +432,11 @@ struct OpenClawActivityContentView<A: View, M: View, E: View, S: View>: View {
 
     var body: some View {
         if let call = self.presentation.call {
-            if call.showsStop {
-                VStack(alignment: .leading, spacing: 12) {
-                    self.linesView
-                    HStack(spacing: 8) {
-                        self.controls.stop()
-                        Spacer(minLength: 8)
-                        self.controls.mute(call.isMuted, OpenClawActivityMetrics.buttonHeight)
-                        self.controls.endCall(OpenClawActivityMetrics.buttonHeight)
-                    }
-                }
-            } else {
-                HStack(spacing: 12) {
-                    self.linesView
-                    HStack(spacing: 8) {
-                        self.controls.mute(call.isMuted, OpenClawActivityMetrics.callButton)
-                        self.controls.endCall(OpenClawActivityMetrics.callButton)
-                    }
+            HStack(spacing: 12) {
+                self.linesView
+                HStack(spacing: 8) {
+                    self.controls.mute(call.isMuted, OpenClawActivityMetrics.callButton)
+                    self.controls.endCall(OpenClawActivityMetrics.callButton)
                 }
             }
         } else {
@@ -504,19 +479,16 @@ struct OpenClawActivityCaption: View {
 }
 
 /// The Lock Screen and StandBy card.
-struct OpenClawActivityLockScreenView<A: View, M: View, E: View, S: View>: View {
+struct OpenClawActivityLockScreenView<A: View, M: View, E: View>: View {
     var presentation: OpenClawActivityPresentation
     var avatar: UIImage?
     var badge: String
     var samples: [Double]
-    var controls: OpenClawActivityControls<A, M, E, S>
+    var controls: OpenClawActivityControls<A, M, E>
     var spins = false
 
     var body: some View {
-        VStack(
-            alignment: .leading,
-            spacing: self.presentation.call != nil && self.presentation.call?.showsStop == false ? 4 : 8)
-        {
+        VStack(alignment: .leading, spacing: self.presentation.call != nil ? 4 : 8) {
             HStack(spacing: 10) {
                 OpenClawActivityAvatar(
                     image: self.avatar,
@@ -540,14 +512,14 @@ struct OpenClawActivityLockScreenView<A: View, M: View, E: View, S: View>: View 
 }
 
 /// The expanded island's body, below the band that holds the avatar.
-struct OpenClawActivityExpandedBodyView<A: View, M: View, E: View, S: View>: View {
+struct OpenClawActivityExpandedBodyView<A: View, M: View, E: View>: View {
     var presentation: OpenClawActivityPresentation
     var samples: [Double]
-    var controls: OpenClawActivityControls<A, M, E, S>
+    var controls: OpenClawActivityControls<A, M, E>
     var spins = false
 
     var body: some View {
-        if let call = self.presentation.call, !call.showsStop {
+        if let call = self.presentation.call {
             // In a call, Mute and End call sit beside the caption and the line together.
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {

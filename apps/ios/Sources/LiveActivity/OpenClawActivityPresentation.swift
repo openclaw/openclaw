@@ -60,17 +60,17 @@ struct OpenClawActivityPresentation: Equatable {
         }
     }
 
-    enum Action: String, Equatable {
+    enum Action: Hashable {
         case deny
         case allowOnce
         case review
         case answer
+        /// One of the question's two choices; `number` starts at 1.
+        case option(number: Int, label: String)
     }
 
     struct CallControls: Equatable {
         var isMuted: Bool
-        /// Shows Stop on its own row, apart from the call buttons.
-        var showsStop: Bool
     }
 
     var compactMark: Mark
@@ -111,7 +111,7 @@ struct OpenClawActivityPresentation: Equatable {
                 // In a call the line is the action, never a plan window.
                 self.islandLines = [Line(text: state.line ?? Self.thinking, indicator: .arc, style: .current)]
                 self.lockLines = [Line(text: state.lockScreenLine ?? Self.thinking, indicator: .arc, style: .current)]
-                self.call = CallControls(isMuted: false, showsStop: state.canStopWork)
+                self.call = CallControls(isMuted: false)
             }
         case .approval:
             self.compactMark = .need
@@ -130,7 +130,10 @@ struct OpenClawActivityPresentation: Equatable {
             let text = state.line ?? String(localized: "Question for you")
             self.islandLines = [Line(text: text, indicator: .need, style: .current)]
             self.lockLines = self.islandLines
-            self.actions = [.answer]
+            let options = state.questionID == nil ? [] : state.questionOptions ?? []
+            self.actions = options.count == 2
+                ? options.enumerated().map { .option(number: $0.offset + 1, label: $0.element) }
+                : [.answer]
         case .finished:
             self.compactMark = .finished
             self.minimalTone = .green
@@ -163,7 +166,7 @@ struct OpenClawActivityPresentation: Equatable {
             let line = Line(text: text, indicator: muted ? .muted : .wave, style: muted ? .secondary : .current)
             self.islandLines = [line]
             self.lockLines = [line]
-            self.call = CallControls(isMuted: muted, showsStop: false)
+            self.call = CallControls(isMuted: muted)
         }
     }
 

@@ -68,8 +68,10 @@ struct OpenClawActivityAttributes: ActivityAttributes {
         var avatarFile: String?
         /// Voice chat is on. The activity shows Mute and End call.
         var inCall: Bool
-        /// In voice chat, a step is running that Stop can cancel.
-        var canStopWork: Bool
+        /// The open question's card, so a choice can answer it.
+        var questionID: String?
+        /// The question's two choices. Empty offers Answer, which opens the session.
+        var questionOptions: [String]?
         /// Recent audio levels, oldest first, quantized from 0...1.
         var voiceSamples: [UInt8]?
         /// Changes when the step changes, so the list moves up one line.
@@ -91,7 +93,8 @@ struct OpenClawActivityAttributes: ActivityAttributes {
             badge: String? = nil,
             avatarFile: String? = nil,
             inCall: Bool = false,
-            canStopWork: Bool = false,
+            questionID: String? = nil,
+            questionOptions: [String]? = nil,
             voiceSamples: [UInt8]? = nil,
             stepID: Int = 0)
         {
@@ -110,14 +113,16 @@ struct OpenClawActivityAttributes: ActivityAttributes {
             self.badge = badge
             self.avatarFile = avatarFile
             self.inCall = inCall
-            self.canStopWork = canStopWork
+            self.questionID = questionID
+            self.questionOptions = questionOptions
             self.voiceSamples = voiceSamples
             self.stepID = stepID
         }
 
         private enum CodingKeys: String, CodingKey {
             case phase, caption, line, lockLine, previousLine, previousLockLine, nextLine, command
-            case approvalID, allowedDecisions, reply, updatedAt, badge, avatarFile, inCall, canStopWork
+            case approvalID, allowedDecisions, reply, updatedAt, badge, avatarFile, inCall
+            case questionID, questionOptions
             case voiceSamples, stepID
         }
 
@@ -156,7 +161,8 @@ struct OpenClawActivityAttributes: ActivityAttributes {
                 badge: container.decodeIfPresent(String.self, forKey: .badge),
                 avatarFile: container.decodeIfPresent(String.self, forKey: .avatarFile),
                 inCall: container.decodeIfPresent(Bool.self, forKey: .inCall) ?? false,
-                canStopWork: container.decodeIfPresent(Bool.self, forKey: .canStopWork) ?? false,
+                questionID: container.decodeIfPresent(String.self, forKey: .questionID),
+                questionOptions: container.decodeIfPresent([String].self, forKey: .questionOptions),
                 voiceSamples: container.decodeIfPresent([UInt8].self, forKey: .voiceSamples),
                 stepID: container.decodeIfPresent(Int.self, forKey: .stepID) ?? 0)
         }

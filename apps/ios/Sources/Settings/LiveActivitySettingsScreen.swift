@@ -166,6 +166,7 @@ struct LiveActivityFeaturePreview: View {
             self.wallpaper
             self.statusBar
             self.clock
+                .opacity(self.expanded ? 0 : 1)
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
                 self.lockCard(presentation)
@@ -219,12 +220,11 @@ struct LiveActivityFeaturePreview: View {
         .padding(.top, 64)
     }
 
-    private var controls: OpenClawActivityControls<AnyView, AnyView, AnyView, AnyView> {
+    private var controls: OpenClawActivityControls<AnyView, AnyView, AnyView> {
         OpenClawActivityControls(
             action: { AnyView(OpenClawActivityButtonLabel(title: $0.title, primary: $0.isPrimary)) },
             mute: { AnyView(OpenClawActivityRoundButtonLabel(kind: .mute(on: $0), size: $1)) },
-            endCall: { AnyView(OpenClawActivityRoundButtonLabel(kind: .endCall, size: $0)) },
-            stop: { AnyView(OpenClawActivityStopLabel()) })
+            endCall: { AnyView(OpenClawActivityRoundButtonLabel(kind: .endCall, size: $0)) })
     }
 
     private func island(_ presentation: OpenClawActivityPresentation) -> some View {

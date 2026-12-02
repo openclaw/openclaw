@@ -138,13 +138,33 @@ struct LiveActivityStateMapperTests {
         #expect(presentation.islandLines.map(\.text) == ["Command needs approval"])
     }
 
-    @Test func `a question asks for an answer in the session`() throws {
-        let state = try #require(Self.state(Self.turn(active: false, question: "Which branch should I start from?")))
+    @Test func `an open question asks for an answer in the session`() throws {
+        let state = try #require(Self.state(Self.turn(active: false, question: "Which of the 4 failing tests matter?")))
         let presentation = OpenClawActivityPresentation(state: state)
 
         #expect(state.phase == .question)
         #expect(presentation.actions == [.answer])
-        #expect(presentation.lockLines.map(\.text) == ["Which branch should I start from?"])
+        #expect(presentation.lockLines.map(\.text) == ["Which of the 4 failing tests matter?"])
+    }
+
+    @Test func `a question with two choices offers them as buttons`() throws {
+        var turn = Self.turn(active: false, question: "Which branch should I start from?")
+        turn.questionID = "q-1"
+        turn.questionOptions = ["release/2.4", "main"]
+        let state = try #require(Self.state(turn))
+        let presentation = OpenClawActivityPresentation(state: state)
+
+        #expect(state.questionID == "q-1")
+        #expect(presentation.actions == [
+            .option(number: 1, label: "release/2.4"),
+            .option(number: 2, label: "main"),
+        ])
+        #expect(presentation.actions.allSatisfy { !$0.isPrimary })
+
+        // Without the card to answer, the choices cannot be sent: Answer opens the session.
+        var orphan = state
+        orphan.questionID = nil
+        #expect(OpenClawActivityPresentation(state: orphan).actions == [.answer])
     }
 
     @Test func `offline work does not look active`() throws {
@@ -175,7 +195,7 @@ struct LiveActivityStateMapperTests {
         #expect(listening.phase == .listening)
         #expect(listening.caption == "Molty")
         #expect(presentation.compactMark == .wave)
-        #expect(presentation.call == .init(isMuted: false, showsStop: false))
+        #expect(presentation.call == .init(isMuted: false))
 
         var muted = voice
         muted.isMuted = true
@@ -188,14 +208,15 @@ struct LiveActivityStateMapperTests {
         #expect(Self.state(idle, voice: speaking)?.phase == .speaking)
     }
 
-    @Test func `work during a call shows Stop apart from the call buttons`() throws {
+    @Test func `work during a call keeps the call buttons beside the action`() throws {
         let voice = LiveActivityVoiceInput(isListening: true, isSpeaking: false, isMuted: false, samples: nil)
         let state = try #require(Self.state(Self.turn(steps: Self.tools), voice: voice))
         let presentation = OpenClawActivityPresentation(state: state)
 
         #expect(state.phase == .working)
         #expect(state.caption == "Molty")
-        #expect(presentation.call == .init(isMuted: false, showsStop: true))
+        #expect(presentation.call == .init(isMuted: false))
+        #expect(presentation.actions.isEmpty)
         #expect(presentation.islandLines.map(\.text) == ["Running pnpm test"])
         #expect(presentation.lockLines.map(\.text) == ["Running commands"])
     }

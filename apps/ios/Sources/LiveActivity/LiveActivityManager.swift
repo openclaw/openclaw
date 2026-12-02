@@ -110,12 +110,6 @@ final class LiveActivityManager {
         self.reconcile(reason: "identity")
     }
 
-    /// Stopped by you: the activity ends right away instead of showing how the turn ended.
-    func workStoppedByUser() {
-        self.tracker.dismissTerminal()
-        self.reconcile(reason: "stopped")
-    }
-
     /// The app is going away from the Gateway (background, disconnect, another Gateway). An ending
     /// stays on the Lock Screen; unfinished work says when the last update arrived.
     func endActivity(reason: String) {

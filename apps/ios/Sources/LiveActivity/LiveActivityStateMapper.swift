@@ -111,12 +111,6 @@ struct LiveActivityTurnTracker: Equatable {
         self.terminal = nil
         return true
     }
-
-    /// Stopped by you: the activity ends right away instead of showing the ending.
-    mutating func dismissTerminal() {
-        self.terminal = nil
-        self.busySessionKey = nil
-    }
 }
 
 /// Turns the app's live state into the activity's content. Pure, so every state is testable.
@@ -140,7 +134,6 @@ enum LiveActivityStateMapper {
                 // In voice chat the caption is the agent: you talk to the agent, not to a session.
                 state.caption = identity.agentName
                 state.inCall = true
-                state.canStopWork = input.turn.isActive
                 state.previousLine = nil
                 state.previousLockLine = nil
                 state.nextLine = nil
@@ -220,7 +213,9 @@ enum LiveActivityStateMapper {
                 phase: .question,
                 caption: caption,
                 line: question,
-                updatedAt: lastUpdate)
+                updatedAt: lastUpdate,
+                questionID: turn.questionOptions.isEmpty ? nil : turn.questionID,
+                questionOptions: turn.questionOptions.isEmpty ? nil : turn.questionOptions)
         }
         return self.workingState(turn, caption: caption, lastUpdate: lastUpdate)
     }
