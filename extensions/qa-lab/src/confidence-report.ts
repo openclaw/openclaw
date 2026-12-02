@@ -409,7 +409,11 @@ function evaluateTokenEfficiencySummary(
     payload.runtimeSelection !== "configured" &&
     rows.some((row) => isRecord(row) && row.usageSource === "live-usage")
   ) {
-    return { passed: false, details: "live token summary lacks configured runtime selection" };
+    return {
+      passed: false,
+      details:
+        "Live token summary lacks configured runtime selection. Collect a new summary with qa suite --token-efficiency and regenerate it with qa parity-report --runtime-axis --token-efficiency.",
+    };
   }
   if (!expectedTokenUsageSource) {
     return base;

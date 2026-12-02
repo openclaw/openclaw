@@ -347,6 +347,10 @@ describe("qa cli", () => {
     priorExitCode = process.exitCode;
     process.exitCode = 0;
     suiteArtifactsDir = await tempDirs.makeTempDir("qa-suite-runtime-");
+    vi.stubEnv(
+      "OPENCLAW_QA_LIVE_PROVIDER_CONFIG_PATH",
+      path.join(suiteArtifactsDir, "provider-config.json"),
+    );
     suiteEvidencePath = path.join(suiteArtifactsDir, "qa-evidence.json");
     suiteReportPath = path.join(suiteArtifactsDir, "qa-suite-report.md");
     suiteSummaryPath = path.join(suiteArtifactsDir, "qa-suite-summary.json");
@@ -682,6 +686,14 @@ describe("qa cli", () => {
   );
 
   it.each([
+    [
+      {
+        tokenEfficiency: true,
+        providerMode: "live-frontier",
+        alternateModel: "anthropic/claude-sonnet-4-6",
+      },
+      /cannot compare anthropic\/claude-sonnet-4-6 with Codex/,
+    ],
     [{ runtimePair: "openclaw,openclaw" }, /different runtimes/i],
     [{ runtimePair: "openclaw,,codex" }, /exactly two runtimes/i],
     [
@@ -877,6 +889,31 @@ describe("qa cli", () => {
       }
     },
   );
+
+  it("leaves a custom native-command benchmark route to the gateway", async () => {
+    await writeJson(path.join(suiteArtifactsDir, "provider-config.json"), {
+      models: {
+        providers: {
+          custom: {
+            auth: "native-command",
+            baseUrl: "https://example.test/v1",
+            models: [{ id: "qa-model" }],
+          },
+        },
+      },
+    });
+    await runSuite({
+      tokenEfficiency: true,
+      providerMode: "live-frontier",
+      primaryModel: "custom/qa-model",
+      alternateModel: "openai/gpt-5.4",
+      scenarioIds: ["channel-chat-baseline"],
+    });
+    expectFields(mockFirstObjectArg(runQaSuite), {
+      primaryModel: "custom/qa-model",
+      runtimeSelection: "configured",
+    });
+  });
 
   it("keeps benchmark lane selection on paired flow scenarios and reports exclusions", async () => {
     await runSuite({

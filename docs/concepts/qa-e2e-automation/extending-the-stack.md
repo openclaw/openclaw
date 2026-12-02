@@ -89,7 +89,9 @@ The nightly core sweep runs two independent pairs over the same scenarios and
 models. Functional parity uses `qa suite --runtime-pair openclaw,codex`. This
 gives forced Codex cells direct access to all parity tools. The efficiency
 sweep uses `qa suite --token-efficiency` and selects each runtime through its
-model configuration, including ordinary Codex tool discovery.
+model configuration, including ordinary Codex tool discovery. Choose primary and
+alternate models that both runtimes can execute. The live collector checks provider
+selection before starting either cell.
 
 Generate the efficiency report from the second suite summary with
 `qa parity-report --runtime-axis --token-efficiency`. A live pair contributes

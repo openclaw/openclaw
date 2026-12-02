@@ -401,7 +401,7 @@ describe("qa confidence report", () => {
       [{ usageSource: "live-usage" }],
       undefined,
       false,
-      "live token summary lacks configured runtime selection",
+      "Live token summary lacks configured runtime selection. Collect a new summary with qa suite --token-efficiency and regenerate it with qa parity-report --runtime-axis --token-efficiency.",
     ],
   ] as const)(
     "evaluates %s token evidence",
