@@ -36,7 +36,10 @@ import {
   captureApprovalWorkerOwner,
   registerPendingApprovalRecord,
 } from "./approval-registration.js";
-import { createApprovalRequestAuthority } from "./approval-request-authority.js";
+import {
+  bindRuntimeApprovalAuditSource,
+  createApprovalRequestAuthority,
+} from "./approval-request-authority.js";
 import { handlePendingApprovalRequestWithDelivery } from "./approval-request-delivery.js";
 import {
   bindApprovalRequesterMetadata,
@@ -203,6 +206,12 @@ export function createPluginApprovalHandlers(
         const record = manager.create(request, timeoutMs, `plugin:${randomUUID()}`);
         if (trustedAgentRuntime) {
           record.agentRuntimeDelegatedAuthority = trustedAgentRuntime.delegatedAuthority;
+          bindRuntimeApprovalAuditSource(record, trustedAgentRuntime, {
+            kind: "plugin",
+            pluginId: request.pluginId,
+            toolName: request.toolName,
+            toolCallId: request.toolCallId,
+          });
           if (request.mcpTool && request.toolCallId) {
             record.mcpToolApprovalActive = takeMcpToolApprovalBinding({
               authority: trustedAgentRuntime.delegatedAuthority,

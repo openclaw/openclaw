@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { getApprovalReviewerId } from "../infra/approval-decision-events.js";
 import { sanitizeApprovalScope } from "../infra/approval-scope.js";
 import {
   sanitizeExecApprovalDisplayText,
@@ -19,6 +20,7 @@ import {
   type NodeInvokePlacementGrantAuthorization,
 } from "./node-invoke-placement-grant.js";
 import type { NodeSession } from "./node-registry.js";
+import { bindRuntimeApprovalAuditSource } from "./server-methods/approval-request-authority.js";
 import { handlePendingApprovalRequestWithDelivery } from "./server-methods/approval-request-delivery.js";
 import { bindApprovalRequesterMetadata } from "./server-methods/approval-shared.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./server-methods/types.js";
@@ -130,7 +132,8 @@ export function createPluginNodeInvokeApprovalRuntime(params: {
         severity: input.severity ?? "warning",
         ...(allowedDecisions === undefined ? {} : { allowedDecisions }),
         toolName: sanitizeOptionalMeta(input.toolName),
-        toolCallId: normalizeOptionalString(input.toolCallId) ?? null,
+        toolCallId:
+          callerIdentity?.nodeInvokeToolCallId ?? normalizeOptionalString(input.toolCallId) ?? null,
         agentId:
           callerIdentity?.agentId ??
           scopedAuthority?.agentId ??
@@ -148,6 +151,12 @@ export function createPluginNodeInvokeApprovalRuntime(params: {
       const record = manager.create(request, timeoutMs, `plugin:${randomUUID()}`);
       if (callerIdentity) {
         record.agentRuntimeDelegatedAuthority = callerIdentity.delegatedAuthority;
+        bindRuntimeApprovalAuditSource(record, callerIdentity, {
+          kind: "plugin",
+          pluginId: params.pluginId,
+          toolName: request.toolName,
+          toolCallId: callerIdentity.nodeInvokeToolCallId,
+        });
         if (callerIdentity.executionIdentity) {
           record.executionIdentityToken = callerIdentity.executionIdentity;
         }
@@ -192,7 +201,8 @@ export function createPluginNodeInvokeApprovalRuntime(params: {
       ) {
         return { id: record.id, decision: null };
       }
-      return { id: record.id, decision };
+      const reviewerId = decision ? getApprovalReviewerId(record) : undefined;
+      return { id: record.id, decision, ...(reviewerId ? { reviewerId } : {}) };
     },
   };
 }
