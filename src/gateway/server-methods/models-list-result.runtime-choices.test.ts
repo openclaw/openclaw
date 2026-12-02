@@ -2,7 +2,6 @@ import { Value } from "typebox/value";
 import { expect, it, vi } from "vitest";
 import { ModelChoiceSchema } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
-import type { AgentHarnessV2 } from "../../agents/harness/types.js";
 import { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import { buildConfiguredModelCatalog } from "../../agents/model-selection-shared.js";
@@ -15,11 +14,11 @@ import {
 import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
-import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { WITHOUT_OPENAI_ENV_AUTH } from "../test-helpers.env.js";
 import { prepareModelsListResult } from "./models-list-result.js";
 import {
   modelAuthStore,
+  registryFor,
   withModelsListState,
 } from "./models-list-result.openai-routes.test-support.js";
 
@@ -68,18 +67,6 @@ function projectorFor(
     ),
     ...extra,
   });
-}
-function registryFor(id: string, overrides: Partial<AgentHarnessV2> = {}) {
-  const harness: AgentHarnessV2 = {
-    id,
-    label: "Native fixture",
-    supports: () => ({ supported: true }),
-    runAttempt: vi.fn(),
-    ...overrides,
-  };
-  const registry = createEmptyPluginRegistry();
-  registry.agentHarnesses.push({ pluginId: harness.id, source: "test", harness });
-  return registry;
 }
 function expectUnavailable(choice: unknown, selectable: boolean) {
   expect(choice).toMatchObject({ available: false });

@@ -65,25 +65,17 @@ import { resolveSessionCatalogProfiles } from "./chat-metadata-session-projectio
 import { resolveModelProviderCapabilities } from "./model-provider-capabilities.js";
 import { createModelsListProviderFilter, listDecisionModels } from "./models-list-capabilities.js";
 import { readModelsListCatalog } from "./models-list-catalog.js";
-import type { BuildModelsListResultParams } from "./models-list-context.js";
+import type { BuildModelsListResultParams, PreparedModelsList } from "./models-list-context.js";
 import {
   buildPublicModelProjection,
   projectModelCatalogRefreshStatus,
   projectModelServiceTiers,
   projectProviderCatalogOutcomes,
   retainModelChoiceAccountPin,
+  type StatedRuntimeModelChoice,
 } from "./models-list-public-projection.js";
 import { resolveDefaultModelsPreview } from "./models-list-result.default-models.js";
 import { prepareModelPickerRuntimeProjection } from "./models-list-runtime-choices.js";
-
-type StatedRuntimeModelChoice = ModelChoice & {
-  agentRuntime: NonNullable<ModelChoice["agentRuntime"]>;
-};
-
-type PreparedModelsListResult = {
-  read: () => ModelsListResult;
-  isCurrent: () => boolean;
-};
 
 export async function buildModelsListResult(
   params: BuildModelsListResultParams,
@@ -102,11 +94,19 @@ export async function buildModelsListResult(
 export async function prepareModelsListResult({
   preparationAuthority,
   ...params
-}: BuildModelsListResultParams): Promise<PreparedModelsListResult> {
+}: BuildModelsListResultParams): Promise<PreparedModelsList> {
+  return prepareModelsListWithAuthority(params, [preparationAuthority]);
+}
+
+async function prepareModelsListWithAuthority(
+  params: Omit<BuildModelsListResultParams, "preparationAuthority">,
+  held: BuildModelsListResultParams["preparationAuthority"][],
+): Promise<PreparedModelsList> {
+  // The async reader environment must not retain a second copy of the request authority.
+  let authority = held.pop();
   const { source, readScope: scope } = params;
   const publicationScope = params.publicationScope ?? scope;
   const draft = scope?.draftAccountSelection;
-  let authority = preparationAuthority;
   authority ??= draft
     ? {
         withCurrent: publicationScope?.withCurrent,

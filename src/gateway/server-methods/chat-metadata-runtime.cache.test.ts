@@ -20,7 +20,11 @@ import {
   createChatMetadataOwner,
 } from "./chat-metadata-runtime.test-support.js";
 import * as modelLists from "./models-list-result.js";
-import { providerCatalogEntry } from "./models-list-result.openai-routes.test-support.js";
+import {
+  providerCatalogEntry,
+  utilityConfig,
+  utilityRegistry,
+} from "./models-list-result.openai-routes.test-support.js";
 
 test("rejects a retired owner instead of retrying compact metadata indefinitely", async () => {
   const config = { agents: { entries: { main: {} } } };
@@ -93,38 +97,9 @@ test("reads shared auth once per fleet check and observes the next mutation", as
 
 test("omits a disabled utility runtime in a second session while its preview rebuilds", async () => {
   await withOpenClawTestState({ layout: "state-only", prefix: "model-list-utility-" }, async () => {
-    const config: OpenClawConfig = {
-      agents: {
-        entries: { main: {} },
-        defaults: {
-          model: "custom/small",
-          utilityModel: "custom/small",
-          models: { "custom/small": { agentRuntime: { id: "utility-runtime" } } },
-        },
-      },
-      models: {
-        providers: {
-          custom: {
-            api: "openai-completions",
-            baseUrl: "https://custom.example/v1",
-            apiKey: "synthetic-key",
-            models: [],
-          },
-        },
-      },
-    };
-    const registry = createEmptyPluginRegistry();
-    registry.agentHarnesses.push({
-      pluginId: "utility-runtime",
-      source: "runtime",
-      harness: {
-        id: "utility-runtime",
-        label: "Prepared Runtime",
-        supports: () => ({ supported: true }),
-        runAttempt: vi.fn(),
-        runIsolatedCompletionV2: vi.fn(),
-      },
-    });
+    const config = utilityConfig("custom", "small", "utility-runtime");
+    config.agents = { ...config.agents, entries: { main: {} } };
+    const registry = utilityRegistry("Prepared Runtime");
     setRuntimeConfigSnapshot(config);
     const harness = createChatMetadataHarness(config, { useDefaultProjection: true });
     const retirement = new AbortController();
