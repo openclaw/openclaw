@@ -187,7 +187,7 @@ it.each(["creation", "fork"] as const)(
       const original = openDatabase("original");
       const successor = openDatabase("successor");
       // mock-isolation: This physical-store fixture supplies the native backend's fork capability.
-      using _forkSupport =
+      using _ =
         operation === "fork"
           ? vi
               .spyOn(cliBackends, "cliBackendSupportsSessionFork")
