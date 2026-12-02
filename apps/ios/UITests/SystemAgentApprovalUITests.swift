@@ -72,7 +72,10 @@ extension OpenClawSnapshotUITests {
     func testSystemApprovalFromSettings() async throws {
         guard let fixture = ProcessInfo.processInfo.environment["OPENCLAW_IOS_ATTENTION_FIXTURE_URL"]
             .flatMap(URL.init(string:)) else { throw XCTSkip("Requires the isolated sidebar attention test Gateway") }
-        let app = try self.startPairedLiveGatewayApp(initialTab: "chat", initialDestination: "chat", appearance: "light")
+        let app = try self.startPairedLiveGatewayApp(
+            initialTab: "chat",
+            initialDestination: "chat",
+            appearance: "light")
         XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 45))
         app.buttons["Go to Chat"].tap()
         try self.selectSidebarDestination("Settings")
@@ -80,13 +83,17 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(approvals.waitForExistence(timeout: 8))
         approvals.tap()
         try await self.changeApprovalFixture(fixture, path: "approvals/system")
-        let item = app.buttons.matching(NSPredicate(format: "label == %@ AND value == %@", "Review approval", "Review workspace changes")).firstMatch
+        let item = app.buttons.matching(NSPredicate(
+            format: "label == %@ AND value == %@",
+            "Review approval",
+            "Review workspace changes")).firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 15))
         item.tap()
         let review = app.buttons["approval-system-review"]
         XCTAssertTrue(review.waitForExistence(timeout: 5))
         review.tap()
-        XCTAssertTrue(app.staticTexts["Check the proposed workspace update before proceeding."].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Check the proposed workspace update before proceeding."].firstMatch
+            .waitForExistence(timeout: 5))
         XCTAssertFalse(app.webViews.firstMatch.exists)
         self.attachScreenshot(named: "system-approval-from-settings-light")
         app.buttons["Deny"].tap()

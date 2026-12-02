@@ -70,7 +70,7 @@ struct SystemApprovalDetail: View {
             .accessibilityIdentifier("approval-system-status")
     }
 
-    private func layout<Footer: View>(showsDetails: Bool, @ViewBuilder footer: () -> Footer) -> some View {
+    private func layout(showsDetails: Bool, @ViewBuilder footer: () -> some View) -> some View {
         let footer = footer()
         return ScrollView {
             VStack(spacing: 12) {
