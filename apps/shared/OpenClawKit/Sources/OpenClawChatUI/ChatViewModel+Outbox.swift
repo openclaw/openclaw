@@ -794,25 +794,24 @@ extension OpenClawChatViewModel {
         }
     }
 
-    /// Canonical history is the durable acceptance boundary. Any matching
-    /// outbox row—including a delivery-unconfirmed row—is now safe to remove
-    /// without replaying the user turn.
-    func confirmOutboxCommands(in messages: [OpenClawChatMessage]) {
+    /// A canonical message keeps its bubble. An explicitly cancelled input loses its bubble.
+    /// An absent key proves neither outcome.
+    func confirmOutboxCommands(in messages: [OpenClawChatMessage], cancelledRunIDs: Set<String> = []) {
         self.observeCanonicalOutboxMessageKeys(in: messages)
         Task { [weak self] in
-            await self?.confirmOutboxCommandsNow(in: messages)
+            await self?.confirmOutboxCommandsNow(in: messages, cancelledRunIDs: cancelledRunIDs)
         }
     }
 
-    func confirmOutboxCommandsNow(in messages: [OpenClawChatMessage]) async {
+    func confirmOutboxCommandsNow(in messages: [OpenClawChatMessage], cancelledRunIDs: Set<String> = []) async {
         self.observeCanonicalOutboxMessageKeys(in: messages)
         guard let outbox else { return }
         let confirmedKeys = Set(messages.compactMap { ChatPayloadDecoding.trimmedNonEmptyString($0.idempotencyKey) })
-        guard !confirmedKeys.isEmpty else { return }
+        guard !confirmedKeys.isEmpty || !cancelledRunIDs.isEmpty else { return }
         let commands = await outbox.loadCommands().filter { command in
             // Command UUIDs are gateway-global. Match the durable identity,
             // not a presentation alias (`main` vs `agent:<id>:main`).
-            confirmedKeys.contains(Self.outboxUserIdempotencyKey(command.id))
+            confirmedKeys.contains(Self.outboxUserIdempotencyKey(command.id)) || cancelledRunIDs.contains(command.id)
         }
         for command in commands {
             if let canonicalMessage = messages.first(where: {
@@ -820,6 +819,9 @@ extension OpenClawChatViewModel {
                     Self.outboxUserIdempotencyKey(command.id)
             }) {
                 await self.persistCanonicalOutboxEvidence(canonicalMessage, for: command)
+            } else if !self.canonicalOutboxMessageKeys.contains(Self.outboxUserIdempotencyKey(command.id)) {
+                _ = await outbox.confirmCancellation(id: command.id, attemptVersion: command.attemptVersion)
+                continue
             }
             let result = await outbox.confirmCommand(id: command.id, attemptVersion: command.attemptVersion)
             if result == .updated || result == .confirmed {
@@ -1113,17 +1115,16 @@ extension OpenClawChatViewModel {
             self.applyTransportHealth(false)
             return
         }
-        var confirmationTargets: Set<OutboxDeliveryTarget> = []
+        var confirmationTargets: [OutboxDeliveryTarget: Set<String>] = [:]
         flushLoop: while self.healthOK {
             let presentationGeneration = self.outboxPresentationGeneration
             let commands = await outbox.loadCommands()
             if presentationGeneration != self.outboxPresentationGeneration {
                 continue
             }
-            confirmationTargets.formUnion(
-                commands.lazy
-                    .filter(Self.needsOutboxDeliveryReconciliation)
-                    .map(Self.deliveryTarget))
+            for command in commands where Self.needsOutboxDeliveryReconciliation(command) {
+                confirmationTargets[Self.deliveryTarget(for: command), default: []].insert(command.id)
+            }
             let visibleSession = self.currentSessionSnapshot()
             self.presentOutboxCommands(commands.filter { self.commandMatchesTarget($0, session: visibleSession) })
             guard let next = await outbox.claimNextCommand() else { break }
@@ -1156,20 +1157,16 @@ extension OpenClawChatViewModel {
             case .continueFlush:
                 continue
             case let .continueAndReconcile(target):
-                confirmationTargets.insert(target)
+                confirmationTargets[target, default: []].insert(next.id)
                 continue
             case .stop:
                 break flushLoop
             case let .stopAndReconcile(target):
-                confirmationTargets.insert(target)
+                confirmationTargets[target, default: []].insert(next.id)
                 break flushLoop
             }
         }
-        if !confirmationTargets.isEmpty {
-            await self.refreshHistoriesAfterOutboxFlush(
-                targets: confirmationTargets,
-                routeLease: routeLease)
-        }
+        await self.refreshHistoriesAfterOutboxFlush(targets: confirmationTargets, routeLease: routeLease)
     }
 
     private func deliverOutboxCommand(
