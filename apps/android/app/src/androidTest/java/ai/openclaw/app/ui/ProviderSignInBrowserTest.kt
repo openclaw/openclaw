@@ -1,12 +1,12 @@
 package ai.openclaw.app.ui
 
-import ai.openclaw.app.MainActivity
 import ai.openclaw.app.ProviderAuthController
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.content.Intent
 import android.content.IntentFilter
 import android.view.inspector.WindowInspector
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.semantics.SemanticsActions
@@ -68,7 +68,7 @@ class ProviderSignInBrowserTest {
         connection.disconnect()
       }
     }
-    ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+    ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
       scenario.onActivity { activity ->
         val controller = ProviderAuthController(activity.lifecycleScope, lease, "fixture", Json) {}
         activity.setContent { ClawDesignTheme { ProviderSignInDialog(controller) {} } }
