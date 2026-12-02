@@ -211,8 +211,8 @@ export function prepareCompactionPlan(
       throw new Error("Prepared compaction lost its retained boundary");
     }
     const candidates = entries.map((entry, seq) => {
-      if (entry.placementResultIds === "invalid") {
-        throw new Error("Invalid background result placement marker");
+      if (entry.placementResultIds && "invalid" in entry.placementResultIds) {
+        throw new Error(entry.placementResultIds.invalid);
       }
       return {
         seq,
