@@ -1,7 +1,12 @@
+import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  createCommandFixture,
+  type CommandFixture,
+} from "../../../test/helpers/command-fixture.js";
 import { createQaEvidenceInvocation } from "./evidence-invocation.js";
 import {
   getEffectiveQaEvidenceEntries,
@@ -249,10 +254,16 @@ describe("producer coverage claims", () => {
 });
 
 describe.skipIf(process.platform === "win32")("onboarding assertion attribution", () => {
-  it("fulfills only the passing boundary through producer, importer and persisted scorecard", async () => {
+  it("fulfills only the passing boundary through producer, importer and persisted scorecard", (context) => {
+    const command = createCommandFixture(context, "tree");
+    context.onTestFinished(() => command.lifetime.cleanup());
+    return command.lifetime.run(() => checkAttribution(command));
+  }, 60_000);
+
+  async function checkAttribution(command: CommandFixture) {
     const evidenceMode = "full";
     const repoRoot = process.cwd();
-    const tempRoot = await harness.makeTempDir("qa-onboarding-attribution-");
+    const tempRoot = command.createTempDir("qa-onboarding-attribution-");
     const outputDir = path.join(tempRoot, "evidence");
     const binDir = path.join(tempRoot, "bin");
     await fs.mkdir(binDir);
@@ -316,6 +327,14 @@ describe.skipIf(process.platform === "win32")("onboarding assertion attribution"
       ...QA_TEST_RUNNER_DEFAULTS,
       evidenceMode,
       scenarios: [scenario],
+      runCommand: async ({ command: bin, args, cwd, env }) => {
+        const { error, status, signal, stdout, stderr } = await command.run(bin, args, {
+          cwd,
+          env,
+        });
+        assert.ifError(error);
+        return { exitCode: status ?? 1, signal, stdout, stderr };
+      },
       env: { PATH: `${binDir}${path.delimiter}${process.env.PATH}` },
     });
     expect(result.results[0]).toMatchObject({
@@ -381,5 +400,5 @@ describe.skipIf(process.platform === "win32")("onboarding assertion attribution"
     expect(written.entries).toEqual(result.evidence.entries);
     expect(written.evidenceMode).toBe(evidenceMode);
     expect(written.profilePlan).toEqual(profilePlan);
-  }, 60_000);
+  }
 });
