@@ -44,6 +44,34 @@ describe("YAML", () => {
     expect(parseYaml(set("name: old", "name", "new\n\n").raw).doc.get("name")).toBe("new\n\n");
     expect(set("count: 5\n", "count", "42").raw).toContain("count: 42");
   });
+
+  it("changes only the selected value's bytes in a hand-formatted file", () => {
+    const description = "word ".repeat(25).trim();
+    const raw = [
+      `description: ${description}`,
+      "jobs:",
+      "    build:",
+      "        steps:",
+      "        - run: make # build",
+      "        - run: test",
+      "",
+      "",
+      "tags: [ci, nightly]",
+      "notes: >",
+      "  first line",
+      "  second line",
+      "",
+    ].join("\n");
+    expect(set(raw, "jobs/build.steps.1.run", "make check").raw).toBe(
+      raw.replace("- run: test", "- run: make check"),
+    );
+  });
+
+  it("falls back to a full rendering when the selected value cannot be spliced", () => {
+    const value = "word ".repeat(25).trim();
+    const result = set("outer:\n    key: short\n    next: 1\n", "outer/key", value);
+    expect(parseYaml(result.raw).doc.toJS()).toEqual({ outer: { key: value, next: 1 } });
+  });
   it.each([
     [LOBSTER, "missing", "unresolved"],
     [MALFORMED, "key", "parse-error"],
