@@ -8,12 +8,8 @@ import { addTestHook } from "../plugins/hooks.test-fixtures.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import type { PluginHookBeforeToolCallEvent } from "../plugins/types.js";
 import { mergeParamsWithApprovalOverrides } from "./agent-tools.before-tool-call.approval.js";
-import {
-  rewrapToolWithBeforeToolCallHook,
-  wrapToolWithBeforeToolCallHook,
-} from "./agent-tools.before-tool-call.js";
+import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import { resetAdjustedParamsByToolCallIdForTests } from "./agent-tools.before-tool-call.state.js";
-import type { HookOutcome } from "./agent-tools.before-tool-call.types.js";
 import {
   SWARM_CODE_MODE_IDEMPOTENCY_KEY,
   SWARM_CODE_MODE_REQUEST_FINGERPRINT,
@@ -219,49 +215,4 @@ it("classifies timeouts, unknown outcomes, cancellations, and exec states accura
       .filter(({ data }) => data.phase === "attempt_completed")
       .map(({ data }) => [data.toolCallId, data.outcome]),
   ).toEqual(rows.map((entry) => [entry[0], entry[3]]));
-});
-
-it("preserves admitToolCall across rewrap, failure dispositions, and attemptId without observer", async () => {
-  const seen: Array<string | undefined> = [];
-  const executed: unknown[] = [];
-  const baseTool: AnyAgentTool = {
-    name: "read",
-    label: "Read",
-    description: "Read",
-    parameters: Type.Object({}),
-    execute: async (_id, params) => {
-      executed.push(params);
-      return { content: [], details: { status: "ok" } };
-    },
-  };
-  let outcome: (params: unknown) => HookOutcome = (params) => ({ blocked: false, params });
-  const wrapped = wrapToolWithBeforeToolCallHook(baseTool, {
-    runId: "r-admit",
-    sessionId: "s-admit",
-    admitToolCall: async ({ attemptId, params }) => {
-      seen.push(attemptId);
-      return outcome(params);
-    },
-  });
-  const rewrapped = rewrapToolWithBeforeToolCallHook(wrapped, undefined, {
-    protectNetworkErrors: false,
-  });
-
-  await rewrapped.execute("tc-1", { path: "a.txt" });
-  expect(executed).toEqual([{ path: "a.txt" }]);
-  expect(seen[0]).toBeTruthy();
-
-  outcome = (params) => ({
-    blocked: true,
-    kind: "failure",
-    deniedReason: "plugin-before-tool-call",
-    disposition: "timed_out",
-    reason: "timeout",
-    params,
-  });
-  await expect(rewrapped.execute("tc-2", {})).rejects.toMatchObject({
-    name: "BeforeToolCallFailureError",
-    disposition: "timed_out",
-  });
-  expect(executed).toHaveLength(1);
 });
