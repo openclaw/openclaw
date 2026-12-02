@@ -55,10 +55,7 @@ enum AppKitTestSupport {
         try #require(CGWarpMouseCursorPosition(position) == .success)
     }
 
-    static func accessibilityElements(
-        in root: AnyObject,
-        diagnosticContext: String? = nil) async throws -> [AnyObject]
-    {
+    static func primeAccessibility(in root: AnyObject, diagnosticContext: String? = nil) throws {
         let before = diagnosticContext.map { _ in self.accessibilityDiagnosticState(in: root) }
         // Prime SwiftUI's virtual children with a real same-process AXRole request. Keep it on
         // the main actor so AppKit's main-thread queries can't overwrite its AX error mid-read.
@@ -70,6 +67,13 @@ enum AppKitTestSupport {
             Comment(rawValue: "\($0) before=[\(before ?? "")] after=[\(after ?? "")]")
         })
         try #require(role as? String == kAXApplicationRole as String)
+    }
+
+    static func accessibilityElements(
+        in root: AnyObject,
+        diagnosticContext: String? = nil) async throws -> [AnyObject]
+    {
+        try self.primeAccessibility(in: root, diagnosticContext: diagnosticContext)
         var elements: [AnyObject] = []
         var visited = Set<ObjectIdentifier>()
         func visit(_ element: AnyObject) {
