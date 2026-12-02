@@ -182,6 +182,12 @@ export function hasUiE2eAffectingChange(
   ) {
     return true;
   }
+  // Native Swift sources do not enter the browser graph; shared data and mixed changes still do.
+  if (
+    changedPaths.every((file) => getChangedPathFacts(file).isNativeOnly && file.endsWith(".swift"))
+  ) {
+    return false;
+  }
   const relevantPaths = changedPaths.filter(
     (file) =>
       !isDocumentationPath(file) &&

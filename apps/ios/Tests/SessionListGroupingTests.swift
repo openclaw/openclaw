@@ -11,9 +11,11 @@ struct SessionListGroupingTests {
         unread: Bool = false,
         running: Bool = false,
         status: String? = nil,
-        category: String? = nil) -> OpenClawChatSessionEntry
+        category: String? = nil,
+        parent: String? = nil) -> OpenClawChatSessionEntry
     {
         var entry = OpenClawChatSessionEntry(key: key, updatedAt: time, label: key)
+        entry.parentSessionKey = parent
         entry.pinned = pinned
         entry.unread = unread
         entry.hasActiveRun = running
@@ -28,7 +30,10 @@ struct SessionListGroupingTests {
             case let .group(group): group.rawValue
             case let .category(name): "#\(name)"
             }
-            return "\(name): \(section.sessions.map(\.key).joined(separator: ","))"
+            let rows = SessionFamilyRows.rows(section.nodes, collapsed: []).map { row in
+                String(repeating: ">", count: row.depth) + row.id
+            }
+            return "\(name): \(rows.joined(separator: ","))"
         }
     }
 
@@ -154,5 +159,73 @@ struct SessionListGroupingTests {
         #expect(Self.layout(sections) == ["working: c,a", "recent: b"])
         let lifted = SessionListGrouping.sections(after, knownCategories: [], needsApproval: { _ in false })
         #expect(Self.layout(lifted) == ["working: c", "recent: a,b"])
+    }
+
+    @Test func `a child without its own group sits under its parent, in the parent's group`() {
+        let sessions = [
+            Self.session("parent", at: 1, category: "Research"),
+            Self.session("child", at: 9, parent: "parent"),
+            Self.session("own-group", at: 8, category: "Delivery", parent: "parent"),
+            Self.session("other", at: 5),
+        ]
+        let sections = SessionListGrouping.sections(sessions, knownCategories: [], needsApproval: { _ in false })
+        #expect(Self.layout(sections) == [
+            "#Delivery: own-group",
+            "#Research: parent,>child",
+            "recent: other",
+        ])
+    }
+
+    @Test func `a child that needs you or is working brings its family along`() {
+        let sessions = [
+            Self.session("waiting-parent", at: 1),
+            Self.session("approval-child", at: 2, parent: "waiting-parent"),
+            Self.session("busy-parent", at: 3, category: "Work"),
+            Self.session("busy-child", at: 4, running: true, parent: "busy-parent"),
+        ]
+        let sections = SessionListGrouping.sections(
+            sessions,
+            knownCategories: ["Work"],
+            needsApproval: { $0.key == "approval-child" })
+        #expect(Self.layout(sections) == [
+            "needsYou: waiting-parent,>approval-child",
+            "working: busy-parent,>busy-child",
+            "#Work: ",
+        ])
+        let request = OpenClawChatAttentionRequest(
+            id: "a",
+            kind: .approval,
+            sessionKey: "approval-child",
+            agentID: "main",
+            createdAtMs: 0,
+            expiresAtMs: 1,
+            preview: "")
+        #expect(!SessionListGrouping.hasApprovalOutsideNeedsYou([request], sections: sections) {
+            $0.sessionKey == $1.key
+        })
+    }
+
+    @Test func `children of Home stay top level on the Sessions page`() {
+        let sessions = [
+            Self.session("agent:main:main", at: 1),
+            Self.session("agent:main:dashboard:a", at: 2, parent: "agent:main:main"),
+        ]
+        let sections = SessionListGrouping.sections(
+            sessions,
+            knownCategories: [],
+            needsApproval: { _ in false },
+            homeKeys: ["agent:main:main"])
+        #expect(Self.layout(sections) == ["recent: agent:main:dashboard:a,agent:main:main"])
+    }
+
+    @Test func `a held family keeps its place while a finger is on the list`() {
+        let before = [Self.session("p", at: 1), Self.session("c", at: 2, parent: "p")]
+        let held = CommandSessionsScreen.placements(SessionListGrouping.sections(
+            before, knownCategories: [], needsApproval: { _ in false }))
+        #expect(held == ["p": .group(.recent)])
+        let after = [Self.session("p", at: 1), Self.session("c", at: 3, running: true, parent: "p")]
+        let sections = SessionListGrouping.sections(
+            after, knownCategories: [], needsApproval: { _ in false }, held: held)
+        #expect(Self.layout(sections) == ["recent: p,>c"])
     }
 }

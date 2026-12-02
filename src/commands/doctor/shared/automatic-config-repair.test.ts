@@ -88,6 +88,37 @@ const pending = {
 };
 
 describe("automatic config repair", () => {
+  it("doctor --fix preserves an unstamped config's implicit primary without prior state", async () => {
+    await withOpenClawTestState({ label: "doctor-unstamped-primary" }, async (state) => {
+      await state.writeConfig(
+        idleConfig({
+          plugins: { enabled: false },
+          models: {
+            providers: {
+              "local-fixture": {
+                baseUrl: "http://127.0.0.1:9/v1",
+                api: "openai-completions",
+                models: [
+                  { id: "local", name: "Local fixture", contextWindow: 8192, maxTokens: 1024 },
+                ],
+              },
+            },
+          },
+        }),
+      );
+      expect(
+        await fs.stat(state.statePath("state", "openclaw.sqlite")).catch(() => null),
+      ).toBeNull();
+      const snapshot = await readFixture(state.configPath);
+      const plan = await requireRepair(snapshot);
+      await commitAutomaticConfigRepair(plan, snapshot);
+      expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toHaveProperty(
+        "agents.defaults.model.primary",
+        "local-fixture/local",
+      );
+    });
+  });
+
   it("preserves a resolved legacy channel owner in the same repair as the explicit roster", async () => {
     const coreSourceRoot = fileURLToPath(new URL("../../../", import.meta.url));
     const loadModule = pluginModuleLoader.getCachedPluginModuleLoader;

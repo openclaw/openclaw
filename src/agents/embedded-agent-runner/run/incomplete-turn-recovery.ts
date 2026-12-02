@@ -3,19 +3,25 @@ import {
   hasOnlyAssistantReasoningContent,
   isReasoningOnlyLengthAssistantTurn,
 } from "@openclaw/ai/internal/shared";
+import { formatErrorMessage } from "../../../infra/errors.js";
 import { MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import { hasAcceptedSessionSpawn } from "../../accepted-session-spawn.js";
+import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
 import { isPreDispatchToolCallRejectionMessage } from "../../failover/message-patterns.js";
 import {
+  observeReplyDelivery,
   resolveReplyCompletion,
   resolveReplyExpectation,
+  type ReplyDeliveryObserver,
   type ReplyDeliveryState,
   type ReplyExpectation,
 } from "../../reply-completion.js";
 import { readToolEffectReceipt } from "../../tool-effect-receipt.js";
 import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
+import { resolveSourceReplyDelivery } from "../delivery-evidence.js";
 import { isZeroUsageEmptyStopAssistantTurn } from "../empty-assistant-turn.js";
+import { log } from "../logger.js";
 import { assessLastAssistantMessage } from "../thinking.js";
 import type { EmbeddedAgentRunResult } from "../types.js";
 import {
@@ -27,6 +33,7 @@ import {
 import {
   classifyAssistantTurn,
   countSettledTurnDeliveryPayloads,
+  hasComposedVisibleAnswerAfterSettledTools,
   hasPositiveOutputTokenUsage,
   isOllamaIncompleteTurnProvider,
   joinAssistantTexts,
@@ -76,6 +83,32 @@ type IncompleteTurnRecoveryParams = {
   timedOut: boolean;
   attempt: IncompleteTurnAttempt;
 };
+
+/** A failed model step can continue only if it still owes the source a reply. */
+export async function needsReplyAfterFailedModelStep(
+  attempt: EmbeddedRunAttemptResult & {
+    answerSegments?: readonly { messageEnd: number }[];
+    keptAnswer?: CompletedAssistantAnswer;
+  },
+  observer: ReplyDeliveryObserver | undefined,
+): Promise<boolean> {
+  if (
+    hasAttemptTerminalState(attempt) ||
+    attempt.keptAnswer !== undefined ||
+    hasComposedVisibleAnswerAfterSettledTools(attempt)
+  ) {
+    return false;
+  }
+  const delivery = await observeReplyDelivery(
+    observer,
+    (attempt.answerSegments?.at(-1)?.messageEnd ?? -1) + 1,
+    (error) =>
+      log.warn(
+        `reply delivery observation failed; retaining custody: ${formatErrorMessage(error)}`,
+      ),
+  );
+  return resolveSourceReplyDelivery(attempt, delivery) === "missing";
+}
 
 export function shouldRetrySilentErrorAssistantTurn(params: {
   attempt: Pick<

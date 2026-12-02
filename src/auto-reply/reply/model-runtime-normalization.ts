@@ -206,7 +206,15 @@ export async function prepareModelSelectionRuntime(params: {
     }
     validateRuntimeSelection = choice.validate;
     harness = choice.harness;
-    runtime = { kind: "set", runtime: choice.runtimeId };
+    runtime = {
+      kind: "set",
+      runtime: choice.runtimeId,
+      // The new provider may infer the same runtime after clearing the old pin.
+      ...(runtimeSelection.kind === "clear" ? { replace: true } : {}),
+      ...(runtimeSelection.kind === "set" && runtimeSelection.source
+        ? { source: runtimeSelection.source }
+        : {}),
+    };
   }
   const agentRuntime =
     runtime.kind === "set"

@@ -449,6 +449,9 @@ export abstract class CodexTurnProjection {
       toolAudioAsVoice: toolTelemetry.toolAudioAsVoice,
       successfulCronAdds: toolTelemetry.successfulCronAdds,
       acceptedSessionSpawns: toolTelemetry.acceptedSessionSpawns,
+      ...(toolTelemetry.latestMcpConnectAction
+        ? { latestMcpConnectAction: toolTelemetry.latestMcpConnectAction }
+        : {}),
       cloudCodeAssistFormatError: false,
       contextTokens,
       contextTokensSource,
