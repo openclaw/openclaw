@@ -20,6 +20,7 @@ import type {
 import { loadPreparedModelCatalogSnapshot } from "./prepared-model-catalog.js";
 import {
   getPreparedModelRuntimeSnapshot,
+  loadPublishedGatewayReplyDispatchRuntime,
   markPreparedModelRuntimeSnapshotsStale,
   refreshPreparedModelRuntimeSnapshots,
 } from "./prepared-model-runtime.js";
@@ -134,6 +135,14 @@ it("defers native discovery until agent catalog demand and reacquires retired ob
   const [first, concurrent] = await Promise.all([read(), read()]);
   expect(first.entries).toContainEqual(expect.objectContaining(native));
   expect(concurrent.entries).toEqual(first.entries);
+  {
+    await using leases = new AsyncDisposableStack();
+    const reply = await loadPublishedGatewayReplyDispatchRuntime({
+      agentId: "pro",
+      onRuntimeLease: (lease) => leases.use(lease),
+    });
+    expect(reply?.modelCatalog.entries).toContainEqual(expect.objectContaining(native));
+  }
   expect(loadNative).toHaveBeenCalledOnce();
   expect(loadNative.mock.calls[0]?.[0].agentDir).toBe(fixture.state.agentDir("pro"));
   await read();
