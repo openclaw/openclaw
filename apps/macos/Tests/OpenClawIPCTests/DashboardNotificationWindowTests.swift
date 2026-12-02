@@ -215,7 +215,7 @@ extension DashboardWindowOwnershipTests {
             let reopened = try #require(manager._testController())
             #expect(reopened.window === window)
             #expect(reopened.isWindowOpen)
-            try await self.waitForDashboard(reopened, path: "/chat/main/dashboard/completed")
+            try await self.waitForSessionEntry(reopened, path: "/chat/main/dashboard/completed")
         }
     }
 
