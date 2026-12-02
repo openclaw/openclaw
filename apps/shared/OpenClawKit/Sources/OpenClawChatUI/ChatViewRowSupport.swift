@@ -27,6 +27,8 @@ struct ChatRowPassInputs {
     let contextWindowTokens: Int?
     /// Each row looks up its own run instead of filtering every live call.
     let liveToolCalls: [String: [OpenClawChatPendingToolCall]]
+    /// Messages other people wrote in a shared chat, by row.
+    var peers: [UUID: ChatPeerPlacement] = [:]
 
     static func liveToolCallsByRun(_ calls: [OpenClawChatPendingToolCall]) -> [String: [OpenClawChatPendingToolCall]] {
         var byRun: [String: [OpenClawChatPendingToolCall]] = [:]

@@ -74,6 +74,7 @@ struct RootSearchScreen: View {
 
     struct Results {
         var pages: [RootSearchPage] = []
+        var liveSessionsByKey: [String: OpenClawChatSessionEntry] = [:]
         var sessions: [OpenClawChatSessionEntry] = []
         var archived: [OpenClawChatSessionEntry] = []
         var messages: [RootSearchMessage] = []
@@ -117,6 +118,7 @@ struct RootSearchScreen: View {
         let sessions = self.sessionsByKey
         return Results(
             pages: self.pageIDs.compactMap { pages[$0] },
+            liveSessionsByKey: sessions,
             sessions: (self.sessionKeys ?? []).compactMap { sessions[$0] },
             archived: self.model.archived.filter { sessions[$0.key]?.isArchived != false },
             messages: self.model.messages,
@@ -297,7 +299,7 @@ struct RootSearchScreen: View {
                 .allSectionLimit
             self.sectionHeader(String(localized: "Archived"), more: moreMessages ? .messages : nil)
             ForEach(archived) { self.sessionRow($0, query: query, quiet: true) }
-            ForEach(archivedMessages) { self.messageRow($0, query: query) }
+            ForEach(archivedMessages) { self.messageRow($0, liveSessions: results.liveSessionsByKey, query: query) }
         }
     }
 
@@ -356,13 +358,19 @@ struct RootSearchScreen: View {
             .padding(.horizontal, 10)
         default:
             ForEach(results.messages.prefix(limit ?? results.messages.count)) { message in
-                if limit == nil || !message.session.isArchived { self.messageRow(message, query: query) }
+                if limit == nil || !message.session.isArchived {
+                    self.messageRow(message, liveSessions: results.liveSessionsByKey, query: query)
+                }
             }
         }
     }
 
-    private func messageRow(_ match: RootSearchMessage, query: String) -> some View {
-        let session = self.sidebarModel.sessions.first { $0.key == match.id } ?? match.session
+    private func messageRow(
+        _ match: RootSearchMessage,
+        liveSessions: [String: OpenClawChatSessionEntry],
+        query: String) -> some View
+    {
+        let session = liveSessions[match.id] ?? match.session
         return self.resultButton(target: .session(session), title: SessionPresentation.title(session)) {
             self.messageLabel(RootSearchMessage(session: session, snippet: match.snippet), query: query)
         }

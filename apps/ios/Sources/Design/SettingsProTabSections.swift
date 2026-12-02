@@ -2,55 +2,6 @@ import OpenClawKit
 import SwiftUI
 
 extension SettingsProTab {
-    var offlineDeviceSection: some View {
-        Section {
-            self.settingsListRow(
-                icon: "iphone",
-                title: "Device Settings",
-                route: .deviceSettings)
-                .accessibilityIdentifier("settings-device-row")
-            self.settingsListRow(
-                icon: "cpu",
-                title: "ESP device setup",
-                route: .espSetup)
-                .accessibilityIdentifier("settings-esp-setup-row")
-            self.settingsListRow(
-                icon: "applewatch",
-                title: "Apple Watch",
-                route: .appleWatch)
-                .accessibilityIdentifier("settings-watch-row")
-            self.settingsListRow(
-                icon: "stethoscope",
-                title: "Diagnostics",
-                route: .diagnostics)
-            self.settingsListRow(
-                icon: "doc.text",
-                title: "Licenses",
-                route: .licenses)
-                .accessibilityIdentifier("settings-licenses-row")
-            self.settingsListRow(
-                icon: "info.circle.fill",
-                title: "About",
-                route: .about)
-        } header: {
-            SettingsSectionTitle("Device")
-        }
-    }
-
-    func settingsListRow(
-        icon: String,
-        title: LocalizedStringKey,
-        route: SettingsRoute) -> some View
-    {
-        NavigationLink(value: route) {
-            Label {
-                Text(title).font(SettingsType.label)
-            } icon: {
-                NativeSettingsRowIcon(systemName: icon)
-            }
-        }
-    }
-
     func destination(for route: SettingsRoute) -> some View {
         Group {
             if route == .deviceSettings {
@@ -112,6 +63,7 @@ extension SettingsProTab {
         Group {
             if !self.appModel.isLocalGatewayFixtureEnabled, !self.gatewayRegistry.entries.isEmpty {
                 self.pairedGatewaysCard
+                self.tailscaleIdentityCard
             }
             if !self.appModel.isOperatorGatewayConnected, !self.gatewayRegistry.entries.isEmpty {
                 Section {
@@ -586,6 +538,35 @@ extension SettingsProTab {
             }
         } header: {
             SettingsSectionTitle("Saved connections")
+        }
+    }
+
+    /// Offered for the selected Gateway when it is reached through Tailscale Serve.
+    @ViewBuilder var tailscaleIdentityCard: some View {
+        if let entry = self.gatewayRegistry.entries.first(where: {
+            GatewayStableIdentifier.matches($0.stableID, self.gatewayRegistry.activeStableID)
+        }), entry.personalTailscaleAuthentication == true ||
+            (entry.useTLS && entry.host?.lowercased().hasSuffix(".ts.net") == true)
+        {
+            Section {
+                self.settingsToggle("Sign in with my Tailscale account", isOn: Binding(
+                    get: { entry.personalTailscaleAuthentication == true },
+                    set: { enabled in
+                        guard GatewaySettingsStore.savePersonalTailscaleAuthentication(
+                            stableID: entry.stableID,
+                            enabled: enabled)
+                        else {
+                            self.gatewayActionStatusText = String(localized: "Couldn’t save the sign-in choice")
+                            return
+                        }
+                        self.refreshGatewayRegistry()
+                        Task { await self.reconnectGateway() }
+                    }))
+                    .disabled(self.connectingGateway != nil || self.isReconnectingGateway)
+            } footer: {
+                SettingsFootnote(
+                    "Chat and the Dashboard act as your Tailscale user, not the shared owner. No shared token is sent.")
+            }
         }
     }
 

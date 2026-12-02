@@ -15,6 +15,18 @@ extension OpenClawChatViewModel {
         return nil
     }
 
+    /// Drop the old account’s summary and reader data together, including reads that have not returned yet.
+    public func resetSessionPullRequests(resubscribe: Bool = false) {
+        self.pullRequestWatch.task?.cancel()
+        self.pullRequestWatch.task = nil
+        self.pullRequestWatch.key = nil
+        self.sessionPullRequests = nil
+        #if os(iOS)
+        self.pullRequestWatch.reader.invalidate()
+        #endif
+        if resubscribe, !self.isTransportDetached { self.watchSessionPullRequests() }
+    }
+
     /// Watches the current chat's PRs. One watch per key per connection; the transport says when it has no feed.
     func watchSessionPullRequests() {
         let key = self.sessionKey
@@ -133,7 +145,11 @@ struct ChatGoalActivity {
 }
 
 /// The session key this connection watches for PRs (nil until the transport confirms a watch), and the request.
+@MainActor
 struct ChatPullRequestWatch {
+    #if os(iOS)
+    let reader = ChatPRReader()
+    #endif
     var key: String?
     var task: Task<Void, Never>?
 }

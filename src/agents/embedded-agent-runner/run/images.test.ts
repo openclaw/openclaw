@@ -506,6 +506,7 @@ describe("detectAndLoadPromptImages", () => {
     expect(result).toMatchObject({
       loadedCount: 1,
       failedMediaCount: 1,
+      failedMediaReasons: ["image size limit exceeded"],
       skippedCount: 0,
       images: [],
     });

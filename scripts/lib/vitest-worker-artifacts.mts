@@ -48,57 +48,68 @@ export async function verifyVitestWorkerArtifacts(
   const completed: VitestWorkerManifest =
     manifest ??
     JSON.parse(await fs.promises.readFile(path.join(directory, "manifest.json"), "utf8"));
-  const groups = [
-    {
-      files: completed.inputs,
-      root: undefined,
-      changed: "Source changed during compiled subprocess invocation",
-    },
-    {
-      files: completed.outputs,
-      root: path.join(directory, "dist"),
-      changed: "Compiled subprocess artifact changed",
-    },
-  ];
+  await verifyVitestWorkerInputs(completed);
+  await verifyVitestWorkerOutputs(directory, completed);
+}
+
+export async function verifyVitestWorkerInputs(manifest: VitestWorkerManifest) {
+  await verifyArtifactFiles(
+    manifest.inputs,
+    undefined,
+    "Source changed during compiled subprocess invocation",
+  );
+}
+
+export async function verifyVitestWorkerOutputs(directory: string, manifest: VitestWorkerManifest) {
+  await verifyArtifactFiles(
+    manifest.outputs,
+    path.join(directory, "dist"),
+    "Compiled subprocess artifact changed",
+  );
+}
+
+async function verifyArtifactFiles(
+  files: Record<string, string>,
+  baseDir: string | undefined,
+  changed: string,
+) {
   const concurrency = 32;
-  for (const { files, root: baseDir, changed } of groups) {
-    const entries = Object.entries(files);
-    let next = 0;
-    let stopped = false;
-    // Refill each reader independently: a large or slow file must not stall its peers.
-    // Drain every started read before rejection: the owner may delete files next.
-    const settled = await Promise.allSettled(
-      Array.from({ length: Math.min(concurrency, entries.length) }, async () => {
-        try {
-          for (;;) {
-            if (stopped) {
-              return;
-            }
-            const index = next++;
-            const entry = entries[index];
-            if (!entry) {
-              return;
-            }
-            const [name, expected] = entry;
-            const filename = baseDir ? path.join(baseDir, name) : name;
-            if (hashVitestWorkerArtifact(await readArtifact(filename)) !== expected) {
-              throw new Error(`${changed}: ${name}`);
-            }
-            // Ready reads can drain as microtasks without giving signals a turn.
-            if ((index + 1) % concurrency === 0) {
-              await nextTurn();
-            }
+  const entries = Object.entries(files);
+  let next = 0;
+  let stopped = false;
+  // Refill each reader independently: a large or slow file must not stall its peers.
+  // Drain every started read before rejection: the owner may delete files next.
+  const settled = await Promise.allSettled(
+    Array.from({ length: Math.min(concurrency, entries.length) }, async () => {
+      try {
+        for (;;) {
+          if (stopped) {
+            return;
           }
-        } catch (error) {
-          stopped = true;
-          throw error;
+          const index = next++;
+          const entry = entries[index];
+          if (!entry) {
+            return;
+          }
+          const [name, expected] = entry;
+          const filename = baseDir ? path.join(baseDir, name) : name;
+          if (hashVitestWorkerArtifact(await readArtifact(filename)) !== expected) {
+            throw new Error(`${changed}: ${name}`);
+          }
+          // Ready reads can drain as microtasks without giving signals a turn.
+          if ((index + 1) % concurrency === 0) {
+            await nextTurn();
+          }
         }
-      }),
-    );
-    const failed = settled.find((result) => result.status === "rejected");
-    if (failed?.status === "rejected") {
-      throw failed.reason;
-    }
+      } catch (error) {
+        stopped = true;
+        throw error;
+      }
+    }),
+  );
+  const failed = settled.find((result) => result.status === "rejected");
+  if (failed?.status === "rejected") {
+    throw failed.reason;
   }
 }
 

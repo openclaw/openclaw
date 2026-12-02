@@ -42,10 +42,7 @@ const dispatchAction = (root: HTMLElement, detail: ChatCommentAction) =>
     new CustomEvent("openclaw-comment-action", { bubbles: true, composed: true, detail }),
   );
 
-function mountChat(
-  attachments: ChatAttachment[],
-  extra: Parameters<typeof createChatProps>[0] = {},
-) {
+function mountChat(attachments: ChatAttachment[], extra: Parameters<typeof createChatProps>[0]) {
   const container = createComposerContainer();
   document.body.append(container);
   const props = createChatProps({ attachments, ...extra });

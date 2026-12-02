@@ -392,14 +392,33 @@ extension OpenClawChatViewModel {
     }
     #endif
 
-    public var composerInlineModelLabel: String {
+    /// The model ref the chip names: the pick, or the default it stands for.
+    private var composerInlineResolvedModelID: String? {
         let selectionID = self.modelSelectionID
         let defaults = self.modelPickerDefault
-        let resolvedID: String? = if selectionID == Self.defaultModelSelectionID {
+        return if selectionID == Self.defaultModelSelectionID {
             self.normalizedModelSelectionID(defaults.model, provider: defaults.provider)
         } else {
             selectionID
         }
+    }
+
+    #if os(iOS)
+    /// The provider and model id behind the chip's name, for the mark before it. Without a catalog row the
+    /// ref itself still names its provider; a bare id names none.
+    var composerInlineModelRef: (provider: String, modelID: String)? {
+        guard let resolvedID = self.composerInlineResolvedModelID ?? self.currentSessionEntry()?.model?.trimmedNonEmpty
+        else { return nil }
+        if let choice = self.modelChoice(modelID: resolvedID, provider: nil) {
+            return (choice.provider, choice.modelID)
+        }
+        guard let slash = resolvedID.firstIndex(of: "/") else { return nil }
+        return (String(resolvedID[..<slash]), String(resolvedID[resolvedID.index(after: slash)...]))
+    }
+    #endif
+
+    public var composerInlineModelLabel: String {
+        let resolvedID = self.composerInlineResolvedModelID
         #if os(iOS)
         // Without the model list or the chat defaults, the chat's own model still names the chip.
         guard let resolvedID = resolvedID ?? self.currentSessionEntry()?.model?.trimmedNonEmpty else {
