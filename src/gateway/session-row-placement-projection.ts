@@ -190,6 +190,12 @@ export function createSessionRowPlacementProjection(
   };
   const missing = (ids: readonly string[]) =>
     reader ? [...new Set(ids)].filter((id) => !resident.has(id)) : [];
+  const invalidateResidentPlacements = () => {
+    resident.clear();
+    for (const id of registered) {
+      dirty.add(id);
+    }
+  };
   const owner = {
     getProjectionFacts: (id: string) => resident.get(id) ?? exact?.get(id),
     isPrepared: (id: string) => !reader || exact?.has(id) === true || resident.has(id),
@@ -251,19 +257,17 @@ export function createSessionRowPlacementProjection(
           dirty.add(id);
         }
       } else {
-        resident.clear();
-        for (const registeredId of registered) {
-          dirty.add(registeredId);
-        }
+        invalidateResidentPlacements();
       }
     },
     invalidateChange(change: SessionRowChange) {
-      if (
-        "all" in change &&
-        (change.scope === "worker-placements" ||
-          change.scope === "worker-environments" ||
-          change.scope === "stores")
-      ) {
+      if (!("all" in change)) {
+        return;
+      }
+      if (change.scope === "stores") {
+        // Store discovery reselects the rows. In-flight placement reads still cover matching session IDs.
+        invalidateResidentPlacements();
+      } else if (change.scope === "worker-placements" || change.scope === "worker-environments") {
         owner.invalidate();
       }
     },
