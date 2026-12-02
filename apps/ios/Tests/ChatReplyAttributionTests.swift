@@ -1,0 +1,107 @@
+import Foundation
+import OpenClawKit
+import Testing
+@testable import OpenClawChatUI
+
+@Suite("Chat reply attribution")
+struct ChatReplyAttributionTests {
+    private func message(_ json: String) throws -> OpenClawChatMessage {
+        try JSONDecoder().decode(OpenClawChatMessage.self, from: Data(json.utf8))
+    }
+
+    private func person(_ id: String, _ name: String, _ text: String, messageID: String? = nil, extra: String = "")
+        throws -> OpenClawChatMessage
+    {
+        let idField = messageID.map { #","id":"\#($0)""# } ?? ""
+        return try self.message("""
+        {"role":"user","content":"\(text)","__openclaw":{"senderIdentity":{"type":"profile","id":"\(id)"},\
+        "senderName":"\(name)"\(idField)\(extra)}}
+        """)
+    }
+
+    private func agent(_ text: String, extra: String = "") throws -> OpenClawChatMessage {
+        try self.message(#"{"role":"assistant","content":"\#(text)"\#(extra)}"#)
+    }
+
+    private func lines(_ messages: [OpenClawChatMessage]) -> [UUID: ChatReplyLine] {
+        ChatReplyAttribution.lines(in: messages.map(ChatTranscriptRow.message))
+    }
+
+    @Test
+    func `in a shared chat the agent's answer names whose message started its turn`() throws {
+        let victor = try self.person("victor", "Victor", "Ship it")
+        let reply = try self.agent("On it.")
+        let obviyus = try self.person("obviyus", "obviyus", "Why does the build fail?")
+        let answer = try self.agent("The cache key changed.")
+        let more = try self.agent("Clearing it fixes the run.")
+        let lines = self.lines([victor, reply, obviyus, answer, more])
+        #expect(lines[reply.presentationID] == ChatReplyLine(name: "Victor", targetID: victor.presentationID))
+        #expect(lines[answer.presentationID] == ChatReplyLine(name: "obviyus", targetID: obviyus.presentationID))
+        // One line per turn, over its first answer.
+        #expect(lines[more.presentationID] == nil)
+    }
+
+    @Test
+    func `a chat with one person shows no lines`() throws {
+        let first = try self.person("victor", "Victor", "Ship it")
+        let reply = try self.agent("On it.")
+        let second = try self.person("victor", "Victor", "Thanks")
+        let answer = try self.agent("Anytime.")
+        #expect(self.lines([first, reply, second, answer]).isEmpty)
+    }
+
+    @Test
+    func `the same person on two devices is still one person`() throws {
+        let phone = try self.person("victor", "Victor", "Ship it", extra: #","senderId":"device-phone""#)
+        let mac = try self.person("victor", "Victor H.", "From the Mac", extra: #","senderId":"device-mac""#)
+        let answer = try self.agent("On it.")
+        #expect(self.lines([phone, mac, answer]).isEmpty)
+    }
+
+    @Test
+    func `an agent identity is not a person`() throws {
+        let victor = try self.person("victor", "Victor", "Ship it")
+        let forwarded = try self.message("""
+        {"role":"user","content":"Nightly digest","__openclaw":{"senderIdentity":{"type":"agent","id":"cron"},\
+        "senderName":"Cron"}}
+        """)
+        let answer = try self.agent("Noted.")
+        #expect(self.lines([victor, forwarded, answer]).isEmpty)
+    }
+
+    @Test
+    func `an explicit reply names its original and links to it while it is loaded`() throws {
+        let original = try self.person("obviyus", "obviyus", "Check the cache key", messageID: "m-1")
+        let answer = try self.person(
+            "victor", "Victor", "Done",
+            extra: #","replyToId":"m-1","replyToPreview":{"text":"Check the cache key","senderLabel":"obviyus"}"#)
+        let lines = self.lines([original, answer])
+        #expect(lines[answer.presentationID] == ChatReplyLine(name: "obviyus", targetID: original.presentationID))
+    }
+
+    @Test
+    func `an explicit reply to an unloaded original keeps the recorded name without a link`() throws {
+        let reply = try self.person(
+            "victor", "Victor", "Done",
+            extra: #","replyToId":"gone","replyToPreview":{"text":"Earlier","senderLabel":"josh"}"#)
+        #expect(self.lines([reply])[reply.presentationID] == ChatReplyLine(name: "josh", targetID: nil))
+    }
+
+    @Test
+    func `an explicit reply that names nobody shows nothing`() throws {
+        let reply = try self.person("victor", "Victor", "Done", extra: #","replyToId":"gone""#)
+        #expect(self.lines([reply]).isEmpty)
+    }
+
+    @Test
+    func `the reply target survives the transcript cache`() throws {
+        let reply = try self.person(
+            "victor", "Victor", "Done",
+            extra: #","id":"m-2","replyToId":"m-1","replyToPreview":{"text":"Earlier","senderLabel":"josh"}"#)
+        let restored = try JSONDecoder().decode(
+            OpenClawChatMessage.self,
+            from: JSONEncoder().encode(#require(OpenClawChatSQLiteTranscriptCache.cacheableMessages([reply]).first)))
+        #expect(restored.sourceMetadata?.replyToId == "m-1")
+        #expect(restored.sourceMetadata?.replyToPreview?.senderLabel == "josh")
+    }
+}
