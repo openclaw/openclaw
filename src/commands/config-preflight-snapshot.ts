@@ -16,7 +16,10 @@ import { describeConfigSnapshotInputChange } from "../config/snapshot-inputs.js"
 import type { ConfigFileSnapshot } from "../config/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { validateConfigObjectWithPlugins } from "../config/validation.js";
-import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
+import {
+  installDatabaseProcessRole,
+  withEngineStoreAdmission,
+} from "../infra/database-engine/admission-scope.js";
 import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
 import {
   getDatabaseEngineSelection,
@@ -304,6 +307,12 @@ export async function readConfigSnapshotForEngineSelection(
     );
   }
   return snapshot;
+}
+
+/** Spawned helper processes skip CLI boot; select storage before their first config or state read. */
+export async function selectStandaloneProcessDatabaseEngine(): Promise<void> {
+  installDatabaseProcessRole("cli-oneshot");
+  await readConfigSnapshotForEngineSelection();
 }
 
 /** Admit the same config and state before the lease and again before persistent writes. */
