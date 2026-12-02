@@ -40,7 +40,11 @@ function setup() {
       slack: {
         enabled: true,
         groupPolicy: "open",
-        channels: { C0OPEN: { requireMention: true }, C0OWNERS: { users: [OWNER] } },
+        channels: {
+          C0OPEN: { requireMention: true },
+          C0OWNERS: { users: [OWNER] },
+          C0THREADS: { replyToMode: "all" },
+        },
       },
     },
   };
@@ -120,6 +124,20 @@ it("runs an allowed non-owner's channel tap as theirs, without owner authority",
   });
   expect(respond).not.toHaveBeenCalled();
 });
+
+it.each([
+  ["off", "C0OPEN", undefined],
+  ["all", "C0THREADS", "1699999999.000001"],
+] as const)(
+  "anchors a top-level tap where the room's %s reply mode replies",
+  async (_mode, channelId, threadTs) => {
+    const { tap } = setup();
+    await tap("U0OTHER", channelId);
+    expect(dispatched).toHaveBeenCalledOnce();
+    expect(dispatched.mock.calls[0]?.[0].message.thread_ts).toBe(threadTs);
+    expect(dispatched.mock.calls[0]?.[0].ctxPayload.MessageThreadId).toBe(threadTs);
+  },
+);
 
 it("refuses a tap from someone the channel does not admit, and tells them", async () => {
   const { tap, respond } = setup();

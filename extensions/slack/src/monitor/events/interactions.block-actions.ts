@@ -12,7 +12,7 @@ import {
   parsePluginBindingApprovalCustomId,
   resolvePluginConversationBindingApproval,
 } from "openclaw/plugin-sdk/conversation-runtime";
-import { formatErrorMessage, isApprovalNotFoundError } from "openclaw/plugin-sdk/error-runtime";
+import { isApprovalNotFoundError } from "openclaw/plugin-sdk/error-runtime";
 import { agentControlText } from "openclaw/plugin-sdk/interactive-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -48,6 +48,7 @@ import {
   captureSlackInteractionEventRoute,
   enqueueSlackInteractionEvent,
 } from "./interaction-event.js";
+import { deliverSlackAgentButtonTap } from "./interactions.agent-button.js";
 import { resolveSlackPluginApprovalSender } from "./interactions.approval-sender.js";
 import {
   buildSlackPluginInteractionData,
@@ -127,13 +128,15 @@ function removeSlackApprovalControls(blocks: unknown[]): (Block | KnownBlock)[] 
   });
 }
 
-async function authorizeSlackBlockAction(params: SlackBlockActionContext): Promise<
-  | {
-      allowed: true;
-      channelType?: "im" | "mpim" | "channel" | "group";
-    }
-  | { allowed: false }
-> {
+type SlackBlockActionAuthorization = {
+  allowed: boolean;
+  channelType?: "im" | "mpim" | "channel" | "group";
+  channelName?: string;
+};
+
+async function authorizeSlackBlockAction(
+  params: SlackBlockActionContext,
+): Promise<SlackBlockActionAuthorization> {
   const auth = await authorizeSlackSystemEventSender({
     ctx: params.ctx,
     eventScope: params.eventScope,
@@ -146,14 +149,12 @@ async function authorizeSlackBlockAction(params: SlackBlockActionContext): Promi
     expectedSenderId: params.parsed.userId,
     interactiveEvent: true,
   });
-  if (auth.allowed) {
-    return auth;
+  if (!auth.allowed) {
+    params.ctx.runtime.log?.(
+      `slack:interaction drop action=${params.parsed.actionId} user=${params.parsed.userId} channel=${params.parsed.channelId ?? "unknown"} reason=${auth.reason ?? "unauthorized"}`,
+    );
   }
-  params.ctx.runtime.log?.(
-    `slack:interaction drop action=${params.parsed.actionId} user=${params.parsed.userId} channel=${params.parsed.channelId ?? "unknown"} reason=${auth.reason ?? "unauthorized"}`,
-  );
-  await respondEphemeral(params.respond, "You are not authorized to use this control.");
-  return { allowed: false };
+  return auth;
 }
 
 async function handleSlackPluginBindingApproval(
@@ -514,6 +515,7 @@ export function registerSlackBlockActionHandler(params: {
       }
       const auth = await authorizeSlackBlockAction(actionContext);
       if (!auth.allowed) {
+        await respondEphemeral(respond, "You are not authorized to use this control.");
         return;
       }
       await resolveSlackQuestionAction({
@@ -529,46 +531,6 @@ export function registerSlackBlockActionHandler(params: {
       actionId: parsed.actionId,
       summary: parsed.actionSummary,
     });
-    const agentText = agentControlText(pluginInteractionData);
-    if (agentText !== undefined) {
-      // An agent-authored button is the tapper's reply in that conversation: Slack's
-      // message owner admits it as their typed text would be, addressed to the bot.
-      // Slack's action_ts names this tap, so a redelivered action dedupes as one message.
-      const refusedSilently = parsed.channelId
-        ? await params
-            .handleSlackMessage(
-              {
-                type: "message",
-                channel: parsed.channelId,
-                user: parsed.userId,
-                text: agentText,
-                ts: normalizeOptionalString(parsed.typedActionWithText.action_ts),
-                ...(parsed.threadTs ? { thread_ts: parsed.threadTs } : {}),
-              },
-              {
-                source: "message",
-                wasMentioned: true,
-                senderAuthentication: resolveSlackSenderAuthentication(args.context),
-                eventScope,
-                awaitDispatch: true,
-              },
-            )
-            .catch((error: unknown) => {
-              runtimeContext.runtime.error?.(
-                `slack:interaction agent button failed: ${formatErrorMessage(error)}`,
-              );
-              return undefined;
-            })
-        : undefined;
-      if (refusedSilently === undefined) {
-        await respondEphemeral(respond, "This button didn't reach the agent. Try again.");
-      } else if (refusedSilently) {
-        await respondEphemeral(respond, "You are not authorized to use this control.");
-      } else if (runtimeContext.isRuntimePolicyCurrent()) {
-        await updateSlackLegacyBlockAction(actionContext);
-      }
-      return;
-    }
     if (pluginInteractionData && isSlackReplyActionId(parsed.actionId)) {
       const handledExecApproval = await handleSlackLegacyApprovalInteraction({
         ...actionContext,
@@ -578,8 +540,32 @@ export function registerSlackBlockActionHandler(params: {
         return;
       }
     }
+    const agentText = agentControlText(pluginInteractionData);
+    const runAgentTap = async (auth: SlackBlockActionAuthorization, text: string) => {
+      const refusedSilently = await deliverSlackAgentButtonTap({
+        action: actionContext,
+        auth,
+        text,
+        senderAuthentication: resolveSlackSenderAuthentication(args.context),
+        handleSlackMessage: params.handleSlackMessage,
+      });
+      if (refusedSilently === undefined) {
+        await respondEphemeral(respond, "This button didn't reach the agent. Try again.");
+      } else if (refusedSilently) {
+        await respondEphemeral(respond, "You are not authorized to use this control.");
+      } else if (runtimeContext.isRuntimePolicyCurrent()) {
+        await updateSlackLegacyBlockAction(actionContext);
+      }
+    };
     const auth = await authorizeSlackBlockAction(actionContext);
     if (!auth.allowed) {
+      if (agentText !== undefined) {
+        // The interactive gate admits plugin handlers only; the message owner still
+        // admits the tap as that person's typed text.
+        await runAgentTap(auth, agentText);
+        return;
+      }
+      await respondEphemeral(respond, "You are not authorized to use this control.");
       return;
     }
     const destination = await runtimeContext.resolveSlackSystemEventRoute({
@@ -668,6 +654,10 @@ export function registerSlackBlockActionHandler(params: {
       if (pluginResult.matched && pluginResult.handled) {
         return;
       }
+    }
+    if (agentText !== undefined) {
+      await runAgentTap(auth, agentText);
+      return;
     }
     if (!route || !runtimeContext.isRuntimePolicyCurrent()) {
       return;

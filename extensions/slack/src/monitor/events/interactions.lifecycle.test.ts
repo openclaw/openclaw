@@ -125,7 +125,27 @@ describe("Slack interaction lifecycle", () => {
       }),
       expect.objectContaining({ source: "message", wasMentioned: true, awaitDispatch: true }),
     );
-    expect(dispatchPluginInteractiveHandlerMock).not.toHaveBeenCalled();
+    expect(dispatchPluginInteractiveHandlerMock.mock.calls[0]?.[0].data).toBe("::/pick a");
     expect(enqueueSessionEventMock).not.toHaveBeenCalled();
+  });
+
+  it("lets a plugin that owns the namespace handle a marked button first", async () => {
+    dispatchPluginInteractiveHandlerMock.mockResolvedValueOnce({
+      matched: true,
+      handled: true,
+      duplicate: false,
+    });
+    const { getHandler, handleSlackMessage } = setupInteractions();
+    await getHandler()({
+      ack,
+      body: actionBody({ text: "Deploy", blocks: [] }),
+      action: {
+        type: "button",
+        action_id: "openclaw:callback_button:1:1",
+        value: "::deploy:prod",
+        text: plainText("Deploy"),
+      },
+    });
+    expect(handleSlackMessage).not.toHaveBeenCalled();
   });
 });
