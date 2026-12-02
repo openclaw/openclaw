@@ -296,7 +296,9 @@ adds no marker.
 
 Network-marked execution errors count too. OpenClaw's own preflight refusals
 and the caller's cancellation reason add no marker. A local file read adds none
-either. For provider-native search, coverage depends on what the integration reports.
+either. A completed OpenAI Responses hosted web search marks later writes in
+the same turn as `untrusted`. Merely making search available does not. Other
+provider-native searches depend on what their integration reports.
 
 A user message that starts a new run clears the previous run's marker.
 Retrying or steering an active run keeps its marker for later writes.

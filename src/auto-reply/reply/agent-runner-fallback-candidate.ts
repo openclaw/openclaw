@@ -146,6 +146,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   return params.timing.measure("model_fallback", () =>
     runEmbeddedAgentEntry<EmbeddedAgentRunResult>({
       preparedRunAdmission: params.preparedRunAdmission,
+      implicitChildSettlement: turn.implicitChildSettlement,
       modelResolve: {
         prompt: turn.commandBody,
         onDispatch: () => turn.followupRun.run.internalEventExecution?.onStarted(params.runId),

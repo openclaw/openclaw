@@ -126,6 +126,7 @@ extension OpenClawChatViewModel {
     }
 
     func syncSessionReactions(refreshMetadata: Bool = false) {
+        self.syncSessionPresence()
         guard !self.usesWebConversation, self.healthOK, !self.isTransportDetached,
               self.hasAppliedLiveHistory,
               OpenClawChatSessionKey.catalogSource(self.sessionKey) == nil,

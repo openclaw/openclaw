@@ -94,7 +94,7 @@ describe("Plan follow-up after a delivered answer", () => {
       expect(await enqueueTurnSuccessor({ ...f.params, goalActive: false })).toBe(true);
       const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
       expect(queued.run.internalEventExecution).toBeUndefined();
-      expect(resolveFollowupReplyExpectation(queued, {})).toBe("optional");
+      expect(resolveFollowupReplyExpectation({ queued, config: {} })).toBe("optional");
     },
   );
 

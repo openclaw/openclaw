@@ -242,17 +242,15 @@ private struct SessionApprovalCard: View {
 
 struct ApprovalDashboardReviewButton: View {
     @Environment(NodeAppModel.self) private var appModel
-    @State private var isPresented = false
-    @State private var authorityGeneration: UInt64?
+    @State private var review: NodeAppModel.ExecApprovalPrompt?
     let prompt: NodeAppModel.ExecApprovalPrompt
 
     var body: some View {
         Group {
-            if self.isCurrentPrompt {
+            if self.canReview(self.prompt) {
                 Button {
-                    guard self.isCurrentPrompt else { return }
-                    self.authorityGeneration = self.appModel.operatorAuthorityGeneration
-                    self.isPresented = true
+                    guard self.canReview(self.prompt) else { return }
+                    self.review = self.prompt
                 } label: {
                     Text("Review in web app")
                         .font(OpenClawType.subheadSemiBold)
@@ -263,26 +261,39 @@ struct ApprovalDashboardReviewButton: View {
                     .font(OpenClawType.footnote)
             }
         }
-        .sheet(isPresented: self.$isPresented) {
-            if self.isCurrentPrompt,
-               self.authorityGeneration == self.appModel.operatorAuthorityGeneration,
-               let id = AuthenticatedControlUI.percentEncodedPathSegment(self.prompt.id)
-            {
-                DashboardPageScreen(
-                    path: "/approve/\(id)",
-                    title: String(localized: "Review approval"),
-                    onClose: { self.isPresented = false })
-                    .openClawSheetHeaderEdge()
+        .sheet(item: self.$review) { prompt in
+            Group {
+                if self.canReview(prompt), let id = AuthenticatedControlUI.percentEncodedPathSegment(prompt.id) {
+                    DashboardPageScreen(
+                        path: "/approve/\(id)",
+                        title: String(localized: "Review approval"),
+                        onClose: { self.review = nil })
+                } else {
+                    NavigationStack {
+                        Text("This approval is no longer available.")
+                            .font(OpenClawType.body)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding()
+                            .navigationTitle("Review approval")
+                            .navigationBarTitleDisplayMode(.inline)
+                            .toolbar {
+                                ToolbarItem(placement: .topBarTrailing) {
+                                    Button { self.review = nil } label: {
+                                        Text("Done").font(OpenClawType.subheadSemiBold)
+                                    }
+                                }
+                            }
+                    }
+                }
             }
-        }
-        .onChange(of: self.appModel.operatorAuthorityGeneration) { _, _ in
-            self.isPresented = false
+            .openClawSheetHeaderEdge()
         }
     }
 
-    private var isCurrentPrompt: Bool {
+    private func canReview(_ prompt: NodeAppModel.ExecApprovalPrompt) -> Bool {
         self.appModel.hasOperatorAdminScope &&
-            self.prompt.attentionSource?.authorityGeneration == self.appModel.operatorAuthorityGeneration &&
-            self.appModel.pendingExecApprovalInboxItems.contains { $0.prompt == self.prompt }
+            self.appModel.currentApprovalSource(for: prompt) != nil &&
+            self.appModel.pendingExecApprovalInboxItems.contains { $0.prompt == prompt }
     }
 }

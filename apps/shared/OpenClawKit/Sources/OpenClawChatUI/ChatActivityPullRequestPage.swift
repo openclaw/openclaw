@@ -7,17 +7,16 @@ struct ChatActivityPullRequestPage: View {
     let pullRequestID: String
     @Environment(\.openURL) private var openURL
 
-    @State private var overview: ChatPRReaderOverview?
-
     var body: some View {
         let snapshot = self.viewModel.sessionPullRequests?.key == self.viewModel.sessionKey
             ? self.viewModel.sessionPullRequests?.snapshot : nil
         let pr = snapshot.flatMap { ChatActivityPullRequest.list($0).first { $0.id == self.pullRequestID } }
+        let entry = pr.flatMap { self.viewModel.pullRequestWatch.reader.entries[$0.url] }
         let url = pr.flatMap { URL(string: $0.url) }
         let page = ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 if let pr, let snapshot {
-                    ChatPRHeader(pr: pr, reader: self.overview?.url == pr.url ? self.overview : nil)
+                    ChatPRHeader(pr: pr, reader: entry?.overview)
                     let counts = pr.liveChecks(status: snapshot.status).map(ChatActivityCheckRow.rows) ?? []
                     if !counts.isEmpty {
                         ChatPRGroupedCard {
@@ -27,7 +26,7 @@ struct ChatActivityPullRequestPage: View {
                                     symbol: "checklist",
                                     value: counts.map(\.label).joined(separator: ", "),
                                     mark: first.kind == .passed && counts.count > 1 ? nil : first.kind)
-                                if self.overview?.url == pr.url, let items = self.overview?.checks?.items {
+                                if entry?.details == pr.details, let items = entry?.overview.checks?.items {
                                     ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                                         Divider()
                                         HStack(spacing: 10) {
@@ -74,12 +73,9 @@ struct ChatActivityPullRequestPage: View {
                 .accessibilityIdentifier("chat-activity-pr-open")
             }
         })
-        .task(id: pr?.url) {
-            self.overview = nil
-            guard let pr, let reader = self.viewModel.transport as? any ChatPRReaderTransport,
-                  let data = try? await reader.pullRequestOverview(url: pr.url, sessionKey: self.viewModel.sessionKey),
-                  !Task.isCancelled else { return }
-            self.overview = ChatPRReaderOverview.decode(data, for: pr.url)
+        .onChange(of: pr, initial: true) { _, pr in
+            guard let pr, let reader = self.viewModel.transport as? any ChatPRReaderTransport else { return }
+            self.viewModel.pullRequestWatch.reader.load(pr, sessionKey: self.viewModel.sessionKey, transport: reader)
         }
         .navigationTitle(Text("Pull request"))
         .toolbarBackground(.hidden, for: .navigationBar)

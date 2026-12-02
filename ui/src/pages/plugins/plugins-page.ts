@@ -1,5 +1,4 @@
 import { createEffect, createSignal, onSettled } from "solid-js";
-import type { PluginsUninstallResult } from "../../../../packages/gateway-protocol/src/schema/plugins.js";
 import {
   pathForRoute,
   pluginCatalogIdFromPath,
@@ -19,10 +18,10 @@ import { createPluginDiscovery } from "./plugin-discovery.ts";
 import { createPluginHelp } from "./plugin-help.ts";
 import { createPluginMcpLogin } from "./plugin-mcp-login.ts";
 import { createPluginPromptLaunch } from "./plugin-prompt-launch.ts";
-import { confirmPluginRemoval } from "./plugin-removal-confirmation.ts";
-import { createPluginPageTargets } from "./plugin-removal-focus.ts";
+import { createPluginPageTargets, takeRemovalFeedback } from "./plugin-removal-focus.ts";
+import { createPluginRemoval } from "./plugin-removal.ts";
 import { pluginRowKey, type PluginRowMessage } from "./plugin-row-message.tsx";
-import { pluginMutationWarnings, createPluginsConsent } from "./plugins-consent.ts";
+import { createPluginsConsent } from "./plugins-consent.ts";
 import { createPluginDetailReads } from "./plugins-detail-reads.ts";
 import {
   createPluginsInventoryRequest,
@@ -429,6 +428,11 @@ export function createPluginsPage(options: {
   }
 
   function applyRouteData(data: PluginsRouteData, refreshInventory: boolean) {
+    const feedback = takeRemovalFeedback(context, data.location.pathname);
+    targets.focusNextRemovalHeading(feedback?.trigger ?? null);
+    if (feedback) {
+      setState({ pageNotice: feedback.notice });
+    }
     const inventory = takePluginsInventoryRead(data, gateway);
     routeDataConsumed = true;
     const detailPluginId = surface === "settings" ? activeRoutePluginId() : null;
@@ -658,51 +662,19 @@ export function createPluginsPage(options: {
     context.navigate("plugins", { pathname: pathForRoute("plugins", context.basePath) });
   }
 
-  async function uninstall(pluginId: string, rowKey: string): Promise<void> {
-    const trigger = options.element().contains(document.activeElement)
-      ? document.activeElement
-      : null;
-    await consent.runMutation(
-      rowKey,
-      (client) => client.request<PluginsUninstallResult>("plugins.uninstall", { pluginId }),
-      async (result, refreshError, client, isLatest) => {
-        if (state.detail?.pluginId === pluginId) {
-          setState({ detail: null });
-        }
-        // Removal hides its row; any remaining warning belongs to the page.
-        if (isLatest()) {
-          setState({ pageNotice: pluginMutationWarnings(result, refreshError) });
-          const routePluginId = activeRoutePluginId();
-          if (routePluginId === pluginId) {
-            context.replace("plugin-settings", {
-              pathname: pathForRoute("plugin-settings", context.basePath),
-            });
-          }
-        }
-        await refreshCatalog(client);
-        const detailRead = surface === "discovery" && details.catalog.receipt();
-        if (detailRead) {
-          // The inventory refresh starts a separate catalog read. Its heading must exist first.
-          await detailRead.result.catch(() => {});
-        }
-        if (isLatest() && (!detailRead || details.catalog.receipt() === detailRead)) {
-          onSettled(() => targets.focusAfterRemoval(trigger));
-        }
-      },
-      {
-        action: "uninstall",
-        confirm: () =>
-          confirmPluginRemoval({
-            pluginId,
-            name: state.result?.plugins.find((plugin) => plugin.id === pluginId)?.name ?? pluginId,
-            context,
-            gateway,
-            inspection: details.inspection.receipt()?.result,
-            detail: () => state.detail,
-          }),
-      },
-    );
-  }
+  const uninstall = createPluginRemoval({
+    context,
+    state,
+    setState,
+    gateway,
+    consent,
+    details,
+    targets,
+    refreshCatalog,
+    activeRoutePluginId,
+    surface: () => surface,
+    element: options.element,
+  });
   return {
     read,
     presentedEnabled: mutationPresentation.enabled,

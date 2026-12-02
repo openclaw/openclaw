@@ -335,7 +335,7 @@ export function buildExternalRunFailureReply(
     resolveReplyFailoverFacts(error ?? normalizedMessage, normalizedMessage);
   const failoverCodeCopy =
     options?.failureSummary?.kind !== "billing" && failoverFacts.rateLimitResetAt === undefined
-      ? renderFailoverCodeUserCopy(failoverFacts.code)
+      ? renderFailoverCodeUserCopy(failoverFacts.code, failoverFacts.reason)
       : undefined;
   if (failoverCodeCopy) {
     return { text: failoverCodeCopy, isGenericRunnerFailure: false };
@@ -418,7 +418,12 @@ export function buildExternalRunFailureReply(
       return { text: summary.text, isGenericRunnerFailure: false };
     }
   }
-  if (error instanceof FailoverError && error.userMessage) {
+  // A chain's billing guidance outranks the last provider's own copy; a single failure keeps it.
+  if (
+    error instanceof FailoverError &&
+    error.userMessage &&
+    (options?.failureSummary?.kind !== "billing" || readFallbackAttempts(error).length < 2)
+  ) {
     return { text: error.userMessage, isGenericRunnerFailure: false, summaryAsTitle: true };
   }
   const providerRequestError = failoverFacts.providerRequestError;

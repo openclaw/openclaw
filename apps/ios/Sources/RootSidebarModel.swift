@@ -246,6 +246,7 @@ final class RootSidebarModel {
     private var sessionObserverSync: Task<Void, Never>?
     @ObservationIgnored private var snoozeWakeUpdatesActive = false
     @ObservationIgnored private var snoozeWakeTask: Task<Void, Never>?
+    @ObservationIgnored private var scheduledSnoozeWake: Date?
 
     @ObservationIgnored private let sessionRefreshCoordinator = OpenClawChatSessionRefreshCoordinator()
     private var sessionChangesDuringLoad: [String: OpenClawChatSessionsChangedEvent] = [:]
@@ -309,7 +310,8 @@ final class RootSidebarModel {
             // Empty headers are move targets while browsing, not search results.
             includeEmptyGroups: !isSearching,
             query: query,
-            sessionRoutingContract: sessionRoutingContract)
+            sessionRoutingContract: sessionRoutingContract,
+            placesFamilies: true)
     }
 
     func setSnoozeWakeUpdatesActive(_ active: Bool) {
@@ -318,12 +320,19 @@ final class RootSidebarModel {
     }
 
     private func updateSnoozeWakeDeadline() {
+        // The visible clock only changes when a row crosses from snoozed to visible.
+        let current = Date.now
+        var next = OpenClawChatSessionSnooze.nextWake(in: self.sessions, now: self.now)
+        if let date = next, date <= current {
+            self.now = current
+            next = OpenClawChatSessionSnooze.nextWake(in: self.sessions, now: current)
+        }
+        let target = self.snoozeWakeUpdatesActive ? next : nil
+        guard target != self.scheduledSnoozeWake else { return }
+        self.scheduledSnoozeWake = target
         self.snoozeWakeTask?.cancel()
         self.snoozeWakeTask = nil
-        self.now = .now
-        guard self.snoozeWakeUpdatesActive,
-              let wakeAt = OpenClawChatSessionSnooze.nextWake(in: self.sessions, now: self.now)
-        else { return }
+        guard let wakeAt = target else { return }
 
         self.snoozeWakeTask = Task { @MainActor [weak self] in
             do {
@@ -684,7 +693,7 @@ final class RootSidebarModel {
                       let updated = ChatSessionSidebarModel.applying(
                           sessionChange: change, to: self.sessions, activeAgentId: appModel.chatDeliveryAgentId)
             {
-                self.sessions = updated
+                self.applyEventRows(updated)
                 // Replay rows received after an in-flight roster took its snapshot.
                 if self.isRefreshing, let projected = updated.first(where: { $0.key == row.key }) {
                     // Retain the cumulative projection, not just the latest partial event.
@@ -702,10 +711,10 @@ final class RootSidebarModel {
                 self.scheduleSessionRefresh(appModel: appModel)
             }
         case let .sessionObserver(digest):
-            self.sessions = ChatSessionSidebarModel.applying(
+            self.applyEventRows(ChatSessionSidebarModel.applying(
                 observerDigest: digest,
                 to: self.sessions,
-                activeAgentId: appModel.chatDeliveryAgentId)
+                activeAgentId: appModel.chatDeliveryAgentId))
         case .seqGap:
             await self.refreshSessions(appModel: appModel)
             return true
@@ -713,6 +722,11 @@ final class RootSidebarModel {
             return false
         }
         return false
+    }
+
+    private func applyEventRows(_ rows: [OpenClawChatSessionEntry]) {
+        // A rejected digest or unchanged patch returns the same roster. Keep its snooze timer and selection.
+        if !rows.isTriviallyIdentical(to: self.sessions) { self.sessions = rows }
     }
 
     private func scheduleSessionRefresh(appModel: NodeAppModel) {

@@ -298,6 +298,7 @@ export function attachHarness(
     setClient,
     setCloseCause,
     setLastFrameMeta,
+    sendFrame: send,
     sendRequest: (method: string, params: unknown, id = "request-1") =>
       send({ type: "req", id, method, params }),
     sendConnect: () =>
