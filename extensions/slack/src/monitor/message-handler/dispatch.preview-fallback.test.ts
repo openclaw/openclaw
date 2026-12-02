@@ -1829,7 +1829,7 @@ it("rotates a top-level native stream when a later human enters through Slack in
     await import("../events/system-event-test-harness.js");
   const { registerSlackMessageEvents } = await import("../events/messages.js");
   const ingress = createSlackSystemEventTestHarness({ channelType: "channel" });
-  registerSlackMessageEvents({ ctx: ingress.ctx, handleSlackMessage: async () => {} });
+  registerSlackMessageEvents({ ctx: ingress.ctx, handleSlackMessage: async () => false });
   const handleHumanMessage = ingress.getHandler("message");
   if (!handleHumanMessage) {
     throw new Error("expected registered Slack message ingress");
