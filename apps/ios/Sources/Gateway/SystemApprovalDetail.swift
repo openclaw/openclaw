@@ -36,10 +36,11 @@ struct SystemApprovalDetail: View {
                     .hasOperatorAdminScope
                 {
                     self.status(Text("This approval is no longer available."))
-                } else if self.isSelected, let outcome = self.appModel.pendingExecApprovalPromptResolvedText {
-                    self.status(Text(verbatim: outcome))
+                } else if self.isSelected, let outcome = self.appModel.pendingExecApprovalPromptOutcome {
+                    // Same request, same profile: keep who asked and what, swap the decision for its result.
+                    self.layout(showsDetails: false) { self.result(outcome) }
                 } else if let item = self.appModel.systemApprovalReviewItem(for: self.prompt) {
-                    self.request(item)
+                    self.layout(showsDetails: true) { self.decisions(item) }
                 } else if let end = self.prompt.expiresAtMs, Double(end) <= Date.now.timeIntervalSince1970 * 1000 {
                     self.status(Text("This approval has expired."))
                 } else {
@@ -69,8 +70,9 @@ struct SystemApprovalDetail: View {
             .accessibilityIdentifier("approval-system-status")
     }
 
-    private func request(_ item: NodeAppModel.ExecApprovalInboxItem) -> some View {
-        ScrollView {
+    private func layout<Footer: View>(showsDetails: Bool, @ViewBuilder footer: () -> Footer) -> some View {
+        let footer = footer()
+        return ScrollView {
             VStack(spacing: 12) {
                 if let agentID = self.prompt.agentId {
                     let name = self.appModel.agentIdentityName(for: agentID) ?? self.appModel
@@ -83,10 +85,10 @@ struct SystemApprovalDetail: View {
                 }
                 Text(verbatim: self.prompt.commandText).font(OpenClawType.title2SemiBold)
                     .accessibilityAddTraits(.isHeader)
-                if let description = self.prompt.descriptionText {
+                if showsDetails, let description = self.prompt.descriptionText {
                     Text(verbatim: description).font(OpenClawType.body).textSelection(.enabled)
                 }
-                if let expiry = self.prompt.expiresAtMs {
+                if showsDetails, let expiry = self.prompt.expiresAtMs {
                     let end = Date(timeIntervalSince1970: Double(expiry) / 1000)
                     HStack(spacing: 4) {
                         Text("Expires").font(OpenClawType.footnote)
@@ -101,26 +103,46 @@ struct SystemApprovalDetail: View {
             .padding(24)
         }
         .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 8) {
-                if self.isSelected, let error = self.appModel.pendingExecApprovalPromptErrorText {
-                    Text(verbatim: error).font(OpenClawType.footnote).foregroundStyle(.secondary)
-                }
-                if self.submitting || (self.isSelected && self.appModel.pendingExecApprovalPromptResolving) {
-                    ProgressView().accessibilityLabel(Text("Sending decision…"))
-                }
-                Button { self.decide(.allowOnce, for: item) } label: {
-                    Text("Allow once").font(OpenClawType.subheadSemiBold).frame(maxWidth: .infinity, minHeight: 34)
-                }
-                .buttonStyle(.borderedProminent).tint(OpenClawBrand.prominentFill)
-                .foregroundStyle(OpenClawBrand.prominentForeground)
-                Button(role: .destructive) { self.decide(.deny, for: item) } label: {
-                    Text("Deny").font(OpenClawType.subheadSemiBold).frame(maxWidth: .infinity, minHeight: 34)
-                }
-                .buttonStyle(.bordered)
-            }
-            .disabled(self.submitting || (self.isSelected && self.appModel.pendingExecApprovalPromptResolving))
-            .padding(.horizontal, 24).padding(.bottom, 8)
+            footer.padding(.horizontal, 24).padding(.bottom, 8)
         }
+    }
+
+    private func result(_ outcome: NodeAppModel.ExecApprovalOutcome) -> some View {
+        let (symbol, color): (String, Color) = switch outcome.tone {
+        case .success: ("checkmark.circle.fill", OpenClawBrand.ok)
+        case .danger: ("xmark.circle.fill", OpenClawBrand.danger)
+        case .warning: ("exclamationmark.circle.fill", OpenClawBrand.warn)
+        case .neutral: ("info.circle.fill", OpenClawBrand.textSecondary)
+        }
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: symbol).foregroundStyle(color).accessibilityHidden(true)
+            Text(verbatim: outcome.text).foregroundStyle(.primary)
+                .multilineTextAlignment(.center)
+                .accessibilityIdentifier("approval-system-status")
+        }
+        .font(OpenClawType.subheadSemiBold)
+        .frame(maxWidth: .infinity, minHeight: 34)
+    }
+
+    private func decisions(_ item: NodeAppModel.ExecApprovalInboxItem) -> some View {
+        VStack(spacing: 8) {
+            if self.isSelected, let error = self.appModel.pendingExecApprovalPromptErrorText {
+                Text(verbatim: error).font(OpenClawType.footnote).foregroundStyle(.secondary)
+            }
+            if self.submitting || (self.isSelected && self.appModel.pendingExecApprovalPromptResolving) {
+                ProgressView().accessibilityLabel(Text("Sending decision…"))
+            }
+            Button { self.decide(.allowOnce, for: item) } label: {
+                Text("Allow once").font(OpenClawType.subheadSemiBold).frame(maxWidth: .infinity, minHeight: 34)
+            }
+            .buttonStyle(.borderedProminent).tint(OpenClawBrand.prominentFill)
+            .foregroundStyle(OpenClawBrand.prominentForeground)
+            Button(role: .destructive) { self.decide(.deny, for: item) } label: {
+                Text("Deny").font(OpenClawType.subheadSemiBold).frame(maxWidth: .infinity, minHeight: 34)
+            }
+            .buttonStyle(.bordered)
+        }
+        .disabled(self.submitting || (self.isSelected && self.appModel.pendingExecApprovalPromptResolving))
     }
 
     private func decide(_ decision: ApprovalDecision, for item: NodeAppModel.ExecApprovalInboxItem) {

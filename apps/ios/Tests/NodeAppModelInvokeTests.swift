@@ -2067,7 +2067,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             #expect(try await model._test_applyUnifiedExecApprovalResolveResult(
                 encodedFixtureJSON(result), approvalID: id, attemptedDecision: .allowOnce))
             #expect(model.pendingExecApprovalPromptResolvedText == (scenario == "expired"
-                    ? "Approval expired before this decision was applied." : "This approval was already denied."))
+                    ? "This approval has expired." : "This approval was already denied."))
         default:
             let decision = try #require(ApprovalDecision(rawValue: scenario))
             await model.resolveSessionApproval(item, decision: decision)

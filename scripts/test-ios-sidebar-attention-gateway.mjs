@@ -243,7 +243,7 @@ const server = createServer(async (req, res) => {
   res.setHeader("content-type", "application/json");
   const path = new URL(req.url, `http://127.0.0.1:${port}`).pathname;
   if (req.method === "POST") {
-    if (path === "/approvals/system") {
+    if (path === "/approvals/system" || path === "/approvals/system-short-lived") {
       reset();
       questions = [];
       const proposal = approvals.at(-1);
@@ -251,6 +251,9 @@ const server = createServer(async (req, res) => {
       proposal.id = systemReviewID;
       proposal.urlPath = "/approve/" + systemReviewID;
       proposal.sourceSessionKey = mainKey;
+      if (path === "/approvals/system-short-lived") {
+        proposal.expiresAtMs = Date.now() + 35_000;
+      }
       proposal.presentation.title = "Review workspace changes";
       proposal.presentation.description = "Check the proposed workspace update before proceeding.";
       approvals = [proposal];

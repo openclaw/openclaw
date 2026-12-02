@@ -23,8 +23,9 @@ extension OpenClawSnapshotUITests {
         let deny = app.buttons["Deny"].firstMatch
         let detail = app.staticTexts["Check the proposed workspace update before proceeding."].firstMatch
         let outcome = app.staticTexts["approval-system-status"]
-        for scenario in ["allow", "deny", "expire", "peer", "switch-profile"] {
-            try await self.changeApprovalFixture(fixture, path: "approvals/system")
+        for scenario in ["allow", "deny", "expire", "local-expiry", "peer", "switch-profile"] {
+            let path = scenario == "local-expiry" ? "approvals/system-short-lived" : "approvals/system"
+            try await self.changeApprovalFixture(fixture, path: path)
             XCTAssertTrue(review.waitForExistence(timeout: 15))
             review.tap()
             XCTAssertTrue(detail.waitForExistence(timeout: 5))
@@ -47,7 +48,9 @@ extension OpenClawSnapshotUITests {
                 expected = "Approval denied."
             case "expire":
                 try await self.changeApprovalFixture(fixture, path: "approvals/expire")
-                expected = "Approval expired before this decision was applied."
+                expected = "This approval has expired."
+            case "local-expiry":
+                expected = "This approval has expired."
             case "peer":
                 try await self.changeApprovalFixture(fixture, path: "approvals/deny-from-peer")
                 expected = "This approval was already denied."
@@ -55,9 +58,12 @@ extension OpenClawSnapshotUITests {
                 try await self.changeApprovalFixture(fixture, path: "approvals/switch-profile")
                 expected = "This approval is no longer available."
             }
-            XCTAssertTrue(outcome.waitForExistence(timeout: 15))
+            XCTAssertTrue(outcome.waitForExistence(timeout: scenario == "local-expiry" ? 45 : 15))
             XCTAssertEqual(outcome.label, expected)
-            XCTAssertFalse(detail.exists || allow.isHittable || deny.isHittable)
+            XCTAssertFalse(allow.isHittable || deny.isHittable)
+            let titles = app.staticTexts.matching(identifier: "Review workspace changes").allElementsBoundByIndex
+            XCTAssertEqual(titles.contains(where: \.isHittable), scenario != "switch-profile")
+            if scenario == "switch-profile" { XCTAssertFalse(detail.exists) }
             self.attachScreenshot(named: "system-approval-" + scenario + "-" + appearance)
             app.buttons["Done"].tap()
         }

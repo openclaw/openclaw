@@ -8474,7 +8474,8 @@ extension NodeAppModel {
 
     private static func execApprovalTerminalText(
         _ terminal: ExecApprovalTerminalResult,
-        alreadyResolved: Bool) -> String
+        alreadyResolved: Bool,
+        decisionInProgress: Bool = true) -> String
     {
         let prefix = alreadyResolved ? "This approval was already" : "Approval"
         switch terminal.verdict {
@@ -8487,7 +8488,8 @@ extension NodeAppModel {
         case .decided(.deny):
             return "\(prefix) denied."
         case .expired:
-            return "Approval expired before this decision was applied."
+            return terminal.kind == .systemAgent && !decisionInProgress
+                ? "This approval has expired." : "Approval expired before this decision was applied."
         case .cancelled:
             return "Approval was cancelled before this decision was applied."
         case .resolvedUnknown:
@@ -9164,7 +9166,9 @@ extension NodeAppModel {
         self.markPendingExecApprovalTerminal(
             approvalId: terminal.id,
             outcome: ExecApprovalOutcome(
-                text: Self.execApprovalTerminalText(terminal, alreadyResolved: source == .anotherReviewer),
+                text: Self.execApprovalTerminalText(
+                    terminal, alreadyResolved: source == .anotherReviewer,
+                    decisionInProgress: self.pendingExecApprovalPromptResolving),
                 tone: tone))
     }
 
