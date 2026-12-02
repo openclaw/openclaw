@@ -48,7 +48,7 @@ import {
 } from "./chat-send-actions.ts";
 import { requestChatSend, resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
-import type { ChatPageHost } from "./chat-state-host.ts";
+import type { ChatPageElement, ChatPageHost } from "./chat-state-host.ts";
 import { refreshPageChat } from "./chat-state-refresh.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import { safeMediaAttachmentHref } from "./components/chat-attachment-href.ts";
@@ -95,17 +95,6 @@ import type { RunOutputUsage } from "./tool-stream-contract.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
 registerChatComposerEnglish();
-
-type ChatPageElement = {
-  inlineCommandPresentation?: import("./chat-inline-command-presentation.ts").InlineCommandPresentation;
-  inlineCommandPreparationError?: string;
-  isCurrent?: () => boolean;
-  sessionKey?: string;
-  agentId?: string;
-  dispatchEvent: (event: Event) => boolean;
-  getBoundingClientRect?: () => DOMRect;
-  transcriptLoadingChanged?: () => void;
-};
 
 export function invalidateImageLightbox(state: ChatPageHost) {
   state.imageLightboxRequestVersion += 1;
@@ -306,7 +295,7 @@ export function createPageState(
   state.handleChatScroll = (event) => handleChatScroll(state, event);
   state.handleChatDraftChange = (next, mentions) => handleChatDraftChange(state, next, mentions);
   state.handleChatInputHistoryKey = (input) => handleChatInputHistoryKey(state, input);
-  initializeChatPaneSettings(state, page);
+  initializeChatPaneSettings(state, page, context);
   attachChatRealtimePageActions(
     state,
     () => !chatProviderReviewRow(state)?.providerReview,
@@ -326,12 +315,6 @@ export function createPageState(
       return resolveSpeechTextLimit(config);
     },
   );
-  state.rememberAccessProgram = async (agentId, program, isCurrent) => {
-    const { rememberChatAccessProgram } = await import("../new-session/draft-preference-state.ts");
-    if (isCurrent()) {
-      await rememberChatAccessProgram(state, context, agentId, program);
-    }
-  };
   state.loadAssistantIdentity = () => {
     if (!state.connected) {
       const cachedIdentity = cachedChatAssistantIdentity(state, context);

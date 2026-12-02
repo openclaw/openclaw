@@ -114,14 +114,15 @@ const runtimeConsumers: readonly {
     mode: "runtime",
     dir: "",
   },
-  {
-    file: "src/entry.memory-json.test.ts",
-    configs: ["test/vitest/vitest.infra.config.ts"],
-    mode: "runtime",
-    dir: "",
-  },
+  ...["src/entry.memory-json.test.ts", "test/openai-model-discovery-auth-order.test.ts"].map(
+    (file) => ({
+      file,
+      configs: ["test/vitest/vitest.infra.config.ts"],
+      mode: "runtime" as const,
+      dir: "",
+    }),
+  ),
   ...[
-    "test/openai-model-discovery-auth-order.test.ts",
     "test/plugin-npm-runtime-build.test.ts",
     "test/scripts/plugin-inventory-module-refs.test.ts",
     "test/scripts/qa-flow-bundle.test.ts",

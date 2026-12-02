@@ -1635,6 +1635,26 @@ describe("CI changed Node test plan", () => {
     },
   );
 
+  it("retains every checkout fixture consumer in aggressive plans", () => {
+    const shards = createChangedNodeTestShardsWithSmoke(
+      ["test/scripts/fixtures/ci-checkout-auth.py"],
+      {
+        selectionMode: "aggressive",
+        includeReleaseOnlyRuntimeTests: false,
+        includePrExemptRuntimeTests: false,
+      },
+    );
+    expect(shards).not.toBeNull();
+    expect(selectedFiles(shards)).toEqual(
+      expect.arrayContaining([
+        ...gitToolingTargets,
+        "test/scripts/ci-git-owner-auth.test.ts",
+        "test/scripts/ci-git-prerequisites.test.ts",
+        "test/scripts/full-release-validation-nightly.test.ts",
+      ]),
+    );
+  });
+
   it("retains ordinary and embedded targets beside a shared Git fixture's canonical family", () => {
     const ordinary = "src/plugin-sdk/plugin-config-runtime.test.ts";
     const embedded =

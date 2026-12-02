@@ -1312,7 +1312,7 @@ gateway_service_refresh_scope() {
 const fs = require("node:fs");
 const path = require("node:path");
 const [prefix, gitDir] = process.argv.slice(1);
-const { service } = JSON.parse(fs.readFileSync(0, "utf8"));
+const { service, gateway } = JSON.parse(fs.readFileSync(0, "utf8"));
 if (service?.loaded !== true) {
   console.log("not-loaded");
 } else {
@@ -1349,18 +1349,23 @@ if (service?.loaded !== true) {
     const usesLauncher = service.command?.programArguments?.includes(path.join(path.dirname(slot), "openclaw-launcher.mjs"));
     return ownsGitCheckout(previous) || (usesLauncher && ownsPackage(previous));
   }
-  console.log(ownsPackage(root) || ownsGitCheckout(root) || ownsConvertedPackage() ? "owned" : "unowned");
+  if (ownsPackage(root) || ownsGitCheckout(root) || ownsConvertedPackage()) {
+    console.log("owned", gateway?.portSource === "service args" ? gateway.port : "");
+  } else {
+    console.log("unowned");
+  }
 }
 ' "$PREFIX" "$GIT_DIR" 2>/dev/null
 }
 
 refresh_gateway_service_if_loaded() {
-  local claw="${PREFIX}/bin/openclaw" refresh_output scope
+  local claw="${PREFIX}/bin/openclaw" refresh_output scope port
+  local install_args=(gateway install --force)
   if [[ ! -x "$claw" ]]; then
     return 0
   fi
 
-  scope="$(gateway_service_refresh_scope "$claw")" || scope=unknown
+  read -r scope port <<<"$(gateway_service_refresh_scope "$claw" || echo unknown)"
   if [[ "$scope" != owned ]]; then
     emit_json step name gateway-service status skip reason "$scope"
     if [[ "$scope" != not-loaded ]]; then
@@ -1371,8 +1376,11 @@ refresh_gateway_service_if_loaded() {
 
   emit_json step name gateway-service status start
   log "Refreshing loaded gateway service..."
+  if [[ -n "$port" ]]; then
+    install_args+=(--port "$port")
+  fi
 
-  if ! refresh_output="$({ set +x; "$claw" gateway install --force; } 2>&1 | sed -n -e 's/^Replacing unsupported Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/^Replacing missing Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/.*SERVICE_DEFINITION_SEALED:.*/ask the privileged deployment owner to manually repair it/p' -e 's/.*SERVICE_DEFINITION_UNKNOWN:.*/inspect service-definition access and manually repair it/p')"; then
+  if ! refresh_output="$({ set +x; "$claw" "${install_args[@]}"; } 2>&1 | sed -n -e 's/^Replacing unsupported Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/^Replacing missing Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/.*SERVICE_DEFINITION_SEALED:.*/ask the privileged deployment owner to manually repair it/p' -e 's/.*SERVICE_DEFINITION_UNKNOWN:.*/inspect service-definition access and manually repair it/p')"; then
     refresh_output="$(printf '%s\n' "$refresh_output" | sed '/^node-runtime-replaced$/d')"
     if [[ -n "$refresh_output" ]]; then
       emit_json step name gateway-service status warn reason definition-mutation-denied
