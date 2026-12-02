@@ -5,8 +5,7 @@ import { PRESENTATION_CHANGED_EVENT } from "../../../lib/presentation.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
-import { ChatDetailsDesktopBody } from "./chat-details-desktop-body.tsx";
-import { ChatDetailsEnvironment } from "./chat-details-environment.tsx";
+import { ChatDetailsDesktopContent } from "./chat-details-desktop-body.tsx";
 import { ChatDetailsSession } from "./chat-details-session.tsx";
 import { publication, sessionBranch } from "./chat-pull-requests.test-support.ts";
 import { ChatPullRequests } from "./chat-pull-requests.tsx";
@@ -168,47 +167,46 @@ it.each([
             data-instant
             style={{ position: "relative", width: `${width}px`, "max-width": "none" }}
           >
-            <ChatDetailsDesktopBody presented>
-              <ChatDetailsEnvironment
-                presented
-                details={{
-                  sessionKey: "agent:main:branch",
-                  currentAgentId: "main",
-                  messages: [],
-                  selectedSession: undefined,
-                  detailsWorkspace: {
-                    root: "/synthetic/project",
-                    label: "project",
-                    branch: branch.branch,
-                  },
-                }}
-                work={{
-                  pullRequests: [],
-                  branch,
-                  status: "ready",
-                  onDismiss: () => {},
-                  onDismissBranch,
-                  publication: publication({
-                    onPublish,
-                    onSelect,
-                    options: {
-                      shared,
-                      personal: {
-                        state: "connected",
-                        generation: "personal",
-                        account: { accountId: 2, login: "alice-tools" },
-                        accessExpiresAtMs: null,
-                        refreshState: "available",
-                        pending: null,
-                      },
-                      pendingPersonal: null,
-                      latestShared: null,
+            <ChatDetailsDesktopContent
+              presented
+              dismissed={false}
+              cachedReady={false}
+              progressMenuRef={() => {}}
+              onHideProgress={() => {}}
+              chat={{
+                sessionKey: "agent:main:branch",
+                currentAgentId: "main",
+                messages: [],
+                selectedSession: undefined,
+                detailsWorkspace: {
+                  root: "/synthetic/project",
+                  label: "project",
+                  branch: branch.branch,
+                },
+                pullRequests: [],
+                pullRequestsBranch: branch,
+                pullRequestsStatus: "ready",
+                onDismissPullRequestsBranch: onDismissBranch,
+                githubPublication: publication({
+                  onPublish,
+                  onSelect,
+                  options: {
+                    shared,
+                    personal: {
+                      state: "connected",
+                      generation: "personal",
+                      account: { accountId: 2, login: "alice-tools" },
+                      accessExpiresAtMs: null,
+                      refreshState: "available",
+                      pending: null,
                     },
-                    selection: { source: "shared", expected: shared },
-                  }),
-                }}
-              />
-            </ChatDetailsDesktopBody>
+                    pendingPersonal: null,
+                    latestShared: null,
+                  },
+                  selection: { source: "shared", expected: shared },
+                }),
+              }}
+            />
           </section>
         </>
       ),
@@ -231,22 +229,20 @@ it.each([
     await expect.element(page.elementLocator(trigger)).toBeVisible();
     expect(publishButton.getBoundingClientRect().height).toBe(26);
     expect(trigger.getBoundingClientRect().width).toBeGreaterThanOrEqual(26);
+    const actions = row.querySelector<HTMLElement>(".chat-pr__publication-actions")!;
+    expect(trigger.getBoundingClientRect().right).toBeLessThanOrEqual(
+      actions.getBoundingClientRect().right,
+    );
     expect(row.getBoundingClientRect().left).toBeGreaterThanOrEqual(0);
     expect(row.getBoundingClientRect().right).toBeLessThanOrEqual(viewport);
     expect(branchLabel.textContent).toBe(branch.branch);
     expect(row.querySelector(".chat-pr__repo")).toBeNull();
-    expect(
-      Math.abs(branchLabel.getBoundingClientRect().left - diff.getBoundingClientRect().left),
-    ).toBeLessThanOrEqual(1);
-    expect(diff.getBoundingClientRect().top).toBeGreaterThanOrEqual(
-      branchLabel.getBoundingClientRect().bottom,
-    );
-    expect(
-      diff.getBoundingClientRect().top - branchLabel.getBoundingClientRect().bottom,
-    ).toBeLessThanOrEqual(12);
-    expect(diff.getBoundingClientRect().right).toBeLessThanOrEqual(
-      publishButton.getBoundingClientRect().left,
-    );
+    const labelBounds = branchLabel.getBoundingClientRect();
+    const diffBounds = diff.getBoundingClientRect();
+    expect(Math.abs(labelBounds.left - diffBounds.left)).toBeLessThanOrEqual(1);
+    expect(diffBounds.top).toBeGreaterThanOrEqual(labelBounds.bottom);
+    expect(diffBounds.top - labelBounds.bottom).toBeLessThanOrEqual(12);
+    expect(diffBounds.right).toBeLessThanOrEqual(publishButton.getBoundingClientRect().left);
     expect(publishButton.getBoundingClientRect().right).toBeLessThanOrEqual(
       trigger.getBoundingClientRect().left,
     );
@@ -254,8 +250,8 @@ it.each([
     expect(diff.textContent).toContain("−205");
     expect(getComputedStyle(diff).fontWeight).toBe("500");
     expect(getComputedStyle(diff).fontVariantNumeric).toBe("tabular-nums");
-    expect(branchLabel.getBoundingClientRect().width).toBeGreaterThan(40);
-    expect(branchLabel.getBoundingClientRect().height).toBeLessThanOrEqual(
+    expect(labelBounds.width).toBeGreaterThan(40);
+    expect(labelBounds.height).toBeLessThanOrEqual(
       Number.parseFloat(getComputedStyle(branchLabel).lineHeight) + 1,
     );
     expect(getComputedStyle(branchLabel).textOverflow).toBe("clip");
@@ -465,3 +461,144 @@ it.each([
     expect(onDismiss).toHaveBeenCalledExactlyOnceWith(pullRequest);
   },
 );
+
+it("keeps verified task PR facts visible without checkout CI actions and removes orphan separators when metadata is absent", async () => {
+  await page.viewport(900, 700);
+  document.body.append(container);
+  const verifiedTask = {
+    number: 208412,
+    owner: "openclaw",
+    repo: "openclaw",
+    branch: "fix/setup-labels",
+    title: "fix: let people choose their AI during setup",
+    url: "https://github.com/openclaw/openclaw/pull/208412",
+    state: "draft" as const,
+    additions: 148,
+    deletions: 32,
+    checks: { state: "passing" as const, passed: 14, failed: 0, skipped: 1, running: 0 },
+    checksUrl: "https://github.com/openclaw/openclaw/pull/208412/checks",
+    taskOnly: true as const,
+  };
+  const mergedTask = {
+    number: 208390,
+    owner: "openclaw",
+    repo: "openclaw",
+    branch: "fix/keyboard-selection",
+    title: "fix: wait for keyboard selection in picker",
+    url: "https://github.com/openclaw/openclaw/pull/208390",
+    state: "merged" as const,
+    additions: 24,
+    deletions: 6,
+    taskOnly: true as const,
+  };
+  const unverifiedTask = {
+    number: 208415,
+    owner: "openclaw",
+    repo: "openclaw",
+    branch: "chore/lazy-preview",
+    title: "chore: wait for lazy Files preview mount",
+    url: "https://github.com/openclaw/openclaw/pull/208415",
+    state: undefined,
+    taskOnly: true as const,
+  };
+  mounted = mountSolid(
+    () => (
+      <>
+        <style>{`${baseStyles}${componentsStyles}${layoutStyles}${detailsStyles}${desktopDetailsStyles}`}</style>
+        <section
+          class="chat-details"
+          data-desktop
+          data-open
+          data-instant
+          style={{
+            position: "relative",
+            width: "300px",
+            "max-width": "none",
+            "margin-left": "auto",
+          }}
+        >
+          {createComponent(ChatDetailsSession, {
+            presented: true,
+            props: {
+              sessionKey: "agent:main:task-prs",
+              selectedSession: undefined,
+              currentAgentId: "main",
+              messages: [],
+              pullRequests: [],
+              displayPullRequests: [verifiedTask, unverifiedTask, mergedTask],
+              onDismissPullRequest: vi.fn(),
+            },
+          })}
+        </section>
+      </>
+    ),
+    { container },
+  );
+  const host = container.querySelector("openclaw-chat-details-session")!;
+  await host.updateComplete;
+  await waitForSolid(() => expect(container.querySelectorAll("article.chat-pr")).toHaveLength(3));
+
+  const rowFor = (url: string) =>
+    [...container.querySelectorAll<HTMLElement>("article.chat-pr")].find(
+      (article) => article.querySelector(`a.chat-pr__link[href="${url}"]`) !== null,
+    )!;
+
+  // 1. Verified task PR keeps its metadata and external Checks link without checkout CI panels.
+  const draftRow = rowFor(verifiedTask.url);
+  await page
+    .elementLocator(draftRow.querySelector<HTMLButtonElement>(".chat-pr__actions-trigger")!)
+    .click();
+  const draftMenu = draftRow.querySelector<HTMLElement>('[role="menu"]')!;
+  await expect.poll(() => draftMenu.getAttribute("data-phase")).toBe("open");
+  const facts = draftMenu.querySelector<HTMLElement>(".chat-pr-menu__facts")!;
+  expect(facts.textContent).toContain("openclaw/openclaw");
+  expect(facts.textContent).toContain("#208412");
+  expect(facts.textContent).toContain("+148");
+  expect(facts.textContent).toContain("−32");
+  expect(facts.textContent).toContain("Draft");
+  const checksLink = draftMenu.querySelector<HTMLAnchorElement>('[data-value="checks-external"]')!;
+  expect(checksLink.getAttribute("href")).toBe(verifiedTask.checksUrl);
+  expect(checksLink.textContent).toContain("Passed");
+  expect(checksLink.textContent).toContain("14");
+  expect(draftMenu.querySelector('[data-value="checks"], [data-value="monitoring"]')).toBeNull();
+  expect(Math.round(draftMenu.getBoundingClientRect().width)).toBe(300);
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => draftMenu.matches(":popover-open")).toBe(false);
+
+  // 2. Verified task PR without checks keeps facts and omits the Checks group.
+  const mergedRow = rowFor(mergedTask.url);
+  await page
+    .elementLocator(mergedRow.querySelector<HTMLButtonElement>(".chat-pr__actions-trigger")!)
+    .click();
+  const mergedMenu = mergedRow.querySelector<HTMLElement>('[role="menu"]')!;
+  await expect.poll(() => mergedMenu.getAttribute("data-phase")).toBe("open");
+  expect(mergedMenu.querySelector(".chat-pr-menu__facts")?.textContent).toContain("Merged");
+  expect(
+    mergedMenu.querySelector('[data-value="checks-external"], [data-value="checks"]'),
+  ).toBeNull();
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => mergedMenu.matches(":popover-open")).toBe(false);
+
+  // 3. Metadata-absent PR drops the orphan top border/gap and uses compact menu geometry.
+  const absentRow = rowFor(unverifiedTask.url);
+  await page
+    .elementLocator(absentRow.querySelector<HTMLButtonElement>(".chat-pr__actions-trigger")!)
+    .click();
+  const absentMenu = absentRow.querySelector<HTMLElement>('[role="menu"]')!;
+  await expect.poll(() => absentMenu.getAttribute("data-phase")).toBe("open");
+  expect(absentMenu.querySelector(".chat-pr-menu__facts")).toBeNull();
+  const groups = [...absentMenu.querySelectorAll<HTMLElement>(".chat-pr-menu__group")];
+  expect(groups).toHaveLength(2);
+  const firstGroupStyle = getComputedStyle(groups[0]!);
+  expect(firstGroupStyle.borderTopWidth).toBe("0px");
+  expect(firstGroupStyle.marginTop).toBe("0px");
+  expect(firstGroupStyle.paddingTop).toBe("0px");
+  const hideGroupStyle = getComputedStyle(groups[1]!);
+  expect(hideGroupStyle.borderTopWidth).toBe("1px");
+  const firstItem = absentMenu.querySelector<HTMLElement>('[role="menuitem"]')!;
+  expect(
+    Math.round(firstItem.getBoundingClientRect().top - absentMenu.getBoundingClientRect().top),
+  ).toBe(8);
+  expect(Math.round(absentMenu.getBoundingClientRect().width)).toBe(220);
+  await userEvent.keyboard("{Escape}");
+});

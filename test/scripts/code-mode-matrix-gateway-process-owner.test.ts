@@ -14,7 +14,6 @@ const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const driver = `
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
-import path from "node:path";
 const { resolveRuntimeProcessEntrypointUrl } = await import(${JSON.stringify(new URL("../../src/infra/runtime-process-url.ts", import.meta.url).href)});
 // This process must not inherit Vitest's compiled declaration or sealed binding.
 assert.ok(resolveRuntimeProcessEntrypointUrl("serviceChildGroupAnchor").pathname.endsWith(".ts"));
@@ -23,11 +22,8 @@ if (process.argv[2] === "matrix" || process.argv[2] === "ownership") {
   const {prepareGatewayMatrixProcessOwner, createGatewayMatrixProcessSupervisor} = await import(${JSON.stringify(new URL("../../scripts/lib/code-mode-matrix-process-owner.ts", import.meta.url).href)});
   const bootstrap = await prepareGatewayMatrixProcessOwner(process.argv[1], process.argv[3]);
   supervisor = await createGatewayMatrixProcessSupervisor(bootstrap);
-  const retiredCell = path.join(process.argv[3], "retired-cell");
-  await fs.mkdir(retiredCell);
   const otherCell = await createGatewayMatrixProcessSupervisor(bootstrap);
   await otherCell.shutdown();
-  await fs.rm(retiredCell, {recursive: true});
 } else {
   supervisor = (await import(${JSON.stringify(new URL("../../src/process/supervisor/supervisor.ts", import.meta.url).href)})).createProcessSupervisor();
 }
@@ -86,11 +82,13 @@ async function runOwner(
 describe.skipIf(process.platform !== "linux")("matrix prepared process owner", () => {
   it("rejects the original source-loaded owner before the command runs", async () => {
     const receipt = await runOwner(repoRoot, "unbound");
-    expect(receipt.error).toContain("native owner closed without kernel descendant extinction");
+    expect(receipt.error).toContain(
+      "Linux child ownership requires a process owner without source-loader hooks",
+    );
     expect(receipt.result).toBeUndefined();
     expect(receipt.cleanup).toEqual([
       expect.objectContaining({ status: "rejected" }),
-      expect.objectContaining({ status: "rejected" }),
+      expect.objectContaining({ status: "fulfilled" }),
     ]);
   });
 

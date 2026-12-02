@@ -238,7 +238,6 @@ version = "9.9.9"
     fs.mkdirSync(path.join(primaryOpenClaw, ".git", "worktrees", "codex-harness"), {
       recursive: true,
     });
-    fs.mkdirSync(worktreeRoot, { recursive: true });
     fs.writeFileSync(
       path.join(worktreeRoot, ".git"),
       `gitdir: ${path.join(primaryOpenClaw, ".git", "worktrees", "codex-harness")}\n`,

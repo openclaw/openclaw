@@ -1,6 +1,7 @@
 import fs from "node:fs";
-import path from "node:path";
 import { prependShellPath } from "../infra/login-shell-path-carrier.js";
+import { resolveShellCommandLaunch } from "../infra/node-shell.js";
+import { carryShellScript } from "../infra/shell-script-carrier.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import type { RunResult } from "./invoke-types.js";
 
@@ -40,33 +41,6 @@ function clarifyNodeExecCwdSpawnError(
   return `node exec working directory ${reason} on the node host: ${cwd} (os reported: ${message})`;
 }
 
-type CommandLaunch = {
-  argv: string[];
-  windowsVerbatimArguments?: true;
-};
-
-// cmd.exe /s strips the outer quotes; verbatim argv avoids Node's MSVCRT escaping.
-function resolveCommandLaunch(argv: string[]): CommandLaunch {
-  if (process.platform !== "win32" || argv.length !== 5) {
-    return { argv };
-  }
-  const [shell, noAutoRun, stripQuotes, runAndExit, command] = argv;
-  if (
-    shell === undefined ||
-    command === undefined ||
-    path.win32.basename(shell).toLowerCase() !== "cmd.exe" ||
-    noAutoRun !== "/d" ||
-    stripQuotes !== "/s" ||
-    runAndExit !== "/c"
-  ) {
-    return { argv };
-  }
-  return {
-    argv: [shell, noAutoRun, stripQuotes, runAndExit, `"${command}"`],
-    windowsVerbatimArguments: true,
-  };
-}
-
 export async function runCommand(
   argv: string[],
   cwd: string | undefined,
@@ -77,13 +51,18 @@ export async function runCommand(
 ): Promise<RunResult> {
   assertCurrent?.();
   try {
-    const launch = resolveCommandLaunch(argv);
-    // Only OpenClaw's generated login-shell envelope needs service PATH restoration.
+    const launch = resolveShellCommandLaunch(argv);
     const servicePath = env?.PATH;
-    let childEnv = env;
-    if (servicePath && argv.length === 3 && argv[0] === "/bin/sh" && argv[1] === "-lc") {
-      childEnv = { ...env };
-      launch.argv = [argv[0], argv[1], prependShellPath(argv[2] ?? "", childEnv, servicePath)];
+    let childEnv: NodeJS.ProcessEnv | undefined = env;
+    const [shell, flag, script] = argv;
+    // OpenClaw's generated shell envelope carries its script outside argv; only the
+    // login form needs service PATH restoration.
+    if (argv.length === 3 && shell === "/bin/sh" && (flag === "-lc" || flag === "-c") && script) {
+      const shellEnv: NodeJS.ProcessEnv = { ...(env ?? process.env) };
+      const carried =
+        servicePath && flag === "-lc" ? prependShellPath(script, shellEnv, servicePath) : script;
+      launch.argv = [shell, flag, carryShellScript(shell, carried, shellEnv)];
+      childEnv = shellEnv;
     }
     const result = await runCommandWithTimeout(launch.argv, {
       executionIntent: "agent-tool",

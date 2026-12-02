@@ -2,13 +2,15 @@ import { isIncognitoSessionKey } from "../../../src/shared/incognito-session-key
 import type { SidebarVisibleSections } from "./app-sidebar-session-projection.ts";
 import type { SidebarRecentSession, SidebarSessionAttention } from "./app-sidebar-session-types.ts";
 import type { SidebarInboxEntry } from "./sidebar-attention-entries.ts";
-import type { SidebarSnapshotSession } from "./sidebar-snapshot-data.ts";
+import type { SidebarSnapshotSession, SidebarSnapshotModel } from "./sidebar-snapshot-data.ts";
 
 export {
   parseSidebarSnapshot,
   type SidebarSnapshotModel,
   type SidebarSnapshotSession,
 } from "./sidebar-snapshot-data.ts";
+
+export type SidebarPluginTab = Omit<SidebarSnapshotModel["plugins"][number], "key">;
 
 export function snapshotIssuesCount(entries: readonly SidebarInboxEntry[]): number {
   return entries.filter((entry) => {
@@ -81,11 +83,17 @@ export function snapshotSessions(
       ]);
       const display = presentation?.(row);
       const state = {
+        pinnable: row.snapshot ? row.snapshot.pinnable : row.pinnable ? undefined : false,
+        childCount: privateChildren
+          ? undefined
+          : row.snapshot
+            ? row.snapshot.childCount
+            : row.childSessionKeys.filter((key) => !isIncognitoSessionKey(key)).length || undefined,
         ...snapshotChildren(privateChildren ? undefined : row),
         unread: row.unread || undefined,
         isRunVisuallyActive: (row.isRunVisuallyActive ?? row.hasActiveRun) || undefined,
         hasAutomation: row.hasAutomation || undefined,
-        status: row.isChild || row.status !== "done" ? row.status : undefined,
+        status: row.status !== "done" ? row.status : undefined,
         workSession: row.workSession || undefined,
         acpSession: row.acpSession || undefined,
         workspaceKind: row.workspaceKind,
@@ -110,6 +118,7 @@ export function snapshotSessions(
         isChild: row.isChild,
         category: row.category,
         archived: row.archived,
+        snoozedUntil: row.snoozedUntil,
         boardFace: row.boardFace,
         state: Object.values(state).some((value) => value !== undefined) ? state : undefined,
         childrenDisplayMode: display?.childrenDisplayMode,
@@ -160,6 +169,7 @@ export function restoreSnapshotSession(
   selected: string,
 ): SidebarRecentSession {
   const state = row.state;
+  const children = row.children.map((child) => restoreSnapshotSession(child, selected));
   return {
     ...row,
     ...state,
@@ -188,9 +198,11 @@ export function restoreSnapshotSession(
     },
     childSessionKeys: row.children.map((child) => child.key),
     childLoadParentKeys: row.childLoadParentKeys ?? [],
-    children: row.children.map((child) => restoreSnapshotSession(child, selected)),
+    children,
     loadingChildren: false,
-    containsActiveDescendant: false,
+    containsActiveDescendant: children.some(
+      (child) => child.visuallyActive || child.containsActiveDescendant,
+    ),
     runningChildCount: state?.runningChildCount ?? 0,
   };
 }

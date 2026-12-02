@@ -1,6 +1,6 @@
 import path from "node:path";
 import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
-import { resolveAgentDir, tryResolveAmbientOwnerAgentId } from "../../agents/agent-scope-config.js";
+import { tryResolveAmbientOwnerAgentId } from "../../agents/agent-scope-config.js";
 import { isDefaultStateDir, resolveStateDir } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isPathInside } from "../../infra/path-guards.js";
@@ -8,14 +8,17 @@ import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snaps
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { CONFIG_DIR, resolveUserPath } from "../../utils.js";
 import { resolveBundledSkillsDir } from "./bundled-dir.js";
-import type { PluginSkillRoot } from "./plugin-skill-root.js";
 import {
   capturePluginAgentSkillsDirs,
   resolvePluginAgentSkillsDirs,
   resolvePluginSkillRoots,
   resolvePluginSkillRootsFromMetadata,
 } from "./plugin-skills.js";
-import { resolvePluginSkillsDir, resolveSkillsUserHomeDir } from "./skill-paths.js";
+import {
+  resolveAgentSkillsRoot,
+  resolvePluginSkillsDir,
+  resolveSkillsUserHomeDir,
+} from "./skill-paths.js";
 import {
   resolveWorkspaceSkillDirectories,
   type ExecutionSkillWorkspace,
@@ -90,7 +93,7 @@ export type WorkspaceSkillSourcePlanOptions = {
   pluginSkillsDir?: string;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
   /** Prepared on the discovery worker when the caller only needs root composition. */
-  pluginSkillRoots?: PluginSkillRoot[];
+  pluginSkillRoots?: ReturnType<typeof resolvePluginSkillRoots>;
   /** Plugin-declared per-agent learned skill folder names, captured with the plugin roots. */
   agentSkillsDirs?: string[];
 };
@@ -154,10 +157,9 @@ export function resolveWorkspaceSkillSourcePlan(
       }
     }
     if (opts?.config && opts.agentId) {
-      const agentDir = resolveAgentDir(opts.config, opts.agentId);
-      for (const name of agentSkillsDirs) {
+      for (const dirName of agentSkillsDirs) {
         roots.push({
-          dir: path.join(agentDir, name),
+          dir: resolveAgentSkillsRoot({ config: opts.config, agentId: opts.agentId, dirName }),
           source: "openclaw-workshop",
           tier: "workshop",
         });

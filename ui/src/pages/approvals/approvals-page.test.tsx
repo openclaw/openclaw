@@ -18,8 +18,8 @@ import {
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { ApprovalsPage } from "./approvals-page.tsx";
 
-const historyTable = ".approval-history-table";
-const grantsTable = ".standing-grants-table";
+const historyTable = ".approval-log";
+const grantsTable = ".settings-section";
 const oldAutomation = "Old Gateway automation";
 const currentAutomation = "Current Gateway automation";
 const operatorHello = (scopes?: string[], recoveryScope?: string) =>
@@ -154,19 +154,19 @@ it("refreshes retained timestamps with locale and accepted history, not grants o
       grants: replyOnce(grants.promise, { grants: [] }),
     });
     const dates = () =>
-      [...p.page.querySelectorAll(`${historyTable} tbody tr td:first-child`)].map(
-        (cell) => cell.textContent,
-      );
+      [...p.page.querySelectorAll(`${historyTable} time`)].map((cell) => cell.textContent);
     const expected = (locale: string, zone: string, items = [retained, older]) => {
       const formatter = new NativeDateTimeFormat(locale, {
-        dateStyle: "medium",
-        timeStyle: "short",
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
         timeZone: zone,
       });
       return items.map((item) => formatter.format(item.resolvedAtMs));
     };
     await p.waitText(historyTable, "echo retained");
-    const row = p.query(`${historyTable} tbody tr`);
+    const row = p.query(`${historyTable} li`);
     expect(dates()).toEqual(expected("en", "UTC", [retained]));
 
     timeZone = "America/Los_Angeles";
@@ -178,7 +178,7 @@ it("refreshes retained timestamps with locale and accepted history, not grants o
     expect(dates()).toEqual(expected("en", "UTC", [retained]));
     appended.resolve({ items: [older] });
     await waitForSolid(() => expect(dates()).toEqual(expected("en", timeZone)));
-    expect(p.query(`${historyTable} tbody tr`)).toBe(row);
+    expect(p.query(`${historyTable} li`)).toBe(row);
 
     await i18n.setLocale("fr");
     await waitForSolid(() => expect(dates()).toEqual(expected("fr", timeZone)));
@@ -186,7 +186,7 @@ it("refreshes retained timestamps with locale and accepted history, not grants o
     p.resolveApproval();
     refreshed.resolve({ items: [retained, older] });
     await waitForSolid(() => expect(dates()).toEqual(expected("fr", timeZone)));
-    expect(p.query(`${historyTable} tbody tr`)).toBe(row);
+    expect(p.query(`${historyTable} li`)).toBe(row);
   } finally {
     vi.restoreAllMocks();
     await i18n.setLocale("en");
@@ -227,6 +227,42 @@ it("loads and revokes standing grants while approval history is unavailable", as
   expect(p.button()).toBeNull();
 });
 
+it("keeps revocations and retry feedback independent for different grants", async () => {
+  const first = createDeferred<unknown>();
+  const second = createDeferred<unknown>();
+  const revoke = replyOnce(first.promise, second.promise, { outcome: "revoked" });
+  const p = createPage({
+    grants: () => ({
+      grants: [
+        standingGrant("Daily report"),
+        { ...standingGrant("Weekly digest"), grantId: "grant-2" },
+      ],
+    }),
+    revoke,
+  });
+  await p.waitText(grantsTable, "Weekly digest");
+  const [a, b] = p.page.querySelectorAll<HTMLButtonElement>(".standing-grants__revoke");
+  a!.click();
+  a!.click();
+  flush();
+  expectButton(a!, true, "Revoking");
+  expectButton(b!, false, "Revoke");
+  b!.click();
+  flush();
+  expect(revoke).toHaveBeenCalledTimes(2);
+  expect(p.request).toHaveBeenCalledWith("exec.approval.grants.revoke", { grantId: "grant-2" });
+  second.reject(new Error("Weekly digest failed"));
+  await p.waitText(".standing-grants__row:nth-child(2)", "Weekly digest failed");
+  expectButton(a!, true, "Revoking");
+  first.resolve({ outcome: "revoked" });
+  await p.waitText(".standing-grants__row:first-child", "Revoked");
+  expect(b!.closest("li")?.textContent).toContain("Weekly digest failed");
+  expectButton(b!, false, "Revoke");
+  b!.click();
+  await p.waitText(".standing-grants__row:nth-child(2)", "Revoked");
+  expect(p.page.querySelector('[role="alert"]')).toBeNull();
+});
+
 it("keeps history and grants through a blip without allowing offline actions", async () => {
   const refreshedHistory = createDeferred<ApprovalHistoryResult>();
   const p = createPage({
@@ -251,10 +287,23 @@ it("keeps history and grants through a blip without allowing offline actions", a
   expect(p.page.textContent).not.toContain("Retained automation");
 });
 
+it("keeps a confirmed empty history while a resolved approval refreshes it", async () => {
+  const pending = createDeferred<ApprovalHistoryResult>();
+  const p = createPage({ history: replyOnce({ items: [] }, pending.promise) });
+  const message = "No resolved approvals in the last 30 days.";
+  await waitForSolid(() => expect(p.page.textContent).toContain(message));
+  p.resolveApproval();
+  flush();
+  expect(p.page.textContent).toContain(message);
+  expect(p.query(".settings-loading-skeleton")).toBeNull();
+  pending.resolve(historyReply("fresh", 2_000));
+  await p.waitText(historyTable, "echo fresh");
+});
+
 it("does not claim an empty history when the load failed", async () => {
   const p = createPage({ history: vi.fn().mockRejectedValueOnce(new Error("boom")) });
   await p.waitText('[role="alert"]', "boom");
-  expect(p.text(`${historyTable} tbody`) ?? "").not.toContain("No resolved approvals");
+  expect(p.text(historyTable) ?? "").not.toContain("No resolved approvals");
 });
 
 it.each(["failure", "resolved event"])("retains history during %s", async (outcome) => {
@@ -272,9 +321,7 @@ it.each(["failure", "resolved event"])("retains history during %s", async (outco
   await p.waitText(historyTable, "echo retained");
   const table = p.query(historyTable)!;
   const retainedRow = () =>
-    [...table.querySelectorAll("tbody tr")].find((row) =>
-      row.textContent?.includes("echo retained"),
-    );
+    [...table.querySelectorAll("li")].find((row) => row.textContent?.includes("echo retained"));
   const row = retainedRow();
   const more = p.button(".data-table-pagination button")!;
   const expectRow = (busy: string) => {
@@ -306,7 +353,7 @@ it.each(["failure", "resolved event"])("retains history during %s", async (outco
   retryRead.resolve({ items: [terminal("newest", 3_000), terminal("retained", 2_000)] });
   await p.waitText(historyTable, "echo newest");
   await waitForSolid(() => expectRow("false"));
-  expect(table.querySelector("tbody tr")?.textContent).toContain("echo newest");
+  expect(table.querySelector("li")?.textContent).toContain("echo newest");
   expect(p.query(historyTable)).toBe(table);
 });
 
@@ -438,4 +485,42 @@ it("retries a failed revoke without losing the row or accepting a stale ledger r
   flush();
   expect(p.text(grantsTable)).toContain("Revoked");
   expect(p.button()).toBeNull();
+});
+
+it("discloses one entry's fields and omits missing ones", async () => {
+  const { resolver: _resolver, source: _source, ...bare } = terminal("bare", 1_000);
+  const p = createPage({
+    history: () => Promise.resolve({ items: [terminal("full", 2_000), { ...bare, source: {} }] }),
+  });
+  await p.waitText(historyTable, "echo bare");
+  const [full, sparse] = p.page.querySelectorAll<HTMLElement>(`${historyTable} li`);
+  const toggle = (row: HTMLElement) => row.querySelector("button")!;
+  expect(toggle(full!).getAttribute("aria-expanded")).toBe("false");
+  expect(p.page.querySelector("dl")).toBeNull();
+  expect(toggle(full!).textContent).not.toContain("Deny");
+
+  toggle(full!).click();
+  flush();
+  expect(toggle(full!).getAttribute("aria-expanded")).toBe("true");
+  expect(document.getElementById(toggle(full!).getAttribute("aria-controls")!)).not.toBeNull();
+  expect([...full!.querySelectorAll("dt")].map((label) => label.textContent)).toEqual([
+    "Kind",
+    "Source",
+    "Session",
+    "Resolver",
+    "Reason",
+  ]);
+  expect(full!.querySelector("dl")?.textContent).toContain("agent:main:test");
+  expect(sparse!.querySelector("dl")).toBeNull();
+
+  toggle(sparse!).click();
+  flush();
+  expect([...sparse!.querySelectorAll("dt")].map((label) => label.textContent)).toEqual([
+    "Kind",
+    "Reason",
+  ]);
+
+  toggle(full!).click();
+  flush();
+  expect(full!.querySelector("dl")).toBeNull();
 });

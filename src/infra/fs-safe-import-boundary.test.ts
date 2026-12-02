@@ -43,6 +43,7 @@ const PLUGIN_OWNED_FS_SAFE_IMPORTS: Record<
   ]),
   "extensions/feishu/src/doctor.ts": allow("path", ["safeStatSync"]),
   "extensions/knowledge/src/attachment-file.ts": allow("advanced", ["readFileWindowFullySync"]),
+  "extensions/knowledge/src/directory-sync.ts": allow("durability", ["syncDirectorySync"]),
   "extensions/knowledge/src/files.ts": allow("root", ["root"]),
   "extensions/llama-cpp/src/llama-server-install.ts": allow("durability", ["sha256File"]),
   "extensions/qa-lab/src/lab-server-ui.ts": allow("walk", ["walkDirectorySync"]),
@@ -57,6 +58,11 @@ const PLUGIN_OWNED_FS_SAFE_IMPORTS: Record<
     ...allow("atomic", ["movePathWithCopyFallback"], ["MovePathPublicationReceipt"]),
     ...allow("guest", ["GUEST_FILESYSTEM_PYTHON"]),
   },
+  // Mirror publication needs the no-replace install primitive the SDK does not expose.
+  "extensions/openshell/src/mirror.ts": allow("durability", [
+    "isHardlinkFallbackError",
+    "publishFileExclusive",
+  ]),
   "extensions/matrix/src/matrix/state-layout-walk.ts": {
     ...allow("path", ["hasNodeErrorCode"]),
     ...allow("walk", ["walkDirectory"]),

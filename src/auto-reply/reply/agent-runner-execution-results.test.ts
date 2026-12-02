@@ -1,6 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { assert, expect, it, vi } from "vitest";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
+import { MISSING_REPLY_NOTICE_TEXT } from "../../agents/reply-completion.js";
+import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { GetReplyOptions } from "../types.js";
 import { setupExecutionSuite } from "./agent-runner-execution-suite.test-support.js";
@@ -22,6 +24,7 @@ import { accountAgentTurn } from "./agent-runner-result-accounting.js";
 import { resolveFollowupDeliveryDecision } from "./followup-delivery.js";
 import { createTurn } from "./followup-delivery.test-helpers.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
+import { createMockReplyOperation } from "./test-helpers.js";
 const { state, runTurn } = await setupExecutionSuite();
 
 function primaryRun() {
@@ -77,13 +80,13 @@ it.each([
   }
 });
 
-it.each(["missing-answer", "blocked-tool"])(
+it.each(["missing-answer", "provider-refusal", "blocked-tool"])(
   "preserves one %s notice through queued delivery",
   async (kind) => {
     const followupRun = createFollowupRun();
     followupRun.originatingChannel = "whatsapp";
     followupRun.originatingTo = "user";
-    if (kind === "missing-answer") {
+    if (kind !== "blocked-tool") {
       followupRun.run.sourceReplyDeliveryMode = "message_tool_only";
     }
     followupRun.run.terminalReplyExpectation = "required";
@@ -97,23 +100,23 @@ it.each(["missing-answer", "blocked-tool"])(
             },
             { assistantTranscriptOwned: true },
           )
-        : { text: "⚠️ Bash blocked", isError: true };
+        : kind === "provider-refusal"
+          ? {
+              text: "The provider refused this request (category: cyber). Revise the request and try again.",
+              isError: true,
+            }
+          : { text: "⚠️ Bash blocked", isError: true };
     state.runEmbeddedAgentMock.mockResolvedValueOnce({
       payloads: [notice],
-      meta: {
-        error: {
-          kind: "incomplete_turn",
-          message: notice.text,
-        },
-      },
+      meta: { error: { kind: "incomplete_turn", message: notice.text } },
     });
     const params = createMinimalRunAgentTurnParams({ followupRun });
     const execute = await getRawExecuteAgentTurnForTest();
     const execution = await execute(params);
     assert(execution.outcome.kind === "settled");
     expect(execution.outcome.status).toBe("failed");
-    expect(execution.outcome.result.payloads).toEqual(kind === "missing-answer" ? [] : [notice]);
-    if (kind === "missing-answer") {
+    expect(execution.outcome.result.payloads).toEqual(kind === "blocked-tool" ? [notice] : []);
+    if (kind !== "blocked-tool") {
       expect(execution.outcome.terminalFailurePayload).toBe(notice);
     }
 
@@ -157,6 +160,49 @@ it.each(["missing-answer", "blocked-tool"])(
       expect.objectContaining({ text: notice.text, isError: true }),
       { kind: "final" },
     );
+  },
+);
+
+// A person who steered into an automatic run gets the card; an internal run admitted
+// result-required on its own keeps the background policy (no card).
+it.each([
+  { queued: "optional", steered: true, card: true },
+  { queued: "result-required", steered: true, card: true },
+  { queued: "result-required", steered: false, card: false },
+] as const)(
+  "shows the missing-answer card only after a person joins an automatic run (queued=$queued, steered=$steered)",
+  async ({ queued, steered, card }) => {
+    const { replyOperation } = createMockReplyOperation();
+    const followupRun = createFollowupRun({
+      inputProvenance: { kind: "internal_system", sourceTool: "session_goal_continue" },
+      terminalReplyExpectation: queued,
+    });
+    state.runEmbeddedAgentMock.mockImplementationOnce(async () => {
+      if (steered) {
+        markReplyOperationUserReplyAccepted(replyOperation, "result-required");
+      }
+      return {
+        payloads: [],
+        meta: {
+          terminalReplyExpectation: "result-required",
+          error: { kind: "incomplete_turn", message: MISSING_REPLY_NOTICE_TEXT },
+        },
+      };
+    });
+    const execute = await getRawExecuteAgentTurnForTest();
+    const execution = await execute(
+      createMinimalRunAgentTurnParams({ followupRun, replyOperation }),
+    );
+    assert(execution.outcome.kind === "settled");
+    if (card) {
+      expect(execution.outcome.terminalFailurePayload).toMatchObject({
+        text: MISSING_REPLY_NOTICE_TEXT,
+        isError: true,
+        isStatusNotice: true,
+      });
+    } else {
+      expect(execution.outcome.terminalFailurePayload?.text).not.toBe(MISSING_REPLY_NOTICE_TEXT);
+    }
   },
 );
 

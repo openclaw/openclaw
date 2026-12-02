@@ -54,6 +54,37 @@ struct CLIInstallerTests {
         }
     }
 
+    @Test(arguments: [
+        (
+            #"{"status":"error","failureFacts":[{"check":"doctor","code":"maintenance"},"# +
+                #"{"check":"doctor","code":"doctor-failed","message":"Agent database is busy."}]}"#,
+            "Agent database is busy."),
+        (
+            #"{"status":"error","configWriteRefusal":{"reason":"authority-changed","# +
+                #""message":"Config changed during repair.","keys":[]}}"#,
+            "Config changed during repair."),
+    ])
+    func `bundled Doctor shows the reported failure when stderr contains progress`(
+        payload: String,
+        reason: String) throws
+    {
+        let response = ShellExecutor.ShellResult(
+            stdout: "OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH=\(payload)\n",
+            stderr: "Doctor: maintenance finish\n\(reason)\n",
+            exitCode: 1,
+            timedOut: false,
+            success: false,
+            errorMessage: "exit 1",
+            preflightError: nil)
+        do {
+            _ = try CLIInstaller.bundledDoctorDiagnostics(response)
+            Issue.record("Expected the reported Doctor failure to stop recovery")
+        } catch let error as GatewayHostingError {
+            let firstLine = error.message.split(separator: "\n", maxSplits: 1).first
+            #expect(firstLine?.contains(reason) == true)
+        }
+    }
+
     @Test func `managed install locations follow the app profile`() {
         let home = URL(fileURLWithPath: "/Users/Test User", isDirectory: true)
         let cases = [

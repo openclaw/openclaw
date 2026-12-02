@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
+import { inlineControlUiStatusSidebar } from "../../config/control-ui-status-sidebar.ts";
 import { pauseVirtualClock, type ControlUiE2eServer } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -21,7 +22,7 @@ const counter = (page: Page, key: string) =>
 let syntheticModuleRenders = false;
 
 async function startRegisteredElementFixture(): Promise<ControlUiE2eServer> {
-  const indexHtml = await readFile(indexHtmlPath, "utf8");
+  const indexHtml = inlineControlUiStatusSidebar(await readFile(indexHtmlPath, "utf8"));
   const server = createServer((request, response) => {
     const pathname = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
     const module = pathname === "/src/main.ts";
@@ -88,9 +89,9 @@ async function exhaustMountRecovery(page: Page): Promise<void> {
     expect(await counter(page, loadCountKey)).toBe(String(recovery + 1));
   }
   await page.clock.runFor(12_001);
-  await page.getByRole("heading", { name: "Control UI did not start" }).waitFor();
+  await page.getByRole("heading", { name: "OpenClaw didn’t start" }).waitFor();
   expect(await page.locator("#openclaw-mount-fallback-summary").textContent()).toContain(
-    "A fresh page still could not start the Control UI",
+    "The app didn’t load in this tab",
   );
   await page.clock.runFor(60_000);
   expect(await counter(page, loadCountKey)).toBe("4");
@@ -103,6 +104,98 @@ const registeredElementSuite = createControlUiE2eSuite({
 });
 
 registeredElementSuite.define(() => {
+  it.each(["dark", "light"] as const)(
+    "uses the saved %s palette for both sidebar surfaces before the app loads",
+    async (themeMode) => {
+      const palette = await readFile(
+        path.join(path.dirname(indexHtmlPath), "public/themes/absolutely.css"),
+      );
+      await registeredElementSuite.withPage(pageOptions, async ({ page }) => {
+        await page.addInitScript((mode) => {
+          localStorage.setItem(
+            "openclaw.control.settings.v1",
+            JSON.stringify({ theme: "absolutely", themeMode: mode }),
+          );
+        }, themeMode);
+        await page.route("**/themes/absolutely.css", (route) =>
+          route.fulfill({ contentType: "text/css", body: palette }),
+        );
+        await page.route("**/src/main.ts", (route) => route.abort());
+        await page.goto(registeredElementSuite.server.baseUrl);
+        const sidebar = page.locator("#openclaw-boot-shell .status-sidebar");
+        const { rail, panel, themeRail, themePanel } = await sidebar.evaluate((element) => {
+          const probe = document.createElement("span");
+          element.append(probe);
+          probe.style.color = "var(--sidebar-rail-surface)";
+          const expectedRail = getComputedStyle(probe).color;
+          probe.style.color = "var(--bg)";
+          const expectedPanel = getComputedStyle(probe).color;
+          probe.remove();
+          return {
+            rail: getComputedStyle(element).backgroundColor,
+            panel: getComputedStyle(element.querySelector(".status-sidebar__panel")!)
+              .backgroundColor,
+            themeRail: expectedRail,
+            themePanel: expectedPanel,
+          };
+        });
+        expect(rail).toBe(themeRail);
+        expect(panel).toBe(themePanel);
+      });
+    },
+  );
+
+  it("keeps the desktop rail in place when the download stalls", async () => {
+    await registeredElementSuite.withPage(pageOptions, async ({ page }) => {
+      await preparePage(page);
+      await page.addInitScript(() => {
+        localStorage.setItem(
+          "openclaw.control.settings.v1",
+          JSON.stringify({ theme: "absolutely", themeMode: "dark" }),
+        );
+      });
+      await page.route("**/themes/absolutely.css*", (route) =>
+        route.fulfill({
+          contentType: "text/css",
+          body: ':root[data-theme="absolutely"] { --bg-content: #1b1b1a; --text-strong: #e8e8e2; }',
+        }),
+      );
+      await page.route("**/src/main.ts", () => {
+        // The entry request stays pending until the browser closes the page.
+      });
+      await page.goto(registeredElementSuite.server.baseUrl, { waitUntil: "commit" });
+      const bootSidebar = page.locator("#openclaw-boot-shell .status-sidebar");
+      const fallbackSidebar = page.locator("#openclaw-mount-fallback .status-sidebar");
+      await bootSidebar.waitFor();
+      await expect
+        .poll(() =>
+          page
+            .locator("#openclaw-boot-shell .connect-splash__main")
+            .evaluate((canvas) => getComputedStyle(canvas).backgroundColor),
+        )
+        .toBe("rgb(27, 27, 26)");
+      const before = await bootSidebar.boundingBox();
+      await page.clock.runFor(12_001);
+      await page.getByRole("heading", { name: "OpenClaw is still loading", exact: true }).waitFor();
+      expect(await fallbackSidebar.boundingBox()).toEqual(before);
+      expect(
+        await page
+          .locator("#openclaw-mount-fallback")
+          .evaluate((fallback) => getComputedStyle(fallback).backgroundColor),
+      ).toBe("rgb(14, 16, 21)");
+      expect(
+        await fallbackSidebar
+          .locator("[data-status-rail-item]")
+          .evaluateAll((slots) => slots.map((slot) => slot.getAttribute("data-status-rail-item"))),
+      ).toEqual(["agent", "sessions", "people", "pages", "search", "home", "inbox", "profile"]);
+      expect(await fallbackSidebar.locator("a, button, [tabindex]").count()).toBe(0);
+
+      await page.setViewportSize({ width: 820, height: 900 });
+      expect(await fallbackSidebar.isHidden()).toBe(true);
+      expect(await page.getByRole("img", { name: "OpenClaw", exact: true }).isVisible()).toBe(true);
+    });
+  });
+
   it("shows the fallback when registration never produces an application render", async () => {
     syntheticModuleRenders = false;
     await registeredElementSuite.withPage(pageOptions, async ({ page }) => {
@@ -118,8 +211,13 @@ registeredElementSuite.define(() => {
 
       await exhaustMountRecovery(page);
 
-      expect(await page.getByRole("button", { name: "Try again" }).isVisible()).toBe(true);
-      expect(await page.getByRole("button", { name: "Keep waiting" }).isVisible()).toBe(true);
+      expect(await page.getByRole("button", { name: "Reload" }).isVisible()).toBe(true);
+      if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+        await page.screenshot({
+          path: registeredElementSuite.artifactDir + "/bootstrap-manual-reload-desktop.png",
+          animations: "disabled",
+        });
+      }
       expect(await counter(page, renderCountKey)).toBeNull();
 
       const drag = await page.evaluate(() => {
@@ -148,7 +246,6 @@ registeredElementSuite.define(() => {
             ".mount-fallback__panel",
             ".mount-fallback__panel h1",
             "#openclaw-mount-retry",
-            "#openclaw-mount-wait",
           ].map((selector) => press(fallback.querySelector(selector)!));
           const secondary = press(fallback, 2);
           press(fallback, 0, true);
@@ -160,7 +257,7 @@ registeredElementSuite.define(() => {
       expect(drag).toEqual({
         withoutBridge: false,
         background: true,
-        panel: [false, false, false, false],
+        panel: [false, false, false],
         secondary: false,
         messages: [{ type: "window-drag" }],
       });
@@ -168,7 +265,7 @@ registeredElementSuite.define(() => {
       syntheticModuleRenders = true;
       await Promise.all([
         page.waitForNavigation({ waitUntil: "domcontentloaded" }),
-        page.getByRole("button", { name: "Try again" }).click(),
+        page.getByRole("button", { name: "Reload" }).click(),
       ]);
       await page.getByText("Application rendered", { exact: true }).waitFor();
       await page.clock.runFor(12_001);

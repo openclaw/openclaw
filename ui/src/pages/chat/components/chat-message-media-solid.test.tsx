@@ -27,11 +27,10 @@ function attachment(
   kind: AttachmentItem["attachment"]["kind"],
   label: string,
   url: string,
-  artifactId?: string,
 ): AttachmentItem {
   return {
     type: "attachment",
-    attachment: { kind, label, url, ...(artifactId ? { artifactId } : {}) },
+    attachment: { kind, label, url },
   };
 }
 const commentResponse = (text: string) =>
@@ -150,7 +149,6 @@ it.each([
 it.each(["denied", "oversized"])(
   "clears a retained annotation when its replacement is %s",
   async (reason) => {
-    vi.stubGlobal("IntersectionObserver", undefined);
     const fetchMock = fetchResponses(
       [commentResponse("Original passage")],
       Response.json({ available: false, reason: "Unavailable annotation", retryable: false }),

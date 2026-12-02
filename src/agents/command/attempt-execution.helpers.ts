@@ -21,6 +21,7 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import {
   type ClaudeCliFallbackSeed,
   readClaudeCliFallbackSeed,
+  resolveClaudeCliHistoryBinding,
 } from "../../gateway/cli-session-history.claude.js";
 import { sleep } from "../../utils/sleep.js";
 import {
@@ -48,7 +49,7 @@ function normalizeClaudeCliSessionId(sessionId: string | undefined): string | un
   return trimmed;
 }
 
-type JsonlFileScan = { fileExists: boolean; hasAssistant: boolean };
+type JsonlFileScan = { fileExists: boolean; hasResumableHistory: boolean };
 
 async function readCliTranscriptFile<T>(
   filePath: string,
@@ -74,7 +75,7 @@ async function readCliTranscriptFile<T>(
 async function scanJsonlFile(filePath: string): Promise<JsonlFileScan> {
   return await readCliTranscriptFile<JsonlFileScan>(
     filePath,
-    { fileExists: false, hasAssistant: false },
+    { fileExists: false, hasResumableHistory: false },
     async (fh) => {
       const rl = readline.createInterface({ input: fh.createReadStream({ encoding: "utf-8" }) });
       let recordCount = 0;
@@ -86,12 +87,17 @@ async function scanJsonlFile(filePath: string): Promise<JsonlFileScan> {
         if (recordCount > CLAUDE_CLI_TRANSCRIPT_MAX_RECORDS) {
           break;
         }
-        const message = safeParseJsonRecord(line)?.message;
-        if (isRecord(message) && message.role === "assistant") {
-          return { fileExists: true, hasAssistant: true };
+        const row = safeParseJsonRecord(line);
+        const message = row?.message;
+        if (
+          isRecord(message) &&
+          (message.role === "assistant" ||
+            (row?.type === "user" && row.isCompactSummary === true && message.role === "user"))
+        ) {
+          return { fileExists: true, hasResumableHistory: true };
         }
       }
-      return { fileExists: true, hasAssistant: false };
+      return { fileExists: true, hasResumableHistory: false };
     },
   );
 }
@@ -162,12 +168,12 @@ export async function claudeCliSessionTranscriptHasContent(
     return false;
   }
   const first = await scanJsonlFile(expectedPath);
-  if (first.hasAssistant) {
+  if (first.hasResumableHistory) {
     return true;
   }
   await sleep(CLAUDE_CLI_TRANSCRIPT_FLUSH_GRACE_MS);
   const second = await scanJsonlFile(expectedPath);
-  if (second.hasAssistant) {
+  if (second.hasResumableHistory) {
     return true;
   }
   const sessionId = normalizeClaudeCliSessionId(params.sessionId);
@@ -343,18 +349,14 @@ function formatFallbackTurns(
 }
 
 /** Prefer the harvested summary, then retain recent turns within the fallback prompt budget. */
-export async function buildClaudeCliFallbackContextPrelude(params: {
-  cliSessionId: string | undefined;
-  homeDir?: string;
-}): Promise<string> {
-  const sessionId = params.cliSessionId?.trim();
-  if (!sessionId) {
+export async function buildClaudeCliFallbackContextPrelude(
+  entry: Parameters<typeof resolveClaudeCliHistoryBinding>[0],
+): Promise<string> {
+  const binding = resolveClaudeCliHistoryBinding(entry);
+  if (!binding) {
     return "";
   }
-  const seed = await readClaudeCliFallbackSeed({
-    cliSessionId: sessionId,
-    homeDir: params.homeDir,
-  });
+  const seed = await readClaudeCliFallbackSeed(binding);
   if (!seed) {
     return "";
   }

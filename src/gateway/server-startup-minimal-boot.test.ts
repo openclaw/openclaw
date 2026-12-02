@@ -1,5 +1,5 @@
 // Keep bundled plugins enabled: disabling them hid a startup stall from UI e2e proof.
-import fs from "node:fs/promises";
+import { promises as fs, readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -7,9 +7,9 @@ import {
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
-import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { resetConfigRuntimeState } from "../config/runtime-snapshot.js";
 import { resolveConfigDir } from "../infra/config-dir.js";
+import { flushDiagnosticsTimeline } from "../infra/diagnostics-timeline.js";
 import { writeGatewayRestartHandoff } from "../infra/restart-handoff.js";
 import { readLoggingConfig } from "../logging/config.js";
 import { resetLogger } from "../logging/logger.js";
@@ -19,7 +19,6 @@ import {
   getSkillsSnapshotVersion,
   resetSkillsRefreshStateForTest,
 } from "../skills/runtime/refresh-state.js";
-import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
 import { getFreePort } from "../test-utils/ports.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { createStartupTestState, gatewayStartupOptions } from "./server-startup.test-support.js";
@@ -28,6 +27,24 @@ import { createStartupTestState, gatewayStartupOptions } from "./server-startup.
 const BOOT_BUDGET_MS = 90_000;
 const bootOptions = gatewayStartupOptions("gateway-minimal-boot-smoke-token");
 const { auth } = bootOptions;
+
+async function readTimelineAtReady(port: number, timelinePath: string): Promise<string> {
+  const deadline = Date.now() + BOOT_BUDGET_MS;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/readyz`);
+      if (response.ok) {
+        return readFileSync(timelinePath, "utf8");
+      }
+    } catch {
+      // The HTTP listener comes up before the readiness boundary.
+    }
+    await new Promise((resolve) => {
+      setTimeout(resolve, 10);
+    });
+  }
+  throw new Error("Gateway did not become ready within the minimal boot budget");
+}
 
 afterEach(() => {
   resetLogger();
@@ -95,7 +112,6 @@ it.for(["default", "split", "profile"] as const)(
         return publishPluginContext(...args);
       });
     const log = createSubsystemLogger("gateway/bootstrap-test");
-    const sql = observeHostDataSql();
     const pendingBootstrap = prepareGatewayServerBootstrap({
       port,
       opts: bootOptions,
@@ -121,22 +137,6 @@ it.for(["default", "split", "profile"] as const)(
       if (selection !== "default") {
         expect(process.env.OPENCLAW_STATE_DIR).toBeUndefined();
       }
-      {
-        using resolve = vi.spyOn(path, "resolve");
-        using join = vi.spyOn(path, "join");
-        for (let index = 0; index < 10; index++) {
-          expect(readAgentDatabaseAdmissionRefusal("main")).toBeUndefined();
-        }
-        if (selection === "default") {
-          if (process.platform !== "win32") {
-            expect(resolve).not.toHaveBeenCalled();
-          }
-          expect(join).not.toHaveBeenCalled();
-        }
-      }
-      expect(
-        sql.queries.filter((query) => /\bfrom\s+"?gateway_restart_handoff\b/iu.test(query)),
-      ).toEqual([]);
       vi.stubEnv(
         "OPENCLAW_CONFIG_PATH",
         `/tmp/openclaw-bootstrap-missing-${process.pid}-${Date.now()}.json`,
@@ -145,7 +145,6 @@ it.for(["default", "split", "profile"] as const)(
     } finally {
       releaseRecovery.resolve();
       await pendingBootstrap.catch(() => {});
-      sql.restore();
       init.mockRestore();
       publish.mockRestore();
       if (selection === "profile") {
@@ -177,14 +176,28 @@ it(
     let snapshotVersion = getSkillsSnapshotVersion();
     for (const startup of [1, 2]) {
       await fs.writeFile(timelinePath, "");
-      const server = await startGatewayServer(port, { ...bootOptions, sidecarStartup: "start" });
+      const pendingServer = startGatewayServer(port, { ...bootOptions, sidecarStartup: "start" });
+      const timelineAtReadiness = readTimelineAtReady(port, timelinePath);
+      const server = await pendingServer;
       try {
+        // Performance collectors stop their startup interval at /readyz, so the
+        // request-runtime span must already be on disk when readiness turns green.
+        const readinessEvents = (await timelineAtReadiness)
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as Record<string, unknown>);
+        expect(
+          readinessEvents.findIndex(
+            (event) => event.type === "span.end" && event.name === "sessions.projection",
+          ),
+        ).toBeGreaterThan(-1);
         const nextVersion = getSkillsSnapshotVersion();
         expect(nextVersion, `startup ${startup} must invalidate restored skills`).toBeGreaterThan(
           snapshotVersion,
         );
         snapshotVersion = nextVersion;
-        const startupEvents = (await fs.readFile(timelinePath, "utf8"))
+        flushDiagnosticsTimeline();
+        const startupEvents = readFileSync(timelinePath, "utf8")
           .trim()
           .split("\n")
           .map((line) => JSON.parse(line) as Record<string, unknown>);

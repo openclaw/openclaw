@@ -2,7 +2,6 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 // Claude's native transcript augments display history, never canonical model context.
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { getCliSessionBinding } from "../config/sessions/cli-session-binding.js";
 import type {
   ChatHistoryPage,
   ChatHistoryPageParams,
@@ -28,6 +27,7 @@ import {
   resolveClaudeCliHistorySource,
   visitClaudeCliSessionMessages,
 } from "./cli-session-history.claude-snapshot.js";
+import { resolveClaudeCliHistoryBinding } from "./cli-session-history.claude.js";
 import {
   readChatHistoryMessageId,
   readChatHistoryMessageSeq,
@@ -44,6 +44,7 @@ import type {
 export type CliHistoryRevision = {
   database: EngineConnection;
   generation?: string;
+  updatedAt: number | null;
   indexedSeq: number;
   leafEventId: string | null;
 };
@@ -82,8 +83,8 @@ export async function prepareCliSessionHistoryReader(
   if (params.ignoreCliSessionImports) {
     return undefined;
   }
-  const binding = getCliSessionBinding(params.entry, "claude-cli");
-  if (!binding?.sessionId || !params.sessionId || !params.storePath) {
+  const binding = resolveClaudeCliHistoryBinding(params.entry);
+  if (!binding || !params.sessionId || !params.storePath) {
     return undefined;
   }
   const readRevision = readers.readHistoryRevision;
@@ -115,10 +116,9 @@ export async function prepareCliSessionHistoryReader(
     }
   }
   const native = {
-    cliSessionId: binding.sessionId,
-    homeDir: params.cliHistoryHomeDir,
+    ...binding,
+    projectsDir: params.cliHistoryProjectsDir,
     localSessionId: params.sessionId,
-    reseedReceipt: binding.reseedReceipt,
   };
   const identity = JSON.stringify([params.storePath, params.sessionAgentId, params.sessionId]);
   const source = await resolveClaudeCliHistorySource(native);
@@ -126,8 +126,9 @@ export async function prepareCliSessionHistoryReader(
     retire(identity);
     return undefined;
   }
+  // A confirmed steer can acquire native identity without appending or rotating admission.
   const revisionKey = (value: CliHistoryRevision) =>
-    JSON.stringify([value.generation, value.indexedSeq, value.leafEventId]);
+    JSON.stringify([value.generation, value.updatedAt, value.indexedSeq, value.leafEventId]);
   const localRevision = revision ? revisionKey(revision) : undefined;
   const key = JSON.stringify([localRevision, source[1], params.entry?.sessionStartedAt]);
   let cached = revision?.database ? indexes.get(identity) : undefined;
@@ -153,13 +154,13 @@ export async function prepareCliSessionHistoryReader(
         ? new MemoryCliSessionHistoryIndex()
         : new CliSessionHistoryIndex();
     try {
-      await visitClaudeCliSessionMessages(
+      const complete = await visitClaudeCliSessionMessages(
         source[0],
         native,
         (message) => index.appendImported(message),
         source[2],
       );
-      if (!index.importedCount) {
+      if (!complete || !index.importedCount) {
         index.close();
         return undefined;
       }

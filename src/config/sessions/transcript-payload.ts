@@ -1,10 +1,15 @@
+import type { DatabaseSync } from "node:sqlite";
 import { sql, type Expression, type RawBuilder } from "kysely";
 import {
+  jsonNativeFieldsValid,
   jsonPathValue,
   jsonRemovePaths,
+  jsonType,
   jsonValid,
 } from "../../infra/database-engine/json-values.js";
+import { getPostgresPhysicalFacts } from "../../infra/database-engine/physical-facts.js";
 import {
+  executeSqliteQuerySync,
   getNodeSqliteKysely,
   prepareSqliteQuerySync,
   prepareSqliteQueryTakeFirstSync,
@@ -13,6 +18,7 @@ import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-
 import { getAdmittedSqliteSchemaFacts } from "../../infra/sqlite-schema-facts.js";
 import { resolveZstdCodec } from "../../infra/zstd-codec.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
+import { AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION } from "../../state/openclaw-schema-versions.js";
 import { findSessionTranscriptHeader } from "./session-entry-codec.js";
 import {
   projectModelContextEventSql,
@@ -98,16 +104,20 @@ export const TRANSCRIPT_PAYLOAD_COLUMNS = [
 export function createTranscriptEventInserter(database: EngineConnection, sessionId: string) {
   const kysely =
     getNodeSqliteKysely<Pick<DB, "transcript_events" | "transcript_event_identities">>(database);
-  const prepareRow = (row: TranscriptEventInsertRow) => {
+  const prepare = (row: TranscriptEventInsertRow): PreparedTranscriptPayload => {
     const prepared = row.preparedPayload;
-    const payload =
-      prepared?.eventJson === row.eventJson &&
+    return prepared?.eventJson === row.eventJson &&
       prepared.storageEncoding === readTranscriptStorageEncoding(database) &&
       (!isPostgresSqlConnection(database) || prepared.payload.event_zstd === null)
-        ? prepared.payload
-        : prepareTranscriptPayload(database, row.eventJson, row.parsedEvent);
-    return { session_id: sessionId, seq: row.seq, ...payload, created_at: row.createdAt };
+      ? prepared
+      : prepareTranscriptPayloadForReuse(database, row.eventJson, row.parsedEvent);
   };
+  const prepareRow = (row: TranscriptEventInsertRow) => ({
+    session_id: sessionId,
+    seq: row.seq,
+    ...prepare(row).payload,
+    created_at: row.createdAt,
+  });
   type StoredRow = ReturnType<typeof prepareRow>;
   type BatchRows = {
     events: readonly StoredRow[];
@@ -321,34 +331,41 @@ export function createTranscriptEventInserter(database: EngineConnection, sessio
       insertIdentity ??= createSingleInsert(true, false);
       return insertIdentity({ ...prepareRow(row), eventId: row.eventId }) !== undefined;
     },
-    { batch, withIdentity, batchWithIdentities },
+    { batch, withIdentity, batchWithIdentities, prepare },
   );
 }
 
 export function createTranscriptPayloadUpdater(database: EngineConnection, sessionId: string) {
-  return prepareSqliteQuerySync<TranscriptPayloadRecord & { seq: number }>(database, (parameter) =>
-    getNodeSqliteKysely<Pick<DB, "transcript_events">>(database)
-      .updateTable("transcript_events")
-      .set({
-        event_json: parameter((row) => row.event_json),
-        event_zstd: parameter((row) => row.event_zstd),
-        event_utf8_bytes: parameter((row) => row.event_utf8_bytes),
-        navigation_json: parameter((row) => row.navigation_json),
-        navigation_type: parameter((row) => row.navigation_type),
-        navigation_custom_type: parameter((row) => row.navigation_custom_type),
-        navigation_display: parameter((row) => row.navigation_display),
-        message_role: parameter((row) => row.message_role),
-        navigation_last_type: parameter((row) => row.navigation_last_type),
-        navigation_last_custom_type: parameter((row) => row.navigation_last_custom_type),
-        navigation_valid: parameter((row) => row.navigation_valid),
-      })
-      .where("session_id", "=", sessionId)
-      .where(
-        "seq",
-        "=",
-        parameter((row) => row.seq),
-      ),
+  const update = prepareSqliteQuerySync<TranscriptPayloadRecord & { seq: number }>(
+    database,
+    (parameter) =>
+      getNodeSqliteKysely<Pick<DB, "transcript_events">>(database)
+        .updateTable("transcript_events")
+        .set({
+          event_json: parameter((row) => row.event_json),
+          event_zstd: parameter((row) => row.event_zstd),
+          event_utf8_bytes: parameter((row) => row.event_utf8_bytes),
+          navigation_json: parameter((row) => row.navigation_json),
+          navigation_type: parameter((row) => row.navigation_type),
+          navigation_custom_type: parameter((row) => row.navigation_custom_type),
+          navigation_display: parameter((row) => row.navigation_display),
+          message_role: parameter((row) => row.message_role),
+          navigation_last_type: parameter((row) => row.navigation_last_type),
+          navigation_last_custom_type: parameter((row) => row.navigation_last_custom_type),
+          navigation_valid: parameter((row) => row.navigation_valid),
+        })
+        .where("session_id", "=", sessionId)
+        .where(
+          "seq",
+          "=",
+          parameter((row) => row.seq),
+        ),
   );
+  return (row: TranscriptPayloadRecord & { seq: number }) => {
+    const result = update(row);
+    clearSessionTranscriptActiveFacts(database, sessionId, row.seq);
+    return result;
+  };
 }
 
 export function readTranscriptStorageEncoding(database: EngineConnection): string {
@@ -373,12 +390,19 @@ export function prepareTranscriptPayloadForReuse(
   database: EngineConnection,
   eventJson: string,
   parsedEvent?: unknown,
+  navigationJson?: string,
 ): PreparedTranscriptPayload {
   const storageEncoding = readTranscriptStorageEncoding(database);
   return {
     eventJson,
     storageEncoding,
-    payload: prepareTranscriptPayload(database, eventJson, parsedEvent, storageEncoding),
+    payload: prepareTranscriptPayload(
+      database,
+      eventJson,
+      parsedEvent,
+      storageEncoding,
+      navigationJson,
+    ),
   };
 }
 
@@ -396,6 +420,7 @@ export function prepareTranscriptPayload(
   eventJson: string,
   parsedEvent?: unknown,
   storageEncoding = readTranscriptStorageEncoding(database),
+  navigationJson?: string,
 ): TranscriptPayloadRecord {
   const rawBytes = Buffer.byteLength(eventJson, "utf8");
   const utf8 = storageEncoding === "UTF-8";
@@ -424,6 +449,12 @@ export function prepareTranscriptPayload(
   const maximumStoredBytes = rawBytes - Math.max(64, Math.ceil(rawBytes / 10));
   if (compressed.byteLength > maximumStoredBytes) {
     return identity;
+  }
+  // Cold restoration retains navigation for these exact immutable archive bytes.
+  if (navigationJson !== undefined) {
+    return compressed.byteLength + Buffer.byteLength(navigationJson, "utf8") <= maximumStoredBytes
+      ? { ...identity, event_json: null, event_zstd: compressed, navigation_json: navigationJson }
+      : identity;
   }
   let reportJson: string;
   try {
@@ -561,15 +592,16 @@ export function transcriptPredicateSql<K extends keyof TranscriptPredicateFields
     THEN ${stored} ELSE ${derived} END`;
 }
 
+/** NULL when native fields cannot decode the row; callers recheck those rows in JavaScript. */
 export function transcriptEventRunIdSql(
   database: EngineConnection,
   alias: TranscriptPayloadAlias = "transcript_events",
 ): RawBuilder<string | null> {
-  return jsonPathValue(
-    database,
-    transcriptEventNavigationSql(database, alias),
-    sql.lit("$.message.__openclaw.runId"),
-  );
+  const navigation = transcriptEventNavigationSql(database, alias);
+  return /* kysely-allow-raw: CASE fences native decoding of escapes JSONB rejects. */ sql<
+    string | null
+  >`CASE WHEN ${jsonNativeFieldsValid(database, navigation)}
+    THEN ${jsonPathValue(database, navigation, sql.lit("$.message.__openclaw.runId"))} END`;
 }
 
 function storedProjectionSql(
@@ -619,11 +651,23 @@ export function transcriptEventModelNavigationSql(
   );
 }
 
-/** Model admission retains projected byte costs, which can be much smaller than canonical JSON. */
-export function transcriptEventModelBytesSql(
+/** Ordinary history must not invoke the model projection outside its admitted byte window. */
+export function transcriptEventDependencyNavigationSql(
   database: EngineConnection,
-  omitCheckpoint: Expression<number>,
-): RawBuilder<number> {
+  contextEligible: Expression<number | null>,
+  alias: TranscriptPayloadAlias = "event",
+): RawBuilder<string> {
+  const type = transcriptPredicateSql(database, "navigation_type", alias);
+  const role = transcriptPredicateSql(database, "message_role", alias);
+  return /* kysely-allow-raw: classifications fence the native model projection for both stored facts and legacy reads. */ sql<string>`CASE
+    WHEN ${type} IN ('custom', 'reset') OR ${type} IS NULL
+      OR (${type} = 'message' AND ${contextEligible} = 0 AND ${role} = 'assistant')
+    THEN ${transcriptEventModelNavigationSql(database, alias)}
+    ELSE '{}' END`;
+}
+
+/** Model admission retains projected byte costs, which can be much smaller than canonical JSON. */
+export function transcriptEventModelBytesSql(database: EngineConnection): RawBuilder<number> {
   const metadata =
     /* kysely-allow-raw: closed transcript aliases select native projection accounting. */ sql.ref(
       "transcript_events.navigation_json",
@@ -633,14 +677,30 @@ export function transcriptEventModelBytesSql(
       "transcript_events.event_json",
     );
   return /* kysely-allow-raw: native fallback preserves UTF-16 byte units; metadata excludes the JSONL separator. */ sql<number>`CASE WHEN ${metadata} IS NULL
-    THEN octet_length(${projectModelContextEventSql(database, identity, omitCheckpoint)})
-    ELSE ${jsonPathValue(
-      database,
-      metadata,
-      sql`CASE WHEN ${omitCheckpoint} = 1
-      THEN '$.modelWithoutCheckpointBytes' ELSE '$.modelBytes' END`,
-      "number",
-    )} END`;
+    THEN octet_length(${projectModelContextEventSql(database, identity, sql.lit(0))})
+    ELSE ${jsonPathValue(database, metadata, sql.lit("$.modelBytes"), "number")} END`;
+}
+
+/** A NULL override reuses the normal byte count when the raw model has no replay field. */
+export function transcriptEventRetainedModelBytesSql(
+  database: DatabaseSync,
+): RawBuilder<number | null> {
+  const event =
+    /* kysely-allow-raw: fixed raw transcript column for the SQLite projection. */ sql.ref<string>(
+      "transcript_events.event_json",
+    );
+  const metadata = /* kysely-allow-raw: fixed materialized transcript envelope. */ sql.ref(
+    "transcript_events.navigation_json",
+  );
+  const replayType = jsonType(database, event, sql.lit("$.message.providerReplay"));
+  // Deep JSON uses the existing JavaScript projector. Explicit JSON null still costs bytes.
+  return /* kysely-allow-raw: stored counts and raw replay checks stay inside their SQLite CASE branches. */ sql<
+    number | null
+  >`CASE
+    WHEN ${metadata} IS NOT NULL
+      THEN ${jsonPathValue(database, metadata, sql.lit("$.modelWithoutCheckpointBytes"), "number")}
+    WHEN CASE WHEN ${jsonValid(database, event)} THEN ${replayType} IS NOT NULL ELSE 1 END
+      THEN octet_length(${projectModelContextEventSql(database, event, sql.lit(1))}) END`;
 }
 
 /** Suffix admission can retain opaque custom data without charging or decoding its body. */
@@ -667,4 +727,40 @@ export function transcriptEventUtf8BytesSql(
   return /* kysely-allow-raw: closed transcript aliases select known UTF-8 bytes without loading payloads. */ sql.ref<
     number | null
   >(`${alias}.event_utf8_bytes`);
+}
+
+/** Repair and projection rebuilds can run under an admitted predecessor before migration. */
+export function isHistoricalTranscriptActiveFactsSchema(database: EngineConnection): boolean {
+  if (isPostgresSqlConnection(database)) {
+    const schema = getPostgresPhysicalFacts(database);
+    return (
+      schema !== undefined &&
+      schema.version < AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION &&
+      !schema.catalog.some((fact) => fact.table === "session_transcript_active_event_facts")
+    );
+  }
+  const schema = getAdmittedSqliteSchemaFacts(database);
+  return (
+    schema !== undefined &&
+    schema.userVersion < AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION &&
+    !schema.tables.has("session_transcript_active_event_facts")
+  );
+}
+
+/** A rewrite can leave its projection intact, but never its old payload-derived facts. */
+export function clearSessionTranscriptActiveFacts(
+  database: EngineConnection,
+  sessionId: string,
+  seq?: number,
+): void {
+  if (isHistoricalTranscriptActiveFactsSchema(database)) {
+    return;
+  }
+  executeSqliteQuerySync(
+    database,
+    getNodeSqliteKysely<DB>(database)
+      .deleteFrom("session_transcript_active_event_facts")
+      .where("session_id", "=", sessionId)
+      .$if(seq !== undefined, (query) => query.where("seq", "=", seq!)),
+  );
 }

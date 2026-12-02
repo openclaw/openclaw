@@ -7,6 +7,7 @@ import { formatErrorMessage, toErrorObject } from "../infra/errors.js";
 import { isCommandLaneTaskTimeoutError } from "../process/command-queue.js";
 import { findAgentRunTerminalOutcome } from "./agent-run-terminal-error.js";
 import { isDefaultAgentRuntimeId, normalizeOptionalAgentRuntimeId } from "./agent-runtime-id.js";
+import { readAgentTerminalSnapshot, withAgentTerminalSnapshot } from "./agent-terminal-snapshot.js";
 import { externalCliDiscoveryForProviders } from "./auth-profiles/external-cli-discovery.js";
 import { isOpenClawAbortableWrapper } from "./embedded-agent-runner/run/abortable.js";
 import {
@@ -19,7 +20,6 @@ import {
   type FallbackAttemptRecord,
 } from "./failover-error.js";
 import { isLikelyContextOverflowError } from "./failover/classify.js";
-import type { FailoverReason } from "./failover/signal.js";
 import {
   MissingAgentHarnessError,
   isAgentHarnessPreflightError,
@@ -34,10 +34,13 @@ import {
   type ModelFallbackChainStopReason,
   type ModelFallbackStepFields,
 } from "./model-fallback-observation.js";
-import type {
-  FallbackAttempt,
-  ModelCandidate,
-  ModelFallbackAttemptProvenance,
+import {
+  MODEL_FALLBACK_SKIPPED_CODE,
+  type FallbackAttempt,
+  type ModelCandidate,
+  type ModelFallbackCandidate,
+  type ModelFallbackAttemptProvenance,
+  type ModelFallbackResultClassification,
 } from "./model-fallback.types.js";
 import { modelKey } from "./model-ref-shared.js";
 import { isCliRuntimeAlias } from "./model-runtime-aliases.js";
@@ -76,6 +79,7 @@ export function isFallbackSummaryError(err: unknown): err is FallbackSummaryErro
 export type ModelFallbackRunOptions = {
   allowTransientCooldownProbe?: boolean;
   isFinalFallbackAttempt?: boolean;
+  configuredFallbackProfileId?: string;
   modelRoutingProvenance: ModelFallbackAttemptProvenance;
 };
 
@@ -114,21 +118,6 @@ export type ModelFallbackErrorHandler = (
 ) => void | Promise<void>;
 
 export type ModelFallbackStepHandler = (step: ModelFallbackStepFields) => void | Promise<void>;
-
-export type ModelFallbackResultClassification =
-  | {
-      message: string;
-      reason?: FailoverReason;
-      status?: number;
-      code?: string;
-      rawError?: string;
-      rateLimitRetriesExhausted?: number;
-      preserveResultOnExhaustion?: boolean;
-      preserveResultPriority?: number;
-    }
-  | { error: unknown }
-  | null
-  | undefined;
 
 /** Internal fallback execution also accepts producer-owned terminal causes. */
 type ModelFallbackAttemptClassification =
@@ -262,6 +251,8 @@ export async function runFallbackAttempt<T>(
     // Give the next candidate its own budget without replacing parent cancellation.
     renewAgentRunDeadline(params.attribution?.runId);
   }
+  const candidate = { provider: params.provider, model: params.model };
+  const context = { ...candidate, ...params.attribution };
   let result: T;
   try {
     const run = () =>
@@ -282,10 +273,7 @@ export async function runFallbackAttempt<T>(
     if (chainStopReason) {
       logModelFallbackChainStopped({
         reason: chainStopReason,
-        provider: params.provider,
-        model: params.model,
-        sessionId: params.attribution?.sessionId,
-        lane: params.attribution?.lane,
+        ...context,
         error: err,
       });
       throw err;
@@ -293,13 +281,13 @@ export async function runFallbackAttempt<T>(
     // A harness-local failure can select another candidate only while the turn is live.
     let candidateError = err;
     if (!harnessPreflight) {
-      const fallbackError = resolveModelFallbackError(err, {
-        provider: params.provider,
-        model: params.model,
-        sessionId: params.attribution?.sessionId,
-        lane: params.attribution?.lane,
-      });
+      const fallbackError = resolveModelFallbackError(err, context);
       if (fallbackError.kind === "coordination") {
+        logModelFallbackChainStopped({
+          reason: "local_runtime_coordination",
+          ...context,
+          error: err,
+        });
         throw err;
       }
       candidateError = fallbackError.error;
@@ -311,12 +299,11 @@ export async function runFallbackAttempt<T>(
   }
   const classification = await params.classifyResult?.({
     result,
-    provider: params.provider,
-    model: params.model,
+    ...candidate,
     attempt: params.attempt,
     total: params.total,
   });
-  const attemptError = resolveResultClassificationError(classification, params);
+  const attemptError = resolveResultClassificationError(classification, context);
   if (attemptError && params.abortSignal?.aborted) {
     throw toErrorObject(attemptError, "Non-Error thrown");
   }
@@ -326,19 +313,13 @@ export async function runFallbackAttempt<T>(
   }
   const buildClassifiedResult = () => ({
     result,
-    provider: params.provider,
-    model: params.model,
+    ...candidate,
   });
   if (!attemptError) {
     const stopReason =
       classification && "stopReason" in classification ? classification.stopReason : undefined;
     if (stopReason && params.total > 1) {
-      logModelFallbackChainStopped({
-        reason: stopReason,
-        provider: params.provider,
-        model: params.model,
-        ...params.attribution,
-      });
+      logModelFallbackChainStopped({ reason: stopReason, ...context });
     }
     return {
       ...(stopReason ? { stopped: true as const } : {}),
@@ -369,7 +350,7 @@ export async function runFallbackAttempt<T>(
 
 function resolveResultClassificationError(
   classification: ModelFallbackAttemptClassification,
-  params: { provider: string; model: string; attribution?: FailoverAttribution },
+  context: ModelCandidate & FailoverAttribution,
 ) {
   if (!classification || "stopReason" in classification) {
     return null;
@@ -379,17 +360,17 @@ function resolveResultClassificationError(
   }
   const message = normalizeOptionalString(classification.message);
   return message
-    ? new FailoverError(message, {
-        reason: classification.reason ?? "unknown",
-        provider: params.provider,
-        model: params.model,
-        sessionId: params.attribution?.sessionId,
-        lane: params.attribution?.lane,
-        status: classification.status,
-        code: classification.code,
-        rawError: classification.rawError,
-        rateLimitRetriesExhausted: classification.rateLimitRetriesExhausted,
-      })
+    ? withAgentTerminalSnapshot(
+        new FailoverError(message, {
+          reason: classification.reason ?? "unknown",
+          ...context,
+          status: classification.status,
+          code: classification.code,
+          rawError: classification.rawError,
+          rateLimitRetriesExhausted: classification.rateLimitRetriesExhausted,
+        }),
+        classification.agentTerminal,
+      )
     : null;
 }
 
@@ -540,6 +521,7 @@ function buildFailedCandidateAttempt(
         : described.message,
     reason: described.reason ?? "unknown",
     rateLimitRetriesExhausted: described.rateLimitRetriesExhausted,
+    rateLimitResetAt: described.rateLimitResetAt,
     authMode: described.authMode,
     status: described.status,
     code: described.code,
@@ -618,7 +600,7 @@ export function hasDifferentLiveSessionRuntimeSelection(params: {
 
 export function throwFallbackFailureSummary(params: {
   attempts: FallbackAttempt[];
-  candidates: ModelCandidate[];
+  candidates: ModelFallbackCandidate[];
   lastError: unknown;
   label: string;
   formatAttempt: (attempt: FallbackAttempt) => string;
@@ -651,21 +633,39 @@ export function throwFallbackFailureSummary(params: {
     reason: attempt.reason ?? "unknown",
   }));
   const lastAttempt = attempts.at(-1);
-  throw new FailoverError(message, {
-    reason: lastAttempt?.reason ?? "unknown",
-    provider: lastAttempt?.provider,
-    model: lastAttempt?.model,
-    // Recovery must not infer OAuth from the provider after candidate errors collapse here.
-    authMode: lastAttempt?.authMode,
-    status: lastAttempt?.status,
-    rateLimitRetriesExhausted: lastAttempt?.rateLimitRetriesExhausted,
-    code: lastAttempt?.code,
-    cause: params.lastError instanceof Error ? params.lastError : undefined,
-    sessionId: params.attribution?.sessionId,
-    lane: params.attribution?.lane,
-    attempts,
-    soonestCooldownExpiry: params.soonestCooldownExpiry ?? null,
-  });
+  const requested = params.candidates.find((candidate) => candidate.routeOrigin === "requested");
+  // Reply copy describes the requested route, so a fallback leg's public copy stays off it.
+  const lastPublicError =
+    params.lastError instanceof FailoverError &&
+    lastAttempt &&
+    lastAttempt.provider === params.lastError.provider &&
+    lastAttempt.code !== MODEL_FALLBACK_SKIPPED_CODE &&
+    (!requested ||
+      (lastAttempt.provider === requested.provider && lastAttempt.model === requested.model))
+      ? params.lastError
+      : undefined;
+  throw withAgentTerminalSnapshot(
+    new FailoverError(message, {
+      reason: lastAttempt?.reason ?? "unknown",
+      provider: lastAttempt?.provider,
+      model: lastAttempt?.model,
+      // Recovery must not infer OAuth from the provider after candidate errors collapse here.
+      authMode: lastAttempt?.authMode,
+      status: lastAttempt?.status,
+      rateLimitRetriesExhausted: lastAttempt?.rateLimitRetriesExhausted,
+      rateLimitResetAt: lastAttempt?.rateLimitResetAt,
+      code: lastAttempt?.code,
+      userMessage: lastPublicError?.userMessage,
+      providerAuthoredUserMessage: lastPublicError?.providerAuthoredUserMessage,
+      cause: params.lastError instanceof Error ? params.lastError : undefined,
+      sessionId: params.attribution?.sessionId,
+      lane: params.attribution?.lane,
+      attempts,
+      requested: requested && { provider: requested.provider, model: requested.model },
+      soonestCooldownExpiry: params.soonestCooldownExpiry ?? null,
+    }),
+    readAgentTerminalSnapshot(params.lastError),
+  );
 }
 
 export async function resolveFallbackSoonestCooldownExpiry(params: {

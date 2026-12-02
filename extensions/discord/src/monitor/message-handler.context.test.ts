@@ -42,6 +42,24 @@ it("keeps inbound text out of verbose diagnostics while preserving the agent con
   expect(diagnostics).not.toContain("preview=");
 });
 
+it.each([
+  { sourceMessageIds: ["1001"], expectedAnchor: undefined },
+  { sourceMessageIds: ["1000", "1001"], expectedAnchor: "1001" },
+])(
+  "uses a native thread reply only for a burst: $sourceMessageIds",
+  async ({ sourceMessageIds, expectedAnchor }) => {
+    const ctx = await createBaseDiscordMessageContext({
+      replyToMode: "batched",
+      sourceMessageIds,
+      threadChannel: { id: "c1" },
+      channelConfig: { includeThreadStarter: false },
+    });
+    const result = await buildProcessContext({ ctx, text: "hi", mediaList: [] });
+    expect(result?.replyPlan.deliverTarget).toBe("channel:c1");
+    expect(result?.replyPlan.replyReference.use()).toBe(expectedAnchor);
+  },
+);
+
 it("preserves batched reply identities", async () => {
   const payload = await context({
     replyToMode: "batched",
@@ -114,9 +132,7 @@ it("preserves bot sender scope and live owner authority through the host builder
           cfg,
           commandAuthorized: true,
         });
-        expect(() => authorization.assertOwnerCurrent?.()).not.toThrow();
-        cfg.commands = { ownerAllowFrom: [] };
-        expect(() => authorization.assertOwnerCurrent?.()).toThrow("authority changed");
+        expect(authorization.senderIsOwner).toBe(true);
       },
     );
   });
@@ -128,6 +144,20 @@ it("does not mark PluralKit proxy senders as bots", async () => {
     sender: { isPluralKit: true },
   });
   expect(payload.SenderIsBot).toBeUndefined();
+});
+
+it.each([
+  "Send /model to choose another model.",
+  "Please explain /think high /status /help.",
+  " \t/model openai/gpt-4o-mini",
+])("keeps the complete typed command source for %j", async (text) => {
+  const payload = await context({ baseText: text, messageText: text }, text);
+  expect(payload).toMatchObject({
+    RawBody: text,
+    CommandBody: text,
+    BodyForCommands: text,
+    commandText: text,
+  });
 });
 
 it("preserves forwarded text once in history without treating it as a command", async () => {

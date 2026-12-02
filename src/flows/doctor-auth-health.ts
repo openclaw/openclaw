@@ -47,6 +47,7 @@ export async function runAuthProfileMigration(ctx: DoctorHealthFlowContext): Pro
     renderStructuredHealthFindings(ctx, authRepair.findings);
     ctx.cfg = authRepair.config;
     ctx.configResult.openAICodexAuthProfileIdMap = authRepair.profileIdMap;
+    ctx.configResult.cronBindingRenameProofs = authRepair.cronBindingRenameProofs;
     if (authRepair.changes.length > 0) {
       ctx.configResult.pendingChangePanels = [
         ...(ctx.configResult.pendingChangePanels ?? []),
@@ -153,7 +154,7 @@ export async function runAuthProfileDiagnostics(ctx: DoctorHealthFlowContext): P
       }),
     );
   }
-  renderStructuredHealthFindings(ctx, collectLegacyCodexProviderOverrideFindings(ctx.cfg));
-  renderStructuredHealthFindings(ctx, collectSharedAuthStoreFindings(ctx.env));
-  renderStructuredHealthFindings(ctx, collectCopilotAmbientTokenFindings(ctx.cfg, ctx.env));
+  renderStructuredHealthFindings(ctx, await collectLegacyCodexProviderOverrideFindings(ctx.cfg));
+  renderStructuredHealthFindings(ctx, await collectSharedAuthStoreFindings(ctx.env));
+  renderStructuredHealthFindings(ctx, await collectCopilotAmbientTokenFindings(ctx.cfg, ctx.env));
 }

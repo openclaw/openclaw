@@ -71,6 +71,48 @@ you only need an issued ClawRouter key.
   </Step>
 </Steps>
 
+## Bedrock Converse
+
+The exact `aws-bedrock/amazon.nova-lite-v1:0` row can use the native Bedrock
+ConverseStream SDK when a current proxy-key catalog grants `llm.chat` and the
+`aws_bedrock.converse_stream` → `aws_bedrock.converse_eventstream` operation.
+This requires qualified router runtime support and an explicit model declaration;
+client support alone does not activate an offer or prove live AWS entitlement.
+Claude models, regional aliases and inference profiles do not inherit this qualification.
+
+Native transport uses `/v1/native/aws-bedrock/model/<encoded-model>/converse-stream`.
+Manifest transport uses its declared `/v1/proxy/aws-bedrock/<endpoint>` and wraps
+the **final AWS-serialized JSON** in `{ method, pathParams: { model }, query, body }`.
+The selected model owns the path. The SDK retains native message, tool and image
+serialization and EventStream decoding. The client accepts a complete bounded
+response; this is not an incremental-delivery guarantee.
+
+Both transports use only the selected ClawRouter key, recheck its fresh catalog,
+honor caller cancellation and disable SDK retries. AWS environment credentials,
+profiles and `AWS_BEDROCK_SKIP_AUTH` cannot change proxy authentication or destination.
+Direct Amazon Bedrock configuration keeps its existing behavior.
+
+## Vercel native Messages
+
+The frozen `vercel-ai-gateway/anthropic/claude-sonnet-4.6` row uses OpenClaw's
+native Anthropic SDK and replay handling when the current key's catalog grants
+the exact native Messages offer. A simultaneous Chat offer does not change that
+model's protocol. Other rows and mixed providers keep their existing selection behavior.
+
+This requires a deployment that advertises
+`POST /v1/native/vercel-ai-gateway/v1/messages` with matching
+`anthropic.messages` request and response formats. The SDK base is
+`/v1/native/vercel-ai-gateway`; it appends `/v1/messages`. The router must map
+that public path to upstream `/messages` under its configured Vercel `/v1` base.
+The older public `/messages` route is not SDK-compatible and is not substituted.
+The [published path-mapping contract](https://github.com/openclaw/clawrouter/pull/583)
+does not activate this provider declaration by itself.
+
+Only the ClawRouter credential is used. For this model, missing or ineligible
+native offers, mismatched upstream identities and unsupported formats do not
+fall back to Chat or local Anthropic/Vercel credentials. This client support does not establish live
+Vercel entitlement or an upstream tariff.
+
 ## Utility model
 
 When `agents.defaults.utilityModel` is unset, a ClawRouter primary model uses a
@@ -206,6 +248,26 @@ APIs. Leave batch API indexing disabled. If you set
 vectors of any other size. Omit it for the model's native size. A forbidden or
 unknown model fails with the router's HTTP error; `fallback: "none"` prevents
 cross-provider recovery. These settings do not add image or audio embeddings.
+
+For native Bedrock text embeddings, select the exact `bedrock/<upstream-model>`
+catalog identity, such as `bedrock/amazon.titan-embed-text-v2:0`. The bridge
+requires a recent proxy-key catalog with the `aws-bedrock` provider, `embed_text`
+endpoint, POST `/model/${model}/invoke` route and matching `aws_bedrock.invoke`
+formats. The selected model must have only the embedding capability and match
+its declared upstream identity. Native and manifest calls use that same model;
+manifest calls include it as `pathParams.model`.
+
+Only the nine qualified Titan text, Cohere, Nova and Marengo identities are
+accepted. Profile prefixes are exact: the qualified Marengo 2.7 identity includes
+`us.`, while an undeclared regional profile, custom alias or Titan image model
+does not inherit permission. A simultaneous OpenAI-format offer cannot replace
+the Bedrock contract. These restrictions apply to routed memory embeddings;
+direct Amazon Bedrock configuration keeps its existing behavior.
+
+The router key remains the only credential sent. Missing keys do not fall back
+to AWS credentials or signing. The bridge rejects stale or foreign catalog scope,
+oversized requests, malformed vectors and partial batches without replaying a
+paid request. It forwards observed usage without inventing token counts or prices.
 
 See [Memory search](/concepts/memory-search) and
 [embedding dimensions](/reference/memory-config#provider-specific-config).
@@ -436,18 +498,23 @@ different key or silently replacing the configured search provider.
 ## Image generation
 
 The bundled plugin also registers ClawRouter with the native image runtime,
-`image_generate` tool, and `openclaw infer image generate` CLI. This is **JSON
-generation only** through `/v1/images/generations`: edits, masks, variations, and
-streaming are not supported. The ClawRouter deployment must support this route.
-Plugin readiness alone does not mean the current key can generate images.
+`image_generate` tool, and `openclaw infer image generate` CLI. OpenAI text-only requests
+use `/v1/images/generations`; requests with reference images use the JSON
+`/v1/images/edits` route without changing the selected model. The ClawRouter
+deployment must support the requested route. Masks, variations, and streaming
+are not supported; plugin readiness alone does not establish key access.
 
 Supported wire-model IDs are `openai/gpt-image-2.5-flare`,
 `openai/gpt-image-2.5-sunburst`, and their `-2026-09-08` snapshots. These IDs are
-protocol support, not grants. Image discovery advertises a model only when the
+protocol support, not grants. Text-only generation is advertised only when the
 same key's live `/v1/catalog` contains its `image.generation` capability and an
-eligible HTTP offer for the unified `/v1/images/generations` route.
+eligible HTTP offer for the unified `/v1/images/generations` route. Editing
+requires its own `image.edit` capability and eligible `/v1/images/edits` offer.
+Each mode is listed independently; a generation grant does not enable edits.
 Request-dependent affordability remains selectable; the service decides the
-actual request's grant and budget. Missing, unknown, empty, or failed catalogs
+actual request's grant and budget. Unbounded reference-input tokens fail closed
+under hard budgets unless an existing fixed tariff applies; existing soft/unmetered
+policies can settle measured usage. The plugin changes neither policies nor keys. Missing, unknown, empty, or failed catalogs
 never fall back to a static list or a previous successful image lookup.
 
 There is no implicit ClawRouter image default. Select an entitled image model
@@ -461,7 +528,11 @@ openclaw infer image generate \
   --size 1024x1024 --output-format png --output ./square.png
 ```
 
-Generation and the immediately preceding catalog check use the same resolved
+The tool sends authorized reference bytes as inline PNG, JPEG, or WebP—not file
+paths, remote URLs, or file IDs. Before purchase, it enforces at most 16 references,
+4 MiB decoded per image, and 8 MiB for the entire JSON request, including base64 encoding.
+
+Generation/editing and the immediately preceding catalog check use the same resolved
 ClawRouter credential, including a configured auth-profile binding. A missing
 or rejected bound profile does not switch to another profile or an upstream
 OpenAI key. HTTP failures preserve their status and do not retry a paid image
@@ -470,6 +541,131 @@ downloads and private-network checks. Cancellation and the request deadline
 cover catalog lookup, generation, and result downloads. Prompt, image-count, and
 explicit size bounds come from that model’s current catalog generation limits;
 unknown limits do not authorize generation.
+
+### Native Google images
+
+The exact `google/gemini-3.1-flash-image` and `google/gemini-3-pro-image`
+identities require a fresh, same-key catalog offer from `google-gemini` with
+`image.generate`, request `google.image_generate` and response `google.image`.
+Native offers call `/v1/native/google-gemini/v1beta/models/{upstream}:generateContent`.
+Manifest offers call the advertised `image_generate` endpoint with
+`{ body, pathParams: { model: selectedUpstream } }`. No generic Chat route or
+unqualified Interactions operation substitutes for this contract.
+
+The actual image runtime shares Google's native request and image decoder with
+the direct provider. It accepts a prompt and at most five inline PNG/JPEG/WebP
+references, the frozen aspect ratios, and `1K`/`2K`/`4K` geometry.
+One call performs one generation; a four-image output bound is not a request for
+four images. Count overrides above one, HEIC/HEIF, provider-specific options,
+file references and remote assets are not supported by this qualified wrapper.
+
+Request and response JSON are each bounded to 8 MiB. Complete STOP output,
+explicit supported MIME types and valid image siblings are required; up to four
+outputs share a 4 MiB decoded limit. Cancellation remains active through EOF.
+The client neither follows generation redirects nor repeats a paid POST.
+Only the selected ClawRouter key is sent; native Google credentials and
+credential-header overrides are rejected.
+
+Catalog eligibility is required for every request; stale, foreign, revoked or
+unsupported offers fail before generation. Missing pricing stays unknown.
+ClawRouter's upstream-dollar hard-budget guard and explicit policy-fixed billing
+remain distinct. Client support does not activate the source-owned declaration
+or certify Worker integration; those require the matching runtime and snapshot.
+
+### Native MiniMax H3 images
+
+The exact `minimax/MiniMax-H3-Image` and `minimax/MiniMax-H3-Image-Highspeed`
+identities require a fresh, same-key catalog offer from `minimax` with
+`image.generate`, response `minimax.h3_images`, and a matching POST route:
+
+- Generation uses `images_generations` at `/v1/images/generations` with request
+  `minimax.h3_images_generations` (native
+  `/v1/native/minimax/v1/images/generations` or manifest
+  `/v1/proxy/minimax/images_generations` with `{ body }`).
+- Editing uses `images_edits` at `/v1/images/edits` with request
+  `minimax.h3_images_edits` (native `/v1/native/minimax/v1/images/edits` or
+  manifest `/v1/proxy/minimax/images_edits` with `{ body }`).
+
+Generation and editing are advertised independently from the live catalog; a
+generation offer does not enable editing. Requests support 1 to 10 images,
+`png`/`jpeg`/`webp` output formats, `1K`/`2K`/`4K` resolution (`area`),
+bounded `X:Y` aspect ratios (1..300, up to 3:1), or explicit `WxH` sizes
+(655,360 to 20,000,000 pixels, up to 3:1, mutually exclusive with aspect ratio
+and resolution). Editing accepts up to 16 inline PNG, JPEG, or WebP references
+(4 MiB decoded each, 8 MiB total edit JSON) and defaults to a 610 s timeout for
+high-resolution renders.
+
+Only inline `b64_json` image responses are accepted; remote result `url`
+entries, redirects, non-200 responses, and non-zero `base_resp.status_code`
+values fail closed without retrying. Only the selected ClawRouter key is used;
+upstream `MINIMAX_API_KEY` or `minimax-portal` credentials and credential-header
+overrides are never used.
+
+## Native Gradium speech
+
+ClawRouter speech can consume a qualified, model-less Gradium offer for
+`gradium.speech` → `audio.binary` at `POST /api/post/speech/tts`. This requires an
+active Worker implementation and an eligible offer in the selected proxy key's
+current catalog. Client support alone does not activate the route.
+
+Select Gradium in the ClawRouter speech settings, rather than inventing a model
+ID or configuring a direct Gradium key:
+
+```json5
+{
+  tts: {
+    provider: "clawrouter",
+    providers: {
+      clawrouter: {
+        upstreamProvider: "gradium",
+        voiceId: "your-gradium-voice",
+      },
+    },
+  },
+  talk: {
+    provider: "clawrouter",
+    providers: {
+      clawrouter: {
+        upstreamProvider: "gradium",
+        speakerVoiceId: "your-gradium-voice",
+      },
+    },
+  },
+}
+```
+
+Keep `models.providers.clawrouter` configured with the router base URL and proxy
+credential. An explicit speech `profileId` remains bound to a ClawRouter profile.
+Missing or rejected proxy credentials never fall back to `GRADIUM_API_KEY`.
+Do not set a speech `model`/`modelId` or an agent `voiceModel` for this model-less
+route. Speed and instruction overrides are unsupported and rejected.
+
+Audio files use WAV and voice notes use Opus. Proxy telephony is not qualified
+and fails before submission; direct Gradium telephony behavior is unchanged.
+Talk voice overrides select native `voice_id`; unary requests retain
+`only_audio: true` and `json_config: '{"padding_bonus":0}'`. Native and manifest
+offers are supported. Each synthesis refreshes the credential-scoped catalog;
+stale observations, foreign routes, unknown formats, and revoked offers fail
+closed. Only HTTP 200 with WAV/`audio/wav` or Opus/`audio/ogg` is accepted.
+Synthesis redirects are rejected, and complete binary reads retain the caller's
+deadline and the smaller of its configured audio cap and 16 MiB. No streaming, WebSocket, or live billing
+qualification is implied.
+
+## Explicit Google continuation
+
+For a qualified native Google stream, a completed `CONTINUATION` response can
+return an opaque `providerReplay` receipt. Typed transport callers can pass it as
+`GoogleContinuationOptions.googleContinuation` on a separate call with the
+original input and generation settings. The client checks the model, endpoint,
+session, profile and dispatched credential before sending the token. It does not
+start a continuation automatically or retry with an upstream key.
+
+The receipt is available only after the complete HTTP body, including when an
+SSE `DONE` marker arrives earlier. Interrupted, malformed or canceled responses
+do not supply replay evidence. The router must independently verify the original
+principal and grant and admit and settle each hop. This client support does not
+activate an unavailable model or supply a tariff. Direct Google behavior is
+unchanged.
 
 ## Quotas and usage
 
@@ -518,12 +714,35 @@ shows the pool of the policy your agents route through. The key stays on the
 Gateway and is never included in the page response.
 
 Pool visibility is opt-in on the ClawRouter policy. If it is hidden, ask your
-ClawRouter admin to enable pool status for that policy. An older deployment
-without `/v1/pool` reports that an update is needed; rejected keys and temporary
-connection failures have separate next-step messages. These states do not
-prevent model calls or the existing `/v1/usage` snapshot.
+ClawRouter admin to enable pool status for that policy. A deployment without
+`/v1/pool` reports that it does not provide pool status. The pool page distinguishes a
+rejected key from other load failures. These states do not prevent model calls
+or the existing `/v1/usage` snapshot.
 
 ## Troubleshooting
+
+An upstream Anthropic `400` reporting `credit balance is too low` is a
+ClawRouter upstream-service failure, not a rejected ClawRouter key. OpenClaw
+keeps that key available to other requests and immediately tries the next configured
+fallback model without retrying the depleted route. Ask the ClawRouter operator to repair the upstream account, or retry
+with another available model. An explicit chat model pin still prevents silent
+model switching; a cron job's own model and fallback list remain independent of
+that pin. Router-key authentication failures and router budget denials retain
+their normal credential cooldown behavior.
+
+ClawRouter owns account rotation and per-model capacity, so a ClawRouter failure
+classified as a rate limit or overload never puts the ClawRouter key into a local
+cooldown, even with a day-long `Retry-After`. Other ClawRouter models stay
+selectable, and the limited model stays eligible: a later request for it asks
+ClawRouter again. A `429` that reports a billing or budget denial still cools
+down the key. A rate-limit cooldown that an earlier release stored for the key
+stops blocking requests after the update.
+
+`invalid_request_error` alone does not identify the cause: Anthropic also uses it
+for exhausted upstream credits. Check the bounded, credential-redacted
+`providerError` in the HTTP `400` `[model-fetch]` log. Request-format failures
+surface the provider's message instead of switching models; the credit-balance
+exception above applies only to that specific upstream message.
 
 | Symptom                                  | Check                                                                                                                                              |
 | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -539,7 +758,7 @@ prevent model calls or the existing `/v1/usage` snapshot.
 - Catalog discovery is scoped to the configured ClawRouter key. Conversational inventory responses are cached by endpoint and resolved credential; changing either does not reuse the previous response. Prepared inventory and dynamic model lookup retain their own agent, workspace, and auth scopes. Decisions check the selected key’s catalog on every call.
 - The ClawRouter key is attached only at request dispatch; it is not stored in model metadata.
 - Automatic attribution and request-correlation values are trimmed and control-character rejected before dispatch. Attribution values are bounded to 256 characters; request ids are bounded to 128.
-- Model transport diagnostics contain metadata only and never include the ClawRouter key or model content.
+- Model transport diagnostics contain metadata and bounded, credential-redacted HTTP `400` error details, never the ClawRouter key or model request content.
 - Native Anthropic and Gemini model ids are rewritten to their upstream ids only at dispatch.
 - Unsupported or ungranted catalog rows are not advertised for chat. Static decision support never grants a key permission to execute.
 
@@ -553,3 +772,59 @@ prevent model calls or the existing `/v1/usage` snapshot.
     OpenClaw usage and status surfaces.
   </Card>
 </CardGroup>
+
+## OpenCode proxy session identity
+
+For OpenCode Console and Go, the current key's catalog must grant an exact
+HTTP POST offer for the selected model and paired Chat, Responses, or Messages
+format. Provider-wide compatibility flags or a route declaration alone do not
+make a model executable. The selected native or unified URL stays bound to its
+model and proxy origin; unsupported or ambiguous offers remain unavailable.
+
+OpenClaw carries conversation identity in `x-clawrouter-session-id`. An explicit
+`x-opencode-session` overrides the automatic conversation ID. Header names are
+case-insensitive; conflicting caller, model, router, or legacy session values
+fail before dispatch. Explicit identities must contain 1–256 characters from
+`A-Z`, `a-z`, digits, `. _ ~ : / + @ = -`. Automatic conversation IDs outside
+that format use a stable, bounded hash, preserving distinct identities.
+
+Native session overrides are removed from both SDK header carriers. Static
+router and legacy session headers cannot create a shared standalone identity.
+Console calls without an identity leave it absent; the Worker creates a distinct
+standalone nonce. Go retains the native hook's host-provided turn ID fallback
+when that hook runs. Conversations never receive a random per-turn replacement.
+
+This header is attribution, not authorization. The Worker derives the upstream
+session handle from the authenticated caller, selected provider, original grant
+and credential lineage. Reusing the conversation identity with another caller
+or grant cannot authorize that grant or reuse its upstream session. The client
+continues to send only its selected proxy credential, without borrowing an
+OpenCode or Anthropic key or impersonating the OpenCode client.
+
+The bridge uses the existing transport-turn and streaming hooks, including
+simple completions. Qualified Console Responses routes use the native tool-schema
+and `web_search` alias policy, restoring tool names and dynamic-record arguments
+in stream events, final results, and replay. Qualified Go Chat routes for
+`kimi-k2.5`, `kimi-k2.6`, and `kimi-k2.7-code` remove unsupported reasoning
+from outbound replay using the native Go policy. K3 retains its reasoning replay.
+Stored messages are unchanged. Qualified Go Chat routes for
+`deepseek-v4-pro` use the native thinking and replay policy: per-call reasoning
+overrides the configured level, off/none disables thinking, and xhigh/max uses
+max effort while other enabled levels use high effort. The two Flash IDs,
+`deepseek-v4-flash` and `deepseek-v4.1-flash`, share their native policy: low maps
+to low, max to max, and other enabled levels to high. Off/none disables thinking.
+Other Go models and APIs keep their existing behavior; the bridge does not copy
+native Messages headers or first-event timers.
+
+Assistant history from the exact selected catalog model is projected to its wire
+model for that request only. Stored messages, opaque reasoning signatures, and
+foreign provider/API/model history are unchanged. Native transcript checks still
+own replay admission. After a valid offer is selected, an exact bundled model's
+reasoning boolean supplies missing reasoning support, including Qwen's Messages
+route. Explicit catalog effort metadata wins; a native false remains false.
+Unknown IDs and different APIs inherit no such fact.
+
+It adds no model families, prices, limits, or provider
+activation. Google/Gemini and WebSocket OpenCode session transports remain
+unqualified. Actual client-plus-Worker qualification is required before enabling
+new native offers; SDK fixtures alone do not establish grant binding.

@@ -15,7 +15,7 @@ function keyEvent(type = "keydown", options: KeyboardEventInit = {}) {
   return new KeyboardEvent(type, { key: "Enter", bubbles: true, cancelable: true, ...options });
 }
 
-function timedEnter(end: Event, offset: number, options: KeyboardEventInit = {}): KeyboardEvent {
+function timedEnter(end: Event, offset: number, options: KeyboardEventInit): KeyboardEvent {
   return Object.defineProperty(keyEvent("keydown", options), "timeStamp", {
     value: end.timeStamp + offset,
   });

@@ -10,15 +10,45 @@ import {
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { Icon } from "../../components/solid/icon.tsx";
+import { normalizeAgentLabel } from "../../lib/agents/display.ts";
 import { presenceViewerLabel } from "../../lib/presence-users.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createLayoutMeasurement } from "../../lib/reactive/layout-measurement.ts";
-import { type SessionRowGroup, UNGROUPED_ID } from "../../lib/sessions/grouping.ts";
+import { type SessionRowGroup, UNGROUPED_ID } from "../../lib/sessions/table-grouping.ts";
 import { getAgentIdentity, SessionRows, sessionsTableColumnCount } from "./session-row.tsx";
 import { categoryDropHandlers } from "./sessions-filters.tsx";
 import type { SessionsProps } from "./view-types.ts";
 
-function sessionGroupLabel(group: SessionRowGroup, props: SessionsProps): string {
+type SessionTableGroup = SessionRowGroup & { label?: string };
+
+// Label the loaded groups together, so pagination never drops a duplicate's qualifier.
+export function labelAgentGroups(
+  groups: SessionRowGroup[],
+  props: Pick<SessionsProps, "agents" | "agentIdentityById">,
+): SessionTableGroup[] {
+  const agents = new Map(props.agents.map((agent) => [agent.id, agent]));
+  const named = groups.map((group) => {
+    const agent = agents.get(group.id);
+    const identity = getAgentIdentity(props.agentIdentityById, group.id);
+    const name = normalizeAgentLabel(
+      agent ?? { id: group.id },
+      identity?.nameSource === "default" ? null : identity,
+    );
+    const emoji =
+      normalizeOptionalString(agent?.identity?.emoji) ?? normalizeOptionalString(identity?.emoji);
+    return { group, name, emoji };
+  });
+  const byName = Map.groupBy(named, ({ name }) => name.toLowerCase());
+  return named.map(({ group, name, emoji }) => {
+    const qualified =
+      name !== group.id && byName.get(name.toLowerCase())!.length > 1
+        ? `${name} (${group.id})`
+        : name;
+    return { id: group.id, rows: group.rows, label: emoji ? `${emoji} ${qualified}` : qualified };
+  });
+}
+
+function sessionGroupLabel(group: SessionTableGroup, props: SessionsProps): string {
   const { id } = group;
   if (props.groupBy === "date") {
     const labels: Record<string, string> = {
@@ -32,24 +62,16 @@ function sessionGroupLabel(group: SessionRowGroup, props: SessionsProps): string
   if (id === UNGROUPED_ID) {
     return t("sessionsView.ungrouped");
   }
-  if (props.groupBy === "agent") {
-    const identity = getAgentIdentity(props.agentIdentityById, id);
-    const name = normalizeOptionalString(identity?.name);
-    if (name) {
-      const emoji = normalizeOptionalString(identity?.emoji);
-      return emoji ? `${emoji} ${name}` : name;
-    }
-  }
   if (props.groupBy === "person") {
     const actor = group.rows[0]?.owner?.actor;
     return actor?.identity?.type === "profile"
       ? presenceViewerLabel({ id: actor.identity.id, name: actor.label?.trim() || undefined })
       : actor?.label?.trim() || id;
   }
-  return id;
+  return group.label ?? id;
 }
 
-function renderGroupHeaderRow(group: SessionRowGroup, props: SessionsProps, index: number) {
+function renderGroupHeaderRow(group: SessionTableGroup, props: SessionsProps, index: number) {
   const label = sessionGroupLabel(group, props);
   const count = t(
     group.rows.length === 1 ? "sessionsView.groupRowCountOne" : "sessionsView.groupRowCount",
@@ -77,10 +99,12 @@ function renderGroupHeaderRow(group: SessionRowGroup, props: SessionsProps, inde
   );
 }
 
-export type SessionEntry = { key: string; row?: GatewaySessionRow; group?: SessionRowGroup };
+export type SessionEntry = { key: string; row?: GatewaySessionRow; group?: SessionTableGroup };
 
 // The page and its selection stay complete; only table row lifetimes are windowed.
-export function SessionWindow(props: SessionsProps & { entries: SessionEntry[] }) {
+export function SessionWindow(
+  props: SessionsProps & { entries: SessionEntry[]; categoryOptions: string[] },
+) {
   let start: HTMLTableSectionElement;
   let scroller: HTMLElement | null = null;
   let current: SessionEntry[] = [];
@@ -116,6 +140,7 @@ export function SessionWindow(props: SessionsProps & { entries: SessionEntry[] }
     },
     scrollToFn: elementScroll,
     overscan: 3,
+    useAnimationFrameWithResizeObserver: true,
     onChange: publish,
   });
   const pinFocus = (pinnedExpandedKey: string | null, pinnedMenuKey: string | undefined) => {
@@ -189,12 +214,13 @@ export function SessionWindow(props: SessionsProps & { entries: SessionEntry[] }
   );
   // Inventory changes reuse the viewport geometry; only layout invalidation reads it again.
   createLayoutMeasurement(
-    () => ({ windowed: windowed(), columns: columnCount() }),
+    () => ({ windowed: windowed(), columns: columnCount(), phone: props.phoneLayout === true }),
     (next) => {
       if (!next?.windowed) {
         return undefined;
       }
-      scroller = start.closest<HTMLElement>(".data-table-container");
+      // The phone list has no scroller of its own; rows scroll with the page.
+      scroller = start.closest<HTMLElement>(next.phone ? ".content" : ".data-table-container");
       const margin = scroller
         ? start.getBoundingClientRect().top -
           scroller.getBoundingClientRect().top +
@@ -322,7 +348,35 @@ export function SessionWindow(props: SessionsProps & { entries: SessionEntry[] }
     return (
       <tbody
         ref={(node) => (element = node)}
-        onFocusIn={() => {
+        onFocusIn={(event) => {
+          if (windowed() && expanded()) {
+            const target = event.target;
+            // WebKit can reveal only the caret in tall details.
+            requestAnimationFrame(() => {
+              requestAnimationFrame(() => {
+                if (target !== document.activeElement || !scroller) {
+                  return;
+                }
+                const field = target.getBoundingClientRect();
+                const viewport = scroller.getBoundingClientRect();
+                // A newer scroll that hides the control wins over this queued reveal.
+                if (
+                  field.bottom > viewport.top &&
+                  field.top < viewport.bottom &&
+                  (field.top < viewport.top || field.bottom > viewport.bottom)
+                ) {
+                  target.scrollIntoView({ block: "nearest", inline: "nearest" });
+                  // Native scrolling can round away a subpixel reveal.
+                  const revealed = target.getBoundingClientRect();
+                  if (revealed.top < viewport.top) {
+                    scroller.scrollTop -= Math.ceil(viewport.top - revealed.top);
+                  } else if (revealed.bottom > viewport.bottom) {
+                    scroller.scrollTop += Math.ceil(revealed.bottom - viewport.bottom);
+                  }
+                }
+              });
+            });
+          }
           if (focusedKey === item.entry.key) {
             return;
           }

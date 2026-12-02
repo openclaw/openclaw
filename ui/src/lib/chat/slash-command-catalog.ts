@@ -1,5 +1,6 @@
 import type { CommandsListResult } from "../../../../packages/gateway-protocol/src/index.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { canPresentGatewayMethod } from "../gateway-methods.ts";
 import { peekChatMetadata } from "./chat-metadata-store.ts";
 import {
   buildFallbackSlashCommands,
@@ -53,6 +54,13 @@ function loadRemoteSlashCommands(
   // so no TTL applies here. The cache below owns only commands.list-derived entries.
   if (metadata) {
     return Promise.resolve(buildSlashCommandsFromEntries(metadata.commands));
+  }
+  if (
+    !canPresentGatewayMethod(client, "commands.list", "operator.read", {
+      requireAdvertisement: false,
+    })
+  ) {
+    return Promise.resolve(buildFallbackSlashCommands());
   }
   let cache = remoteSlashCommandCache.get(client);
   if (!cache) {
@@ -119,15 +127,12 @@ export function invalidateSessionSlashCommands(
 }
 
 export function applyRemoteSlashCommandsResult(
-  result: CommandsListResult | null | undefined,
-): boolean {
-  if (!result) {
-    return false;
-  }
+  result: CommandsListResult,
+): readonly SlashCommandDef[] {
   const commands = buildSlashCommandsFromEntries(result.commands);
   refreshSeq += 1;
   replaceSlashCommands(commands);
-  return true;
+  return commands;
 }
 
 export async function refreshSlashCommands(params: {
@@ -137,6 +142,7 @@ export async function refreshSlashCommands(params: {
   projectId?: string;
   sessionSkillScope?: string;
   shouldApply?: () => boolean;
+  onResolved?: (commands: readonly SlashCommandDef[]) => void;
 }): Promise<void> {
   const seq = ++refreshSeq;
   const agentId = params.agentId?.trim() || undefined;
@@ -149,8 +155,14 @@ export async function refreshSlashCommands(params: {
         sessionSkillScope: params.sessionKey ? params.sessionSkillScope || undefined : undefined,
       })
     : undefined;
-  if (seq !== refreshSeq || params.shouldApply?.() === false) {
+  if (params.shouldApply?.() === false) {
     return;
   }
-  replaceSlashCommands(commands ?? buildFallbackSlashCommands());
+  if (seq === refreshSeq) {
+    replaceSlashCommands(commands ?? buildFallbackSlashCommands());
+  }
+  // A split pane still receives its own catalog if another pane updated the composer list.
+  if (commands) {
+    params.onResolved?.(commands);
+  }
 }

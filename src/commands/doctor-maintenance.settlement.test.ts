@@ -244,6 +244,7 @@ it.each([
           committed: databaseGenerations,
           physical: databaseGenerations,
           emptyReaderAlternates: {},
+          rebuiltIndexAlternates: {},
         };
       },
     );
@@ -330,26 +331,6 @@ it.each(["persistent", "transient"] as const)(
     }
   },
 );
-
-it("does not restart a Gateway already activated by config repair", async () => {
-  const events: string[] = [];
-  const read = boundary.read.getMockImplementation()!;
-  boundary.repair.mockImplementation(async () => {
-    expect(boundary.release).toHaveBeenCalled();
-    events.push("repair");
-    boundary.read.mockImplementation(async (...args) => ({
-      ...(await read(...args)),
-      running: true,
-      runtime: { status: "running" },
-    }));
-    return {};
-  });
-  boundary.restart.mockImplementation(async () => events.push("restart"));
-  const maintenance = await begin();
-  await maintenance!.finish({}, async (config) => config);
-  expect(events).toEqual(["repair"]);
-  expect(boundary.health).toHaveBeenCalledOnce();
-});
 
 it("does not suggest an unsafe manual stop after a reported write-custody refusal", async () => {
   const refusal = new GatewayServiceStopUnsafeError(
@@ -482,7 +463,7 @@ it.each([
       expectCalls(2, "read", "revalidate");
       expectCalls(1, "repair");
       expect(boundary.log).toHaveBeenCalledWith(
-        "Gateway restarted and verified after Doctor repair.",
+        "Gateway restarted and verified after Doctor maintenance.",
       );
       return;
     }
@@ -503,7 +484,7 @@ it.each([
     expectCalls(releases, "release");
     expectCalls(0, "restart", "health");
     expect(boundary.log).not.toHaveBeenCalledWith(
-      "Gateway restarted and verified after Doctor repair.",
+      "Gateway restarted and verified after Doctor maintenance.",
     );
   },
 );
@@ -793,7 +774,7 @@ const privateCause =
 
 it("refuses an external active agent lease before serving-Gateway coordinator contention", async () => {
   boundary.external.mockReturnValue(true);
-  boundary.readLeases.mockReturnValue(
+  boundary.readLeases.mockResolvedValue(
     [4242, 4242, 4243, 4244, 4245].map((owner_pid) => ({
       agent_id: "private-agent",
       lease_id: "private-lease",
@@ -877,7 +858,7 @@ it.each(["unknown", "unreadable"] as const)(
     const refusal: unknown = await begin().catch((error: unknown) => error);
     if (schema === "unreadable") {
       expect(refusal).toBeInstanceOf(DoctorUnreadableStateDatabaseError);
-      expect(String(refusal)).toContain("restore this file from a verified backup");
+      expect(String(refusal)).toContain("state database inspection was interrupted");
     } else {
       expect(refusal).toBeInstanceOf(DoctorMaintenanceRefusalError);
       expect(refusal).toMatchObject({

@@ -5,20 +5,26 @@ import type { TalkCatalogResult } from "@openclaw/gateway-protocol";
 import type { JSX } from "@solidjs/web";
 import { action, createMemo, createOptimistic, createSignal, onSettled } from "solid-js";
 import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
+import { UserFacingError } from "../../lib/format-error.ts";
+import { canonicalModelAuthProviderId, loadModelAuthStatus } from "../../lib/model-auth.ts";
 import { projectNativeDeviceSettings } from "../../lib/reactive/application-native.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { projectMutableSource, projectOwner } from "../../lib/reactive/projection.ts";
+import { TalkAgentSettings, TalkLiveTuning, TalkSplitVoice } from "./talk-curated-fields.tsx";
 import type { VoiceWakeEditorState } from "./talk-device.tsx";
 import {
   resolveTalkModelFamilySettings,
   resolveTalkRealtimeSelection,
+  talkSchemaHasKey,
   talkProviderRejectsTransport,
 } from "./talk-schema.ts";
+import { TalkTranscriptionSection } from "./talk-transcription.tsx";
 import {
   effectiveTalkValues,
   Talk,
@@ -29,6 +35,11 @@ import {
 
 type GatewayClient = NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
 type ConfigSnapshot = ApplicationContext["runtimeConfig"]["state"]["configSnapshot"];
+
+/** Gateway messages explain the failure; anything else is not for the reader. */
+function gatewayFailureReason(error: unknown): string | null {
+  return error instanceof GatewayRequestError && error.message ? error.message : null;
+}
 
 function configRevisionToken(snapshot: ConfigSnapshot): string | null {
   return snapshot?.configRevisionHash ?? snapshot?.hash ?? null;
@@ -235,9 +246,13 @@ class VoiceWakeSettingsOwner {
       if (this.connection !== connection) {
         return;
       }
-      throw new Error(t("configPage.deviceTalk.triggerWordsLoadError", { error: String(error) }), {
-        cause: error,
-      });
+      const reason = gatewayFailureReason(error);
+      throw new UserFacingError(
+        reason
+          ? t("configPage.deviceTalk.triggerWordsLoadError", { error: reason })
+          : t("configPage.deviceTalk.triggerWordsLoadFailed"),
+        { cause: error },
+      );
     }
   }
 
@@ -306,8 +321,11 @@ class VoiceWakeSettingsOwner {
           });
         }
       } catch (error) {
-        writeError = new Error(
-          t("configPage.deviceTalk.triggerWordsError", { error: String(error) }),
+        const reason = gatewayFailureReason(error);
+        writeError = new UserFacingError(
+          reason
+            ? t("configPage.deviceTalk.triggerWordsError", { error: reason })
+            : t("configPage.deviceTalk.triggerWordsSaveFailed"),
           { cause: error },
         );
         if (this.connection === connection && this.state.kind === "ready") {
@@ -342,6 +360,8 @@ export type TalkSettingsPageProps = {
   configObject?: Record<string, unknown>;
   mutationDisabled?: boolean;
   buildEditor?: () => JSX.Element;
+  /** The Gateway's config schema; names which Talk keys this Gateway accepts. */
+  schema?: unknown;
 };
 
 function createTalkSettings(context: ApplicationContext, props: TalkSettingsPageProps) {
@@ -357,6 +377,10 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
   const catalogScope = createMemo(() => catalogSource.read().connection);
   const [modelDefaultResetIntent, setModelDefaultResetIntent] =
     createSignal<ModelDefaultResetIntent | null>(null);
+  /** Providers Settings → Models can add a key for; undefined until Models answers. */
+  const [modelKeyProviders, setModelKeyProviders] = createSignal<readonly string[] | undefined>(
+    undefined,
+  );
   /** `undefined` = baseline not yet observed; `null` = no public revision token. */
   let lastCatalogConfigRevision: string | null | undefined;
 
@@ -385,6 +409,7 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
       return;
     }
     catalogState.connection = connection;
+    setModelKeyProviders(undefined);
     catalogState.value = { kind: client && connected ? "loading" : "unavailable" };
     if (!client || !connected) {
       catalogState.read = catalogState.value;
@@ -395,6 +420,7 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
   }
 
   function loadCatalog(client: GatewayClient, connection: CatalogConnection) {
+    loadModelKeyProviders(client, connection);
     const read = (async (): Promise<TalkCatalogState> => {
       const result = await client.request<TalkCatalogResult>("talk.catalog", {});
       return {
@@ -402,6 +428,8 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
         ready: result.realtime.ready === true,
         activeProvider: result.realtime.activeProvider ?? null,
         providers: result.realtime.providers,
+        transcription: result.transcription,
+        speech: result.speech,
       };
     })();
     catalogState.read = read;
@@ -426,6 +454,30 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
         // Errored renders raw configured values; mutation policy has no provider facts.
         catalogSource.publish();
       },
+    );
+  }
+
+  /**
+   * Media-only providers (Deepgram, ElevenLabs) have no Models entry, so the
+   * voice-notes key hint links to Models only for providers it lists. Read on
+   * its own: the Talk catalog never waits for Models.
+   */
+  function loadModelKeyProviders(client: GatewayClient, connection: CatalogConnection) {
+    const agentId = context.gateway.snapshot.assistantAgentId;
+    if (!agentId) {
+      return;
+    }
+    void loadModelAuthStatus(client, { agentId }).then(
+      (modelAuth) => {
+        if (catalogState.connection === connection && modelAuth.providerCapabilities) {
+          setModelKeyProviders(
+            modelAuth.providerCapabilities.map(({ provider }) =>
+              canonicalModelAuthProviderId(provider),
+            ),
+          );
+        }
+      },
+      () => {},
     );
   }
 
@@ -628,16 +680,30 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
     catalog,
     catalogScope,
     modelDefaultResetIntent,
+    modelKeyProviders,
     changeModel,
     changeVoice,
     changeProvider,
   };
 }
 
+function transcriptionCatalog(catalog: TalkCatalogState) {
+  return catalog.kind === "ready"
+    ? (catalog.transcription ?? "unavailable")
+    : catalog.kind === "failed"
+      ? { failed: catalog.error }
+      : catalog.kind;
+}
+
 export function TalkSettingsPage(props: TalkSettingsPageProps) {
   const context = useApplication();
   const settings = createTalkSettings(context, props);
   const runtime = projectRuntimeConfig(context.runtimeConfig);
+  const configBusy = () =>
+    props.mutationDisabled ||
+    runtime.read().state.configLoading ||
+    runtime.read().state.configSaving ||
+    runtime.read().state.configApplying;
   const voiceWake = voiceWakeOwner(context.gateway);
   const voiceWakeState = projectOwner(voiceWake, (owner) => owner);
   // Only a new read receipt starts async work; draft and write updates stay synchronous.
@@ -692,15 +758,27 @@ export function TalkSettingsPage(props: TalkSettingsPageProps) {
         catalog={settings.catalog()}
         catalogScope={settings.catalogScope()}
         modelDefaultPending={settings.modelDefaultResetIntent() !== null}
-        configBusy={
-          props.mutationDisabled ||
-          runtime.read().state.configLoading ||
-          runtime.read().state.configSaving ||
-          runtime.read().state.configApplying
-        }
+        configBusy={configBusy()}
+        agentSettings={<TalkAgentSettings config={props.configObject} disabled={configBusy()} />}
+        liveTuning={<TalkLiveTuning config={props.configObject} disabled={configBusy()} />}
+        splitVoice={(catalog) => (
+          <TalkSplitVoice config={props.configObject} disabled={configBusy()} catalog={catalog()} />
+        )}
+        onModeChange={(mode) => context.runtimeConfig.patchForm(["talk", "realtime", "mode"], mode)}
         onProviderChange={(providerId) => settings.changeProvider(providerId)}
         onModelChange={(model) => settings.changeModel(model)}
         onVoiceChange={(voice) => settings.changeVoice(voice)}
+        transcription={(catalog, parts) => (
+          <TalkTranscriptionSection
+            configObject={props.configObject ?? {}}
+            catalog={transcriptionCatalog(catalog())}
+            modelKeyProviders={settings.modelKeyProviders()}
+            configBusy={configBusy()}
+            showTalkRows={parts.talk}
+            showVoiceNotes={parts.voiceNotes}
+            providerWritable={talkSchemaHasKey(props.schema, ["talk", "transcription", "provider"])}
+          />
+        )}
         editor={props.buildEditor?.()}
       />
     </openclaw-talk-settings>

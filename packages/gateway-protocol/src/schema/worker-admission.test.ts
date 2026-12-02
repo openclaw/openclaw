@@ -195,7 +195,9 @@ describe("worker protocol schemas", () => {
     ]) {
       check(validateConnect, request("connect", { ...connectParams, admission }), false);
     }
-    checkSchema(AdmissionResponse, response(workerHello));
+    const hello = (extra?: Record<string, unknown>) => response({ ...workerHello, ...extra });
+    checkSchema(AdmissionResponse, hello(), hello({ reportModelCalls: true }));
+    expect(Value.Check(AdmissionResponse, hello({ reportModelCalls: false }))).toBe(false);
   });
 
   it("validates heartbeat status frames", () => {
@@ -300,6 +302,19 @@ describe("worker protocol schemas", () => {
       tool("start", { args: {} }),
       tool("update", { partialResult: { output: "x" } }),
       tool("result", { result: { output: "x" }, isError: false }),
+      event("exec_audit", {
+        phase: "attempt_started",
+        name: "read",
+        toolCallId: "t1",
+        attemptId: "a1",
+      }),
+      event("exec_audit", {
+        phase: "attempt_completed",
+        name: "read",
+        toolCallId: "t1",
+        attemptId: "a1",
+        outcome: "succeeded",
+      }),
       approval("requested", "pending"),
       approval("resolved", "approved"),
       lifecycle("start", { startedAt: 1 }),
@@ -310,7 +325,7 @@ describe("worker protocol schemas", () => {
       fallbackStep("next_fallback", "auth"),
       lifecycle("finishing", { endedAt: 2, error: "x" }),
       lifecycle("end", { endedAt: 3 }),
-      lifecycle("error", { endedAt: 4, error: "x" }),
+      lifecycle("error", { endedAt: 4, error: "x", timeoutPhase: "tool_execution" }),
     ]) {
       check(validateLive, params(validEvent));
     }

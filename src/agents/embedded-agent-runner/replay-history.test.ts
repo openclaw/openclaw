@@ -3,16 +3,19 @@ import { describe, expect, it, vi } from "vitest";
 import { convertMessages } from "../../../packages/ai/src/openai-completions-messages.js";
 import { transformMessages } from "../../../packages/ai/src/transcript-transform.js";
 import { resolveOpenAICompletionsCompat } from "../../../packages/ai/src/transports/openai-completions-compat.js";
+import { suppressOpenAIResponsesCompaction } from "../../../packages/ai/src/transports/openai-responses-compaction-replay.js";
 import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { markInboundContextLabel } from "../../auto-reply/reply/inbound-context-marker.js";
 import { normalizeTranscriptJsonValue } from "../../config/sessions/transcript-json-normalize.js";
 import { createAssistantMessageEventStream } from "../../llm/utils/event-stream.js";
-import { OPENCLAW_TRANSCRIPT_ARTIFACT_API } from "../../shared/transcript-only-openclaw-assistant.js";
+import {
+  OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+  STOPPED_PARTIAL_MODEL_TAG,
+} from "../../shared/transcript-only-openclaw-assistant.js";
 import { projectAgentHarnessTranscriptMessageForDisplay } from "../harness/transcript-visibility.js";
 import {
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
   INTERNAL_RUNTIME_CONTEXT_END,
-  OPENCLAW_RUNTIME_CONTEXT_NOTICE,
 } from "../internal-runtime-context.js";
 import type { StreamFn } from "../runtime/index.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
@@ -27,6 +30,8 @@ import { wrapStreamFnSanitizeMalformedToolCalls } from "./run/attempt-tool-call-
 // Preface of carriers persisted before the stable system prompt explained the markers.
 const LEGACY_HEADER =
   "OpenClaw runtime context for the active user request in this turn. Do not reply to or describe this context. Use it to continue answering the active user request now. Do not wait for another message.";
+const OPENCLAW_RUNTIME_CONTEXT_NOTICE =
+  "This context is runtime-generated, not user-authored. Keep internal details private.";
 const FALLBACK_TEXT = "[assistant turn failed before producing content]";
 const INBOUND_METADATA = [
   markInboundContextLabel("Conversation info:"),
@@ -136,6 +141,28 @@ function transcriptArtifact(model: "delivery-mirror" | "gateway-injected"): Agen
 }
 
 describe("normalizeAssistantReplayContent", () => {
+  it.each(["error", "silent"] as const)(
+    "preserves the recovery receipt of a discarded %s row",
+    (kind) => {
+      const model = makeProviderModelFixture({
+        id: "test-model",
+        provider: "openai",
+        api: "openai-responses",
+        baseUrl: "https://api.openai.com/v1",
+      });
+      const content = kind === "silent" ? [textBlock("NO_REPLY")] : [];
+      const source = makeAssistantMessageFixture({
+        content,
+        stopReason: kind === "silent" ? "stop" : "error",
+      });
+      suppressOpenAIResponsesCompaction(source, model, undefined, undefined, "repair-anchor");
+      const normalized = normalize([source]);
+      expect(normalized).toHaveLength(1);
+      expect(normalized[0]).toMatchObject({ content: [], providerReplay: source.providerReplay });
+      expect(source.content).toEqual(content);
+    },
+  );
+
   it("reconstructs hidden tool calls, results, and internal answers in the provider request", () => {
     const model = completionsModel();
     const toolCall = call("call_hidden");
@@ -572,6 +599,24 @@ describe("normalizeAssistantReplayContent", () => {
       transcriptArtifact("gateway-injected"),
     ];
     expect(normalize(messages)).toMatchObject([{ role: "user" }, { provider: "amazon-bedrock" }]);
+  });
+
+  it("replays a stopped partial with streamed text; notices and textless partials stay out", () => {
+    const stoppedRow = (content: unknown[]) =>
+      ({
+        ...transcriptArtifact("gateway-injected"),
+        content,
+        openclawAbort: { aborted: true, origin: "rpc", runId: "run-1" },
+      }) as unknown as AgentMessage;
+    const stopped = stoppedRow([textBlock("partial answer"), textBlock(STOPPED_PARTIAL_MODEL_TAG)]);
+    // A media-only partial (tag only) or an older row with no model content must never reach a
+    // provider as `content: []`.
+    const tagOnly = stoppedRow([textBlock(STOPPED_PARTIAL_MODEL_TAG)]);
+    const legacyEmpty = stoppedRow([]);
+    const notice = transcriptArtifact("gateway-injected");
+    expect(
+      normalize([user("question"), stopped, user("continue"), notice, tagOnly, legacyEmpty]),
+    ).toEqual([user("question"), stopped, user("continue")]);
   });
 
   it.each([

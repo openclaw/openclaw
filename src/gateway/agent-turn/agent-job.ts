@@ -399,7 +399,7 @@ function ensureAgentRunListener() {
 
 function parseDedupeObservation(
   entry: DedupeEntry,
-  executionTiming?: Pick<AgentJobTerminalSnapshot, "status" | "startedAt" | "endedAt">,
+  execution?: Pick<AgentJobTerminalSnapshot, "status" | "startedAt" | "endedAt" | "stopReason">,
 ): DedupeObservation {
   const payload = asOptionalRecord(entry.payload);
   const status = typeof payload?.status === "string" ? payload.status : undefined;
@@ -423,17 +423,14 @@ function parseDedupeObservation(
   const terminalReply = normalizeAgentRunTerminalReplySnapshot(
     payload?.terminalReply ?? resultMeta?.terminalReply,
   );
-  const startedAt = asFiniteNumber(payload?.startedAt) ?? executionTiming?.startedAt;
-  // A later publication failure has its own terminal time. Only successful
-  // publication confirms the earlier execution outcome without changing it.
-  const endedAt =
-    asFiniteNumber(payload?.endedAt) ??
-    (terminalStatus === "ok" && executionTiming?.status === "ok"
-      ? executionTiming.endedAt
-      : undefined) ??
-    entry.ts;
+  const startedAt = asFiniteNumber(payload?.startedAt) ?? execution?.startedAt;
+  // Successful publication confirms the execution; a publication failure has its own outcome.
+  const completed = terminalStatus === "ok" && execution?.status === "ok" ? execution : undefined;
+  const endedAt = asFiniteNumber(payload?.endedAt) ?? completed?.endedAt ?? entry.ts;
   const stopReason =
-    readNonBlankString(payload?.stopReason) ?? readNonBlankString(resultMeta?.stopReason);
+    readNonBlankString(payload?.stopReason) ??
+    readNonBlankString(resultMeta?.stopReason) ??
+    completed?.stopReason;
   const livenessState =
     readNonBlankString(payload?.livenessState) ?? readNonBlankString(resultMeta?.livenessState);
   const errorMessage =
@@ -501,11 +498,11 @@ export function setGatewayDedupeEntry(params: {
   const lifecycle = key && agentJobs.get(key.runId)?.snapshotsBySource.get("lifecycle");
   // Replay publication can follow execution cleanup. Its cache timestamp must
   // not replace producer timing or invalidate an already prepared completion.
-  const executionTiming =
+  const execution =
     lifecycle && sameAgentJobSession(lifecycle.session, params.session) ? lifecycle : undefined;
   const existing = params.dedupe.get(params.key);
   const existingObservation = existing ? parseDedupeObservation(existing) : undefined;
-  const incomingObservation = parseDedupeObservation(params.entry, executionTiming);
+  const incomingObservation = parseDedupeObservation(params.entry, execution);
   const existingOutcome =
     existingObservation?.state === "terminal"
       ? buildAgentRunTerminalOutcome(existingObservation.snapshot)
@@ -641,6 +638,8 @@ export async function waitForAgentJob(params: {
   runId: string;
   timeoutMs: number;
   source?: "agent" | "chat";
+  canRestoreCompletion?: () => boolean;
+  readRestoredCompletion?: () => Promise<AgentJobObservation | undefined> | undefined;
   /** A caller-owned nonterminal observation can finish this wait without ending the run. */
   stopWaiting?: () => boolean;
 }): Promise<AgentJobObservation | null> {
@@ -650,8 +649,35 @@ export async function waitForAgentJob(params: {
     return projectAgentJobObservation(cached);
   }
   const signal = getAsyncWorkSignal();
-  if (params.timeoutMs <= 0 || signal?.aborted) {
+  if (signal?.aborted) {
     return null;
+  }
+  const mayRestore = () =>
+    params.canRestoreCompletion?.() &&
+    !pendingAgentRunTerminals.has(params.runId) &&
+    !agentRunStarts.has(params.runId);
+  const readRecovery = () => (mayRestore() ? params.readRestoredCompletion?.() : undefined);
+  const currentRecovery = (restored: AgentJobObservation | undefined) => {
+    const published = getAgentRunSnapshot(params);
+    return published
+      ? projectAgentJobObservation(published)
+      : restored && mayRestore()
+        ? restored
+        : null;
+  };
+  if (params.timeoutMs <= 0) {
+    // A poll may inspect the existing startup record but never waits for a future event.
+    let restored: AgentJobObservation | undefined;
+    try {
+      const recovery = readRecovery();
+      if (!recovery) {
+        return null;
+      }
+      restored = await recovery;
+    } catch {
+      // A live completion may have arrived while the historical read was failing.
+    }
+    return currentRecovery(restored);
   }
 
   return await new Promise((resolve) => {
@@ -710,6 +736,22 @@ export async function waitForAgentJob(params: {
       onClose();
     } else {
       onWake();
+      // The same deadline and close listener cover both recovery and live observations.
+      if (!settled) {
+        void readRecovery()?.then(
+          (restored) => {
+            if (!settled) {
+              const snapshot = currentRecovery(restored);
+              if (snapshot) {
+                finish(snapshot);
+              }
+            }
+          },
+          () => {
+            // An unavailable historical read leaves the live waiter in charge.
+          },
+        );
+      }
     }
   });
 }

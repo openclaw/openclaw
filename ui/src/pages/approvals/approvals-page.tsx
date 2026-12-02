@@ -1,25 +1,9 @@
-import type { JSX } from "@solidjs/web";
-import {
-  For,
-  Loading,
-  action,
-  createMemo,
-  createOptimistic,
-  createSignal,
-  isPending,
-  latest,
-  onSettled,
-} from "solid-js";
+import { For, Loading, createMemo, createSignal, isPending, latest, onSettled } from "solid-js";
 import {
   validateApprovalHistoryResult,
   type ApprovalHistoryResult,
 } from "../../../../packages/gateway-protocol/src/approval-result-validators.js";
-import type {
-  ApprovalDecision,
-  ApprovalKind,
-  ApprovalTerminalReason,
-  TerminalApprovalSnapshot,
-} from "../../../../packages/gateway-protocol/src/schema/approvals.js";
+import type { TerminalApprovalSnapshot } from "../../../../packages/gateway-protocol/src/schema/approvals.js";
 import type {
   ExecApprovalGrantsListResult,
   ExecApprovalStandingGrant,
@@ -29,7 +13,9 @@ import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/c
 import { parseApprovalResolvedEvent } from "../../app/exec-approval.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import {
+  SettingsEmpty,
   SettingsPage,
   SettingsPageHeader,
   SettingsSection,
@@ -38,99 +24,33 @@ import {
 } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { registerApprovalsEnglish } from "../../i18n/locales/en-approvals.ts";
+import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { createMsFormatter } from "../../lib/format.ts";
+import { createCompactMsFormatter, createMsFormatter } from "../../lib/format.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { ApprovalErrorNotice } from "./approval-error-notice.tsx";
+import { HistoryRow } from "./approval-history-row.tsx";
+import { GrantRow } from "./standing-grant-row.tsx";
 
 registerEnglishCatalog(registerApprovalsEnglish);
+registerEnglishCatalog(registerRouteSubtitlesEnglish);
 
 const APPROVAL_HISTORY_PAGE_SIZE = 50;
-
-function grantStateLabel(grant: ExecApprovalStandingGrant, nowMs: number): string {
-  if (grant.revokedAtMs !== null) {
-    return t("standingGrants.stateRevoked");
-  }
-  if (grant.expiresAtMs !== null && grant.expiresAtMs <= nowMs) {
-    return t("standingGrants.stateExpired");
-  }
-  if (grant.expiresAtMs !== null) {
-    const days = Math.max(1, Math.ceil((grant.expiresAtMs - nowMs) / 86_400_000));
-    return t("standingGrants.stateExpiresIn", { count: String(days) });
-  }
-  return t("standingGrants.stateUntilRevoked");
-}
 
 const APPROVAL_HISTORY_REQUIRED_SCOPE = "operator.approvals";
 const APPROVALS_DOCS_URL = "https://docs.openclaw.ai/tools/exec-approvals";
 
-const APPROVAL_KIND_LABELS = {
-  exec: "approvalHistory.kinds.exec",
-  plugin: "approvalHistory.kinds.plugin",
-  "system-agent": "approvalHistory.kinds.systemAgent",
-} satisfies Record<ApprovalKind, string>;
-
-const APPROVAL_STATUS_LABELS = {
-  allowed: "approvalHistory.statuses.allowed",
-  denied: "approvalHistory.statuses.denied",
-  expired: "approvalHistory.statuses.expired",
-  cancelled: "approvalHistory.statuses.cancelled",
-} satisfies Record<TerminalApprovalSnapshot["status"], string>;
-
-const APPROVAL_DECISION_LABELS = {
-  "allow-once": "approvalHistory.decisions.allowOnce",
-  "allow-always": "approvalHistory.decisions.allowAlways",
-  deny: "approvalHistory.decisions.deny",
-} satisfies Record<ApprovalDecision, string>;
-
-const APPROVAL_REASON_LABELS = {
-  user: "approvalHistory.reasons.user",
-  timeout: "approvalHistory.reasons.timeout",
-  "malformed-verdict": "approvalHistory.reasons.malformedVerdict",
-  "no-route": "approvalHistory.reasons.noRoute",
-  "run-aborted": "approvalHistory.reasons.runAborted",
-  "gateway-restart": "approvalHistory.reasons.gatewayRestart",
-  "storage-corrupt": "approvalHistory.reasons.storageCorrupt",
-} satisfies Record<ApprovalTerminalReason, string>;
-
-function requestLabel(item: TerminalApprovalSnapshot): string {
-  const presentation = item.presentation;
-  const request = presentation.kind === "exec" ? presentation.commandText : presentation.title;
-  return request || t("approvalHistory.unknown");
-}
-
-function sourceLabel(item: TerminalApprovalSnapshot): string {
-  const parts = [item.source?.agentId, item.source?.sessionKey].filter((part): part is string =>
-    Boolean(part),
-  );
-  return parts.length > 0 ? parts.join(" · ") : t("approvalHistory.unknown");
-}
-
-function resolverLabel(item: TerminalApprovalSnapshot): string {
-  if (!item.resolver) {
-    return t("approvalHistory.unknown");
-  }
-  return item.resolver.id ? `${item.resolver.kind} · ${item.resolver.id}` : item.resolver.kind;
-}
-
-function EmptyRow(props: { columns: number; label: string }) {
+function StandingGrantsEmpty(props: { loaded: boolean }) {
   return (
-    <tr>
-      <td colspan={props.columns} class="data-table-empty-cell">
-        <div class="data-table-empty-state" role="status" aria-live="polite">
-          {props.label}
-        </div>
-      </td>
-    </tr>
-  );
-}
-function Cell(props: { labelKey: string; value: JSX.Element; mono?: boolean }) {
-  return (
-    <td class={{ mono: props.mono }} data-label={t(props.labelKey)}>
-      {props.value}
-    </td>
+    <SettingsEmpty
+      message={
+        <span class="standing-grants-empty" data-empty-message={t("standingGrants.empty")}>
+          <span>{t(props.loaded ? "standingGrants.empty" : "approvalHistory.unknown")}</span>
+        </span>
+      }
+    />
   );
 }
 
@@ -141,11 +61,12 @@ export function ApprovalsPage() {
   const publish = () => setRevision((value) => value + 1);
   // Request admission stays synchronous; Solid observes these view-owned facts.
   const state: {
-    items: TerminalApprovalSnapshot[];
+    items: TerminalApprovalSnapshot[] | null;
     grants: ExecApprovalStandingGrant[];
     grantsLoaded: boolean;
     grantsError: string | null;
-    revokingGrantId: string | null;
+    // One entry per request target: null while pending, or its last failure.
+    revocations: Map<string, string | null>;
     nextCursor: string | null;
     loadKind: "reset" | "more" | null;
     error: string | null;
@@ -159,11 +80,11 @@ export function ApprovalsPage() {
     hasLoaded: boolean;
     historyRefreshPending: boolean;
   } = {
-    items: [],
+    items: null,
     grants: [],
     grantsLoaded: false,
     grantsError: null,
-    revokingGrantId: null,
+    revocations: new Map(),
     nextCursor: null,
     loadKind: null,
     error: null,
@@ -187,7 +108,16 @@ export function ApprovalsPage() {
       // Refresh the system timezone with history, not unrelated grants or loading notices.
       historyItems();
       getLocale();
-      return createMsFormatter({ dateStyle: "medium", timeStyle: "short" });
+      // History is a rolling 30-day window: the row drops the year, and today's date.
+      return {
+        short: createCompactMsFormatter({
+          month: "short",
+          day: "numeric",
+          hour: "numeric",
+          minute: "2-digit",
+        }),
+        full: createMsFormatter({ dateStyle: "medium", timeStyle: "short" }),
+      };
     },
     { lazy: true },
   );
@@ -207,13 +137,11 @@ export function ApprovalsPage() {
     const receipt = grantsReceipt();
     return receipt?.generation === generation ? receipt.completion : undefined;
   });
-  const historyLoadingKey = createMemo(() => (view().items.length === 0 ? historyReceipt() : null));
+  const historyLoadingKey = createMemo(() => (view().items === null ? historyReceipt() : null));
   const readHistory = () => {
-    // Suspend the first read; retained owner rows must stay live during refresh.
-    if (view().items.length === 0) {
+    // An accepted empty history is as complete as a page of rows.
+    if (view().items === null) {
       historyRead();
-    } else {
-      latest(historyRead);
     }
     return null;
   };
@@ -226,22 +154,6 @@ export function ApprovalsPage() {
     return null;
   };
   const loadingMore = () => isPending(historyRead) && view().loadKind === "more";
-  const revokePresentation = createMemo(() => {
-    const generation = requestGeneration();
-    const [saving, setSaving] = createOptimistic(false);
-    return { generation, saving, setSaving };
-  });
-  const presentRevoke = action(function* (
-    presentation: ReturnType<typeof revokePresentation>,
-    completion: Promise<void>,
-    retired: Promise<void>,
-  ) {
-    if (!disposed && presentation.generation === state.requestGeneration) {
-      presentation.setSaving(true);
-    }
-    yield Promise.race([completion, retired]);
-  });
-  const revokeSaving = () => revokePresentation().saving();
   let stopEvents: (() => void) | undefined;
   useGatewayPage({
     getGateway: () => context.gateway,
@@ -284,13 +196,13 @@ export function ApprovalsPage() {
     state.requestGeneration += 1;
     state.loadKind = null;
     state.historyRefreshPending = false;
-    state.revokingGrantId = null;
+    state.revocations.clear();
     if (clearData) {
       state.grants = [];
       state.grantsLoaded = false;
       state.grantsError = null;
       state.hasLoaded = false;
-      state.items = [];
+      state.items = null;
       state.nextCursor = null;
       state.error = null;
     }
@@ -378,7 +290,7 @@ export function ApprovalsPage() {
         if (!isCurrent()) {
           return;
         }
-        state.items = reset ? result.items : [...state.items, ...result.items];
+        state.items = reset || !state.items ? result.items : [...state.items, ...result.items];
         state.nextCursor = result.nextCursor ?? null;
         state.hasLoaded = true;
       } catch (error) {
@@ -455,134 +367,55 @@ export function ApprovalsPage() {
     if (
       !client ||
       !gateway ||
-      state.revokingGrantId !== null ||
+      state.revocations.get(grantId) === null ||
       !isCurrentRequest(client, gateway, generation)
     ) {
       return;
     }
-    const isCurrent = () => isCurrentRequest(client, gateway, generation);
-    const presentation = revokePresentation();
-    const retired = presentationLifetime.promise;
-    state.revokingGrantId = grantId;
-    const completion = applyRevoke(client);
-    await presentRevoke(presentation, completion, retired);
-
-    async function applyRevoke(admittedClient: GatewayBrowserClient) {
-      try {
-        await admittedClient.request("exec.approval.grants.revoke", { grantId });
-        if (!isCurrent()) {
-          return;
-        }
-        state.grantsGeneration += 1;
-        const nowMs = Date.now();
-        state.grants = state.grants.map((grant) =>
-          grant.grantId === grantId ? { ...grant, revokedAtMs: nowMs } : grant,
-        );
-        state.grantsError = null;
-        publish();
-      } catch (error) {
-        if (isCurrent()) {
-          state.grantsError = formatUiError(error);
-          publish();
-        }
-      } finally {
-        if (isCurrent()) {
-          state.revokingGrantId = null;
-          publish();
-        }
+    state.revocations.set(grantId, null);
+    publish();
+    try {
+      await client.request("exec.approval.grants.revoke", { grantId });
+      if (!isCurrentRequest(client, gateway, generation)) {
+        return;
       }
+      state.grantsGeneration += 1;
+      const nowMs = Date.now();
+      state.grants = state.grants.map((grant) =>
+        grant.grantId === grantId ? { ...grant, revokedAtMs: nowMs } : grant,
+      );
+      state.revocations.delete(grantId);
+    } catch (error) {
+      if (!isCurrentRequest(client, gateway, generation)) {
+        return;
+      }
+      state.revocations.set(grantId, formatUiError(error));
     }
+    publish();
   }
 
-  function GrantRow(props: { grant: ExecApprovalStandingGrant }) {
-    const revokeLabel = () =>
-      t(
-        revokeSaving() && view().revokingGrantId === props.grant.grantId
-          ? "standingGrants.revoking"
-          : "standingGrants.revoke",
-      );
-    return (
-      <tr>
-        <Cell
-          labelKey="standingGrants.columns.automation"
-          value={props.grant.cronJobName ?? props.grant.cronJobId}
-        />
-        <Cell labelKey="standingGrants.columns.command" value={props.grant.command} mono />
-        <Cell labelKey="standingGrants.columns.uses" value={props.grant.useCount} />
-        <td data-label={t("standingGrants.columns.state")} aria-live="polite">
-          {grantStateLabel(props.grant, Date.now())}
-        </td>
-        <td>
-          {props.grant.revokedAtMs === null &&
-          (props.grant.expiresAtMs === null || props.grant.expiresAtMs > Date.now()) ? (
-            <button
-              class="btn btn--sm"
-              aria-label={`${revokeLabel()}: ${props.grant.cronJobName ?? props.grant.cronJobId} — ${props.grant.command}`}
-              disabled={revokeSaving() || !view().connected}
-              onClick={() => void revokeGrant(props.grant.grantId)}
-            >
-              {revokeLabel()}
-            </button>
-          ) : null}
-        </td>
-      </tr>
-    );
-  }
-  function HistoryRow(props: { item: TerminalApprovalSnapshot }) {
-    return (
-      <tr>
-        <Cell
-          labelKey="approvalHistory.columns.resolved"
-          value={formatResolvedAt()(props.item.resolvedAtMs)}
-        />
-        <Cell
-          labelKey="approvalHistory.columns.kind"
-          value={t(APPROVAL_KIND_LABELS[props.item.presentation.kind])}
-        />
-        <Cell labelKey="approvalHistory.columns.request" value={requestLabel(props.item)} mono />
-        <Cell
-          labelKey="approvalHistory.columns.decision"
-          value={
-            <>
-              {t(APPROVAL_STATUS_LABELS[props.item.status])} ·{" "}
-              {t(
-                "decision" in props.item && props.item.decision
-                  ? APPROVAL_DECISION_LABELS[props.item.decision]
-                  : "approvalHistory.notApplicable",
-              )}
-            </>
-          }
-        />
-        <Cell
-          labelKey="approvalHistory.columns.reason"
-          value={t(APPROVAL_REASON_LABELS[props.item.reason])}
-        />
-        <Cell labelKey="approvalHistory.columns.source" value={sourceLabel(props.item)} mono />
-        <Cell labelKey="approvalHistory.columns.resolver" value={resolverLabel(props.item)} mono />
-      </tr>
-    );
-  }
   return (
     <openclaw-approvals-page>
       <SettingsPageHeader
         title={t("tabs.approvals")}
         subtitle={
           <>
-            {t("approvalHistory.description")} <LearnMoreLink url={APPROVALS_DOCS_URL} />
+            {t("subtitles.approvals")} <LearnMoreLink url={APPROVALS_DOCS_URL} />
           </>
         }
       />
       <SettingsWorkspace>
         <SettingsPage wide>
           {!view().connected ? (
-            <div class="callout warn" role="status">
+            <InlineAlert tone="warning" role="status">
               {t("approvalHistory.offline")}
-            </div>
+            </InlineAlert>
           ) : null}
           {view().connected && !view().approvalsAccess ? (
-            <div class="callout warn" role="status">
-              {t("common.disabled")} · <code>{APPROVAL_HISTORY_REQUIRED_SCOPE}</code>
-            </div>
+            <InlineAlert tone="warning" role="status">
+              {t("approvalPage.accessRequiredDescription")}{" "}
+              <code>{APPROVAL_HISTORY_REQUIRED_SCOPE}</code>
+            </InlineAlert>
           ) : null}
           {view().approvalsAccess ? (
             <ApprovalErrorNotice
@@ -598,47 +431,26 @@ export function ApprovalsPage() {
                 description={t("standingGrants.description")}
                 notice={<ApprovalErrorNotice error={view().grantsError} />}
               >
-                <div class="data-table-container">
-                  <table
-                    class="data-table standing-grants-table settings-table--stacked"
-                    role="table"
-                    aria-labelledby="standing-grants-title"
-                  >
-                    <thead>
-                      <tr>
-                        <th scope="col">{t("standingGrants.columns.automation")}</th>
-                        <th scope="col">{t("standingGrants.columns.command")}</th>
-                        <th scope="col">{t("standingGrants.columns.uses")}</th>
-                        <th scope="col">{t("standingGrants.columns.state")}</th>
-                        <th scope="col">
-                          <span class="sr-only">{t("standingGrants.revoke")}</span>
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <Loading
-                        on={requestGeneration()}
-                        fallback={<EmptyRow columns={5} label={t("approvalHistory.unknown")} />}
-                      >
-                        {readGrants()}
-                        {view().grants.length === 0 ? (
-                          <EmptyRow
-                            columns={5}
-                            label={t(
-                              view().grantsLoaded
-                                ? "standingGrants.empty"
-                                : "approvalHistory.unknown",
-                            )}
+                <Loading on={requestGeneration()} fallback={<StandingGrantsEmpty loaded={false} />}>
+                  {readGrants()}
+                  {view().grants.length === 0 ? (
+                    <StandingGrantsEmpty loaded={view().grantsLoaded} />
+                  ) : (
+                    <ul class="standing-grants" aria-labelledby="standing-grants-title">
+                      <For each={view().grants} keyed={(grant) => grant.grantId}>
+                        {(grant) => (
+                          <GrantRow
+                            grant={grant()}
+                            revoking={view().revocations.get(grant().grantId) === null}
+                            error={view().revocations.get(grant().grantId) ?? null}
+                            disabled={!view().connected}
+                            onRevoke={() => void revokeGrant(grant().grantId)}
                           />
-                        ) : (
-                          <For each={view().grants} keyed={(grant) => grant.grantId}>
-                            {(grant) => <GrantRow grant={grant()} />}
-                          </For>
                         )}
-                      </Loading>
-                    </tbody>
-                  </table>
-                </div>
+                      </For>
+                    </ul>
+                  )}
+                </Loading>
               </SettingsSection>
               <SettingsSection
                 title={<span id="approval-history-title">{t("standingGrants.historyTitle")}</span>}
@@ -648,50 +460,31 @@ export function ApprovalsPage() {
                   fallback={<SettingsLoadingSkeleton label={t("approvalHistory.loading")} />}
                 >
                   {readHistory()}
-                  <div class="data-table-container">
-                    <table
-                      class="data-table approval-history-table settings-table--stacked"
-                      role="table"
+                  {!historyItems()?.length ? (
+                    <SettingsEmpty
+                      message={t(
+                        view().error || !historyItems()
+                          ? "approvalHistory.unknown"
+                          : "approvalHistory.empty",
+                      )}
+                    />
+                  ) : (
+                    <ul
+                      class="approval-log"
                       aria-labelledby="approval-history-title"
                       aria-busy={isPending(historyRead) ? "true" : "false"}
                     >
-                      <thead>
-                        <tr>
-                          <For
-                            each={[
-                              "resolved",
-                              "kind",
-                              "request",
-                              "decision",
-                              "reason",
-                              "source",
-                              "resolver",
-                            ]}
-                          >
-                            {(column) => (
-                              <th scope="col">{t(`approvalHistory.columns.${column}`)}</th>
-                            )}
-                          </For>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {view().items.length === 0 ? (
-                          <EmptyRow
-                            columns={7}
-                            label={t(
-                              view().error || !view().hasLoaded
-                                ? "approvalHistory.unknown"
-                                : "approvalHistory.empty",
-                            )}
+                      <For each={historyItems()} keyed={(item) => item.id}>
+                        {(item) => (
+                          <HistoryRow
+                            item={item()}
+                            time={formatResolvedAt().short(item().resolvedAtMs)}
+                            fullTime={formatResolvedAt().full(item().resolvedAtMs)}
                           />
-                        ) : (
-                          <For each={historyItems()} keyed={(item) => item.id}>
-                            {(item) => <HistoryRow item={item()} />}
-                          </For>
                         )}
-                      </tbody>
-                    </table>
-                  </div>
+                      </For>
+                    </ul>
+                  )}
                   <div class="data-table-pagination">
                     <div class="data-table-pagination__info">{t("approvalHistory.retention")}</div>
                     <div class="data-table-pagination__controls">

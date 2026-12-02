@@ -3,11 +3,9 @@ import { en } from "./en.ts";
 
 const enMeetings = {
   meetings: {
-    emptyTitle: "Your meeting notes, together",
+    emptyTitle: "No meetings yet.",
     docs: "Set up meeting transcripts",
     inProgress: "In progress",
-    activeNotes:
-      "Summaries are generated about every 5 minutes when new speech is captured. Follow the Transcript tab for speech as it is saved.",
     liveCapture: "Live capture",
     liveHint: "Updates automatically every 3 seconds.",
     liveSummaryHint:
@@ -16,13 +14,14 @@ const enMeetings = {
     waitingForSpeech: "Waiting for speech…",
     noSpeech: "No speech captured",
     listLabel: "Meetings by day",
+    moreActions: "More actions",
     newestFirst: "Newest first · grouped by meeting date",
     loadingMeetings: "Loading meetings…",
     loadingSummary: "Loading summary…",
     loadingTranscript: "Loading transcript…",
     summaryPending: "Summary updates about every 5 minutes as new speech is captured.",
-    summaryUnavailable: "No saved summary preview is available.",
-    noResults: "No meetings match your search",
+    summaryUnavailable: "No saved summary preview yet.",
+    noResults: "No meetings match your search.",
   },
 } satisfies TranslationMap;
 
