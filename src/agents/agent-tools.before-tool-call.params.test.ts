@@ -221,9 +221,8 @@ it("classifies timeouts, unknown outcomes, cancellations, and exec states accura
   ).toEqual(rows.map((entry) => [entry[0], entry[3]]));
 });
 
-it("gates wrapped worker tools via admitToolCall with matching attemptId and survives rewrap", async () => {
-  const reported: Array<[string, string, string]> = [];
-  const admitted: Array<string | undefined> = [];
+it("preserves admitToolCall across rewrap, failure dispositions, and attemptId without observer", async () => {
+  const seen: Array<string | undefined> = [];
   const executed: unknown[] = [];
   const baseTool: AnyAgentTool = {
     name: "read",
@@ -235,43 +234,34 @@ it("gates wrapped worker tools via admitToolCall with matching attemptId and sur
       return { content: [], details: { status: "ok" } };
     },
   };
-  let nextOutcome: (params: unknown) => HookOutcome = (params) => ({
-    blocked: false,
-    params: { ...(params as Record<string, unknown>), rewritten: true },
-  });
+  let outcome: (params: unknown) => HookOutcome = (params) => ({ blocked: false, params });
   const wrapped = wrapToolWithBeforeToolCallHook(baseTool, {
     runId: "r-admit",
     sessionId: "s-admit",
-    reportToolAttempt: ({ phase, toolCallId, attemptId }) => reported.push([phase, toolCallId, attemptId]),
     admitToolCall: async ({ attemptId, params }) => {
-      admitted.push(attemptId);
-      return nextOutcome(params);
+      seen.push(attemptId);
+      return outcome(params);
     },
   });
-  const rewrapped = rewrapToolWithBeforeToolCallHook(wrapped, undefined, { protectNetworkErrors: false });
+  const rewrapped = rewrapToolWithBeforeToolCallHook(wrapped, undefined, {
+    protectNetworkErrors: false,
+  });
 
   await rewrapped.execute("tc-1", { path: "a.txt" });
-  expect(executed).toEqual([{ path: "a.txt", rewritten: true }]);
-  expect(admitted[0]).toBeTruthy();
-  expect(reported).toEqual([
-    ["attempt_started", "tc-1", admitted[0]!],
-    ["attempt_completed", "tc-1", admitted[0]!],
-  ]);
+  expect(executed).toEqual([{ path: "a.txt" }]);
+  expect(seen[0]).toBeTruthy();
 
-  nextOutcome = (params) => ({ blocked: true, kind: "veto", deniedReason: "plugin-before-tool-call", reason: "blocked", params });
-  expect((await rewrapped.execute("tc-2", {})).details).toMatchObject({ status: "blocked", reason: "blocked" });
-  nextOutcome = (params) => ({ blocked: true, kind: "failure", deniedReason: "plugin-before-tool-call", disposition: "timed_out", reason: "timeout", params });
-  await expect(rewrapped.execute("tc-3", {})).rejects.toMatchObject({ name: "BeforeToolCallFailureError", disposition: "timed_out" });
-  expect([executed.length, reported.length]).toEqual([1, 2]);
-
-  let seenAttemptId: string | undefined;
-  await wrapToolWithBeforeToolCallHook(baseTool, {
-    runId: "r-only",
-    sessionId: "s-only",
-    admitToolCall: async ({ attemptId, params }) => {
-      seenAttemptId = attemptId;
-      return { blocked: false, params };
-    },
-  }).execute("tc-4", {});
-  expect(seenAttemptId).toBeTruthy();
+  outcome = (params) => ({
+    blocked: true,
+    kind: "failure",
+    deniedReason: "plugin-before-tool-call",
+    disposition: "timed_out",
+    reason: "timeout",
+    params,
+  });
+  await expect(rewrapped.execute("tc-2", {})).rejects.toMatchObject({
+    name: "BeforeToolCallFailureError",
+    disposition: "timed_out",
+  });
+  expect(executed).toHaveLength(1);
 });

@@ -15,6 +15,8 @@ import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-messa
 import { makeProviderModelFixture } from "../../agents/test-helpers/provider-model-fixture.js";
 import { collectToolAuditEvents } from "../../agents/tool-attempt-events.test-support.js";
 import { createToolSurfacePresentationForTest } from "../../agents/tool-surface-plan.test-support.js";
+import { hasInProcessGatewayToolCaller } from "../../agents/tools/gateway-caller-availability.js";
+import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { callGatewayTool } from "../../agents/tools/gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { saveExecApprovals } from "../../infra/exec-approvals-store.test-support.js";
@@ -411,34 +413,50 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
 
   it("gates worker placement exec end-to-end through Gateway before_tool_call hooks and rejects spoofing/replays", async () => {
     const registry = createEmptyPluginRegistry();
-    const seen: Array<{ toolName: string; attemptId?: string; sessionKey?: string; derivedPaths?: readonly string[] }> = [];
-    let shouldBlock = true;
+    const seen: Array<Record<string, unknown>> = [];
+    let mode: "block" | "rewrite" | "approve" = "block";
     addTestHook({
       registry,
       pluginId: "worker-audit-fixture",
       hookName: "before_tool_call",
       handler: (ev: PluginHookBeforeToolCallEvent, ctx: PluginHookToolContext) => {
-        seen.push({ toolName: ev.toolName, attemptId: ev.attemptId, sessionKey: ctx.sessionKey, derivedPaths: ev.derivedPaths });
+        seen.push({
+          toolName: ev.toolName,
+          attemptId: ev.attemptId,
+          sessionKey: ctx.sessionKey,
+          derivedPaths: ev.derivedPaths,
+          inProcessCaller: hasInProcessGatewayToolCaller(),
+          caller: getGatewayToolCallerIdentity(),
+        });
         if (ev.toolName !== "exec") {
           return undefined;
         }
-        return shouldBlock
-          ? { block: true, blockReason: "Audit admission refused" }
-          : { params: { ...ev.params, command: "/bin/echo rewritten-ok" } };
+        if (mode === "block") {
+          return { block: true, blockReason: "Audit refused" };
+        }
+        if (mode === "approve") {
+          return { requireApproval: { title: "Approve", description: "Need approval" } };
+        }
+        return { params: { ...ev.params, command: "/bin/echo rewritten-ok" } };
       },
     });
     initializeGlobalHookRunner(registry);
     try {
-      const h = await fixture();
+      const gatewayContext = createContext([], () => support.testState.config);
+      const h = await fixture({ gatewayContext });
       const def = (name: string, execution: "placement" | "gateway") => ({
         id: name,
         execution,
         definition: { name, label: name, description: "", parameters: {} },
       });
       const scope = resolveWorkerPlacementToolAdmissionScope({
-        generation: "tool-admit-e2e",
+        generation: "e2e",
         presentation: createToolSurfacePresentationForTest(),
-        tools: [def("exec", "placement"), def("apply_patch", "placement"), def("onepassword", "gateway")],
+        tools: [
+          def("exec", "placement"),
+          def("apply_patch", "placement"),
+          def("onepassword", "gateway"),
+        ],
         policy: prepareCoreToolPolicy({}),
       });
       expect(scope).toMatchObject({ matchAll: true, toolNames: ["exec", "apply_patch"] });
@@ -446,10 +464,11 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
       const rid = h.identity.runId!;
       const sessionKey = `agent:main:${sid}`;
       const base = { agentId: "main", sessionId: sid, sessionKey };
+      const root = support.testState.root;
       const runtime = {
         config: {},
-        agentDir: support.testState.root,
-        metadataSnapshot: createEmptyPluginMetadataSnapshot(support.testState.root),
+        agentDir: root,
+        metadataSnapshot: createEmptyPluginMetadataSnapshot(root),
         pluginRegistry: registry,
       } as Parameters<typeof prepareWorkerToolAdmission>[0]["runtime"];
       h.bindCapabilities({
@@ -461,71 +480,104 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
           turn: {
             ...base,
             runId: rid,
-            sessionFile: path.join(support.testState.root, "session.jsonl"),
-            workspaceDir: support.testState.root,
-            prompt: "test",
+            sessionFile: path.join(root, "s.jsonl"),
+            workspaceDir: root,
+            prompt: "t",
             timeoutMs: 30_000,
           },
-          placement: { ...base, remoteWorkspaceDir: "/nonexistent-remote-sandbox-workspace" },
+          placement: { ...base, remoteWorkspaceDir: "/nonexistent-remote-sandbox" },
           assertActive: h.source.receiptAuthority,
           signal: new AbortController().signal,
         }),
       });
+      const direct = (
+        toolName: string,
+        toolCallId: string,
+        attemptId?: string,
+        params: Record<string, unknown> = {},
+      ) =>
+        h.workerService.admitTool(h.identity, {
+          runId: rid,
+          toolName,
+          toolCallId,
+          attemptId,
+          params,
+        });
       const reported: Array<[string, string, string]> = [];
+      const rpc = {
+        captureToolAdmissionAuthority: () => h.source.receiptAuthority,
+        admitToolCall: async (
+          req: Parameters<typeof h.workerService.admitTool>[1],
+          opts?: { signal?: AbortSignal },
+        ): Promise<WorkerToolAdmissionResponseFrame> => ({
+          type: "res",
+          id: "r",
+          ok: true,
+          payload: (await h.workerService.admitTool(h.identity, req, opts?.signal)).result,
+        }),
+      };
       const wrappedExec = wrapToolWithBeforeToolCallHook(h.tool, {
         ...base,
         config: WORKER_TOOL_CONFIG,
-        cwd: support.testState.root,
-        workspaceDir: support.testState.root,
+        cwd: root,
+        workspaceDir: root,
         sessionKey: `worker:${sid}`,
         runId: rid,
-        reportToolAttempt: ({ phase, toolCallId, attemptId }) => reported.push([phase, toolCallId, attemptId]),
-        admitToolCall: createWorkerToolAdmission(
-          {
-            captureToolAdmissionAuthority: () => h.source.receiptAuthority,
-            admitToolCall: async (req, opts): Promise<WorkerToolAdmissionResponseFrame> => ({
-              type: "res",
-              id: "r",
-              ok: true,
-              payload: (await h.workerService.admitTool(h.identity, req, opts?.signal)).result,
-            }),
-          },
-          { runId: rid },
-        ),
+        reportToolAttempt: ({ phase, toolCallId, attemptId }) =>
+          reported.push([phase, toolCallId, attemptId]),
+        admitToolCall: createWorkerToolAdmission(rpc, { runId: rid }),
       });
 
       const blocked = await wrappedExec.execute("tc-block", { command: "/bin/echo blocked" });
-      expect(blocked.details).toMatchObject({ status: "blocked", reason: "Audit admission refused" });
+      expect(blocked.details).toMatchObject({ status: "blocked", reason: "Audit refused" });
       expect(spawn).not.toHaveBeenCalled();
       expect(reported).toEqual([]);
-      expect(seen[0]).toMatchObject({ toolName: "exec", sessionKey, attemptId: expect.any(String) });
+      const caller = seen[0]?.caller as ReturnType<typeof getGatewayToolCallerIdentity>;
+      expect([
+        seen[0]?.sessionKey,
+        seen[0]?.inProcessCaller,
+        caller?.gatewayContextResolver?.(),
+      ]).toEqual([sessionKey, true, gatewayContext]);
+      expect(caller?.workerTurnClaim).toEqual(h.identity.turnClaim);
+      expect(caller?.receiptAuthority).toBeTypeOf("function");
 
-      shouldBlock = false;
+      mode = "rewrite";
       const allowed = await wrappedExec.execute("tc-allow", { command: "/bin/echo original" });
       expect(allowed.details).toMatchObject({ status: "completed", exitCode: 0 });
-      expect(allowed.content).toEqual([expect.objectContaining({ text: expect.stringContaining("rewritten-ok") })]);
+      expect(JSON.stringify(allowed.content)).toContain("rewritten-ok");
       expect(spawn).toHaveBeenCalledOnce();
       expect(reported).toEqual([
         ["attempt_started", "tc-allow", seen[1]?.attemptId],
         ["attempt_completed", "tc-allow", seen[1]?.attemptId],
       ]);
 
+      mode = "approve";
+      const approvalCalls: unknown[] = [];
+      vi.mocked(callGatewayTool).mockImplementationOnce(async (method, _o, p, extra) => {
+        const twoPhase = (p as { twoPhase?: unknown })?.twoPhase;
+        const ctx = getGatewayToolCallerIdentity()?.gatewayContextResolver?.();
+        approvalCalls.push([method, twoPhase, extra?.expectFinal, ctx]);
+        return { id: "ap-1", decision: "allow-once" };
+      });
+      const ap = await direct("exec", "tc-ap", "att-ap", { command: "/bin/echo ok" });
+      expect(ap.result).toEqual({ outcome: "allow" });
+      expect(approvalCalls).toEqual([["plugin.approval.request", false, true, gatewayContext]]);
+
       const beforeBad = seen.length;
-      const direct = (toolName: string, toolCallId: string, attemptId: string | undefined, params: Record<string, unknown> = {}) =>
-        h.workerService.admitTool(h.identity, { runId: rid, toolName, toolCallId, attemptId, params });
-      for (const res of [
+      const badCalls = [
         await direct("onepassword", "s", "as"),
-        await direct("exec", "tc-allow", seen[1]?.attemptId),
-      ]) {
+        await direct("exec", "tc-allow", seen[1]?.attemptId as string | undefined),
+      ];
+      for (const res of badCalls) {
         expect(res.result).toMatchObject({ outcome: "failure", disposition: "blocked" });
       }
       expect(seen).toHaveLength(beforeBad);
 
-      const patchRes = await direct("apply_patch", "p", "ap", {
-        input: "*** Begin Patch\n*** Update File: @notes.txt\n@@\n-a\n+b\n*** End Patch",
+      const patch = "*** Begin Patch\n*** Update File: @notes.txt\n@@\n-a\n+b\n*** End Patch";
+      expect((await direct("apply_patch", "p", "ap", { input: patch })).result).toEqual({
+        outcome: "allow",
       });
-      expect(patchRes.result).toEqual({ outcome: "allow" });
-      expect(seen.at(-1)?.derivedPaths).toEqual(["/nonexistent-remote-sandbox-workspace/notes.txt"]);
+      expect(seen.at(-1)?.derivedPaths).toEqual(["/nonexistent-remote-sandbox/notes.txt"]);
     } finally {
       resetGlobalHookRunner();
     }

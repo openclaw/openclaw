@@ -10,7 +10,9 @@ export type WorkerToolAdmissionOwner = Readonly<{
   admit(
     request: WorkerToolAdmissionParams,
     authority: {
-      operationalRunInstance: OperationalRunInstanceRef;
+      runWithCaller<T>(
+        run: (operationalRunInstance: OperationalRunInstanceRef) => Promise<T>,
+      ): Promise<T>;
       assertCurrent(): void;
       signal?: AbortSignal;
     },

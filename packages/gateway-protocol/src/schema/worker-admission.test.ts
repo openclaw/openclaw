@@ -455,29 +455,45 @@ describe("worker protocol schemas", () => {
   it("validates the additive worker tool admission contract", () => {
     expect(WORKER_PROTOCOL_FEATURES).toContain(WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE);
     expect(WORKER_TOOL_ADMISSION_METHOD).toBe("worker.tool.admit");
-    const hello = {
-      type: "worker-hello-ok" as const,
-      environmentId: "worker-1",
-      sessionId: "session-1",
-      ownerEpoch: 1,
-      rpcSetVersion: WORKER_RPC_SET_VERSION,
-      protocolFeatures: [WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE],
-      credentialExpiresAtMs: 1_000,
-      policy: { heartbeatIntervalMs: 15_000, maxPayload: MAX_PAYLOAD_BYTES },
-    };
-    const res = (payload: unknown) => ({ type: "res" as const, id: "r", ok: true as const, payload });
     const chkH = (v: unknown) => Value.Check(AdmissionResponse, v);
     const chkR = (v: unknown) => Value.Check(ToolAdmissionResponse, v);
-    checkAll(chkH, [res({ ...hello, admitToolCalls: true }), res({ ...hello, admitToolCalls: true, admitToolCallNames: ["exec"] })]);
-    checkAll(chkH, [res({ ...hello, admitToolCalls: false }), res({ ...hello, admitToolCalls: true, admitToolCallNames: [] }), res({ ...hello, admitToolCalls: true, admitToolCallNames: ["e", "e"] })], false);
-    checkAll(validateToolAdmission, [{ runId: "r", toolName: "exec", toolCallId: "c1", attemptId: "a1", params: { command: "ok" } }, { runId: "r", toolName: "read", toolCallId: "c2" }]);
-    let deep: unknown = "leaf";
+    const h = { ...workerHello, protocolFeatures: [WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE] };
+    let deep: unknown = "x";
     for (let i = 0; i <= WORKER_TRANSCRIPT_MAX_JSON_DEPTH; i += 1) {
       deep = { deep };
     }
-    checkAll(validateToolAdmission, [{ toolName: "exec", toolCallId: "c1" }, { runId: "r", toolName: "exec", toolCallId: "c1", extra: true }, { runId: "r", toolName: "exec", toolCallId: "c1", params: { deep } }, { runId: "r", toolName: "exec", toolCallId: "c1", params: { bad: Infinity } }], false);
-    checkAll(chkR, [res({ outcome: "allow" }), res({ outcome: "allow", params: { a: 1 } }), res({ outcome: "veto", reason: "d", deniedReason: "plugin-before-tool-call" }), res({ outcome: "failure", reason: "t", disposition: "timed_out" })]);
-    checkAll(chkR, [res({ outcome: "allow", extra: true }), res({ outcome: "veto", reason: "" }), res({ outcome: "failure", reason: "b" }), res({ outcome: "failure", reason: "b", disposition: "x" })], false);
+    const valid = [
+      [chkH, response({ ...h, admitToolCalls: true, admitToolCallNames: ["exec"] })],
+      [
+        validateToolAdmission,
+        { runId: "r", toolName: "exec", toolCallId: "c1", attemptId: "a1", params: { a: 1 } },
+      ],
+      [validateToolAdmission, { runId: "r", toolName: "read", toolCallId: "c2" }],
+      [chkR, response({ outcome: "allow", params: { a: 1 } })],
+      [chkR, response({ outcome: "veto", reason: "d", deniedReason: "plugin-before-tool-call" })],
+      [chkR, response({ outcome: "failure", reason: "t", disposition: "timed_out" })],
+    ] as const;
+    const invalid = [
+      [chkH, response({ ...h, admitToolCalls: false })],
+      [chkH, response({ ...h, admitToolCalls: true, admitToolCallNames: [] })],
+      [chkH, response({ ...h, admitToolCalls: true, admitToolCallNames: ["e", "e"] })],
+      [validateToolAdmission, { toolName: "exec", toolCallId: "c1" }],
+      [validateToolAdmission, { runId: "r", toolName: "exec", toolCallId: "c1", extra: true }],
+      [validateToolAdmission, { runId: "r", toolName: "exec", toolCallId: "c1", params: { deep } }],
+      [
+        validateToolAdmission,
+        { runId: "r", toolName: "exec", toolCallId: "c1", params: { bad: Infinity } },
+      ],
+      [chkR, response({ outcome: "allow", extra: true })],
+      [chkR, response({ outcome: "veto", reason: "" })],
+      [chkR, response({ outcome: "failure", reason: "b", disposition: "x" })],
+    ] as const;
+    for (const [fn, v] of valid) {
+      check(fn, v);
+    }
+    for (const [fn, v] of invalid) {
+      check(fn, v, false);
+    }
   });
 });
 

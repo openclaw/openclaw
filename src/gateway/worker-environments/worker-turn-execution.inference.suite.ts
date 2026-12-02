@@ -358,14 +358,21 @@ export function registerWorkerTurnInferenceTests(): void {
           get: () => environment,
           acquireTurnCredential: async () => credential(),
           startTunnel: async () =>
-            createWorkerTurnTunnel({ launchTurn, reconcileWorkspace: vi.fn(reconcileUnchangedLocalWorkspace) }),
+            createWorkerTurnTunnel({
+              launchTurn,
+              reconcileWorkspace: vi.fn(reconcileUnchangedLocalWorkspace),
+            }),
         },
       });
       try {
         await expect(
           provider.executeTurn(
             { ...sessionTarget, runId: input.runId },
-            { ...input, pluginGeneration: runtime.pluginGeneration, toolsAllow: ["exec", "sessions_spawn"] },
+            {
+              ...input,
+              pluginGeneration: runtime.pluginGeneration,
+              toolsAllow: ["exec", "sessions_spawn"],
+            },
             vi.fn(),
           ),
         ).rejects.toBeInstanceOf(expectStale ? StaleWorkerBuildError : WorkerRunnerCapacityError);

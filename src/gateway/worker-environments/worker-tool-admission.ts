@@ -37,14 +37,19 @@ import {
 import type { WorkerToolAdmissionOwner } from "./worker-tool-admission-contract.js";
 import type { WorkerTurnRpcOptions } from "./worker-turn-rpc.types.js";
 
-const MAX_WORKER_TOOL_ADMISSIONS_PER_TURN = 4_096;
-
 export type WorkerPlacementToolAdmissionScope = Readonly<{
   matchAll: boolean;
   toolNames: readonly string[];
   allowedTools: ReadonlySet<string>;
   toolOwnerPluginIds: ReadonlyMap<string, string>;
 }>;
+
+const blockedFailure = (reason: string): WorkerToolAdmissionResult => ({
+  outcome: "failure",
+  deniedReason: "plugin-before-tool-call",
+  disposition: "blocked",
+  reason,
+});
 
 /** Resolve which placement tools on this surface match active before_tool_call policy. */
 export function resolveWorkerPlacementToolAdmissionScope(
@@ -60,13 +65,13 @@ export function resolveWorkerPlacementToolAdmissionScope(
     if (entry.execution !== "placement") {
       continue;
     }
-    const normalized = normalizeToolPolicyName(entry.definition.name);
-    if (!seen.has(normalized)) {
-      seen.add(normalized);
-      placementTools.push(normalized);
+    const name = normalizeToolPolicyName(entry.definition.name);
+    if (!seen.has(name)) {
+      seen.add(name);
+      placementTools.push(name);
     }
-    if (entry.plugin?.pluginId && !toolOwnerPluginIds.has(normalized)) {
-      toolOwnerPluginIds.set(normalized, entry.plugin.pluginId);
+    if (entry.plugin?.pluginId && !toolOwnerPluginIds.has(name)) {
+      toolOwnerPluginIds.set(name, entry.plugin.pluginId);
     }
   }
   if (placementTools.length === 0) {
@@ -98,19 +103,12 @@ export function prepareWorkerToolAdmission(params: {
   scope: WorkerPlacementToolAdmissionScope;
   runtime: PreparedModelRuntimeSnapshot;
   turn: SessionPlacementTurnParams;
-  placement: {
-    agentId: string;
-    sessionId: string;
-    sessionKey: string;
-    remoteWorkspaceDir: string;
-  };
+  placement: { agentId: string; sessionId: string; sessionKey: string; remoteWorkspaceDir: string };
   assertActive: () => void;
   signal: AbortSignal;
 }): WorkerToolAdmissionOwner {
-  // Retain the launching turn's async context and pinned plugin generation across RPC calls.
   const runInTurnContext = AsyncLocalStorage.snapshot();
   const requester = buildHarnessHostRequester(params.turn);
-  const channelFields = buildAgentHookContextChannelFields(params.turn);
   const trace = getActiveDiagnosticTraceContext();
   const baseHookContext = Object.freeze({
     agentId: params.placement.agentId,
@@ -121,7 +119,7 @@ export function prepareWorkerToolAdmission(params: {
     sessionKey: params.placement.sessionKey,
     sessionId: params.placement.sessionId,
     runId: params.turn.runId,
-    ...channelFields,
+    ...buildAgentHookContextChannelFields(params.turn),
     ...(Object.keys(requester).length > 0 ? { requester: Object.freeze(requester) } : {}),
     ...(trace ? { trace } : {}),
     trigger: params.turn.trigger,
@@ -131,111 +129,84 @@ export function prepareWorkerToolAdmission(params: {
     turnSourceAccountId: params.turn.agentAccountId,
     turnSourceThreadId: params.turn.currentThreadTs,
   });
-  let admissionCount = 0;
   const seenAttemptIds = new Set<string>();
 
   return Object.freeze({
     matchAll: params.scope.matchAll,
     toolNames: params.scope.toolNames,
     admit(request, authority): Promise<WorkerToolAdmissionResult> {
-      return runInTurnContext(async (): Promise<WorkerToolAdmissionResult> => {
-        const signal = authority.signal
-          ? AbortSignal.any([params.signal, authority.signal])
-          : params.signal;
-        const assertCurrent = () => {
-          signal.throwIfAborted();
-          params.assertActive();
-          authority.assertCurrent();
-        };
-        assertCurrent();
-        const toolName = normalizeToolPolicyName(request.toolName);
-        if (!params.scope.allowedTools.has(toolName)) {
-          return {
-            outcome: "failure",
-            deniedReason: "plugin-before-tool-call",
-            disposition: "blocked",
-            reason: `Tool "${toolName}" is not eligible for worker placement admission`,
+      // Restore turn context first so the RPC caller identity stays innermost.
+      return runInTurnContext(() =>
+        authority.runWithCaller(async (operationalRunInstance) => {
+          const signal = authority.signal
+            ? AbortSignal.any([params.signal, authority.signal])
+            : params.signal;
+          const assertCurrent = () => {
+            signal.throwIfAborted();
+            params.assertActive();
+            authority.assertCurrent();
           };
-        }
-        if (admissionCount >= MAX_WORKER_TOOL_ADMISSIONS_PER_TURN) {
-          return {
-            outcome: "failure",
-            deniedReason: "plugin-before-tool-call",
-            disposition: "blocked",
-            reason: "Worker turn exceeded tool admission request limit",
-          };
-        }
-        if (request.attemptId) {
-          if (seenAttemptIds.has(request.attemptId)) {
-            return {
-              outcome: "failure",
-              deniedReason: "plugin-before-tool-call",
-              disposition: "blocked",
-              reason: "Duplicate worker tool attempt admission rejected",
-            };
+          assertCurrent();
+          const toolName = normalizeToolPolicyName(request.toolName);
+          if (!params.scope.allowedTools.has(toolName)) {
+            return blockedFailure(
+              `Tool "${toolName}" is not eligible for worker placement admission`,
+            );
           }
-          seenAttemptIds.add(request.attemptId);
-        }
-        admissionCount += 1;
-        const inputParams: Record<string, unknown> = isPlainObject(request.params)
-          ? request.params
-          : {};
-        const toolOwnerPluginId = params.scope.toolOwnerPluginIds.get(toolName);
-        const outcome = await withPluginRuntimeGenerationScope(params.runtime, () =>
-          runBeforeToolCallHookForRun(
-            {
-              toolName,
-              params: inputParams,
-              toolCallId: request.toolCallId,
-              ...(request.attemptId ? { attemptId: request.attemptId } : {}),
-              ctx: toolOwnerPluginId ? { ...baseHookContext, toolOwnerPluginId } : baseHookContext,
-              signal,
-              approvalMode: "request",
-            },
-            authority.operationalRunInstance,
-          ),
-        );
-        assertCurrent();
-        if (outcome.blocked) {
-          if (outcome.kind === "veto") {
-            return {
-              outcome: "veto",
-              reason: outcome.reason,
-              ...(outcome.deniedReason ? { deniedReason: outcome.deniedReason } : {}),
-            };
+          if (request.attemptId) {
+            if (seenAttemptIds.has(request.attemptId)) {
+              return blockedFailure("Duplicate worker tool attempt admission rejected");
+            }
+            seenAttemptIds.add(request.attemptId);
           }
-          return {
-            outcome: "failure",
-            reason: outcome.reason,
-            ...(outcome.deniedReason ? { deniedReason: outcome.deniedReason } : {}),
-            disposition: outcome.disposition,
-          };
-        }
-        if (isDeepStrictEqual(inputParams, outcome.params)) {
-          return { outcome: "allow" };
-        }
-        if (!isPlainObject(outcome.params) || checkWorkerProtocolJson(outcome.params)) {
-          return {
-            outcome: "failure",
-            deniedReason: "plugin-before-tool-call",
-            disposition: "blocked",
-            reason: "Rewritten tool parameters are not representable over the worker protocol",
-          };
-        }
-        const rewritten: WorkerToolAdmissionResult = { outcome: "allow", params: outcome.params };
-        if (
-          Buffer.byteLength(JSON.stringify(rewritten), "utf8") >
-          WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES
-        ) {
-          return {
-            outcome: "failure",
-            deniedReason: "plugin-before-tool-call",
-            disposition: "blocked",
-            reason: "Rewritten tool parameters exceed worker protocol limits",
-          };
-        }
-        return rewritten;
-      });
+          const inputParams = isPlainObject(request.params) ? request.params : {};
+          const toolOwnerPluginId = params.scope.toolOwnerPluginIds.get(toolName);
+          const outcome = await withPluginRuntimeGenerationScope(params.runtime, () =>
+            runBeforeToolCallHookForRun(
+              {
+                toolName,
+                params: inputParams,
+                toolCallId: request.toolCallId,
+                ...(request.attemptId ? { attemptId: request.attemptId } : {}),
+                ctx: toolOwnerPluginId
+                  ? { ...baseHookContext, toolOwnerPluginId }
+                  : baseHookContext,
+                signal,
+                approvalMode: "request",
+              },
+              operationalRunInstance,
+            ),
+          );
+          assertCurrent();
+          if (outcome.blocked) {
+            const deniedReason = outcome.deniedReason ? { deniedReason: outcome.deniedReason } : {};
+            return outcome.kind === "veto"
+              ? { outcome: "veto", reason: outcome.reason, ...deniedReason }
+              : {
+                  outcome: "failure",
+                  reason: outcome.reason,
+                  disposition: outcome.disposition,
+                  ...deniedReason,
+                };
+          }
+          if (isDeepStrictEqual(inputParams, outcome.params)) {
+            return { outcome: "allow" };
+          }
+          if (!isPlainObject(outcome.params) || checkWorkerProtocolJson(outcome.params)) {
+            return blockedFailure(
+              "Rewritten tool parameters are not representable over the worker protocol",
+            );
+          }
+          const rewritten: WorkerToolAdmissionResult = { outcome: "allow", params: outcome.params };
+          if (
+            Buffer.byteLength(JSON.stringify(rewritten), "utf8") >
+            WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES
+          ) {
+            return blockedFailure("Rewritten tool parameters exceed worker protocol limits");
+          }
+          return rewritten;
+        }),
+      );
     },
   });
 }
@@ -287,7 +258,7 @@ export function createWorkerToolAdmissionRpc(
   validate: (
     identity: WorkerConnectionIdentity,
     epoch: number,
-    request: { kind: "session-tool" },
+    req: { kind: "session-tool" },
   ) => { ok: boolean },
 ) {
   return async (
@@ -320,25 +291,25 @@ export function createWorkerToolAdmissionRpc(
     if (!source || !toolAdmission) {
       throw new Error("Worker tool admission owner is unavailable");
     }
-    const result = await source.run((owner) =>
-      withGatewayToolCallerIdentity(
-        {
-          ...owner,
-          gatewayContextResolver: options.resolveGatewayContext,
-          approvalAuthority: owner.delegatedAuthority,
-          receiptAuthority: assertCurrent,
-          workerTurnClaim: owner.turnClaim,
-          workerTurnExecutionIdentityCapability: source,
-          ...(signal ? { approvalSignals: [signal] } : {}),
-        },
-        () =>
-          toolAdmission.admit(request, {
-            operationalRunInstance: owner.operationalRunInstance,
-            assertCurrent,
-            signal,
-          }),
-      ),
-    );
+    const result = await toolAdmission.admit(request, {
+      runWithCaller: (run) =>
+        source.run((owner) =>
+          withGatewayToolCallerIdentity(
+            {
+              ...owner,
+              gatewayContextResolver: options.resolveGatewayContext,
+              approvalAuthority: owner.delegatedAuthority,
+              receiptAuthority: assertCurrent,
+              workerTurnClaim: owner.turnClaim,
+              workerTurnExecutionIdentityCapability: source,
+              ...(signal ? { approvalSignals: [signal] } : {}),
+            },
+            () => run(owner.operationalRunInstance),
+          ),
+        ),
+      assertCurrent,
+      signal,
+    });
     assertCurrent();
     return { ok: true as const, result };
   };

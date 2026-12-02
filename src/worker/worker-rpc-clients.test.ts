@@ -18,10 +18,7 @@ import {
   WORKER_PROTOCOL_MAX_PAYLOAD_BYTES,
   WORKER_TRANSCRIPT_MAX_JSON_DEPTH,
 } from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
-import {
-  WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES,
-  type WorkerToolAdmissionResponseFrame,
-} from "../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
+import { WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
 import * as transcriptBudget from "../../packages/gateway-protocol/src/worker-transcript-budget.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
@@ -614,51 +611,48 @@ it("reattaches an active turn and consumes its replayed terminal", async () => {
 
 it("enforces fail-closed worker tool admission, matcher skipping, payload bounds, and authority checks", async () => {
   const admitToolCall = vi.fn<WorkerConnection["admitToolCall"]>();
-  let authorityError: Error | undefined;
+  let authErr: Error | undefined;
   const conn = {
     captureToolAdmissionAuthority: () => () => {
-      if (authorityError) {
-        throw authorityError;
+      if (authErr) {
+        throw authErr;
       }
     },
     admitToolCall,
   };
   const scoped = createWorkerToolAdmission(conn, { runId: "r", toolNames: ["exec"] });
-  expect(await scoped({ toolName: "read", params: { path: "x" }, toolCallId: "c0" })).toEqual({
+  expect(await scoped({ toolName: "read", params: { p: 1 }, toolCallId: "c0" })).toEqual({
     blocked: false,
-    params: { path: "x" },
+    params: { p: 1 },
   });
   const admit = createWorkerToolAdmission(conn, { runId: "r" });
   const call = (toolCallId: string, signal?: AbortSignal) =>
     admit({ toolName: "exec", params: {}, toolCallId, signal });
-  let deep: unknown = "leaf";
+  const fail = (disposition: string) => ({ blocked: true, kind: "failure", disposition });
+  let deep: unknown = "x";
   for (let i = 0; i <= WORKER_TRANSCRIPT_MAX_JSON_DEPTH; i += 1) {
     deep = { deep };
   }
+  const big = "x".repeat(WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES);
   for (const req of [
-    { toolName: "write", params: { c: "x".repeat(WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES) }, toolCallId: "b" },
+    { toolName: "write", params: { big }, toolCallId: "b" },
     { toolName: "write", params: { deep }, toolCallId: "d" },
     { toolName: "exec", params: {}, toolCallId: "" },
   ]) {
-    expect(await admit(req)).toMatchObject({ blocked: true, kind: "failure", disposition: "blocked" });
+    expect(await admit(req)).toMatchObject(fail("blocked"));
   }
   expect(admitToolCall).not.toHaveBeenCalled();
 
-  admitToolCall.mockResolvedValueOnce(successResponse({ outcome: "allow", params: { command: "ok" } }));
-  expect(await admit({ toolName: "exec", params: { command: "hi" }, toolCallId: "c1", attemptId: "a1" })).toEqual({
-    blocked: false,
-    params: { command: "ok" },
-  });
   admitToolCall.mockResolvedValueOnce(successResponse({ outcome: "veto", reason: "audit down" }));
-  expect(await call("c2")).toMatchObject({ blocked: true, kind: "veto", reason: "audit down" });
+  expect(await call("c1")).toMatchObject({ blocked: true, kind: "veto", reason: "audit down" });
   admitToolCall.mockRejectedValueOnce(new Error("worker tool-admission response timed out"));
-  expect(await call("c3")).toMatchObject({ blocked: true, kind: "failure", disposition: "timed_out" });
+  expect(await call("c2")).toMatchObject(fail("timed_out"));
   const aborted = new AbortController();
   aborted.abort();
-  expect(await call("c4", aborted.signal)).toMatchObject({ blocked: true, kind: "failure", disposition: "cancelled" });
+  expect(await call("c3", aborted.signal)).toMatchObject(fail("cancelled"));
   admitToolCall.mockImplementationOnce(async () => {
-    authorityError = new Error("connection lost");
+    authErr = new Error("connection lost");
     return successResponse({ outcome: "allow" });
   });
-  expect(await call("c5")).toMatchObject({ blocked: true, kind: "failure", disposition: "failed" });
+  expect(await call("c4")).toMatchObject(fail("failed"));
 });

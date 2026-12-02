@@ -21,7 +21,7 @@ type WorkerToolAdmissionClient = {
   ): Promise<WorkerToolAdmissionResponseFrame>;
 };
 
-function admissionFailure(
+const fail = (
   reason: string,
   disposition: "blocked" | "failed" | "timed_out" | "cancelled",
   params: unknown,
@@ -29,22 +29,22 @@ function admissionFailure(
     | "plugin-before-tool-call"
     | "plugin-approval"
     | "plugin-approval-unavailable" = "plugin-before-tool-call",
-): HookOutcome {
-  return {
-    blocked: true,
-    kind: "failure",
-    deniedReason,
-    disposition,
-    reason,
-    params,
-  };
-}
+): HookOutcome => ({ blocked: true, kind: "failure", deniedReason, disposition, reason, params });
+
+const isValidWorkerId = (value: string | undefined): value is string =>
+  typeof value === "string" &&
+  value.length > 0 &&
+  value.length <= WORKER_PROTOCOL_MAX_IDENTIFIER_LENGTH &&
+  /^\S(?:.*\S)?$/.test(value);
 
 function prepareAdmissionParams(
   raw: unknown,
 ): { ok: true; params: Record<string, unknown> } | { ok: false; reason: string } {
   if (!isPlainObject(raw)) {
     return { ok: true, params: {} };
+  }
+  if (checkWorkerProtocolJson(raw)) {
+    return { ok: false, reason: "Tool call parameters exceed worker admission structure limits" };
   }
   let encoded: string;
   try {
@@ -58,49 +58,23 @@ function prepareAdmissionParams(
   ) {
     return { ok: false, reason: "Tool call parameters exceed worker admission payload limit" };
   }
-  const parsed: unknown = JSON.parse(encoded);
-  if (!isPlainObject(parsed) || checkWorkerProtocolJson(parsed)) {
-    return { ok: false, reason: "Tool call parameters exceed worker admission structure limits" };
-  }
-  for (const key of Object.keys(parsed)) {
-    if (key.length === 0 || key.length > 256) {
-      return { ok: false, reason: "Tool call parameter keys exceed worker admission limits" };
-    }
-  }
-  return { ok: true, params: parsed };
-}
-
-function isValidWorkerId(value: string | undefined): value is string {
-  return (
-    typeof value === "string" &&
-    value.length > 0 &&
-    value.length <= WORKER_PROTOCOL_MAX_IDENTIFIER_LENGTH &&
-    /^\S(?:.*\S)?$/.test(value)
-  );
+  return { ok: true, params: raw };
 }
 
 export function createWorkerToolAdmission(
   connection: WorkerToolAdmissionClient,
-  options: {
-    runId: string;
-    toolNames?: readonly string[];
-  },
+  options: { runId: string; toolNames?: readonly string[] },
 ): NonNullable<HookContext["admitToolCall"]> {
-  const scopedToolNames =
-    options.toolNames && options.toolNames.length > 0 ? new Set(options.toolNames) : undefined;
+  const scoped = options.toolNames?.length ? new Set(options.toolNames) : undefined;
   return async (request): Promise<HookOutcome> => {
-    if (scopedToolNames && !scopedToolNames.has(request.toolName)) {
+    if (scoped && !scoped.has(request.toolName)) {
       return { blocked: false, params: request.params };
     }
     if (request.signal?.aborted) {
-      return admissionFailure(
-        "Tool call cancelled before Gateway admission",
-        "cancelled",
-        request.params,
-      );
+      return fail("Tool call cancelled before Gateway admission", "cancelled", request.params);
     }
     if (!isValidWorkerId(request.toolCallId)) {
-      return admissionFailure(
+      return fail(
         "Tool call is missing a valid toolCallId for Gateway admission",
         "blocked",
         request.params,
@@ -108,7 +82,7 @@ export function createWorkerToolAdmission(
     }
     const prepared = prepareAdmissionParams(request.params);
     if (!prepared.ok) {
-      return admissionFailure(prepared.reason, "blocked", request.params);
+      return fail(prepared.reason, "blocked", request.params);
     }
     try {
       const assertAuthority = connection.captureToolAdmissionAuthority();
@@ -123,15 +97,11 @@ export function createWorkerToolAdmission(
         { signal: request.signal },
       );
       if (request.signal?.aborted) {
-        return admissionFailure(
-          "Tool call cancelled during Gateway admission",
-          "cancelled",
-          request.params,
-        );
+        return fail("Tool call cancelled during Gateway admission", "cancelled", request.params);
       }
       assertAuthority();
       if (!response.ok) {
-        return admissionFailure(
+        return fail(
           response.error.message || "Gateway rejected worker tool admission",
           "failed",
           request.params,
@@ -148,17 +118,9 @@ export function createWorkerToolAdmission(
         };
       }
       if (payload.outcome === "failure") {
-        return admissionFailure(
-          payload.reason,
-          payload.disposition,
-          request.params,
-          payload.deniedReason ?? "plugin-before-tool-call",
-        );
+        return fail(payload.reason, payload.disposition, request.params, payload.deniedReason);
       }
-      return {
-        blocked: false,
-        params: payload.params ?? request.params,
-      };
+      return { blocked: false, params: payload.params ?? request.params };
     } catch (error) {
       const reason = formatErrorMessage(error);
       const disposition = request.signal?.aborted
@@ -166,11 +128,7 @@ export function createWorkerToolAdmission(
         : /timed out/i.test(reason)
           ? "timed_out"
           : "failed";
-      return admissionFailure(
-        reason || "Worker tool admission failed",
-        disposition,
-        request.params,
-      );
+      return fail(reason || "Worker tool admission failed", disposition, request.params);
     }
   };
 }
