@@ -843,7 +843,7 @@ async function performPreparedGatewaySessionReset({
             };
             // Drop CLI provider bindings so the next turn after reset starts a fresh
             // CLI conversation on the provider side. Preserved only for spawned
-            // subagents (canonical `:subagent:` keys), where Tak Hoffman's fa56682b3ced
+            // subagents (canonical `:subagent:` keys), where Tak Hoffman's
             // regression fix intentionally protects CLI continuity for
             // orchestration-driven resets. Non-subagent sessions that happen to set
             // `parentSessionKey` (e.g. dashboard children) are not exempt.

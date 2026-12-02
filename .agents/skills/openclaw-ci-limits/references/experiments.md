@@ -14,7 +14,8 @@
   `test/scripts/tsdown-declaration-fixture.ts` derives real source copies from its runtime
   entrypoint closures, so product PRs that edit one do not select the four declaration suites
   built on it. An owner change broke `write-unified-entry-dts` without selecting its suite.
-  Hourly scheduled CI caught it after merge. Declaring the owners as `new URL(..., import.meta.url)`
+  Hourly scheduled CI caught it about 35 minutes after merge, and the fixture
+  was repaired within the hour. Declaring the owners as `new URL(..., import.meta.url)`
   literals reaches the suites only below aggressive selection's 20-importer
   hub cutoff: the incident owner and seven others are hubs, so the replayed
   owner change still selected none. Replaying all 92 main commits from the

@@ -70,7 +70,7 @@ Blank-transcript checks:
 
 `--sessions <key>[,<key>…]` uses existing chats wherever a case needs history, instead of seeding mock turns; samples take them in turn. To judge real conversations, copy a real profile's state to a scratch profile, point `--profile` and the paired simulator at it, and pass its long chats. Keep those copies and their screenshots out of git.
 
-No case covers switching chats from the sidebar yet. A `switch-session` case went blank on the earlier transcript build only while the agent fixture's progress card calls were failing; with working calls it showed no blank sample on either build, so it could not prove it catches the bug.
+No harness case covers the [sidebar session switch reported on a physical iPhone](https://github.com/openclaw/openclaw/issues/191478) yet. Before the transcript switched to a `List`, a `switch-session` case went blank only while the agent fixture's progress card calls were failing. With working calls, neither build showed a blank sample, so the case could not prove it catches the reported bug.
 
 ## How it works
 

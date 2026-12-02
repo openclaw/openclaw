@@ -591,7 +591,7 @@ async function runWithModelFallbackInternal<T>(
     ) {
       exhaustionResult = attemptRun.exhaustionResult;
     }
-    // Local coordination failures must not consume provider fallbacks (#83510).
+    // Local coordination failures must not consume provider fallbacks.
     const failoverContext = { ...candidateRef, ...runAttribution };
     const transcriptStop = isTranscriptNotContinuableError(err);
     if (isNonProviderRuntimeCoordinationError(err) || transcriptStop) {

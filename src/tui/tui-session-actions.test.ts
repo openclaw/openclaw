@@ -916,7 +916,7 @@ describe("tui session actions", () => {
     const describeSession = vi.fn().mockResolvedValue({ session: null });
     const loadHistory = mockHistory([], {
       sessionId: "session-fresh",
-      // The Gateway strips fresh 0 but keeps this flag (#93798).
+      // The Gateway strips fresh 0 but keeps this flag.
       sessionInfo: session("session-fresh", {
         key: "agent:main:fresh",
         model: "session-model",

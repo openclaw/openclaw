@@ -16,7 +16,7 @@ export async function main(argv = process.argv.slice(2)) {
     { name: "database-worker", args: ["check:database-worker-ratchet", ...argv] },
     { name: "database-dialect", args: ["check:database-dialect-ratchet", ...argv] },
     // The SDK import closure reaches far outside src/plugin-sdk, so no path rule can tell which
-    // changes move the export surface; every PR checks it (#206995 merged an unbudgeted export).
+    // changes move the export surface; every PR checks it to catch unbudgeted exports.
     { name: "plugin-sdk-surface", args: ["plugin-sdk:surface:check"] },
   ];
   const checks = [

@@ -572,7 +572,7 @@ export function validatePreparedConfigWithPlugins(
           cacheKey: `channel:${trimmed}`,
           value: config.channels[trimmed],
           applyDefaults: true, // Always apply defaults for plugin schema validation;
-          // writeConfigFile persists persistCandidate, not validated.config (#61841)
+          // writeConfigFile persists persistCandidate, not validated.config
         },
         ensureSchemaValidations(),
       );

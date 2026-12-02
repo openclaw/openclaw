@@ -70,7 +70,7 @@ export function prepareAgentRunReplyText(rawText: string): string | undefined {
   return stripMixedSilentReplyTokens(rawText) ?? rawText.replace(/[\r\n]\s*NO_REPLY\s*$/iu, "");
 }
 
-// An exact token after reasoning the model closed is silent (#203424); the reducer decides
+// An exact token after reasoning the model closed is silent; the reducer decides
 // what was reasoning. Stored-history readers keep their raw exact contract.
 function isSilentAfterClosedReasoning(rawText: string): boolean {
   const lastClose = scanReasoningTags(rawText).tags.findLast((tag) => tag.isClose);

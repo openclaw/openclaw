@@ -447,9 +447,9 @@ version; it does not publish stable or substitute for stable validation. npm
 selector management requires `NPM_TOKEN`. Verify cache-bypassed registry readback
 after an approved change.
 
-To promote an already-published core version to `extended-stable`, use
-`mode=promote_extended_stable` with an exact public final release tag after
-the release repository’s `main` supports that mode:
+To promote an already-published core version to `extended-stable`, confirm that
+[the dist-tag workflow on `openclaw/releases` main](https://github.com/openclaw/releases/blob/main/.github/workflows/openclaw-npm-dist-tags.yml)
+offers `promote_extended_stable`. Dispatch that mode with the exact public final release tag:
 
 ```bash
 gh workflow run openclaw-npm-dist-tags.yml \
