@@ -335,6 +335,11 @@ replay history. Their `estimated_bytes` columns count the UTF-8 bytes of each
 persisted text field, plus 32 bytes per row. Session totals include their events.
 This is a retained-content estimate, not a limit on SQLite file, page, or WAL size.
 
+Attaching to a Gateway chat records its last message ID (or `null` for an empty
+chat) in the first ledger event row. This boundary is not an ACP update and
+contains no transcript text. Older readers skip it; pre-existing ledgers have no
+boundary to recover. Both use the same tables, pruning and byte accounting.
+
 Older releases counted characters inconsistently, undercounting Unicode and
 allowing unchanged metadata writes to drift. Explicit Doctor shared-state
 repair rebuilds all derived totals

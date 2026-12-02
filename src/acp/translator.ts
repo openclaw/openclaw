@@ -25,6 +25,7 @@ import type {
 import { readMetadataNumber } from "@openclaw/acp-core/meta";
 import { createInMemorySessionStore, type AcpSessionStore } from "@openclaw/acp-core/session";
 import type { AcpServerOptions } from "@openclaw/acp-core/types";
+import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -246,12 +247,30 @@ export class AcpGatewayAgent {
       await this.gateway.request("sessions.create", { key: sessionKey, cwd: params.cwd });
     }
 
+    // An explicit route may already have turns the bridge never observed.
+    let gatewayHistoryThrough: string | null | undefined;
+    if (hasExplicitRouting) {
+      if (meta.resetSession ?? this.opts.resetSession) {
+        gatewayHistoryThrough = null;
+      } else {
+        try {
+          const [last] = await this.getSessionTranscript(sessionKey, 1);
+          gatewayHistoryThrough = last ? (readSessionMessageIdentity(last)?.id ?? undefined) : null;
+        } catch (err) {
+          this.log(`attachment history unavailable for ${sessionKey}: ${String(err)}`);
+        }
+      }
+    }
     const session = this.sessionStore.createSession({
       sessionId,
       sessionKey,
       cwd: params.cwd,
     });
-    await this.sessionUpdates.startLedgerSession(session, { complete: true, reset: true });
+    await this.sessionUpdates.startLedgerSession(session, {
+      complete: !hasExplicitRouting || gatewayHistoryThrough !== undefined,
+      reset: true,
+      gatewayHistoryThrough,
+    });
     this.log(`newSession: ${session.sessionId} -> ${session.sessionKey}`);
     const sessionSnapshot = await this.sessionState.getSnapshot(session.sessionKey);
     const presentation = await this.publishSessionSnapshot(session, sessionSnapshot, true);
@@ -289,7 +308,7 @@ export class AcpGatewayAgent {
       meta,
       fallbackKey: ledgerSessionKey ?? params.sessionId,
     });
-    const ledgerReplay =
+    let ledgerReplay =
       exactLedgerReplay.complete && exactLedgerReplay.sessionKey === sessionKey
         ? exactLedgerReplay
         : listedLedgerReplay.complete && listedLedgerReplay.sessionKey === sessionKey
@@ -298,6 +317,12 @@ export class AcpGatewayAgent {
               sessionId: params.sessionId,
               sessionKey,
             });
+    if (!ledgerReplay.complete && hasExplicitRouting && params.sessionId === sessionKey) {
+      const attached = await this.sessionUpdates.readLedgerReplayBySessionKey(sessionKey);
+      if (attached.gatewayHistoryThrough !== undefined) {
+        ledgerReplay = attached;
+      }
+    }
 
     const session = this.sessionStore.createSession({
       sessionId: params.sessionId,
@@ -309,7 +334,7 @@ export class AcpGatewayAgent {
     this.log(`loadSession: ${session.sessionId} -> ${session.sessionKey}`);
     const [sessionSnapshot, transcript] = await Promise.all([
       this.sessionState.getSnapshot(session.sessionKey),
-      ledgerReplay.complete
+      ledgerReplay.complete && !ledgerReplay.gatewayHistoryThrough
         ? Promise.resolve([])
         : this.getSessionTranscript(session.sessionKey).catch((err: unknown) => {
             this.log(`session transcript fallback for ${session.sessionKey}: ${String(err)}`);
@@ -317,26 +342,33 @@ export class AcpGatewayAgent {
           }),
     ]);
     const replaySessionId = session.sessionId;
-    if (ledgerReplay.complete) {
-      for (const event of ledgerReplay.events) {
+    // Never guess the prefix after a reset or trim; later transcript messages
+    // may already be represented in the exact ACP events.
+    const through = ledgerReplay.gatewayHistoryThrough;
+    const prefix = through
+      ? transcript.slice(
+          0,
+          transcript.findIndex((message) => readSessionMessageIdentity(message)?.id === through) +
+            1,
+        )
+      : transcript;
+    for (const message of prefix) {
+      for (const chunk of extractReplayChunks(message)) {
         await this.sessionUpdates.emit({
           sessionId: replaySessionId,
-          update: event.update,
-          record: false,
+          update: {
+            sessionUpdate: chunk.sessionUpdate,
+            content: { type: "text", text: chunk.text },
+          },
         });
       }
-    } else {
-      for (const message of transcript) {
-        for (const chunk of extractReplayChunks(message)) {
-          await this.sessionUpdates.emit({
-            sessionId: replaySessionId,
-            update: {
-              sessionUpdate: chunk.sessionUpdate,
-              content: { type: "text", text: chunk.text },
-            },
-          });
-        }
-      }
+    }
+    for (const event of ledgerReplay.events) {
+      await this.sessionUpdates.emit({
+        sessionId: replaySessionId,
+        update: event.update,
+        record: false,
+      });
     }
     return await this.publishSessionSnapshot(session, sessionSnapshot, false);
   };
@@ -581,12 +613,15 @@ export class AcpGatewayAgent {
     return sessionKey;
   }
 
-  private async getSessionTranscript(sessionKey: string): Promise<GatewayTranscriptMessage[]> {
+  private async getSessionTranscript(
+    sessionKey: string,
+    limit = ACP_LOAD_SESSION_REPLAY_LIMIT,
+  ): Promise<GatewayTranscriptMessage[]> {
     const result = await this.gateway.request<{ messages?: GatewayTranscriptMessage[] }>(
       "sessions.get",
       {
         key: sessionKey,
-        limit: ACP_LOAD_SESSION_REPLAY_LIMIT,
+        limit,
       },
     );
     if (!Array.isArray(result.messages)) {

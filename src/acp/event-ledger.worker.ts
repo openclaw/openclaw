@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { engineUnboundedRowLimit } from "../infra/database-engine/row-limit.js";
 import { engineGreatest } from "../infra/database-engine/scalar.js";
 import {
@@ -259,14 +260,20 @@ function createSqliteLedgerQueries(db: EngineConnection) {
 // Native statements and their invalidation remain owned by the shared executor cache.
 const getSqliteLedgerQueries = createSqliteQueryCache(createSqliteLedgerQueries);
 
-function sqliteRowToLedgerEvent(row: {
+function readLedgerRecord(row: {
   [Key in keyof AcpReplayEventRow]: AcpReplayEventRow[Key] | null;
-}): AcpEventLedgerEntry | undefined {
+}): AcpEventLedgerEntry | { gatewayHistoryThrough: string | null } | undefined {
   let update: unknown;
   try {
     update = JSON.parse(row.update_json ?? "") as unknown;
   } catch {
     return undefined;
+  }
+  if (
+    isRecord(update) &&
+    (typeof update.gatewayHistoryThrough === "string" || update.gatewayHistoryThrough === null)
+  ) {
+    return { gatewayHistoryThrough: update.gatewayHistoryThrough };
   }
   return normalizeAcpLedgerEvent({
     seq: normalizeSqliteInteger(row.seq),
@@ -418,7 +425,12 @@ function trimSqliteLedger(db: EngineConnection): void {
 
 function appendSqliteUpdate(
   db: EngineConnection,
-  params: AcpReplayAppendInput["events"][number] & {
+  params: {
+    update:
+      | AcpReplayAppendInput["events"][number]["update"]
+      | { gatewayHistoryThrough: string | null };
+    at: number;
+    createdAt: number;
     sessionId: string;
     sessionKey: string;
     runId?: string;
@@ -491,17 +503,24 @@ function readSqliteReplay(db: EngineConnection, input: AcpReplayReadInput): AcpE
       .orderBy("event.seq", "asc"),
   ).rows;
   const session = rows[0];
-  return session
-    ? {
-        complete: true,
-        sessionId: session.replay_session_id,
-        sessionKey: session.replay_session_key,
-        events: rows.flatMap((row) => {
-          const event = sqliteRowToLedgerEvent(row);
-          return event ? [event] : [];
-        }),
-      }
-    : { complete: false, events: [] };
+  if (!session) {
+    return { complete: false, events: [] };
+  }
+  const replay: AcpEventLedgerReplay = {
+    complete: true,
+    sessionId: session.replay_session_id,
+    sessionKey: session.replay_session_key,
+    events: [],
+  };
+  for (const row of rows) {
+    const record = readLedgerRecord(row);
+    if (record && "gatewayHistoryThrough" in record) {
+      replay.gatewayHistoryThrough = record.gatewayHistoryThrough;
+    } else if (record) {
+      replay.events.push(record);
+    }
+  }
+  return replay;
 }
 
 export const acpReplayOperations = {
@@ -509,7 +528,20 @@ export const acpReplayOperations = {
     write(
       (database) => {
         upsertSqliteSession(database.db, input.now, input.session);
-        trimSqliteLedger(database.db);
+        const { sessionId, sessionKey, gatewayHistoryThrough } = input.session;
+        if (gatewayHistoryThrough !== undefined) {
+          // Older bridges skip ledger records without a sessionUpdate. Keep this
+          // boundary in the same transaction and retention budget as its session.
+          appendSqliteUpdate(database.db, {
+            sessionId,
+            sessionKey,
+            update: { gatewayHistoryThrough },
+            createdAt: input.now,
+            at: input.now,
+          });
+        } else {
+          trimSqliteLedger(database.db);
+        }
       },
       { operationLabel: "acp.replay.start" },
     ),

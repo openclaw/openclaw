@@ -93,6 +93,9 @@ it.each<Route>([
       ...(lookup ? [["sessions.resolve", lookup]] : []),
       ...(reset ? [["sessions.reset", { key: selectedKey }]] : []),
       ...(expected === undefined ? [["sessions.create", { key: selectedKey, cwd }]] : []),
+      ...(expected !== undefined && !reset
+        ? [["sessions.get", { key: selectedKey, limit: 1 }]]
+        : []),
       ["sessions.list", { limit: 200, search: selectedKey, includeDerivedTitles: true }],
     ]);
   },
@@ -231,6 +234,33 @@ it("rejects relative cwd filters for session/list", async () => {
   await expect(fixture().agent.listSessions({ cwd: "relative/path" })).rejects.toThrow(
     /requires an absolute cwd/i,
   );
+});
+
+it("restores the chat up to attachment, then the ACP events, by either handle", async () => {
+  const messages = [{ role: "user", content: "Before", __openclaw: { id: "before" } }];
+  const { agent, sessionUpdate } = fixture(
+    [],
+    async (method) => (method === "sessions.get" ? { messages } : sessions([])),
+    { defaultSessionKey: sessionKey },
+  );
+  const { sessionId } = await agent.newSession(createNewSessionRequest(cwd));
+  await agent.setSessionMode({ sessionId, modeId: "off" });
+  messages.push({ role: "user", content: "After", __openclaw: { id: "after" } });
+  for (const handle of [sessionId, sessionKey]) {
+    sessionUpdate.mockClear();
+    await agent.loadSession(createLoadSessionRequest(handle, cwd));
+    const updates = sessionUpdate.mock.calls
+      .map(([{ update }]) => update)
+      .filter(
+        (update) =>
+          update.sessionUpdate === "user_message_chunk" ||
+          update.sessionUpdate === "current_mode_update",
+      );
+    expect(updates).toMatchObject([
+      { sessionUpdate: "user_message_chunk", content: { text: "Before" } },
+      { sessionUpdate: "current_mode_update", currentModeId: "off" },
+    ]);
+  }
 });
 
 it("rejects resume for a missing Gateway session without creating bridge state", async () => {

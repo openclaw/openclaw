@@ -14,6 +14,7 @@ export type AcpEventLedgerReplay = {
   complete: boolean;
   sessionId?: string;
   sessionKey?: string;
+  gatewayHistoryThrough?: string | null;
   events: AcpEventLedgerEntry[];
 };
 
@@ -25,6 +26,7 @@ export type AcpEventLedger = {
     cwd: string;
     complete: boolean;
     reset?: boolean;
+    gatewayHistoryThrough?: string | null;
   }) => Promise<void>;
   recordUserPrompt: (params: {
     sessionId: string;

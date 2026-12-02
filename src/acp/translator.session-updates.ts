@@ -82,7 +82,10 @@ export class AcpTranslatorSessionUpdates {
 
   async startLedgerSession(
     session: AcpTranslatorLedgerSessionRef,
-    options: { complete: boolean; reset?: boolean },
+    options: Pick<
+      Parameters<AcpEventLedger["startSession"]>[0],
+      "complete" | "reset" | "gatewayHistoryThrough"
+    >,
   ): Promise<void> {
     if (this.stopped) {
       return;
@@ -93,8 +96,7 @@ export class AcpTranslatorSessionUpdates {
           sessionId: resolveLedgerSessionId(session),
           sessionKey: session.sessionKey,
           cwd: session.cwd,
-          complete: options.complete,
-          ...(options.reset ? { reset: true } : {}),
+          ...options,
         }),
       );
     } catch (err) {
