@@ -5574,7 +5574,9 @@ export function buildVitestRunPlans(
   }
 
   const nonTargetArgs = changedTargetArgs !== null ? activeForwardedArgs : remainingArgs;
-  prepareUnitFastTestFileInventory(activeTargetArgs.map((target) => toRepoRelativeTarget(target, cwd)));
+  prepareUnitFastTestFileInventory(
+    activeTargetArgs.map((target) => toRepoRelativeTarget(target, cwd)),
+  );
   const classifiedTargets = activeTargetArgs.map((targetArg) => ({
     targetArg,
     relative: toRepoRelativeTarget(targetArg, cwd),

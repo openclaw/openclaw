@@ -288,10 +288,12 @@ describe("unit-fast vitest lane", () => {
     expect(result.status, result.stderr).toBe(0);
   });
 
-  it.each([false, true])("keeps bounded inventory batches atomic when a later batch fails: %s", (fail) => {
-    const cwd = fs.realpathSync(tempDirs.make("openclaw-inventory-batches-"));
-    const moduleUrl = pathToFileURL(path.resolve("test/vitest/vitest.ui-paths.mjs")).href;
-    const result = spawnNodeEvalSync(`
+  it.each([false, true])(
+    "keeps bounded inventory batches atomic when a later batch fails: %s",
+    (fail) => {
+      const cwd = fs.realpathSync(tempDirs.make("openclaw-inventory-batches-"));
+      const moduleUrl = pathToFileURL(path.resolve("test/vitest/vitest.ui-paths.mjs")).href;
+      const result = spawnNodeEvalSync(`
       import assert from "node:assert/strict";
       import childProcess from "node:child_process";
       import fs from "node:fs";
@@ -329,8 +331,9 @@ describe("unit-fast vitest lane", () => {
       assert.equal(getRepositoryFileInventory(process.cwd(), files), inventory);
       assert.equal(queries.length, calls);
     `);
-    expect(result.status, result.stderr).toBe(0);
-  });
+      expect(result.status, result.stderr).toBe(0);
+    },
+  );
 
   it.each(["large", "incomplete", "unavailable"] as const)(
     "keeps complete test inventory when Git output is %s",

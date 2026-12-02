@@ -16,7 +16,15 @@ export function getRepositoryFileInventory(directory, selected, pathspecMode = "
     return inventories.get(fullInventory);
   }
   if (!inventories.has(key)) {
-    const prefix = ["ls-files", "--cached", "--others", "--deleted", "--exclude-standard", "-t", "-z"];
+    const prefix = [
+      "ls-files",
+      "--cached",
+      "--others",
+      "--deleted",
+      "--exclude-standard",
+      "-t",
+      "-z",
+    ];
     const baseArgs = selected ? [...prefix, "--"] : prefix;
     const baseBytes = ["git", ...baseArgs].reduce(
       (total, arg) => total + Buffer.byteLength(arg, "utf8") + 3,
