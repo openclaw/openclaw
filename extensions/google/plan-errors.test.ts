@@ -63,6 +63,59 @@ describe("Google AI Ultra plan errors", () => {
     expect(google.classifyFailoverReason?.(plan)).toBe("billing");
   });
 
+  it("explains a recognized Interactions stream failure without echoing provider text", () => {
+    const ctx = {
+      errorType: "google_interactions_stream_error",
+      code: "malformed_response",
+      errorMessage:
+        'Google Interactions stream failed: {"tool_result":"fixture-only tool payload","transcript":"fixture-only transcript"}',
+    };
+    const copy = formatGooglePlanError(ctx);
+    expect(copy).toBe(
+      "The Google model stopped before returning an answer. Try again, or choose another Gemini model.",
+    );
+    expect(copy).not.toContain("fixture-only");
+    expect(copy).not.toContain("malformed_response");
+    expect(copy).not.toContain("google_interactions_stream_error");
+    // The explanation only changes chat copy; it adds no failover classification or retry path.
+    expect(classifyGooglePlanError(ctx)).toBeUndefined();
+  });
+
+  it("leaves other stream codes and other error types on OpenClaw's default path", () => {
+    const errorMessage = "Google Interactions stream failed";
+    expect(
+      formatGooglePlanError({
+        errorType: "google_interactions_stream_error",
+        code: "internal_error",
+        errorMessage,
+      }),
+    ).toBeUndefined();
+    expect(
+      formatGooglePlanError({
+        errorType: "other_stream_error",
+        code: "malformed_response",
+        errorMessage,
+      }),
+    ).toBeUndefined();
+    expect(formatGooglePlanError({ code: "malformed_response", errorMessage })).toBeUndefined();
+    expect(
+      formatGooglePlanError({ errorType: "google_interactions_stream_error", errorMessage }),
+    ).toBeUndefined();
+  });
+
+  it("wires the stream explanation through the Google provider display hook", () => {
+    const google = buildGoogleProvider();
+    expect(
+      google.formatUserFacingError?.({
+        provider: "google",
+        modelId: "gemini-4-neon",
+        errorType: "google_interactions_stream_error",
+        code: "malformed_response",
+        errorMessage: "Google Interactions stream failed",
+      }),
+    ).toContain("The Google model stopped before returning an answer.");
+  });
+
   // Chat shows the first line as the notice title only when it fits 240 characters.
   it("leads each plan message with a short plan sentence for the chat notice title", () => {
     const refusal = formatGooglePlanError({

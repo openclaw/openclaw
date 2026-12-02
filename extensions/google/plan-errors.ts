@@ -5,6 +5,15 @@ import type { ProviderFailoverErrorContext } from "openclaw/plugin-sdk/plugin-en
 const UPGRADE_URL =
   "https://one.google.com/settings?expand=upgrade&g1_last_touchpoint=64&g1_landing_page=75&utm_source=ai_studio&utm_campaign=ais_gemini_api_upsell&utm_medium=web";
 
+// The Interactions transport reports a malformed response under this error type and code.
+// Chat copy stays fixed: the provider message and any tool payload it names are not safe to replay.
+const GOOGLE_STREAM_FAILURE_COPY =
+  "The Google model stopped before returning an answer. Try again, or choose another Gemini model.";
+
+function isMalformedInteractionsStream({ code, errorType }: ProviderFailoverErrorContext): boolean {
+  return errorType === "google_interactions_stream_error" && code === "malformed_response";
+}
+
 type PlanError =
   | { kind: "daily-limit"; pool: string; resetsIn?: string }
   | { kind: "not-entitled" }
@@ -50,6 +59,9 @@ export function classifyGooglePlanError(ctx: ProviderFailoverErrorContext) {
 }
 
 export function formatGooglePlanError(ctx: ProviderFailoverErrorContext): string | undefined {
+  if (isMalformedInteractionsStream(ctx)) {
+    return GOOGLE_STREAM_FAILURE_COPY;
+  }
   const error = readPlanError(ctx);
   if (error?.kind === "daily-limit") {
     // Google: pause with the reset countdown and other models, never an upgrade link.
