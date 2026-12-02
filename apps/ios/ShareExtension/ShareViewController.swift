@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import Intents
 import LinkPresentation
 import OpenClawKit
@@ -171,18 +172,11 @@ final class ShareViewController: UIViewController {
         Task { @MainActor [weak self] in
             guard let metadata = try? await provider.startFetchingMetadata(for: url),
                   let itemProvider = metadata.imageProvider ?? metadata.iconProvider,
-                  let image = await Self.loadImage(from: itemProvider),
-                  let self
+                  let self,
+                  let data = await self.loadDataValue(from: itemProvider, typeIdentifier: UTType.image.identifier),
+                  let image = Self.previewImage(from: data)
             else { return }
-            await self.composeView.setLinkImage(self.boundedPreview(from: image))
-        }
-    }
-
-    private static func loadImage(from provider: NSItemProvider) async -> UIImage? {
-        await withCheckedContinuation { continuation in
-            provider.loadObject(ofClass: UIImage.self) { object, _ in
-                continuation.resume(returning: object as? UIImage)
-            }
+            self.composeView.setLinkImage(image)
         }
     }
 
@@ -403,17 +397,17 @@ final class ShareViewController: UIViewController {
         let data = try await Task.detached(priority: .userInitiated) {
             try ShareImageProcessor.processForUpload(data: rawData)
         }.value
-        guard let image = UIImage(data: data) else {
+        guard let preview = Self.previewImage(from: data) else {
             throw ShareImageProcessor.ProcessError.invalidImage
         }
 
-        return await LoadedAttachment(
+        return LoadedAttachment(
             payload: ShareAttachment(
                 type: "image",
                 mimeType: "image/jpeg",
                 fileName: "shared-image-\(index + 1).jpg",
                 content: data.base64EncodedString()),
-            preview: self.boundedPreview(from: image))
+            preview: preview)
     }
 
     /// The file is already in memory (5 MB at most); PDFKit reads its page count and draws page one small.
@@ -423,11 +417,13 @@ final class ShareViewController: UIViewController {
         guard document.mimeType == "application/pdf", let pdf = PDFDocument(data: document.data) else {
             return ([kind.trimmedNonEmpty, size].compactMap(\.self).joined(separator: " · "), nil)
         }
-        let pages = pdf.pageCount == 1
-            ? NSLocalizedString("1 page", comment: "Share extension PDF page count")
-            : String(
-                format: NSLocalizedString("%d pages", comment: "Share extension PDF page count"),
-                pdf.pageCount)
+        // The plural forms live in the extension's own catalog; the app catalog holds plain strings only.
+        let pages = String.localizedStringWithFormat(
+            NSLocalizedString(
+                "%lld pages",
+                tableName: "ShareExtension",
+                comment: "Share extension PDF page count"),
+            Int64(pdf.pageCount))
         let firstPage = pdf.page(at: 0)?.thumbnail(of: CGSize(width: 102, height: 132), for: .mediaBox)
         return (["PDF", pages, size].joined(separator: " · "), firstPage)
     }
@@ -449,24 +445,20 @@ final class ShareViewController: UIViewController {
         }
     }
 
-    /// Previews are retained for the sheet's lifetime; keep them bounded so
-    /// three full-resolution photos cannot blow the extension memory cap.
-    /// Never falls back to the full-size image.
-    private func boundedPreview(from image: UIImage) async -> UIImage {
-        let maxPixels: CGFloat = 336
-        if let thumbnail = await image.byPreparingThumbnail(ofSize: CGSize(width: maxPixels, height: maxPixels)) {
-            return thumbnail
-        }
-        let longestSide = max(image.size.width * image.scale, image.size.height * image.scale, 1)
-        let scale = min(maxPixels / longestSide, 1)
-        let target = CGSize(
-            width: max(image.size.width * image.scale * scale, 1),
-            height: max(image.size.height * image.scale * scale, 1))
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = 1
-        return UIGraphicsImageRenderer(size: target, format: format).image { _ in
-            image.draw(in: CGRect(origin: .zero, size: target))
-        }
+    /// Previews are retained for the sheet's lifetime. ImageIO decodes straight to the 336 px
+    /// thumbnail, so a preview never holds a full-size bitmap in the extension's memory.
+    private static func previewImage(from data: Data) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(
+            data as CFData,
+            [kCGImageSourceShouldCache: false] as CFDictionary),
+            let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 336,
+                kCGImageSourceShouldCacheImmediately: true,
+            ] as CFDictionary)
+        else { return nil }
+        return UIImage(cgImage: image)
     }
 
     private func loadDataValue(from provider: NSItemProvider, typeIdentifier: String) async -> Data? {
