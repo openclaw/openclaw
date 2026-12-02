@@ -231,15 +231,7 @@ async function runDoctorHealthFlowWithResult(
       import("../commands/doctor-maintenance.js"),
       import("../commands/doctor-original-capture-admission.js"),
     ]);
-    const originalCapture = createDoctorOriginalCaptureHook({
-      root,
-      runtime: repairRuntime,
-      writeAuthority,
-      rehearsalRoot: preCaptureRehearsalRoot,
-      json: options.json,
-      reportFindings,
-      fullIntegrityCheck: options.fullIntegrityCheck,
-    });
+    const recovery: Pick<DoctorHealthFlowContext, "originalCapture"> = {};
     maintenance = await measure("doctor.maintenance.begin", () =>
       beginDoctorMaintenance({
         options: maintenanceOptions,
@@ -252,7 +244,16 @@ async function runDoctorHealthFlowWithResult(
         databaseWriteCapture: writeAuthority?.databaseWriteCapture,
         databasePluginOwners: writeAuthority?.databasePluginOwners,
         serviceInspectionDeadlineAtMs: writeAuthority?.serviceInspectionDeadlineAtMs,
-        beforeStateMutation: originalCapture.beforeStateMutation,
+        beforeStateMutation: createDoctorOriginalCaptureHook({
+          root,
+          runtime: repairRuntime,
+          writeAuthority,
+          rehearsalRoot: preCaptureRehearsalRoot,
+          json: options.json,
+          reportFindings,
+          recovery,
+          fullIntegrityCheck: options.fullIntegrityCheck,
+        }),
       }),
     );
     const tracePending = (step: string, check?: DoctorMaintenancePendingCheck) =>
@@ -456,7 +457,7 @@ async function runDoctorHealthFlowWithResult(
         cfgForPersistence: structuredClone(configResult.cfg),
         sourceConfigValid: configResult.sourceConfigValid ?? true,
         configPath: configResult.path ?? CONFIG_PATH,
-        readOriginalConfigBackupPath: originalCapture.readOriginalConfigBackupPath,
+        ...recovery,
         stateDirExistedAtStart,
         gatewayMaintenanceActive: maintenance !== undefined,
         // Doctor restores the Gateway it stopped; an updater owns its own stop and restart.

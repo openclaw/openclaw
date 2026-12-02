@@ -163,7 +163,6 @@ export async function assertIncludeGraphStillMatchesSnapshot(params: {
 }
 
 type IncludePublicationProof = ReturnType<typeof captureConfigFileWritePathProof> & {
-  backupPath?: string;
   captureRollbackProof: () => ConfigFileWriteRollbackProof;
   withPublication?: ConfigFileRollbackPublication;
 };
@@ -334,7 +333,7 @@ export async function writeRootBoundJsonFile(params: {
     writeGuard.assertCurrent();
     const publish = () => {
       params.assertBeforePublish?.();
-      publicationProof.backupPath = preparedFile.publish().backupPath;
+      preparedFile.publish();
       publication.phase = "published";
       recordUpdateDoctorConfigFileWrite(
         targetAtCommit.absolutePath,

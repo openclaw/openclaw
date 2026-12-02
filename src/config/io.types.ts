@@ -17,11 +17,7 @@ export type ConfigWriteResult = {
   /** Exact resolved source accepted before commit; absent for legacy custom writers. */
   persistedSourceConfig?: OpenClawConfig;
   /** Internal receipt from the committed inputs, independent of later filesystem reads. */
-  [configWriteCommittedSnapshot]?: {
-    hash: string;
-    sourceConfig: OpenClawConfig;
-    backupPath?: string;
-  };
+  [configWriteCommittedSnapshot]?: { hash: string; sourceConfig: OpenClawConfig };
 };
 
 export type ConfigWriteInputBasis = { kind: ConfigMutationBase; config: unknown };

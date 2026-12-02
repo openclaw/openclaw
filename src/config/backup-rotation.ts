@@ -80,8 +80,7 @@ export async function prepareConfigFileWrite(
   }
   return {
     publish() {
-      let backupPath: string | undefined;
-      const published = replaceFileAtomicSync({
+      return replaceFileAtomicSync({
         filePath: configPath,
         content: params.content,
         allowDrvfsRenameRecovery: true,
@@ -152,14 +151,14 @@ export async function prepareConfigFileWrite(
               using destination = to ? openBackupArtifact(to) : undefined;
               if (destination && !destination.ok && !isRootFileMissingFailure(destination)) {
                 warnBackupRotationFailure();
-                return undefined;
+                return;
               }
               using source = openBackupArtifact(from);
               if (!source.ok) {
                 if (!isRootFileMissingFailure(source)) {
                   warnBackupRotationFailure();
                 }
-                return undefined;
+                return;
               }
               const assertSource = captureBackupIdentity(source.path, source.fd, "source");
               const assertDestination = to
@@ -179,9 +178,9 @@ export async function prepareConfigFileWrite(
                 fsModule.fchmodSync(source.fd, 0o600);
                 assertBackupCurrent();
                 fsModule.renameSync(source.path, to);
-                return to;
+              } else {
+                fsModule.unlinkSync(source.path);
               }
-              fsModule.unlinkSync(source.path);
             } catch (error) {
               assertBeforeMutation();
               if (error instanceof ConfigMutationConflictError) {
@@ -189,7 +188,6 @@ export async function prepareConfigFileWrite(
               }
               warnBackupRotationFailure();
             }
-            return undefined;
           };
           const base = `${configPath}.bak`;
           mutateBackupArtifact(`${base}.${CONFIG_BACKUP_COUNT - 1}`);
@@ -197,10 +195,9 @@ export async function prepareConfigFileWrite(
             const from = index === 0 ? base : `${base}.${index}`;
             mutateBackupArtifact(from, `${base}.${index + 1}`);
           }
-          backupPath = mutateBackupArtifact(backup.path, base);
+          mutateBackupArtifact(backup.path, base);
         },
       });
-      return { ...published, backupPath };
     },
     async [Symbol.asyncDispose]() {
       await backup?.[Symbol.asyncDispose]();

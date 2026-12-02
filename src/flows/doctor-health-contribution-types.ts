@@ -13,6 +13,7 @@ import type {
   PreparedPostSessionPluginMigration,
 } from "../infra/state-migrations.types.js";
 import type { UpdatePostInstallDoctorResult } from "../infra/update-doctor-result.js";
+import type { UpdateRecoveryBaselineRef } from "../infra/update-recovery-baseline-capture.js";
 import type { PluginMetadataSnapshotScopeRunner } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { RuntimeEnv } from "../runtime.js";
 import type { AgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
@@ -67,8 +68,6 @@ type DoctorConfigResult = {
   preflightLegacyStateConfig?: OpenClawConfig;
 };
 
-export type DoctorConfigWriteReport = { originalBackup?: string; backupPath?: string };
-
 export type DoctorHealthFlowContext = {
   /** Cleared when a retained owner discovers work requiring the full pass. */
   retirementOnly?: boolean;
@@ -90,9 +89,7 @@ export type DoctorHealthFlowContext = {
   postConfigWriteRepairsCommitted?: boolean;
   sourceConfigValid: boolean;
   configPath: string;
-  /** The latest committed write per physical file, drained by the repair summary. */
-  configWriteReports?: Map<string, DoctorConfigWriteReport>;
-  readOriginalConfigBackupPath?: (writtenIncludePath?: string) => Promise<string | undefined>;
+  originalCapture?: UpdateRecoveryBaselineRef;
   /** Whether the selected state directory already existed before doctor startup work. */
   stateDirExistedAtStart?: boolean;
   env?: NodeJS.ProcessEnv;

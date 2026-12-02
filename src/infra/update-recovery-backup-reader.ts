@@ -122,7 +122,7 @@ export function readVerifiedOriginalConfigPath(
 ): Promise<string | undefined> {
   return withRecoveryMetadata(ref, async ({ manifest }) => {
     const sourcePath = writtenIncludePath
-      ? path.join(path.dirname(manifest.configPath), writtenIncludePath)
+      ? path.resolve(path.dirname(manifest.configPath), writtenIncludePath)
       : manifest.configPath;
     if (!manifest.configPaths.includes(sourcePath)) {
       return undefined;

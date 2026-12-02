@@ -4,7 +4,6 @@ import type { HealthFinding } from "../flows/health-checks.js";
 import { formatDoctorProgressPhase } from "../infra/doctor-progress.js";
 import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js";
 import { resolveUpdateRehearsalRoot } from "../infra/update-rehearsal-paths.js";
-import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { RuntimeEnv } from "../runtime.js";
 import type { DoctorMaintenanceParams } from "./doctor-maintenance-types.js";
 import type { preserveDoctorOriginalState } from "./doctor-original-capture.js";
@@ -13,19 +12,15 @@ import type { preserveDoctorOriginalState } from "./doctor-original-capture.js";
 export function createDoctorOriginalCaptureHook(
   params: Pick<
     Parameters<typeof preserveDoctorOriginalState>[0],
-    "root" | "writeAuthority" | "fullIntegrityCheck"
+    "root" | "writeAuthority" | "fullIntegrityCheck" | "recovery"
   > & {
     runtime: RuntimeEnv;
     rehearsalRoot?: string;
     json?: boolean;
     reportFindings: (findings: readonly HealthFinding[], warnings?: readonly string[]) => void;
   },
-) {
-  let capture: Awaited<ReturnType<typeof preserveDoctorOriginalState>>["originalCapture"];
-  const beforeStateMutation: NonNullable<DoctorMaintenanceParams["beforeStateMutation"]> = async ({
-    env,
-    signal,
-  }) => {
+): NonNullable<DoctorMaintenanceParams["beforeStateMutation"]> {
+  return async ({ env, signal }) => {
     const [{ preserveDoctorOriginalState }, { getOpenClawDatabaseMaintenanceScope }] =
       await Promise.all([
         import("./doctor-original-capture.js"),
@@ -76,7 +71,7 @@ export function createDoctorOriginalCaptureHook(
     // Restore remount-broadened stores only after repair admission, but before
     // recovery capture reads them. Diagnostic startup must not change modes.
     restorePrivateStateStoreModes(env);
-    const result = await withDoctorProgress(
+    const { findings, warnings } = await withDoctorProgress(
       formatDoctorProgressPhase("Preserve original state"),
       () =>
         measureGatewayBootstrapStep("doctor.maintenance.preserve-original-state", () =>
@@ -87,29 +82,11 @@ export function createDoctorOriginalCaptureHook(
             assertCurrent: () => scope.assertOwnerCurrent(),
             writeAuthority: params.writeAuthority,
             fullIntegrityCheck: params.fullIntegrityCheck,
+            recovery: params.recovery,
           }),
         ),
       params.json !== true,
     );
-    capture = result.originalCapture;
-    params.reportFindings(result.findings, result.warnings);
-  };
-  return {
-    beforeStateMutation,
-    async readOriginalConfigBackupPath(this: void, writtenIncludePath?: string) {
-      if (!capture) {
-        return undefined;
-      }
-      try {
-        const { readVerifiedOriginalConfigPath } =
-          await import("../infra/update-recovery-backup-reader.js");
-        return await readVerifiedOriginalConfigPath(capture, writtenIncludePath);
-      } catch (error) {
-        createSubsystemLogger("doctor").debug(
-          `Original config backup unavailable: ${String(error)}`,
-        );
-        return undefined;
-      }
-    },
+    params.reportFindings(findings, warnings);
   };
 }

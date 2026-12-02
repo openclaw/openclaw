@@ -106,17 +106,6 @@ const DEFAULT_CONFIG_MUTATION_RETRY_ATTEMPTS = 5;
 export { ConfigMutationConflictError } from "./mutation-conflict.js";
 export type { ConfigMutationIO } from "./mutate.io.types.js";
 
-/** Internal write receipt, separate from the root revision exposed to Plugin SDK callers. */
-export const configMutationWrittenFile = Symbol("configMutationWrittenFile");
-type ConfigMutationFileReceipt = {
-  [configMutationWrittenFile]?: {
-    /** Physical include file relative to the root config directory. */
-    includePath?: string;
-    /** Rolling backup published by this write. */
-    backupPath?: string;
-  };
-};
-
 export type ConfigReplaceResult = {
   path: string;
   previousHash: string | null;
@@ -130,10 +119,9 @@ export type ConfigReplaceResult = {
   billingRouteWarnings?: string[];
 };
 
-type ConfigMutationWriteResult = Omit<ConfigWriteResult, "persistedHash"> &
-  ConfigMutationFileReceipt & {
-    persistedHash: string | null;
-  };
+type ConfigMutationWriteResult = Omit<ConfigWriteResult, "persistedHash"> & {
+  persistedHash: string | null;
+};
 
 export type ConfigMutationContext = {
   snapshot: ConfigFileSnapshot;
@@ -155,7 +143,7 @@ export type ConfigMutationCommitParams = {
   io?: ConfigMutationIO;
 };
 
-export type ConfigMutationCommitResult = ConfigMutationFileReceipt & {
+export type ConfigMutationCommitResult = {
   config: OpenClawConfig;
   persistedHash: string | null;
   persistedSourceConfig?: OpenClawConfig;
@@ -185,11 +173,10 @@ export type TransformConfigFileWithRetryParams<T> = TransformConfigFileParams<T>
   maxAttempts?: number;
 };
 
-export type ConfigMutationResult<T> = ConfigReplaceResult &
-  ConfigMutationFileReceipt & {
-    result: T | undefined;
-    attempts: number;
-  };
+export type ConfigMutationResult<T> = ConfigReplaceResult & {
+  result: T | undefined;
+  attempts: number;
+};
 
 type ConfigMutationOwnership = Pick<
   ConfigWriteOptions,
@@ -625,10 +612,6 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
               await callerPreCommit?.(runtimeConfigToWrite);
             },
           });
-          const writtenFile = {
-            includePath: includeTarget.relativePath,
-            backupPath: pathProof.backupPath,
-          };
           const assertPostCommitCurrent = () => {
             pathProof.assertCurrent();
             assertConfigPathForWrite();
@@ -645,7 +628,6 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
               !getRuntimeConfigSnapshotRefreshHandler()
             ) {
               return {
-                [configMutationWrittenFile]: writtenFile,
                 persistedHash: null,
                 persistedConfig: runtimeConfigToWrite,
                 persistedSourceConfig: runtimeConfigToWrite,
@@ -719,7 +701,6 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
             });
             assertPostCommitCurrent();
             return {
-              [configMutationWrittenFile]: writtenFile,
               persistedHash,
               persistedConfig: refreshedSnapshot.sourceConfig,
               // A later include edit leaves the root hash unchanged; retain this write's intent.
@@ -788,7 +769,7 @@ export async function replaceConfigFile(params: ConfigReplaceParams): Promise<Co
 
 async function replaceConfigFileUnlocked(
   params: ConfigReplaceParams,
-): Promise<ConfigReplaceResult & ConfigMutationFileReceipt> {
+): Promise<ConfigReplaceResult> {
   const prepared = params.snapshot
     ? { snapshot: params.snapshot, writeOptions: params.writeOptions ?? {} }
     : await readConfigSnapshotForMutation({
@@ -860,7 +841,6 @@ async function replaceConfigFileUnlocked(
     );
     const committed = written?.[configWriteCommittedSnapshot];
     writeResult = {
-      [configMutationWrittenFile]: { backupPath: committed?.backupPath },
       persistedHash:
         committed?.hash ??
         (written && !containsConfigIncludeDirective(written.persistedConfig)
@@ -883,7 +863,6 @@ async function replaceConfigFileUnlocked(
     path: snapshot.path,
     previousHash,
     snapshot,
-    [configMutationWrittenFile]: writeResult[configMutationWrittenFile],
     nextConfig: writeResult.persistedConfig,
     persistedHash: writeResult.persistedHash,
     persistedSourceConfig: writeResult.persistedSourceConfig,
@@ -907,7 +886,6 @@ async function commitPreparedConfigMutation(
     io: params.io,
   });
   return {
-    [configMutationWrittenFile]: result[configMutationWrittenFile],
     config: result.nextConfig,
     persistedHash: result.persistedHash,
     persistedSourceConfig: result.persistedSourceConfig,
@@ -977,7 +955,6 @@ async function transformConfigFileAttempt<T>(
     path: snapshot.path,
     previousHash,
     snapshot,
-    [configMutationWrittenFile]: committed[configMutationWrittenFile],
     nextConfig: committed.config,
     persistedHash: committed.persistedHash,
     persistedSourceConfig: committed.persistedSourceConfig,

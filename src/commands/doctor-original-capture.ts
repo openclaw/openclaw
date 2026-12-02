@@ -26,11 +26,8 @@ export async function preserveDoctorOriginalState(params: {
   assertCurrent: () => void;
   writeAuthority?: UpdateDoctorWriteAuthority;
   fullIntegrityCheck?: boolean;
-}): Promise<{
-  findings: readonly HealthFinding[];
-  warnings: readonly string[];
-  originalCapture?: UpdateRecoveryBaselineRef;
-}> {
+  recovery?: { originalCapture?: UpdateRecoveryBaselineRef };
+}): Promise<{ findings: readonly HealthFinding[]; warnings: readonly string[] }> {
   const log = createSubsystemLogger("doctor");
   const findings: HealthFinding[] = [];
   const warnings: string[] = [];
@@ -79,7 +76,10 @@ export async function preserveDoctorOriginalState(params: {
           ? `Original update recovery copy retained. For manual recovery: ${retained.ref.manifestPath}.`
           : "Original update recovery copy is unavailable. Doctor will continue without creating another copy or replacing retained originals.",
       );
-      return { findings, warnings, originalCapture: retained?.ref };
+      if (params.recovery) {
+        params.recovery.originalCapture = retained?.ref;
+      }
+      return { findings, warnings };
     }
     const { captureUpdateRecoveryBaseline } =
       await import("../infra/update-recovery-baseline-capture.js");
@@ -196,6 +196,9 @@ export async function preserveDoctorOriginalState(params: {
         ? `Unchanged original recovery copy verified and retained before repair. For manual recovery: ${captured.ref.manifestPath}.`
         : `Recovery copy saved before repair. No action needed. For manual recovery: ${captured.ref.manifestPath}.`,
     );
+    if (params.recovery) {
+      params.recovery.originalCapture = captured.ref;
+    }
     await retireExpiredCaptures(standaloneRunId);
     warnings.push(...captured.diagnostics.databaseWarnings);
     findings.push(
@@ -209,7 +212,6 @@ export async function preserveDoctorOriginalState(params: {
           "Keep the saved recovery copy. Check disk space and stop other OpenClaw processes before creating another verified backup; inspect the named database snapshot before manual restoration.",
       })),
     );
-    return { findings, warnings, originalCapture: captured.ref };
   } catch (error) {
     assertCurrent();
     if (

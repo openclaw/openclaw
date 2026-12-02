@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import { stripVTControlCharacters } from "node:util";
-import { assert, expect, it } from "vitest";
-import { isUpdateCapturePath } from "../src/infra/update-capture-paths.js";
+import { expect, it } from "vitest";
 import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
 
 it(
@@ -31,11 +30,12 @@ it(
 
       expect(doctor.code, `${doctor.stdout}\n${doctor.stderr}`).toBe(0);
       const text = stripVTControlCharacters(`${doctor.stdout}\n${doctor.stderr}`);
-      const backup = text.match(/^\s*Backup: (.+)$/mu)?.[1];
-      assert(backup, "Doctor did not report the original config");
-      const backupPath = backup.replace(/^(?:\$OPENCLAW_HOME|~)(?=[/\\])/u, () => instance.homeDir);
-      expect(await fs.readFile(backupPath)).toEqual(original);
-      expect(isUpdateCapturePath(backupPath, instance.stateDir)).toBe(true);
+      const backups = [...text.matchAll(/^\s*Backup: (.+)$/gmu)];
+      expect(backups.length).toBeGreaterThan(0);
+      for (const [, backup] of backups) {
+        const path = backup.replace(/^(?:\$OPENCLAW_HOME|~)(?=[/\\])/u, () => instance.homeDir);
+        expect(await fs.readFile(path)).toEqual(original);
+      }
       const output = text.replaceAll("│", "").replace(/\s+/gu, " ");
       expect(output).toContain(
         'channels.whatsapp.ackReaction requested acknowledgement emoji "✅", but the final messages.ackReaction is "🔥". Review messages.ackReaction.',

@@ -46,10 +46,7 @@ it.skipIf(process.platform === "win32").each([false, true])(
     });
     try {
       const pending = scope.run(() =>
-        hook.beforeStateMutation({
-          env: { OPENCLAW_STATE_DIR: stateDir },
-          signal: new AbortController().signal,
-        }),
+        hook({ env: { OPENCLAW_STATE_DIR: stateDir }, signal: new AbortController().signal }),
       );
       // The hook awaits its dependencies; authority can change before the filesystem effect.
       if (revoked) {
