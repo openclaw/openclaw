@@ -130,7 +130,7 @@ You can keep a plan sign-in and a Gemini API key under the `google` provider at 
 
 - **The plan comes first.** When both are configured, OpenClaw uses your plan.
 - **No surprise billing.** Plan requests cost $0 in OpenClaw usage reports. A turn on your plan never moves to your Gemini API key, or back, after a daily limit, an ended sign-in, or another error. Configured model fallbacks still apply.
-- **Opt in to the key as a backup.** To let OpenClaw move from your plan to your key, set an explicit auth order:
+- **Opt in to the key as a backup.** List both the plan profile and an API-key profile in the auth order. A plan-only order does not authorize retries on an inline provider key:
 
   ```bash
   openclaw models auth order set --provider google <plan-profile> <key-profile>
