@@ -286,7 +286,7 @@ export function WorkboardBoardWidget(props: WidgetProps) {
       return props.model.canMutate;
     },
     agentsList: null,
-    sessions: [],
+    sessions: new Map(),
     onOpenSession: (target) => props.model.host.sessions.open(target),
     onRequestUpdate: () => props.model.runtime.notify(),
   };

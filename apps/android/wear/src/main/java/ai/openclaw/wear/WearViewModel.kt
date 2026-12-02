@@ -209,7 +209,15 @@ internal data class WearUiState(
     get() = controlBusy || talkBusy || realtimeTalk.active || realtimeCapturing || realtimePlaying
 }
 
-internal fun WearUiState.resetForPhoneChange(): WearUiState = WearUiState(draftNotice = draftNotice)
+internal fun WearUiState.resetForPhoneChange(nodeId: String?): WearUiState =
+  WearUiState(
+    draftNotice = draftNotice,
+    // Session keys can repeat on another Gateway behind the same phone.
+    sessionToRestore =
+      (selectedSession ?: sessionToRestore)?.takeIf { session ->
+        session.gatewayRoute != null && (nodeId == null || session.phoneNodeId == nodeId)
+      },
+  )
 
 private fun WearUiState.clearReplyState(): WearUiState =
   copy(
@@ -1575,7 +1583,7 @@ internal class WearViewModel(
     invalidateAgentPulse(clearSnapshot = true)
     markDisconnectedContext(nodeId)
     controlBusyOwner.reset()
-    mutableState.update(WearUiState::resetForPhoneChange)
+    mutableState.update { it.resetForPhoneChange(nodeId) }
   }
 
   private fun finishSequenceSnapshot(

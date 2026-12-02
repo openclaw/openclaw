@@ -182,6 +182,7 @@ struct CommandSessionsScreen: View {
     @State private var scrollAnchor = RootSidebarScrollAnchor()
     /// Where each row stood when a finger landed on the list; moves wait until it lifts.
     @State private var heldPlacement: [String: SessionListSection.ID]?
+    @State private var approvalIndex = SessionListApprovalIndex()
     @AppStorage(SessionListGroup.needsYou.collapsedStorageKey) private var needsYouCollapsed = false
     @AppStorage(SessionListGroup.working.collapsedStorageKey) private var workingCollapsed = false
     @AppStorage(SessionListGroup.pinned.collapsedStorageKey) private var pinnedCollapsed = false
@@ -194,7 +195,19 @@ struct CommandSessionsScreen: View {
         let mainSessionKey = self.resolvedMainSessionKey
         let categories = self.sessionCategories
         let visible = self.visibleSessions(mainSessionKey: mainSessionKey)
-        let sections = self.sections(visible, categories: categories)
+        let requests = self.appModel.pendingApprovalAttentionRequests
+        let approvals = self.approvalIndex.resolve(
+            requests,
+            sessions: visible,
+            mainSessionKey: self.appModel.mainSessionKey,
+            defaultAgentID: self.appModel.chatAgentId,
+            routingContract: self.appModel.chatSessionRoutingContract)
+        let sections = SessionListGrouping.sections(
+            visible,
+            knownCategories: categories,
+            needsApproval: { approvals[$0] != nil },
+            held: self.heldPlacement,
+            personalPins: self.appModel.displayedSidebarPins)
         ScrollView {
             // A plain stack, like the card it replaces: rows move between groups live, and a lazy stack
             // drew group headers over the wrong rows when groups came and went.
@@ -220,7 +233,11 @@ struct CommandSessionsScreen: View {
                             section,
                             topPadding: section.id == sections.first?.id ? 8 : Self.interGroupSpacing)
                         { session in
-                            self.sessionRow(session, mainSessionKey: mainSessionKey, categories: categories)
+                            self.sessionRow(
+                                session,
+                                mainSessionKey: mainSessionKey,
+                                categories: categories,
+                                approval: approvals[session])
                         }
                     }
                 }
@@ -239,7 +256,7 @@ struct CommandSessionsScreen: View {
             self.updateHeldPlacement(sections)
         }
         .safeAreaBar(edge: .top, spacing: 0) {
-            self.topBar(sections: sections)
+            self.topBar(sections: sections, requests: requests)
         }
         .safeAreaBar(edge: .bottom, spacing: 0) {
             self.bottomBar
@@ -277,9 +294,9 @@ struct CommandSessionsScreen: View {
 
     // MARK: Bars
 
-    private func topBar(sections: [SessionListSection]) -> some View {
+    private func topBar(sections: [SessionListSection], requests: [OpenClawChatAttentionRequest]) -> some View {
         HStack(spacing: 8) {
-            if let action = self.sidebarAction(sections: sections) {
+            if let action = self.sidebarAction(sections: sections, requests: requests) {
                 OpenClawSidebarControlButton(action: action)
             }
             Spacer(minLength: 8)
@@ -297,11 +314,14 @@ struct CommandSessionsScreen: View {
     }
 
     /// The header's approval dot, minus the approvals the Needs you section already lists.
-    private func sidebarAction(sections: [SessionListSection]) -> OpenClawSidebarHeaderAction? {
+    private func sidebarAction(
+        sections: [SessionListSection],
+        requests: [OpenClawChatAttentionRequest]) -> OpenClawSidebarHeaderAction?
+    {
         guard var action = self.headerSidebarAction,
               action.hasApprovalAttention else { return self.headerSidebarAction }
         action.hasApprovalAttention = SessionListGrouping.hasApprovalOutsideNeedsYou(
-            self.appModel.pendingApprovalAttentionRequests,
+            requests,
             sections: sections,
             targets: self.approval(_:targets:))
         return action
@@ -465,9 +485,10 @@ struct CommandSessionsScreen: View {
     private func sessionRow(
         _ session: OpenClawChatSessionEntry,
         mainSessionKey: String,
-        categories: [String]) -> some View
+        categories: [String],
+        approval: OpenClawChatAttentionRequest?) -> some View
     {
-        let stateLine = SessionListGrouping.stateLine(session, approval: self.approval(for: session))
+        let stateLine = SessionListGrouping.stateLine(session, approval: approval)
         let title = SessionPresentation.title(session)
         let mark = SessionRowActivityMark(session: session)
         let isUnread = session.unread == true
@@ -581,15 +602,6 @@ struct CommandSessionsScreen: View {
             .filter { self.statusScope.includes($0, at: self.now, currentSessionKey: currentKey) }
     }
 
-    private func sections(_ visible: [OpenClawChatSessionEntry], categories: [String]) -> [SessionListSection] {
-        SessionListGrouping.sections(
-            visible,
-            knownCategories: categories,
-            needsApproval: { self.approval(for: $0) != nil },
-            held: self.heldPlacement,
-            personalPins: self.appModel.displayedSidebarPins)
-    }
-
     private func updateHeldPlacement(_ shown: [SessionListSection]) {
         if self.scrollAnchor.isScrolling {
             if self.heldPlacement == nil {
@@ -617,11 +629,6 @@ struct CommandSessionsScreen: View {
         case .pinned: self.$pinnedCollapsed
         case .recent: self.$recentCollapsed
         }
-    }
-
-    /// The pending approval this row asks for; the oldest to expire when there are several.
-    private func approval(for session: OpenClawChatSessionEntry) -> OpenClawChatAttentionRequest? {
-        self.appModel.pendingApprovalAttentionRequests.first { self.approval($0, targets: session) }
     }
 
     private func approval(_ request: OpenClawChatAttentionRequest, targets session: OpenClawChatSessionEntry) -> Bool {
