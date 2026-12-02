@@ -236,7 +236,7 @@ Relative Markdown links, `{baseDir}/`, `./` and `../` paths start in the
 loaded skill's own folder. A link such as `../review/SKILL.md` therefore checks
 a physical sibling. A named reference such as “`review`’s `scripts/check.sh`”
 uses that catalog skill's folder. Unanchored source paths such as
-`src/gateway/server.ts` can also refer to the project's checkout or the
+`src/gateway/server.ts` can also refer to the skill's checkout, the selected project, or the
 OpenClaw installation. A path marked `(repo checkout)` uses those source roots too.
 Fenced examples, external URLs and anchor-only links
 are skipped.

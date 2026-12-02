@@ -14,17 +14,25 @@ type MarkdownFileReference = {
 // A complete, directory-qualified filename. Commands, globs and placeholders are examples.
 const NAMED_PATH = /^(?:[\w.@-]+\/)+[\w.@-]+\.[\w-]+(?:#[\w.-]+)?$/u;
 const EXPLICIT_PATH = /^(?:\{baseDir\}|\.\.?)\/(?:[\w.@-]+\/)*[\w.@-]+(?:#[\w.-]+)?$/u;
+// Output destinations and working-directory defaults describe files the reader may create.
+const OUTPUT_OR_DEFAULT_LINE =
+  /^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:(?:generate|write|save|create)\s+(?:the |an? )?(?:file|output)\s+(?:at|to|as)\b|(?:config(?:uration)?\s+)?default\s*:)/iu;
 const OTHER_ROOT_QUALIFIER =
   /\b(?:that|another)\s+(?:directory|checkout|repository|skill)['’]s\s*$/iu;
 
 export function findMarkdownFileReferences(source: string): MarkdownFileReference[] {
   const body = extractMarkdownBody(source);
-  const lineOffset = source.split(/\r\n?|\n/u).length - body.split("\n").length;
+  const bodyLines = body.split("\n");
+  const lineOffset = source.split(/\r\n?|\n/u).length - bodyLines.length;
   const references: MarkdownFileReference[] = [];
 
   function addPath(target: string, line: number, precedingText: string, followingText = ""): void {
     if (
       (EXPLICIT_PATH.test(target) || NAMED_PATH.test(target)) &&
+      !(
+        target.startsWith("./") &&
+        OUTPUT_OR_DEFAULT_LINE.test(bodyLines[line - lineOffset - 1] ?? "")
+      ) &&
       (target.startsWith("{baseDir}/") || !OTHER_ROOT_QUALIFIER.test(precedingText))
     ) {
       const owner =

@@ -51,9 +51,9 @@ function isMissingReference(
   const local = path.resolve(base, name);
   const boundaries = owner ? [owner] : [dir, path.dirname(dir), collection, ...projectRoots];
   const candidates = new Set([local]);
-  if (ref.kind === "path" && !anchored && !owner) {
+  if (ref.kind === "path" && !anchored && !owner && (!name.startsWith("./") || ref.checkout)) {
     const relative = name.replace(/^\.\//u, "");
-    if ((!name.startsWith("./") || ref.checkout) && SOURCE_PATH.test(relative)) {
+    if (SOURCE_PATH.test(relative)) {
       for (const root of projectRoots) {
         candidates.add(path.resolve(root, relative));
       }
@@ -63,8 +63,7 @@ function isMissingReference(
       if (
         slash < 0 ||
         !isInScope(resourceDir, [dir]) ||
-        (!/^\.\/(?:references|scripts|assets)\//u.test(name) &&
-          !fs.statSync(resourceDir, { throwIfNoEntry: false })?.isDirectory())
+        !fs.statSync(resourceDir, { throwIfNoEntry: false })?.isDirectory()
       ) {
         return false;
       }
@@ -102,14 +101,6 @@ export async function lintAgentSkills(agentId?: string, directory?: string) {
         cwd: project,
       }).map(resolvePathViaExistingAncestorSync),
     ]);
-    // An installed contributor skill can identify the project checkout even when lint runs
-    // from a detached task directory and the agent's Workshop lives elsewhere.
-    for (const root of new Set(catalog.map(({ dir }) => path.dirname(dir)))) {
-      for (const packageRoot of resolveOpenClawPackageRootsSync({ cwd: root })) {
-        projectRoots.add(resolvePathViaExistingAncestorSync(packageRoot));
-      }
-    }
-
     const findings: Finding[] = [];
     for (const { skill, dir } of catalog) {
       const file = skill.filePath;
@@ -137,7 +128,12 @@ export async function lintAgentSkills(agentId?: string, directory?: string) {
       } finally {
         fs.closeSync(opened.fd);
       }
-      const roots = new Set(projectRoots);
+      const roots = new Set([
+        ...projectRoots,
+        ...resolveOpenClawPackageRootsSync({ cwd: path.dirname(dir) }).map(
+          resolvePathViaExistingAncestorSync,
+        ),
+      ]);
       const sourceRoot = findGitRoot(dir);
       if (sourceRoot) {
         roots.add(sourceRoot);

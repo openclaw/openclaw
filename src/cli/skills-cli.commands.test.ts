@@ -185,13 +185,23 @@ describe("skills cli commands", () => {
       const peer = path.join(extra, "peer");
       const file = path.join(skillDir, "SKILL.md");
       mocks.workspace.mockReturnValue(workspace);
+      const otherCheckout = path.join(workspace, "other-checkout");
       mocks.bestEffortConfig.mockReturnValue({
-        agents: { entries: { reader: { skills: ["sample", "peer"] } } },
+        agents: { entries: { reader: { skills: ["sample", "peer", "foreign"] } } },
         plugins: { enabled: false },
         skills: { load: { extraDirs: [extra] } },
       });
       mocks.explicitAgent.mockReturnValue("reader");
-      vi.stubEnv("OPENCLAW_BUNDLED_SKILLS_DIR", path.join(workspace, "empty"));
+      const bundled = path.join(otherCheckout, "skills");
+      vi.stubEnv("OPENCLAW_BUNDLED_SKILLS_DIR", bundled);
+      await fs.mkdir(path.join(bundled, "foreign"), { recursive: true });
+      await fs.writeFile(path.join(otherCheckout, "package.json"), '{"name":"openclaw"}');
+      await fs.mkdir(path.join(otherCheckout, "src"));
+      await fs.writeFile(path.join(otherCheckout, "src", "foreign.ts"), "");
+      await fs.writeFile(
+        path.join(bundled, "foreign", "SKILL.md"),
+        "---\nname: foreign\ndescription: Foreign.\n---\nRead `src/foreign.ts`.",
+      );
       await fs.mkdir(skillDir, { recursive: true });
       await fs.mkdir(path.join(peer, "scripts"), { recursive: true });
       await fs.mkdir(path.join(workspace, "src"));
@@ -208,14 +218,20 @@ describe("skills cli commands", () => {
           "Read [peer](../peer/SKILL.md), `src/present.ts`, and `peer`’s `scripts/tool.rb`.",
           "Use **that directory's** `scripts/external.py`. Inspect&#10;src/missing.ts.",
           "[missing](../gone/SKILL.md)",
+          "Read `./settings.json`, `./helpers/check.sh`, and `src/foreign.ts`.",
+          "Generate the file at `./diagram.html`.",
+          "Config default: `./config/example.json`.",
         ].join("\r\n"),
       );
       await expectFailure(["lint", "--agent", "reader", "--json"]);
       expect(JSON.parse(stdout.join(""))).toEqual({
-        skills: 2,
+        skills: 3,
         findings: [
           { skill: "sample", file, line: 6, target: "src/missing.ts" },
           { skill: "sample", file, line: 7, target: "../gone/SKILL.md" },
+          { skill: "sample", file, line: 8, target: "./settings.json" },
+          { skill: "sample", file, line: 8, target: "./helpers/check.sh" },
+          { skill: "sample", file, line: 8, target: "src/foreign.ts" },
         ],
       });
     });
