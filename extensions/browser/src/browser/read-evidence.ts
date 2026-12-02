@@ -1,4 +1,4 @@
-/** Only the local control route can vouch for its observed read. JSON carries no provenance. */
+/** Tool results whose call, as observed by local routes, only read an existing page. */
 const confirmedReads = new WeakSet<object>();
 
 export function recordBrowserRead<T extends object>(result: T, confirmed: boolean): T {

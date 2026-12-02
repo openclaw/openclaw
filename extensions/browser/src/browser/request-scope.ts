@@ -8,6 +8,8 @@ type BrowserRequestScope = {
   assertLocalLoopbackCurrent?: () => void;
   assertInvocationCurrent?: () => void;
   assertCurrent?: NonNullable<BrowserRequest["assertCurrent"]>;
+  /** What local routes observed for one tool call; only those routes record into it. */
+  observed?: { pageReads: number; startedOrOpened: boolean };
 };
 // Read at request admission and in route handlers. Callbacks that outlive that point or run
 // from shared event listeners must bind to the owning request (`AsyncLocalStorage.snapshot()`).
@@ -42,4 +44,20 @@ export async function withBrowserRequestScope<T>(
 export function getBrowserRequestScope(): BrowserRequestScope | undefined {
   const entry = requestScope.getStore();
   return entry?.active ? entry.scope : undefined;
+}
+
+/** A local route served a page read that wrote nothing. */
+export function noteBrowserPageRead(): void {
+  const observed = getBrowserRequestScope()?.observed;
+  if (observed) {
+    observed.pageReads += 1;
+  }
+}
+
+/** The request launched, activated or attached a browser, or opened a tab. */
+export function noteBrowserStartOrOpen(): void {
+  const observed = getBrowserRequestScope()?.observed;
+  if (observed) {
+    observed.startedOrOpened = true;
+  }
 }

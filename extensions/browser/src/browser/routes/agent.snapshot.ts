@@ -29,6 +29,7 @@ import {
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
 import { getLoadedPwAiModule, getPwAiModule } from "../pw-ai-module.js";
 import { finalizeRoleSnapshot } from "../pw-role-snapshot.js";
+import { noteBrowserPageRead } from "../request-scope.js";
 import { scaleAnnotations } from "../screenshot-annotate.js";
 import {
   DEFAULT_BROWSER_SCREENSHOT_MAX_BYTES,
@@ -45,7 +46,6 @@ import {
 } from "../snapshot-delta-cache.js";
 import { appendSnapshotUrls } from "../snapshot-urls.js";
 import { normalizeBrowserTimerDelayMs } from "../timer-delay.js";
-import { snapshotResponder, watchBrowserStarts } from "./agent.read-report.js";
 import {
   browserNavigationPolicyForProfile,
   handleRouteError,
@@ -386,8 +386,6 @@ export function registerBrowserAgentSnapshotRoutes(
       return jsonError(res, 400, EXISTING_SESSION_LIMITS.snapshot.snapshotSelector);
     }
 
-    // Watched across the whole operation, which can restart the browser and run again.
-    const startedNothing = watchBrowserStarts(ctx, profileCtx.profile.name);
     try {
       await runProfileRouteOperation({
         profileCtx,
@@ -408,10 +406,19 @@ export function registerBrowserAgentSnapshotRoutes(
           }
           await req.assertCurrent?.(profileCtx.profile);
           await snapshotTarget.assertTabNotCrashed(ctx, profileCtx.profile.name, tab, signal);
-          // Labels write an image.
-          const head = { format: plan.format, targetId: tab.targetId, url: tab.url };
-          const onlyRead = () => !plan.labels && !usesChromeMcp && startedNothing();
-          const jsonSnapshot = snapshotResponder(res, head, onlyRead);
+          const jsonSnapshot = (snapshot: Record<string, unknown>) => {
+            // Labels write an image.
+            if (!plan.labels && !usesChromeMcp) {
+              noteBrowserPageRead();
+            }
+            res.json({
+              ok: true,
+              format: plan.format,
+              targetId: tab.targetId,
+              url: tab.url,
+              ...snapshot,
+            });
+          };
           const snapshotOptions = {
             interactive: plan.interactive,
             compact: plan.compact,

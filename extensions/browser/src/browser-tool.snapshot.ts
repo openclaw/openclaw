@@ -1,3 +1,8 @@
+/**
+ * Owns the model-facing snapshot result shape (untrusted-content wrapping,
+ * caps, dialog states) and attaches fresh page state to actions that changed
+ * the page document so the model does not need a follow-up snapshot call.
+ */
 import type { AgentToolResult } from "openclaw/plugin-sdk/agent-core";
 import { imageResultFromFile } from "openclaw/plugin-sdk/channel-actions";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -26,12 +31,6 @@ import {
   DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS,
 } from "./browser/constants.js";
 import { finalizeRoleSnapshot, findRoleSnapshotLineRef } from "./browser/pw-role-snapshot.js";
-/**
- * Owns the model-facing snapshot result shape (untrusted-content wrapping,
- * caps, dialog states) and attaches fresh page state to actions that changed
- * the page document so the model does not need a follow-up snapshot call.
- */
-import { isConfirmedBrowserRead, recordBrowserRead } from "./browser/read-evidence.js";
 import { neutralizeMediaDirectives } from "./browser/vision.js";
 
 const BROWSER_EXTERNAL_JSON_TRUNCATION_MARKERS = {
@@ -275,13 +274,6 @@ export async function executeSnapshotAction(params: {
     snapshot = await readSnapshot({ ...snapshotQuery, refs: "role" });
   }
   await params.onTabActivity?.(readStringValue(snapshot.targetId) ?? targetId);
-  // A dashboard, a preceding action, or a refused first request may already have changed state.
-  const confirmedRead =
-    target === undefined &&
-    input.action === "snapshot" &&
-    !input.dashboard &&
-    !refsFallback &&
-    isConfirmedBrowserRead(snapshot);
   const identity = { format: snapshot.format, targetId: snapshot.targetId, url: snapshot.url };
   const dialogState = {
     ...(snapshot.blockedByDialog ? { blockedByDialog: true } : {}),
@@ -321,7 +313,7 @@ export async function executeSnapshotAction(params: {
         imageSanitization: resolveRuntimeImageSanitization(getConfig),
       });
     }
-    return recordBrowserRead(textResult(text, resultDetails), confirmedRead);
+    return textResult(text, resultDetails);
   };
   const query = normalizeOptionalString(input.query);
   if (query && !snapshot.blockedByDialog) {
@@ -393,22 +385,17 @@ export async function executeSnapshotAction(params: {
       externalContent,
     });
   }
-  // A remote peer can include arbitrary fields. Keep its claimed read status out of the tool output.
-  const { onlyRead: _untrusted, ...visibleSnapshot } = asRecord(snapshot);
   const wrapped = wrapBrowserExternalJson({
     kind: "snapshot",
-    payload: snapshot.format === "ai" ? { ...identity, ...dialogState } : visibleSnapshot,
+    payload: snapshot.format === "ai" ? { ...identity, ...dialogState } : snapshot,
   });
-  return recordBrowserRead(
-    textResult(wrapped.wrappedText, {
-      ...wrapped.safeDetails,
-      ...identity,
-      ...(snapshot.format === "ai"
-        ? dialogState
-        : { nodeCount: snapshot.nodes.length, ...dialogState, externalContent }),
-    }),
-    confirmedRead,
-  );
+  return textResult(wrapped.wrappedText, {
+    ...wrapped.safeDetails,
+    ...identity,
+    ...(snapshot.format === "ai"
+      ? dialogState
+      : { nodeCount: snapshot.nodes.length, ...dialogState, externalContent }),
+  });
 }
 
 /**

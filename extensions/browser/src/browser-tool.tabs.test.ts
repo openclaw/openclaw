@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { isConfirmedBrowserRead, recordBrowserRead } from "./browser/read-evidence.js";
+import { isConfirmedBrowserRead } from "./browser/read-evidence.js";
+import { noteBrowserPageRead, noteBrowserStartOrOpen } from "./browser/request-scope.js";
 
 const browserClientMocks = vi.hoisted(() => ({
   browserSnapshot: vi.fn(),
@@ -116,52 +117,37 @@ describe("browser tool read receipts", () => {
   const page = { ok: true, targetId: "TAB", url: "https://example.com" };
 
   it.each([
-    { input: { action: "snapshot" }, onlyRead: true, expected: true },
-    { input: { action: "snapshot" }, onlyRead: undefined, expected: false },
-    { input: { action: "text" }, onlyRead: true, expected: true },
-    { input: { action: "text" }, onlyRead: undefined, expected: false },
+    { input: { action: "snapshot" }, read: true, starts: false, expected: true },
+    { input: { action: "snapshot" }, read: false, starts: false, expected: false },
+    // A refused first request or the read itself may launch the browser or open a tab.
+    { input: { action: "snapshot" }, read: true, starts: true, expected: false },
+    { input: { action: "text" }, read: true, starts: false, expected: true },
     // Navigation reads the new page afterwards; that read must not vouch for the action.
-    { input: { action: "navigate", url: "https://example.com" }, onlyRead: true, expected: false },
-  ])("returns read evidence for $input.action ($onlyRead): $expected", async (scenario) => {
-    browserClientMocks.browserSnapshot.mockResolvedValue(
-      recordBrowserRead(
-        {
-          ...page,
-          format: "ai",
-          snapshot: "- heading",
-          onlyRead: true,
-        },
-        scenario.onlyRead === true,
-      ),
-    );
-    browserActionMocks.browserPageText.mockResolvedValue(
-      recordBrowserRead(
-        {
-          ...page,
-          text: "Hello",
-          truncated: false,
-          onlyRead: true,
-        },
-        scenario.onlyRead === true,
-      ),
-    );
+    {
+      input: { action: "navigate", url: "https://example.com" },
+      read: true,
+      starts: false,
+      expected: false,
+    },
+  ])("confirms $input.action (read=$read, starts=$starts): $expected", async (scenario) => {
+    const observe = () => {
+      if (scenario.starts) {
+        noteBrowserStartOrOpen();
+      }
+      if (scenario.read) {
+        noteBrowserPageRead();
+      }
+    };
+    browserClientMocks.browserSnapshot.mockImplementation(async () => {
+      observe();
+      return { ...page, format: "ai", snapshot: "- heading" };
+    });
+    browserActionMocks.browserPageText.mockImplementation(async () => {
+      observe();
+      return { ...page, text: "Hello", truncated: false };
+    });
     browserActionMocks.browserNavigate.mockResolvedValue(page);
     const result = await createBrowserTool().execute("call-1", scenario.input);
     expect(isConfirmedBrowserRead(result)).toBe(scenario.expected);
-    expect(result.details).not.toHaveProperty("onlyRead");
-  });
-
-  it("issues no receipt after a refs retry and keeps the flag from the model", async () => {
-    const aria = { ...page, format: "aria", nodes: [], onlyRead: true };
-    browserClientMocks.browserSnapshot
-      .mockRejectedValueOnce(new Error("refs=aria does not support selector snapshots yet"))
-      .mockResolvedValueOnce(recordBrowserRead({ ...aria }, true));
-    const tool = createBrowserTool();
-
-    const retried = await tool.execute("call-1", { action: "snapshot", refs: "aria" });
-
-    expect(isConfirmedBrowserRead(retried)).toBe(false);
-    expect(retried.details).not.toHaveProperty("onlyRead");
-    expect(firstResultText(retried)).not.toContain("onlyRead");
   });
 });

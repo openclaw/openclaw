@@ -50,7 +50,7 @@ import {
 } from "./browser/client.js";
 import { resolveBrowserConfig, resolveProfile } from "./browser/config.js";
 import { getBrowserProfileCapabilities } from "./browser/profile-capabilities.js";
-import { isConfirmedBrowserRead, recordBrowserRead } from "./browser/read-evidence.js";
+import { recordBrowserRead } from "./browser/read-evidence.js";
 import { withBrowserRequestScope } from "./browser/request-scope.js";
 import {
   touchSessionBrowserTab,
@@ -664,12 +664,14 @@ export function createBrowserTool(
           },
         });
       const dashboardTarget = browserDashboard;
+      const observed = { pageReads: 0, startedOrOpened: false };
       let result: AgentToolResult<unknown>;
       try {
         result = await withBrowserRequestScope(
           {
             allowLocalLoopback: opts?.allowLocalLoopback === true && !baseUrl && !proxyRequest,
             assertLocalLoopbackCurrent,
+            observed,
             ...(assertInvocationCurrent
               ? {
                   assertInvocationCurrent,
@@ -703,7 +705,6 @@ export function createBrowserTool(
       } catch (error) {
         return userHasControlResult(error);
       }
-      const confirmedRead = isConfirmedBrowserRead(result);
       if (!baseUrl && !proxyRequest) {
         // Host-local routes share operator-control state with the Browser panel.
         result = await withOperatorControlNote(result, profile ?? resolvedBrowser.defaultProfile);
@@ -728,7 +729,15 @@ export function createBrowserTool(
       ].includes(action)
         ? withBrowserTabDetails(result, tabIdentity)
         : result;
-      return recordBrowserRead(output, confirmedRead);
+      // Snapshot and text request only page reads; a remote server reports nothing here.
+      return recordBrowserRead(
+        output,
+        (action === "snapshot" || action === "text") &&
+          !baseUrl &&
+          !proxyRequest &&
+          observed.pageReads > 0 &&
+          !observed.startedOrOpened,
+      );
     },
   };
 }

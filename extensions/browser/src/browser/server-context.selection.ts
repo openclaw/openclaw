@@ -9,13 +9,14 @@ import type { ResolvedBrowserProfile } from "./config.js";
 import { BrowserError, BrowserTabNotFoundError } from "./errors.js";
 import { getBrowserProfileCapabilities } from "./profile-capabilities.js";
 import { getPwAiModule } from "./pw-ai-module.js";
+import { noteBrowserStartOrOpen } from "./request-scope.js";
 import {
   CLOSE_TAB_VERIFY_POLL_MS,
   CLOSE_TAB_VERIFY_WINDOW_MS,
   OPEN_TAB_DISCOVERY_POLL_MS,
   OPEN_TAB_DISCOVERY_WINDOW_MS,
 } from "./server-context.constants.js";
-import { getProfileLifecycle, noteBrowserStartOrOpen } from "./server-context.lifecycle.js";
+import { getProfileLifecycle } from "./server-context.lifecycle.js";
 import type {
   BrowserTab,
   BrowserOperationOptions,
@@ -102,7 +103,7 @@ export function createProfileSelectionOps({
         return;
       }
       if (!openedTab && sawSuccessfulList && lastNonEmptyTabs.length === 0 && tabs.length === 0) {
-        noteBrowserStartOrOpen(runtime);
+        noteBrowserStartOrOpen();
         openedTab = await openTab("about:blank", options);
       }
     };
