@@ -82,6 +82,36 @@ function newInputText(all: Item[], failedInput?: Item[]): string[] {
   return all.slice(start).map((item) => strings(item).join("\n"));
 }
 
+function deliveredLeafAnswers(input: string[], leaves: SpawnReceipt[]): string[] {
+  const text = input.join("\n");
+  const pendingRows = input.flatMap((message) => {
+    // Responses carries the runtime's conversation-data fragment as a JSON string.
+    const snapshot = message
+      .split("\n")
+      .find((line) => line.startsWith('"') && line.includes("## Child results awaiting delivery"));
+    const data: unknown = snapshot ? JSON.parse(snapshot) : message;
+    const section =
+      typeof data === "string" ? data.split("## Child results awaiting delivery\n")[1] : undefined;
+    return section?.split("\n\n", 1)[0]?.split("\n") ?? [];
+  });
+  return LEAF_ANSWERS.flatMap((answer, index) => {
+    const copies = text.split(answer).length - 1;
+    // Other turns can see the retained result before its settle wake. A second
+    // copy alongside the delivery, or a repeated delivery, must still count.
+    if (
+      copies === 1 &&
+      pendingRows.some(
+        (row) =>
+          row.startsWith(`- run_json="${leaves[index]?.runId}";`) &&
+          row.includes(` result_json="${answer}";`),
+      )
+    ) {
+      return [];
+    }
+    return Array<string>(copies).fill(answer);
+  });
+}
+
 async function startModel(markerPath: string, ending: Revocation) {
   const runnerSpawned = createDeferred<SpawnReceipt>();
   const leafSpawned = createDeferred<SpawnReceipt[]>();
@@ -128,9 +158,7 @@ async function startModel(markerPath: string, ending: Revocation) {
     }
     if (raw.includes(RUNNER)) {
       const added = newInputText(input, failedRunnerInput);
-      const answers = added.flatMap((text) =>
-        LEAF_ANSWERS.filter((answer) => text.includes(answer)),
-      );
+      const answers = deliveredLeafAnswers(added, leaves);
       receivedAnswers.push(...answers);
       if (control.turnoverAnswers?.every((answer) => answers.includes(answer))) {
         turnoverWakes += 1;
