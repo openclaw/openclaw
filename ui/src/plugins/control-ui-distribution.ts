@@ -10,5 +10,6 @@ export type ControlUiPluginDistribution = Pick<
 };
 
 // The production Vite adapter replaces this module with its emitted asset inventory.
-// A standalone UI without packaged plugin artifacts keeps the Gateway delivery route.
-export const controlUiPluginDistributions: readonly ControlUiPluginDistribution[] = [];
+// A standalone UI without packaged plugin artifacts keeps host-injected distributions
+// and the Gateway delivery route.
+export const controlUiPluginDistributions: ControlUiPluginDistribution[] = [];

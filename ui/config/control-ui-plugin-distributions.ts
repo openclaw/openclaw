@@ -202,8 +202,15 @@ export function controlUiPluginDistributionsPlugin(repoRoot: string, inputs: Set
           );
         }
       }
+      const hostedPluginsModule = path.join(
+        repoRoot,
+        "ui/src/plugins/control-ui-hosted-plugins.ts",
+      );
+      const hasHostedPlugins = fs.existsSync(hostedPluginsModule);
       source = `export const controlUiPluginDistributions = [${modules.join(",")}];`;
-      settingsSource = `export const controlUiSettingsDistributions = [${settingsModules.join(",")}];`;
+      settingsSource = hasHostedPlugins
+        ? `import { mergeHostedSettingsDistributions } from "./control-ui-hosted-plugins.ts";\nexport const controlUiSettingsDistributions = mergeHostedSettingsDistributions([${settingsModules.join(",")}]);`
+        : `export const controlUiSettingsDistributions = [${settingsModules.join(",")}];`;
     },
     transform: {
       filter: { id: /\/ui\/src\/plugins\/control-ui-(?:settings-)?distribution\.ts(?:\?.*)?$/ },

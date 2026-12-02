@@ -275,6 +275,9 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
             })
           : null,
       ]);
+      if (catalog.plugins.length && document.documentElement.dataset.openclawHostedPlugins) {
+        (await this.loadLoader()).hydrateHostedPlugins();
+      }
       if (!current()) {
         return;
       }
@@ -394,6 +397,10 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     }, CONTROL_UI_PLUGIN_AUTH_GRANT_TTL_MS / 2);
   }
 
+  private loadLoader() {
+    return import("./control-ui-loader.ts");
+  }
+
   private async activate(
     descriptor: PluginControlUiModule,
     client: GatewayBrowserClient,
@@ -422,7 +429,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     try {
       const styles: HTMLLinkElement[] = [];
       const initialize = async (): Promise<ControlUiPluginOwner | undefined> => {
-        const { initializeControlUiPlugin } = await import("./control-ui-loader.ts");
+        const { initializeControlUiPlugin } = await this.loadLoader();
         return initializeControlUiPlugin(this.getContext, this, owner, styles, () =>
           this.disposeOwner(owner),
         );
