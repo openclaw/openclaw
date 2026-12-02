@@ -429,6 +429,88 @@ async function readQaSessionTranscriptEvents(
   return { normalizedSessionKey, events, selectedEvents, sessionId };
 }
 
+function describeNativeCheckpointWait(
+  events: unknown[],
+  needle: string,
+  checkpoint: number,
+  resumeCursor?: number,
+) {
+  const user = (event: unknown) => readSessionTranscriptEventMessage(event)?.role === "user";
+  const start = checkpoint === 1 ? events.findIndex(user) : (resumeCursor ?? 0) - 1;
+  if (start < 0 || !user(events[start])) {
+    return "unknown";
+  }
+  const turn = events.slice(start + 1);
+  const end = turn.findIndex((event) => {
+    const message = readSessionTranscriptEventMessage(event);
+    return (
+      user(event) ||
+      (isRecord(event) && event.type === "compaction") ||
+      (message?.role === "assistant" &&
+        (message.stopReason === "aborted" ||
+          message.stopReason === "error" ||
+          (isRecord(message.__openclaw) && message.__openclaw.runTerminal === true)))
+    );
+  });
+  const terminal = readSessionTranscriptEventMessage(turn[end]);
+  const activity = projectQaToolActivity(end < 0 ? turn : turn.slice(0, end + 1), {
+    traceNativeWait: true,
+  });
+  const execs = activity.filter(
+    (call) =>
+      call.kind === "code-mode-control" && readQaCodeModeSource(call.input)?.includes(needle),
+  );
+  if (execs.some((call) => call.nativeWait === "matched")) {
+    return "matched";
+  }
+  if (execs.some((call) => call.nativeWait === "unconfirmed")) {
+    return "unconfirmed";
+  }
+  // A missing mirror row is not proof that the native handler never ran.
+  return terminal?.role === "assistant" &&
+    terminal.stopReason === "stop" &&
+    isRecord(terminal.__openclaw) &&
+    terminal.__openclaw.runTerminal === true &&
+    !terminal.__openclaw.settlementWarning &&
+    (execs.length > 0 || activity.some((call) => call.toolName === "qa_restart_wait")) &&
+    !activity.some((call) => call.toolName === "wait" && call.kind !== "code-mode-control")
+    ? "not-recorded"
+    : "unknown";
+}
+
+async function waitForRestartCheckpoint(
+  env: QaSuiteRuntimeEnv,
+  sessionKey: string,
+  checkpoint: 1 | 2 | 3,
+  probeText: string,
+  resumeCursor?: number,
+) {
+  const needle = `CHECKPOINT-${checkpoint}`;
+  try {
+    return await env.transport.waitForCondition(
+      () =>
+        readSessionTranscriptSummary(env, sessionKey, {
+          probeText,
+          pendingCodeModeExecNeedle: needle,
+        })
+          .then((summary) => (summary.hasPendingCodeModeWait ? summary : undefined))
+          .catch(() => undefined),
+      resolveQaLiveTurnTimeoutMs(env, 180_000),
+      50,
+    );
+  } catch (error) {
+    if (error instanceof Error) {
+      const trace = await readQaSessionTranscriptEvents(env, sessionKey)
+        .then(({ events }) =>
+          describeNativeCheckpointWait(events, needle, checkpoint, resumeCursor),
+        )
+        .catch(() => "unknown");
+      error.message += `; checkpoint=${checkpoint} nativeWait=${trace}`;
+    }
+    throw error;
+  }
+}
+
 async function readSessionToolActivity(
   env: Parameters<typeof readRawQaSessionStore>[0],
   sessionKey: string,
@@ -507,4 +589,5 @@ export {
   readSkillStatus,
   seedQaSessionEntries,
   seedQaSessionTranscript,
+  waitForRestartCheckpoint,
 };
