@@ -14,6 +14,7 @@ import {
 } from "./sqlite-readonly-worker-context.js";
 import type {
   SqliteAuthProfileReadOptions,
+  SqliteBackupEngineReadOptions,
   SqliteReadOnlyOperationOptions,
   SqliteReadOnlyWorkerValue,
 } from "./sqlite-readonly-worker-protocol.js";
@@ -27,7 +28,12 @@ import { trackWorkerRequest } from "./worker-request-diagnostics.js";
 
 const log = createSubsystemLogger("state/sqlite");
 
-function trackSqliteRead(options: SqliteAuthProfileReadOptions | SqliteReadOnlyOperationOptions) {
+type PooledSqliteReadOptions =
+  | SqliteAuthProfileReadOptions
+  | SqliteReadOnlyOperationOptions
+  | SqliteBackupEngineReadOptions;
+
+function trackSqliteRead(options: PooledSqliteReadOptions) {
   return trackWorkerRequest(
     "sqlite_read",
     classifyWorkerRequest(options.mode === "operation" ? options.command.type : options.mode),
@@ -103,7 +109,7 @@ export function createSqliteReadOnlyWorkerPool(
   }
 
   async function selectScopedReadWorker(
-    options: SqliteAuthProfileReadOptions | SqliteReadOnlyOperationOptions,
+    options: PooledSqliteReadOptions,
     launch: SqliteReadOnlyWorkerLaunch,
   ): Promise<(typeof scopedReadWorkers)[number]> {
     assertBrokerOpen(launch);
@@ -246,7 +252,7 @@ export function createSqliteReadOnlyWorkerPool(
 
   const run = async function runSqliteScopedReadWorker(
     pathname: string,
-    options: SqliteAuthProfileReadOptions | SqliteReadOnlyOperationOptions,
+    options: PooledSqliteReadOptions,
     launch: SqliteReadOnlyWorkerLaunch,
     observation = trackSqliteRead(options),
   ): Promise<SqliteReadOnlyWorkerValue> {
