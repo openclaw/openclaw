@@ -1,5 +1,6 @@
 import { ok } from "@openclaw/normalization-core/result";
 import { isMediaUnderstandingSkipError } from "../../packages/media-understanding-common/src/errors.js";
+import { normalizeDecisionReason } from "../../packages/media-understanding-common/src/format.js";
 import type {
   MediaAttachment,
   MediaAttachmentDisposition,
@@ -11,6 +12,7 @@ import { isProviderAuthError } from "../agents/model-auth-runtime-shared.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
 import { logVerbose, shouldLogVerbose } from "../globals.js";
+import { logWarn } from "../logger.js";
 import {
   failedAttachmentDisposition,
   readAudioApiKeyFailure,
@@ -18,6 +20,35 @@ import {
 import { assertMediaExecutionCurrent } from "./provider-execution.js";
 import type { ResolvedMediaModelEntry } from "./resolve.js";
 import { buildModelDecision, runCliEntry, runProviderEntry } from "./runner.entries.js";
+
+function describeModelDecision(decision: MediaUnderstandingModelDecision): string {
+  const provider = decision.provider?.trim() || decision.type;
+  const model = decision.model?.trim();
+  return model && model !== provider ? `${provider}/${model}` : provider;
+}
+
+/** A later entry that succeeds hides earlier failures from the default log, so name them at warn. */
+function warnEarlierFailures(
+  capability: string,
+  chosen: MediaUnderstandingModelDecision,
+  attempts: MediaUnderstandingModelDecision[],
+): void {
+  const failures = attempts.filter((attempt) => attempt.outcome === "failed");
+  if (failures.length === 0) {
+    return;
+  }
+  const failed = failures
+    .map((attempt) => {
+      const reason = normalizeDecisionReason(attempt.reason);
+      return reason
+        ? `${describeModelDecision(attempt)} (${reason})`
+        : describeModelDecision(attempt);
+    })
+    .join("; ");
+  logWarn(
+    `media-understanding: ${capability} used ${describeModelDecision(chosen)} after earlier entries failed: ${failed}`,
+  );
+}
 
 export async function runAttachmentEntries(
   params: Omit<
@@ -95,6 +126,7 @@ export async function runAttachmentEntries(
         if (result.observedBackend) {
           decision.observedBackend = result.observedBackend;
         }
+        warnEarlierFailures(capability, decision, attempts);
         attempts.push(decision);
         return { output: result, attempts, processing };
       }

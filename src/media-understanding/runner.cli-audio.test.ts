@@ -173,6 +173,11 @@ it.each([
     );
     if (fallback) {
       expect(result.outputs[0]?.text).toBe("cli transcript");
+      expect(logWarn).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(
+          new RegExp(`audio used working-transcribe after earlier entries failed: .*${reason}`),
+        ),
+      );
       expectExec("working-transcribe", [expect.any(String)], expect.any(Object));
     } else {
       expect(result.outputs).toEqual([]);
