@@ -423,7 +423,7 @@ async function runPreparedCliAgentOwned(
       diagnosticLifecycle || promptImages || !turnSideEffectsDisabled
         ? {
             promptImages,
-            ...(turnSideEffectsDisabled ? {} : { onNativeReply: nativeReplies.add }),
+            ...(turnSideEffectsDisabled ? {} : nativeReplies.callbacks),
             ...(diagnosticLifecycle
               ? {
                   onPhase: diagnosticLifecycle.setPhase,

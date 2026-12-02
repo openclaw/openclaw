@@ -69,7 +69,6 @@ import {
   hasRenderableNormalizedMessage,
   insertionIndexesForBounds,
   type ChatProjection,
-  createChatSearchMatcher,
   rawMessageTimestamp,
   insertChatItemsByTimestamp,
   sanitizeStreamText,
@@ -147,26 +146,23 @@ export function buildChatItems(
   if (facts) {
     facts.history = history;
   }
-  const searchFiltering = props.searchOpen === true && Boolean(props.searchQuery?.trim());
-  const matchSource = createChatSearchMatcher(
-    searchFiltering ? (props.searchQuery ?? "") : "",
-    props.messageRecovery,
-    props.skillCommands,
+  const matchSource = props.searchOpen ? props.searchQuery?.matches : undefined;
+  const searchFiltering = Boolean(matchSource);
+  const onSearchExpiry =
     facts &&
-      ((expiresAt) => {
-        facts.searchExpiresAt = Math.min(facts.searchExpiresAt ?? Infinity, expiresAt);
-      }),
-  );
+    ((expiresAt: number) => {
+      facts.searchExpiresAt = Math.min(facts.searchExpiresAt ?? Infinity, expiresAt);
+    });
   // Canvas lookahead and row filtering share one result per source in this build.
   // Derived inline/canvas messages have their own identity and search text.
   const searchMatches = searchFiltering ? new Map<unknown, boolean>() : undefined;
   const matchesSearch = (message: unknown) => {
-    if (!searchMatches) {
+    if (!searchMatches || !matchSource) {
       return true;
     }
     let matches = searchMatches.get(message);
     if (matches === undefined) {
-      matches = matchSource(message);
+      matches = matchSource(message, props.messageRecovery, props.skillCommands, onSearchExpiry);
       searchMatches.set(message, matches);
     }
     return matches;

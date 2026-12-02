@@ -165,7 +165,11 @@ describe("prepareCliPromptImagePayload prompt references", () => {
           { path: "/tmp/inline.png", contentType: "image/png" },
         ],
       }),
-    ).rejects.toThrow("failed to hydrate 1 structured image attachment");
+    ).rejects.toThrow(
+      new Error(
+        "failed to hydrate 1 structured image attachment(s) for CLI input (invalid image payload)",
+      ),
+    );
   });
 });
 

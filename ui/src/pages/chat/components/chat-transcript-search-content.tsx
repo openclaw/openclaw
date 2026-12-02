@@ -4,6 +4,7 @@ import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-sessio
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { watchChatSearchHighlight } from "./chat-search-highlight.ts";
 import "../../../components/tooltip.ts";
+import { compileTranscriptSearch } from "../chat-transcript-query.ts";
 import type { TranscriptSearchProps } from "./chat-transcript-search.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
@@ -73,7 +74,9 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
           aria-label={t("chat.thread.search")}
           value={props.query}
           ref={(element) => props.search.focusInput(element)}
-          onInput={(event) => props.search.setQuery(event.currentTarget.value)}
+          onInput={(event) =>
+            props.search.setQuery(compileTranscriptSearch(event.currentTarget.value))
+          }
         />
         <openclaw-tooltip prop:content={t("chat.thread.closeSearch")}>
           <button

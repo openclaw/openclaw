@@ -167,9 +167,7 @@ it("prepares and rerenders captured rows without hydrating summarized history on
         (await prepareCompactionReplay(branch, replayOptions)).beforeHookMetrics,
       );
       expect(hydrationFrames).toBe(0);
-      const expectedMessages = convertToLlm(
-        sanitizeCompactionMessages(summary.reconciliationMessages),
-      );
+      const expectedMessages = convertToLlm(sanitizeCompactionMessages(summary.oracleMessages));
       for (const maxChars of [4000, 8000, 16_000]) {
         const rendered = await readPreparedSessionCompactionInWorker(target, {
           kind: "render",

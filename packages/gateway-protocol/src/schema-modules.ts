@@ -70,6 +70,7 @@ export * from "./schema/portals.js";
 export * from "./schema/progress-card.js";
 export * from "./schema/projects.js";
 export * from "./schema/wizard.js";
+export * from "./schema/mcp-auth-status.js";
 export * from "./schema/worker-admission.js";
 export * from "./schema/worker-inference.js";
 export * from "./schema/worktrees.js";
