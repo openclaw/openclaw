@@ -518,6 +518,7 @@ export function retireRelayAgentRuns(session: RelaySession, reason?: string): vo
           runId,
           expectedEntry: source,
           stopReason: reason,
+          diagnosticReason: "talk",
         });
       }
     }

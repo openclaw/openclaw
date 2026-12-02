@@ -1,4 +1,5 @@
-import type { ToolResultMessage } from "@openclaw/llm-core";
+import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
+import type { AssistantMessage, ToolResultMessage } from "@openclaw/llm-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   attachInternalToolResultContentSource,
@@ -6,7 +7,7 @@ import {
   isKnownCleanToolResult,
   type ObservedToolResultContentSource,
 } from "./internal-hooks.js";
-import type { AgentMessage } from "./types.js";
+import type { AgentLoopConfig, AgentMessage } from "./types.js";
 
 export function messageTaintsTurn(message: AgentMessage): boolean {
   const metadata = asOptionalRecord(Reflect.get(message, "__openclaw"));
@@ -124,6 +125,26 @@ export function withAssistantTurnTaint<T extends Extract<AgentMessage, { role: "
         __openclaw: { ...asOptionalRecord(Reflect.get(message, "__openclaw")), turnTainted: true },
       }
     : message;
+}
+
+export function createLoopTurnTaint(messages: readonly AgentMessage[]) {
+  let tainted = isActiveTurnTainted(messages);
+  return {
+    reset() {
+      tainted = false;
+    },
+    observeTools(results: readonly ToolResultMessage[]) {
+      tainted ||= results.some(messageTaintsTurn);
+    },
+    markAssistant: (message: AssistantMessage) => withAssistantTurnTaint(message, tainted),
+    streamConfig(config: AgentLoopConfig): AgentLoopConfig {
+      const observe = providerToolResultObserver.get(config);
+      return providerToolResultObserver.set({ ...config }, (result) => {
+        tainted = true;
+        observe?.(result);
+      });
+    },
+  };
 }
 
 export function withToolResultContentSource<T extends ToolResultMessage>(

@@ -104,23 +104,27 @@ struct ChatReactionSummary: Equatable {
 struct ChatReactionPill: View {
     let viewModel: OpenClawChatViewModel
     let message: OpenClawChatMessage
+    var alignsWithReply = false
     let openPicker: () -> Void
 
     var body: some View {
         if let messageID = self.message.transcriptMessageID,
            let summary = ChatReactionSummary(self.viewModel.messageReactions(for: self.message))
         {
-            if self.viewModel.canReact(to: self.message) {
-                Button(action: self.openPicker) { ChatReactionPillLabel(summary: summary) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(self.accessibilityLabel)
-                    .accessibilityIdentifier("chat-message-reactions-\(messageID)")
-            } else {
-                ChatReactionPillLabel(summary: summary)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(self.accessibilityLabel)
-                    .accessibilityIdentifier("chat-message-reactions-\(messageID)")
+            Group {
+                if self.viewModel.canReact(to: self.message) {
+                    Button(action: self.openPicker) { ChatReactionPillLabel(summary: summary) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(self.accessibilityLabel)
+                        .accessibilityIdentifier("chat-message-reactions-\(messageID)")
+                } else {
+                    ChatReactionPillLabel(summary: summary)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(self.accessibilityLabel)
+                        .accessibilityIdentifier("chat-message-reactions-\(messageID)")
+                }
             }
+            .padding(.leading, self.alignsWithReply ? -ChatReactionPillLabel.ring : 0)
         }
     }
 
