@@ -29,7 +29,7 @@ struct SessionListSection: Identifiable, Equatable {
     }
 
     let id: ID
-    let sessions: [OpenClawChatSessionEntry]
+    let nodes: [ChatSessionSidebarModel.Node]
 }
 
 /// The one mark a session row has room for at its end (Victor, F45: "Ou é spinner ou é unread. Both não
@@ -106,7 +106,7 @@ enum SessionListGrouping {
         sections: [SessionListSection],
         targets: (OpenClawChatAttentionRequest, OpenClawChatSessionEntry) -> Bool) -> Bool
     {
-        let shown = sections.first { $0.id == .group(.needsYou) }?.sessions ?? []
+        let shown = sections.first { $0.id == .group(.needsYou) }?.nodes.map(\.session) ?? []
         return requests.contains { request in
             request.sessionKey != nil && !shown.contains { targets(request, $0) }
         }
@@ -121,11 +121,12 @@ enum SessionListGrouping {
         held: [String: SessionListSection.ID]? = nil,
         personalPins: IOSSidebarPins? = nil) -> [SessionListSection]
     {
-        var buckets: [SessionListSection.ID: [OpenClawChatSessionEntry]] = [:]
+        var buckets: [SessionListSection.ID: [ChatSessionSidebarModel.Node]] = [:]
         let projected = personalPins.map { sessions.map($0.project) } ?? sessions
-        for session in projected {
+        for node in ChatSessionSidebarModel.rosterTree(from: projected.sorted(by: self.activityComesBefore)) {
+            let session = node.session
             let id = held?[session.key] ?? self.placement(session, needsApproval: needsApproval(session))
-            buckets[id, default: []].append(session)
+            buckets[id, default: []].append(node)
         }
         let categories = OpenClawChatSessionGroupCatalog.names(
             catalog: nil,
@@ -138,11 +139,11 @@ enum SessionListGrouping {
             // Stored groups stay as move targets after their last member leaves; the fixed groups show only with rows.
             if case .group = id, rows.isEmpty { return nil }
             if id == .group(.pinned), let positions = personalPins?.positions {
-                return SessionListSection(id: id, sessions: rows.sorted {
-                    (positions[$0.key] ?? .max) < (positions[$1.key] ?? .max)
+                return SessionListSection(id: id, nodes: rows.sorted {
+                    (positions[$0.id] ?? .max) < (positions[$1.id] ?? .max)
                 })
             }
-            return SessionListSection(id: id, sessions: rows.sorted(by: self.activityComesBefore))
+            return SessionListSection(id: id, nodes: rows)
         }
     }
 

@@ -28,7 +28,7 @@ struct IOSSidebarPinsTests {
             knownCategories: [],
             needsApproval: { _ in false },
             personalPins: pins)
-        #expect(screen.first { $0.id == .group(.pinned) }?.sessions.map(\.key) == placements)
+        #expect(screen.first { $0.id == .group(.pinned) }?.nodes.map(\.id) == placements)
     }
 
     @Test func `pin and unpin preserve other clients' placement and retry only a conflict`() async throws {

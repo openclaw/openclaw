@@ -88,7 +88,7 @@ struct SessionListSubagentTests {
         #expect(!SessionListGrouping.isWorking(listed[1]))
         let sections = SessionListGrouping.sections(listed, knownCategories: [], needsApproval: { _ in false })
         #expect(sections.map(\.id) == [.group(.working), .group(.recent)])
-        #expect(sections.flatMap(\.sessions).count == 2)
+        #expect(sections.flatMap(\.nodes).count == 2)
     }
 
     private static func page(

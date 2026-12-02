@@ -28,8 +28,23 @@ struct SessionListGroupingTests {
             case let .group(group): group.rawValue
             case let .category(name): "#\(name)"
             }
-            return "\(name): \(section.sessions.map(\.key).joined(separator: ","))"
+            return "\(name): \(section.nodes.map(\.id).joined(separator: ","))"
         }
+    }
+
+    @Test func `grouped parent owns unplaced dashboard rows without duplicate roots`() throws {
+        var parent = Self.session("agent:main:dashboard:parent", at: 3, category: "iOS app!")
+        let first = Self.session("agent:main:dashboard:first", at: 2)
+        let second = Self.session("agent:main:dashboard:second", at: 1, running: true)
+        parent.childSessions = [first.key, second.key]
+        let sections = SessionListGrouping.sections(
+            [first, parent, second], knownCategories: ["iOS app!"], needsApproval: { _ in false })
+        #expect(sections.map(\.id) == [.category("iOS app!")])
+        let roots = try #require(sections.first).nodes
+        #expect(ChatSessionSidebarModel.rows(roots, showsChildren: { _ in false }).map(\.id) == [parent.key])
+        let expanded = ChatSessionSidebarModel.rows(roots, showsChildren: { $0.id == parent.key })
+        #expect(expanded.map(\.id) == [parent.key, first.key, second.key])
+        #expect(expanded.map(\.depth) == [0, 1, 1])
     }
 
     @Test func `state wins over pinned and every session sits in one group`() {

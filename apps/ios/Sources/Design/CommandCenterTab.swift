@@ -180,6 +180,8 @@ struct CommandSessionsScreen: View {
     @State private var statusScope: SessionStatusScope = .active
     @State private var now: Date = .now
     @State private var scrollAnchor = RootSidebarScrollAnchor()
+    @State private var expandedParents: Set<String> = []
+    @State private var fullyShownParents: Set<String> = []
     /// Where each row stood when a finger landed on the list; moves wait until it lifts.
     @State private var heldPlacement: [String: SessionListSection.ID]?
     @State private var approvalIndex = SessionListApprovalIndex()
@@ -228,18 +230,8 @@ struct CommandSessionsScreen: View {
                             ? self.emptyDetail
                             : String(localized: "Connect to OpenClaw.")))
                 } else {
-                    ForEach(sections) { section in
-                        self.sectionView(
-                            section,
-                            topPadding: section.id == sections.first?.id ? 8 : Self.interGroupSpacing)
-                        { session in
-                            self.sessionRow(
-                                session,
-                                mainSessionKey: mainSessionKey,
-                                categories: categories,
-                                approval: approvals[session])
-                        }
-                    }
+                    self.sessionSections(
+                        sections, mainSessionKey: mainSessionKey, categories: categories, approvals: approvals)
                 }
             }
             .padding(.horizontal, 10)
@@ -445,18 +437,77 @@ struct CommandSessionsScreen: View {
             .padding(.vertical, 6)
     }
 
+    private func sessionSections(
+        _ sections: [SessionListSection],
+        mainSessionKey: String,
+        categories: [String],
+        approvals: SessionListApprovalIndex.Snapshot) -> some View
+    {
+        ForEach(sections) { section in
+            self.sectionView(
+                section,
+                topPadding: section.id == sections.first?.id ? 8 : Self.interGroupSpacing,
+                approvals: approvals)
+            { row in
+                self.sessionTreeRow(row, mainSessionKey: mainSessionKey, categories: categories, approvals: approvals)
+            }
+        }
+    }
+
+    private func sessionTreeRow(
+        _ row: ChatSessionSidebarModel.Row,
+        mainSessionKey: String,
+        categories: [String],
+        approvals: SessionListApprovalIndex.Snapshot) -> some View
+    {
+        let session = row.node.session
+        return HStack(spacing: 0) {
+            self.sessionRow(
+                session, mainSessionKey: mainSessionKey, categories: categories, approval: approvals[session])
+            if !row.node.children.isEmpty {
+                self.childDisclosure(row.node)
+            }
+        }
+        .padding(.leading, CGFloat(row.depth) * 12)
+        .modifier(RootSidebarAnchoredRow(id: row.id, anchor: self.scrollAnchor))
+    }
+
     @ViewBuilder
     private func sectionView(
         _ section: SessionListSection,
         topPadding: CGFloat,
-        row: @escaping (OpenClawChatSessionEntry) -> some View) -> some View
+        approvals: SessionListApprovalIndex.Snapshot,
+        row: @escaping (ChatSessionSidebarModel.Row) -> some View) -> some View
     {
+        let rows = ChatSessionSidebarModel.expansionRows(
+            section.nodes,
+            fullyShown: self.fullyShownParents,
+            selectedSessionKey: self.resolvedCurrentSessionKey,
+            needsAttention: { approvals[$0] != nil || SessionListGrouping.isUnseenFailure($0) },
+            showsChildren: { self.expandedParents.contains($0.id) })
+        let content = ForEach(rows) { entry in
+            switch entry {
+            case let .session(session): row(session)
+            case let .showMore(parentID, count, depth):
+                Button {
+                    self.fullyShownParents.insert(parentID)
+                } label: {
+                    Text(String(format: String(localized: "Show %@ more"), count.formatted()))
+                        .font(OpenClawType.captionMedium)
+                        .padding(.leading, 10 + CGFloat(depth) * 12)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("Sessions.ShowMore.\(parentID)")
+            }
+        }
         switch section.id {
         case let .group(group):
             let collapsed = self.collapsedBinding(group)
             Section {
                 if !collapsed.wrappedValue {
-                    ForEach(section.sessions, content: row)
+                    content
                 }
             } header: {
                 SessionSectionHeader(
@@ -468,7 +519,7 @@ struct CommandSessionsScreen: View {
         case let .category(name):
             Section {
                 if !self.appModel.sessionGroups.collapsed.contains(name) {
-                    ForEach(section.sessions, content: row)
+                    content
                 }
             } header: {
                 CommandSessionGroupHeader(
@@ -480,6 +531,33 @@ struct CommandSessionsScreen: View {
                     .padding(.top, topPadding)
             }
         }
+    }
+
+    private func childDisclosure(_ node: ChatSessionSidebarModel.Node) -> some View {
+        let isExpanded = self.expandedParents.contains(node.id)
+        return Button {
+            if isExpanded {
+                self.expandedParents.remove(node.id)
+                self.fullyShownParents.remove(node.id)
+            } else {
+                self.expandedParents.insert(node.id)
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(node.children.count, format: .number)
+                    .font(OpenClawType.captionMedium)
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(OpenClawType.captionSemiBold)
+            }
+            .foregroundStyle(OpenClawBrand.textSecondary)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isExpanded
+            ? String(localized: "Hide Sub-sessions") : String(localized: "Show Sub-sessions"))
+        .accessibilityValue(Text(node.children.count, format: .number))
+        .accessibilityIdentifier("Sessions.Children.\(node.id)")
     }
 
     private func sessionRow(
@@ -546,7 +624,6 @@ struct CommandSessionsScreen: View {
             archivesSession: { self.statusScope != .archived && session.archived != true },
             performMutation: self.performMutation,
             fork: { self.forkSession(session) })
-        .modifier(RootSidebarAnchoredRow(id: session.key, anchor: self.scrollAnchor))
     }
 
     /// One footnote line: the state in its color, then " · " and the detail, truncated at the tail.
@@ -615,8 +692,8 @@ struct CommandSessionsScreen: View {
     static func placements(_ sections: [SessionListSection]) -> [String: SessionListSection.ID] {
         var placement: [String: SessionListSection.ID] = [:]
         for section in sections {
-            for session in section.sessions {
-                placement[session.key] = section.id
+            for node in section.nodes {
+                placement[node.id] = section.id
             }
         }
         return placement
