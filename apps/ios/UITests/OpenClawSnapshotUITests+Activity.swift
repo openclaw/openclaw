@@ -37,6 +37,29 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(grabber.waitForNonExistence(timeout: 5))
     }
 
+    func testSubagentModelRowsInBothAppearances() throws {
+        self.continueAfterFailure = false
+        for appearance in ["light", "dark"] {
+            self.launchApp(for: Self.activityTarget, appearance: appearance, additionalArguments: [
+                "--openclaw-reset-onboarding", "--openclaw-activity-fixture", "--openclaw-subagents-tabs-fixture",
+            ])
+            let app = try XCTUnwrap(self.app)
+            self.activityPill("subagents", in: app).tap()
+            let tabs = app.segmentedControls.firstMatch
+            XCTAssertTrue(tabs.waitForExistence(timeout: 5))
+            let cases = [("Running", ["flights", "hotels", "river"]), ("Finished", ["packing", "train", "tickets"])]
+            for (tab, ids) in cases {
+                tabs.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", tab)).firstMatch.tap()
+                for (id, provider) in zip(ids, ["Anthropic", "OpenAI", "Local Test"]) {
+                    let row = app.buttons["chat-activity-child-agent:main:subagent:activity-\(id)"]
+                    XCTAssertEqual(row.value as? String, provider)
+                }
+                self.attachScreenshot(named: "subagent-models-\(appearance)-\(tab)")
+            }
+            app.terminate()
+        }
+    }
+
     func testSubagentPickerKeepsEqualWidthsAcrossDigitChanges() throws {
         self.continueAfterFailure = false
         self.launchApp(

@@ -81,11 +81,22 @@ enum ActivityPillsFixture {
         }
 
         var provider: String {
-            ActivityPillsFixture.nativeChildChat && self.id == "packing" ? "openai" : "anthropic"
+            if ProcessInfo.processInfo.arguments.contains("--openclaw-subagents-tabs-fixture") {
+                switch self.id {
+                case "hotels", "train": return "openai"
+                case "river", "tickets": return "local-test"
+                default: break
+                }
+            }
+            return ActivityPillsFixture.nativeChildChat && self.id == "packing" ? "openai" : "anthropic"
         }
 
         var model: String {
-            self.provider == "openai" ? "gpt-4.1" : "claude-opus-4-1"
+            switch self.provider {
+            case "openai": "gpt-4.1"
+            case "local-test": "local-model"
+            default: "claude-opus-4-1"
+            }
         }
 
         var key: String {
@@ -333,6 +344,13 @@ enum ActivityPillsFixture {
             }
             row.modelProvider = child.provider
             row.model = child.model
+            if ProcessInfo.processInfo.arguments.contains("--openclaw-subagents-tabs-fixture"), child.id == "hotels" {
+                // This run is served by a different provider than the selected model.
+                row.activeModel = child.model
+                row.activeModelProvider = child.provider
+                row.model = "claude-opus-4-1"
+                row.modelProvider = "anthropic"
+            }
             row.createdAt = started - Double(index)
             sessions.append(row)
         }
