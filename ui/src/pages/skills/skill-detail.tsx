@@ -205,7 +205,7 @@ export function InstalledSkillPage(props: {
               !props.skill.disabled && isSkillAvailable(props.skill) && props.skill.missingFiles
             }
           >
-            <SettingsStatus kind="muted" label={t("skillsPage.missingFiles")} />
+            <SettingsStatus kind="muted" label={t("skillsPage.brokenLinks")} />
           </Show>
         </>
       }

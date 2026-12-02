@@ -209,7 +209,7 @@ function InstalledShelf(props: { entries: SkillDiscoveryEntry[]; onOpen: () => v
           {(count) => (
             <SettingsStatus
               kind="muted"
-              label={t("skillsPage.missingFilesCount", { count: String(count()) })}
+              label={t("skillsPage.brokenLinksCount", { count: String(count()) })}
             />
           )}
         </Show>

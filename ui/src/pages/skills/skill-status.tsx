@@ -121,7 +121,7 @@ function skillStateStatus({ skill, verdict }: SkillStateProps) {
             ? "skillsPage.tabs.disabled"
             : available
               ? missingFiles
-                ? "skillsPage.missingFiles"
+                ? "skillsPage.brokenLinks"
                 : "eligible" in skill
                   ? "skillsPage.tabs.ready"
                   : "skillsPage.enabled"
