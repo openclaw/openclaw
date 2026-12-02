@@ -1,4 +1,5 @@
 import type { Frame, Page, Request } from "playwright-core";
+import { BrowserConflictError } from "./errors.js";
 import { assertBrowserNavigationResultAllowed } from "./navigation-guard.js";
 import { dismissPanelPasskey } from "./pw-panel-passkeys.js";
 import { runActionExecution } from "./pw-tools-core.interactions.execution.js";
@@ -14,7 +15,7 @@ export type BrowserOperatorInput =
   | { kind: "dismissPasskey" }
   | { kind: "press"; key: string }
   | { kind: "insertText"; text: string }
-  | { kind: "clickCoords"; x: number; y: number };
+  | { kind: "clickCoords" | "mouseDown" | "mouseMove" | "mouseUp"; x: number; y: number };
 
 export type BrowserOperatorInputResult = {
   /** Inputs dispatched, in order. Inputs after `sent` were not delivered. */
@@ -26,7 +27,105 @@ export type BrowserOperatorInputResult = {
   targetId?: string;
 };
 
-async function dispatchOperatorInput(page: Page, input: BrowserOperatorInput): Promise<void> {
+type OperatorInputOptions = GuardedInteractionOptions & {
+  /**
+   * Owns a held button: one Gateway socket's signal for its whole lifetime. The
+   * operator input route admits mouseDown, mouseMove and mouseUp only with one.
+   */
+  connectionSignal?: AbortSignal;
+};
+
+type HeldOperatorButton = {
+  owner?: AbortSignal;
+  refresh: () => void;
+  press: () => Promise<void>;
+  release: () => Promise<void>;
+};
+
+const OPERATOR_BUTTON_IDLE_MS = 5_000;
+const heldOperatorButtons = new WeakMap<Page, HeldOperatorButton>();
+
+/** The caller's own held button. Other callers' pointer input is refused while one is held. */
+function ownHeldOperatorButton(page: Page, owner: AbortSignal | undefined) {
+  const held = heldOperatorButtons.get(page);
+  if (held && held.owner !== owner) {
+    throw new BrowserConflictError(
+      "Another connection is holding the mouse button in this tab. Try again after it lets go.",
+    );
+  }
+  return held;
+}
+
+function holdOperatorButton(page: Page, opts: OperatorInputOptions): HeldOperatorButton {
+  const { connectionSignal, cdpUrl, targetId, browserProxyMode, standingSsrfPolicy, ssrfPolicy } =
+    opts;
+  let timer: NodeJS.Timeout | undefined;
+  let down = false;
+  const held: HeldOperatorButton = {
+    owner: connectionSignal,
+    refresh: () => {
+      clearTimeout(timer);
+      timer = setTimeout(cancel, OPERATOR_BUTTON_IDLE_MS).unref();
+    },
+    press: async () => {
+      // The owner's own release may have come in since the claim.
+      if (heldOperatorButtons.get(page) !== held) {
+        return;
+      }
+      down = true;
+      held.refresh();
+      // In Chromium the press sets the click count. Reserve clicks for
+      // clickCoords so an abandoned drag can release without activating a link.
+      await page.mouse.down({ clickCount: 0 });
+    },
+    release: async () => {
+      dispose();
+      if (down) {
+        await page.mouse.up();
+      }
+    },
+  };
+  const dispose = () => {
+    clearTimeout(timer);
+    if (heldOperatorButtons.get(page) === held) {
+      heldOperatorButtons.delete(page);
+    }
+    page.off("close", dispose);
+    connectionSignal?.removeEventListener("abort", cancel);
+  };
+  const cancel = () => {
+    if (heldOperatorButtons.get(page) !== held) {
+      return;
+    }
+    // Free the tab for other connections even if the release below is refused.
+    dispose();
+    if (!down) {
+      return;
+    }
+    // Releasing can run page handlers. Keep navigation policy active even when
+    // the originating request or connection has already ended.
+    void runGuardedPageInteraction(
+      page,
+      { cdpUrl, targetId, browserProxyMode, ssrfPolicy: standingSsrfPolicy ?? ssrfPolicy },
+      async () => {
+        // A press made since then owns the button and will release it.
+        if (!heldOperatorButtons.has(page)) {
+          await page.mouse.up();
+        }
+      },
+    ).catch(() => {});
+  };
+  heldOperatorButtons.set(page, held);
+  connectionSignal?.addEventListener("abort", cancel, { once: true });
+  page.once("close", dispose);
+  return held;
+}
+
+async function dispatchOperatorInput(
+  page: Page,
+  input: BrowserOperatorInput,
+  opts: OperatorInputOptions,
+): Promise<void> {
   if (
     input.kind === "dismissPasskey" ||
     input.kind === "clickCoords" ||
@@ -52,7 +151,42 @@ async function dispatchOperatorInput(page: Page, input: BrowserOperatorInput): P
       }
       return;
     case "clickCoords":
+      await ownHeldOperatorButton(page, opts.connectionSignal)?.release();
       await page.mouse.click(input.x, input.y);
+      return;
+    case "mouseDown": {
+      const previous = ownHeldOperatorButton(page, opts.connectionSignal);
+      // Claim the button before any await, so no other connection's pointer
+      // input can land between this move and the press.
+      const held = holdOperatorButton(page, opts);
+      try {
+        await previous?.release();
+        await page.mouse.move(input.x, input.y);
+        opts.signal?.throwIfAborted();
+        opts.connectionSignal?.throwIfAborted();
+        await held.press();
+      } catch (err) {
+        if (heldOperatorButtons.get(page) === held) {
+          await held.release().catch(() => {});
+        }
+        throw err;
+      }
+      return;
+    }
+    case "mouseMove":
+      ownHeldOperatorButton(page, opts.connectionSignal)?.refresh();
+      await page.mouse.move(input.x, input.y);
+      return;
+    case "mouseUp": {
+      const held = ownHeldOperatorButton(page, opts.connectionSignal);
+      if (held) {
+        held.refresh();
+        await page.mouse.move(input.x, input.y);
+        if (heldOperatorButtons.get(page) === held) {
+          await held.release();
+        }
+      }
+    }
   }
 }
 
@@ -63,9 +197,9 @@ async function dispatchOperatorInput(page: Page, input: BrowserOperatorInput): P
  * input; a subframe navigation stops it only when its URL is denied.
  */
 export async function sendOperatorInputViaPlaywright(
-  opts: GuardedInteractionOptions & { inputs: BrowserOperatorInput[] },
+  opts: OperatorInputOptions & { inputs: BrowserOperatorInput[] },
 ): Promise<BrowserOperatorInputResult> {
-  const { inputs, ...executionOpts } = opts;
+  const { inputs, connectionSignal, ...executionOpts } = opts;
   let sent = 0;
   let navigated = false;
   let subframeDenied = false;
@@ -99,13 +233,14 @@ export async function sendOperatorInputViaPlaywright(
     };
     page.on("framenavigated", onFrameNavigated);
     page.on("request", onRequest);
+    const inputOpts = { ...execution, connectionSignal };
     try {
       await runGuardedPageInteraction(page, execution, async () => {
         for (const input of inputs) {
           if (navigated || subframeDenied || execution.signal?.aborted) {
             return;
           }
-          await dispatchOperatorInput(page, input);
+          await dispatchOperatorInput(page, input, inputOpts);
           sent += 1;
         }
       });
