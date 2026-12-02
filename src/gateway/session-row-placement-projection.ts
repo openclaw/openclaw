@@ -227,10 +227,15 @@ export function createSessionRowPlacementProjection(
     },
     publish(id: string, change: SessionRowChange): boolean {
       const published = reader?.readPublishedProjection?.(change);
-      if (!published?.placements.has(id)) {
+      if (!published) {
         return false;
       }
-      const facts = select(published, id);
+      // Receipts use normalized placement IDs; pending reads and resident rows use stored IDs.
+      const placementId = id.trim();
+      if (!published.placements.has(placementId)) {
+        return false;
+      }
+      const facts = select(published, placementId);
       // Store rediscovery can clear resident rows before an older dispatched read is consumed.
       for (const read of reads) {
         if (read.started && read.ids.has(id)) {
