@@ -63,7 +63,10 @@ class WearMicrophonePermissionTest {
       val dictate = nodes(activity.window.decorView).first { it.config.getOrElseNullable(SemanticsActions.OnClick) { null }?.label == "Dictate" }
       assertTrue(dictate.config[SemanticsActions.OnClick].action!!.invoke())
       idle()
-      awaitWearInputLaunch(activity, RecognizerIntent.ACTION_RECOGNIZE_SPEECH, ::idle)
+      // AndroidUiDispatcher does not implement Delay: the 300 ms preview uses
+      // the coroutine default executor, not Robolectric's virtual main clock.
+      Thread.sleep(350L)
+      idle()
       val speechInput = checkNotNull(shadowOf(activity).nextStartedActivityForResult)
       assertEquals(RecognizerIntent.ACTION_RECOGNIZE_SPEECH, speechInput.intent.action)
       shadowOf(activity).receiveResult(speechInput.intent, Activity.RESULT_CANCELED, Intent())

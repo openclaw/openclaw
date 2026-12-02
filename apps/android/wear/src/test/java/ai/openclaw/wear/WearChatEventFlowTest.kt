@@ -36,7 +36,6 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.lifecycle.ViewModelProvider
-import androidx.wear.input.RemoteInputIntentHelper
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -59,6 +58,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowTextToSpeech
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 private fun WearViewModel.sendReply(
@@ -1480,7 +1480,7 @@ class WearChatEventFlowTest {
   @Test
   @Config(qualifiers = "w400dp-h800dp-mdpi")
   fun unconfirmedReplyRetriesItsOriginalKeyAndSendsOnlyAnExplicitEditAsNew() {
-    for (originalFinishesFirst in listOf(false, true)) {
+    for (originalOutcome in listOf("final-before", "final-after", "stop")) {
       withFlow { flow ->
         flow.sendFails = true
         assertTrue(flow.vm.sendReply("  Hello  "))
@@ -1508,19 +1508,30 @@ class WearChatEventFlowTest {
         assertTrue(flow.runId != first)
 
         flow.historyMessages = """[{"id":"reply","role":"assistant","content":"Original reply","idempotencyKey":"$first"}]"""
-        if (originalFinishesFirst) flow.emit("final", eventRunId = first)
+        if (originalOutcome == "stop") {
+          flow.emit("delta", text = "Working", eventRunId = first)
+          flow.abortGate = CompletableDeferred()
+          flow.clickAppAction("Abort run")
+          flow.emit("aborted", eventRunId = first)
+        } else if (originalOutcome == "final-before") {
+          flow.emit("final", eventRunId = first)
+        }
         copyGate.complete(Unit)
         flow.idle()
-        if (!originalFinishesFirst) flow.emit("final", eventRunId = first)
+        if (originalOutcome == "final-after") flow.emit("final", eventRunId = first)
+        if (originalOutcome == "stop") {
+          assertTrue("Speech must wait for the original's Stop", speech.spokenTextList.isEmpty())
+          flow.abortGate?.complete(Unit)
+        }
         flow.idle()
-        assertEquals(listOf("Original reply"), speech.spokenTextList)
+        assertEquals(if (originalOutcome == "stop") emptyList() else listOf("Original reply"), speech.spokenTextList)
       }
     }
   }
 
   @Test
   fun aDefinitelyRejectedCopyKeepsOnlyAnUnconfirmedOriginal() {
-    for (confirmation in listOf(null, "delta", "final")) {
+    for (confirmation in listOf(null, "delta", "final", "stop")) {
       withFlow { flow ->
         val target = checkNotNull(flow.state.draftTarget)
         flow.sendFails = true
@@ -1540,7 +1551,15 @@ class WearChatEventFlowTest {
         val edited = checkNotNull(flow.vm.drafts.value[target])
         flow.vm.sendReply(target, edited.text, edited)
         flow.idle()
-        confirmation?.let { flow.emit(it, eventRunId = original) }
+        if (confirmation == "stop") {
+          flow.emit("delta", text = "Working", eventRunId = original)
+          flow.historyFails = true
+          flow.vm.abort()
+          flow.idle()
+          assertEquals(listOf(original), flow.abortRuns)
+        } else {
+          confirmation?.let { flow.emit(it, eventRunId = original) }
+        }
         if (confirmation == "final") {
           flow.historyMessages = """[{"id":"original-result","role":"assistant","content":"Original reply","idempotencyKey":"$original"}]"""
         }
@@ -1552,6 +1571,7 @@ class WearChatEventFlowTest {
         assertEquals("Original request available for retry", original.takeIf { confirmation == null }, kept.attempt?.idempotencyKey)
         if (confirmation == "final") assertTrue(flow.state.messages.any { it.id == "original-result" })
         if (confirmation == "delta") assertEquals(WearPendingReply(original), flow.state.pendingReply)
+        if (confirmation == "stop") assertTrue("An acknowledged stop must release the composer", flow.state.canSubmitReply)
         if (confirmation == null) {
           flow.sendFails = false
           assertTrue(flow.vm.sendReply(target, "Hello", kept))
@@ -3371,11 +3391,18 @@ class WearChatEventFlowTest {
         clickAppAction("Open thread")
         settleApp()
       }
-      val label = if (dictate) "Dictate" else "Type"
-      clickAppAction(label)
+      clickAppAction(if (dictate) "Dictate" else "Type")
       settleApp()
-      val action = if (dictate) RecognizerIntent.ACTION_RECOGNIZE_SPEECH else checkNotNull(RemoteInputIntentHelper.createActionRemoteInputIntent().action)
-      awaitWearInputLaunch(checkNotNull(replyObserver).get(), action, ::settleApp)
+      if (dictate) {
+        // The Dictate preview uses a real coroutine delay before launching the recognizer.
+        val activity = shadowOf(checkNotNull(replyObserver).get())
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (activity.peekNextStartedActivityForResult()?.intent?.action != RecognizerIntent.ACTION_RECOGNIZE_SPEECH) {
+          check(System.nanoTime() < deadline) { "Dictate did not launch speech input" }
+          Thread.sleep(10)
+          settleApp()
+        }
+      }
     }
 
     fun completeInput(

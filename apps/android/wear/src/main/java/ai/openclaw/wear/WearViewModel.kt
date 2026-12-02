@@ -793,7 +793,7 @@ internal class WearViewModel(
   ) {
     if (copy == null) return
     val prior = originalsOfPendingCopies[copy] ?: return
-    if (prior.runId == runId) {
+    if (prior.runId == runId && prior.terminalAwaitingHistory?.outcome != WearReplyOutcome.Canceled) {
       originalsOfPendingCopies[copy] = prior.copy(retryable = false, terminalAwaitingHistory = terminal ?: prior.terminalAwaitingHistory)
     }
   }
@@ -924,17 +924,18 @@ internal class WearViewModel(
           }
           noticeForDraft(WearDraftNotice.Saved)
           if (visible) {
-            val restoredPending = prior?.takeIf { it.runId == pending?.runId }
+            val restoredReply = prior?.takeIf { it.runId == pending?.runId }
+            val pendingOriginal = restoredReply?.takeIf { it.terminalAwaitingHistory == null }
             mutableState.update { state ->
               state.copy(
                 sending = false,
-                pendingReply = restoredPending ?: state.pendingReply?.takeUnless { it.runId == attempt.idempotencyKey },
-                replyCompletion = restoredPending?.terminalAwaitingHistory ?: state.replyCompletion,
+                pendingReply = pendingOriginal ?: state.pendingReply?.takeUnless { it.runId == attempt.idempotencyKey },
+                replyCompletion = restoredReply?.terminalAwaitingHistory ?: state.replyCompletion,
                 replyAbort = state.replyAbort?.takeUnless { it.replyRunId == attempt.idempotencyKey },
                 failure = err.toWearConversationFailure(),
               )
             }
-            restoredPending?.let { onOriginalRestored(it.runId) }
+            restoredReply?.let { onOriginalRestored(it.runId) }
             if (prior?.terminalAwaitingHistory != null && session != null) reloadHistoryIfSelected(session, generation)
           }
         } else {
@@ -977,7 +978,8 @@ internal class WearViewModel(
         // cannot retroactively cancel a completion known before this request.
         current.pendingReply?.runId?.takeUnless { it == current.replyCompletion?.runId }
       } else {
-        runId.takeIf { it == current.pendingReply?.runId || it == current.replyCompletion?.runId }
+        val editedOriginal = drafts.value[current.draftTarget]?.attempt?.let(originalsOfPendingCopies::get)
+        runId.takeIf { it == current.pendingReply?.runId || it == current.replyCompletion?.runId || it == editedOriginal?.runId }
       }
     val pendingAbort = current.replyAbort
     // A follow-up request cannot revoke an already accepted same-reply intent.
@@ -993,7 +995,8 @@ internal class WearViewModel(
         if (!isCurrentSessionAction(session, routeGeneration) || !mutableState.value.connected) return@launch
         if (abort != null && mutableState.value.replyAbort !== abort) return@launch
         if (aborted && runId != null) {
-          settleDraft(current.draftTarget, runId, accepted = true)
+          val terminal = WearReplyTerminal(session.key, session.phoneNodeId, runId, WearReplyOutcome.Canceled)
+          settleDraft(current.draftTarget, runId, accepted = true, terminal = terminal)
           val retired = sendAttemptTracker.retire(session.key, session.phoneNodeId, runId)
           mutableState.update { state ->
             state.copy(
@@ -1003,7 +1006,7 @@ internal class WearViewModel(
               replyAbort = state.replyAbort.takeUnless { it === abort },
               replyCompletion =
                 if (state.pendingReply?.runId == runId || state.replyCompletion?.runId == runId) {
-                  WearReplyTerminal(session.key, session.phoneNodeId, runId, WearReplyOutcome.Canceled)
+                  terminal
                 } else {
                   state.replyCompletion
                 },
