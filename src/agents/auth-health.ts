@@ -107,7 +107,11 @@ export async function formatAutoRefreshExpiry(
   }
   const { canRefreshOAuthCredential } =
     await import("./auth-profiles/oauth-provider-operations.js");
-  if (!(await canRefreshOAuthCredential(effective.provider, cfg).catch(() => false))) {
+  if (
+    !(await canRefreshOAuthCredential(effective.provider, cfg, {
+      tokenEndpoint: effective.tokenEndpoint,
+    }).catch(() => false))
+  ) {
     return undefined;
   }
   return `Access token expires in ${formatRemainingShort(profile.remainingMs)} (auto-refresh configured).`;

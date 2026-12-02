@@ -154,9 +154,19 @@ describe("inspectAuthProfileHealth", () => {
     useLocalStore(
       createAuthProfileStoreFixture({
         "xai:work": createOAuthRefreshCredential({ provider: "xai", expires: now + 3_600_000 }),
+        "minimax-portal:legacy": createOAuthRefreshCredential({
+          provider: "minimax-portal",
+          expires: now + 3_600_000,
+        }),
       }),
     );
-    const [finding] = await collectAuthProfileHealthFindings({ cfg: configForAgents("main") });
+    const [legacy, finding] = await collectAuthProfileHealthFindings({
+      cfg: configForAgents("main"),
+    });
+    expect(legacy).toMatchObject({
+      message: "Auth profile minimax-portal:legacy is expiring (1h).",
+      fixHint: "Re-authenticate this profile.",
+    });
     expect(finding?.message).toContain("Access token expires in 1h (auto-refresh configured).");
     expect(finding?.fixHint).toBe("No sign-in needed for token expiry.");
   });
