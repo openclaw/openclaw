@@ -387,7 +387,8 @@ describe("Sign in with Google (AI Ultra)", () => {
     );
 
     await expect(googlePlanAuthMethod.run(signInContext(prompt))).rejects.toMatchObject({
-      reason: "account_unavailable",
+      reason: "grant_rejected",
+      recovery: "restart",
       message: accessBlocked,
     });
     expect(prompt).toHaveBeenCalledOnce();

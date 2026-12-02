@@ -466,7 +466,8 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
               page?.hostname === "accounts.google.com" &&
               page.pathname.startsWith("/signin/oauth/error")
             ) {
-              throw new ProviderAuthFailure("account_unavailable", {
+              // Restart recovery: starting again offers the "Gemini API key" choice the sentence names.
+              throw new ProviderAuthFailure("grant_rejected", {
                 providerDetail: ACCESS_BLOCKED_NOTE,
               });
             }
