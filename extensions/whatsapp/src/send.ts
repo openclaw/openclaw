@@ -59,9 +59,15 @@ async function requireOutboundActiveWebListener(params: {
       return { accountId: resolvedAccountId, listener };
     }
     // A registered controller without a listener is reconnecting; no controller means never started.
-    if (!controller || Date.now() >= deadline) {
+    if (!controller) {
       const cause = new Error(
         `No active WhatsApp Web listener (account: ${resolvedAccountId}). Start the gateway, then link WhatsApp with: ${formatCliCommand(`openclaw channels login --channel whatsapp --account ${resolvedAccountId}`)}.`,
+      );
+      throw new PlatformMessageNotDispatchedError(cause.message, { cause });
+    }
+    if (Date.now() >= deadline) {
+      const cause = new Error(
+        `No active WhatsApp Web listener (account: ${resolvedAccountId}). The connection is reconnecting and did not become ready within ${OUTBOUND_LISTENER_WAIT_MS / 1000}s; retry the send.`,
       );
       throw new PlatformMessageNotDispatchedError(cause.message, { cause });
     }
