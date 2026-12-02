@@ -32,6 +32,29 @@ function isControlUiChatClient(url) {
   return pathname === "/" || pathname === "/chat" || pathname?.startsWith("/chat/") === true;
 }
 
+// Shellless documents replace the whole application when loaded in a tab.
+// Keep this list in sync with CONTROL_UI_DOCUMENT_ROUTE_PATHS in
+// ui/src/app-route-paths.ts.
+const CONTROL_UI_DOCUMENT_ROUTE_PATHS = ["/approve", "/ask"];
+
+function isControlUiDocumentTarget(url) {
+  const pathname = controlUiPathname(url);
+  if (pathname === null) {
+    return false;
+  }
+  return CONTROL_UI_DOCUMENT_ROUTE_PATHS.some((routePath) => {
+    if (pathname === routePath || pathname === `${routePath}/`) {
+      return true;
+    }
+    const prefix = `${routePath}/`;
+    if (!pathname.startsWith(prefix)) {
+      return false;
+    }
+    const encodedId = pathname.slice(prefix.length);
+    return encodedId.length > 0 && !encodedId.includes("/");
+  });
+}
+
 // A resumed/BFCache document may have missed activation entirely. Build identity
 // belongs to the running worker, not its potentially old sw.js?v= registration URL.
 self.addEventListener("message", (event) => {
@@ -675,6 +698,10 @@ self.addEventListener("notificationclick", (event) => {
     // Malformed notification targets can only fall back to the registered app scope.
   }
 
+  // A shellless document cannot keep the chat UI of the tab it replaces, so it
+  // may only reuse a window that already shows that exact document.
+  const standaloneTarget = hasExplicitTarget && isControlUiDocumentTarget(targetUrl);
+
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
       let targetClient;
@@ -704,6 +731,9 @@ self.addEventListener("notificationclick", (event) => {
                 ? 2
                 : 1
               : 0;
+        if (standaloneTarget && clientRank < 3) {
+          continue;
+        }
         if (clientRank > targetClientRank) {
           targetClient = client;
           targetClientRank = clientRank;

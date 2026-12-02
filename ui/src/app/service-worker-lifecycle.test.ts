@@ -152,6 +152,35 @@ describe("Control UI service worker notification scope", () => {
       target: approval,
       openedUrl: nestedScope + approval,
     }),
+    scenario(
+      "opens a standalone question document away from an unrelated chat tab",
+      nestedScope,
+      [latest],
+      {
+        target: "ask/question%3A123",
+        focusedClientIndex: -1,
+        openedUrl: nestedScope + "ask/question%3A123",
+      },
+    ),
+    scenario(
+      "keeps another standalone question document in its tab",
+      nestedScope,
+      [nestedScope + "ask/question%3A999"],
+      {
+        target: "ask/question%3A123",
+        focusedClientIndex: -1,
+        openedUrl: nestedScope + "ask/question%3A123",
+      },
+    ),
+    scenario(
+      "reuses an existing standalone approval document",
+      nestedScope,
+      [nestedScope + approval],
+      {
+        target: approval,
+        navigatedUrl: nestedScope + approval,
+      },
+    ),
     ...[
       { name: "exact target over unrelated tab", urls: [settings, latest] },
       { name: "exact target over stale fragment", urls: [current + "#previous", latest] },
