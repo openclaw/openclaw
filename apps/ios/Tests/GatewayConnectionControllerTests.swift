@@ -1679,6 +1679,39 @@ private func pendingHandoffDiagnostic(
         #expect(!appModel.talkMode.isGatewayConnected)
     }
 
+    @Test @MainActor func `background lease resumes both suppressed loops`() async {
+        let model = NodeAppModel()
+        defer {
+            model.disconnectGateway()
+            model.setScenePhase(.active)
+        }
+        // Start without a background lease. Both real loops stop before dialing.
+        model.isBackgrounded = true
+        model.applyGatewayConnectConfig(Self.makeGatewayConnectConfig())
+        await waitUntil { model.backgroundReconnectSuppressed && model.connection == GatewayConnection() }
+        #expect(model.backgroundReconnectSuppressed && model.connection == GatewayConnection())
+
+        // A background grace lease clears suppression without replacing either loop.
+        model.setScenePhase(.background)
+        await waitUntil(timeout: .seconds(1)) { model.connection.node != .idle && model.connection.operator != .idle }
+        #expect(model.isBackgrounded)
+        #expect(model.connection.node != .idle && model.connection.operator != .idle)
+    }
+
+    @Test @MainActor func `disconnect settles both suppressed loops`() async {
+        let model = NodeAppModel()
+        model.isBackgrounded = true
+        model.applyGatewayConnectConfig(Self.makeGatewayConnectConfig())
+        await waitUntil { model.backgroundReconnectSuppressed && model.connection == GatewayConnection() }
+        #expect(model.backgroundReconnectSuppressed)
+
+        model.disconnectGateway()
+        await waitUntil { !model.hasGatewaySessionResetInFlight }
+        #expect(!model.hasGatewaySessionResetInFlight)
+        #expect(model.activeGatewayConnectConfig == nil)
+        #expect(!model._test_hasGatewayLoopTasks().node && !model._test_hasGatewayLoopTasks().operator)
+    }
+
     @Test @MainActor func `forced reconnect reset clears active gateway loop tasks`() async {
         let appModel = NodeAppModel()
         defer { appModel.disconnectGateway() }
