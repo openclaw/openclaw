@@ -203,7 +203,7 @@ MiniMax M3 and M3.1 Flash are preferred [Code Mode](/tools/code-mode) models on 
 The MiniMax plugin registers `image-01`, `MiniMax-H3-Image` and `MiniMax-H3-Image-Highspeed` for the `image_generate` tool on both `minimax` and `minimax-portal`, reusing the same `MINIMAX_API_KEY` or OAuth auth as the text models.
 
 - `image-01`: `/v1/image_generation`, up to 9 output images, 1 reference image per edit, aspect ratios `1:1`, `16:9`, `4:3`, `3:2`, `2:3`, `3:4`, `9:16`, `21:9`
-- H3 models: `/v1/images/generations` and `/v1/images/edits`, up to 16 reference images, any aspect ratio from `1:3` to `3:1`, and `resolution` `1K`, `2K` or `4K` (default `4K`, sent as MiniMax `area`)
+- H3 models: `/v1/images/generations` and `/v1/images/edits`, up to 10 output images (`maxCount`), up to 16 reference images per edit, `outputFormat` (`png`, `jpeg`, or `webp`, default `jpeg`), and either explicit `size` (`WIDTHxHEIGHT`, 655,360–20,000,000 pixels, aspect ratio `1:3`–`3:1`, mutually exclusive with `aspectRatio`/`resolution`) or any integer `aspectRatio` from `1:3` to `3:1` (or `auto`) with `resolution` `1K`, `2K`, or `4K` (default `4K`, sent as MiniMax `area`). Aggregate `b64_json` output is capped at 20,000,000 pixels for `png` and 80,000,000 pixels for `jpeg`/`webp`
 - H3 requests without a configured timeout wait up to 610 seconds, because a 4K image can take minutes
 
 ```json5
