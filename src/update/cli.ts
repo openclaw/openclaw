@@ -36,6 +36,7 @@ import { defaultRuntime } from "../runtime.js";
 import { releaseOpenClawStateDatabaseCustody } from "../state/openclaw-state-db-cache.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { VERSION } from "../version.js";
+import { markForwarding } from "./attach-launcher.js";
 import { updateSystemServicePackage } from "./cli-system-service.js";
 import {
   checkUpdateInstallationSlot,
@@ -44,7 +45,7 @@ import {
   UnverifiedForegroundUpdateOwnerError,
 } from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
-import { PREPARE_DEADLINE_MS, markForwarding, prepareUpdate } from "./run.js";
+import { PREPARE_DEADLINE_MS, prepareUpdate } from "./run.js";
 import { readTrial, resolvePrefix } from "./store.js";
 import { resolveTarget } from "./target.js";
 

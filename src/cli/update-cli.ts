@@ -260,6 +260,17 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
     });
 
   update
+    .command("publish-app")
+    .description(
+      "Publish this app-seeded release for the Gateway's next start (run by OpenClaw.app)",
+    )
+    .option("--json", "Output result as JSON", false)
+    .action(async () => {
+      const { publishAppRelease } = await import("../update/publish-app.js");
+      defaultRuntime.writeJson(await publishAppRelease(), 0);
+    });
+
+  update
     .command("plugins")
     .description("Update installed plugins for this release (run by openclaw update)")
     .requiredOption("--channel <channel>", "Update channel the plugins follow")
