@@ -13,16 +13,42 @@ import {
   createClawHubArchiveFactory,
   DEMO_PLUGIN_ARCHIVE_ENTRIES,
 } from "../plugins/clawhub.test-support.js";
-import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../plugins/installed-plugin-index-records.js";
+import { readPersistedInstalledPluginIndexInstallRecordsAsync as readRecords } from "../plugins/installed-plugin-index-records.js";
 import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
 import * as registryRefresh from "../plugins/registry-refresh.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
 import * as releaseCohort from "../plugins/update-cohort.js";
 import { writeCohortPackage } from "../plugins/update-cohort.test-support.js";
-import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import {
+  type OpenClawTestState,
+  withOpenClawTestState,
+} from "../test-utils/openclaw-test-state.js";
 import { maintainPlugins } from "./plugins.js";
 
 const createArchive = createClawHubArchiveFactory(afterEach);
+const version = "2026.3.22";
+const fixtureEnv = { CLAWHUB_TOKEN: "fixture-token" };
+const readSource = (directory: string) => fs.readFile(path.join(directory, "index.js"), "utf8");
+
+async function seedDemo(state: OpenClawTestState, clawhubUrl: string) {
+  const installPath = state.statePath("extensions", "demo");
+  const oldSource = "export default { name: 'previous plugin' };\n";
+  writeCohortPackage(installPath, "demo", { packageName: "demo", source: oldSource });
+  const config = { plugins: { entries: { demo: { enabled: true } } } };
+  const records = {
+    demo: {
+      source: "clawhub" as const,
+      spec: "clawhub:demo",
+      clawhubPackage: "demo",
+      clawhubUrl,
+      installPath,
+      version: "1.0.0",
+    },
+  };
+  await state.writeConfig(config);
+  await seedInstalledPluginIndex(records, { config, env: state.env });
+  return { installPath, oldSource, records };
+}
 
 function maintenanceStop() {
   const previous = new Set(process.listeners("SIGTERM"));
@@ -49,31 +75,16 @@ it("releases boot maintenance while ClawHub metadata is stalled", async () => {
     },
     async (clawhubUrl) => {
       await withOpenClawTestState(
-        { label: "boot-maintenance-clawhub", env: { CLAWHUB_TOKEN: "fixture-token" } },
+        { label: "boot-maintenance-clawhub", env: fixtureEnv },
         async (state) => {
-          const installPath = state.statePath("extensions", "fixture");
-          writeCohortPackage(installPath, "fixture");
-          const config = { plugins: { entries: { fixture: { enabled: true } } } };
-          const records = {
-            fixture: {
-              source: "clawhub" as const,
-              spec: "clawhub:fixture",
-              clawhubPackage: "fixture",
-              clawhubUrl,
-              installPath,
-              version: "1.0.0",
-            },
-          };
-          await state.writeConfig(config);
-          await seedInstalledPluginIndex(records, { config, env: state.env });
-
+          const { records } = await seedDemo(state, clawhubUrl);
           await expect(
             maintainPlugins({ channel: "stable", timeoutMs: 30_000, acceptCapabilities: false }),
           ).rejects.toThrow(/abort/i);
-          expect(requestPath).toBe("/api/v1/packages/fixture");
+          expect(requestPath).toBe("/api/v1/packages/demo");
           expect(await disconnected.promise).toBe(true);
           await withPluginLifecycleLease({ waitMs: 0 }, async () => {
-            expect(await readPersistedInstalledPluginIndexInstallRecordsAsync()).toEqual(records);
+            expect(await readRecords()).toEqual(records);
           });
         },
       );
@@ -81,18 +92,19 @@ it("releases boot maintenance while ClawHub metadata is stalled", async () => {
   );
 });
 
-const bootOptions = { maintenanceParent: "gateway", channel: "stable", timeoutMs: 30_000 } as const;
+const runBoot = (acceptCapabilities: boolean) =>
+  maintainPlugins({
+    maintenanceParent: "gateway",
+    channel: "stable",
+    timeoutMs: 30_000,
+    acceptCapabilities,
+  });
 
 async function withBootReplacement(
-  run: (fixture: {
-    installPath: string;
-    oldSource: string;
-    records: { demo: { version: string } };
-  }) => Promise<void>,
+  run: (fixture: Awaited<ReturnType<typeof seedDemo>>) => Promise<void>,
 ) {
   const archive = await createArchive(DEMO_PLUGIN_ARCHIVE_ENTRIES);
   const bytes = await fs.readFile(archive.archivePath);
-  const version = "2026.3.22";
   const responses = new Map([
     ["/api/v1/packages/demo", JSON.stringify(clawHubPackageDetail({ latestVersion: version }))],
     [
@@ -115,29 +127,8 @@ async function withBootReplacement(
     },
     async (clawhubUrl) => {
       await withOpenClawTestState(
-        {
-          label: "boot-maintenance-clawhub-replace",
-          env: { CLAWHUB_TOKEN: "fixture-token" },
-        },
-        async (state) => {
-          const installPath = state.statePath("extensions", "demo");
-          const oldSource = "export default { name: 'previous plugin' };\n";
-          writeCohortPackage(installPath, "demo", { packageName: "demo", source: oldSource });
-          const config = { plugins: { entries: { demo: { enabled: true } } } };
-          const records = {
-            demo: {
-              source: "clawhub" as const,
-              spec: "clawhub:demo",
-              clawhubPackage: "demo",
-              clawhubUrl,
-              installPath,
-              version: "1.0.0",
-            },
-          };
-          await state.writeConfig(config);
-          await seedInstalledPluginIndex(records, { config, env: state.env });
-          await run({ installPath, oldSource, records });
-        },
+        { label: "boot-maintenance-clawhub-replace", env: fixtureEnv },
+        async (state) => run(await seedDemo(state, clawhubUrl)),
       );
     },
   );
@@ -153,18 +144,16 @@ it("restores the installed ClawHub plugin when boot maintenance stops after back
       await move(from, to, options);
       if (options.operation === "plugin backup") {
         await expect(fs.stat(from)).rejects.toHaveProperty("code", "ENOENT");
-        expect(await fs.readFile(path.join(to, "index.js"), "utf8")).toBe(oldSource);
+        expect(await readSource(to)).toBe(oldSource);
         displaced = true;
         stop();
       }
     });
-    await expect(maintainPlugins({ ...bootOptions, acceptCapabilities: true })).rejects.toThrow(
-      /abort/i,
-    );
+    await expect(runBoot(true)).rejects.toThrow(/abort/i);
     expect(displaced).toBe(true);
     await withPluginLifecycleLease({ waitMs: 0 }, async () => {
-      expect(await readPersistedInstalledPluginIndexInstallRecordsAsync()).toEqual(records);
-      expect(await fs.readFile(path.join(installPath, "index.js"), "utf8")).toBe(oldSource);
+      expect(await readRecords()).toEqual(records);
+      expect(await readSource(installPath)).toBe(oldSource);
     });
   });
 });
@@ -172,23 +161,20 @@ it("restores the installed ClawHub plugin when boot maintenance stops after back
 it("restores the replaced ClawHub plugin when boot maintenance stops before record publication", async () => {
   await withBootReplacement(async ({ installPath, oldSource, records }) => {
     const stop = maintenanceStop();
-    const readSource = () => fs.readFile(path.join(installPath, "index.js"), "utf8");
     const converge = releaseCohort.convergePluginReleaseCohort;
     using boundary = vi.spyOn(releaseCohort, "convergePluginReleaseCohort");
     boundary.mockImplementation(async (params) => {
       const result = await converge(params);
-      expect(result.config.plugins?.installs?.demo?.version).toBe("2026.3.22");
-      expect(await readSource()).toBe(DEMO_PLUGIN_ARCHIVE_ENTRIES["index.js"]);
-      expect(await readPersistedInstalledPluginIndexInstallRecordsAsync()).toEqual(records);
+      expect(result.config.plugins?.installs?.demo?.version).toBe(version);
+      expect(await readSource(installPath)).toBe(DEMO_PLUGIN_ARCHIVE_ENTRIES["index.js"]);
+      expect(await readRecords()).toEqual(records);
       stop();
       return result;
     });
-    await expect(maintainPlugins({ ...bootOptions, acceptCapabilities: true })).rejects.toThrow(
-      /abort/i,
-    );
+    await expect(runBoot(true)).rejects.toThrow(/abort/i);
     await withPluginLifecycleLease({ waitMs: 0 }, async () => {
-      expect(await readPersistedInstalledPluginIndexInstallRecordsAsync()).toEqual(records);
-      expect(await readSource()).toBe(oldSource);
+      expect(await readRecords()).toEqual(records);
+      expect(await readSource(installPath)).toBe(oldSource);
     });
   });
 });
@@ -196,27 +182,18 @@ it("restores the replaced ClawHub plugin when boot maintenance stops before reco
 it("keeps the published ClawHub plugin when boot maintenance stops during registry refresh", async () => {
   await withBootReplacement(async ({ installPath }) => {
     const stop = maintenanceStop();
+    const publishedRecord = { installPath, version };
     const refresh = registryRefresh.refreshPluginRegistryAfterConfigMutation;
     using boundary = vi.spyOn(registryRefresh, "refreshPluginRegistryAfterConfigMutation");
     boundary.mockImplementation(async (params) => {
-      expect((await readPersistedInstalledPluginIndexInstallRecordsAsync())?.demo).toMatchObject({
-        installPath,
-        version: "2026.3.22",
-      });
+      expect((await readRecords())?.demo).toMatchObject(publishedRecord);
       stop();
       return refresh(params);
     });
-    await expect(maintainPlugins({ ...bootOptions, acceptCapabilities: true })).rejects.toThrow(
-      /abort/i,
-    );
+    await expect(runBoot(true)).rejects.toThrow(/abort/i);
     await withPluginLifecycleLease({ waitMs: 0 }, async () => {
-      expect((await readPersistedInstalledPluginIndexInstallRecordsAsync())?.demo).toMatchObject({
-        installPath,
-        version: "2026.3.22",
-      });
-      expect(await fs.readFile(path.join(installPath, "index.js"), "utf8")).toBe(
-        DEMO_PLUGIN_ARCHIVE_ENTRIES["index.js"],
-      );
+      expect((await readRecords())?.demo).toMatchObject(publishedRecord);
+      expect(await readSource(installPath)).toBe(DEMO_PLUGIN_ARCHIVE_ENTRIES["index.js"]);
     });
   });
 });
@@ -242,11 +219,9 @@ it("keeps the persisted record when boot maintenance stops during Doctor's stale
       stop();
       return result;
     });
-    await expect(maintainPlugins({ ...bootOptions, acceptCapabilities: false })).rejects.toThrow(
-      /abort/i,
-    );
+    await expect(runBoot(false)).rejects.toThrow(/abort/i);
     await withPluginLifecycleLease({ waitMs: 0 }, async () => {
-      expect(await readPersistedInstalledPluginIndexInstallRecordsAsync()).toEqual(records);
+      expect(await readRecords()).toEqual(records);
     });
   });
 });

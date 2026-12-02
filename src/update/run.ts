@@ -102,15 +102,16 @@ export async function prepareUpdate(params: {
   const prefix = resolvePrefix(env);
   const node = params.node ?? process.execPath;
   let serving: ServingRelease;
-  // Already current: plugins are still maintained, by the running core; the caller restarts
-  // a running Gateway only when they changed.
   const current = async (version: string): Promise<UpdateRunOutcome> => {
     await verifyServingRelease(serving);
+    // Only our physical release is known to accept our private Windows stop option.
+    const ownWindowsCli =
+      process.platform === "win32" && serving.root === (await fs.realpath(params.runningRoot));
     const { plugins, step, nextAction } = await runPluginMaintenance({
       root: serving.root,
       node,
       env,
-      maintenanceParent: process.platform === "win32" ? "updater" : undefined,
+      maintenanceParent: ownWindowsCli ? "updater" : undefined,
       channel: params.channel,
       timeoutMs: remainingMs(),
       acceptCapabilities: params.acceptCapabilities,
@@ -622,7 +623,7 @@ async function runCheckRelease(releaseRoot: string, node: string, env: NodeJS.Pr
   };
 }
 
-type ReleaseCommandContext = {
+type ReleaseInvocation = {
   root: string;
   node: string;
   env: NodeJS.ProcessEnv;
@@ -630,9 +631,7 @@ type ReleaseCommandContext = {
 };
 
 /** Reports plugin maintenance separately from core activation. */
-export async function runPluginMaintenance(
-  params: ReleaseCommandContext & PluginMaintenanceOptions,
-) {
+export async function runPluginMaintenance(params: ReleaseInvocation & PluginMaintenanceOptions) {
   const startedAtMs = Date.now();
   const args = [
     "plugins",
@@ -691,7 +690,7 @@ export async function runPluginMaintenance(
 
 /** Runs one of the release's own `openclaw update` subcommands; its JSON is the last stdout line. */
 async function runReleaseCommand(
-  { root, node, env, timeoutMs }: ReleaseCommandContext,
+  { root, node, env, timeoutMs }: ReleaseInvocation,
   args: string[],
 ) {
   // The child is not a launcher child, whatever this process is.
