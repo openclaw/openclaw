@@ -246,6 +246,46 @@ function createRewriteFixture(state: OpenClawTestState, events: readonly unknown
   return { db, snapshot, rewrite, scope, write, setKeyOwner };
 }
 
+it.each([
+  {
+    name: "an accepted steer",
+    message: rewriteEvents[1].message,
+    correlation: { steerTargetRunId: "active-run" },
+  },
+  {
+    name: "a delivered reply",
+    message: { ...rewriteEvents[2].message, provider: "openclaw", model: "delivery-mirror" },
+    correlation: {},
+  },
+])(
+  "preserves admission for the first exact native identity of $name",
+  async ({ message, correlation }) => {
+    const entry = messageEvent("entry", null, message);
+    const withCheckpoint = (externalId: string) => ({
+      ...entry,
+      message: {
+        ...message,
+        __openclaw: {
+          ...correlation,
+          importedFrom: "claude-cli",
+          cliSessionId: "native-session",
+          externalId,
+        },
+      },
+    });
+    await withRewriteFixture(
+      ({ snapshot, rewrite }) => {
+        const before = snapshot().generation;
+        rewrite(withCheckpoint("first"), 0);
+        expect(snapshot().generation).toBe(before);
+        rewrite(withCheckpoint("different"), 0);
+        expect(snapshot().generation).not.toBe(before);
+      },
+      [entry],
+    );
+  },
+);
+
 it("preserves the generation when initially recording identical model prompt text", async () => {
   await withRewriteFixture(({ snapshot, rewrite }) => {
     const before = snapshot();
@@ -271,6 +311,7 @@ it.each([
   { name: "content", message: { content: "changed" } },
   { name: "provenance", message: { provenance: { kind: "internal_system" } } },
   { name: "sender authority", metadata: { senderIsOwner: true } },
+  { name: "incomplete native identity", metadata: { externalId: "input-1" } },
   {
     name: "model projection",
     metadata: { modelPromptProjection: { version: 1, text: "changed" } },
@@ -372,7 +413,7 @@ it("keeps oversized metadata current but hides changed text until the real worke
     expect(searchSessionTranscripts({ ...scope, query: "changed" }).hits).toMatchObject([
       { messageId: "user" },
     ]);
-    expect(readActiveTranscriptStats(scope).eventCount).toBe(3);
+    expect(readActiveTranscriptStats(scope).eventCount).toBe(2);
   });
 });
 

@@ -7,7 +7,7 @@ import {
 } from "../../app/update-confirmation.ts";
 import { canReportUpdateFailure } from "../../app/update-failure-report-owner.ts";
 import { CONTROL_UI_BUILD_INFO } from "../../build-info.ts";
-import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
+import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import {
   projectApplicationConfig,
   projectGateway,
@@ -38,7 +38,7 @@ export function UpdatesPage(props: {
       captureCommandPresentation={props.captureCommandPresentation}
       nativeDeviceSettings={props.context.nativeDeviceSettings}
       configObject={props.configObject}
-      gatewayVersion={config().read().serverVersion ?? snapshot().hello?.server?.version ?? null}
+      gatewayVersion={snapshot().hello?.server?.version ?? config().read().serverVersion ?? null}
       gatewayBuildId={snapshot().hello?.server?.buildId}
       controlUiCommit={CONTROL_UI_BUILD_INFO.commit}
       controlUiCommitAt={CONTROL_UI_BUILD_INFO.commitAt}
@@ -46,7 +46,7 @@ export function UpdatesPage(props: {
       connected={snapshot().phase === "connected"}
       configBusy={props.configBusy}
       canAdmin={hasOperatorAdminAccess(snapshot().hello?.auth ?? null)}
-      canUpdate={canCallGatewayMethod(snapshot(), "update.run", "operator.admin")}
+      canUpdate={isGatewayMethodAdvertised(snapshot(), "update.run") === true}
       canCheckStatus={canCallGatewayMethod(snapshot(), "update.status", "operator.admin")}
       canHoldUpdate={canCallGatewayMethod(snapshot(), "update.hold", "operator.admin")}
       canReport={canReportUpdateFailure(snapshot())}

@@ -127,8 +127,10 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         return await self.loadCachedRows(
             OpenClawChatSessionEntry.self,
             select: """
-            SELECT payload_json FROM cached_agent_sessions
-            WHERE gateway_id = ? AND agent_id = ? ORDER BY position
+            SELECT sessions.payload_json FROM cached_agent_sessions AS sessions
+            JOIN cached_session_rosters AS roster USING (gateway_id, agent_id)
+            WHERE sessions.gateway_id = ? AND sessions.agent_id = ? AND roster.sidebar_json IS NULL
+            ORDER BY sessions.position
             """,
             discard: """
             DELETE FROM cached_session_rosters
@@ -195,17 +197,64 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
     }
 
     public func storeSessions(_ sessions: [OpenClawChatSessionEntry], agentID: String?) async {
+        await self.storeSessions(sessions, agentID: agentID, sidebar: nil)
+    }
+
+    public func storeSidebarSessions(
+        _ sessions: [OpenClawChatSessionEntry], agentID: String, roster: SidebarRoster) async
+    {
+        await self.storeSessions(sessions, agentID: agentID, sidebar: roster)
+    }
+
+    public func updateSidebarPins(
+        _ roster: SidebarRoster, agentID: String, pinnedRows: [OpenClawChatSessionEntry]) async
+    {
+        guard !Task.isCancelled else { return }
+        await self.storeSessions(pinnedRows, agentID: agentID, sidebar: roster, updatingPinsOnly: true)
+    }
+
+    private func storeSessions(
+        _ sessions: [OpenClawChatSessionEntry],
+        agentID: String?,
+        sidebar: SidebarRoster?,
+        updatingPinsOnly: Bool = false) async
+    {
         guard !self.isRetired else { return }
         let normalizedAgentID = Self.normalizedAgentID(agentID)
-        guard let owned = Self.sessionsOwnedBy(sessions, agentID: normalizedAgentID) else {
-            cacheLogger.error("gateway session cache rejected a mixed-agent snapshot")
-            return
-        }
-        let bounded = Self.boundedSessions(owned).map(Self.sessionCacheProjection)
         let gatewayID = self.gatewayID
         do {
-            let encoded = try bounded.map(Self.encodeJSON)
+            let sidebarJSON = try sidebar.map(Self.encodeJSON)
+            let replacement = updatingPinsOnly ? nil : try Self.encodedSessionRows(
+                sessions, agentID: normalizedAgentID, sidebar: sidebar)
             try await self.databases.cacheQueue.write { db in
+                var rows = replacement
+                if updatingPinsOnly, let sidebar {
+                    // A pin change can update only the confirmed roster still present in this transaction.
+                    guard let cached = try Self.readSidebarSessions(
+                        in: db,
+                        arguments: [gatewayID, normalizedAgentID],
+                        credentialBinding: sidebar.credentialBinding,
+                        profileID: sidebar.profileID),
+                        cached.roster.pinKeys != sidebar.pinKeys else { return }
+                    let existingKeys = Set(cached.rows.map(\.key))
+                    let added = sessions.filter { !existingKeys.contains($0.key) }
+                    rows = try Self.encodedSessionRows(
+                        cached.rows + added,
+                        agentID: normalizedAgentID,
+                        sidebar: sidebar)
+                }
+                guard let rows else { return }
+                if sidebar == nil, try Bool.fetchOne(
+                    db,
+                    sql: """
+                    SELECT EXISTS(SELECT 1 FROM cached_session_rosters
+                        WHERE gateway_id = ? AND agent_id = ? AND sidebar_json IS NOT NULL)
+                    """,
+                    arguments: [gatewayID, normalizedAgentID]) == true
+                {
+                    // Chat refreshes its bounded window and may write after the drawer.
+                    return
+                }
                 // The legacy gateway-wide rows cannot represent agent ownership.
                 // Keep them empty so a downgraded client cannot paint a mixed roster.
                 try db.execute(
@@ -225,7 +274,7 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
                     WHERE gateway_id = ? AND agent_id = ?
                     """,
                     arguments: [gatewayID, normalizedAgentID])
-                for (position, pair) in zip(bounded, encoded).enumerated() {
+                for (position, row) in rows.enumerated() {
                     try db.execute(
                         sql: """
                         INSERT INTO cached_agent_sessions(
@@ -235,11 +284,16 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
                         arguments: [
                             gatewayID,
                             normalizedAgentID,
-                            pair.0.key,
+                            row.key,
                             position,
-                            pair.0.updatedAt ?? 0,
-                            pair.1,
+                            row.updatedAt,
+                            row.json,
                         ])
+                }
+                if let sidebarJSON {
+                    try db.execute(
+                        sql: "UPDATE cached_session_rosters SET sidebar_json = ? WHERE gateway_id = ? AND agent_id = ?",
+                        arguments: [sidebarJSON, gatewayID, normalizedAgentID])
                 }
                 try db.execute(
                     sql: """
@@ -258,88 +312,23 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         }
     }
 
-    public func storeCanonicalTranscript(
-        sessionKey: String,
-        agentID: String?,
-        messages: [OpenClawChatMessage],
-        canonicalMessageIdempotencyKeys: Set<String>) async
+    private static func encodedSessionRows(
+        _ sessions: [OpenClawChatSessionEntry], agentID: String, sidebar: SidebarRoster?) throws
+        -> [(key: String, updatedAt: Double, json: String)]?
     {
-        self.observeCanonicalMessageIdempotencyKeys(canonicalMessageIdempotencyKeys)
-        // Every local user echo uses the `<runId>:user` convention. Requiring
-        // explicit gateway proof also rejects a canceled echo captured by an
-        // overlapping history reconciliation before its state row was deleted.
-        let canonicalOnly = messages.filter { message in
-            guard message.role.lowercased() == "user",
-                  let key = message.idempotencyKey,
-                  key.hasSuffix(":user")
-            else { return true }
-            return canonicalMessageIdempotencyKeys.contains(key)
+        guard let owned = sessionsOwnedBy(sessions, agentID: agentID) else {
+            cacheLogger.error("gateway session cache rejected a mixed-agent snapshot")
+            return nil
         }
-        guard !self.isRetired else { return }
-        let normalizedAgentID = Self.normalizedAgentID(agentID)
-        let gatewayID = self.gatewayID
-        do {
-            try await self.databases.cacheQueue.write { db in
-                try Self.replaceTranscript(
-                    db,
-                    gatewayID: gatewayID,
-                    sessionKey: sessionKey,
-                    agentID: normalizedAgentID,
-                    messages: canonicalOnly)
-            }
-        } catch {
-            cacheLogger.error("gateway transcript cache write failed: \(error.localizedDescription, privacy: .public)")
+        let bounded: [OpenClawChatSessionEntry]
+        if let sidebar {
+            // Pick the recent set by timestamp, then preserve the Gateway's wire order.
+            let retainedKeys = Set(Self.boundedSessions(owned).map(\.key)).union(sidebar.pinKeys)
+            bounded = owned.filter { retainedKeys.contains($0.key) }
+        } else {
+            bounded = Self.boundedSessions(owned)
         }
-    }
-
-    public func mergeCanonicalTranscriptMessage(
-        sessionKey: String,
-        agentID: String?,
-        message: OpenClawChatMessage,
-        canonicalMessageIdempotencyKey: String) async
-    {
-        self.observeCanonicalMessageIdempotencyKeys([canonicalMessageIdempotencyKey])
-        guard !self.isRetired else { return }
-        let normalizedAgentID = Self.normalizedAgentID(agentID)
-        let gatewayID = self.gatewayID
-        do {
-            try await self.databases.cacheQueue.write { db in
-                let rows = try Row.fetchAll(
-                    db,
-                    sql: """
-                    SELECT payload_json FROM cached_messages
-                    WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
-                    ORDER BY position
-                    """,
-                    arguments: [gatewayID, sessionKey, normalizedAgentID])
-                var cached = rows.compactMap { row -> OpenClawChatMessage? in
-                    let payload: String = row["payload_json"]
-                    return try? JSONDecoder().decode(OpenClawChatMessage.self, from: Data(payload.utf8))
-                }
-                if let index = cached.firstIndex(where: {
-                    $0.idempotencyKey?.trimmingCharacters(in: .whitespacesAndNewlines) ==
-                        canonicalMessageIdempotencyKey
-                }) {
-                    cached[index] = message
-                } else if let timestamp = message.timestamp,
-                          let index = cached.firstIndex(where: {
-                              ($0.timestamp ?? .greatestFiniteMagnitude) > timestamp
-                          })
-                {
-                    cached.insert(message, at: index)
-                } else {
-                    cached.append(message)
-                }
-                try Self.replaceTranscript(
-                    db,
-                    gatewayID: gatewayID,
-                    sessionKey: sessionKey,
-                    agentID: normalizedAgentID,
-                    messages: cached)
-            }
-        } catch {
-            cacheLogger.error("gateway transcript cache merge failed: \(error.localizedDescription, privacy: .public)")
-        }
+        return try bounded.map { try ($0.key, $0.updatedAt ?? 0, Self.encodeJSON(Self.sessionCacheProjection($0))) }
     }
 
     public nonisolated func observeCanonicalMessageIdempotencyKeys(_ keys: Set<String>) {
@@ -384,61 +373,6 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         self.isRetired = true
         self.storeChangeRelay.cancel()
         self.storeChangeHub.finish()
-    }
-}
-
-extension OpenClawChatSQLiteTranscriptCache {
-    private nonisolated static func replaceTranscript(
-        _ db: Database,
-        gatewayID: String,
-        sessionKey: String,
-        agentID: String,
-        messages: [OpenClawChatMessage]) throws
-    {
-        let bounded = cacheableMessages(messages)
-        let encoded = try bounded.map(encodeJSON)
-        try db.execute(
-            sql: """
-            DELETE FROM cached_transcripts
-            WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
-            """,
-            arguments: [gatewayID, sessionKey, agentID])
-        guard !bounded.isEmpty else { return }
-        try db.execute(
-            sql: """
-            INSERT INTO cached_transcripts(gateway_id, session_key, agent_id, updated_at)
-            VALUES (?, ?, ?, ?)
-            """,
-            arguments: [gatewayID, sessionKey, agentID, Date().timeIntervalSince1970])
-        for (position, pair) in zip(bounded, encoded).enumerated() {
-            try db.execute(
-                sql: """
-                INSERT INTO cached_messages(
-                    gateway_id, session_key, agent_id, position,
-                    timestamp_ms, idempotency_key, payload_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                arguments: [
-                    gatewayID,
-                    sessionKey,
-                    agentID,
-                    position,
-                    pair.0.timestamp,
-                    pair.0.idempotencyKey,
-                    pair.1,
-                ])
-        }
-        try db.execute(
-            sql: """
-            DELETE FROM cached_transcripts
-            WHERE rowid IN (
-                SELECT rowid FROM cached_transcripts
-                WHERE gateway_id = ?
-                ORDER BY updated_at DESC, rowid DESC
-                LIMIT -1 OFFSET ?
-            )
-            """,
-            arguments: [gatewayID, self.maxCachedTranscripts])
     }
 }
 
@@ -1333,7 +1267,7 @@ extension OpenClawChatSQLiteTranscriptCache {
             lastError: lastError.isEmpty ? nil : lastError)
     }
 
-    private nonisolated static func normalizedAgentID(_ agentID: String?) -> String {
+    nonisolated static func normalizedAgentID(_ agentID: String?) -> String {
         agentID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
     }
 
@@ -1541,9 +1475,13 @@ extension OpenClawChatSQLiteTranscriptCache {
         return queuedBytes <= self.maxQueuedAttachmentBytes - commandBytes
     }
 
-    private static func encodeJSON(_ value: some Encodable) throws -> String {
+    static func makeCacheEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return try String(bytes: encoder.encode(value), encoding: .utf8)!
+        return encoder
+    }
+
+    private static func encodeJSON(_ value: some Encodable) throws -> String {
+        try String(bytes: self.makeCacheEncoder().encode(value), encoding: .utf8)!
     }
 }

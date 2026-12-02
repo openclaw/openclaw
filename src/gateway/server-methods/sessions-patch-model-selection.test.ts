@@ -124,7 +124,7 @@ async function admitQueued(
 }
 
 afterEach(() => {
-  clearFollowupQueue(sessionKey);
+  clearFollowupQueue(sessionKey, "reset");
 });
 
 async function seedSession(thinkingLevel = "low", overrides: Partial<SessionEntry> = {}) {

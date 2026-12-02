@@ -18,6 +18,26 @@ export default defineSingleProviderPluginEntry({
     const loadNative = createLazyRuntimeModule(async () =>
       (await import("./native.js")).createAppleFmNative(pluginRoot),
     );
+    api.registerService({
+      apiVersion: 2,
+      id: "apple-fm-helper",
+      start({ config, scheduler, stateDir }) {
+        if (process.platform !== "darwin" || !config.models?.providers?.[APPLE_FM_PROVIDER_ID]) {
+          return;
+        }
+        scheduler.schedule({
+          id: "repair-stale-helper",
+          delayMs: 0,
+          run: async () => {
+            const native = await loadNative();
+            await native.repairStaleHelper({
+              env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+              signal: scheduler.signal,
+            });
+          },
+        });
+      },
+    });
     const nativeStream: StreamFn = async (...args) =>
       (await loadStream()).createAppleFmStream(await loadNative())(...args);
     return {

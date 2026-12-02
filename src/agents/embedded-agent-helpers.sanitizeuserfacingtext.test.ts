@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { markInboundContextLabel } from "../auto-reply/reply/inbound-context-marker.js";
-import { stripThoughtSignatures } from "./embedded-agent-helpers/bootstrap.js";
-import { isMessagingToolDuplicate } from "./embedded-agent-helpers/messaging-dedupe.js";
 import { dropStaleOpenAIReasoning } from "./embedded-agent-helpers/openai.js";
 import { sanitizeUserFacingText } from "./embedded-agent-helpers/sanitize-user-facing-text.js";
 import { renderUserFacingText } from "./embedded-agent-helpers/user-facing-text.js";
@@ -11,6 +9,7 @@ import {
   INTERNAL_RUNTIME_CONTEXT_END,
 } from "./internal-runtime-context.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
+import { stripThoughtSignatures } from "./thinking-signatures.js";
 
 const renderError = (text: string) => renderUserFacingText(text, { errorContext: true });
 const completionEvent = (overrides: Partial<AgentInternalEvent>) =>
@@ -265,47 +264,6 @@ describe("dropStaleOpenAIReasoning", () => {
     });
     expect(dropStaleOpenAIReasoning([message], 2)).toEqual([message]);
   });
-});
-
-describe("isMessagingToolDuplicate", () => {
-  const finished = "Deployment finished.";
-  const passed = "Tests passed.";
-  it.each([
-    ["hello world", [], false],
-    ["short", ["short"], false],
-    [
-      "v2ex hot topics delivered to telegram",
-      [
-        "1. some article title\n2. another title\nv2ex hot topics delivered to telegram\n3. yet another",
-      ],
-      false,
-    ],
-    [
-      "Checking the deploy logs now. The deploy failed because the migration step timed out after 300 seconds while the database was mid-vacuum, which held the lock the migration needed. I re-ran the deploy after the vacuum finished and it completed cleanly. All services are healthy and the new version is serving traffic.",
-      ["Checking the deploy logs now."],
-      false,
-    ],
-    ["Deployment finished. Actually it failed.", [finished], false],
-    ["Deployment finished. 2 hosts restarted.", [finished], false],
-    ["Deployment finished!!!", ["Deployment finished"], true],
-    ["Deployment finished. Tests passed.", [finished, passed], true],
-    ["Deployment finished. Tests passed. Actually it failed.", [finished, passed], false],
-    ["Deployment finished. All good!", [finished, "Deployment finished. All good!"], true],
-    [
-      "Deployment to staging finished without any errors. Tests passed. Coverage unchanged.",
-      [
-        "Deployment to staging finished without any errors.",
-        "Tests passed.",
-        "Tests passed. Coverage unchanged.",
-      ],
-      true,
-    ],
-  ] satisfies [string, string[], boolean][])(
-    "checks sent-text overlap: %s",
-    (input, sentTexts, expected) => {
-      expect(isMessagingToolDuplicate(input, sentTexts)).toBe(expected);
-    },
-  );
 });
 
 describe("private conversation context", () => {

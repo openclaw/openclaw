@@ -85,7 +85,8 @@ vi.mock("../process/supervisor/index.js", async () => {
     getProcessSupervisor: () => ({
       spawn: async (input: SpawnInput) => {
         localSpawn(input);
-        const command = "argv" in input ? input.argv.join(" ") : "";
+        const command =
+          input.env?.OPENCLAW_EXEC_SCRIPT ?? ("argv" in input ? input.argv.join(" ") : "");
         const inlineOutput = ["delayed-ok", "approval-one", "approval-two", "allow-always"].find(
           (value) => command.includes(value),
         );

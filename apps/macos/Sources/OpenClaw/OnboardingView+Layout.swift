@@ -6,10 +6,12 @@ extension OnboardingView {
         GeometryReader { windowGeometry in
             let contentHeight = Self.contentHeight(for: windowGeometry.size.height)
             VStack(spacing: 0) {
+                // Setup shows plain dark eyes; the teal highlights glare at this size.
                 GlowingOpenClawIcon(
                     size: 130,
                     mood: self.mascotMood,
-                    accessory: self.mascotAccessory)
+                    accessory: self.mascotAccessory,
+                    eyeGlow: false)
                     .offset(y: 10)
                     .frame(height: 145)
 
@@ -48,6 +50,9 @@ extension OnboardingView {
         }
         .onChange(of: currentPage) { _, newValue in
             self.updateMonitoring(for: self.activePageIndex(for: newValue))
+        }
+        .onChange(of: showRemoteChoices) { _, _ in
+            self.updateDiscoveryMonitoring(for: self.activePageIndex)
         }
         .onChange(of: state.connectionMode) { _, _ in
             self.handleConnectionModeChange()
@@ -317,11 +322,15 @@ extension OnboardingView {
     }
 
     var navigationBar: some View {
-        let connectionLockIndex = pageOrder.firstIndex(of: connectionPageIndex)
+        let connectionLockIndex = pageOrder.firstIndex(of: welcomePageIndex)
         let findLockIndex = pageOrder.firstIndex(of: findPageIndex)
         let cliLockIndex = pageOrder.firstIndex(of: cliPageIndex)
         let aiLockIndex = pageOrder.firstIndex(of: aiPageIndex)
         let remoteGatewayDecision = self.findPageAdvanceDecision
+        // A provider wizard can wait for input without being busy.
+        let isProviderSetupOpen = self.aiSetup.activeAuthOption != nil
+        let isNavigationLocked = self.installingCLI || self.updatingGatewayHosting ||
+            self.aiSetup.isBusy || isProviderSetupOpen
         return HStack(spacing: 20) {
             ZStack(alignment: .leading) {
                 Color.clear
@@ -338,7 +347,7 @@ extension OnboardingView {
                     .buttonStyle(.plain)
                     .foregroundColor(.secondary)
                     .opacity(0.8)
-                    .disabled(self.installingCLI || self.updatingGatewayHosting || self.aiSetup.isBusy)
+                    .disabled(isNavigationLocked)
                     .transition(.opacity.combined(with: .scale(scale: 0.9)))
                 }
             }
@@ -348,8 +357,7 @@ extension OnboardingView {
 
             HStack(spacing: 0) {
                 ForEach(0..<self.pageCount, id: \.self) { index in
-                    let isInstallLocked = (self.installingCLI || self.updatingGatewayHosting || self.aiSetup.isBusy) &&
-                        index != self.currentPage
+                    let isPageJumpLocked = isNavigationLocked && index != self.currentPage
                     let isConnectionLocked = self.isConnectionSelectionBlocking &&
                         index > (connectionLockIndex ?? 0)
                     let isCLILocked = cliLockIndex != nil && !self.cliInstalled && index > (cliLockIndex ?? 0)
@@ -362,7 +370,7 @@ extension OnboardingView {
                     let isFindLocked = findLockIndex != nil &&
                         (!self.canAdvanceFromFind || !remoteGatewayDecision.canAdvance) &&
                         index > (findLockIndex ?? 0)
-                    let isLocked = isInstallLocked || isConnectionLocked || isFindLocked || isCLILocked || isAILocked
+                    let isLocked = isPageJumpLocked || isConnectionLocked || isFindLocked || isCLILocked || isAILocked
                     Button {
                         withAnimation { self.currentPage = index }
                     } label: {
@@ -390,7 +398,7 @@ extension OnboardingView {
             // KeyEquivalent.return defaults to Command-Return; defaultAction is plain Return.
             .keyboardShortcut(.defaultAction)
             .buttonStyle(.borderedProminent)
-            .disabled(!self.canAdvance)
+            .disabled(!self.canAdvance || isProviderSetupOpen)
         }
         .padding(.horizontal, 28)
         .padding(.bottom, 13)
@@ -399,7 +407,6 @@ extension OnboardingView {
 
     private func navigationTitle(for pageIndex: Int) -> LocalizedStringKey {
         switch pageIndex {
-        case self.connectionPageIndex: "Where should your assistant run?"
         case self.findPageIndex: "Find your OpenClaw"
         case self.reachabilityPageIndex: "Reach it from anywhere?"
         case self.cliPageIndex: "Getting things ready"
@@ -443,13 +450,7 @@ extension OnboardingView {
                 .shadow(color: .black.opacity(0.06), radius: 8, y: 3))
     }
 
-    func featureRow(
-        title: String,
-        subtitle: String,
-        systemImage: String,
-        buttonTitle: String? = nil,
-        action: (() -> Void)? = nil) -> some View
-    {
+    func featureRow(title: String, subtitle: String, systemImage: String) -> some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: systemImage)
                 .font(.title3.weight(.semibold))
@@ -460,11 +461,6 @@ extension OnboardingView {
                 Text(subtitle)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                if let buttonTitle, let action {
-                    Button(buttonTitle, action: action)
-                        .buttonStyle(.link)
-                        .padding(.top, 2)
-                }
             }
             Spacer(minLength: 0)
         }
