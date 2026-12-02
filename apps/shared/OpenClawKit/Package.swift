@@ -52,6 +52,7 @@ let package = Package(
         .target(
             name: "OpenClawNativeState",
             path: "Sources/OpenClawNativeState",
+            resources: [.copy("PrivacyInfo.xcprivacy")],
             swiftSettings: [
                 .enableUpcomingFeature("StrictConcurrency"),
             ]),
@@ -83,6 +84,7 @@ let package = Package(
             ],
             path: "Sources/OpenClawChatUI",
             resources: [
+                .copy("Resources/PrivacyInfo.xcprivacy"),
                 .copy("Resources/Mermaid"),
                 .process("Resources/ChatIcons.xcassets"),
             ],

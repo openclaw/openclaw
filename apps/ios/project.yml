@@ -69,6 +69,8 @@ targets:
       Release: Signing.xcconfig
     sources:
       - path: Sources
+      - path: Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
       - path: Resources/Licenses
         type: folder
         buildPhase: resources
@@ -222,6 +224,10 @@ targets:
       Release: Signing.xcconfig
     sources:
       - path: ShareExtension
+        excludes:
+          - PrivacyInfo.xcprivacy
+      - path: ShareExtension/PrivacyInfo.xcprivacy
+        buildPhase: resources
       - path: Resources/Localizable.xcstrings
         buildPhase: resources
     dependencies:
@@ -274,6 +280,10 @@ targets:
       Release: Signing.xcconfig
     sources:
       - path: ActivityWidget
+        excludes:
+          - PrivacyInfo.xcprivacy
+      - path: ActivityWidget/PrivacyInfo.xcprivacy
+        buildPhase: resources
       - path: Sources/LiveActivity/OpenClawActivityAttributes.swift
       # Shared continuous avatar waveform; dependency-free for widget isolation.
       - path: ../shared/OpenClawKit/Sources/OpenClawChatUI/TalkWaveformView.swift
@@ -326,6 +336,9 @@ targets:
       - path: WatchApp
         excludes:
           - Info.plist
+          - PrivacyInfo.xcprivacy
+      - path: WatchApp/PrivacyInfo.xcprivacy
+        buildPhase: resources
       - path: Sources/Services/WatchSessionActivationGate.swift
         group: Sources/Services
       - path: Sources/Services/ExactOpaqueIdentifier.swift
