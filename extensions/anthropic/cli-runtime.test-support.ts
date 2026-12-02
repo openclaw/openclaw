@@ -280,6 +280,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       result();
       continue;
     }
+    if (scenario === "foreground-error") {
+      send({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["fixture failure"], session_id: "fixture-session" });
+      continue;
+    }
     if (scenario === "hook-context-limit") {
       hookSegments = [];
       for (const [index, callback_id] of hooks.UserPromptSubmit[0].hookCallbackIds.entries()) {

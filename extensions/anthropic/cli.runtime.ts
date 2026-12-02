@@ -277,7 +277,7 @@ function closeSession(session: ClaudeCliSession, error?: unknown) {
   session.transport?.close();
 }
 
-function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn) {
+function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn, failed = false) {
   const holdsBackgroundTasks =
     turn.pendingBackgroundTaskIds.size > 0 || session.runningDescendants.size > 0;
   session.currentTurn = undefined;
@@ -289,7 +289,7 @@ function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn) {
   );
   turn.controller.abort();
   turn.events.end();
-  if (!session.capability || holdsBackgroundTasks || orphanedInput) {
+  if (!session.capability || holdsBackgroundTasks || orphanedInput || failed) {
     // A failed parent does not stop native background continuations. Never lend them a new turn.
     // Input written into a turn that ended unanswered is the same kind of debt.
     session.handle.close(holdsBackgroundTasks || orphanedInput ? "abort" : "idle");
@@ -493,8 +493,9 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   }
   let completesTurn = false;
   let holdsForInput = false;
+  let failed = false;
   if (message.type === "result") {
-    const failed =
+    failed =
       message.is_error === true ||
       (typeof message.subtype === "string" && message.subtype.startsWith("error")) ||
       (typeof message.result === "string" && hasClaudeRawToolInvocation(message.result));
@@ -557,7 +558,7 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
     await once(turn.events, "drain", { signal: turn.controller.signal });
   }
   if (completesTurn) {
-    completeTurn(session, turn);
+    completeTurn(session, turn, failed);
   }
 }
 

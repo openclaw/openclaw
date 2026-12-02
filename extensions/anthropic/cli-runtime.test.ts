@@ -70,6 +70,18 @@ async function waitForProcessExit(pids: number[], signal: AbortSignal): Promise<
 }
 
 describe("Claude native stdio boundary", () => {
+  it("retires a warm transport immediately after a failed foreground result", async ({
+    signal,
+  }) => {
+    const liveSession = createLiveSession();
+    const context = await createContext("foreground-error", { liveSession });
+    const records = await collect(context);
+    expect(records.at(-1)).toMatchObject({ type: "result", is_error: true });
+    expect(liveSession.current()).toBeUndefined();
+    const pid = Number(await readFile(path.join(context.cwd, "fixture.pid"), "utf8"));
+    await waitForProcessExit([pid], signal);
+  });
+
   it.for([
     { scenario: "shutdown-ignore", name: "native parent and child ignore EOF and SIGTERM" },
     { scenario: "shutdown-eof", name: "native parent exits immediately on EOF" },
