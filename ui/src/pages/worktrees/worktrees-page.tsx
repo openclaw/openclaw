@@ -205,7 +205,6 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
     });
     return (
       <a
-        class="worktrees-session-owner"
         href={target().href}
         title={resolvedTitle()}
         onClick={(event) =>
@@ -371,7 +370,7 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
                     {(record) => (
                       <SettingsRow
                         title={
-                          <span class="worktree-row__name" title={record().name}>
+                          <span class="worktree-row__name worktree-row__line" title={record().name}>
                             <span>{record().name.slice(0, -10)}</span>
                             <span>{record().name.slice(-10)}</span>
                           </span>
@@ -388,10 +387,8 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
                               <span id={`worktree-repository-${record().id}`}>
                                 {record().repoRoot}
                               </span>
-                              <span class="worktrees-details">
-                                <span class="worktrees-branch" title={record().branch}>
-                                  {record().branch}
-                                </span>
+                              <span class="worktrees-details worktree-row__line">
+                                <span title={record().branch}>{record().branch}</span>
                                 <span aria-hidden="true">·</span>
                                 <Show
                                   when={record().ownerKind === "session" && record().ownerId}

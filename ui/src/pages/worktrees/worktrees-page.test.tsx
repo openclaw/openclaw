@@ -293,7 +293,7 @@ describe("WorktreesPage lifecycle", () => {
     lookup.resolve({ sessions: [] });
     await waitForSolid(() => {
       expect(page.query('a[title="Existing owner"]')).toBeNull();
-      expect(page.query(".worktrees-session-owner")?.textContent).toBe("Session");
+      expect(page.query(".worktree-row__details a")?.textContent).toBe("Session");
     });
   });
 
