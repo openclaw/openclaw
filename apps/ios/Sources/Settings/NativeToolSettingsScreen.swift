@@ -177,7 +177,7 @@ struct NativeToolSettingsScreen: View {
                     .font(SettingsType.label)
                     .lineLimit(1)
                 if let status {
-                    NativeToolStatusLabel(status: status, font: SettingsType.description)
+                    NativeToolStatusLabel(status: status)
                 } else if let detail = detail?.trimmedNonEmpty {
                     Text(verbatim: detail)
                         .font(SettingsType.description)

@@ -213,6 +213,22 @@ describe("cli session history", () => {
     });
   });
 
+  it("merges a path-referenced image turn whose local row has no media facts", () => {
+    const timestamp = Date.parse("2026-12-01T01:00:00.000Z");
+    const localEntryId = "local-image-path";
+    // A prompt that names a local image by path is stored as plain text: no
+    // persisted media fact, yet the CLI runner still tags the turn with a
+    // correlation block. The imported row must fold into this local turn rather
+    // than duplicate it (media prompts skip the text fallback).
+    const localMessage = user("look at /tmp/shot.png", timestamp, { id: localEntryId });
+    const importedMessage = user(
+      `look at /tmp/shot.png\n\n${imagePrompt(localEntryId)}`,
+      timestamp + 1_500,
+      cliMeta("image-path"),
+    );
+    expectDeduped(localMessage, importedMessage);
+  });
+
   it.each([
     {
       name: "recovers the current user text from legacy reseed envelopes",

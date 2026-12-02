@@ -190,10 +190,12 @@ export function createAgentLifecycleTerminalBackstop(params: {
         data.errorObservation = { provider: terminalValue.provider, failoverReason: "auth" };
       } else if (
         isFailoverError(terminalValue) &&
-        terminalValue.code === AUTH_PROFILE_COOLDOWN_ERROR_CODE &&
-        terminalValue.provider
+        terminalValue.provider &&
+        (terminalValue.code === AUTH_PROFILE_COOLDOWN_ERROR_CODE ||
+          terminalValue.reason === "auth" ||
+          terminalValue.reason === "auth_permanent")
       ) {
-        // A cooldown refusal names its stored cause, as the provider's own refusal did.
+        // A cooldown or sign-in refusal names its stored cause, as the provider's own refusal did.
         data.errorObservation = {
           provider: terminalValue.provider,
           failoverReason: terminalValue.reason,

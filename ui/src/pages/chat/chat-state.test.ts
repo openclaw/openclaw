@@ -1099,12 +1099,6 @@ describe("chat state render lifecycle", () => {
       key: "ArrowUp" as const,
       selectionStart,
       selectionEnd,
-      altKey: false,
-      ctrlKey: false,
-      metaKey: false,
-      shiftKey: false,
-      isComposing: false,
-      keyCode: 0,
     };
   }
 
@@ -1677,7 +1671,7 @@ describe("chat state render lifecycle", () => {
         const input = createInputHistoryKey(selection, selection);
         const result = state.handleChatInputHistoryKey!(input);
 
-        expect(result.handled).toBe(handled);
+        expect(result).toBe(handled);
         expect(publishedDrafts).toEqual(handled ? ["earlier prompt"] : []);
         controller.composerPersistence.persistChangedState();
         expect(loadChatComposerState(state, state.sessionKey).snapshot).toMatchObject({

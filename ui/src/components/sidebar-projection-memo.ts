@@ -141,13 +141,12 @@ export function memoizedSidebarSections(
   // Clearing a group chat's category returns it to Groups, not Other. Don't insert
   // an empty Other under the pointer when that drag starts.
   const dragged = host.sessionOrganizer.draggingSession;
+  const draggingPinToOther = host.sessionOrganizer.draggingPinToOther;
   const showEmptyOther =
     host.sessionData.sessionsResult?.hasMore === true ||
     host.sessionOwnershipVisibility.filters ||
     host.sessionsStatusFilter !== "active" ||
-    (dragged !== null &&
-      dragged.kind !== "group" &&
-      (canWriteSidebarGroups(host) || host.sessionOrganizer.draggingPinToOther));
+    (dragged !== null && dragged.kind !== "group" && canWriteSidebarGroups(host));
   return memo.read(
     () => [
       rows,
@@ -158,6 +157,7 @@ export function memoizedSidebarSections(
       host.effectiveSessionsGrouping(),
       host.sessionsEmptyGroupsMode,
       showEmptyOther,
+      draggingPinToOther,
       rosterLimits,
       host.sessionData.visibleSessionLimits,
       host.sidebarEntries,
@@ -212,6 +212,7 @@ export function memoizedSidebarSections(
         collapsedSections,
         emptyGroupsMode: host.sessionsEmptyGroupsMode,
         showEmptyOther,
+        draggingPinToOther,
         ownerFilter: host.sessionOwnerFilterActive
           ? "owner"
           : host.sessionInvolvingMeFilterActive

@@ -290,7 +290,7 @@ src/agents/cli-runner/execute-plugin.ts	3
 src/agents/cli-runner/execute.ts	3
 src/agents/cli-runner/history-boundary.ts	6
 src/agents/cli-runner/prepare.ts	3
-src/agents/cli-runner/session-history.ts	8
+src/agents/cli-runner/session-history.ts	4
 src/agents/cli-runner/types.ts	1
 src/agents/cli-session-store.ts	17
 src/agents/cli-session.ts	1
@@ -925,7 +925,7 @@ src/gateway/server-methods/session-processes.ts	8
 src/gateway/server-methods/session-repository-workspace-access.ts	6
 src/gateway/server-methods/session-rewind-repository-entries.ts	4
 src/gateway/server-methods/session-unread-ack.ts	4
-src/gateway/server-methods/sessions-abort.ts	23
+src/gateway/server-methods/sessions-abort.ts	17
 src/gateway/server-methods/sessions-compact.ts	13
 src/gateway/server-methods/sessions-delete.ts	19
 src/gateway/server-methods/sessions-dispatch.ts	2
