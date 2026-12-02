@@ -66,10 +66,13 @@ export async function buildAgentSessionPatch(params: {
         sessionKey: params.canonicalSessionKey,
       })
     : undefined;
+  // The expected session id fences a concurrent rotation. A configured daily
+  // or idle reset still runs. sessions_send always sends the current id.
   const skipImplicitExpiry =
-    params.expectedExistingSessionId !== undefined ||
     params.freshEntry?.modelSelectionLocked === true ||
-    (params.resetPolicy.configured !== true && hasProviderOwnedSession(params.freshEntry));
+    (params.resetPolicy.configured !== true &&
+      (params.expectedExistingSessionId !== undefined ||
+        hasProviderOwnedSession(params.freshEntry)));
   const freshness: SessionFreshness | undefined = params.freshEntry
     ? skipImplicitExpiry
       ? ({ fresh: true } satisfies SessionFreshness)
