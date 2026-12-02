@@ -279,7 +279,7 @@ export async function resolveSlackThreadContextData(params: {
         );
       },
     });
-    if (historyOmitted) {
+    if (historyOmitted && !includeRoomBotRoot) {
       return readThreadContextData();
     }
 

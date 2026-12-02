@@ -335,7 +335,7 @@ export function buildExternalRunFailureReply(
     resolveReplyFailoverFacts(error ?? normalizedMessage, normalizedMessage);
   const failoverCodeCopy =
     options?.failureSummary?.kind !== "billing" && failoverFacts.rateLimitResetAt === undefined
-      ? renderFailoverCodeUserCopy(failoverFacts.code)
+      ? renderFailoverCodeUserCopy(failoverFacts.code, failoverFacts.reason)
       : undefined;
   if (failoverCodeCopy) {
     return { text: failoverCodeCopy, isGenericRunnerFailure: false };

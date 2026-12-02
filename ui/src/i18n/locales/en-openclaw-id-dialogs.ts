@@ -1,7 +1,7 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Strings of the OpenClaw ID dialogs (Make reachable, Your devices, device sign-in) and the
+// Strings of the OpenClaw ID dialogs (Make reachable, Signed-in devices, device sign-in) and the
 // member welcome. They load with those views, not with the sidebar, and merge into the
 // openclawId namespace.
 const enOpenClawIdDialogs = {
@@ -118,7 +118,7 @@ const enOpenClawIdDialogs = {
       "Remote access setup could not finish. Check this claw’s remote access settings on the computer that runs it.",
     securityDetails: "Security details",
     moveKeysBody:
-      "This computer gets new keys for {host}. Your devices, people, nodes and invites stay. Connected devices disconnect for a moment and reconnect by themselves.",
+      "This computer gets new keys for {host}. Signed-in devices, people, nodes and invites stay. Connected devices disconnect for a moment and reconnect by themselves.",
     moveKeysKit: "Recovery code",
     moveKeysKitHint: "The code from your recovery kit. It stays in this browser.",
     moveKeysCheck: "Check",

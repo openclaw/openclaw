@@ -18,6 +18,7 @@ import type {
   WorktreeEvictionCandidate,
 } from "./git-worktree-operations.js";
 import { readPendingWorktrees, readWorktreeSlotCount } from "./pending-slots.js";
+import { timeWorktreePreparationPhase } from "./preparation-timing.js";
 import {
   readLiveRegistryWorktreeIds,
   readRegistryWorktrees,
@@ -87,7 +88,10 @@ export function createWorktreeCapacityOwner({
           sweep.users++;
           joined = { key, sweep };
         }
-        await makeRoom(params, joined.sweep);
+        const activeSweep = joined.sweep;
+        await timeWorktreePreparationPhase("capacityReclamation", () =>
+          makeRoom(params, activeSweep),
+        );
         // The allocation lease, not the sweep, grants a slot.
       }
     } finally {

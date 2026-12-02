@@ -104,6 +104,11 @@ export function printSessionBackfillResult(
       ),
     );
   }
+  if (result.legacyProgress?.length) {
+    lines.push(
+      "Some earlier messages couldn’t be matched to a past import, so they were left out to avoid duplicates.",
+    );
+  }
   for (const day of result.days) {
     lines.push("", heading(terminalText`${day.day}`), muted(`candidates=${day.candidateCount}`));
     lines.push(...day.topCandidates.map((candidate) => terminalText`- ${candidate}`));

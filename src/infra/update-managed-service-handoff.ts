@@ -747,7 +747,7 @@ async function collectUpdateFailureTriage() {
     // Success may change install roots; only recovery requires the original root.
     // Sentinels and diagnostic exports never authorize activation.
     const result = outputOverflow ? null : parseManagedUpdateResult(updaterOutput);
-    if ((exit.signal || !result) && shouldRecoverInterruptedUpdater()) {
+    if (shouldRecoverInterruptedUpdater(exit.signal, result)) {
       await recoverInterruptedUpdater();
       return;
     }

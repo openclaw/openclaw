@@ -234,7 +234,7 @@ describe("MCP app pane actions", () => {
     let attachments: readonly ChatAttachment[] = [];
     f.state.handleSendChat = vi.fn((_text, options) => {
       attachments = options?.attachmentsOverride ?? [];
-      options?.onOutboxAdmitted?.();
+      options?.onOutboxAdmitted?.({ sessionKey: f.state.sessionKey, runId: "submitted" });
       return pending.promise;
     });
     expect(f.claim(MCP_APP_MESSAGE_EVENT, sent.detail)).toBe(true);

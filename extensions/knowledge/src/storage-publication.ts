@@ -25,6 +25,7 @@ import {
 } from "./mutation-contract.js";
 import { DEFAULT_HUB_PERCENTILE, pageBudgetRejection } from "./page-budget.js";
 import { PublicationFiles, type FileChange } from "./publication-files.js";
+import { publicationReceipt } from "./publication-receipt.js";
 import { recordPath } from "./record-path.js";
 import { withdrawnIds, eligible } from "./retrieval.js";
 import {
@@ -521,18 +522,20 @@ export class StoragePublication extends StorageJournal {
       }
       // Batches cite the same retained transcript many times; read each file once.
       const cited = new EvidenceInspector(path.join(this.config.root, scope));
-      for (const evidence of prepared.annotation ||
-      prepared.metadataOnly ||
-      (prepared.lifecycle && !("replacement" in prepared.lifecycle))
-        ? []
-        : (prepared.record.metadata.evidence ?? [])) {
-        if (!(evidence.path in prepared.artifacts)) {
-          cited.inspect(evidence);
-        }
+      const records =
+        prepared.annotation ||
+        prepared.metadataOnly ||
+        (prepared.lifecycle && !("replacement" in prepared.lifecycle))
+          ? []
+          : [prepared.record];
+      if (prepared.batch) {
+        records.push(...(prepared.additional ?? []).map(({ after }) => after));
       }
-      for (const record of prepared.batch ? (prepared.additional ?? []).map((c) => c.after) : []) {
+      for (const record of records) {
         for (const evidence of record.metadata.evidence ?? []) {
-          cited.inspect(evidence);
+          if (!(evidence.path in prepared.artifacts)) {
+            cited.inspect(evidence);
+          }
         }
       }
       for (const evidence of prepared.annotationEvidence ?? []) {
@@ -612,61 +615,8 @@ export class StoragePublication extends StorageJournal {
           throw new Error("Edit conflict: destination changed or already exists.");
         }
       }
-      const receipt: Receipt = {
-        requestId,
-        state: "accepted",
-        id: prepared.record.id,
-        path: prepared.record.path,
-        revision: prepared.record.revision,
-        hash: prepared.record.hash,
-        at: new Date().toISOString(),
-        message: "Accepted for publication; not yet saved.",
-        indexed: false,
-        ...(prepared.data.ontology
-          ? { ontologyFingerprint: prepared.data.ontology.fingerprint }
-          : {}),
-      };
-      if (prepared.batch) {
-        receipt.items = prepared.batch.items;
-      }
-      if (prepared.lifecycle) {
-        receipt.operation = "replacement" in prepared.lifecycle ? "correct" : "withdraw";
-        receipt.targetId = prepared.lifecycle.id;
-        if (receipt.operation === "correct") {
-          receipt.replacementId = prepared.record.id;
-        }
-        receipt.reason = prepared.lifecycle.reason;
-        receipt.impact = lifecycleImpact(prepared.data.records, prepared.lifecycle.id);
-      }
-      if (prepared.merge) {
-        receipt.operation = prepared.merge.operation;
-        receipt.targetId = prepared.merge.targetId;
-        receipt.reason = prepared.merge.reason;
-        receipt.merge = prepared.merge.report;
-      }
-      if (prepared.extract) {
-        receipt.operation = "extract";
-        receipt.targetId = prepared.extract.targetId;
-        receipt.reason = prepared.extract.reason;
-      }
       const changed = [prepared.record, ...(prepared.additional ?? []).map((c) => c.after)];
-      if (prepared.supersede) {
-        const { operation, by, reason, impact } = prepared.supersede;
-        receipt.operation = operation;
-        receipt.targetId = prepared.record.id;
-        receipt.replacementId = by;
-        receipt.reason = reason;
-        receipt.items = changed.map((r) => ({
-          key: operation === "supersede" ? "superseded" : "restored",
-          id: r.id,
-          path: r.path,
-          revision: r.revision,
-          hash: r.hash,
-        }));
-        if (impact) {
-          receipt.impact = impact;
-        }
-      }
+      const receipt = publicationReceipt(requestId, prepared, changed);
       const plan: Plan = {
         descriptors,
         activity: access.activity,
@@ -679,6 +629,7 @@ export class StoragePublication extends StorageJournal {
         scope,
         source: prepared.batch?.source,
         conversationWindow: prepared.batch?.conversationWindow,
+        rememberPlan: prepared.batch?.rememberPlan,
         record: prepared.record,
         records: changed,
         ...(prepared.supersede?.operation === "unsupersede"

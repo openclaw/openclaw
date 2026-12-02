@@ -42,6 +42,7 @@ const MAX_RETAINED_CALLS = 1024;
 export type SubagentsPanelRow = {
   session: GatewaySessionRow;
   modelLabel?: string;
+  modelProvider?: string;
   depth?: number;
   callCount?: { count: number; exact: boolean };
   activity?: string;
@@ -576,6 +577,7 @@ export class SubagentsPanelData {
           (activeModel !== selectedModel || session.activeModelProvider !== session.modelProvider)
             ? activeModel
             : session.modelDisplayName?.trim() || selectedModel || undefined,
+        modelProvider: activeModel ? session.activeModelProvider : session.modelProvider,
         depth: this.depths.get(session.key) ?? 0,
         callCount: metrics ? subagentToolCallCount(metrics) : undefined,
         activity:

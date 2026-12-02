@@ -546,6 +546,32 @@ describe("qa suite runtime agent session helpers", () => {
     });
   });
 
+  it("keeps the native restart checkpoint pending while its wait returns the running cell", async () => {
+    const running = "Script running with cell ID 1\nWall time 1.0 seconds\nOutput:\n";
+    const wait = (id: string, cell: string) =>
+      call(id, "wait", { arguments: JSON.stringify({ cell_id: cell }) });
+    const transcript = await makeTranscript([
+      call("exec", "exec", { input: 'await tools.qa_restart_wait({}); text("CHECKPOINT-1");' }),
+      textResult("exec", "exec", running, 10),
+      {
+        role: "assistant",
+        content: [{ type: "thinking", thinking: "Waiting" }],
+        stopReason: "stop",
+      },
+      wait("other", "2"),
+    ]);
+    const pending = async () =>
+      (await transcript.read({ pendingCodeModeExecNeedle: "CHECKPOINT-1" })).hasPendingCodeModeWait;
+    expect(await pending()).toBe(false);
+    await transcript.appendMany([wait("poll", "1"), textResult("poll", "wait", running, 20)]);
+    expect(await pending()).toBe(true);
+    await transcript.appendMany([
+      wait("finish", "1"),
+      textResult("finish", "wait", "Script completed", 30),
+    ]);
+    expect(await pending()).toBe(false);
+  });
+
   it("separates native-blocks cell controls from unmatched waits and physical exec", async () => {
     const waitInput = (id: string) => ({ arguments: JSON.stringify({ cell_id: id }) });
     const header = "Script running with cell ID cell-owned\nWall time 0.1 seconds\nOutput:\n";
