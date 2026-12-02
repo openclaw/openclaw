@@ -23,6 +23,7 @@ import {
 } from "openclaw/plugin-sdk/channel-outbound";
 import { resolveGatewayPublicOrigin } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { isLoopbackHost } from "openclaw/plugin-sdk/request-url";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { buildTelegramApprovalCallbackData } from "./approval-callback-data.js";
@@ -104,8 +105,13 @@ function buildPendingPayload(params: {
       throw new Error("system-agent approval request and view kinds do not match");
     }
     const origin = resolveGatewayPublicOrigin(params.cfg);
+    // A loopback origin cannot be opened from a Telegram client, and Telegram
+    // rejects it as a button URL ("Wrong HTTP URL"), which would drop the whole
+    // prompt with its Approve/Deny buttons.
     const reviewUrl =
-      origin && params.cfg.gateway?.controlUi?.enabled !== false
+      origin &&
+      !isLoopbackHost(new URL(origin).hostname) &&
+      params.cfg.gateway?.controlUi?.enabled !== false
         ? `${origin}${normalizeControlUiBasePath(
             params.cfg.gateway?.controlUi?.basePath?.trim() ?? "",
             "one",

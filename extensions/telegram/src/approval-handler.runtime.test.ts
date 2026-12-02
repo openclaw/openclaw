@@ -77,7 +77,10 @@ function systemRequest(
   };
 }
 
-function pendingSystem(gateway: OpenClawConfig["gateway"]) {
+function pendingSystem(
+  gateway: OpenClawConfig["gateway"],
+  actions: PendingApprovalView["actions"] = [],
+) {
   const id = "system-agent:change-1",
     summary = "set config gateway.port to 19001";
   return presentation.buildPendingPayload({
@@ -100,13 +103,13 @@ function pendingSystem(gateway: OpenClawConfig["gateway"]) {
       agentId: "main",
       commandText: summary,
       operationSummary: summary,
-      actions: [],
+      actions,
       expiresAtMs: 120_000,
     },
   });
 }
 function approvalAction(
-  approvalKind: "exec" | "plugin",
+  approvalKind: "exec" | "plugin" | "system-agent",
   approvalId: string,
   decision: "allow-once" | "deny",
   label: string,
@@ -209,6 +212,19 @@ it("builds the Control UI link with its configured base path and encoded approva
     "https://control.example.com/openclaw/approve/system-agent%3Achange-1",
   );
 });
+
+it.each(["http://localhost:18789", "http://127.0.0.1:18789", "http://[::1]:18789"])(
+  "omits the Control UI button for loopback origin %s and keeps the decision buttons",
+  async (publicOrigin) => {
+    const payload = await pendingSystem({ publicOrigin }, [
+      approvalAction("system-agent", "system-agent:change-1", "allow-once", "Approve", "success"),
+      approvalAction("system-agent", "system-agent:change-1", "deny", "Deny", "danger"),
+    ]);
+    const buttons = payload.buttons?.flat() ?? [];
+    expect(buttons.find((button) => button.url)).toBeUndefined();
+    expect(buttons.map((button) => button.text)).toEqual(["Approve", "Deny"]);
+  },
+);
 
 it("omits the Control UI button when the Control UI is disabled", async () => {
   const payload = await pendingSystem({
