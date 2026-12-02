@@ -362,7 +362,6 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
             entry={props.entry}
             rowKey={key()}
             groupLabel={rowHeading(props.provider)}
-            compactLabel={state().compactLabels.get(key())}
             favorite={
               favorites.available()
                 ? {

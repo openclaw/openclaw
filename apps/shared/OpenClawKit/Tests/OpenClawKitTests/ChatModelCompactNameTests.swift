@@ -2,14 +2,8 @@ import Foundation
 import Testing
 @testable import OpenClawChatUI
 
-/// The Control UI and Android run the same cases, so every platform shortens the same names.
+/// The Control UI runs the same cases, so both platforms shorten the same names.
 struct ChatModelCompactNameTests {
-    private struct Item: Decodable {
-        let name: String
-        let modelId: String
-        let maker: String?
-    }
-
     private struct NameCase: Decodable {
         let name: String
         let modelId: String
@@ -17,15 +11,8 @@ struct ChatModelCompactNameTests {
         let expected: String
     }
 
-    private struct SetCase: Decodable {
-        let about: String
-        let items: [Item]
-        let expected: [String]
-    }
-
     private struct Cases: Decodable {
         let names: [NameCase]
-        let sets: [SetCase]
     }
 
     private static func cases() throws -> Cases {
@@ -44,12 +31,4 @@ struct ChatModelCompactNameTests {
         }
     }
 
-    @Test func `choices shown together stay apart as the shared cases say`() throws {
-        for set in try Self.cases().sets {
-            let names = ChatModelCompactName.names(set.items.map {
-                (name: $0.name, modelID: $0.modelId, maker: $0.maker)
-            })
-            #expect(names == set.expected, "\(set.about)")
-        }
-    }
 }

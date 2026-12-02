@@ -234,24 +234,19 @@ struct ChatProviderCatalogSection: View {
     @State private var expanded = false
 
     var body: some View {
-        let section = self.viewModel.modelPickerCatalog().providers.first { $0.id == self.accountID }
-        let models = section?.models ?? []
-        // The provider's page heads the list, so names drop the family word as they do in the picker.
-        let names = ChatModelCompactName.pickerNames(section.map { [$0] } ?? []) { section, _ in section.id }
+        let models = self.viewModel.modelPickerCatalog().providers.first { $0.id == self.accountID }?.models ?? []
         Section {
             if models.isEmpty {
                 Text("No models listed for this provider.").font(OpenClawChatTypography.settingsBody)
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(models.prefix(self.expanded ? models.count : 3)) { model in
-                    let name = OpenClawChatViewModel.shortModelLabel(
-                        name: model.name,
-                        provider: model.provider,
-                        modelID: model.modelID)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(verbatim: names[model.selectionID] ?? name)
+                        Text(verbatim: OpenClawChatViewModel.shortModelLabel(
+                            name: model.name,
+                            provider: model.provider,
+                            modelID: model.modelID))
                             .font(OpenClawChatTypography.settingsBody).foregroundStyle(.primary)
-                            .accessibilityLabel(Text(verbatim: name))
                         if let reason = self.viewModel.modelUnavailableDescription(model) {
                             Text(verbatim: reason).font(OpenClawChatTypography.settingsFootnote)
                                 .foregroundStyle(.secondary)

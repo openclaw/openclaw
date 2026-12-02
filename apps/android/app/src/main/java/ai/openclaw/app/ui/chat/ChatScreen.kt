@@ -4155,14 +4155,11 @@ private fun ChatModelPickerContent(
         }
       }
       if (expanded) {
-        // The group's heading names the provider, so rows drop the family word it already shows.
-        val names = entries.zip(compactModelNames(entries.map { ModelNameInput(it.name, it.id, provider) })).toMap()
         itemsIndexed(entries.sortedBy { if (query.isBlank() && it.providerQualifiedRef() == defaultModelRef) 0 else 1 }, key = { _, model -> model.providerQualifiedRef() }) { _, model ->
           val ref = model.providerQualifiedRef()
           val isDefault = ref == defaultModelRef
           ChatModelPickerRow(
             model = model,
-            visibleName = names[model] ?: model.name,
             pinned = ref in favorites,
             selected = ref == selectedModelRef,
             isDefault = isDefault,
@@ -4187,7 +4184,6 @@ private fun ChatModelPickerContent(
 @Composable
 private fun ChatModelPickerRow(
   model: GatewayModelSummary,
-  visibleName: String,
   pinned: Boolean,
   selected: Boolean,
   isDefault: Boolean,
@@ -4236,13 +4232,12 @@ private fun ChatModelPickerRow(
       Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           Text(
-            text = visibleName,
+            text = model.name,
             style = ClawTheme.type.body.copy(fontWeight = FontWeight.Medium),
             color = if (unavailable) ClawTheme.colors.textMuted else ClawTheme.colors.text,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            // TalkBack reads the full name even when the row shows the compact one.
-            modifier = Modifier.weight(1f, fill = false).semantics { contentDescription = model.name },
+            modifier = Modifier.weight(1f, fill = false),
           )
           if (isDefault) Text(nativeString("Default"), style = ClawTheme.type.captionSmall, color = ClawTheme.colors.textSubtle)
         }

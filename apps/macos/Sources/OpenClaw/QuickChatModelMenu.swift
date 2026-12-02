@@ -28,25 +28,20 @@ enum QuickChatModelMenu {
             let providerItem = NSMenuItem(title: section.displayName, action: nil, keyEquivalent: "")
             let submenu = NSMenu()
             submenu.autoenablesItems = false
-            // The submenu is titled with the provider, so names drop its family word; VoiceOver keeps them whole.
-            let names = ChatModelCompactName.names(section.models.map {
-                (name: $0.name, modelID: $0.modelID, maker: section.id)
-            })
-            for (choice, name) in zip(section.models, names) {
-                let detail = [
-                    choice.capabilityDescription,
-                    choice.available == false
-                        ? choice.availabilityReason?.pickerDescription ?? String(localized: "Unavailable") : "",
-                ]
-                let title = { (name: String) in ([name] + detail).filter { !$0.isEmpty }.joined(separator: " — ") }
+            for choice in section.models {
                 let item = quickChatMenuItem(
-                    title: title(name),
+                    title: [
+                        choice.name,
+                        choice.capabilityDescription,
+                        choice.available == false
+                            ? choice.availabilityReason?.pickerDescription ?? String(localized: "Unavailable") : "",
+                    ]
+                        .filter { !$0.isEmpty }.joined(separator: " — "),
                     selected: selectedModelSelectionID == choice.selectionID)
                 { [weak model] in
                     model?.selectModel(choice.selectionID)
                 }
                 item.isEnabled = choice.available != false
-                item.setAccessibilityLabel(title(choice.name))
                 submenu.addItem(item)
             }
             providerItem.submenu = submenu

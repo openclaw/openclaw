@@ -1,5 +1,5 @@
 {
-  "about": "Shared cases for the compact model name rule. Web (ui/src/lib/model-compact-name.ts), Swift (ChatModelCompactName) and Android (ModelCompactName.kt) all run these. maker is the provider whose mark or labeled group sits beside the name; null means none does.",
+  "about": "Shared cases for the compact model name rule. Web (ui/src/lib/model-compact-name.ts) and Swift (ChatModelCompactName) both run these. maker is the provider whose mark sits beside the name; null means none does.",
   "names": [
     { "name": "GPT-6.2 Astra", "modelId": "gpt-6.2-astra", "maker": "openai", "expected": "6.2 Astra" },
     { "name": "GPT-6.2 Sol", "modelId": "gpt-6.2-sol", "maker": "openai", "expected": "6.2 Sol" },
@@ -41,35 +41,5 @@
     { "name": "GPT Team Bot", "modelId": "gpt-6.2-astra", "maker": "openai", "expected": "GPT Team Bot" },
     { "name": "Claude Opus 5", "modelId": "claude-opus-5-5", "maker": "anthropic", "expected": "Claude Opus 5" },
     { "name": "  GPT-6.2 Sol  ", "modelId": "gpt-6.2-sol", "maker": " OpenAI ", "expected": "6.2 Sol" }
-  ],
-  "sets": [
-    {
-      "about": "A custom name that reads like a compact one keeps the catalog model's family.",
-      "items": [
-        { "name": "GPT-6.2 Sol", "modelId": "gpt-6.2-sol", "maker": "openai" },
-        { "name": "6.2 Sol", "modelId": "team-sol", "maker": "openai" },
-        { "name": "GPT-6.2 Astra", "modelId": "gpt-6.2-astra", "maker": "openai" }
-      ],
-      "expected": ["GPT-6.2 Sol", "6.2 Sol", "6.2 Astra"]
-    },
-    {
-      "about": "Similar models stay apart by the words that differ.",
-      "items": [
-        { "name": "GPT-6.2 Astra", "modelId": "gpt-6.2-astra", "maker": "openai" },
-        { "name": "GPT-6.2 Astra Healthcare", "modelId": "gpt-6.2-astra-healthcare", "maker": "openai" },
-        { "name": "GPT-5.4 Pro", "modelId": "gpt-5.4-pro", "maker": "openai" },
-        { "name": "GPT-5.4 Mini", "modelId": "gpt-5.4-mini", "maker": "openai" }
-      ],
-      "expected": ["6.2 Astra", "6.2 Astra Healthcare", "GPT-5.4 Pro", "GPT-5.4 Mini"]
-    },
-    {
-      "about": "The same model from two providers keeps one compact name; provider detail tells them apart.",
-      "items": [
-        { "name": "Claude Opus 5.5", "modelId": "claude-opus-5-5", "maker": "anthropic" },
-        { "name": "Claude Opus 5.5", "modelId": "anthropic/claude-opus-5-5", "maker": "anthropic" },
-        { "name": "Claude Opus 5.5", "modelId": "anthropic/claude-opus-5-5", "maker": "clawrouter" }
-      ],
-      "expected": ["Opus 5.5", "Opus 5.5", "Claude Opus 5.5"]
-    }
   ]
 }

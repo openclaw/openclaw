@@ -8,7 +8,7 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 const suite = createControlUiE2eSuite({ name: "Control UI compact model names" });
 
 suite.define(() => {
-  it("shows compact names beside the maker's mark and keeps full names for search and selection", async () => {
+  it("shows a compact name in the composer chip and full names inside the picker", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const gateway = await installMockGateway(page, {
         agentModel: "openai/gpt-6.2-astra",
@@ -17,8 +17,6 @@ suite.define(() => {
           { id: "gpt-6.2-astra", name: "GPT-6.2 Astra", provider: "openai" },
           { id: "gpt-6.2-astra-healthcare", name: "GPT-6.2 Astra Healthcare", provider: "openai" },
           { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", provider: "openai" },
-          // A configured name that reads like a compact one.
-          { id: "team-sol", name: "6.2 Sol", provider: "openai" },
           { id: "gpt-5.5", name: "GPT-5.5", provider: "openai" },
           { id: "gpt-5.4-pro", name: "GPT-5.4 Pro", provider: "openai" },
           { id: "claude-opus-5-5", name: "Claude Opus 5.5", provider: "anthropic" },
@@ -46,17 +44,14 @@ suite.define(() => {
       const astra = await revealChatModelOption(picker, "openai/gpt-6.2-astra");
       const healthcare = await revealChatModelOption(picker, "openai/gpt-6.2-astra-healthcare");
       const sol = await revealChatModelOption(picker, "openai/gpt-6.2-sol");
-      const custom = await revealChatModelOption(picker, "openai/team-sol");
-      const openai = await takeControlUiScreenshotFrame(page, composer, [astra, sol, custom], {
+      const openai = await takeControlUiScreenshotFrame(page, composer, [astra, sol], {
         animations: "disabled",
         elements: [menu],
       });
       await writeFile(`${suite.artifactDir}/picker-openai.png`, openai.elements[0]!.png);
       const name = (row: typeof astra) =>
         row.locator(".chat-controls__model-option-name").textContent();
-      const openaiNames = await Promise.all(
-        [astra, healthcare, sol, custom].map((row) => name(row)),
-      );
+      const openaiNames = await Promise.all([astra, healthcare, sol].map((row) => name(row)));
       const astraName = await astra.getAttribute("aria-label");
       const versionOnly = await name(await revealChatModelOption(picker, "openai/gpt-5.5"));
       const tierOnly = await name(await revealChatModelOption(picker, "openai/gpt-5.4-pro"));
@@ -80,7 +75,6 @@ suite.define(() => {
       const search = picker.locator("[data-chat-model-search]");
       await search.fill("claude opus 5.5");
       await expect.poll(() => routed.isVisible()).toBe(true);
-      // The full name still finds a row whose visible name dropped or kept the family word.
       await search.fill("gpt-6.2 sol");
       await sol.waitFor({ state: "visible" });
       await sol.click();
@@ -89,12 +83,12 @@ suite.define(() => {
 
       expect(triggerText).toBe("6.2 Astra");
       expect(triggerName).toContain("GPT-6.2 Astra");
-      expect(openaiNames).toEqual(["6.2 Astra", "6.2 Astra Healthcare", "GPT-6.2 Sol", "6.2 Sol"]);
+      expect(openaiNames).toEqual(["GPT-6.2 Astra", "GPT-6.2 Astra Healthcare", "GPT-6.2 Sol"]);
       expect(astraName).toBe("GPT-6.2 Astra");
       expect([versionOnly, tierOnly]).toEqual(["GPT-5.5", "GPT-5.4 Pro"]);
-      // The same model from two providers keeps the provider detail that tells them apart.
-      expect(anthropicNames).toEqual(["Opus 5.5 · anthropic", "Fable 5.2"]);
-      expect(routedName).toBe("Claude Opus 5.5 · clawrouter");
+      // The group heading already names the provider, so rows drop the "· provider" detail.
+      expect(anthropicNames).toEqual(["Claude Opus 5.5", "Claude Fable 5.2"]);
+      expect(routedName).toBe("Claude Opus 5.5");
       expect(patch.params).toMatchObject({ model: "openai/gpt-6.2-sol" });
       expect(await trigger.getAttribute("aria-label")).toContain("GPT-6.2 Sol");
     });
