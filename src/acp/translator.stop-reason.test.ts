@@ -14,7 +14,7 @@ const ledgerSession = {
   sessionKey,
   cwd: "/tmp",
   complete: true,
-  boundary: { gatewayHistoryThrough: null },
+  boundary: { gatewayHistoryThrough: "start:chat" },
 };
 const closeError = () => new Error("gateway closed (1006): connection lost");
 const throwClose = () => {
@@ -406,7 +406,9 @@ async function reloadMessages(h: ReturnType<typeof harness>, messages: unknown[]
     sessions: [],
     eventLedger: h.eventLedger,
     request: (method) =>
-      method === "chat.history" ? { messages, sessionInfo: { key: sessionKey } } : {},
+      method === "chat.history"
+        ? { messages, historyStart: "start:chat", sessionInfo: { key: sessionKey } }
+        : {},
   });
   await fresh.agent.loadSession(createLoadSessionRequest(sessionId));
   return fresh.sessionUpdate.mock.calls.flatMap(([{ update }]) =>

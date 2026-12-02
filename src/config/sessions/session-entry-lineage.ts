@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type { TelegramPostingRestriction } from "../../channels/telegram-posting-restrictions.types.js";
@@ -207,4 +208,15 @@ export function preserveSqliteSameKeySessionRolloverLineage(params: {
       nextSessionId,
     ]),
   };
+}
+
+/**
+ * Opaque position before a chat's first message. It derives from the chat's first transcript,
+ * which same-key rotations retain in order, so a key deleted and created again names a new start.
+ */
+export function resolveSessionHistoryStart(
+  entry: Pick<SessionEntry, "sessionId" | "usageFamilySessionIds">,
+): string {
+  const origin = entry.usageFamilySessionIds?.[0] ?? entry.sessionId;
+  return `start:${createHash("sha256").update(origin).digest("base64url").slice(0, 32)}`;
 }

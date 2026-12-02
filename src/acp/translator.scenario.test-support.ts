@@ -7,7 +7,7 @@ import * as acp from "./translator.test-helpers.js";
 
 type ScenarioOptions = Pick<
   NonNullable<Parameters<typeof acp.createAcpGatewayAgent>[2]>,
-  "eventLedger" | "sessionCreateRateLimit" | "provenanceMode"
+  "eventLedger" | "sessionCreateRateLimit" | "provenanceMode" | "defaultSessionKey"
 > & {
   sessions?: string[];
   sessionKey?: string;

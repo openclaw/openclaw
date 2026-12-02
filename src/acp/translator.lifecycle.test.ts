@@ -99,9 +99,7 @@ it.each<Route>([
       ...(lookup ? [["sessions.resolve", lookup]] : []),
       ...(reset ? [["sessions.reset", { key: selectedKey }]] : []),
       ...(expected === undefined ? [["sessions.create", { key: selectedKey, cwd }]] : []),
-      ...(expected !== undefined
-        ? [["chat.history", { sessionKey: selectedKey, limit: 1, maxChars: 1 }]]
-        : []),
+      ["chat.history", { sessionKey: selectedKey, limit: 1, maxChars: 1 }],
       ["sessions.list", { limit: 200, search: selectedKey, includeDerivedTitles: true }],
     ]);
   },
@@ -333,6 +331,60 @@ it("loads the current chat and its ACP events by either handle across detach and
   }
 });
 
+it("does not replay editor events from a deleted chat when its key is recreated", async () => {
+  // Both chats share a creation time; only the Gateway's history start tells them apart.
+  let historyStart = "start:original";
+  let messages: Array<{ role: string; content: string; __openclaw: { id: string } }> = [];
+  const eventLedger = createTestAcpEventLedger();
+  const { agent, sessionUpdate } = createTranslatorScenario(
+    async (method) =>
+      method === "chat.history"
+        ? { messages, historyStart, sessionInfo: { key: sessionKey, createdAt: 1 } }
+        : {},
+    { eventLedger, sessions: [], defaultSessionKey: sessionKey },
+  );
+  const load = async (handle: string) => {
+    sessionUpdate.mockClear();
+    await agent.loadSession(createLoadSessionRequest(handle, cwd));
+    return sessionUpdate.mock.calls.flatMap(([{ update }]) =>
+      update.sessionUpdate === "current_mode_update"
+        ? [update.currentModeId]
+        : update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
+          ? [update.content.text]
+          : [],
+    );
+  };
+  const { sessionId } = await agent.newSession(createNewSessionRequest(cwd));
+  await agent.setSessionMode({ sessionId, modeId: "high" });
+  messages = [{ role: "assistant", content: "Original note", __openclaw: { id: "old" } }];
+  for (const handle of [sessionId, sessionKey]) {
+    expect(await load(handle)).toEqual(["high", "Original note"]);
+  }
+  historyStart = "start:replacement";
+  messages = [];
+  for (const handle of [sessionId, sessionKey]) {
+    expect(await load(handle)).toEqual([]);
+  }
+  await agent.setSessionMode({ sessionId, modeId: "off" });
+  messages = [{ role: "assistant", content: "Replacement note", __openclaw: { id: "new" } }];
+  for (const handle of [sessionId, sessionKey]) {
+    expect(await load(handle)).toEqual(["off", "Replacement note"]);
+  }
+  // An empty view recorded without a Gateway start, or by an older Gateway, cannot vouch.
+  const legacy = { sessionId: "legacy-editor", sessionKey };
+  await eventLedger.startSession({
+    ...legacy,
+    cwd,
+    complete: true,
+    boundary: { gatewayHistoryThrough: null },
+  });
+  await eventLedger.recordUpdate({
+    ...legacy,
+    update: { sessionUpdate: "current_mode_update", currentModeId: "stale" },
+  });
+  expect(await load(legacy.sessionId)).toEqual(["Replacement note"]);
+});
+
 it("rejects resume for a missing Gateway session without creating bridge state", async () => {
   const { agent, sessionStore } = fixture();
   await expect(agent.resumeSession({ sessionId: "missing", cwd, mcpServers: [] })).rejects.toThrow(
@@ -476,6 +528,9 @@ it("drains only its own pending work and sessions during shutdown", async () => 
   const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
     if (method === "chat.send") {
       return { runId: params?.idempotencyKey, status: "started" };
+    }
+    if (method === "chat.history") {
+      return { messages: [] };
     }
     return method === "sessions.list" ? sessions([]) : { ok: true };
   });

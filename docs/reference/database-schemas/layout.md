@@ -335,8 +335,15 @@ replay history. Their `estimated_bytes` columns count the UTF-8 bytes of each
 persisted text field, plus 32 bytes per row. Session totals include their events.
 This is a retained-content estimate, not a limit on SQLite file, page, or WAL size.
 
-An ACP attachment records the last visible Gateway message ID (or `null` for an
-empty chat) in a private ledger event. Loading or resuming at a new transcript
+An ACP attachment records the last visible Gateway message ID in a private
+ledger event. For an empty chat it records the opaque `historyStart` that
+`chat.history` returns instead. The Gateway derives that value from the chat's
+first transcript, which compaction and other same-key rotations keep, so a chat
+deleted and created again with the same key gets a different start and does not
+show the deleted chat's editor events. Empty-chat checkpoints written as `null`
+by earlier builds, and empty attachments to a Gateway that does not return
+`historyStart`, cannot place unbound editor events; events tied to a visible
+run still replay. Loading or resuming at a new transcript
 position appends a checkpoint. Each checkpoint places subsequent editor events
 after that message in the current Gateway history. A reset marker starts a new
 window: neither previous messages nor their editor events are replayed. This

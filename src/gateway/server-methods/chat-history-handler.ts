@@ -21,6 +21,7 @@ import {
   getSubagentSessionListReadSnapshotIdentity,
   prepareOptionalSubagentSessionListReadCache,
 } from "../../agents/subagents/registry/subagent-registry-state.js";
+import { resolveSessionHistoryStart } from "../../config/sessions/session-entry-lineage.js";
 import type { TranscriptPreambleSource } from "../../config/sessions/transcript-tool-preamble.js";
 import { isTerminalSessionStatus } from "../../config/sessions/types.js";
 import {
@@ -568,6 +569,7 @@ export async function handleChatHistoryRequest({
         sessionKey,
         sessionId,
         messages,
+        ...(historyEntry ? { historyStart: resolveSessionHistoryStart(historyEntry) } : {}),
         ...responseFields,
         pendingInputs,
         ...(inputReceipts ? { inputReceipts, inputConsumptions } : {}),

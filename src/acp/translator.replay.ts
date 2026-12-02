@@ -71,13 +71,14 @@ export function extractReplayChunks(message: GatewayTranscriptMessage): ReplayCh
 type GatewayReplayHistory = {
   key?: string;
   messages: GatewayTranscriptMessage[];
-  start?: string | null;
-  through?: string | null;
+  start?: string;
+  through?: string;
 };
 
 type HistoryPage = {
   messages: GatewayTranscriptMessage[];
   sessionInfo?: { key?: string };
+  historyStart?: string;
   olderCursor?: string;
   hasMore?: boolean;
   nextOffset?: number;
@@ -114,7 +115,8 @@ export async function readGatewayReplayHistory(
       pages.push(reset < 0 ? messages : messages.slice(reset + 1));
       const more = page.olderCursor || page.hasMore;
       if ((tailOnly && newest) || reset >= 0 || !more) {
-        const start = reset >= 0 ? messages[reset]?.["__openclaw"]?.id : !more ? null : undefined;
+        const start =
+          reset >= 0 ? messages[reset]?.["__openclaw"]?.id : !more ? page.historyStart : undefined;
         const through = newest ? newest["__openclaw"]?.id : start;
         return {
           key,
@@ -151,10 +153,10 @@ export function* mergeSessionUpdates(
   };
   const runs = new Map<string, Run>();
   const rowRuns = new Map<number, Run>();
-  const positions = new Map<string | null, number>();
+  const positions = new Map<string, number>();
   if (events.length) {
-    // An empty attachment precedes the first message, but not an explicit reset.
-    // The reset row itself can anchor controls written before the next message.
+    // The Gateway names the position before a chat's first message; recreating its key
+    // names a different one. A reset row anchors controls written before the next message.
     if (start !== undefined) {
       positions.set(start, 0);
     }
@@ -190,7 +192,11 @@ export function* mergeSessionUpdates(
     // A checkpoint places only subsequent events. Before a verified boundary,
     // retain only updates tied to a run in the current Gateway window.
     while (checkpoint && checkpoint.seq < event.seq) {
-      checkpointPosition = positions.get(checkpoint.gatewayHistoryThrough);
+      // An unnamed empty view cannot show which chat it saw.
+      checkpointPosition =
+        checkpoint.gatewayHistoryThrough === null
+          ? undefined
+          : positions.get(checkpoint.gatewayHistoryThrough);
       checkpoint = remaining.next().value;
     }
     const run = event.runId ? runs.get(event.runId) : undefined;

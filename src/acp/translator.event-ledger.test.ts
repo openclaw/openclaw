@@ -19,6 +19,7 @@ async function createHarness(
       if (method === "chat.history") {
         return {
           sessionInfo: { key: params?.sessionKey },
+          historyStart: "start:chat",
           messages: options.messages ?? [],
         };
       }
