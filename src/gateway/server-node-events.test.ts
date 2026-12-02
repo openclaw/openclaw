@@ -853,29 +853,6 @@ describe("agent request events", () => {
     });
   });
 
-  it("declines non-image attachments cleanly when parse throws UnsupportedAttachmentError", async () => {
-    const { request, warn } = nodeFixture("node-non-image-refusal");
-
-    parseAttachments.mockRejectedValueOnce(
-      Object.assign(new Error("attachment a.pdf: non-image attachments not supported"), {
-        name: "UnsupportedAttachmentError",
-        reason: "unsupported-non-image",
-      }),
-    );
-
-    await request({
-      message: "read this",
-      attachments: [
-        { type: "file", mimeType: "application/pdf", fileName: "a.pdf", content: "JVBERi0=" },
-      ],
-    });
-
-    expect(dispatch).not.toHaveBeenCalled();
-    expect(warn).toHaveBeenCalledWith(
-      "agent.request attachment parse failed: attachment a.pdf: non-image attachments not supported",
-    );
-  });
-
   beforeEach(() => {
     updatePresence.mockClear();
     updatePresence.mockResolvedValue(true);

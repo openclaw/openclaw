@@ -361,7 +361,7 @@ function ChatThreadContent(
   const showLoadingSkeleton = createMemo(() => current().projection.showLoadingSkeleton);
   const isLoading = createMemo(() => current().projection.isLoading);
   const isEmpty = createMemo(() => current().projection.isEmpty);
-  const noSearchMatches = createMemo(() => current().projection.noSearchMatches);
+  const noSearchMatches = createMemo(() => current().projection.noSearchMatches());
   const routeLoading = createMemo(() => input.props.routeLoadingSkeleton && showLoadingSkeleton());
   const commentPins = () =>
     input.props.commentAttachments?.some((attachment) => attachment.selectionAnnotation);

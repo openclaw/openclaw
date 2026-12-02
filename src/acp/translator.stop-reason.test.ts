@@ -243,6 +243,23 @@ it("preserves a newer disconnect deadline during reconciliation", async () => {
   await expect(prompt.result).rejects.toThrow("Gateway disconnected: 1006: second disconnect");
 });
 
+it("recovers the saved reply when a second disconnect interrupts the history read", async () => {
+  const history = vi.fn((): unknown => ({
+    messages: [{ role: "assistant", content: "saved reply", __openclaw: { runId: h.runIds[0] } }],
+  }));
+  const h = timedHarness({ send: () => ({}), wait: () => visibleReply("summary"), history });
+  history.mockImplementationOnce(() => {
+    h.agent.handleGatewayDisconnect("1006: second disconnect");
+    throw closeError();
+  });
+  const prompt = await start(h);
+  reconnect(h.agent);
+  await vi.advanceTimersByTimeAsync(4_999);
+  h.agent.handleGatewayReconnect();
+  await expect(prompt.result).resolves.toEqual({ stopReason: "end_turn" });
+  expect(textChunks(h.sessionUpdate.mock.calls.map(([n]) => n))).toEqual(["saved reply"]);
+});
+
 it("isolates replacement disconnect handling from a cancelled send's late success", async () => {
   const firstSend = createDeferred();
   const send = vi.fn().mockReturnValueOnce(firstSend.promise).mockImplementation(throwClose);

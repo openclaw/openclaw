@@ -172,6 +172,38 @@ enum AutoRestoreBlocker: String, CaseIterable, Sendable {
 }
 
 extension ChatViewModelOutboxTests {
+    @Test @MainActor func `gateway cancellation retires only the matching outbox rows`() async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let unconfirmed = OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError
+        for command in [
+            queuedCommand(id: "acked", text: "same text", status: .awaitingConfirmation),
+            queuedCommand(id: "lost-ack", text: "same text", status: .failed, lastError: unconfirmed),
+            queuedCommand(id: "unsent", text: "same text", status: .failed, lastError: "settings_changed"),
+        ] {
+            try #require(await store.enqueueCommand(command))
+        }
+        let transport = OutboxTestTransport(healthy: true)
+        let model = try await loadedModel(store, transport: transport)
+        defer { model.detachTransport() }
+        // The display page contains only the newer cancellation. The older one needs its exact receipt.
+        let history = Data(#"""
+        {"sessionKey":"main","sessionId":"sess-live","messages":[],
+         "pendingInputs":{"items":[{"runId":"lost-ack","state":"cancelled"}],"total":2},
+         "inputReceipts":[{"runId":"acked","state":"pending","cancelled":true}]}
+        """#.utf8)
+        await transport.state.update { $0.historyForRequestedInput = ("acked", history) }
+        _ = await model.refreshHistoryAfterRun()
+        try #require(
+            await transport.state.historyForRequestedInput == nil,
+            "History did not request the acknowledged outbox ID")
+        try await waitForOutboxState { model.messages.count == 1 }
+        #expect(await store.loadCommands().map(\.id) == ["unsent"])
+        let retained = try #require(model.messages.first)
+        #expect(retained.idempotencyKey == "unsent:user")
+        #expect(model.outboxState(for: retained.id)?.isFailed == true)
+    }
+
     @Test @MainActor func `edit moves a queued message into the composer and drops both bubbles`() async throws {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
@@ -540,16 +572,28 @@ extension ChatViewModelOutboxTests {
         #expect(await store.loadComposerDraft(key: draftKey) == .empty)
     }
 
-    @Test @MainActor func `a paginated history refresh keeps a rejected message out of the reopened draft`() async throws {
+    @Test(arguments: [false, true]) @MainActor
+    func `a paginated history refresh keeps a rejected message out of the reopened draft`(
+        distantReceipt: Bool) async throws
+    {
         let (store, databases, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }
         let transport = TestChatTransport(historyResponses: [], historyCursorHook: { key, cursor in
             switch cursor {
             case nil:
                 return OpenClawChatHistoryPayload(
-                    sessionKey: key, sessionId: "session", messages: [canonicalRow("recent")], thinkingLevel: nil,
-                    deltaCursor: "tip", olderCursor: "older", hasMore: true)
-            case "older":
+                    sessionKey: key, sessionId: "session",
+                    messages: [canonicalRow("already delivered", idempotencyKey: "another:user")], thinkingLevel: nil,
+                    deltaCursor: "tip", olderCursor: "middle", hasMore: true)
+            case "middle":
+                return OpenClawChatHistoryPayload(
+                    sessionKey: key, sessionId: "session", messages: [canonicalRow("middle")], thinkingLevel: nil,
+                    olderCursor: "older", hasMore: true)
+            case "older" where distantReceipt:
+                return OpenClawChatHistoryPayload(
+                    sessionKey: key, sessionId: "session", messages: [canonicalRow("older")], thinkingLevel: nil,
+                    olderCursor: "last", hasMore: true)
+            case "older", "last":
                 return OpenClawChatHistoryPayload(
                     sessionKey: key, sessionId: "session",
                     messages: [canonicalRow("already delivered", idempotencyKey: "landed:user")],
@@ -572,11 +616,22 @@ extension ChatViewModelOutboxTests {
         vm.setComposerPresentationActive(true)
 
         await reloadHistory(vm)
-        #expect(vm.canEditOutboxMessage(messageID))
+        await presentOutbox(vm)
+        if distantReceipt {
+            // Restoring the outbox again must not consume another page or clear the failure.
+            await presentOutbox(vm)
+            #expect(vm.historyOlderCursor == "last")
+            #expect(vm.outboxState(for: messageID)?.isFailed == true)
+            #expect(await store.loadCommands().map(\.id) == ["landed"])
+            #expect(await vm.loadOlderHistory())
+        }
         #expect(vm.input.isEmpty && vm.composerNotice == nil)
-        #expect(await vm.loadOlderHistory())
-        #expect(vm.messages.first?.idempotencyKey == "landed:user")
-        // Reaching the end by scrolling does not turn a tail delta into proof of absence.
+        #expect(vm.messages.compactMap(\.idempotencyKey) == ["landed:user", "another:user"])
+        #expect(vm.messages.filter { $0.idempotencyKey == "landed:user" }.map(\.id) == [messageID])
+        #expect(vm.messages.first?.id == messageID)
+        #expect(vm.outboxState(for: messageID) == nil)
+        #expect(await store.loadCommands().isEmpty)
+        // A later delta must not resurrect the rejected draft.
         await reloadHistory(vm)
         #expect(vm.input.isEmpty && vm.composerNotice == nil)
 

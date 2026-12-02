@@ -5,7 +5,10 @@ import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
 import { decideContextPressure } from "../../context-pressure.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import type { AgentMessage } from "../../runtime/index.js";
-import type { FixedRequestTokenPressure } from "../../sessions/context-token-pressure.js";
+import {
+  compactionEstimateLimit,
+  type FixedRequestTokenPressure,
+} from "../../sessions/context-token-pressure.js";
 import type { SessionManager } from "../../sessions/index.js";
 import { log } from "../logger.js";
 import type { ToolResultPromptProjectionState } from "../session-prompt-state.js";
@@ -164,7 +167,7 @@ export async function prepareEmbeddedAttemptPromptPreflight(input: {
   if (input.state.skipPromptSubmission) {
     return { ...input.state };
   }
-  if ((input.pendingInputTokens ?? 0) >= input.contextTokenBudget) {
+  if ((input.pendingInputTokens ?? 0) >= compactionEstimateLimit(input.contextTokenBudget)) {
     if (input.providerCompactionAtRequestBoundary) {
       log.warn(
         "Request-boundary compaction unavailable; falling back to client compaction: pending input exceeds the context budget",
