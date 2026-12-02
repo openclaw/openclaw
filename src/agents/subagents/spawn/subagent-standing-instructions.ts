@@ -58,8 +58,7 @@ export function splitSessionExtraSystemPrompt(params: {
   const split = splitExtraSystemPrompt(params);
   const standing = params.standingInstructions;
   const persistent =
-    standing &&
-    (split.persistent === standing || split.persistent?.startsWith(`${standing}\n\n`))
+    standing && (split.persistent === standing || split.persistent?.startsWith(`${standing}\n\n`))
       ? split.persistent.slice(standing.length).trimStart()
       : split.persistent;
   return {

@@ -50,7 +50,12 @@ describe("runPreparedReply owner decision", () => {
       const params = baseParams({
         isNewSession: false,
         sessionId: "session-event-owner",
-        cfg: { session: {}, channels: {}, agents: { defaults: {} }, commands: { ownerAllowFrom: ["telegram:1001"] } },
+        cfg: {
+          session: {},
+          channels: {},
+          agents: { defaults: {} },
+          commands: { ownerAllowFrom: ["telegram:1001"] },
+        },
         sessionEntry: {
           sessionId: "session-event-owner",
           updatedAt: Date.now(),
