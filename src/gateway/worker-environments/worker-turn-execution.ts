@@ -556,6 +556,7 @@ export async function executeWorkerTurn(
         signal,
         assertCurrent: assertActive,
       });
+      const lastLiveEventAck = placement.lastLiveEventAckCursor ?? 0;
       const launchPlan = await fitLaunchDescriptorWithRuntimeIdentity({
         runtimeIdentity,
         measure: (plan) => tunnel.measureLaunchTurn(plan, params.turnClaim),
@@ -600,10 +601,7 @@ export async function executeWorkerTurn(
                 baseLeafId,
                 nextSeq: (placement.lastTranscriptAckCursor ?? 0) + 1,
               },
-              liveEvents: {
-                ackedSeq: placement.lastLiveEventAckCursor ?? 0,
-                nextSeq: (placement.lastLiveEventAckCursor ?? 0) + 1,
-              },
+              liveEvents: { ackedSeq: lastLiveEventAck, nextSeq: lastLiveEventAck + 1 },
               toolAuthority,
               ...(browser && allowedToolNames.includes("browser") ? { browser } : {}),
               ...(computer && allowedToolNames.includes("computer") ? { computer } : {}),
