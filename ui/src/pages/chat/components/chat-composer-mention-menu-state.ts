@@ -5,6 +5,7 @@ import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { handleComposerMenuKeydown } from "../../../components/composer-menu.ts";
 import type { HumanMention } from "../../../lib/chat/chat-types.ts";
 import { createIdleImport } from "../../../lib/idle-import.ts";
+import { t } from "../../../lib/reactive/i18n.ts";
 import { paneDomId } from "./chat-composer-dom.ts";
 
 export type HumanMentionDirectory = {
@@ -74,6 +75,14 @@ export function findMentionTarget(value: string, caret: number): MentionTarget |
 }
 
 export type MentionPerson = UsersMentionableResult["users"][number];
+
+/** Invited people have not joined yet, so they are never shown as online. */
+export function mentionPersonStatus(person: MentionPerson): string | undefined {
+  if (person.invitePending) {
+    return t("chat.mentions.invitePending");
+  }
+  return person.online ? t("chat.mentions.online") : undefined;
+}
 export type MentionInput = Pick<HTMLTextAreaElement, "value" | "selectionStart" | "selectionEnd">;
 export type MentionIntent = "input" | "trigger" | "selection";
 export type MentionMenuState = {

@@ -304,6 +304,7 @@ export async function buildBrowserGatewayConnectPlan({
             ? ["session-row-deltas", "session-event-field-refs", "roster-message-bodies-optional"]
             : []),
           "inline-widgets",
+          "invite-pending-profiles",
           "model-selection-policy",
           "model-wait-status",
           "question-form-message",

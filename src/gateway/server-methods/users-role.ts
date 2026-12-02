@@ -1,4 +1,8 @@
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   type UsersListParams,
   type UsersSetRoleParams,
@@ -87,7 +91,12 @@ export async function listUserProfiles({
   params,
   respond,
   context,
+  client,
 }: Omit<GatewayRequestHandlerOptions, "params"> & { params: UsersListParams }): Promise<void> {
+  const showsInvitePending = hasGatewayClientCap(
+    client?.connect?.caps,
+    GATEWAY_CLIENT_CAPS.INVITE_PENDING_PROFILES,
+  );
   const { githubAccountIds } = params;
   const result =
     githubAccountIds === undefined
@@ -101,6 +110,9 @@ export async function listUserProfiles({
       ...result,
       profiles: result.profiles.map((profile) => {
         const canonical = profilesById.get(profile.mergedInto ?? profile.id) ?? profile;
+        if (!showsInvitePending) {
+          delete profile.invitePending;
+        }
         const selection = resolveOperatorRoleSelection(
           canonical.id,
           canonical.role ?? null,
