@@ -55,7 +55,7 @@ def show(folder):
                     last=max(last,b); totals[state]+=b-a
                 print(' TID',tid,'main' if tid in main else '',{state:round(n/1e6,2) for state,n in totals.items()},'ms; window',round((hi-lo)/1e6,2),'ms; overlaps',overlap)
             if not intervals or not main or omitted or summary.get('status')!='ok':
-                print(' Partial coverage: do not infer the missing state. Inspect the private System Trace in Instruments.')
+                print(' Partial coverage: do not infer the missing state. See the retained scheduler and stack logs.')
     if not hits: print('No matched chat GPU kill in the available trials.')
 
 if __name__=='__main__': show(Path(sys.argv[1]))

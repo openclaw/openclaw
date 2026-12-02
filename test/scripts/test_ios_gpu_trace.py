@@ -3,6 +3,8 @@ import contextlib
 import io
 import json
 import runpy
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +12,23 @@ from unittest.mock import patch
 
 
 class GPUTraceExportTest(unittest.TestCase):
+    def test_only_the_recorders_new_writable_spool_is_removed_after_exit(self):
+        api = runpy.run_path(str(Path(__file__).resolve().parents[2]/'scripts/ios-gpu-scheduler.py'))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve(); ours = root/'instrumentsOwn.ktrace'; other = root/'instrumentsOther.ktrace'
+            journal = root/'journal'; other.touch()
+            child = subprocess.Popen([sys.executable,'-c',
+                'import sys; f=open(sys.argv[1],"wb"); print("ready",flush=True); sys.stdin.read()',str(ours)],
+                start_new_session=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            try:
+                self.assertEqual(child.stdout.readline(),b'ready\n')
+                api['observe_raw'](child.pid,{ours,other},{},journal)
+            finally:
+                child.communicate(timeout=5)
+            self.assertTrue(ours.exists())
+            api['retire_raw'](journal)
+            self.assertFalse(ours.exists()); self.assertTrue(other.exists())
+
     def test_selects_the_window_with_both_a_stack_and_scheduler_interval(self):
         scripts = Path(__file__).resolve().parents[2] / 'scripts'
         export = runpy.run_path(str(scripts/'ios-gpu-scheduler.py'))['export']

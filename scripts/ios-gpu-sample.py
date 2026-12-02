@@ -284,6 +284,7 @@ def observe(root, tmp, emit):
          libprocApproxNsPerCpuUnit=native.units(), durationLimit=DURATION,
          threadRow=['tid', 'state', 'deltaUser', 'deltaSystem'], frameRow=['indent', 'weight', 'symbol'])
     tracked, chunks, once, checked_signing = {}, {}, set(), {}
+    recorder = None
     next_scan = 0
     end = time.monotonic() + DURATION
     seq = 0
@@ -339,6 +340,9 @@ def observe(root, tmp, emit):
                     if pid in chunks and i is not None: chunks.pop(pid).finish(emit, 'pid-reused', discard=True)
                     if t['port']: native.bridge.inspect_close(t['port'])
                     del tracked[pid]; continue
+                if recorder is None and len(tracked) == 1 and (tmp.parent/'chat-active').exists():
+                    recorder = sp.Popen([sys.executable, pathlib.Path(__file__).with_name('ios-gpu-scheduler.py'),
+                                         'start', tmp.parent, str(pid)])
                 if pid not in chunks and now >= t['nextChunk'] and len(chunks) < MAX_TARGETS:
                     try:
                         seq += 1; chunks[pid] = Chunk(tmp, pid, seq); chunks[pid].birth = t['birth']
@@ -414,6 +418,7 @@ def observe(root, tmp, emit):
                     if c.finish(emit, cancel, discard=reused): del chunks[pid]
                 except LogLimit: del chunks[pid]
             if chunks: time.sleep(POLL)
+        if recorder is not None: recorder.wait()
         emit('end', reason=reason, targets=found, chunksStarted=seq, noConfirmedTarget=not found)
     return 0
 

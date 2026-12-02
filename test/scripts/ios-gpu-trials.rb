@@ -1,4 +1,4 @@
-# Run with ruby test/scripts/ios-gpu-trials.rb. Exercise the Fastlane batch with
+# Run with ruby test/scripts/ios-gpu-trials.rb. Exercise one Fastlane trial with
 # synthetic XCTest and probe results. All output stays in the temporary directory.
 require "minitest/autorun"
 
@@ -32,7 +32,7 @@ ensure
 end
 
 def capture_release_ios_screenshots!(**)
-  raise "XCTest teardown failed" if $trial == 1 || $trial == $hit_trial
+  raise "XCTest teardown failed" unless $result == :complete
 end
 
 # Supply profiler output at the same file boundary as the worker processes.
@@ -46,43 +46,36 @@ end
 
 def system(_python, _script, command, *arguments)
   if command == "export"
-    selected = JSON.parse(File.read(arguments.last))["matched"].last if $trial == $hit_trial
-    File.write(arguments[-2], {event: "summary", hasStacks: $trial != 1, coveredMatch: selected}.to_json)
-    return $trial != 1
+    selected = JSON.parse(File.read(arguments.last))["matched"].last if $result == :matched
+    File.write(arguments[-2], {event: "summary", hasStacks: $result != :incomplete, coveredMatch: selected}.to_json)
+    return $result != :incomplete
   end
   raise "unexpected command #{command}" unless command == "match"
-  matched = $hit_trial && $trial >= 2 ? [{pid: 43, js: 1, kill: 4}] : []
-  chat = $trial == 1 || $trial == $hit_trial ? "failed" : "passed"
+  matched = $result == :matched ? [{pid: 43, js: 1, kill: 4}] : []
+  chat = $result != :complete ? "failed" : "passed"
   File.write(arguments.last, {chat: chat, chatPids: [42], consoleSources: ["chat-xcresult"], matched: matched}.to_json)
   !matched.empty?
 end
 
 class GPUTraceTrialsTest < Minitest::Test
-  def exercise_batch(hit_trial)
-    Dir.mktmpdir do |dir|
-      $scratch, $trial, $hit_trial, $messages, $cleanups = dir, 0, hit_trial, [], []
-      ENV["OPENCLAW_GPU_TRACE_DIR"] = dir
-      Process.stub(:spawn, method(:fixture_observer)) { yield }
-      assert_equal((1..$trial).to_a, $cleanups)
-      assert File.directory?(File.join(dir, "gpu-01-PRIVATE.trace"))
+  def test_one_simulator_and_no_retained_raw_trace_for_every_verdict
+    [:incomplete, :matched, :complete].each do |result|
+      Dir.mktmpdir do |dir|
+        $scratch, $trial, $result, $messages, $cleanups = dir, 0, result, [], []
+        ENV["OPENCLAW_GPU_TRACE_DIR"] = dir
+        Process.stub(:spawn, method(:fixture_observer)) do
+          if result == :incomplete
+            assert_match(/PROBE_INCOMPLETE/, assert_raises(RuntimeError) { $screenshots.call({}) }.message)
+          else
+            $screenshots.call({})
+            assert_includes $messages, (result == :matched ? "GPU_KILL_MATCHED" : "NO_MATCH_IN_1")
+          end
+        end
+        assert_equal [1], $cleanups
+        assert_empty Dir.glob(File.join(dir, "**", "*.trace"))
+      end
     end
   ensure
     ENV.delete("OPENCLAW_GPU_TRACE_DIR")
-  end
-
-  def test_incomplete_trials_continue_until_a_covered_match
-    exercise_batch(3) do
-      $screenshots.call({})
-      assert_equal 3, $trial
-      assert_includes $messages, "GPU_KILL_MATCHED"
-    end
-  end
-
-  def test_later_clean_trials_do_not_erase_incomplete_coverage
-    exercise_batch(nil) do
-      error = assert_raises(RuntimeError) { $screenshots.call({}) }
-      assert_match(/PROBE_INCOMPLETE/, error.message)
-      assert_equal 8, $trial
-    end
   end
 end

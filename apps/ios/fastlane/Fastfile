@@ -2571,6 +2571,7 @@ platform :ios do
           "-derivedDataPath", derived_data_path,
           "-clonedSourcePackagesDirPath", File.join(ios_root, "build", "SourcePackages"),
           "-destination", "generic/platform=iOS Simulator",
+          *(trace_dir ? ["-jobs", "2"] : []),
           "ARCHS=#{RbConfig::CONFIG.fetch("host_cpu")}", "ONLY_ACTIVE_ARCH=YES",
           "COMPILER_INDEX_STORE_ENABLE=NO",
           "-allowProvisioningUpdates", "build-for-testing"
@@ -2597,105 +2598,90 @@ platform :ios do
     FileUtils.rm_f(Dir[File.join(output_directory, "*", "*.png")])
 
     if trace_dir
-      matched = false
-      incomplete_trials = []
-      1.upto(8) do |number|
-        device = selected_devices.fetch(0)
-        arm = format("gpu-%02d", number)
-        outcome = with_screenshot_simulator(device, diagnostics: diagnostics) do |device_udid|
+      device = selected_devices.fetch(0)
+      arm = "gpu-01"
+      scripts = File.join(repo_root, "scripts")
+      prefix = File.join(trace_dir, arm)
+      live = File.join(log_directory, "#{device.fetch('name')}.log")
+      mermaid = File.join(log_directory, "#{device.fetch('name')}-mermaid.log")
+      bundle = File.join(result_bundle_archive_directory, "#{device.fetch('name')}-attempt-1.xcresult")
+      FileUtils.rm_f([live, mermaid])
+      sampled = "#{prefix}-threads.log"
+      match_path = "#{prefix}-match.log"
+      scheduler_path = "#{prefix}-sched.log"
+      outcome = Dir.mktmpdir("ios-gpu-") do |scratch|
+        capture_ok = false
+        hit = with_screenshot_simulator(device, diagnostics: diagnostics) do |device_udid|
           File.open(File.join(trace_dir, "owned-simulators.txt"), "a") { |f| f.puts(device_udid) }
           screenshot_phase(diagnostics, "status-bar", device: device.fetch("name"), udid: device_udid) do
             sh("xcrun", "simctl", "status_bar", device_udid, "override", *Shellwords.split(SNAPSHOT_STATUS_BAR_ARGUMENTS))
           end
-          scripts = File.join(repo_root, "scripts")
-          prefix = File.join(trace_dir, arm)
-          live = File.join(log_directory, "#{device.fetch('name')}.log")
-          mermaid = File.join(log_directory, "#{device.fetch('name')}-mermaid.log")
-          bundle = File.join(result_bundle_archive_directory, "#{device.fetch('name')}-attempt-1.xcresult")
-          FileUtils.rm_f([live, mermaid])
-          Dir.mktmpdir("ios-gpu-") do |scratch|
-            sampled = "#{prefix}-threads.log"
-            capture_ok = false
-            observer = Process.spawn("python3", File.join(scripts, "ios-gpu-trial.py"), "observe", device_udid, scratch, sampled, live,
-              out: "#{prefix}-observer.log", err: [:child, :out])
+          observer = Process.spawn("python3", File.join(scripts, "ios-gpu-trial.py"), "observe", device_udid, scratch, sampled, live,
+            out: "#{prefix}-observer.log", err: [:child, :out])
+          begin
+            deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 60
+            armed = ->(path) do
+              File.file?(path) && File.readlines(path).any? { |line| (JSON.parse(line) rescue {})["event"] == "ready" }
+            end
+            until armed.call(sampled)
+              raise "Probe readiness failed" if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+              sleep 0.25
+            end
+            capture_release_ios_screenshots!(
+              xctestrun_path: xctestrun_path,
+              device: device.fetch("name"),
+              output_directory: output_directory,
+              result_bundle_path: result_bundle_path,
+              result_bundle_archive_directory: result_bundle_archive_directory,
+              log_directory: log_directory,
+              capture_attempts: capture_attempts,
+              capture_attempts_path: capture_attempts_path,
+              device_udid: device_udid,
+              snapshot_cache_directory: snapshot_cache_directory,
+              diagnostics: diagnostics
+            )
+            capture_ok = true
+          rescue StandardError => error
+            UI.important("#{arm}: capture failed (#{error.class}); preserving evidence")
+          ensure
             begin
-              deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 60
-              armed = ->(path) do
-                File.file?(path) && File.readlines(path).any? { |line| (JSON.parse(line) rescue {})["event"] == "ready" }
-              end
-              until armed.call(sampled) && armed.call(File.join(scratch, "scheduler-status.jsonl"))
-                raise "Probe readiness failed" if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
-                sleep 0.25
-              end
-              capture_release_ios_screenshots!(
-                xctestrun_path: xctestrun_path,
-                device: device.fetch("name"),
-                output_directory: output_directory,
-                result_bundle_path: result_bundle_path,
-                result_bundle_archive_directory: result_bundle_archive_directory,
-                log_directory: log_directory,
-                capture_attempts: capture_attempts,
-                capture_attempts_path: capture_attempts_path,
-                device_udid: device_udid,
-                snapshot_cache_directory: snapshot_cache_directory,
-                diagnostics: diagnostics
-              )
-              capture_ok = true
-            rescue StandardError => error
-              UI.important("#{arm}: capture failed (#{error.class}); preserving evidence")
-            ensure
-              begin
-                Process.kill("TERM", observer)
-              rescue Errno::ESRCH
-              end
-              Process.wait(observer)
+              Process.kill("TERM", observer)
+            rescue Errno::ESRCH
             end
-            match_path = "#{prefix}-match.log"
-            scheduler_path = "#{prefix}-sched.log"
-            hit = system("python3", File.join(scripts, "ios-gpu-trial.py"), "match", live, mermaid, bundle, device_udid, match_path)
-            exported = system("python3", File.join(scripts, "ios-gpu-scheduler.py"), "export", scratch, sampled, scheduler_path, match_path)
-            trace = File.join(scratch, "scheduler-private", "host.trace")
-            begin
-              match = File.file?(match_path) ? JSON.parse(File.read(match_path)) : {}
-              last_line = File.foreach(scheduler_path).reduce { |_, line| line } if File.file?(scheduler_path)
-              summary = last_line ? JSON.parse(last_line) : {}
-              covered = exported && summary["hasStacks"] && Array(match["chatPids"]).one? && Array(match["consoleSources"]).include?("chat-xcresult")
-              outcome = if hit && covered && summary["coveredMatch"]
-                :matched
-              elsif covered && capture_ok && match["chat"] == "passed" && match["matched"] == []
-                :complete
-              else
-                :incomplete
-              end
-              UI.message("#{arm}: capture=#{capture_ok}, chat=#{match['chat'] || 'unknown'}, matched kill=#{hit}, stacks=#{!!summary['hasStacks']}, scheduler export=#{exported}")
-            rescue JSON::ParserError => error
-              UI.important("#{arm}: incomplete probe output (#{error.class})")
-              outcome = :incomplete
-            end
-            if outcome != :complete && File.exist?(trace)
-              FileUtils.mv(trace, "#{prefix}-PRIVATE.trace")
-            end
-            FileUtils.cp(File.join(scratch, "scheduler-status.jsonl"), "#{prefix}-recorder.log") if File.file?(File.join(scratch, "scheduler-status.jsonl"))
-            [live, mermaid, bundle].each do |path|
-              FileUtils.mv(path, File.join(trace_dir, "#{arm}-#{File.basename(path)}")) if File.exist?(path)
-            end
-            outcome
+            Process.wait(observer)
           end
+          system("python3", File.join(scripts, "ios-gpu-trial.py"), "match", live, mermaid, bundle, device_udid, match_path)
         end
-        if outcome == :matched
-          matched = true
-          break
+        exported = system("python3", File.join(scripts, "ios-gpu-scheduler.py"), "export", scratch, sampled, scheduler_path, match_path)
+
+        begin
+          match = File.file?(match_path) ? JSON.parse(File.read(match_path)) : {}
+          last_line = File.foreach(scheduler_path).reduce { |_, line| line } if File.file?(scheduler_path)
+          summary = last_line ? JSON.parse(last_line) : {}
+          covered = exported && summary["hasStacks"] && Array(match["chatPids"]).one? && Array(match["consoleSources"]).include?("chat-xcresult")
+          outcome = if hit && covered && summary["coveredMatch"]
+            :matched
+          elsif covered && capture_ok && match["chat"] == "passed" && match["matched"] == []
+            :complete
+          else
+            :incomplete
+          end
+          UI.message("#{arm}: capture=#{capture_ok}, chat=#{match['chat'] || 'unknown'}, matched kill=#{hit}, stacks=#{!!summary['hasStacks']}, scheduler export=#{exported}")
+        rescue JSON::ParserError => error
+          UI.important("#{arm}: incomplete probe output (#{error.class})")
+          outcome = :incomplete
         end
-        incomplete_trials << arm if outcome == :incomplete
+        FileUtils.cp(File.join(scratch, "scheduler-status.jsonl"), "#{prefix}-recorder.log") if File.file?(File.join(scratch, "scheduler-status.jsonl"))
+        [live, mermaid, bundle].each do |path|
+          FileUtils.mv(path, File.join(trace_dir, "#{arm}-#{File.basename(path)}")) if File.exist?(path)
+        end
+        outcome
       end
       FileUtils.cp(diagnostics_path, File.join(trace_dir, "simulator-cleanup.json")) if File.file?(diagnostics_path)
-      UI.important("Incomplete trials: #{incomplete_trials.join(', ')}") unless incomplete_trials.empty?
-      if matched
-        UI.important("GPU_KILL_MATCHED")
-      elsif incomplete_trials.empty?
-        UI.important("NO_MATCH_IN_8")
-      else
-        UI.user_error!("PROBE_INCOMPLETE: see per-trial diagnostics")
+      case outcome
+      when :matched then UI.important("GPU_KILL_MATCHED")
+      when :complete then UI.important("NO_MATCH_IN_1")
+      else UI.user_error!("PROBE_INCOMPLETE: see gpu-01 diagnostics")
       end
       next
     end

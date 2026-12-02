@@ -6,7 +6,7 @@ def halt(p):
     p.terminate()
     try: p.wait(90)
     except subprocess.TimeoutExpired:
-        os.killpg(p.pid,signal.SIGKILL); p.wait();emit('observer-timeout',pid=p.pid)
+        p.kill(); p.wait();emit('observer-timeout',pid=p.pid)
 
 def observe(udid,folder,threads,live):
     done=False
@@ -18,29 +18,21 @@ def observe(udid,folder,threads,live):
     pids=[int(s.split(None,1)[0]) for s in ps.stdout.splitlines() if s.strip() and s.split(None,1)[-1].rsplit('/',1)[-1]=='launchd_sim']
     if len(pids)!=1:emit('sim-launchd-not-unique',count=len(pids));return 2
     parent=pids[0];emit('scope',udid=udid,launchd=parent)
-    processes={};scr=pathlib.Path(__file__).parent
+    script=pathlib.Path(__file__).with_name('ios-gpu-sample.py')
+    with open(pathlib.Path(folder)/'sample.stderr','wb') as out:
+        sample=subprocess.Popen(['python3',script,str(parent),folder,threads],stdout=out,stderr=subprocess.STDOUT)
     try:
-        for name,args in [('scheduler',['start',folder]),('sample',[str(parent),folder,threads])]:
-            with open(pathlib.Path(folder)/(name+'.stderr'),'wb') as out:
-                p=subprocess.Popen(['python3',scr/('ios-gpu-'+name+'.py'),*args],stdout=out,stderr=subprocess.STDOUT,start_new_session=True)
-            processes[name] = p
-        begun=time.monotonic()
-        while not done and time.monotonic()-begun<240:
+        begun=time.monotonic(); chat=pathlib.Path(folder)/'chat-active'
+        while not done and sample.poll() is None and time.monotonic()-begun<240:
             if os.path.isfile(live):
                 with open(live,'rb') as f:
                     f.seek(max(0,os.path.getsize(live)-262144)); buf=f.read()
                 if re.search(rb"testReleaseChatScreenshot\]' (passed|failed) \(",buf): break
-            time.sleep(.4)
-        emit('observation-ended',seconds=round(time.monotonic()-begun,2))
+                if not chat.exists() and b"testReleaseChatScreenshot]' started." in buf: chat.touch()
+            time.sleep(.2)
     finally:
-        for name, p in reversed(processes.items()):
-            if name == 'scheduler' and os.path.isfile(live):
-                # xctrace owns the recording time limit and saves the document on exit.
-                # The scheduler worker enforces its own startup, disk and finalization limits.
-                p.wait()
-            else:
-                halt(p)
-        emit('observer-exits',codes=[p.returncode for p in processes.values()])
+        halt(sample)
+        emit('observer-exits',sample=sample.returncode)
     return 0
 
 def match(log,mermaid,bundle,udid,destination):
