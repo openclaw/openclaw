@@ -9,6 +9,7 @@ import {
 } from "../../../test/helpers/openclaw-test-instance.js";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.js";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.js";
+import { openTencentTokenHubKeyForm } from "./model-providers.test-support.ts";
 
 // A first-run agent has no model. Adding a provider's API key from Models must end in a chat
 // that answers, without a detour through Set up a model.
@@ -118,10 +119,8 @@ suite.define(() => {
 
         let clicks = 0;
         const started = Date.now();
-        await page.locator("[data-models-catalog-search]").fill("Tencent");
-        await page.locator('[data-models-catalog-provider="tencent-tokenhub"] button').click();
-        clicks++;
-        const form = page.getByRole("dialog", { name: "Add provider" });
+        const form = await openTencentTokenHubKeyForm(page);
+        clicks += 2; // Open the Tencent Cloud group, then select the TokenHub API key.
         // A provider with config still shows its display name, not its config id.
         expect((await form.locator(".oc-dialog__title").textContent())?.trim()).toBe(
           "Tencent TokenHub",
