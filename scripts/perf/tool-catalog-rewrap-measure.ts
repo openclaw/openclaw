@@ -233,8 +233,10 @@ function attempt(index: number, captureBytes = false) {
     }
     if (values.count) {
       maxDepth = Math.max(
-        ...ref.current.entries.map(({ tool }) =>
-          "execute" in tool ? 1 + getBeforeToolCallExecutionWrappers(tool).length : 0,
+        ...ref.current.entries.map(
+          ({ tool }) =>
+            // SAFETY: The fixture only registers runtime tools; it has no client definitions.
+            1 + getBeforeToolCallExecutionWrappers(tool as AnyAgentTool).length,
         ),
       );
     }
