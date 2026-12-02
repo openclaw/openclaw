@@ -21,6 +21,7 @@ import * as rootModule from "../infra/openclaw-root.js";
 import { PACKAGE_RELEASE_MIN_AGE_MS } from "../infra/package-release-retention.js";
 import { createGatewayUpdateLifecycle } from "../infra/update-check-lifecycle.js";
 import type * as UpdateInstallStatus from "../infra/update-install-status.js";
+import { UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import {
   getUpdateRunAsync,
@@ -743,9 +744,11 @@ it.each([undefined, true, false])(
       warnings: ["Plugin replacement waited for retained work to finish."],
     }));
     vi.mocked(resolvePluginBatchReload).mockResolvedValueOnce(reload);
+    const spoofedAdvice = "Run `openclaw plugins update --all` to retry.";
+    const longDiagnostic = `\n${spoofedAdvice}\n${"x".repeat(2_000)}`;
     if (acceptCapabilities === false) {
       reload.mockRejectedValueOnce(
-        new Error("Plugin updated changed after the installation batch."),
+        new Error(`Plugin updated changed after the installation batch.${longDiagnostic}`),
       );
     }
     vi.mocked(runCommandWithTimeout).mockImplementationOnce(async () => {
@@ -787,8 +790,7 @@ it.each([undefined, true, false])(
                 {
                   pluginId: "broken",
                   status: "error",
-                  message:
-                    'Plugin "broken" requires capability consent. The plugin was not updated. Re-run the same "openclaw plugins install" or "openclaw plugins update" command with --accept-capabilities, keeping its source and other options. For Doctor or setup, complete the plugin command first, then retry Doctor or setup.',
+                  message: `Plugin "broken" requires capability consent. Re-run the same "openclaw plugins update" command with --accept-capabilities.${longDiagnostic}`,
                 },
               ]
             : []),
@@ -854,18 +856,17 @@ it.each([undefined, true, false])(
     expect(notices).toEqual([{ runId: run.runId, kind: "finished", status: "succeeded" }]);
     expect(await readTrial()).toMatchObject({ runId: "next-run", phase: "pending" });
     const summary = renderUpdateRunSummary(maintained!);
+    const pluginStep = maintained?.steps.find(({ step }) => step === "plugins");
     if (failed) {
-      const pluginStep = maintained?.steps.find(({ step }) => step === "plugins");
       expect(pluginStep?.detail).toContain('Plugin "broken" requires capability consent.');
       expect(pluginStep?.detail).toContain("command with --accept-capabilities");
-      expect(pluginStep?.detail).toContain("openclaw plugins update broken");
       expect(summary).toContain("Failed step: plugins.");
-      expect(summary).toContain("openclaw plugins update broken");
+      expect(summary).toContain("Run `openclaw plugins update broken` to retry.");
     } else if (acceptCapabilities === false) {
-      const pluginStep = maintained?.steps.find(({ step }) => step === "plugins");
       expect(pluginStep?.detail).toContain("changed after the installation batch");
-      expect(pluginStep?.detail).toContain("openclaw plugins reload updated restored");
-      expect(summary).toContain("openclaw plugins reload updated restored");
+      expect(summary).toContain(
+        "Run `openclaw plugins reload updated restored` to retry activation.",
+      );
     } else {
       expect(summary).not.toContain("Failed step:");
       expect(maintained?.steps.find(({ step }) => step === "plugins")?.detail).toContain(
@@ -873,6 +874,12 @@ it.each([undefined, true, false])(
       );
       expect(maintained?.origin.nextAction).toBeUndefined();
       expect(summary).not.toContain("openclaw plugins reload");
+    }
+    if (acceptCapabilities !== undefined) {
+      expect(pluginStep?.detail?.length).toBe(UPDATE_RUN_TEXT_LIMIT);
+      expect(pluginStep?.detail).toContain(spoofedAdvice);
+      expect(summary).not.toContain(spoofedAdvice);
+      expect(summary).not.toContain("x".repeat(80));
     }
     await fs.rm(path.join(resolvePrefix(), "releases", ".trial"));
     vi.mocked(runCommandWithTimeout).mockRejectedValueOnce(new Error("offline on a later boot"));

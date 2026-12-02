@@ -185,6 +185,8 @@ export async function respondToDiscordVoiceTranscript(
   const voiceReplyAudio = await synthesizeVoiceReplyAudio({
     cfg: params.cfg,
     override: params.discordConfig.voice?.tts,
+    // A queued reply must finish its provider request without waiting for the player.
+    buffered: Boolean(entry.playbackQueue),
     replyText,
     speakerLabel: ingress.speakerLabel,
   });
