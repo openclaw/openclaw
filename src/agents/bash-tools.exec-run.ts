@@ -213,14 +213,14 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       let params = requestPreparation.normalizeParams(args);
       const host = resolveExecHost(params, defaults);
       // A required command remains an owned tool call until its terminal result is collected.
-      // A short yieldMs still waits when this owner has no later turn to collect a handle.
-      // Explicit background: true is a detached process on gateway and sandbox, and it
-      // survives that owner's abort. host=node stays synchronous. Without the process
-      // tool nothing could poll or stop it, so it stays in the foreground.
+      // Continuation (yield, approval and timeout guidance) follows this owner: one with no
+      // later turn gets none. An explicit background: true still launches a detached process
+      // on gateway and sandbox that survives that owner's abort, when the process tool can
+      // poll or stop it. host=node stays synchronous.
+      const allowBackground = backgroundAvailable && params.awaitResults !== true;
       const explicitDetachedBackground =
         params.background === true && host !== "node" && processToolAvailable;
-      const allowBackground =
-        (backgroundAvailable || explicitDetachedBackground) && params.awaitResults !== true;
+      const launchesBackground = allowBackground || explicitDetachedBackground;
       const resolveExecEnvPrepared = requestPreparation.isResolveExecEnvPrepared(
         args as ExecToolArgs,
       );
@@ -237,7 +237,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       let execCommandOverride: string | undefined;
       let gatewayApproval: GatewayApprovalResult | undefined;
       let approvalReview: ExecToolApprovalReview | undefined;
-      const yieldWindow = allowBackground
+      const yieldWindow = launchesBackground
         ? params.background === true
           ? 0
           : clampWithDefault(
@@ -281,7 +281,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       }
       assertDurableExecAvailable(params, host, allowBackground);
       // host=node ignores background and runs synchronously: it keeps ordinary timeouts.
-      const startsService = allowBackground && params.background === true && host !== "node";
+      const startsService = launchesBackground && params.background === true && host !== "node";
       // Hold a service slot through approval and startup; a running session then counts itself.
       using _ = reserveServiceSlot(defaults?.scopeKey, startsService);
       const foregroundFallbackWarning =
@@ -711,7 +711,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       };
 
       try {
-        if (!toolAborted && allowBackground && yieldWindow !== null) {
+        if (!toolAborted && launchesBackground && yieldWindow !== null) {
           if (yieldWindow === 0) {
             onYieldNow();
           } else {
