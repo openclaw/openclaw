@@ -34,10 +34,11 @@ responses through their own operations.
 - **Single records** (`knowledge_record`) return the full hash, the body or claim
   text, aliases, tags, dependencies, non-empty domain fields, and linked pages.
 - **Write receipts** return the record `id`, new `revision` and full `hash`,
-  and the `ontologyFingerprint` the next write needs. `state` and `message`
-  appear only when the receipt is not `published`; changed `items`, `impact`,
-  and a page `budget` appear when present. `knowledge_mutation` returns the
-  complete receipt.
+  and the `ontologyFingerprint` the next write needs. Pending or conflicted
+  receipts include `state` and `message`. A duplicate-only resume or historical
+  receipt-only recovery also includes them to explain the published outcome.
+  Changed `items`, `impact`, and a page `budget` appear when present.
+  `knowledge_mutation` returns the complete receipt.
 - `nextOffset` appears only while another page remains, and `snapshot` only
   when paging (including the last page); coverage appears only when incomplete.
 
@@ -160,10 +161,22 @@ most 16 KiB), and 1–20 `items`. Each item has `text`, a claim `kind`, an
 optional `subject`, an optional `about`, an `origin` of `source` (default) or
 `user_belief`, and optional dates. Agent inference is rejected.
 
-Retry an interrupted remember with the same request ID and identical input. If
-an identical retry reports a payload mismatch after an upgrade, inspect its
-mutation receipt and use `knowledge_resume` for the accepted request's original
-ID. Do not create a replacement request.
+Omit `requestId` for an ordinary new save, including a deliberate re-save after
+withdrawal. If a separate call in the original scope must recover the exact save when its reply
+is canceled or lost, generate and retain a fresh UUID before submitting it.
+Pass that UUID as `requestId` on the original call. When a Code Mode cell may run again,
+retain that UUID outside the cell and pass it on each execution. The cell can
+take a different branch and issue a new child tool call for the same save.
+
+A save can be published before cancellation suppresses its result. Redelivery
+of the original logical call in the same run reuses its ID. A new ordinary call
+without an ID gets its own ID even with identical input. To retry a known save, pass the original ID
+and identical input. If acceptance is uncertain, inspect
+that ID with `knowledge_mutation` in its original scope. A duplicate-only save
+has no changed files or record IDs in history, so its history entry cannot
+distinguish it from another duplicate-only save. If an identical retry reports
+a payload mismatch after an upgrade, use `knowledge_resume` with the known ID
+of the accepted request.
 
 `about` is the saver's own description of what the claim concerns, such as
 `"bundled plugin hot reload, PR #180466"`. It needs no lookup and does not have
@@ -171,7 +184,6 @@ to match a page. It is stored on the claim as `subject_hint`.
 
 ```json
 {
-  "requestId": "00000000-0000-4000-8000-000000000020",
   "attribution": "user in openclaw session 8f3a, 2026-10-19",
   "excerpt": "User: use option B, it ships sooner.",
   "items": [
@@ -422,7 +434,22 @@ An accepted publication has durable intent and recovery material. A request
 rejected before acceptance, including a stale revision or hash, creates no draft
 or receipt; read the current record, reconcile, and submit a new request.
 
-- Agent write receipts omit `state` when it is `published` and include
+- Published agent write receipts for a changed record normally omit `state`.
+  Resuming an all-duplicate save returns `state: "published"`, an explanation,
+  empty `id` and `hash`, and revision zero. A legacy batch receipt identifies
+  the claims it inserted. An explicit retry matching those claims returns the
+  published receipt with an empty per-item list. If a legacy batch is still
+  pending, use `knowledge_resume` with its original ID to finish that publication.
+  The batch cannot establish which subject the caller supplied. Use the same
+  receipt recovery when a published batch has no entry for a submitted claim.
+- When a remember batch inserts claims, its publication journal covers the shared
+  excerpt and its source descriptor alongside the claim files. The journal
+  keeps the excerpt bytes until publication succeeds. The Git outbox retains the exact
+  bytes until the checkpoint commits. Retrying an upload that a previous writer
+  accepted before the claim batch requires the same attribution and excerpt. The published receipt
+  identifies the claims, which cite the retained excerpt. An all-duplicate
+  batch saves no excerpt.
+- Agent write receipts include
   `git: {state, message}` only when the local Git checkpoint is `pending` or
   `unavailable`. A `published` receipt is a successful save even then.
 - A complete receipt (`knowledge_mutation`, `knowledge_history`) also has

@@ -510,24 +510,37 @@ describe("Slack platform-authoritative automatic room history", () => {
     expect(prepared?.InboundHistory?.map((entry) => entry.body)).toEqual(["channel-wide decision"]);
   });
 
-  it("omits an incomplete oldest-first thread prefix with a warning, preserving the addressed turn", async () => {
-    const f = fixture(5);
-    f.replies.mockImplementation(async ({ ts, limit }: { ts: string; limit: number }) => ({
-      messages: [{ ts, user: "U1", text: limit === 1 ? "explicit root" : "incomplete old prefix" }],
-      response_metadata: { next_cursor: limit === 1 ? "" : "another-page" },
-    }));
-    const warn = vi.spyOn(f.ctx.logger, "warn").mockImplementation(() => undefined);
-    const prepared = await f.prepare({ thread_ts: "10.000" });
-    expect(prepared?.InboundHistory).toEqual([]);
-    expect(prepared?.ThreadHistoryBody).toBeUndefined();
-    expect(prepared?.Body).not.toContain("incomplete old prefix");
-    expect(prepared?.RawBody).toContain("current request");
-    expect(f.replies).toHaveBeenCalledTimes(4);
-    expect(warn).toHaveBeenCalledWith(
-      expect.objectContaining({ reason: expect.stringContaining("three-page") }),
-      "Slack automatic thread history omitted",
-    );
-  });
+  it.each(["U1", "B1"])(
+    "omits an incomplete thread prefix but keeps the addressed turn and root from %s",
+    async (rootUser) => {
+      const f = fixture(5);
+      const root = "explicit thread opener ".repeat(6).trim();
+      f.replies.mockImplementation(async ({ ts, limit }: { ts: string; limit: number }) => ({
+        messages: [
+          limit === 1
+            ? { ts, user: rootUser, text: root }
+            : { ts: "11.000", user: "U1", text: "incomplete old prefix" },
+        ],
+        response_metadata: { next_cursor: limit === 1 ? "" : "another-page" },
+      }));
+      const warn = vi.spyOn(f.ctx.logger, "warn").mockImplementation(() => undefined);
+      const prepared = await f.prepare({ thread_ts: "10.000" });
+      expect(prepared?.InboundHistory).toEqual([]);
+      if (rootUser === "B1") {
+        expect(prepared?.ThreadHistoryBody ?? "").toContain(root);
+        expect(prepared?.ThreadHistoryBody).not.toContain("incomplete old prefix");
+      } else {
+        expect(prepared?.ThreadHistoryBody).toBeUndefined();
+      }
+      expect(prepared?.Body).not.toContain("incomplete old prefix");
+      expect(prepared?.RawBody).toContain("current request");
+      expect(f.replies).toHaveBeenCalledTimes(4);
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: expect.stringContaining("three-page") }),
+        "Slack automatic thread history omitted",
+      );
+    },
+  );
 
   it("stops initial thread pagination when policy is revoked during a page read", async () => {
     const f = fixture(4);

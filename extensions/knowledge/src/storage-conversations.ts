@@ -356,8 +356,7 @@ export class StorageConversations extends StorageIngestion {
       },
       access,
       "agent",
-      intent,
-      { sessionKey: input.sessionKey, through: input.through },
+      { intent, conversationWindow: { sessionKey: input.sessionKey, through: input.through } },
     );
   }
 }

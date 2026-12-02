@@ -110,7 +110,7 @@ install_root="$1"
 archive_path="$2"
 /bin/rm -rf -- "$install_root"
 /usr/bin/mkdir -p "$install_root"
-/usr/bin/tar -xJf "$archive_path" -C "$install_root" --strip-components=1
+/usr/bin/tar --no-same-owner -xJf "$archive_path" -C "$install_root" --strip-components=1
 INSTALL_NODE
 
 candidate_package_json="$PWD/package.json"

@@ -79,6 +79,7 @@ type LifecycleOwner = {
   pending: Set<string>;
   uncertain: boolean;
   pendingDeletion?: boolean;
+  maintenanceKeys?: Promise<string[]>;
 };
 const owners = resolveGlobalMap<string, LifecycleOwner>(
   Symbol.for("openclaw.githubPublicationLifecycleAuthority"),
@@ -99,6 +100,9 @@ githubPublicationReceipts.subscribeFacts((change, deletionPending) => {
     return;
   }
   const owner = ownerFor(identity);
+  if (change.kind === "unknown" || change.kind === "committed") {
+    delete owner.maintenanceKeys;
+  }
   if (change.kind === "pending") {
     // Bindings are immutable: inserts and status writes cannot revoke an existing one.
     // Only deletion must deny use before its tombstone arrives. Unknown outcomes still fence below.
@@ -137,6 +141,31 @@ registerOpenClawStateDatabaseLifecycleListener((event) => {
     }
   }
 });
+
+/** One compact read per physical store until a publication receipt changes. */
+export async function prepareGitHubPublicationMaintenanceRead(
+  admission: OpenClawStateWorkerContext["admission"],
+  read: () => Promise<string[]>,
+) {
+  const identity = admission.identity.key;
+  const owner = ownerFor(identity);
+  const pending = (owner.maintenanceKeys ??= read());
+  try {
+    const sessionKeys = await pending;
+    return {
+      sessionKeys,
+      isCurrent: () =>
+        admission.isCurrent() &&
+        owners.get(identity) === owner &&
+        owner.maintenanceKeys === pending,
+    };
+  } catch (error) {
+    if (owner.maintenanceKeys === pending) {
+      delete owner.maintenanceKeys;
+    }
+    throw error;
+  }
+}
 
 /** Capture before the cold read; this module observes pending even before the first reader. */
 export function captureGitHubPublicationLifecycle(
