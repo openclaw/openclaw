@@ -394,13 +394,12 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     }
 
     const previousAgentId = this.sessionScopeAgentId;
-    const previousCatalogAgentId = this.sessionCatalogAgentId;
     const agentChanged =
       previousAgentId !== null &&
       previousAgentId !== nextAgentId &&
       this.sessionListQuery(this.inputs.expandedAgentId()).agentId !== undefined;
     const catalogAgentChanged =
-      previousCatalogAgentId !== null && previousCatalogAgentId !== nextCatalogAgentId;
+      this.sessionCatalogAgentId !== null && this.sessionCatalogAgentId !== nextCatalogAgentId;
     const ownsCurrentCanonicalList =
       !hasSidebarListFilter(this.inputs) &&
       this.sessionsAgentId !== null &&
@@ -415,7 +414,8 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.sessionCatalogRefreshStatus = createPanelRefreshStatus();
 
     if (agentChanged || catalogAgentChanged || relationChanged) {
-      // Catalog cursors and rows belong to the selected agent, not just its host.
+      // Catalog cursors, rows and sidebar paging outcomes belong to the selected agent, not just its host.
+      this.sidebarPages.reset();
       this.sessionCatalogs =
         relationChanged && !agentChanged && !catalogAgentChanged
           ? this.sessionCatalogs.map((catalog) =>

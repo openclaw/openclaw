@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../src/shared/session-list-limits.ts";
 import { controlUiBundledSettingsStorageKey } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
+import { agentRoster } from "./agent-roster.test-support.ts";
 import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
 import {
   createSessionManagementE2eSuite,
@@ -431,44 +432,61 @@ suite.define(() => {
     });
   });
 
-  it("drops a group's failed read when the list filter changes", async () => {
-    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
-      const main = sessionRow("agent:main:main", "Main", 1000);
-      const archived = sessionRow("agent:main:archived", "Archived notes", 900, {
-        archived: true,
-        category: "Research",
-      });
-      const gateway = await installMockGateway(page, {
-        sessions: [main],
-        sessionKey: main.key,
-        sessionGroups: ["Research"],
-        methodResponses: {
-          "sessions.list": {
-            cases: [
-              { match: { archived: true }, response: sessionsListResponse([archived]) },
-              { response: sessionsListResponse([main], { hasMore: true, nextOffset: 1 }) },
-            ],
+  it.each(["filter", "agent"])(
+    "drops a group's failed read when the %s changes",
+    async (change) => {
+      await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+        const main = sessionRow("agent:main:main", "Main", 1000);
+        const writer = sessionRow("agent:writer:notes", "Writer notes", 1000, {
+          agentId: "writer",
+        });
+        const archived = sessionRow("agent:main:archived", "Archived notes", 900, {
+          archived: true,
+          category: "Research",
+        });
+        const gateway = await installMockGateway(page, {
+          sessions: [main],
+          sessionKey: main.key,
+          sessionGroups: ["Research"],
+          methodResponses: {
+            "agents.list": agentRoster({ main: "Main", writer: "Writer" }, "main", "per-sender"),
+            "sessions.list": {
+              cases: [
+                { match: { archived: true }, response: sessionsListResponse([archived]) },
+                {
+                  match: { agentId: "writer" },
+                  response: sessionsListResponse([writer], { hasMore: true, nextOffset: 1 }),
+                },
+                { response: sessionsListResponse([main], { hasMore: true, nextOffset: 1 }) },
+              ],
+            },
           },
-        },
-      });
-      await page.goto(controlUiSessionUrl(suite.server.baseUrl, main.key));
-      const sidebar = page.locator("openclaw-app-sidebar");
-      const research = sidebar.locator('[data-session-section="category:Research"]');
-      const failure = research.getByText("Couldn’t load older sessions.", { exact: true });
-      await gateway.deferNext("sessions.list", { group: "Research" });
-      await research.getByRole("button", { name: "Show more", exact: true }).click();
-      await gateway.waitForRequest("sessions.list", { match: { group: "Research" } });
-      await gateway.rejectDeferred("sessions.list", { code: "UNAVAILABLE", message: "offline" });
-      await failure.waitFor();
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, main.key));
+        const sidebar = page.locator("openclaw-app-sidebar");
+        const research = sidebar.locator('[data-session-section="category:Research"]');
+        const failure = research.getByText("Couldn’t load older sessions.", { exact: true });
+        await gateway.deferNext("sessions.list", { group: "Research" });
+        await research.getByRole("button", { name: "Show more", exact: true }).click();
+        await gateway.waitForRequest("sessions.list", { match: { group: "Research" } });
+        await gateway.rejectDeferred("sessions.list", { code: "UNAVAILABLE", message: "offline" });
+        await failure.waitFor();
 
-      await page.getByRole("button", { name: /^Filter & sort · /, exact: true }).click();
-      await chooseSidebarMenuOption(page, "Status", "Archived");
-      await closeSidebarMenu(page);
-      await research.getByText("Archived notes", { exact: true }).waitFor();
-      expect(await failure.count()).toBe(0);
-      expect(await research.getByRole("button", { name: "Retry", exact: true }).count()).toBe(0);
-    });
-  });
+        if (change === "agent") {
+          await sidebar.getByRole("button", { name: /Switch agent/ }).click();
+          await sidebar.locator('[data-value="agent:writer"]').click();
+          await sidebar.locator(`[data-session-key="${writer.key}"]`).waitFor();
+        } else {
+          await page.getByRole("button", { name: /^Filter & sort · /, exact: true }).click();
+          await chooseSidebarMenuOption(page, "Status", "Archived");
+          await closeSidebarMenu(page);
+          await research.getByText("Archived notes", { exact: true }).waitFor();
+        }
+        expect(await failure.count()).toBe(0);
+        expect(await research.getByRole("button", { name: "Retry", exact: true }).count()).toBe(0);
+      });
+    },
+  );
 
   it.each([false, true])(
     "loads past a hidden-only first page in a short flat list (pin=%s)",
