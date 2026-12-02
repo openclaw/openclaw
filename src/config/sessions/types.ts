@@ -511,6 +511,8 @@ type SessionEntryCore = SessionEntryProvenance &
     lastSubmittedModel?: { provider: string; model: string };
     /** Session-scoped agent runtime/harness override selected with the model picker. */
     agentRuntimeOverride?: string;
+    /** Present only when a runtime was explicitly selected, not inferred. */
+    agentRuntimeOverrideSource?: "user";
     /**
      * Tracks whether the persisted model selection came from an explicit user
      * action (`/model`, `sessions.patch`), a temporary runtime fallback, or an
