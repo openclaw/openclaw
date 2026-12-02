@@ -72,6 +72,18 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
+it.each([
+  ["off", "low"],
+  ["minimal", "low"],
+  ["medium", "medium"],
+  ["xhigh", "xhigh"],
+  ["max", "max"],
+] as const)("sends Ergo %s as native Converse effort %s", async (reasoning, expected) => {
+  const model = bedrockModel({ id: "us.amazon.ergo-1.0" });
+  const payload = await capturePayload(model, userContext(), { reasoning });
+  expect(payload.additionalModelRequestFields).toEqual({ reasoning_config: expected });
+});
+
 it("destroys the client after an aborted Bedrock request", async () => {
   const controller = new AbortController();
   const send = vi.spyOn(BedrockRuntimeClient.prototype, "send").mockImplementation(() => {
