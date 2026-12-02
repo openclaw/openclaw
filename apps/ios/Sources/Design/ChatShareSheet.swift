@@ -39,12 +39,15 @@ struct ChatShareSheet: View {
                 if self.viewModel.canManageSessionSharing, !self.isSearching {
                     HStack {
                         Spacer()
+                        // Liquid Glass, like the app's other floating buttons (New automation).
                         Button { self.isSearching = true } label: {
-                            Label("Invite", systemImage: "person.badge.plus").fixedSize()
+                            Label("Invite", systemImage: "person.badge.plus")
+                                .font(OpenClawType.headline)
+                                .padding(.horizontal, 8)
+                                .fixedSize()
                         }
-                        .buttonStyle(.glassProminent)
-                        .tint(OpenClawBrand.prominentFill)
-                        .foregroundStyle(OpenClawBrand.prominentForeground)
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.capsule)
                         .controlSize(.large)
                         .accessibilityIdentifier("chat-share-invite")
                     }
