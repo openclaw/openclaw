@@ -306,6 +306,8 @@ describe("Doctor gateway config writer ordering", () => {
         async () => {
           const configPath = await writeOpenClawConfig(home, {
             meta: { lastTouchedVersion: "2026.5.16-beta.4" },
+            // A chosen primary makes the legacy parent's version override observable.
+            agents: { defaults: { model: "local-fixture/chat" } },
             gateway: { mode: "local" },
             plugins: { enabled: false },
           });

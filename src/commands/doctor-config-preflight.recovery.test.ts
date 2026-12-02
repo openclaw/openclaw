@@ -102,9 +102,12 @@ it.for([
     const edits: { port: number; trustedProxies?: string[] }[] =
       candidate === "observed-repeated-truncation"
         ? [
-            // Put the stamped backup and the final edit on opposite sides of the size threshold
-            // with enough margin for both stable and prerelease writer metadata.
-            { port: 19203, trustedProxies: ["198.51.100.1", "198.51.100.2", "198.51.100.3"] },
+            // The proxy list takes the backup above the observation threshold. Removing it
+            // must still be a permitted write so Doctor can observe the second truncation.
+            {
+              port: 19203,
+              trustedProxies: Array.from({ length: 8 }, (_, index) => `198.51.100.${index + 1}`),
+            },
             { port: 19204, trustedProxies: undefined },
           ]
         : candidate === "repeated-edited-truncation"
