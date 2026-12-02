@@ -35,6 +35,8 @@ suite.define(() => {
   it.each([
     { locale: "zh-CN", viewport: desktop },
     { locale: "en", viewport: mobileViewport },
+    { locale: "ar", viewport: desktop },
+    { locale: "fa", viewport: mobileViewport },
   ])("keeps failed gallery images readable and retryable in $locale", ({ locale, viewport }) =>
     suite.withPage({ locale, viewport, colorScheme: "light" }, async ({ page }) => {
       await page.addInitScript((value) => {
@@ -85,9 +87,13 @@ suite.define(() => {
       const retry = card.locator(".chat-assistant-attachment-card__retry");
       await retry.waitFor();
       await expect.poll(() => page.locator("html").getAttribute("lang")).toBe(locale);
+      const direction = locale === "ar" || locale === "fa" ? "rtl" : "ltr";
+      await expect.poll(() => page.locator("html").getAttribute("dir")).toBe(direction);
       const reason = card.locator(".chat-assistant-attachment-card__status-reason");
+      const title = card.locator(".chat-assistant-attachment-card__title");
+      const menu = card.locator(".chat-image-actions");
       const frame = await takeControlUiScreenshotFrame(page, gallery, [retry], {
-        elements: [card, reason, retry],
+        elements: [card, reason, retry, title, menu],
         animations: "disabled",
       });
       await writeFile(path.join(suite.artifactDir, `gallery-failure-${locale}.png`), frame.png);
@@ -95,17 +101,33 @@ suite.define(() => {
         path.join(suite.artifactDir, `gallery-failure-${locale}.json`),
         JSON.stringify(frame.elements.map(({ bounds }) => bounds)),
       );
-      const [cardBounds, reasonBounds] = frame.elements.map(({ bounds }) => bounds);
+      const [cardBounds, reasonBounds, retryBounds] = frame.elements.map(({ bounds }) => bounds);
+      const menuBounds = frame.elements[4]!.bounds;
+      // The title content must end before the physical-right menu, including in RTL.
+      const titleRight = await title.evaluate((element) => {
+        const bounds = element.getBoundingClientRect();
+        return bounds.right - Number.parseFloat(getComputedStyle(element).paddingRight);
+      });
+      expect(titleRight).toBeLessThanOrEqual(menuBounds!.x);
       // The error uses the tile, not the filename's icon/menu gutter.
       expect(reasonBounds!.width).toBeGreaterThanOrEqual(cardBounds!.width - 28);
-      const label = retry.locator(".chat-assistant-attachment-card__action-label");
-      expect(
-        await label.evaluate((element) => {
-          const range = document.createRange();
-          range.selectNodeContents(element);
-          return range.getClientRects().length;
-        }),
-      ).toBe(1);
+      expect(retryBounds!.x).toBeGreaterThanOrEqual(cardBounds!.x);
+      expect(retryBounds!.x + retryBounds!.width).toBeLessThanOrEqual(
+        cardBounds!.x + cardBounds!.width,
+      );
+      expect(await retry.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
+        true,
+      );
+      if (direction === "ltr") {
+        const label = retry.locator(".chat-assistant-attachment-card__action-label");
+        expect(
+          await label.evaluate((element) => {
+            const range = document.createRange();
+            range.selectNodeContents(element);
+            return range.getClientRects().length;
+          }),
+        ).toBe(1);
+      }
       const attempts = requests;
       recover = true;
       await retry.click();

@@ -1014,15 +1014,22 @@
 
     .chat-assistant-attachment-card__retry {
       align-self: flex-start;
-      padding-inline: 8px;
-      white-space: nowrap;
+      max-width: 100%;
+      height: auto;
+      min-height: var(--chat-attachment-action-size);
+      padding: 4px 8px;
+      white-space: normal;
+
+      > svg {
+        flex-shrink: 0;
+      }
     }
   }
 
   /* Only the title shares a row with the menu; errors and recovery use the tile width. */
   .chat-image-frame--compact-actions .chat-assistant-attachment-card__title {
     min-height: 32px;
-    padding-inline-end: 36px;
+    padding-right: 36px;
   }
 }
 
