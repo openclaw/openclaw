@@ -365,6 +365,7 @@ extension OpenClawChatView {
             resolveInputModel: self.resolveComposerModel)
     }
 
+    #if !os(iOS)
     /// The turn has ended, but a helper it started is still running.
     @ViewBuilder
     private var subagentWaitRow: some View {
@@ -392,7 +393,6 @@ extension OpenClawChatView {
         }
     }
 
-    #if !os(iOS)
     @ViewBuilder
     private var turnRecapRow: some View {
         if self.showsTurnRecap, !self.showsWorkingIndicator,
@@ -436,7 +436,6 @@ extension OpenClawChatView {
                     self.messageListRows(transcript: transcript)
                         .environment(\.openClawToolRepeats, transcript.repeats)
                     if self.usesInlineProgressCard { self.progressCard }
-                    self.subagentWaitRow
                 }
                 .chatColumn(self.columnLayout)
                 .listRowSeparator(.hidden)
