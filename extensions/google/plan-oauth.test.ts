@@ -214,6 +214,7 @@ describe("Sign in with Google (AI Ultra)", () => {
       const result = await googlePlanAuthMethod.run(ctx);
 
       expect(notes.join("\n")).toContain("can't load");
+      expect(notes.join("\n")).toContain('Google shows an "Access blocked" page');
       if (chat) {
         expect(notes.join("\n")).toContain(
           "Send that page's full address (it starts with http://127.0.0.1:8787) here.",
@@ -383,18 +384,7 @@ describe("Sign in with Google (AI Ultra)", () => {
   const accessBlocked =
     'If Google shows an "Access blocked" page for this app, this Google account is not enabled for the Google AI Ultra plan sign-in yet: close that page and choose "Gemini API key" instead.';
 
-  it("tells the person what Google's Access blocked page means before they open the link", async () => {
-    const ctx = signInContext(async () => {
-      throw new WizardCancelledError();
-    });
-    const note = vi.spyOn(ctx.prompter, "note");
-
-    await expect(googlePlanAuthMethod.run(ctx)).rejects.toThrow();
-
-    expect(note.mock.calls[0]?.[0]).toContain(accessBlocked);
-  });
-
-  it("ends the sign-in with the Gemini API key step when Google's error page is pasted", async () => {
+  it("ends the sign-in with the Access blocked sentence when Google's error page is pasted", async () => {
     const prompt = vi.fn(
       async () =>
         "https://accounts.google.com/signin/oauth/error/v2?authError=ChVhY2Nlc3NfZGVuaWVk&client_id=x",

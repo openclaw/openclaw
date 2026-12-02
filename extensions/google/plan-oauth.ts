@@ -486,7 +486,8 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
               },
             });
             if (accessBlocked(input)) {
-              // Restart recovery: starting again offers the "Gemini API key" choice the sentence names.
+              // Restart recovery. The CLI's start-again command offers "Gemini API key"; in the
+              // Models dialog, restart reruns this sign-in and Close leads back to that choice.
               throw new ProviderAuthFailure("grant_rejected", {
                 providerDetail: ACCESS_BLOCKED_NOTE,
               });
