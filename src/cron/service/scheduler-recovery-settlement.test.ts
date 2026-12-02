@@ -10,9 +10,10 @@ import * as runQueue from "./run-queue.js";
 
 const fixtures = setupCronRegressionFixtures({ prefix: "cron-recovery-settlement-" });
 
+// Three native startups dominate; CI Bun takes 5.5-6.6 s and slow runners passed 10 s.
+// The default test deadline applies, as in scheduler-native-loss.test.ts.
 it.for(["replacement-loss", "stop-during-launch"] as const)(
   "keeps accepted replacement work under custody: %s",
-  { timeout: 10_000 },
   async (outcome, { signal }) => {
     vi.useRealTimers();
     const { storePath } = fixtures.makeStorePath();

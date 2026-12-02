@@ -1,12 +1,13 @@
 import "../../test/dom.setup.ts";
 import { expectDefined } from "@openclaw/normalization-core";
 import type {
-  WorkboardSessionsBoard,
+  WorkboardSessionsBoardMoveResult,
   WorkboardSessionsBoardRead,
 } from "@openclaw/workboard-contract";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { sessionsPage } from "./workboard-page-sessions.test-support.ts";
 import { mountPage } from "./workboard-page.test-support.ts";
 
 beforeEach(() => {
@@ -14,99 +15,6 @@ beforeEach(() => {
   localStorage.clear();
 });
 afterEach(() => vi.useRealTimers());
-
-function sessionsPage(options: { boardId?: string; gatewayId?: string; profileId?: string } = {}) {
-  const board: WorkboardSessionsBoard = {
-    id: options.boardId ?? "sessions",
-    name: "Team sessions",
-    kind: "sessions",
-    createdAt: 1,
-    updatedAt: 1,
-    sessions: {
-      columns: [
-        {
-          id: "working",
-          label: "Working",
-          description: "Active work",
-          color: "blue",
-          match: { run: ["active"] },
-        },
-        { id: "done", label: "Done", description: "Completed work", fallback: true },
-      ],
-    },
-  };
-  const result: WorkboardSessionsBoardRead = {
-    board,
-    columns: board.sessions.columns,
-    people: [
-      { identity: { type: "profile", id: "viewer" }, label: "Viewer", sessionCount: 2 },
-      { identity: { type: "profile", id: "ada" }, label: "Ada", sessionCount: 1 },
-      { identity: { type: "profile", id: "grace" }, sessionCount: 1 },
-    ],
-    sessions: [
-      {
-        key: "agent:main:working",
-        sessionId: "working-id",
-        agentId: "main",
-        label: "Fix retries",
-        run: "active",
-        observerDigest: { health: "on-track", headline: "Checking reconnects", revision: 2 },
-        pullRequests: [{ number: 42, state: "open" }],
-        archived: false,
-        lastActivityAt: Date.now() - 120_000,
-        columnId: "working",
-        source: "state",
-        reason: "Active run",
-      },
-      {
-        key: "agent:writer:done",
-        sessionId: "done-id",
-        agentId: "writer",
-        derivedTitle: "Write release guide",
-        run: "idle",
-        pullRequests: [{ number: 43, state: "merged" }],
-        archived: false,
-        lastActivityAt: Date.now() - 60_000,
-        columnId: "done",
-        source: "operator",
-        reason: "Reviewed",
-      },
-    ],
-    warning:
-      "Session facts are unavailable for 2 sessions: Gateway disconnected. Showing the last known placement.",
-  };
-  const page = mountPage({ boardId: board.id });
-  const request = expectDefined(page.request.getMockImplementation(), "request");
-  page.request.mockImplementation(async (method, params) => {
-    if (method === "gateway.identity.get") {
-      return { deviceId: options.gatewayId ?? "gateway-one" };
-    }
-    if (method === "users.self") {
-      return { profile: { id: options.profileId ?? "viewer" } };
-    }
-    if (method === "workboard.cards.list") {
-      return { cards: [], boards: [{ ...board, total: 0, active: 0, archived: 0, byStatus: {} }] };
-    }
-    if (method === "workboard.sessionsBoard.read") {
-      return structuredClone(result);
-    }
-    return request(method, params);
-  });
-  return {
-    ...page,
-    board,
-    result,
-    async connect() {
-      page.fixture.connection.connected = true;
-      page.fixture.notify();
-      await vi.advanceTimersByTimeAsync(0);
-    },
-    reads() {
-      return page.request.mock.calls.filter(([method]) => method === "workboard.sessionsBoard.read")
-        .length;
-    },
-  };
-}
 
 function peoplePicker(page: ReturnType<typeof mountPage>) {
   return expectDefined(
@@ -147,6 +55,24 @@ it("hides a tile immediately and restores it if the shared board rejects the cha
   expect(page.container.querySelector('[role="alert"]')?.textContent).toContain(
     "Board update failed",
   );
+  page.dispose();
+});
+
+it("keeps board column order and snapshot order within each column", async () => {
+  const page = sessionsPage();
+  const done = expectDefined(page.result.sessions[1], "done session");
+  page.result.sessions.unshift({ ...done, key: "agent:writer:reviewed", sessionId: "reviewed-id" });
+  await page.connect();
+
+  const columns = [...page.container.querySelectorAll<HTMLElement>("[data-session-column]")];
+  expect(columns.map((column) => column.dataset.sessionColumn)).toEqual(["working", "done"]);
+  expect(
+    columns.map((column) =>
+      [...column.querySelectorAll<HTMLElement>("[data-session-key]")].map(
+        (tile) => tile.dataset.sessionKey,
+      ),
+    ),
+  ).toEqual([["agent:main:working"], ["agent:writer:reviewed", "agent:writer:done"]]);
   page.dispose();
 });
 
@@ -526,6 +452,211 @@ it("fences an older conditional read when a session moves", async () => {
   });
 });
 
+it.each([
+  {
+    order: "read-first",
+    targetPage: "single",
+    readRevision: 3,
+    moveRevision: 2,
+    column: "working",
+  },
+  { order: "move-first", targetPage: "single", readRevision: 2, moveRevision: 3, column: "done" },
+  {
+    order: "move-first",
+    targetPage: "second",
+    readRevision: 2,
+    moveRevision: 3,
+    column: "working",
+  },
+  { order: "move-first", targetPage: "first", readRevision: 2, moveRevision: 3, column: "done" },
+] as const)(
+  "reconciles a board save and an off-page move ($order, target: $targetPage)",
+  async (scenario) => {
+    const page = sessionsPage();
+    const initial = { epoch: "sessions", revision: 1, boardId: page.board.id, scope: "initial" };
+    const savedRevision = { ...initial, revision: scenario.readRevision, scope: "board-save" };
+    const movedRevision = { ...initial, revision: scenario.moveRevision, scope: "move" };
+    Object.assign(page.result, { revision: initial });
+    const row = expectDefined(page.result.sessions[0], "moved session");
+    const other = expectDefined(page.result.sessions[1], "other session");
+    const moved = createDeferred<WorkboardSessionsBoardMoveResult>();
+    const savedRead = createDeferred<WorkboardSessionsBoardRead>();
+    const continuation = createDeferred<WorkboardSessionsBoardRead>();
+    const request = expectDefined(page.request.getMockImplementation(), "request");
+    let saved = false;
+    let readsAfterSave = 0;
+    page.request.mockImplementation(async (method, params) => {
+      if (method === "workboard.sessionsBoard.move") {
+        return moved.promise;
+      }
+      if (method === "workboard.boards.upsert") {
+        saved = true;
+        return { board: { ...page.board, name: "Renamed board" } };
+      }
+      if (method === "workboard.sessionsBoard.read" && saved) {
+        if (++readsAfterSave === 1) {
+          return savedRead.promise;
+        }
+        if ((params as { after?: string }).after) {
+          return continuation.promise;
+        }
+        if (scenario.order === "move-first") {
+          throw new Error("Scoped refresh failed");
+        }
+        return { unchanged: true, revision: savedRevision };
+      }
+      return request(method, params);
+    });
+    await page.connect();
+    const tile = () => page.container.querySelector('[data-session-key="agent:main:working"]');
+    const column = () =>
+      tile()?.closest("[data-session-column]")?.getAttribute("data-session-column");
+    expectDefined(tile(), "session tile").dispatchEvent(new Event("dragstart", { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(0);
+    expectDefined(
+      page.container.querySelector('[data-session-column="done"]'),
+      "destination",
+    ).dispatchEvent(new Event("drop", { bubbles: true, cancelable: true }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(column()).toBe("done");
+
+    button(page, "Edit board").click();
+    await vi.advanceTimersByTimeAsync(0);
+    const form = expectDefined(
+      page.container.querySelector<HTMLFormElement>(".workboard-board-draft"),
+      "board editor",
+    );
+    const name = expectDefined(
+      form.querySelector<HTMLInputElement>(".workboard-board-draft__name input"),
+      "board name",
+    );
+    name.value = "Renamed board";
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(page.request).toHaveBeenCalledWith("workboard.boards.upsert", {
+      id: page.board.id,
+      name: "Renamed board",
+    });
+    expect(readsAfterSave).toBe(1);
+
+    const acknowledgeMove = () =>
+      moved.resolve({
+        ...page.result,
+        sessions: [],
+        revision: movedRevision,
+        placement: {
+          key: row.key,
+          sessionId: row.sessionId,
+          columnId: "done",
+          source: "operator",
+          reason: "Moved by operator",
+        },
+      });
+    const acceptScopedRead = () => savedRead.resolve({ ...page.result, revision: savedRevision });
+    if (scenario.targetPage === "single") {
+      (scenario.order === "read-first" ? acceptScopedRead : acknowledgeMove)();
+      await vi.advanceTimersByTimeAsync(0);
+      (scenario.order === "read-first" ? acknowledgeMove : acceptScopedRead)();
+    } else {
+      const [first, second] = scenario.targetPage === "first" ? [row, other] : [other, row];
+      savedRead.resolve({
+        ...page.result,
+        sessions: [first],
+        nextCursor: first.key,
+        revision: savedRevision,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(page.request).toHaveBeenLastCalledWith("workboard.sessionsBoard.read", {
+        boardId: page.board.id,
+        view: { includePeople: true },
+        after: first.key,
+      });
+      acknowledgeMove();
+      await vi.advanceTimersByTimeAsync(0);
+      continuation.resolve({
+        ...page.result,
+        sessions: [second],
+        revision: { ...savedRevision, revision: 4 },
+      });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(page.request).toHaveBeenLastCalledWith("workboard.sessionsBoard.read", {
+      boardId: page.board.id,
+      view: { includePeople: true },
+      sinceRevision: savedRevision,
+    });
+    expect(column()).toBe(scenario.column);
+  },
+);
+
+it("keeps the tile visible until a scoped read supplies a new fallback column", async () => {
+  const page = sessionsPage();
+  await page.connect();
+  const row = expectDefined(page.result.sessions[0], "moved session");
+  const fallback = {
+    ...expectDefined(page.result.columns[1], "fallback"),
+    id: "recovered",
+    label: "Recovered",
+  };
+  const columns = [expectDefined(page.result.columns[0], "working column"), fallback];
+  const accepted = {
+    ...page.result,
+    board: { ...page.board, sessions: { ...page.board.sessions, columns } },
+    columns,
+    sessions: page.result.sessions.map((entry) => ({ ...entry, columnId: fallback.id })),
+  };
+  const moved = createDeferred<WorkboardSessionsBoardMoveResult>();
+  const request = expectDefined(page.request.getMockImplementation(), "request");
+  let failRefresh = true;
+  page.request.mockImplementation(async (method, params) => {
+    if (method === "workboard.sessionsBoard.move") {
+      return moved.promise;
+    }
+    if (method === "workboard.sessionsBoard.read") {
+      if (failRefresh) {
+        throw new Error("Scoped refresh failed");
+      }
+      return accepted;
+    }
+    return request(method, params);
+  });
+  const tile = () => page.container.querySelector('[data-session-key="agent:main:working"]');
+  const column = () =>
+    tile()?.closest("[data-session-column]")?.getAttribute("data-session-column");
+  expectDefined(tile(), "session tile").dispatchEvent(new Event("dragstart", { bubbles: true }));
+  await vi.advanceTimersByTimeAsync(0);
+  expectDefined(
+    page.container.querySelector('[data-session-column="done"]'),
+    "destination",
+  ).dispatchEvent(new Event("drop", { bubbles: true, cancelable: true }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(column()).toBe("done");
+  // The saved destination was replaced before the Gateway projected this acknowledgment.
+  moved.resolve({
+    ...accepted,
+    sessions: [],
+    placement: {
+      key: row.key,
+      sessionId: row.sessionId,
+      columnId: fallback.id,
+      source: "state",
+      reason: "Fallback",
+    },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(page.container.querySelector('[role="alert"]')?.textContent).toContain(
+    "Scoped refresh failed",
+  );
+  expect(column()).toBe("working");
+  failRefresh = false;
+  page.fixture.emit("plugin.workboard.changed", { epoch: "refresh", revision: 3 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(column()).toBe("recovered");
+  expect(page.container.textContent).not.toContain("Scoped refresh failed");
+});
+
 it("pins a dragged session and rereads the selected people view", async () => {
   const page = sessionsPage();
   await page.connect();
@@ -583,7 +714,9 @@ it("links up to four pull requests by state without opening or dragging the sess
   expect(link.href).toBe("https://github.com/example/project/pull/13");
   expect(link.target).toBe("_blank");
   expect(link.rel).toBe("noreferrer");
-  expect(link.title).toBe("Fix session retries");
+  expect(link.getAttribute("aria-description")).toBe("Fix session retries");
+  expect(tile.hasAttribute("title")).toBe(false);
+  expect(tile.querySelector("[title]")).toBeNull();
   expect(link.closest("button")).toBeNull();
   expect(pullRequests.slice(1).every((entry) => entry.tagName === "SPAN")).toBe(true);
 
@@ -692,6 +825,27 @@ it.each(
   },
 );
 
+it("keeps a picked session's board title when its roster row has no name", async () => {
+  const page = sessionsPage();
+  const [working, done] = page.result.sessions;
+  page.board.sessions.scope = { includeSessionKeys: [working!.key, done!.key] };
+  Object.assign(page.fixture.host.sessions, {
+    rows: [
+      { key: working!.key, displayName: "Review retries", kind: "direct", updatedAt: 1 },
+      { key: done!.key, kind: "direct", updatedAt: 1 },
+    ],
+  });
+  await page.connect();
+  button(page, "Edit board").click();
+  await vi.advanceTimersByTimeAsync(0);
+  const chips = page.container.querySelectorAll(".workboard-sessions-scope__chip > span");
+  expect(Array.from(chips, (chip) => chip.textContent)).toEqual([
+    "Review retries",
+    "Write release guide",
+  ]);
+  page.dispose();
+});
+
 it("does not overwrite concurrent column edits when only renaming a sessions board", async () => {
   const page = sessionsPage();
   await page.connect();
@@ -730,10 +884,12 @@ it("saves a fallback-only edit without changing other session column fields", as
     page.container.querySelector<HTMLFormElement>(".workboard-board-draft"),
     "board editor",
   );
-  expectDefined(
-    form.querySelector<HTMLInputElement>('[data-column-id="working"] input[type="radio"]'),
-    "working fallback",
-  ).click();
+  const fallback = expectDefined(
+    form.querySelector<HTMLSelectElement>(".workboard-board-draft__section select"),
+    "unmatched sessions",
+  );
+  fallback.value = "working";
+  fallback.dispatchEvent(new Event("change", { bubbles: true }));
   form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   await vi.advanceTimersByTimeAsync(0);
 
@@ -761,22 +917,32 @@ it("validates session columns inline and preserves their ids and rules when labe
     page.container.querySelector<HTMLFormElement>(".workboard-board-draft"),
     "board editor",
   );
-  const label = expectDefined(
-    form.querySelector<HTMLInputElement>('[data-column-id="working"] input'),
-    "column label",
-  );
-  label.value = "";
-  label.dispatchEvent(new Event("input", { bubbles: true }));
-  form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  expectDefined(
+    form.querySelector<HTMLButtonElement>('[data-column-id="working"]'),
+    "working row",
+  ).click();
   await vi.advanceTimersByTimeAsync(0);
+  const label = () =>
+    expectDefined(
+      form.querySelector<HTMLInputElement>(".workboard-sessions-editor input.settings-input"),
+      "column label",
+    );
+  const backAndSave = async () => {
+    button(page, "Back").click();
+    await vi.advanceTimersByTimeAsync(0);
+    button(page, "Save").click();
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  label().value = "";
+  label().dispatchEvent(new Event("input", { bubbles: true }));
+  await backAndSave();
   expect(form.querySelector('[role="alert"]')?.textContent).toContain("label");
   expect(page.request.mock.calls.some(([method]) => method === "workboard.boards.upsert")).toBe(
     false,
   );
-  label.value = "Building";
-  label.dispatchEvent(new Event("input", { bubbles: true }));
-  form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-  await vi.advanceTimersByTimeAsync(0);
+  label().value = "Building";
+  label().dispatchEvent(new Event("input", { bubbles: true }));
+  await backAndSave();
   expect(page.request).toHaveBeenCalledWith("workboard.sessionsBoard.update", {
     boardId: "sessions",
     patch: {
@@ -892,10 +1058,12 @@ it.each(["resolved", "rejected"] as const)(
     );
     name.value = "Pending rename";
     name.dispatchEvent(new Event("input", { bubbles: true }));
-    expectDefined(
-      form.querySelector<HTMLInputElement>('[data-column-id="working"] input[type="radio"]'),
-      "changed fallback",
-    ).click();
+    const fallback = expectDefined(
+      form.querySelector<HTMLSelectElement>(".workboard-board-draft__section select"),
+      "unmatched sessions",
+    );
+    fallback.value = "working";
+    fallback.dispatchEvent(new Event("change", { bubbles: true }));
     const pending = createDeferred<unknown>();
     const request = expectDefined(page.request.getMockImplementation(), "request");
     page.request.mockImplementation((method, params) =>

@@ -952,6 +952,37 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
     }
   });
 
+  it("keeps the database preflight out of the retained Voice Call file check", async () => {
+    const selected = configs.find(
+      (config) =>
+        config.outDir === "dist/state-retention" &&
+        hasWorkerEntry(config, "voice-call", "extensions/voice-call/state-retention-api.ts"),
+    );
+    if (!selected) {
+      throw new Error("Missing retained Voice Call build config");
+    }
+    const { bundles } = await build({
+      ...selected,
+      config: false,
+      outDir: createTempDir("openclaw-retained-voice-call-"),
+      logLevel: "silent",
+    });
+    try {
+      const chunks = bundles.flatMap((bundle) =>
+        bundle.chunks.filter((file) => file.type === "chunk"),
+      );
+      expect(chunks.map((chunk) => chunk.fileName)).toEqual(["voice-call.js"]);
+      const preflight = Object.entries(chunks[0]!.modules).find(
+        ([id]) => path.normalize(id) === path.resolve("src/state/openclaw-database-preflight.ts"),
+      );
+      expect(preflight?.[1].renderedLength ?? 0).toBe(0);
+    } finally {
+      for (const bundle of bundles) {
+        await bundle[Symbol.asyncDispose]();
+      }
+    }
+  });
+
   it("builds retained config repairs without plugin runtime or state migration closures", async () => {
     const selected = configs.find((config) => config.outDir === "dist/config-doctor");
     expect(selected?.name).toBe(TSDOWN_UNIFIED_CONFIG_GROUP);

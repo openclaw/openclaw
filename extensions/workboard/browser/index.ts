@@ -84,7 +84,8 @@ export default defineControlUiPlugin({
                     }
                   },
                 },
-                ...(host.connection.canWrite
+                ...(host.connection.canWrite &&
+                workboard.state.boards.find((item) => item.id === board.id)?.total === 0
                   ? [
                       {
                         id: "delete",

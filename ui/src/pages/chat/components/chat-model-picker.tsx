@@ -8,7 +8,10 @@ import {
   type Element as SolidElement,
 } from "solid-js";
 import type { ModelAuthStatusResult } from "../../../api/types.ts";
-import { hasProviderBrandIcon } from "../../../components/provider-icon-data.ts";
+import {
+  hasProviderBrandIcon,
+  providerDisplayLabel,
+} from "../../../components/provider-icon-data.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { ProviderBrandIcon } from "../../../components/solid/provider-icon.tsx";
 import { registerModelControlsEnglish } from "../../../i18n/locales/en-model-controls.ts";
@@ -56,6 +59,7 @@ export type ChatModelPickerParams = {
   sessionModelPinned: boolean;
   sessionKey: string;
   triggerModelLabel: string;
+  triggerBrandedLabel?: string;
   triggerModelValue?: string;
   triggerStatusLabel?: string;
   onModelSetup?: (provider?: string) => void;
@@ -140,9 +144,14 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
   });
   const triggerLabel = () => params.triggerStatusLabel ?? params.triggerModelLabel;
   const triggerAriaLabel = () => {
-    const label = triggerLabel();
+    const model = triggerModel();
+    const name = brandedLabel();
+    const label =
+      name && model
+        ? `${name} · ${providerDisplayLabel(model.provider, model.presentation)}`
+        : triggerLabel();
     const detail =
-      label && triggerModel()?.supportsTools === false
+      label && model?.supportsTools === false
         ? `${label} · ${t("chat.modelControls.chatOnly")}`
         : label;
     return `${t("chat.selectors.model")}${detail ? `: ${detail}` : ""}${params.selectionScopeDescription ? `. ${params.selectionScopeDescription}` : ""}`;
@@ -154,6 +163,14 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
       model &&
       (model.presentation || hasProviderBrandIcon(model.provider)),
     );
+  };
+  const brandedLabel = () => {
+    const model = triggerModel();
+    return !params.triggerStatusLabel &&
+      model &&
+      (hasProviderBrandIcon(model.provider) || model.presentation?.providerIcon)
+      ? params.triggerBrandedLabel
+      : undefined;
   };
   return (
     <ChatModelSearchContext value={search}>
@@ -189,10 +206,13 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
             <ProviderBrandIcon
               provider={triggerModel()!.provider}
               presentation={triggerModel()!.presentation}
-              class="chat-controls__trigger-provider-icon"
+              class={[
+                "chat-controls__trigger-provider-icon",
+                { "chat-controls__trigger-provider-icon--disambiguates": Boolean(brandedLabel()) },
+              ]}
             />
           </Show>
-          <span class="chat-controls__inline-select-label">{triggerLabel()}</span>
+          <span class="chat-controls__inline-select-label">{brandedLabel() ?? triggerLabel()}</span>
           {contextWindowBadge() ? (
             <span
               class="chat-controls__locked-model-badge chat-controls__model-context-badge"

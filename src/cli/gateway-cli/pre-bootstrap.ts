@@ -27,7 +27,11 @@ import { formatCliCommand } from "../command-format.js";
 import { measureGatewayBootstrapStep, recordGatewayBootstrapStep } from "../startup-trace.js";
 import type { GatewayRunPreBootstrapOptions } from "./future-config-guard.js";
 import { enforceGatewayRunFutureConfigGuard } from "./future-config-guard.js";
-import { findGatewayRunFlagError, type GatewayRunFlagOpts } from "./run-flag-checks.js";
+import {
+  findGatewayRunFlagError,
+  type GatewayRunFlagOpts,
+  refuseGatewayRunOption,
+} from "./run-flag-checks.js";
 import type { GatewayRunOpts } from "./run-options.js";
 import { getGatewayRunRuntimeHooks } from "./runtime-hooks.js";
 
@@ -612,8 +616,7 @@ export async function prepareGatewayRunBootstrap(params: GatewayRunGuardParams):
   // Startup preflight refuses missing config; report bad flags first, as run.ts would.
   const flagError = findGatewayRunFlagError(params.opts);
   if (flagError) {
-    params.runtime.error(flagError);
-    params.runtime.exit(1);
+    refuseGatewayRunOption(params.runtime, flagError);
     return false;
   }
   preparedGatewayRunReset = undefined;
@@ -661,6 +664,13 @@ export async function prepareGatewayRunBootstrap(params: GatewayRunGuardParams):
     };
   }
   return preparedGatewayRunBootstrap !== undefined;
+}
+
+/** Startup's validated post-migration read is the guard's new authored revision. */
+export function publishGatewayRunConfigMigration(snapshot: ConfigFileSnapshot): void {
+  if (preparedGatewayRunBootstrap) {
+    preparedGatewayRunBootstrap.snapshot = snapshot;
+  }
 }
 
 export async function recheckGatewayRunBootstrap(

@@ -10,7 +10,10 @@ import {
 import { setCanonicalUserPreferences } from "../../state/user-preferences.js";
 import { scopedCronJobHandler } from "./cron-job-access.js";
 import { publishUserPreferencesChanged } from "./user-preference-events.js";
-import { prepareAuthenticatedProfile, preparePersonalPreferences } from "./users-profile-access.js";
+import {
+  prepareAuthenticatedProfileMutation,
+  preparePersonalPreferences,
+} from "./users-profile-access.js";
 
 export const cronAcknowledgeFailureHandler = scopedCronJobHandler(
   "cron.acknowledgeFailure",
@@ -19,8 +22,7 @@ export const cronAcknowledgeFailureHandler = scopedCronJobHandler(
     const failedAtMs = cronFailureTimestamp(job);
     const adopt = "adopt" in options.params;
     const assertPersonal = preparePersonalPreferences(options.client);
-    const profile = await prepareAuthenticatedProfile(options);
-    profile.assertCurrent();
+    const profile = await prepareAuthenticatedProfileMutation(options);
     if (!profile.profileId) {
       options.respond(
         false,

@@ -1,5 +1,6 @@
 import type { Frame, Page, Request } from "playwright-core";
 import { assertBrowserNavigationResultAllowed } from "./navigation-guard.js";
+import { dismissPanelPasskey } from "./pw-panel-passkeys.js";
 import { runActionExecution } from "./pw-tools-core.interactions.execution.js";
 import {
   createInteractionFrameListener,
@@ -10,6 +11,7 @@ import {
 
 /** One human input forwarded from the Control UI browser panel. */
 export type BrowserOperatorInput =
+  | { kind: "dismissPasskey" }
   | { kind: "press"; key: string }
   | { kind: "insertText"; text: string }
   | { kind: "clickCoords"; x: number; y: number };
@@ -25,6 +27,16 @@ export type BrowserOperatorInputResult = {
 };
 
 async function dispatchOperatorInput(page: Page, input: BrowserOperatorInput): Promise<void> {
+  if (
+    input.kind === "dismissPasskey" ||
+    input.kind === "clickCoords" ||
+    (input.kind === "press" && input.key === "Escape")
+  ) {
+    const dismissed = await dismissPanelPasskey(page);
+    if (dismissed || input.kind === "dismissPasskey") {
+      return;
+    }
+  }
   switch (input.kind) {
     case "press":
       await page.keyboard.press(input.key);

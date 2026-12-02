@@ -101,13 +101,7 @@ placement. A conflicting current explicit host setting or required sandbox
 isolation blocks the command instead of moving it to another host. Current tool
 and approval policies still apply.
 
-With `message` in the tool cap, scheduled agent turns can read messages and channel
-information on supported channel plugins without an inbound chat. Operator-created
-jobs use the current operator read policy. Agent-created jobs retain their recorded
-creator origin and account, and the channel's delegated read restrictions still
-apply. Delivery settings do not grant read access. Script payloads and condition triggers
-use the same recorded creator origin at message-action admission; the channel
-still enforces its own restrictions on reads and mutations.
+With `message` in the tool cap, scheduled turns can read supported channels. Operator jobs use operator read policy; channel-created jobs keep their creator account. For Discord history, Control UI watches use the selected agent’s bot binding, then Discord’s configured default. No personal Discord link is needed. Delivery settings grant no read access. The channel still enforces its policies for agent turns, scripts and conditions.
 
 Scheduled agent turns can inspect their own job and remove it when finished,
 even without an interactive sender. This self-scoped `automations` tool does not
@@ -144,6 +138,15 @@ The link names the creating conversation by key. After a message edit, branch
 switch, or reset, a linked detached job keeps that conversation's workspace,
 memory, and sandbox requirement. A new occurrence checks the creator's device and grant.
 A removed or archived conversation pauses the job.
+
+An older detached job that names its creating conversation only by session key
+reads that conversation's current memory: the owner's private memory when an
+owner created it in their direct chat, otherwise only that conversation's
+memory. A recorded requester is checked at each occurrence first. Its board,
+workspace, and sandbox stay its own, and a removed or archived conversation
+leaves it running without that memory instead of pausing it. Binding it is not
+needed for memory. This includes the oldest jobs, which record that conversation
+only as the job's top-level `sessionKey`.
 
 An agent-created job cannot use another conversation’s saved workspace or
 worktree, even when the same person owns both conversations. OpenClaw rejects
@@ -184,8 +187,9 @@ a terminal failure instead of repeatedly retrying the same authority error.
 While an `at` agent-turn continuation in an explicitly named conversation waits
 for a result, it can call `automations` with `action: "next_check"` and `in: "3m"`
 to rearm that same job. It does not create a new job or change its task, target,
-or permissions. Without a next-check proposal, ordinary one-shot completion and
-`deleteAfterRun` behavior are unchanged.
+or permissions. If you pause the job after that run finishes, resuming the same
+schedule restores the pending check at its original time. Without a next-check
+proposal, ordinary one-shot completion and `deleteAfterRun` behavior are unchanged.
 
 Manual runs use the same scheduled execution context as timer-fired runs after
 the request passes admission. Ending the chat turn or tool call that started a
@@ -413,7 +417,17 @@ automation turn, the `automations` tool exposes self-scoped `scratch_get`,
 `scratch_set`, and `record_result` actions. They do not grant access to another
 job's scratch or settings.
 
-`scratch_get` returns content and the current revision. `scratch_set` replaces
+`scratch_get` returns content and the current revision. When a direct tool read is too
+large to return whole, it returns the first page in `scratch.content` with a `nextOffset`.
+If even a one-character page cannot fit, a complete reply may omit the length field.
+When `totalChars` is present, check that `scratch.content.length` matches
+`(nextOffset ?? totalChars) - (offset ?? 0)` (UTF-16 units). If the page is unparseable, contains a native
+truncation notice, or has the wrong length, discard it and retry the same offset and revision with a smaller
+`maxChars`. The returned `nextRead` retains that size until `nextOffset` is null. Each page contains whole Unicode code points: a one-unit target can return a two-unit character, but never exceeds the output budget. An explicit Codex
+`tool_output_token_limit` is accounted for before a page is returned. Codex does not
+report every custom model catalog's default history limit. If the
+revision changes, discard the pages and start again. An OpenClaw Code Mode call without
+`offset` or `maxChars` still receives the complete value. `scratch_set` replaces
 the complete content, or clears it with `null`, and requires `expectedRevision`
 from that read. If the prompt says scratch was shortened, reread the complete
 content before replacing it. On a revision conflict, read again and reconcile
@@ -503,7 +517,7 @@ The script may return an object with these optional fields:
 
 - `notify`: Text delivered through the job's `announce`, `webhook`, or `none` delivery mode. If omitted, nothing is delivered. For a `main` job, the text becomes a system event.
 - `wake`: `"now"` requests immediate session processing of `notify` (or a compact completion event). The legacy `"next-heartbeat"` value assigns the notice to an eligible scheduled automation; a missing target is reported.
-- `state`: JSON state, capped at 16 KB and persisted only after a successful run. The next run receives a frozen copy as `trigger.state`, matching trigger scripts. Because that namespace has one persisted owner, a script payload cannot be combined with a condition trigger on the same job.
+- `state`: JSON state, capped at 16 KB and persisted only after a successful run. If required delivery fails or is unconfirmed, the previous state is kept. The next run receives a frozen copy as `trigger.state`, matching trigger scripts. Because that namespace has one persisted owner, a script payload cannot be combined with a condition trigger on the same job.
 - `nextCheck`: A duration such as `"15m"`. It is valid only for jobs with pacing enabled and uses the same pacing clamp as agent-turn proposals.
 
 Throws, timeouts, exhausted tool budgets, invalid results, and `nextCheck` without pacing are normal automation run errors: they enter run history, backoff, and failure-alert handling without persisting returned state.
@@ -603,7 +617,7 @@ With `announce`, agent, command, and script results belong to the chat or topic 
   <Accordion title="Unattended run contract">
     A started scheduled turn finishes under the configuration it started with; configuration edits apply to the next run. The MCP owner still retires changed server connections; retained calls cannot use a retired connection. Unstarted work can re-admit automatically after a relevant policy change.
 
-    Isolated automation and hook agent turns are explicitly unattended: no one is present to clarify or approve. The final reply must be the deliverable rather than a plan, acknowledgement, or request for input. The agent records `no_change` without a summary and returns `NO_REPLY` when nothing needs doing. Unchanged state and repeated known blockers stay quiet; new blockers and changes that need action get a concise result. Explicitly requested recurring reports and digests still run and deliver at their requested cadence. Execution failures remain visible rather than being treated as no change. For machine-checkable conditions, use an existing deterministic condition trigger or script to skip inference when nothing changed, instead of paying for a model turn to rediscover that fact.
+    Isolated automation and hook agent turns are explicitly unattended: no one is present to clarify or approve. The final reply must be the deliverable rather than a plan, acknowledgement, or request for input. If the job asks for a status or digest every run, the agent returns it as the final reply even if nothing changed. It does not record `no_change` or return `NO_REPLY` for a required report. An intentionally quiet check returns `NO_REPLY` and can optionally record `{"action":"record_result","outcome":"no_change"}` without a summary. New blockers and changes that need action get a concise result. Execution failures remain visible rather than being treated as no change. For machine-checkable conditions, use an existing deterministic condition trigger or script to skip inference when nothing changed, instead of paying for a model turn to rediscover that fact.
 
     A completed model run is not proof that the requested task succeeded. The scheduler does not classify assistant prose as an execution error: a blocker report remains ordinary output, including a subagent's settled final answer. It follows the job's delivery policy and does not itself trigger retries, error backoff, failure alerts, or owner-conversation repair. Runtime failures, such as provider errors or execution timeouts, still fail the run and use the normal scheduler failure policy. Required delivery failures are tracked separately; see [Failure notifications](/automation/cron-jobs/delivery#failure-notifications).
 

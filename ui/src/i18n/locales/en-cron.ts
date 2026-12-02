@@ -26,12 +26,13 @@ const enCron = {
     adminRequired: "Only the owner with automation access or an admin can change this automation.",
     runNotStarted: {
       alreadyRunning: "This automation is already running.",
-      recoveryPending: "The scheduler is recovering. Try again shortly.",
       invalidSpec: "OpenClaw couldn’t start this automation with its saved settings.",
       stopped: "The scheduler is stopped.",
       unknown: "Couldn’t start this automation. Try again.",
     },
     errors: {
+      recentChatSourceRequired:
+        "Choose the conversation whose recent messages this automation should read.",
       activeHoursTime: "Enter HH:MM (24:00 is allowed only for the end).",
       activeHoursTimezone: "Enter a valid IANA time zone, local, or user.",
       scheduleAtInvalid: "Enter a valid date and time.",
@@ -44,8 +45,7 @@ const enCron = {
       cronTzInvalid: "Enter a valid IANA timezone, such as America/New_York.",
       staggerAmountInvalid: "Stagger must be greater than 0.",
       triggerScriptRequired: "Trigger script is required when the condition trigger is enabled.",
-      triggerScriptPayloadUnsupported:
-        "Script payloads cannot use condition triggers because both own the same saved state.",
+      triggerScriptPayloadUnsupported: "Clear the saved condition check before saving this script.",
       triggerScheduleUnsupported:
         "Condition triggers require an interval, cron, or stream schedule.",
       systemTextRequired: "System text is required.",
@@ -66,31 +66,20 @@ const enCron = {
       invalidStaggerAmount: "Invalid stagger amount.",
       systemEventTextRequired: "System event text required.",
       agentMessageRequiredShort: "Agent message required.",
-      nameRequiredShort: "Name required.",
     },
     tabs: {
-      filterLabel: "Automation status",
       history: "History",
       all: "All",
       active: "Active",
       paused: "Paused",
     },
-    stats: {
-      tasks: "Automations",
-      failing: "Failing",
-      nextWake: "Next wake",
-    },
     detail: {
-      tabsLabel: "Automation details",
       newTitle: "New automation",
-      newSubtitle: "Describe what OpenClaw should do, then pick when it runs.",
       back: "All automations",
       settingsTab: "Settings",
       edit: "Edit",
       historyTitle: "Activity history",
       generalSection: "General",
-      scheduleSection: "Schedule",
-      deliverySection: "Delivery",
       active: "Active",
       paused: "Paused",
       autoDisabled: "Auto-disabled",
@@ -156,6 +145,7 @@ const enCron = {
       noMatching: "No activity matches the current filters.",
       emptyTitle: "No activity yet.",
       emptyHint: "Start an automation to see its activity here.",
+      turnOnCopy: "Turn on this copy to start its schedule.",
       conditionActivity: "Condition checks",
       conditionActivityHint: "Scheduled checks decide whether to start the task.",
       checks: "Checks",
@@ -187,7 +177,7 @@ const enCron = {
       deliveryDelivered: "Delivered",
       deliveryNotDelivered: "Not delivered",
       deliveryUnknown: "Unknown",
-      deliveryNotRequested: "Not requested",
+      deliveryNotRequested: "No delivery requested",
     },
     form: {
       humanOwner: "Owner",
@@ -229,6 +219,16 @@ const enCron = {
       activeHoursTimezoneHelp: "Leave blank to use your time zone.",
       runsIn: "Runs in",
       mainSession: "Main session",
+      currentSession: "Its own session with recent chat",
+      reportTo: "Report to",
+      defaultDestination: "Default destination",
+      recentChatSource: "Use recent chat from",
+      chooseConversation: "Choose a conversation",
+      recentChatSourceHelp:
+        "The automation reads recent messages here. Announcements return here unless another destination is configured.",
+      reportToHelp: "This chat gets the result when no channel destination is configured.",
+      searchConversations: "Find a conversation",
+      conversationSearchFailed: "Couldn’t load conversations. Try searching again.",
       isolatedSession: "Its own session",
       sessionHelp:
         "Main adds the task to the agent’s main session. Isolated starts a reply in a separate session.",
@@ -258,6 +258,11 @@ const enCron = {
       script: "Script",
       readOnlyPayloadHelp:
         "This task was created outside the app. You can’t edit its contents here, but saving other changes keeps them.",
+      scriptCopyHelp:
+        "This copy starts paused. It runs with your permissions, even if someone else turns it on.",
+      scriptCopyRunsAs: "This copy runs with {name}’s permissions.",
+      scriptCopyRunsAsCreator: "This copy runs with the permissions of the person who made it.",
+      scriptCopyNeedsPermissions: "Make a new copy to run this script with your permissions.",
       systemEvent: "Post to main session",
       agentTurn: "Run agent task",
       systemEventHelp: "Adds your text to the agent’s main timeline for reminders.",
@@ -283,7 +288,7 @@ const enCron = {
       toPlaceholder: "+1555… or chat ID",
       toHelp: "A chat ID, phone number, or user ID. Leave blank to use the channel’s default.",
       recipientSuggestionsUnavailable:
-        "Couldn’t load recipient suggestions. You can enter the recipient in the editor under {advanced} → {results}. Details: {details}",
+        "Couldn’t load recipient suggestions. In the editor, fill in {recipient} next to {sendResults}. Details: {details}",
       advanced: "Advanced",
       advancedTask: "Task",
       advancedConditions: "Conditions",
@@ -309,7 +314,7 @@ const enCron = {
         "Removes the automation after one successful run. Good for one-time reminders.",
       sessionKey: "Session key",
       sessionKeyHelp:
-        "The session that gets results when this automation isn’t linked to a chat. Most automations leave this blank.",
+        "Links a new automation to a conversation. Changing this key on a saved automation keeps its original reporting link.",
       sessionKeyPlaceholder: "Default",
       exactTiming: "Run at the exact time",
       exactTimingHelp:
@@ -397,7 +402,6 @@ const enCron = {
     runEntry: {
       tokens: "{count} Tokens",
       inputOutputTokens: "{input} in / {output} out",
-      noSummary: "No summary.",
       deliverySuppression: "Delivery suppression: {reason}",
       runAt: "Started at",
       conditionCheckFailed: "Condition check failed",

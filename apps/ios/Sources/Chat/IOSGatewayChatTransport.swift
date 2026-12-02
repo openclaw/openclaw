@@ -67,6 +67,8 @@ ChatPRReaderTransport {
 
     static let logger = Logger(subsystem: "ai.openclawfoundation.app", category: "ios.chat.transport")
     let gateway: GatewayNodeSession
+    private let subscriptions: IOSChatMessageSubscriptions
+    private let subscriptionOwner = UUID()
     private let widgetGateway: GatewayNodeSession?
     private(set) var globalAgentId: String?
     let outboxGatewayID: String?
@@ -89,7 +91,8 @@ ChatPRReaderTransport {
         globalAgentId: String? = nil,
         outboxGatewayID: String? = nil,
         mediaArtifactLoader: IOSMediaArtifactLoader? = nil,
-        sourceResourceLoader: IOSSourceResourceLoader? = nil)
+        sourceResourceLoader: IOSSourceResourceLoader? = nil,
+        subscriptions: IOSChatMessageSubscriptions = IOSChatMessageSubscriptions())
     {
         self.gateway = gateway
         self.widgetGateway = widgetGateway
@@ -97,6 +100,16 @@ ChatPRReaderTransport {
         self.outboxGatewayID = GatewayStableIdentifier.exact(outboxGatewayID)
         self.mediaArtifactLoader = mediaArtifactLoader
         self.sourceResourceLoader = sourceResourceLoader
+        self.subscriptions = subscriptions
+    }
+
+    func setActiveSessionKey(_ sessionKey: String) async throws {
+        try await self.subscriptions.update(
+            owner: self.subscriptionOwner, target: self.sessionTarget(for: sessionKey), gateway: self.gateway)
+    }
+
+    func releaseActiveSessionSubscription() async {
+        try? await self.subscriptions.update(owner: self.subscriptionOwner, target: nil, gateway: self.gateway)
     }
 
     func acquireOutboxRouteLease() async -> OpenClawChatTransportRouteLeaseResult {
@@ -643,6 +656,37 @@ ChatPRReaderTransport {
         return await self.sourceResourceLoader?.loadFavicon(host: host, ifCurrentRoute: route)
     }
 
+    func loadImageThumbnail(sessionKey: String, artifactId: String) async throws -> OpenClawChatMediaData? {
+        if let source = OpenClawChatInboundMedia.canonicalSource(artifactId) {
+            guard let route = await gateway.currentRoute() else { return nil }
+            let target = self.sessionTarget(for: sessionKey)
+            return await self.sourceResourceLoader?.loadInboundImage(
+                source,
+                original: false,
+                compactThumbnail: true,
+                sessionKey: target.sessionKey,
+                agentID: target.agentID,
+                ifCurrentRoute: route)
+        }
+        guard OpenClawChatMediaKind.image.acceptsManagedArtifactID(artifactId), let mediaArtifactLoader,
+              let route = await gateway.currentRoute(),
+              let gatewayID = await gateway.currentGatewayID(ifCurrentRoute: route)
+        else { return nil }
+        let target = self.sessionTarget(for: sessionKey)
+        let request = OpenClawChatGatewayRequests.artifactDownload(
+            sessionKey: target.sessionKey,
+            agentID: target.agentID,
+            artifactId: artifactId,
+            previewWidth: IOSMediaArtifactLoader.tilePreviewWidth)
+        let bytes = try await gateway.request(request, ifCurrentRoute: route)
+        let response = try await GatewayPayloadDecoding.decode(ArtifactsDownloadResult.self, from: bytes)
+        guard response.artifact.id == artifactId,
+              await self.gateway.currentRoute() == route else { throw CancellationError() }
+        let data = try await mediaArtifactLoader.tileThumbnail(from: response, expectedGatewayID: gatewayID)
+        guard await self.gateway.currentRoute() == route else { throw CancellationError() }
+        return OpenClawChatMediaData(data: data, mimeType: "image/webp")
+    }
+
     func loadMediaArtifact(
         sessionKey: String,
         artifactId: String,
@@ -675,11 +719,12 @@ ChatPRReaderTransport {
         let data = try await gateway.request(request, ifCurrentRoute: route)
         let response = try JSONDecoder().decode(ArtifactsDownloadResult.self, from: data)
         guard await self.gateway.currentRoute() == route else { throw CancellationError() }
-        let loaded = try await mediaArtifactLoader.load(
-            response: response,
-            kind: kind,
-            playback: playback,
-            expectedGatewayID: gatewayID)
+        let loaded: OpenClawChatLoadedMedia = if kind == .image, playback == nil {
+            try await mediaArtifactLoader.transcriptImage(from: response, expectedGatewayID: gatewayID)
+        } else {
+            try await mediaArtifactLoader.load(
+                response: response, kind: kind, playback: playback, expectedGatewayID: gatewayID)
+        }
         guard await self.gateway.currentRoute() == route else { throw CancellationError() }
         return loaded
     }

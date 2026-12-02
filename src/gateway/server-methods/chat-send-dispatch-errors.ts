@@ -150,6 +150,7 @@ function resolveDesktopChatSendErrorNotice(error: unknown): string | undefined {
     return "This workspace exceeds OpenClaw's file or size limits.";
   }
   const storageFailure = classifyGatewayStorageFailure(error);
+  const failover = describeFailoverError(error);
   const notice =
     error instanceof ProjectCloneError
       ? error.message
@@ -157,7 +158,7 @@ function resolveDesktopChatSendErrorNotice(error: unknown): string | undefined {
         ? "The request was interrupted because OpenClaw storage is busy."
         : (resolveChatSendStorageErrorMessage(error) ??
           renderAgentHarnessPreflightUserMessage(error, { audience: "desktop" }) ??
-          renderFailoverCodeUserCopy(describeFailoverError(error).code));
+          renderFailoverCodeUserCopy(failover.code, failover.reason));
   // Desktop notices state the failure, without the following recovery advice.
   return notice?.split(/(?<=[.!?])\s+|\r?\n/u, 1)[0];
 }
@@ -169,11 +170,12 @@ function formatChatSendError(error: unknown): string {
       `\n\n${String(error)}`
     );
   }
+  const failover = describeFailoverError(error);
   return (
     resolveStateContentionPresentation(error)?.errorMessage ??
     resolveChatSendStorageErrorMessage(error) ??
     renderAgentHarnessPreflightUserMessage(error) ??
-    renderFailoverCodeUserCopy(describeFailoverError(error).code) ??
+    renderFailoverCodeUserCopy(failover.code, failover.reason) ??
     String(error)
   );
 }
@@ -521,6 +523,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
 
   const persistLifecycleError = async (dispatchError: PendingDispatchLifecycleError) => {
     try {
+      let failureNoticeRecorded = false;
       // A yielded source can still hold its own controller claim. The
       // exact writer gate permits its failure without ending a successor.
       await persistGatewaySessionLifecycleEvent({
@@ -536,6 +539,9 @@ export function createChatSendDispatchErrorLifecycle(params: {
           if (!isSourceCurrent()) {
             throw new Error("Chat input was replaced before its failure could be persisted");
           }
+        },
+        onFailureNoticeRecorded: () => {
+          failureNoticeRecorded = true;
         },
         event: {
           runId: clientRunId,
@@ -556,7 +562,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
           },
         },
       });
-      if (!hidden && !dispatchError.terminationFields.aborted) {
+      if (!failureNoticeRecorded && !hidden && !dispatchError.terminationFields.aborted) {
         await admission.recordFailureNotice?.({
           runId: clientRunId,
           error: dispatchError.error,

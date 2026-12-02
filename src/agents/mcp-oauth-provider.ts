@@ -242,7 +242,11 @@ export async function createMcpOAuthClientProvider(params: {
         if (params.allowAuthorizationRedirect) {
           return undefined;
         }
-        throw new Error("MCP OAuth refresh outcome is uncertain; sign in again.");
+        throw mcpOAuthAuthorizationRequiredError(
+          params.identity,
+          storeContext.admission,
+          "uncertainRefresh",
+        );
       }
       return canReuseStoredTokens(store) ? store.tokens : undefined;
     },

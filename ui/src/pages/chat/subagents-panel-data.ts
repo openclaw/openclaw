@@ -42,6 +42,7 @@ const MAX_RETAINED_CALLS = 1024;
 export type SubagentsPanelRow = {
   session: GatewaySessionRow;
   modelLabel?: string;
+  modelProvider?: string;
   depth?: number;
   callCount?: { count: number; exact: boolean };
   activity?: string;
@@ -90,14 +91,17 @@ export class SubagentsPanelData {
   nativeError: string | null = null;
   loading = false;
   private failure: { kind: "read" | "stop"; message: string } | null = null;
+  // A stopped child's partial is saved after the Stop answers; a failed save arrives as its event.
+  private saveFailure: string | null = null;
+  private readonly stoppedRunIds = new Set<string>();
   get error(): string | null {
-    return this.failure?.message ?? null;
+    return this.failure?.message ?? this.saveFailure;
   }
   get readError(): string | null {
     return this.failure?.kind === "read" ? this.failure.message : null;
   }
   get stopError(): string | null {
-    return this.failure?.kind === "stop" ? this.failure.message : null;
+    return (this.failure?.kind === "stop" ? this.failure.message : null) ?? this.saveFailure;
   }
   readResult: Promise<void> = Promise.resolve();
   private readCompletion: ReturnType<typeof Promise.withResolvers<void>> | null = null;
@@ -427,6 +431,20 @@ export class SubagentsPanelData {
     if (!this.current(this.generation)) {
       return;
     }
+    if (event.event === "chat") {
+      const payload = asOptionalRecord(event.payload);
+      if (
+        payload?.state === "error" &&
+        payload.stopReason === "aborted-partial-persistence-failed" &&
+        typeof payload.runId === "string" &&
+        typeof payload.errorMessage === "string" &&
+        this.stoppedRunIds.delete(payload.runId)
+      ) {
+        this.saveFailure = payload.errorMessage;
+        this.publish();
+      }
+      return;
+    }
     if (event.event === "sessions.changed") {
       const info = parseSessionChangedEvent(event.payload)?.[0];
       if (info && ["reset", "rewind", "branch-switch", "compact"].includes(info.reason ?? "")) {
@@ -559,6 +577,7 @@ export class SubagentsPanelData {
           (activeModel !== selectedModel || session.activeModelProvider !== session.modelProvider)
             ? activeModel
             : session.modelDisplayName?.trim() || selectedModel || undefined,
+        modelProvider: activeModel ? session.activeModelProvider : session.modelProvider,
         depth: this.depths.get(session.key) ?? 0,
         callCount: metrics ? subagentToolCallCount(metrics) : undefined,
         activity:
@@ -606,6 +625,8 @@ export class SubagentsPanelData {
     }
     const generation = this.generation;
     this.stopping.add(session.key);
+    this.saveFailure = null;
+    this.stoppedRunIds.add(runId);
     this.publish();
     const result = await requestChatAbort(scope.client, {
       sessionKey: session.key,
@@ -617,8 +638,7 @@ export class SubagentsPanelData {
       return;
     }
     this.stopping.delete(session.key);
-    const message = result.ok ? (result.warning ?? null) : formatUiError(result.error);
-    this.failure = message ? { kind: "stop", message } : null;
+    this.failure = result.ok ? null : { kind: "stop", message: formatUiError(result.error) };
     this.publish();
     if (result.ok) {
       void this.refresh();
@@ -669,6 +689,8 @@ export class SubagentsPanelData {
     this.sessions = [];
     this.metrics.clear();
     this.stopping.clear();
+    this.stoppedRunIds.clear();
+    this.saveFailure = null;
     this.messageSubscriptions.clear();
     this.loading = false;
     this.hasResult = false;

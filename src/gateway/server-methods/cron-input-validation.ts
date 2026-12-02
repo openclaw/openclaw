@@ -34,6 +34,7 @@ import {
   resolveCronRunAdmissionSource,
   resolveCronSessionWorkspaceOwnershipError,
 } from "../../cron/run-authority.js";
+import { authorizeCronScriptTools } from "../../cron/script-activation.js";
 import { resolveFailureAlert } from "../../cron/service/failure-alerts.js";
 import { applyJobPatch } from "../../cron/service/jobs.js";
 import {
@@ -54,6 +55,7 @@ import {
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { readGatewayDeviceSourceAuthority } from "../device-revocation.js";
+import { operatorRefusalText } from "../operator-refusal.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
@@ -201,6 +203,11 @@ export async function assertValidCronUpdatePatch(params: {
     await assertValidCronFailureAlert({
       cfg: params.cfg,
       failureAlert: nextJob.failureAlert,
+      // Editors may resend an existing custom destination with an unrelated change.
+      previousWebhookTo:
+        currentAlert?.mode === "webhook" && params.currentJob.failureAlert
+          ? params.currentJob.failureAlert.to
+          : undefined,
       delivery: effectiveDelivery,
       owner: nextJob,
       defaultAgentId: params.defaultAgentId,
@@ -343,7 +350,8 @@ export async function captureCronPromptInference(
 }
 
 export async function captureCronCreatorSession(
-  job: CronJobCreate & Partial<Pick<CronStoredJob, "operatorSource" | "streamOperatorSource">>,
+  job: CronJobCreate &
+    Pick<CronStoredJob, "operatorSource" | "streamOperatorSource" | "requiresOperatorSource">,
   callerScope: CronCallerScope | undefined,
   caller: InferenceCaller & {
     onOperatorAuthority?: (authority: AdmittedRunOperatorAuthority) => void;
@@ -352,7 +360,9 @@ export async function captureCronCreatorSession(
   hasRuntimeAuthority = false,
 ) {
   const inheritedAuthority = caller.client?.internal?.operatorRunAuthority;
+  const scriptCopy = job.activationPending || job.requiresOperatorSource;
   const hasConversationResult =
+    !scriptCopy &&
     job.sessionTarget !== "main" &&
     (job.payload.kind === "agentTurn" ||
       job.payload.kind === "script" ||
@@ -423,6 +433,19 @@ export async function captureCronCreatorSession(
       });
     }
     const operatorAuthority = captured?.authority ?? inheritedAuthority;
+    if (scriptCopy) {
+      const profileId = caller.client?.authenticatedUserProfile?.profileId;
+      if (
+        !directControlUi ||
+        !profileId ||
+        operatorAuthority?.recoverySnapshot?.profileId !== profileId
+      ) {
+        throw new TypeError(
+          operatorRefusalText("automation-script-source-required", "authorize this script"),
+        );
+      }
+      authorizeCronScriptTools(operatorAuthority, job.payload.toolsAllow);
+    }
     if (operatorAuthority?.participationCeiling && job.payload.kind === "systemEvent") {
       throw new TypeError(
         "Participating inputs require an agentTurn automation with retained authority.",

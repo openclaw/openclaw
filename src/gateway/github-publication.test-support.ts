@@ -678,6 +678,7 @@ export function installGitHubPublicationTestHarness(
 export async function createRealPublicationWorkspace(
   interruptAt?: "push" | "observe" | "index" | "create",
   sessionKey = SESSION_KEY,
+  initialChanges = true,
 ) {
   const { createRealPublicationWorkspace: createWorkspace } =
     await import("./github-publication-git.test-support.js");
@@ -689,5 +690,6 @@ export async function createRealPublicationWorkspace(
     mocks,
     commandResult,
     interruptAt,
+    initialChanges,
   });
 }

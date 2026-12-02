@@ -62,7 +62,6 @@ const enChatSession = {
     },
     sessionSharing: {
       sessionAccess: "Session access",
-      creator: "Creator",
       sharingOptions: "Sharing options",
       menu: "Session sharing",
       current: "Session visibility: {visibility}",

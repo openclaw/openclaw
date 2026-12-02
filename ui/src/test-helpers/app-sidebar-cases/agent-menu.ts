@@ -158,7 +158,7 @@ describe("AppSidebar agent chip", () => {
       const labels = [...dom.all(".sidebar-agent-menu .agent-select__option-label")].map(
         (element) => element.textContent?.trim(),
       );
-      expect(labels).toEqual(["Create new agent", "Show all", "Workspace Molty", "rust-claw"]);
+      expect(labels).toEqual(["New agent", "Show all", "Workspace Molty", "rust-claw"]);
     });
     await vi.waitFor(() => {
       const rustRow = menuAgent(sidebar, "rust-claw");
@@ -201,7 +201,7 @@ describe("AppSidebar agent chip", () => {
       avatarAgents("data:image/png;base64,eA=="),
     );
     const onNavigate = vi.fn();
-    Object.assign(sidebar, { connected: true, canPairDevice: true, onNavigate });
+    Object.assign(sidebar, { connected: true, onNavigate });
     await sidebar.updateComplete;
 
     expect(dom.text(".sidebar-agent-card__name")?.trim()).toBe("Molty");
@@ -211,20 +211,19 @@ describe("AppSidebar agent chip", () => {
     const menuDom = domProbe(menu!);
     expect(
       menuDom.present(
-        ".sidebar-pair-mobile",
         "openclaw-sidebar-build-chip",
         "openclaw-theme-mode-toggle",
         "[aria-checked], .session-menu__check",
         '[data-value="scope:all"]',
       ),
-    ).toEqual([false, false, false, false, true]);
+    ).toEqual([false, false, false, true]);
     expect(menuDom.all('[role="separator"]')).toHaveLength(0);
     expect(
       [...menuDom.all('[role^="menuitem"]')].map((element) => element.getAttribute("data-value")),
     ).toEqual(["command:new-agent", "scope:all", "agent:main", "agent:research"]);
 
     const commands = [...menuDom.all('[data-value^="command:"]')];
-    expect(commands.map((item) => item.textContent?.trim())).toEqual(["Create new agent"]);
+    expect(commands.map((item) => item.textContent?.trim())).toEqual(["New agent"]);
     for (const command of commands) {
       expect(command.querySelector(".sidebar-agent-menu__create-icon svg")).not.toBeNull();
     }

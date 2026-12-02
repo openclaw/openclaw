@@ -24,6 +24,7 @@ import {
 } from "./capability-offers.js";
 import { converseBaseUrl, selectConverseOffer } from "./converse-offer.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
+import { selectOpenCodeProxyOffer } from "./opencode-offer.js";
 import { CLAWROUTER_ROUTE_METADATA_KEY as ROUTE_METADATA_KEY } from "./provider-policy-api.js";
 
 export const decisionCapabilities = ModelInferenceCapabilitiesSchema.parse(
@@ -84,7 +85,9 @@ type RouteMetadata = {
   baseUrl: string;
   upstreamModel?: string;
   serviceTiers?: string[];
+  permittedServiceTiers?: string[];
   hostedWebSearch?: true;
+  openCode?: ReturnType<typeof selectOpenCodeProxyOffer>;
 };
 
 export function normalizeClawRouterReasoningEfforts(
@@ -287,6 +290,13 @@ function buildRoutedModel(
   let baseUrl: string;
   let upstreamModel: string | undefined;
   let endpoint: string | undefined;
+  const isOpenCode = provider.id === "opencode" || provider.id === "opencode-go";
+  const openCode = isOpenCode
+    ? selectOpenCodeProxyOffer(provider.id, id, upstream, capabilities, provider.httpOffers)
+    : undefined;
+  if (isOpenCode && !openCode) {
+    return undefined;
+  }
 
   if (
     provider.id === "xai" &&
@@ -315,7 +325,12 @@ function buildRoutedModel(
             offer.url.endsWith("/chat/completions"),
         )
       : undefined;
-  if (provider.id === "aws-bedrock") {
+  if (openCode) {
+    api = openCode.api;
+    endpoint = openCode.endpoint;
+    baseUrl = openCode.baseUrl;
+    upstreamModel = openCode.routeKind === "native" ? upstream : undefined;
+  } else if (provider.id === "aws-bedrock") {
     const converse = selectConverseOffer(provider.httpOffers, id, upstream);
     if (!converse) {
       return undefined;
@@ -471,6 +486,17 @@ function buildRoutedModel(
       thinkingLevelMap[level] = supported.has(effort) ? effort : null;
     }
   }
+  const permittedTiers =
+    provider.id === "openai" && api === "openai-responses"
+      ? provider.httpOffers.find(
+          (offer) =>
+            offer.model?.id === id &&
+            offer.routeKind === "unified" &&
+            offer.endpoint === endpoint &&
+            offer.requestFormat === "openai.responses" &&
+            offer.methods.includes("POST"),
+        )?.permittedServiceTiers
+      : undefined;
   const serviceTiers = Array.isArray(pricing?.serviceTiers)
     ? normalizeTrimmedStringList(pricing.serviceTiers.map((tier) => asOptionalRecord(tier)?.id))
     : undefined;
@@ -510,9 +536,10 @@ function buildRoutedModel(
     },
     reasoning:
       supportedReasoningEfforts !== undefined ||
-      /(?:claude-|gemini-|gpt-5|gpt-oss|deepseek-v|reasoner|glm-5|grok-4|minimax-m)/u.test(
-        qualifiedId,
-      ),
+      ((openCode ? identityFacts?.reasoning : undefined) ??
+        /(?:claude-|gemini-|gpt-5|gpt-oss|deepseek-v|reasoner|glm-5|grok-4|minimax-m)/u.test(
+          qualifiedId,
+        )),
     ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
     ...(Object.keys(compat).length > 0 ? { compat } : {}),
     ...(nativeFacts?.mediaInput ? { mediaInput: nativeFacts.mediaInput } : {}),
@@ -558,6 +585,7 @@ function buildRoutedModel(
       [ROUTE_METADATA_KEY]: {
         api,
         baseUrl,
+        ...(openCode ? { openCode } : {}),
         ...(upstreamModel ? { upstreamModel } : {}),
         // Support is not a grant: require this key's exact matching route admission.
         ...(provider.id === "openai" &&
@@ -566,6 +594,7 @@ function buildRoutedModel(
         provider.hostedWebSearchModels.has(id)
           ? { hostedWebSearch: true }
           : {}),
+        ...(permittedTiers ? { permittedServiceTiers: permittedTiers } : {}),
         // Only this catalog provider/transport owns OpenAI scheduling tiers.
         ...(provider.id === "openai" && api === "openai-responses" && serviceTiers?.length
           ? { serviceTiers }

@@ -193,7 +193,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     replacement: "agents.defaults.model",
     docsPath: "/gateway/doctor",
     notes:
-      "Removal blocker: maintainer approval of #207863, which retires this migration. No shipped release schema accepted root defaultModel; configs that still hold it predate July 2026 and already need the 2026.9.5 bridge.",
+      "Removal blocker: retiring it can strand an upgrade on a stray root defaultModel (see #207863). Doctor would refuse a config that also holds a valid agents.defaults.model, and the 2026.9.5 bridge may not open databases a newer release has upgraded.",
   }),
   julyDeprecatedCompatRecord("doctor-session-prune-reset-aliases", {
     owner: "config",

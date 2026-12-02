@@ -36,7 +36,7 @@ export function storeRunContext(
   context.localModelWait = undefined;
   context.eventState = { seq: 0 };
   context.modelCallSequence = { value: 0 };
-  context.acceptedUserReply = undefined;
+  context.transcriptContinuation = undefined;
   context.registeredAt ??= Date.now();
   registryState.contexts.set(runId, context);
   recordAgentEventRouting(runId, context, predecessor);

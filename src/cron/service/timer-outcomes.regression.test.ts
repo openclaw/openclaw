@@ -24,6 +24,7 @@ import {
   needsCronTimerMaintenance,
   resolveJobErrorBackoffUntilMs,
 } from "./jobs-scheduling.js";
+import { update } from "./ops-mutations.js";
 import type { CronServiceDeps, DeferredCronNotifications } from "./state.js";
 import { runPostPersistCronNotifications } from "./store.js";
 import { applyJobResult } from "./timer-outcomes.js";
@@ -206,6 +207,16 @@ it.each([
   },
 );
 
+it("holds a legacy two-second restart retry until the error backoff expires", () => {
+  const { job, apply } = outcomeFixture(startedAt);
+  apply(restartFailure());
+  const early = startedAt + 2_001;
+  job.state.nextRunAtMs = early;
+  job.state.startupCatchupAtMs = early;
+  expect(isRunnableJob({ job, nowMs: early })).toBe(false);
+  expect(isRunnableJob({ job, nowMs: startedAt + 30_001 })).toBe(true);
+});
+
 it.each([
   { priorErrors: 2.5, delayMs: 60_000, nextErrors: 3 },
   { priorErrors: "invalid", delayMs: 30_000, nextErrors: 1 },
@@ -301,6 +312,28 @@ it.each([
   expect(deferredNotifications.map((notice) => notice.kind)).toContain("failure-alert");
 });
 
+it.each([
+  { resetMs: undefined, retryMs: 30_010, alert: false },
+  { resetMs: -1, retryMs: 30_010, alert: false },
+  { resetMs: 20_000, retryMs: 30_010, alert: false },
+  { resetMs: 3_600_000, retryMs: 3_600_000, alert: true },
+])("keeps a one-shot retry past its provider reset ($resetMs)", ({ resetMs, retryMs, alert }) => {
+  const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(startedAt).toISOString() },
+    failureAlert: { after: 1, cooldownMs: 0 },
+  });
+  apply({
+    status: "error",
+    error: "429 rate limited",
+    provider: "openai",
+    rateLimitResetAt: resetMs === undefined ? undefined : startedAt + resetMs,
+  });
+  expect(job.enabled).toBe(true);
+  expect(job.state.consecutiveErrors).toBe(1);
+  expect(job.state.nextRunAtMs).toBe(startedAt + retryMs);
+  expect(deferredNotifications.some((notice) => notice.kind === "failure-alert")).toBe(alert);
+});
+
 it("moves a quick retry to a reset just past its backoff instead of the next daily slot", () => {
   const resetAt = startedAt + 45_000;
   const { job, apply } = outcomeFixture(startedAt, {
@@ -321,8 +354,10 @@ it.each([
   { path: "isolated", expr: "0 6,10,14,18 * * 1-5", resetMs: 6 * 24 * 60 * 60_000 + 30 * 60_000 },
   { path: "session-target", expr: "0 6,10,14,18 * * 1-5", resetMs: 6 * 24 * 60 * 60_000 },
   { path: "isolated", expr: "*/5 * * * *", resetMs: 20 * 60_000 + 30_000 },
+  { path: "isolated", expr: "at", resetMs: 60 * 60_000 },
+  { path: "session-target", expr: "at", resetMs: 60 * 60_000 },
 ] as const)(
-  "persists a $path job ($expr) at its first slot after the provider's reset",
+  "keeps the $path job ($expr) at its first slot after the provider's reset across restart",
   async ({ path, expr, resetMs }) => {
     const store = timerRegressionFixtures.makeStorePath();
     const now = Date.parse("2026-08-03T06:00:00.000Z");
@@ -332,14 +367,17 @@ it.each([
         id: `rate-limited-${path}`,
         name: "rate limited",
         scheduledAt: now,
-        schedule: { kind: "cron", expr, tz: "UTC", staggerMs: 0 },
+        schedule:
+          expr === "at"
+            ? { kind: "at", at: new Date(now).toISOString() }
+            : { kind: "cron", expr, tz: "UTC", staggerMs: 0 },
         payload: { kind: "agentTurn", message: "report" },
         state: { nextRunAtMs: now },
       }),
       ...(path === "session-target" ? { sessionTarget: "session:agent:main:target" as const } : {}),
     };
     await saveCronStore(store.storePath, { version: 1, jobs: [job] });
-    const run = vi.fn(async () => ({
+    const run = vi.fn(async (): ReturnType<CronServiceDeps["runIsolatedAgentJob"]> => ({
       status: "error" as const,
       error: "429 rate limited",
       provider: "openai",
@@ -355,7 +393,37 @@ it.each([
     await onTimer(state);
     expect(run).toHaveBeenCalledOnce();
     const [persisted] = (await loadCronStore(store.storePath)).jobs;
-    expect(persisted?.state.nextRunAtMs).toBe(computeJobNextRunAtMs(persisted!, resetAt - 1));
+    const expectedNext = expr === "at" ? resetAt : computeJobNextRunAtMs(job, resetAt - 1);
+    expect(persisted?.state.nextRunAtMs).toBe(expectedNext);
+
+    const missedSlot = expr === "at" ? now + 30_000 : computeJobNextRunAtMs(job, now)!;
+    let restartedAt = missedSlot + 1_000;
+    const restarted = createCronServiceState({
+      storePath: store.storePath,
+      nowMs: () => restartedAt,
+      runIsolatedAgentJob: run,
+      runSessionEvent: run,
+    });
+    if (expr === "at" && path === "isolated") {
+      const paused = await update(state, job.id, { enabled: false });
+      expect(paused.state.nextRunAtMs).toBeUndefined();
+      const resumed = await update(restarted, job.id, { enabled: true });
+      expect(resumed.state.nextRunAtMs).toBe(resetAt);
+    }
+    await runMissedJobs(restarted, { deferAgentWork: true });
+    expect((await loadCronStore(store.storePath)).jobs[0]?.state.nextRunAtMs).toBe(expectedNext);
+    if (expr === "at") {
+      await onTimer(restarted);
+      expect(run).toHaveBeenCalledOnce();
+      run.mockResolvedValueOnce({ status: "ok" });
+      restartedAt = resetAt;
+      await onTimer(restarted);
+      expect(run).toHaveBeenCalledTimes(2);
+      expect((await loadCronStore(store.storePath)).jobs[0]).toMatchObject({
+        enabled: false,
+        state: { lastRunStatus: "ok", consecutiveErrors: 0 },
+      });
+    }
   },
 );
 

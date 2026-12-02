@@ -10,7 +10,7 @@ const IDENTITY = { kind: "path", path: "/keys/worker" } as const;
 support.setupWorkerEnvironmentServiceSuite();
 afterEach(() => vi.useRealTimers());
 
-async function fixture({ cooperate = true, timeoutMs = 0 } = {}) {
+async function fixture({ cooperate = true, timeoutMs = 0 }) {
   const entered = createDeferredCore();
   const release = createDeferredCore();
   const settled = createDeferredCore();

@@ -27,8 +27,6 @@ import {
 } from "./agent-exec-input.js";
 import { classifyAgentExecResult, type AgentExecEnvelope } from "./agent-exec-result.js";
 
-const AGENT_EXEC_DEFAULT_TIMEOUT_SECONDS = 600;
-
 type AgentExecCommandResult = {
   envelope: AgentExecEnvelope;
   exitCode: 0 | 1 | 2;
@@ -183,8 +181,8 @@ export async function agentExecCommand(
       ? await import("../plugins/install-root-context.js")
       : undefined;
     const pluginInstallRoots = pluginInstallContext?.resolvePluginInstallRoots();
-    const timeout = opts.timeout ?? String(AGENT_EXEC_DEFAULT_TIMEOUT_SECONDS);
-    if (parseStrictNonNegativeInteger(timeout) === undefined) {
+    // Without --timeout the run's deadline owner resolves agents.defaults.timeoutSeconds.
+    if (opts.timeout !== undefined && parseStrictNonNegativeInteger(opts.timeout) === undefined) {
       throw new Error("--timeout must be a non-negative integer in seconds.");
     }
     const fallbacks = (opts.fallback ?? []).map((value) => value.trim()).filter(Boolean);
@@ -275,7 +273,7 @@ export async function agentExecCommand(
           model: opts.model,
           codeModeOverride,
           thinking: opts.thinking,
-          timeout,
+          timeout: opts.timeout,
           modelFallbacksOverride: fallbacks.length > 0 ? fallbacks : undefined,
           cleanupBundleMcpOnRunEnd: true,
           cleanupMemoryOnRunEnd: Boolean(temporaryStateDir),

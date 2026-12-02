@@ -522,6 +522,7 @@ export function applyExtraParamsToAgent(
     preparedExtraParams?: Record<string, unknown>;
     transportConfig?: OpenClawConfig;
     modelCallUrgency?: ModelCallUrgency;
+    fallbackActive?: boolean;
     auth?: ProviderPrepareExtraParamsContext["auth"];
     nativeWebSearchPolicyContext?: NativeWebSearchToolPolicyParams;
   },
@@ -578,6 +579,7 @@ export function applyExtraParamsToAgent(
       extraParams: effectiveExtraParams,
       modelParams: { ...modelParams, ...agentModelParams },
       modelCallUrgency: options?.modelCallUrgency,
+      fallbackActive: options?.fallbackActive,
       thinkingLevel,
       model,
       streamFn: providerStreamBase,
