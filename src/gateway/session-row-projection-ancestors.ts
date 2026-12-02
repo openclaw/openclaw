@@ -4,9 +4,11 @@ import {
   getSessionActorStorageBinding,
 } from "../config/sessions/session-actor-storage-binding.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { createSessionRowPlacementProjection } from "./session-row-placement-projection.js";
 import {
   SessionRowFactsPending,
+  SessionRowCatalogPending,
   withReadySessionRows,
   type SessionRowReadView,
   type SessionRowPreparationOptions,
@@ -17,6 +19,7 @@ import {
   resolveStoredSessionKeyForAgentStore,
   selectStoredSessionLineage,
 } from "./session-store-key.js";
+import type { SessionChildLink } from "./session-utils-core.js";
 import { projectGatewaySessionRunState } from "./session-utils-display.js";
 import { reuseSessionRowChildLinks } from "./session-utils-projection.js";
 
@@ -68,7 +71,8 @@ export function createSessionRowRelationReads(owner: {
         const rowContext = owner.preparedContext();
         return (
           (rowContext
-            ? projectGatewaySessionRunState({ key, now: Date.now(), rowContext }).subagentOwner
+            ? projectGatewaySessionRunState({ key, now: Date.now(), rowContext }).subagent
+                ?.ownerSessionKey
             : undefined) || entry.spawnedBy
         );
       });
@@ -94,7 +98,14 @@ export function createSessionRowRelationReads(owner: {
       );
     },
     readChildLinks(this: void, row: records.Row, residentOnly = false) {
-      const links = [...records.dependents(row, owner.byParent)].flatMap((child) => {
+      // For resident reads, resolve each indexed parent once for all its children.
+      const children = records.dependents(
+        row,
+        owner.byParent,
+        residentOnly ? owner.referenced : undefined,
+      );
+      const links: SessionChildLink[] = [];
+      for (const child of residentOnly ? children : [...children]) {
         let value = owner.rows.get(child);
         if (
           value &&
@@ -105,17 +116,18 @@ export function createSessionRowRelationReads(owner: {
         ) {
           value = owner.acquireEntry(value, owner.readEntry(value));
         }
-        return value?.entry && [...value.parents].some((ref) => owner.referenced(ref) === row)
-          ? [
-              {
-                key: value.key,
-                entry: value.entry,
-                agentId: value.agentId,
-                storePath: value.storeTarget.storePath,
-              },
-            ]
-          : [];
-      });
+        if (
+          value?.entry &&
+          (residentOnly || [...value.parents].some((ref) => owner.referenced(ref) === row))
+        ) {
+          links.push({
+            key: value.key,
+            entry: value.entry,
+            agentId: value.agentId,
+            storePath: value.storeTarget.storePath,
+          });
+        }
+      }
       // Keyed child refreshes reorder the parent index; presentation must stay stable.
       links.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
       return reuseSessionRowChildLinks(links, row.materialized?.source.childLinks);
@@ -182,7 +194,11 @@ function readSessionRowAncestors<T extends records.Row>(
 
 /** Exact event frames prepare the same bounded lineage later projected for each recipient. */
 export function createSessionRowAncestorReads(owner: {
-  state: () => { cfg: records.Inputs["cfg"]; context: SessionRowReadView["state"]["rowContext"] };
+  state: () => {
+    cfg: records.Inputs["cfg"];
+    context: SessionRowReadView["state"]["rowContext"];
+    catalog: { prepareCurrent: (signal?: AbortSignal) => Promise<void> };
+  };
   referenced: (reference: string) => records.Row | undefined;
   lookup: (query: records.Lookup) => records.Row | undefined;
   prepareExactRows: (
@@ -190,7 +206,10 @@ export function createSessionRowAncestorReads(owner: {
     fromSelection?: boolean,
     selectedRows?: readonly (records.Row | undefined)[],
   ) => Promise<void> | undefined;
-  prepareSelection: (options?: SessionRowSelectionPreparationOptions) => Promise<void> | undefined;
+  prepareSelection: (
+    options?: SessionRowSelectionPreparationOptions,
+    candidateIds?: () => Iterable<string>,
+  ) => Promise<void> | undefined;
   retainExactPreparation: () => () => void;
   retainArchiveRows: () => { update: (ids: readonly string[]) => void; release: () => void };
   describe: SessionRowReadView["describe"];
@@ -253,12 +272,14 @@ export function createSessionRowAncestorReads(owner: {
             ]);
           }
         : queries;
-      const archivedRows = owner.retainArchiveRows();
+      const archivedRows = options?.metadataOnly ? undefined : owner.retainArchiveRows();
       // Reserve priority before topology can release both this request and a bulk drain.
       const releaseExactPreparation = owner.retainExactPreparation();
       const membershipPending = Symbol("session-membership-pending");
+      let reboundCatalog = false;
       try {
         while (owner.isActive()) {
+          let consumed = false;
           try {
             const prepared = await owner.placementFacts.withPreparedRows<
               T | typeof membershipPending
@@ -268,7 +289,7 @@ export function createSessionRowAncestorReads(owner: {
               owner.lookup,
               selected,
               (targets, selectedRows) => {
-                archivedRows.update(
+                archivedRows?.update(
                   targets.flatMap((query, index) => {
                     if (
                       !options?.selection &&
@@ -289,12 +310,18 @@ export function createSessionRowAncestorReads(owner: {
                 if (owner.membership.needsPreparation(() => targets)) {
                   return owner.membership.prepare();
                 }
+                if (options?.metadataOnly) {
+                  return owner.prepareSelection({ metadataOnly: true }, () =>
+                    selectedRows.flatMap((row) => (row ? [records.identity(row)] : [])),
+                  );
+                }
                 return owner.prepareExactRows(targets, Boolean(options?.selection), selectedRows);
               },
               (read, targets) => {
                 if (owner.membership.needsPreparation(() => targets)) {
                   return membershipPending;
                 }
+                consumed = true;
                 return consume(read);
               },
               options?.selection
@@ -303,11 +330,18 @@ export function createSessionRowAncestorReads(owner: {
                       typeof options.selection === "object" ? options.selection : undefined,
                     )
                 : undefined,
+              options?.metadataOnly,
             );
             if (prepared !== membershipPending) {
               return prepared;
             }
           } catch (error) {
+            if (error instanceof SessionRowCatalogPending && !consumed && !reboundCatalog) {
+              reboundCatalog = true;
+              const signal = getAsyncWorkSignal();
+              await owner.inOwnerContext(() => owner.state().catalog.prepareCurrent(signal));
+              continue;
+            }
             if (!(error instanceof SessionRowFactsPending)) {
               throw error;
             }
@@ -321,7 +355,7 @@ export function createSessionRowAncestorReads(owner: {
         throw new Error("Session row projection is no longer active");
       } finally {
         releaseExactPreparation();
-        archivedRows.release();
+        archivedRows?.release();
       }
     },
   };

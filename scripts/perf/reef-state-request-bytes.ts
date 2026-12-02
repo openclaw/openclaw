@@ -17,14 +17,15 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";
-import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { deserialize, serialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
 
 const { values } = parseArgs({
   options: {
@@ -38,20 +39,7 @@ assert(Number.isSafeInteger(iterations) && iterations > 0 && iterations % 10 ===
 const gc = global.gc;
 assert(gc, "Run with --expose-gc");
 const ownerUrl = new URL("../../extensions/reef/src/trust-store.ts", import.meta.url).href;
-let replaced = false;
-if (values.owner) {
-  const replacement = pathToFileURL(path.resolve(values.owner)).href;
-  registerHooks({
-    load(url, context, nextLoad) {
-      if (url !== ownerUrl) {
-        return nextLoad(url, context);
-      }
-      replaced = true;
-      const result = nextLoad(replacement, context);
-      return { format: result.format, source: result.source, shortCircuit: true };
-    },
-  });
-}
+const wasOwnerReplaced = registerPerfOwnerReplacement(ownerUrl, values.owner);
 const { ReefTrustStore, resolveReefTrustStoreKey } =
   await import("../../extensions/reef/src/trust-store.js");
 const { REEF_TRUST_STORE_OPTIONS, REEF_DELIVERY_STORE_OPTIONS } =
@@ -62,7 +50,7 @@ const { createPluginStateKeyedStoreV2 } =
 const { withOpenClawTestState } = await import("../../src/test-utils/openclaw-test-state.js");
 const { seedPluginStateEntriesForTests } =
   await import("../../src/plugin-state/plugin-state-store.test-helpers.js");
-assert(!values.owner || replaced, "Baseline owner was not loaded");
+assert(!values.owner || wasOwnerReplaced(), "Baseline owner was not loaded");
 
 type Census = { requests: number; bytes: number };
 const inspector = new Session();
@@ -198,12 +186,7 @@ try {
     await run(5);
     gc();
     if (values.allocations) {
-      inspector.connect();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 4096,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startCollectedHeapSampling(inspector, 4096);
     }
     const hostLoadBefore = loadavg();
     const memoryBefore = process.memoryUsage();

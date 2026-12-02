@@ -34,6 +34,9 @@ export function projectCanonicalSessionEntryShape(
       | "sessionFile"
       | "transcriptPath"
       | "conversationLink"
+      | "mainRestartRecovery"
+      | "skillLibraryAuthoringPresentation"
+      | "resumeAfterRestart"
       | "titleRefinement"
       | "owner"
       | "participants"
@@ -58,10 +61,22 @@ export function projectCanonicalSessionEntryShape(
     participantCount: _projectedParticipantCount,
     ...canonicalValue
   } = value;
+  // Keep only the cycle for startup's upgrade bridge; never restore execution snapshots.
+  // Remove once stable includes the graceful-restart redesign (#185730).
+  const recovery = canonicalValue.mainRestartRecovery;
+  if (
+    isRecord(recovery) &&
+    typeof recovery.cycleId === "string" &&
+    recovery.cycleId.length > 0 &&
+    !recovery.tombstone
+  ) {
+    canonicalValue.mainRestartRecovery = { cycleId: recovery.cycleId };
+  } else {
+    delete canonicalValue.mainRestartRecovery;
+  }
   // Retired execution-recovery metadata is inert on existing installs.
   for (const key of Object.keys(canonicalValue)) {
     if (
-      key === "mainRestartRecovery" ||
       key === "pendingExecNotifications" ||
       key === "subagentRecovery" ||
       key.startsWith("restartRecovery")
@@ -86,6 +101,25 @@ export function projectCanonicalSessionEntryShape(
             ),
           ),
         ].toSorted()
+      : undefined,
+  );
+  const presentation = canonicalValue.skillLibraryAuthoringPresentation;
+  setOptionalField(
+    "skillLibraryAuthoringPresentation",
+    isRecord(presentation) &&
+      typeof presentation.sessionId === "string" &&
+      presentation.sessionId === canonicalValue.sessionId &&
+      (typeof presentation.lifecycleRevision === "string" ||
+        presentation.lifecycleRevision === null) &&
+      presentation.lifecycleRevision === (canonicalValue.lifecycleRevision ?? null) &&
+      (presentation.defaultTarget === "workspace" || presentation.defaultTarget === "personal") &&
+      typeof presentation.multipleProfiles === "boolean"
+      ? {
+          sessionId: presentation.sessionId,
+          lifecycleRevision: presentation.lifecycleRevision,
+          defaultTarget: presentation.defaultTarget,
+          multipleProfiles: presentation.multipleProfiles,
+        }
       : undefined,
   );
   const icon =

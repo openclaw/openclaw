@@ -55,7 +55,7 @@ import { runBootOnce } from "../gateway/boot.js";
 import { emitAgentEvent, onAgentEvent, resetAgentEventsForTest } from "../infra/agent-events.js";
 import { useBundledProviderPolicyArtifactsForTest } from "../plugin-sdk/test-helpers/provider-policy-artifacts.test-support.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
-import type { PluginProviderRegistration } from "../plugins/registry.test-fixtures.js";
+import type { PluginProviderRegistration } from "../plugins/provider-plugin.types.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE } from "../sessions/agent-harness-session-key.js";
 import { interruptSessionControllerEffects } from "../sessions/session-controller.lifecycle.js";
@@ -1079,7 +1079,7 @@ describe("agentCommand", () => {
       const cleanup = new AbortController();
       const reason =
         interruption === "terminal Stop"
-          ? createAgentRunDirectAbortError()
+          ? createAgentRunDirectAbortError("rpc")
           : interruption === "explicit restart"
             ? createAgentRunRestartAbortError()
             : undefined;
@@ -1131,7 +1131,7 @@ describe("agentCommand", () => {
           interruption === "explicit restart",
         );
       } finally {
-        cleanup.abort(createAgentRunDirectAbortError());
+        cleanup.abort(createAgentRunDirectAbortError("rpc"));
         await command;
       }
     },

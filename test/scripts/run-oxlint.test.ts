@@ -195,6 +195,18 @@ describe("run-oxlint", () => {
     [["--tsconfig=config/tsconfig/oxlint.core.json", "--tsconfig=extensions/tsconfig.json"], true],
     [["--tsconfig", "tsconfig.ui.json", "ui/src/main.ts"], false],
     [["--tsconfig=tsconfig.ui.json", "--tsconfig=config/tsconfig/oxlint.core.json"], false],
+    ...["tooling", "scripts", "other", "e2e"].flatMap<[string[], boolean]>((name) => [
+      [["--tsconfig", `test/tsconfig/tsconfig.test.root.${name}.json`], false],
+      [[`--tsconfig=test/tsconfig/tsconfig.test.root.${name}.json`], false],
+      [
+        [
+          `--tsconfig=test/tsconfig/tsconfig.test.root.${name}.json`,
+          "--tsconfig=extensions/tsconfig.json",
+        ],
+        true,
+      ],
+    ]),
+    [["--tsconfig", "test/tsconfig/tsconfig.test.root.unknown.json"], true],
     [["--help"], false],
   ] satisfies Array<[string[], boolean]>)(
     "prepares extension boundaries for %j: %s",
@@ -360,25 +372,73 @@ describe("run-oxlint", () => {
   });
 
   it("splits core oxlint shards when requested", () => {
-    const shards = createOxlintShards({
+    const reads: string[] = [];
+    const options = {
       cwd: "/repo",
       splitCore: true,
-      readDir: (target) =>
-        target.endsWith("/src")
+      env: { CI: "true" },
+      hostResources: CONSTRAINED_HOST,
+      readDir: (target: string) => {
+        reads.push(target);
+        return target.endsWith("/src")
           ? directoryEntries(["alpha"], ["zeta.ts", "omega.ts", "notes.md"])
-          : [],
-    });
+          : [];
+      },
+    };
 
-    expect(shards.slice(0, 4)).toEqual([
+    const expected = [
       oxlintShard("core:src:alpha", "core", "src/alpha"),
       oxlintShard("core:src:root", "core", "src/omega.ts", "src/zeta.ts"),
       oxlintShard("core:ui", "core", "ui"),
       oxlintShard("core:packages", "core", "packages"),
-    ]);
+    ];
+    expect(createOxlintShards(options).slice(0, 4)).toEqual(expected);
+    reads.length = 0;
+    expect(createOxlintShards({ ...options, only: new Set(["core"]) })).toEqual(expected);
+    expect(reads).toEqual(["/repo/src"]);
   });
 
-  it("preserves the published updater's automatic full-lint plan on constrained Linux CI", () => {
-    const env = { CI: "true" };
+  it.each([
+    {
+      name: "the published updater",
+      env: { CI: "true" },
+      targets: [
+        ["src/agents", "src/zeta"],
+        ["src/alpha", "src/root.ts"],
+        ["src/beta"],
+        ["src/gateway", "ui", "packages"],
+        ["src/infra"],
+      ],
+    },
+    {
+      name: "Testbox full gates",
+      env: { CI: "1", OPENCLAW_TESTBOX_REMOTE_RUN: "1" },
+      targets: [
+        ["src/zeta"],
+        ["src/agents"],
+        ["src/alpha", "src/root.ts"],
+        ["src/beta"],
+        ["packages"],
+        ["src/gateway"],
+        ["ui"],
+        ["src/infra"],
+      ],
+    },
+    {
+      name: "Crabbox full gates",
+      env: { CI: "1", CRABBOX_LEASE_ID: "cbx_fixture" },
+      targets: [
+        ["src/zeta"],
+        ["src/agents"],
+        ["src/alpha", "src/root.ts"],
+        ["src/beta"],
+        ["packages"],
+        ["src/gateway"],
+        ["ui"],
+        ["src/infra"],
+      ],
+    },
+  ])("bounds the automatic full-lint plan for $name on constrained Linux", ({ env, targets }) => {
     const platform = "linux";
     const hostResources = CONSTRAINED_HOST;
     const directories = ["agents", "alpha", "beta", "gateway", "infra", "zeta"];
@@ -390,13 +450,7 @@ describe("run-oxlint", () => {
       hostResources,
     });
 
-    expect(shards.map((shard) => shard.args.slice(2))).toEqual([
-      ["src/agents", "src/zeta"],
-      ["src/alpha", "src/root.ts"],
-      ["src/beta", "ui"],
-      ["src/gateway", "packages"],
-      ["src/infra"],
-    ]);
+    expect(shards.map((shard) => shard.args.slice(2))).toEqual(targets);
     expect(shards.every((shard) => shard.args[1] === "config/tsconfig/oxlint.core.json")).toBe(
       true,
     );
@@ -426,14 +480,14 @@ describe("run-oxlint", () => {
     expect(parseShardRunnerArgs(args)).toMatchObject(expected);
   });
 
-  it("isolates large core targets while preserving disjoint stripe coverage", () => {
+  it.each([3, 5])("isolates large core targets while preserving %s-stripe coverage", (total) => {
     const shards = createOxlintShards({
       cwd: "/repo",
       splitCore: true,
       readDir: () => directoryEntries(["agents", "gateway", "infra", "misc"]),
     }).filter((shard) => shard.name.startsWith("core:"));
-    const stripes = [1, 2, 3].map((index) =>
-      selectCoreOxlintStripe(shards, { index, total: 3 }, { isolateLargeTargets: true }),
+    const stripes = Array.from({ length: total }, (_, index) =>
+      selectCoreOxlintStripe(shards, { index: index + 1, total }, { isolateLargeTargets: true }),
     );
 
     const programs = stripes.flat();
@@ -449,6 +503,38 @@ describe("run-oxlint", () => {
     expect(() =>
       selectCoreOxlintStripe(createOxlintShards({ cwd: "/repo" }), { index: 1, total: 2 }),
     ).toThrow("--core-stripe requires a non-empty core-only shard selection");
+  });
+
+  it("keeps UI off the Gateway row without moving other five-stripe targets", () => {
+    const shards = [
+      "alpha",
+      "agents",
+      "infra",
+      "small",
+      "gateway",
+      "beta",
+      "gamma",
+      "delta",
+      "epsilon",
+      "ui",
+      "packages",
+    ].map((name) => ({
+      name: name === "ui" || name === "packages" ? `core:${name}` : `core:src:${name}`,
+      args: [
+        "--tsconfig",
+        "config/tsconfig/oxlint.core.json",
+        name === "ui" || name === "packages" ? name : `src/${name}`,
+      ],
+    }));
+    const targets = (index: number, total: number) =>
+      selectCoreOxlintStripe(shards, { index, total }, { isolateLargeTargets: true }).flatMap(
+        (shard) => shard.args.slice(2),
+      );
+    expect(targets(4, 5)).toEqual(["src/small", "src/epsilon", "ui"]);
+    expect(targets(5, 5)).toEqual(["src/gateway"]);
+    expect(targets(1, 5)).toEqual(["src/alpha", "src/beta", "packages"]);
+    expect(targets(1, 3)).toEqual(["src/alpha", "src/small", "src/gamma", "ui"]);
+    expect(targets(3, 7)).toEqual(["src/infra", "ui"]);
   });
 
   it("partitions explicit extension stripes on explicit parallel", () => {

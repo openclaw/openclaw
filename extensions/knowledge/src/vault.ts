@@ -8,11 +8,11 @@ import { claimCard } from "./claim-card.js";
 import { EvidenceInspector, inspectEvidence, withEvidenceFile } from "./evidence-files.js";
 import { EvidenceReadInput } from "./evidence-read-contract.js";
 import { readEvidence } from "./evidence-read.js";
-import { resolveLinks } from "./markdown-links.js";
 import { mergeDetail } from "./merge-view.js";
 import { linkTargets, mergeRedirects } from "./merge.js";
 import type { Evidence } from "./model.js";
 import { expandTypes } from "./ontology.js";
+import { documentLinkReader } from "./page-citations.js";
 import { queryFreshness } from "./query-freshness.js";
 import { recordSummary as summary, sourceCount } from "./record-summary.js";
 import { withinBudget, compactSummary } from "./response-budget.js";
@@ -290,7 +290,7 @@ export class SampleVault extends VaultScanner {
         });
       })
       .slice(0, 100);
-    const targets = linkTargets(data.records, current);
+    const readLinks = documentLinkReader(linkTargets(data.records, current), data);
     return {
       sourceFiles,
       sourceFilesTotal: files.size,
@@ -306,7 +306,7 @@ export class SampleVault extends VaultScanner {
       issues: data.issues.filter((i) => i.path === r.path),
       references,
       ...mergeDetail(data.records, current, r),
-      links: resolveLinks(r, targets.candidates, targets.canonical),
+      links: readLinks(r),
       evidence,
       evidenceTotal: r.metadata.evidence?.length ?? 0,
       evidenceSourceTotal: sourceCount(r.metadata.evidence),
@@ -335,13 +335,13 @@ export class SampleVault extends VaultScanner {
   }
   async attachment(input: { id: string; path: string; sha256: string; offset?: number }) {
     const data = await this.scan(),
-      records = data.records.filter((r) => r.id === input.id);
-    const evidence =
-      records.length === 1
-        ? records[0]!.metadata.evidence?.find(
-            (e) => e.path === input.path && e.sha256 === input.sha256,
-          )
-        : undefined;
+      records = data.records.filter((r) => r.id === input.id),
+      record = records.length === 1 ? records[0] : undefined;
+    const evidence = record
+      ? [...(record.metadata.evidence ?? []), ...annotationEvidence(record.metadata)].find(
+          (e) => e.path === input.path && e.sha256 === input.sha256,
+        )
+      : undefined;
     if (!evidence) {
       throw new Error("Attachment unavailable in this record and scope");
     }

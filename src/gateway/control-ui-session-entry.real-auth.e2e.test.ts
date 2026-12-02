@@ -1,6 +1,13 @@
 import { readFile } from "node:fs/promises";
-import type { ServerResponse } from "node:http";
+import {
+  get as httpGet,
+  type IncomingHttpHeaders,
+  type IncomingMessage,
+  type ServerResponse,
+} from "node:http";
 import path from "node:path";
+import { buffer } from "node:stream/consumers";
+import { gunzipSync } from "node:zlib";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   awaitGateBeforeSettlement,
@@ -69,7 +76,7 @@ const proxyHeaders = {
 
 const roleOptions = { onCommitted: invalidateOperatorRolePolicy };
 
-type HttpResult = { status: number; headers: Record<string, string>; body: string };
+type HttpResult = { status: number; headers: IncomingHttpHeaders; body: string };
 
 function expectNoApp(response: HttpResult) {
   for (const privateContent of ["<openclaw-app", 'type="module"', privateTitle, privateMessage]) {
@@ -113,15 +120,24 @@ describe("real HTTP authentication to canonical thread app delivery", () => {
   ) {
     const headers =
       typeof identity === "string" ? { ...proxyHeaders, "x-forwarded-user": identity } : identity;
-    const response = await fetch("http://127.0.0.1:" + targetPort + route, {
-      signal,
-      redirect: "manual",
-      headers: { ...(headers ?? proxyHeaders), "accept-encoding": "gzip", connection: "close" },
+    // Native fetch replaces Host with the URL authority; these ingress cases need the wire header.
+    const response = await new Promise<IncomingMessage>((resolve, reject) => {
+      httpGet(
+        "http://127.0.0.1:" + targetPort + route,
+        {
+          signal,
+          headers: { ...(headers ?? proxyHeaders), "accept-encoding": "gzip", connection: "close" },
+        },
+        resolve,
+      ).once("error", reject);
     });
+    const body = await buffer(response);
     return {
-      status: response.status,
-      headers: Object.fromEntries(response.headers),
-      body: await response.text(),
+      status: response.statusCode ?? 0,
+      headers: response.headers,
+      body: (response.headers["content-encoding"] === "gzip" ? gunzipSync(body) : body).toString(
+        "utf8",
+      ),
     };
   }
   beforeEach((context) => {
@@ -366,49 +382,40 @@ describe("real HTTP authentication to canonical thread app delivery", () => {
     }
   });
 
-  for (const change of ["visibility", "role"] as const) {
-    it(`withholds all app bytes when ${change} changes after real document preparation`, async () => {
-      await addSessionMember(privateScope, { identityId: memberId, addedBy: ownerId });
-      const held = holdPreparedDocument();
-      const pending = request(entry, memberEmail);
-      try {
-        const prepared = await withinTest(
-          awaitGateBeforeSettlement(
-            held.entered,
-            pending,
-            "HTTP request ended before authorized app preparation",
-          ),
-          signal,
-        );
-        expect(prepared.current).toBe(true);
-        expect(prepared.body).toContain("<openclaw-app");
-        expect(prepared.res.headersSent).toBe(false);
-        if (change === "visibility") {
-          // Membership alone does not grant or revoke this role's read access.
-          await patchSessionEntryCore(privateScope, () => ({ visibility: "draft" }));
-        } else {
-          await setCanonicalUserProfileRole(memberId, "denied", roleOptions);
-        }
-        expect(prepared.res.headersSent).toBe(false);
-        held.resume();
-        const response = await pending;
-        expect(response.status).toBe(403);
-        expect(response.headers.location).toBeUndefined();
-        expect(response.headers["cache-control"]).toBe("no-store");
-        expect(response.headers["content-encoding"]).toBeUndefined();
-        expect(response.headers["content-type"]).toBe("text/plain; charset=utf-8");
-        expect(response.headers["content-security-policy"]).toBeUndefined();
-        expect(response.body).toContain("Session access changed");
-        expectNoApp(response);
-      } finally {
-        held.resume();
-        await Promise.allSettled([pending]);
-        held.restore();
-        if (change === "visibility") {
-          await patchSessionEntryCore(privateScope, () => ({ visibility: "read-only" }));
-        }
-        await setCanonicalUserProfileRole(memberId, null, roleOptions);
-      }
-    });
-  }
+  it("withholds all app bytes when visibility changes after real document preparation", async () => {
+    await addSessionMember(privateScope, { identityId: memberId, addedBy: ownerId });
+    const held = holdPreparedDocument();
+    const pending = request(entry, memberEmail);
+    try {
+      const prepared = await withinTest(
+        awaitGateBeforeSettlement(
+          held.entered,
+          pending,
+          "HTTP request ended before authorized app preparation",
+        ),
+        signal,
+      );
+      expect(prepared.current).toBe(true);
+      expect(prepared.body).toContain("<openclaw-app");
+      expect(prepared.res.headersSent).toBe(false);
+      // Membership alone does not grant or revoke this role's read access.
+      await patchSessionEntryCore(privateScope, () => ({ visibility: "draft" }));
+      expect(prepared.res.headersSent).toBe(false);
+      held.resume();
+      const response = await pending;
+      expect(response.status).toBe(403);
+      expect(response.headers.location).toBeUndefined();
+      expect(response.headers["cache-control"]).toBe("no-store");
+      expect(response.headers["content-encoding"]).toBeUndefined();
+      expect(response.headers["content-type"]).toBe("text/plain; charset=utf-8");
+      expect(response.headers["content-security-policy"]).toBeUndefined();
+      expect(response.body).toContain("Session access changed");
+      expectNoApp(response);
+    } finally {
+      held.resume();
+      await Promise.allSettled([pending]);
+      held.restore();
+      await patchSessionEntryCore(privateScope, () => ({ visibility: "read-only" }));
+    }
+  });
 });

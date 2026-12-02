@@ -4,6 +4,7 @@ import {
   type NodePermissionRequest,
 } from "../../../packages/gateway-protocol/src/node-permissions.js";
 import { registerListener } from "../../../src/shared/listeners.js";
+import { t } from "../lib/local-error-catalog.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import {
   nativeChromeExtensionSetupActionSchema,
@@ -138,6 +139,10 @@ const nativeDeviceSettingsSnapshotSchema = z.object({
     wakeEnabled: z.boolean(), // AppState.swabbleEnabled
     wakeTriggersTalkMode: z.boolean().optional(),
     pushToTalkEnabled: z.boolean().optional(),
+    talkStartChimeEnabled: z.boolean().optional(),
+    talkEndChimeEnabled: z.boolean().optional(),
+    talkReplyChimeEnabled: z.boolean().optional(),
+    talkReplyChimeAvailable: z.boolean().optional(),
     talkPhaseSoundsEnabled: z.boolean().optional(),
     talkShiftToStopEnabled: z.boolean().optional(),
     realtimeRelayEnabled: z.boolean().optional(),
@@ -201,6 +206,9 @@ export type SettingKey =
   | "voice.wakeEnabled"
   | "voice.wakeTriggersTalkMode"
   | "voice.pushToTalkEnabled"
+  | "voice.talkStartChimeEnabled"
+  | "voice.talkEndChimeEnabled"
+  | "voice.talkReplyChimeEnabled"
   | "voice.talkPhaseSoundsEnabled"
   | "voice.talkShiftToStopEnabled"
   | "voice.realtimeRelayEnabled"
@@ -360,7 +368,7 @@ export function createNativeDeviceSettingsCapability(): NativeDeviceSettingsCapa
       if (message.type === "set") {
         const result = nativeDeviceSettingsSnapshotSchema.safeParse(reply);
         if (!result.success) {
-          throw new Error("Native settings returned an invalid edit result");
+          throw new Error(t("nativeDeviceEditError"));
         }
         acceptSnapshot(result.data);
       }

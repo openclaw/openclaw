@@ -1,5 +1,6 @@
 import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import { resolveProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
+import type { CommandQueueTaskDeadline } from "../../../process/command-queue.types.js";
 import type { AuthProfileStore } from "../../auth-profiles.js";
 import { resolvePreparedModelThinkingCompat } from "../../model-catalog-lookup.js";
 import type { PreparedModelRuntimeSnapshot } from "../../prepared-model-runtime.js";
@@ -11,8 +12,9 @@ import {
 } from "../../runtime-plan/credential-scoped-model.js";
 import {
   canRunPreparedAgentRuntimeAuthAttempt,
-  type PreparedAgentRuntimeAuthAttempt,
+  createAuthProfileCooldownError,
 } from "../../runtime-plan/prepare-auth.js";
+import type { PreparedAgentRuntimeAuthAttempt } from "../../runtime-plan/types.js";
 import { resolveCandidateThinkingLevel } from "../../thinking-runtime.js";
 import { log } from "../logger.js";
 import {
@@ -30,6 +32,7 @@ import { resolveInitialThinkLevel } from "./runtime-resolution.js";
 
 export async function prepareEmbeddedRunTransport(input: {
   assertCurrent: () => void;
+  getAuthDeadline?: () => CommandQueueTaskDeadline | undefined;
   runParams: RunEmbeddedAgentInternalParams;
   sessionAdmission?: Parameters<typeof resolveEmbeddedRunModelSetup>[0]["sessionAdmission"];
   provider: string;
@@ -203,6 +206,13 @@ export async function prepareEmbeddedRunTransport(input: {
   const genericCompactionRecoveryAllowed =
     !pluginHarnessOwnsTransport && !params.disableCompactionRecovery;
   const profileCandidates = preparedAuthAttempts.map((attempt) => attempt.profileId);
+  const profileCooldownError = () =>
+    createAuthProfileCooldownError({
+      store: attemptAuthProfileStore,
+      provider,
+      modelId,
+      profileIds: profileCandidates.filter((id): id is string => Boolean(id)),
+    });
   const forwardedPluginHarnessProfileId = pluginHarnessOwnsTransport
     ? activePreparedAuthPlan.forwardedAuthProfileId
     : undefined;
@@ -271,9 +281,7 @@ export async function prepareEmbeddedRunTransport(input: {
         priorProfileAttempted: preparedProfileAttempted,
       })
     ) {
-      throw new Error(
-        `Prepared direct auth fallback cannot bypass unavailable profiles for ${provider}/${modelId}.`,
-      );
+      throw profileCooldownError();
     }
     const modelDecision = resolveCredentialScopedAuthAttemptModelDecision({
       attempt,
@@ -346,6 +354,8 @@ export async function prepareEmbeddedRunTransport(input: {
     state: authState,
     assertCurrent: input.assertCurrent,
     signal: params.abortSignal,
+    timeoutMs: params.timeoutMs,
+    getDeadline: input.getAuthDeadline,
     ...(prepareModelForAuthProfile ? { prepareModelForAuthProfile } : {}),
     log,
   });
@@ -421,9 +431,7 @@ export async function prepareEmbeddedRunTransport(input: {
         !admitAuthProfile(initialAttempt?.kind === "profile" ? initialAttempt.profileId : undefined)
       ) {
         if (!(await advancePluginHarnessAuthAttempt())) {
-          throw new Error(
-            `Prepared auth profiles are temporarily unavailable for ${provider}/${modelId}.`,
-          );
+          throw profileCooldownError();
         }
       } else {
         preparedProfileAttempted = initialAttempt?.kind === "profile";
@@ -477,7 +485,7 @@ export async function prepareEmbeddedRunTransport(input: {
       attemptedThinking,
       advanceAttemptAuthProfile,
       maybeRefreshRuntimeAuthForAuthError: authController.maybeRefreshRuntimeAuthForAuthError,
-      stopRuntimeAuthRefreshTimer: authController.stopRuntimeAuthRefreshTimer,
+      stopRuntimeAuthRefreshTimer: authController.close,
       getApiKeyInfo: () => authState.apiKeyInfo,
       setThinkLevel: (next: ThinkLevel) => {
         authState.thinkLevel = next;
@@ -525,7 +533,7 @@ export async function prepareEmbeddedRunTransport(input: {
       }),
     };
   } catch (error) {
-    authController.stopRuntimeAuthRefreshTimer();
+    authController.close();
     throw error;
   }
 }

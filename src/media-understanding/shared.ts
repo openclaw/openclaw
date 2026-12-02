@@ -119,6 +119,7 @@ function resolveProviderOperationClocks() {
 export type ProviderOperationTimeoutMs = number | (() => number);
 
 type GuardedProviderRequestParams = {
+  beforeRequest?: () => void;
   pinDns?: boolean;
   allowPrivateNetwork?: boolean;
   ssrfPolicy?: SsrFPolicy;
@@ -178,7 +179,7 @@ export function resolveProviderOperationTimeoutMs(params: {
   if (remainingMs <= 0) {
     throw createProviderOperationTimeoutError(params.deadline);
   }
-  return Math.max(1, Math.min(defaultTimeoutMs, remainingMs));
+  return resolveTimerTimeoutMs(Math.min(defaultTimeoutMs, remainingMs), 1);
 }
 
 /** Builds the canonical error for an exhausted provider operation deadline. */
@@ -210,12 +211,14 @@ export function createProviderOperationTimeoutResolver(
 export async function waitProviderOperationPollInterval(params: {
   deadline: ProviderOperationDeadline;
   pollIntervalMs: number;
+  signal?: AbortSignal;
 }): Promise<void> {
   await sleepWithAbort(
     resolveProviderOperationTimeoutMs({
       deadline: params.deadline,
       defaultTimeoutMs: resolveTimerTimeoutMs(params.pollIntervalMs, 1),
     }),
+    params.signal,
   );
 }
 
@@ -251,6 +254,7 @@ export async function pollProviderOperationJson<TPayload>(
     fetchFn: typeof fetch;
     maxAttempts: number;
     pollIntervalMs: number;
+    signal?: AbortSignal;
     requestFailedMessage: string;
     timeoutMessage: string;
     isComplete: (payload: TPayload) => boolean;
@@ -271,6 +275,7 @@ export async function pollProviderOperationJson<TPayload>(
     read: async () => {
       const init = {
         method: "GET",
+        signal: params.signal,
         headers: typeof params.headers === "function" ? params.headers() : params.headers,
       };
       const timeoutMs = createProviderOperationTimeoutResolver({
@@ -437,11 +442,13 @@ export async function fetchWithTimeoutGuarded(
   timeoutMs: number | undefined,
   fetchFn: typeof fetch,
   options?: {
+    beforeRequest?: () => void;
     ssrfPolicy?: SsrFPolicy;
     lookupFn?: LookupFn;
     pinDns?: boolean;
     dispatcherPolicy?: PinnedDispatcherPolicy;
     auditContext?: string;
+    maxRedirects?: number;
     mode?: GuardedFetchMode;
   },
 ): Promise<GuardedFetchResult> {
@@ -456,6 +463,7 @@ export async function fetchWithTimeoutGuarded(
   return await fetchWithSsrFGuard({
     url,
     fetchImpl: fetchFn,
+    beforeRequest: options?.beforeRequest,
     init,
     timeoutMs: resolveGuardedHttpTimeoutMs(timeoutMs),
     policy: options?.ssrfPolicy,
@@ -463,6 +471,7 @@ export async function fetchWithTimeoutGuarded(
     pinDns: options?.pinDns,
     dispatcherPolicy: options?.dispatcherPolicy,
     auditContext: sanitizeAuditContext(options?.auditContext),
+    maxRedirects: options?.maxRedirects,
     ...(resolvedMode ? { mode: resolvedMode } : {}),
   });
 }
@@ -476,6 +485,7 @@ function resolveGuardedRequestOptions(
     ? { ...params.ssrfPolicy, allowPrivateNetwork: true }
     : params.ssrfPolicy;
   const options = {
+    ...(params.beforeRequest ? { beforeRequest: params.beforeRequest } : {}),
     ...(ssrfPolicy ? { ssrfPolicy } : {}),
     ...(params.pinDns !== undefined ? { pinDns: params.pinDns } : {}),
     ...(params.dispatcherPolicy ? { dispatcherPolicy: params.dispatcherPolicy } : {}),
@@ -499,6 +509,7 @@ async function fetchProviderOperation(params: {
   return await executeProviderOperationWithRetry({
     provider: params.provider ?? "provider-http",
     stage: params.stage,
+    signal: params.init?.signal ?? undefined,
     retry: params.retry,
     operation: async () => {
       const timeoutMs = resolveProviderRequestTimeoutMs(params.timeoutMs);

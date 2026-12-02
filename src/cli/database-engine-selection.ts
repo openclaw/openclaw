@@ -75,8 +75,9 @@ const OWNED_DATABASE_SELECTION = new Set([
   // QA and database tooling select explicit fixtures or storage paths.
   "qa *",
   "database *",
-  // Agent execution selects its own backend; package authoring selects a target package.
+  // Exec selects configured retained storage under its lock, or SQLite for temporary/isolated runs.
   "agent exec",
+  // Package authoring selects a target package.
   "plugins build",
   "plugins validate",
   "plugins lint",
@@ -146,7 +147,10 @@ export async function prepareCliDatabaseEngine(argv: string[]): Promise<boolean>
     command = "uninstall service";
   }
   if (invocation.primary === "doctor" && !invocation.hasHelpOrVersion) {
-    if (hasFlag(argv, "--session-sqlite-store") || hasFlag(argv, "--client-credentials")) {
+    if (
+      hasFlag(argv, "--session-sqlite-store") ||
+      getFlagValue(argv, "--client-credentials") !== undefined
+    ) {
       command = "doctor explicit-store";
     } else if (process.env.OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH?.trim()) {
       command = "doctor update";
@@ -160,8 +164,7 @@ export async function prepareCliDatabaseEngine(argv: string[]): Promise<boolean>
   ) {
     return false;
   }
-  const { readConfigSnapshotBeforeEngineSelection } =
-    await import("../commands/config-preflight-snapshot.js");
+  const { readConfigSnapshotBeforeEngineSelection } = await import("../config/io.factory.js");
   const readSnapshot = () =>
     readConfigSnapshotBeforeEngineSelection(process.env, { isolateEnv: false });
   let snapshot = await readSnapshot();

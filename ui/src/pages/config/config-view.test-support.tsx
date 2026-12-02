@@ -101,6 +101,7 @@ export const baseProps = () => ({
   onRawChange: vi.fn(),
   onFormModeChange: vi.fn(),
   onViewStateChange: vi.fn(),
+  secretFields: undefined,
   onFormPatch: vi.fn(),
   onFormRemove: vi.fn(),
   onSectionChange: vi.fn(),
@@ -155,7 +156,6 @@ export const baseProps = () => ({
   hiddenSessionCatalogLabels: { read: () => new Map<string, string>(), scope: null },
   setSessionCatalogHidden: vi.fn(),
   openLinksExternally: false,
-  composerHoldToRecord: true,
   lobsterPetVisits: true,
   lobsterPetSounds: false,
   sessionDeleteConfirm: true,
@@ -176,7 +176,6 @@ export const baseProps = () => ({
   resetChatFollowUpMode: vi.fn(),
   catalogOpenTarget: "viewer" as const,
   gatewayUrl: "",
-  assistantName: "OpenClaw",
 });
 
 export function renderConfigView(overrides: Partial<ConfigProps> = {}): {

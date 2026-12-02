@@ -11,14 +11,17 @@ import type { ProviderModelRouteCandidate } from "../plugin-sdk/provider-model-t
 import {
   resolveProviderModelCatalogId,
   resolveProviderModelPolicySurface,
+  resolveProviderModelRoutes,
 } from "../plugins/provider-model-routes.js";
 import {
   PREPARED_THINKING_POLICY,
   type ThinkingCatalogPolicyCarrier,
 } from "../plugins/provider-thinking-catalog.js";
+import { mergeConfiguredThinkingLevelMap } from "./model-catalog-metadata.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { openAIModelCatalogRoutePolicy } from "./openai-model-routes.js";
+import { createProviderModelCatalogRoutePolicy } from "./provider-model-route.js";
 
 export type ModelCatalogRouteProjection =
   | { kind: "unmanaged" }
@@ -119,7 +122,11 @@ function applyLogicalOverrides(
   entry: ModelCatalogEntry,
   overrides: ModelCatalogLogicalOverrides | undefined,
 ): ModelCatalogEntry {
-  return overrides ? { ...entry, ...overrides } : entry;
+  if (!overrides) {
+    return entry;
+  }
+  const thinkingLevelMap = mergeConfiguredThinkingLevelMap(entry, overrides);
+  return { ...entry, ...overrides, ...(thinkingLevelMap ? { thinkingLevelMap } : {}) };
 }
 
 /**
@@ -148,9 +155,14 @@ export function projectModelCatalogEntryForRoute(params: {
     return { entry, runtimeEntry: entry };
   }
 
+  const provider = normalizeProviderId(params.entry.provider);
+  const policy =
+    provider !== "openai" &&
+    resolveProviderModelRoutes({ provider, modelId: params.entry.id })?.kind === "routes"
+      ? createProviderModelCatalogRoutePolicy(provider)
+      : openAIModelCatalogRoutePolicy;
   const id =
-    openAIModelCatalogRoutePolicy.resolveIdentity(params.entry)?.id ??
-    splitTrailingAuthProfile(params.entry.id).model;
+    policy.resolveIdentity(params.entry)?.id ?? splitTrailingAuthProfile(params.entry.id).model;
   if (params.projection.kind === "unresolved") {
     const entry = applyLogicalOverrides(
       logicalIdentity(params.entry, id, params.entry.name),
@@ -160,7 +172,6 @@ export function projectModelCatalogEntryForRoute(params: {
   }
 
   const { route } = params.projection;
-  const policy = openAIModelCatalogRoutePolicy;
   const identity = policy.resolveIdentity(params.entry);
   const donor: (ModelCatalogEntry & ThinkingCatalogPolicyCarrier) | undefined =
     (identity
@@ -202,6 +213,7 @@ export function projectModelCatalogEntryForRoute(params: {
         : {}),
       ...(thinkingPolicy !== undefined ? { [PREPARED_THINKING_POLICY]: thinkingPolicy } : {}),
       ...(donor?.input !== undefined ? { input: donor.input } : {}),
+      ...(donor?.inference ? { inference: donor.inference } : {}),
     },
     params.overrides,
   );

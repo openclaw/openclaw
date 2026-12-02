@@ -1,5 +1,6 @@
 /** @jsxImportSource @solidjs/web */
 import type { CronJob } from "@openclaw/gateway-protocol";
+import type { WorkboardSessionsBoardRead } from "@openclaw/workboard-contract";
 import type { JSX } from "@solidjs/web";
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { asDateTimestampMs } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -8,6 +9,7 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import { icons } from "../../components/icons.tsx";
 import { workboardLocale } from "../../host.ts";
 import { t } from "../../i18n/index.ts";
+import { formatUiExternalText } from "../../lib/format-error.ts";
 import {
   getWorkboardState,
   workboardMutationsReady,
@@ -167,8 +169,14 @@ export function dispatchSummaryMessage(state: WorkboardUiState) {
   if (!summary) {
     return "";
   }
-  const total = Object.values(summary).reduce((sum, count) => sum + count, 0);
-  return t(total === 0 ? "workboard.dispatchSummaryEmpty" : "workboard.dispatchSummary", {
+  const total =
+    summary.started +
+    summary.failures +
+    summary.promoted +
+    summary.blocked +
+    summary.reclaimed +
+    summary.orchestrated;
+  const message = t(total === 0 ? "workboard.dispatchSummaryEmpty" : "workboard.dispatchSummary", {
     started: String(summary.started),
     failures: String(summary.failures),
     promoted: String(summary.promoted),
@@ -176,6 +184,10 @@ export function dispatchSummaryMessage(state: WorkboardUiState) {
     reclaimed: String(summary.reclaimed),
     orchestrated: String(summary.orchestrated),
   });
+  return summary.firstFailure
+    ? `${message}
+${t("workboard.dispatchFirstFailure", { message: formatUiExternalText(summary.firstFailure) })}`
+    : message;
 }
 
 export function refreshStatusLabel(state: WorkboardUiState) {
@@ -282,6 +294,26 @@ export function isWorkboardSessionChoice(session: GatewaySessionRow): boolean {
     .join(":")
     .toLowerCase();
   return !/(^|:)heartbeat(:|$)/.test(raw);
+}
+
+// The roster names sessions the operator can see; the open board names sessions it already shows.
+export function workboardScopeSessionChoices(
+  boardSessions: Readonly<WorkboardSessionsBoardRead["sessions"]> | undefined,
+  roster: readonly GatewaySessionRow[],
+) {
+  const choices = new Map<string, string>();
+  for (const session of boardSessions ?? []) {
+    choices.set(session.key, session.label || session.derivedTitle || session.key);
+  }
+  for (const session of roster) {
+    if (isWorkboardSessionChoice(session)) {
+      choices.set(
+        session.key,
+        session.displayName || session.label || choices.get(session.key) || session.key,
+      );
+    }
+  }
+  return [...choices].map(([key, label]) => ({ key, label }));
 }
 
 export function engineBlockedByRuntime(

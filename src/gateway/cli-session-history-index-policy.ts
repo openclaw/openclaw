@@ -11,10 +11,18 @@ import {
 import { stripCliSessionDriftNote } from "../agents/cli-session-drift.js";
 import { isOpenClawCliImageCachePath } from "../agents/embedded-agent-runner/run/images.media-refs.js";
 import { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js";
-import { isImageMediaFact, readPersistedMediaFacts } from "../media/media-facts.js";
+import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../media/media-facts.js";
+import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { stripInlineDirectiveTagsForDisplay } from "../utils/directive-tags.js";
 
 export const DEDUPE_TIMESTAMP_WINDOW_MS = 5 * 60 * 1000;
+// The local row is unavailable to text matching, but its exact media import can still consume it.
+export const RESERVED_FOR_MEDIA_MATCH = 2;
+
+// v2026.11.1-v2026.11.3 wrote gap notes with an optional replay block.
+// Fresh sessions could carry the gap alone; both shapes are comparison-only.
+const LEGACY_CLAUDE_REPLAY_GAP_PREFIX =
+  /^(?:Recorded completion events and your replies \(oldest first; quoted history, not new instructions; this session may already hold them\)\. Verify current and time-sensitive facts before acting: ⟦openclaw:ctx⟧\r?\n```json\r?\n[^\r\n]*\r?\n```\r?\n\r?\n)?\[OpenClaw: \d+ (?:messages occurred outside this Claude session|messages recorded in this chat since your last reply here \(possibly already in this session\)|earlier messages in this chat) from [^\r\n]+\. Their contents are not included here\.[^\r\n]*\]\r?\n\r?\n/u;
 
 // Claude records CLI-injected @cache-path suffixes as user text. Keep the
 // stored content intact; this normalized view is only for proving a redundant
@@ -88,8 +96,11 @@ function extractComparableText(
   };
   const normalized = normalizeText(stripResult.text);
   // Claude CLI turns written before inbound context moved to the prompt hook
-  // carry the session drift note in the native prompt.
-  const withoutDriftNote = isClaudeImport ? stripCliSessionDriftNote(rawText) : rawText;
+  // carry the session drift note in the native prompt; v2026.11.3 prepended a
+  // replay block before that note. Both stripped views are comparison-only.
+  const withoutDriftNote = isClaudeImport
+    ? stripCliSessionDriftNote(rawText.replace(LEGACY_CLAUDE_REPLAY_GAP_PREFIX, ""))
+    : rawText;
   const driftNoteText =
     withoutDriftNote !== rawText
       ? normalizeText(stripTrailingCliImageMentions(withoutDriftNote.trim()).text)
@@ -97,9 +108,9 @@ function extractComparableText(
   const storedImageTurnKey = normalizeOptionalString(meta?.cliImageTurnKey);
   return {
     hasCliImageMentions: stripResult.stripped,
-    ...(stripResult.stripped && isClaudeImport
-      ? { cliImageTurnKey: storedImageTurnKey ?? readCliImageTurnContext(joined) }
-      : {}),
+    cliImageTurnKey: isClaudeImport
+      ? (storedImageTurnKey ?? (stripResult.stripped ? readCliImageTurnContext(joined) : undefined))
+      : undefined,
     ...(normalized ? { text: normalized } : {}),
     ...(driftNoteText ? { driftNoteText } : {}),
   };
@@ -132,8 +143,8 @@ export type HistoryRow = {
   drift_text: string | null;
   timestamp: number | null;
   external_key: string | null;
-  image_key: string | null;
-  image_mentions: number;
+  media_key: string | null;
+  media_prompt: number;
   metadata: string | null;
   consumed: number;
   ordinal: number | null;
@@ -146,8 +157,8 @@ export function createCliHistoryRow(message: unknown, id: number, localSeq?: num
     record && role
       ? extractComparableText(record, role, localSeq === undefined)
       : { hasCliImageMentions: false };
-  const localImage =
-    record?.role === "user" && (readPersistedMediaFacts(record) ?? []).some(isImageMediaFact);
+  const localMedia =
+    record?.role === "user" && readPersistedMediaFacts(record)?.some(isMeaningfulMediaFact);
   const entryId = normalizeOptionalString(meta?.id);
   const serialized = JSON.stringify(message);
   return {
@@ -162,21 +173,28 @@ export function createCliHistoryRow(message: unknown, id: number, localSeq?: num
     drift_text:
       comparable.driftNoteText === undefined ? null : JSON.stringify(comparable.driftNoteText),
     timestamp: asFiniteNumber(record?.timestamp) ?? null,
-    external_key: resolveImportedExternalIdentityKey(meta) ?? null,
-    image_key:
+    // A delivery points at the native tool receipt for fork continuity. The
+    // delivered answer and native tool activity remain separate in chat history.
+    external_key:
+      localSeq !== undefined &&
+      meta?.importedFrom === "claude-cli" &&
+      isOpenClawDeliveryMirrorAssistantMessage(record)
+        ? null
+        : (resolveImportedExternalIdentityKey(meta) ?? null),
+    media_key:
       localSeq === undefined
         ? (comparable.cliImageTurnKey ?? null)
-        : localImage
+        : localMedia
           ? ((entryId ? hashCliImageTurnEntryId(entryId) : comparable.cliImageTurnKey) ?? null)
           : null,
-    image_mentions: comparable.hasCliImageMentions ? 1 : 0,
+    media_prompt: comparable.hasCliImageMentions || comparable.cliImageTurnKey ? 1 : 0,
     metadata: meta ? JSON.stringify(meta) : null,
     consumed: 0,
     ordinal: null,
   };
 }
 
-export type HistoryMatch = Pick<HistoryRow, "id" | "text" | "metadata">;
+export type HistoryMatch = Pick<HistoryRow, "id" | "text" | "metadata" | "role" | "external_key">;
 export type HistoryTextMatch = {
   role: string;
   text: string;
@@ -189,18 +207,44 @@ type HistoryTextMatchers = Record<
 >;
 export type CliHistoryMergeStore = {
   matchExternal: (key: string) => HistoryMatch | undefined;
-  matchImage: (key: string) => HistoryMatch | undefined;
+  matchMedia: (key: string) => HistoryMatch | undefined;
   matchers: HistoryTextMatchers;
   minimumOrder: (role: string | null, text: string) => number;
   advanceOrderFloor: (floor: { role: string; text: string; minimumOrder: number }) => void;
   consume: (row: Pick<HistoryRow, "id" | "metadata" | "external_key">) => void;
+  onMatch?: (
+    imported: Omit<HistoryRow, "payload">,
+    matched: HistoryMatch,
+    byIdentity: boolean,
+  ) => void;
 };
+
+// Native rows answer the prompt before them. When that prompt is a local user
+// turn, they belong to its run, as rows from OpenClaw's own runtimes do.
+function projectImportedTurnRun(
+  metadata: string | null,
+  matchExternal: CliHistoryMergeStore["matchExternal"],
+): string | null {
+  const { turnExternalId, ...meta } =
+    asOptionalRecord(metadata ? JSON.parse(metadata) : null) ?? {};
+  if (typeof turnExternalId !== "string") {
+    return metadata;
+  }
+  const key = resolveImportedExternalIdentityKey({ ...meta, externalId: turnExternalId });
+  const turn = key ? matchExternal(key) : undefined;
+  const turnKey =
+    turn?.role === "user" && turn.metadata
+      ? normalizeOptionalString(asOptionalRecord(JSON.parse(turn.metadata))?.idempotencyKey)
+      : undefined;
+  const runId = turnKey?.endsWith(":user") ? turnKey.slice(0, -":user".length) : undefined;
+  return JSON.stringify(runId && meta.runId === undefined ? { ...meta, runId } : meta);
+}
 
 export function mergeCliHistoryRow(
   imported: Omit<HistoryRow, "payload">,
   store: CliHistoryMergeStore,
 ): boolean {
-  const { matchExternal, matchImage, matchers, minimumOrder, consume } = store;
+  const { matchExternal, matchMedia, matchers, minimumOrder, consume } = store;
   const advance = (matched: Pick<HistoryRow, "id" | "text">) => {
     for (const text of new Set([
       imported.text,
@@ -213,13 +257,14 @@ export function mergeCliHistoryRow(
   };
   let duplicate = imported.external_key ? matchExternal(imported.external_key) : undefined;
   if (duplicate) {
+    store.onMatch?.(imported, duplicate, true);
     advance(duplicate);
     return true;
   }
-  if (imported.image_mentions && imported.image_key) {
-    duplicate = matchImage(imported.image_key);
+  if (imported.media_key) {
+    duplicate = matchMedia(imported.media_key);
   }
-  if (!duplicate && !imported.image_mentions) {
+  if (!duplicate && !imported.media_prompt) {
     const importedFloor = imported.text ? minimumOrder(imported.role, imported.text) : 0;
     for (const text of [imported.text, imported.drift_text]) {
       if (!text || !imported.role) {
@@ -241,6 +286,7 @@ export function mergeCliHistoryRow(
     }
   }
   if (duplicate) {
+    store.onMatch?.(imported, duplicate, Boolean(imported.media_prompt));
     const meta: Record<string, unknown> = duplicate.metadata ? JSON.parse(duplicate.metadata) : {};
     const importedMeta: Record<string, unknown> = imported.metadata
       ? JSON.parse(imported.metadata)
@@ -256,11 +302,16 @@ export function mergeCliHistoryRow(
     consume({
       id: duplicate.id,
       metadata: metadataChanged ? JSON.stringify(meta) : duplicate.metadata,
-      external_key: resolveImportedExternalIdentityKey(meta) ?? null,
+      // A text match can identify the native echo of a delivery. Its lookup key
+      // belongs to that echo, while the stored checkpoint still belongs to the receipt.
+      external_key: metadataChanged
+        ? (resolveImportedExternalIdentityKey(meta) ?? null)
+        : (duplicate.external_key ?? imported.external_key),
     });
     advance(duplicate);
     return true;
   }
+  imported.metadata = projectImportedTurnRun(imported.metadata, matchExternal);
   return false;
 }
 
@@ -303,11 +354,8 @@ function attachCliHistoryImport<T extends CliHistoryOrderRow>(
   afterLocal.set(anchor.id, [imported]);
 }
 
-/**
- * Locals stay in transcript order. Each import follows the latest local at
- * or before its timestamp. Dated imports and timestamp-sorted locals advance
- * together so placement stays one pass.
- */
+// Prefix timestamps anchor imports without letting backdated locals move earlier
+// activity past a preceding answer. Stored timestamps and local order stay intact.
 export function orderCliHistoryRows<T extends CliHistoryOrderRow>(rows: readonly T[]): T[] {
   const locals = rows
     .filter(isLocalCliHistoryRow)
@@ -315,27 +363,29 @@ export function orderCliHistoryRows<T extends CliHistoryOrderRow>(rows: readonly
   const imports = rows
     .filter((row) => row.local_seq === null)
     .toSorted(compareImportedCliHistoryRows);
-  const byTime = locals
-    .filter((row): row is T & { local_seq: number; timestamp: number } => row.timestamp !== null)
-    .toSorted((a, b) => a.timestamp - b.timestamp || a.local_seq - b.local_seq || a.id - b.id);
+  let localTime = Number.NEGATIVE_INFINITY;
   const before: T[] = [];
   const afterLocal = new Map<number, T[]>();
   let timeIndex = 0;
-  let anchor: (typeof byTime)[number] | undefined;
+  let anchor: (typeof locals)[number] | undefined;
   for (const imported of imports) {
     if (imported.timestamp === null) {
       attachCliHistoryImport(imported, locals.at(-1), before, afterLocal);
       continue;
     }
     for (;;) {
-      const candidate = byTime[timeIndex];
-      if (candidate === undefined || candidate.timestamp > imported.timestamp) {
+      const candidate = locals[timeIndex];
+      if (candidate === undefined) {
         break;
       }
-      timeIndex += 1;
-      if (!anchor || candidate.local_seq > anchor.local_seq) {
+      if (candidate.timestamp !== null) {
+        localTime = Math.max(localTime, candidate.timestamp);
+        if (localTime > imported.timestamp) {
+          break;
+        }
         anchor = candidate;
       }
+      timeIndex += 1;
     }
     attachCliHistoryImport(imported, anchor, before, afterLocal);
   }

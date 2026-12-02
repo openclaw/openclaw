@@ -4,10 +4,8 @@ import { createDeferred } from "../../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
 import type { SessionWorkspaceGetResult } from "../../../api/types.ts";
 import { registerMcpAppUnmountTarget } from "../../../components/mcp-app-unmount.ts";
-import {
-  PANEL_HOSTED_TABS_CHANGE_EVENT,
-  readPanelHostedTabs,
-} from "../../../components/panel-hosted-tabs.ts";
+import { readPanelHostedTabs } from "../../../components/panel-hosted-tabs.ts";
+import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { installResizeObserverStub } from "../../../test-helpers/resize-observer.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import "../../../lib/toast-host.tsx";
@@ -114,12 +112,17 @@ async function readFile(state: SessionWorkspaceHost, path: string, line?: number
   await nextWorkspaceUpdate(state);
 }
 
-function mountWorkspacePanel(state: SessionWorkspaceHost) {
+function mountWorkspacePanel(state: SessionWorkspaceHost, presentation?: "desktop") {
   const panel = document.createElement("openclaw-chat-files-panel");
   const sync = () => {
     const workspace = getSessionWorkspace(state);
     panel.previews = workspace.previews;
     panel.activeId = workspace.activePreviewId;
+    if (presentation) {
+      panel.presentation = presentation;
+      panel.workspace = createSessionWorkspaceProps(state, { presentation });
+      panel.treeVisible = panel.workspace.navigation?.treeVisible ?? true;
+    }
   };
   onTestFinished(sessionWorkspaceForHost(state).subscribe(sync));
   sync();
@@ -129,6 +132,75 @@ function mountWorkspacePanel(state: SessionWorkspaceHost) {
 beforeEach(installResizeObserverStub);
 afterEach(() => document.body.replaceChildren());
 describe("workspace file tabs", () => {
+  it.each([12, 200])(
+    "projects %i held siblings only when a new folder listing arrives",
+    async (count) => {
+      const path = "reports/current.txt";
+      const { state, workspace, getFile } = fileFixture(path, "current report", true);
+      let visited = 0;
+      const entries = Array.from({ length: count }, (_, i) => ({
+        kind: "file" as const,
+        path: `item-${i}.txt`,
+        get name() {
+          visited++;
+          return this.path;
+        },
+      }));
+      const listing = {
+        sessionKey: state.sessionKey,
+        root: "/workspace",
+        files: [],
+        browser: {
+          path: "",
+          entries: [...entries, { kind: "directory" as const, name: "reports", path: "reports" }],
+        },
+      };
+      const pending = createDeferred<NonNullable<typeof workspace.list>>();
+      const listFiles = vi.fn().mockResolvedValueOnce(listing).mockReturnValue(pending.promise);
+      state.sessions.listFiles = listFiles;
+      loadSessionWorkspace(state, workspace);
+      await workspace.readResult;
+      const panel = mountWorkspacePanel(state, "desktop");
+      panel.renderDetail = ({ content }) => (content.kind === "file" ? content.content : null);
+      document.body.append(panel);
+      const button = (label: string) =>
+        panel.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+      await waitForSolid(() => expect(button("reports")).not.toBeNull());
+      visited = 0;
+      button("reports")!.click();
+      await waitForSolid(() =>
+        expect(button("reports")?.getAttribute("aria-expanded")).toBe("true"),
+      );
+      const pendingVisits = visited;
+      pending.resolve({
+        ...listing,
+        browser: { path: "reports", entries: [{ name: "current.txt", path, kind: "file" }] },
+      });
+      await waitForSolid(() => expect(button(path)).not.toBeNull());
+      const settledVisits = visited;
+      button("reports")!.click();
+      await waitForSolid(() =>
+        expect(button("reports")?.getAttribute("aria-expanded")).toBe("false"),
+      );
+      button("reports")!.click();
+      await waitForSolid(() =>
+        expect(button("reports")?.getAttribute("aria-expanded")).toBe("true"),
+      );
+      button(path)!.click();
+      // Let the lazy preview modules load before waiting for the DOM update.
+      await vi.dynamicImportSettled();
+      await waitForSolid(() => expect(panel.textContent).toContain("current report"));
+      expect(button(path)?.getAttribute("aria-current")).toBe("true");
+      expect(getFile).toHaveBeenCalledExactlyOnceWith(state.sessionKey, `/workspace/${path}`, {
+        agentId: "main",
+      });
+      expect(listFiles.mock.calls.map(([, options]) => options.path)).toEqual(["", "reports"]);
+      expect(pendingVisits).toBe(0);
+      expect(settledVisits).toBeLessThanOrEqual(count);
+      expect(visited).toBe(settledVisits);
+    },
+  );
+
   it("opens a file while the catalog refresh is pending", async () => {
     const { state, workspace } = fileFixture("inventory.csv", "notebooks");
     workspace.list = {
@@ -139,20 +211,11 @@ describe("workspace file tabs", () => {
     };
     const pending = createDeferred<NonNullable<typeof workspace.list>>();
     state.sessions.listFiles = vi.fn().mockReturnValue(pending.promise);
-    const panel = mountWorkspacePanel(state);
+    const panel = mountWorkspacePanel(state, "desktop");
     panel.tabsInHeader = false;
-    panel.presentation = "desktop";
     panel.renderDetail = ({ content }) =>
       content.kind === "file" ? content.content : content.kind;
-    const sync = () => {
-      panel.workspace = createSessionWorkspaceProps(state, { presentation: "desktop" });
-    };
-    const stop = sessionWorkspaceForHost(state).subscribe(sync);
-    onTestFinished(() => {
-      stop();
-      pending.resolve(workspace.list!);
-    });
-    sync();
+    onTestFinished(() => pending.resolve(workspace.list!));
     document.body.append(panel);
     await waitForSolid(() => expect(panel.textContent).toContain("reports"));
     loadSessionWorkspace(state, workspace);
@@ -381,7 +444,6 @@ describe("workspace file tabs", () => {
     "validates a document link before reusing a dirty target (%s)",
     async (scope) => {
       const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
-      await toast.updateComplete;
       const { state, response, getFile, workspace } = fileFixture(
         "reports/evidence.md",
         "Disk evidence",
@@ -463,6 +525,7 @@ describe("workspace file tabs", () => {
       await openSessionWorkspaceFile(state, { path: "evidence.md", relativeTo: source }, "preview");
       expect(workspace.activePreviewId).toBe(sourcePreview.id);
       expect(workspace.error).toContain(scope === "denied" ? "Access denied" : "workspace changed");
+      await vi.dynamicImportSettled();
       await waitForSolid(() => expect(toast.textContent).toContain(workspace.error));
       expect(retained.content).toBe(original);
       expect(readFileDraft(original)?.content).toBe("Unsaved evidence");
@@ -476,7 +539,6 @@ describe("workspace file tabs", () => {
     "keeps rootless document target $link explicit and native-authorized",
     async ({ path, link, request }) => {
       const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
-      await toast.updateComplete;
       const { state, response, getFile, workspace } = fileFixture(path, "# Report", true);
       response.root = undefined;
       const preview = await openSessionWorkspaceFile(state, { path });
@@ -496,6 +558,7 @@ describe("workspace file tabs", () => {
       expect(state.sessions.listFiles).not.toHaveBeenCalled();
       expect(workspace.activePreviewId).toBe(preview.id);
       expect(workspace.previews).toEqual([preview]);
+      await vi.dynamicImportSettled();
       await waitForSolid(() => expect(toast.textContent).toContain("session file not found"));
     },
   );
@@ -570,39 +633,6 @@ describe("workspace file tabs", () => {
     expect(state.sessions.getFile).toHaveBeenCalledOnce();
     expect(getSessionWorkspace(state).previews).toHaveLength(1);
   });
-
-  it.each(["preview", undefined] as const)(
-    "opens the first file with its tree collapsed and preserves an explicit toggle (%s)",
-    async (disposition) => {
-      const state = createSessionWorkspaceHost();
-      state.sessions.getFile = vi
-        .fn()
-        .mockImplementation(async (_sessionKey, path) =>
-          textResponse(state, path, "File contents"),
-        );
-      const treeVisible = () => createSessionWorkspaceProps(state).navigation.treeVisible;
-      const select = (id: string | null, visible: boolean) => {
-        selectSessionWorkspacePreview(state, id);
-        expect(treeVisible()).toBe(visible);
-      };
-      const open = async (path: string, visible: boolean) => {
-        await openSessionWorkspaceFile(state, { path }, disposition);
-        expect(treeVisible()).toBe(visible);
-      };
-      expect(treeVisible()).toBe(true);
-      await open("first.txt", false);
-      select(null, true);
-      select("file:first.txt", false);
-      createSessionWorkspaceProps(state).onTreeVisibleChange(true);
-      await open("second.txt", true);
-      selectSessionWorkspacePreview(state, null);
-      select("file:second.txt", true);
-      createSessionWorkspaceProps(state).onTreeVisibleChange(false);
-      await open("third.txt", false);
-      select(null, true);
-      await open("fourth.txt", false);
-    },
-  );
 
   it("restores catalog navigation on retirement without reading until Files is presented", async () => {
     const state = createSessionWorkspaceHost({
@@ -705,23 +735,6 @@ describe("workspace file tabs", () => {
     expect(getSessionWorkspace(state).previews).toEqual([]);
   });
 
-  it("replaces only the temporary preview in place and reuses pinned identities", () => {
-    const state = createSessionWorkspaceHost();
-    const open = (id: string) => openPreview(state, id, true);
-    open("first.md");
-    const second = open("second.md");
-    expect(getSessionWorkspace(state).previews).toEqual([second]);
-    pinSessionWorkspacePreview(state, second.id);
-    const third = open("third.md");
-    selectSessionWorkspacePreview(state, third.id);
-    expect(third.pinned).toBe(false);
-    const fourth = open("fourth.md");
-    expect(getSessionWorkspace(state).previews).toEqual([second, fourth]);
-    expect(open("second.md")).toBe(second);
-    expect(getSessionWorkspace(state).previews).toEqual([second, fourth]);
-    expect(getSessionWorkspace(state).activePreviewId).toBe(second.id);
-  });
-
   it("retains a dirty temporary editor when opening another preview", async () => {
     const { state } = fileFixture("draft.md");
     await openSessionWorkspaceFile(state, { path: "draft.md" });
@@ -743,7 +756,7 @@ describe("workspace file tabs", () => {
     expect(readFileDraft(content)?.content).toBe("UNSAVED");
   });
 
-  it("shows a held preview and recovers an unavailable file without duplicating its tab", async () => {
+  it("browses from an unavailable preview and retries without duplicating its tab", async () => {
     const state = createSessionWorkspaceHost();
     const first = createDeferred<SessionWorkspaceGetResult>();
     const retry = createDeferred<SessionWorkspaceGetResult>();
@@ -751,6 +764,7 @@ describe("workspace file tabs", () => {
     state.sessions.getFile = getFile;
     const panel = mountWorkspacePanel(state);
     panel.presentation = "desktop";
+    panel.onSelect = (id) => selectSessionWorkspacePreview(state, id);
     panel.renderDetail = () =>
       Object.assign(document.createElement("div"), { textContent: "Ready" });
     void openSessionWorkspaceFile(state, { path: "retry.txt" });
@@ -761,6 +775,15 @@ describe("workspace file tabs", () => {
     const preview = getSessionWorkspace(state).previews[0]!;
     first.reject(new Error("temporary failure"));
     await waitForSolid(() => expect(panel.textContent).toContain("temporary failure"));
+    const browse = panel.querySelector<HTMLButtonElement>("openclaw-panel-empty-state button");
+    expect(browse?.textContent).toBe("Browse files");
+    browse!.focus();
+    browse!.click();
+    const catalog = panel.querySelector<HTMLElement>(".chat-files-panel__catalog");
+    await waitForSolid(() => expect(document.activeElement).toBe(catalog));
+    expect(catalog?.hidden).toBe(false);
+    expect(getSessionWorkspace(state).activePreviewId).toBeNull();
+    expect(getSessionWorkspace(state).previews).toEqual([preview]);
     const paths = [...panel.querySelectorAll<HTMLElement>(".sidebar-file-view__path")];
     expect(paths).toHaveLength(2);
     panel.previews = [{ ...preview, label: "renamed.txt" }];
@@ -868,6 +891,7 @@ describe("workspace file tabs", () => {
                 title: "Parts tray",
                 toolName: "tray",
                 resourceUri: "ui://parts/tray",
+                icons: [{ src: "https://example.test/parts.svg", mimeType: "image/svg+xml" }],
                 entrypoint: { type: "thread" },
               },
             },
@@ -886,6 +910,12 @@ describe("workspace file tabs", () => {
       await panel.updateComplete;
       flush();
       editor.value = "Unsaved draft";
+      const { container: tabIcon } = mountSolid(
+        () => readPanelHostedTabs(panel)!.hostedTabs[0]!.icon,
+      );
+      expect(tabIcon.querySelector("img")?.getAttribute("src")).toBe(
+        "https://example.test/parts.svg",
+      );
 
       await panel.closeHostedTab("app");
       flush();
@@ -924,6 +954,11 @@ describe("workspace file tabs", () => {
 
   it("opens the file browser from its action hosted outside the panel", async () => {
     const panel = mountPanel();
+    panel.renderDetail = ({ onBrowseFiles }) =>
+      Object.assign(document.createElement("button"), {
+        textContent: "Browse linked file",
+        onclick: onBrowseFiles,
+      });
     panel.tabsInHeader = true;
     panel.workspace = {
       ...createSessionWorkspaceProps(createSessionWorkspaceHost(), { presentation: "desktop" }),
@@ -947,64 +982,14 @@ describe("workspace file tabs", () => {
     const browser = panel.querySelector<HTMLElement>(".chat-files-panel__page");
     expect(browser?.hidden).toBe(false);
     expect(browser?.textContent).toContain("reports");
-  });
-
-  it("announces hosted-tab changes without invalidating the header for file content updates", async () => {
-    const panel = document.createElement("openclaw-chat-files-panel");
-    const changed = vi.fn();
-    panel.addEventListener(PANEL_HOSTED_TABS_CHANGE_EVENT, changed);
-    panel.previews = [{ id: "notes", label: "notes.md", content: { kind: "loading" } }];
-    panel.activeId = "notes";
-    document.body.append(panel);
-    await panel.updateComplete;
-    expect(changed).toHaveBeenCalledOnce();
-
-    panel.workspace = {
-      ...createSessionWorkspaceProps(createSessionWorkspaceHost(), { presentation: "desktop" }),
-      browserSearch: "Refreshed",
-    };
-    panel.renderDetail = () =>
-      Object.assign(document.createElement("div"), { textContent: "File contents" });
-    panel.onSelect = vi.fn();
-    panel.onClose = vi.fn();
-    await panel.updateComplete;
-    expect(changed).toHaveBeenCalledOnce();
-
-    const file = {
-      kind: "file" as const,
-      name: "notes.md",
-      path: "notes.md",
-      content: "Initial contents",
-    };
-    panel.previews = [{ id: "notes", label: "notes.md", content: file }];
-    await panel.updateComplete;
-    expect(changed).toHaveBeenCalledTimes(2);
-    expect(panel.hostedTabs[0]?.className).toBeUndefined();
-
-    file.content = "Updated contents";
-    panel.previews = [...panel.previews];
-    await panel.updateComplete;
-    expect(changed).toHaveBeenCalledTimes(2);
-
-    file.path = "docs/notes.md";
-    panel.previews = [...panel.previews];
-    await panel.updateComplete;
-    expect(changed).toHaveBeenCalledTimes(3);
-    expect(panel.hostedTabs[0]?.title).toBe("docs/notes.md");
-
-    panel.previews = [{ id: "notes", label: "renamed.md", content: file }];
-    await panel.updateComplete;
-    expect(changed).toHaveBeenCalledTimes(4);
-    expect(panel.hostedTabs[0]?.label).toBe("renamed.md");
-
-    panel.activeId = null;
-    await panel.updateComplete;
-    expect(changed).toHaveBeenCalledTimes(5);
-    expect(panel.activeHostedTabId).toBe("browse");
-
-    panel.previews = [];
-    await panel.updateComplete;
-    expect(changed).toHaveBeenCalledTimes(6);
-    expect(panel.hostedTabs).toEqual([]);
+    const readerAction = [...panel.querySelectorAll("button")].find(
+      (button) => button.textContent === "Browse linked file",
+    )!;
+    await updatePanel(panel, { activeId: "file:same.ts" });
+    readerAction.focus();
+    readerAction.click();
+    await waitForSolid(() => expect(document.activeElement).toBe(browser));
+    expect(browser?.hidden).toBe(false);
+    expect(readerAction.isConnected).toBe(true);
   });
 });

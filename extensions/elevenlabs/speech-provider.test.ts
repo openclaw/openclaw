@@ -78,6 +78,33 @@ describe("elevenlabs speech provider", () => {
     },
   );
 
+  it("keeps the configured output format in the resolved Talk config", () => {
+    const config = provider.resolveTalkConfig?.({
+      cfg: {},
+      baseTtsConfig: {},
+      talkProviderConfig: { outputFormat: "mp3_44100_128" },
+      timeoutMs: 1_000,
+    });
+    expect(config).toHaveProperty("outputFormat", "mp3_44100_128");
+  });
+
+  it("keeps general speech playable when a raw output format is saved", async () => {
+    const config = provider.resolveConfig?.({
+      cfg: {},
+      rawConfig: {
+        providers: { elevenlabs: { ...request.providerConfig, outputFormat: "pcm_44100" } },
+      },
+      timeoutMs: request.timeoutMs,
+    });
+    const result = await provider.synthesize({
+      ...request,
+      target: "audio-file",
+      providerConfig: expectDefined(config, "resolved ElevenLabs config"),
+    });
+    expect(sentRequest().url.searchParams.get("output_format")).toBe("mp3_44100_128");
+    expect(result.outputFormat).toBe("mp3_44100_128");
+  });
+
   it("forwards the core-resolved voice-list timeout", async () => {
     mockResponse(Response.json({ voices: [] }));
     await provider.listVoices?.({ providerConfig: request.providerConfig, timeoutMs: 30_000 });

@@ -1,17 +1,24 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { registerSessionBindingAdapter, testing } from "openclaw/plugin-sdk/conversation-runtime";
+import {
+  getSessionBindingService,
+  registerSessionBindingAdapter,
+  testing,
+} from "openclaw/plugin-sdk/conversation-runtime";
 import {
   createTestRegistry,
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveTelegramMessageThreadSpec } from "./bot/helpers.js";
 import { telegramPlugin } from "./channel.js";
 import { inspectTelegramConversationRouteOwner } from "./conversation-route-owner.test-support.js";
 import {
+  inspectTelegramConversationRouteAsync,
   resolveTelegramConversationRoute,
   resolveTelegramTargetSession,
 } from "./conversation-route.js";
+import { useTelegramThreadBindingsFixture } from "./thread-bindings.test-support.js";
 
 const tryReadSecretFileSyncMock = vi.hoisted(() =>
   vi.fn(() => {
@@ -121,7 +128,7 @@ describe("telegram session route", () => {
         threadId: 21,
         currentSessionKey: "agent:drafts:telegram:direct:12345:thread:12345:10",
       });
-      const { route: inboundRoute } = await resolveTelegramConversationRoute({
+      const { route: inboundRoute, bindingMode } = await resolveTelegramConversationRoute({
         cfg,
         accountId: "drafts",
         chatId: 12345,
@@ -132,6 +139,7 @@ describe("telegram session route", () => {
       const inboundSessionKey = resolveTelegramTargetSession({
         cfg,
         route: inboundRoute,
+        bindingMode,
         chatId: 12345,
         isGroup: false,
         senderId: 12345,
@@ -395,13 +403,17 @@ describe("telegramPlugin reply threading", () => {
     ["-100123:topic:77", "telegram:-100123:direct-topic:77", false],
     ["-100123:topic:77", "telegram:-100123:topic:78", false],
     ["-100456", "telegram:-100123", false],
+    // DM topic: the current channel is the bare chat and the topic rides in currentThreadTs.
+    ["1234:topic:77", "telegram:1234", true, "77"],
+    ["1234:topic:78", "telegram:1234", false, "77"],
+    ["1234", "telegram:1234", true, "77"],
   ] as const)(
-    "matches canonical target %s against current channel %s: %s",
-    (target, currentChannelId, expected) => {
+    "matches canonical target %s against current channel %s: %s (thread %s)",
+    (target, currentChannelId, expected, currentThreadTs?: string) => {
       expect(
         telegramPlugin.threading?.matchesToolContextTarget?.({
           target,
-          toolContext: { currentChannelId },
+          toolContext: { currentChannelId, currentThreadTs },
         }),
       ).toBe(expected);
     },
@@ -434,6 +446,140 @@ describe("telegramPlugin reply threading", () => {
           toolContext: { currentChannelId, currentThreadTs },
         }),
       ).toBe(expected);
+    },
+  );
+});
+
+describe("Telegram conversation bindings", () => {
+  const fixture = useTelegramThreadBindingsFixture();
+  it("keeps the admitted chat and topic owners after a Telegram binding moves", async () => {
+    const cfg = config(
+      {
+        accounts: defaultAccounts,
+        groups: {
+          "-100123": { topics: { "42": { agentId: "beta" } } },
+          "-100500": { topics: { "*": { agentId: "alpha" }, "1": { agentId: "beta" } } },
+        },
+      },
+      {
+        agents: { entries: { alpha: {}, beta: {} } },
+        bindings: [
+          { agentId: "beta", match: { channel: "telegram", accountId: "default" } },
+          {
+            agentId: "alpha",
+            match: {
+              channel: "telegram",
+              accountId: "default",
+              peer: { kind: "group", id: "-100123" },
+            },
+          },
+        ],
+      },
+    );
+    const manager = await fixture.createManager({ cfg, accountId: "default", persist: false });
+    const scoped = {
+      channel: "telegram",
+      accountId: "default",
+      conversationId: "-100123:topic:77",
+    };
+    await getSessionBindingService().bind({
+      conversation: scoped,
+      placement: "current",
+      targetSessionKey: "agent:beta:bound",
+      targetKind: "session",
+    });
+    await getSessionBindingService().bind({
+      conversation: { ...scoped, conversationId: "-100123:topic:88" },
+      placement: "current",
+      targetSessionKey: "agent:beta:bound",
+      targetKind: "session",
+      metadata: { pluginBindingOwner: "plugin", pluginId: "fixture", pluginRoot: "/fixture" },
+    });
+    const capture = (claimActive: boolean) =>
+      messaging.captureBoundConversationPermissions!({
+        cfg,
+        accountId: "default",
+        agentId: "alpha",
+        hasActivePluginClaimOwner: () => claimActive,
+      });
+    const original = await capture(true);
+    await manager.unbindConversation({ conversationId: scoped.conversationId });
+    const current = await capture(false);
+    const mayPost = (
+      permissions: Record<string, boolean>,
+      to: string,
+      params: Record<string, unknown> = {},
+    ) =>
+      messaging.prepareOutboundConversationPermissionKeys!({ to, params })
+        .map((key) => permissions[key])
+        .find((decision) => decision !== undefined) === true;
+    expect(mayPost(original, "-100123")).toBe(true);
+    expect(mayPost(original, "-100123:topic:5")).toBe(true);
+    const native = { threadId: "5", messageThreadId: 42 };
+    expect(mayPost(original, "-100123:topic:5", native)).toBe(false);
+    expect(native.threadId).toBe("42");
+    expect(mayPost(original, "-100123:topic:77")).toBe(false);
+    expect(mayPost(current, "-100123:topic:77")).toBe(true);
+    expect(mayPost(original, "-100123:topic:88")).toBe(false);
+    expect(mayPost(current, "-100123:topic:88")).toBe(true);
+    expect(mayPost(current, "-100456")).toBe(false);
+    expect(mayPost(current, "-100500:topic:5")).toBe(true);
+    expect(mayPost(current, "-100500")).toBe(false);
+    expect(mayPost(current, "-100500:topic:1")).toBe(false);
+  });
+  it.each([false, true])(
+    "keeps the bound ACP target for private-topic inspection=%s",
+    async (inspect) => {
+      await fixture.createManager({ accountId: "default", persist: false });
+      const conversation = telegramPlugin.bindings!.resolveCommandConversation!({
+        accountId: "default",
+        originatingTo: "telegram:1234",
+        threadId: "42",
+      })!;
+      expect(conversation.conversationId).toBe("1234:topic:42");
+      const targetSessionKey = "agent:claude:acp:private-topic";
+      await getSessionBindingService().bind({
+        targetSessionKey,
+        conversation: { channel: "telegram", accountId: "default", ...conversation },
+        targetKind: "session",
+        placement: "current",
+      });
+      const params = {
+        cfg: {
+          agents: { entries: { main: {}, claude: {} } },
+          bindings: [{ agentId: "main", match: { channel: "telegram", accountId: "default" } }],
+        },
+        accountId: "default",
+        chatId: 1234,
+        senderId: 1234,
+        isGroup: false,
+      };
+      for (const topic of [42, 43, undefined]) {
+        const threadSpec = resolveTelegramMessageThreadSpec({
+          message_id: 1,
+          date: 1,
+          chat: { id: 1234, type: "private", first_name: "Alice" },
+          message_thread_id: topic,
+        });
+        const resolve = inspect
+          ? inspectTelegramConversationRouteAsync
+          : resolveTelegramConversationRoute;
+        const resolved = await resolve({ ...params, threadSpec });
+        expect(
+          resolveTelegramTargetSession({
+            ...params,
+            ...resolved,
+            dmThreadId: topic,
+            botHasTopicsEnabled: true,
+          }),
+        ).toBe(
+          topic === 42
+            ? targetSessionKey
+            : topic === 43
+              ? "agent:main:main:thread:1234:43"
+              : "agent:main:main",
+        );
+      }
     },
   );
 });
