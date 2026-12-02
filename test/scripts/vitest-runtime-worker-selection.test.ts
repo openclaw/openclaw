@@ -28,6 +28,7 @@ const githubReadTarget = "src/gateway/server-methods/sessions-github-read.target
 const streamApproval = "src/gateway/server-methods/cron-stream-approval.integration.test.ts";
 const recapFreshness = "src/gateway/session-activity-summaries.freshness.test.ts";
 const statusText = "src/status/status-text.test.ts";
+const updateFailure = "src/update/prepare-failure.test.ts";
 const unitSrc = "test/vitest/vitest.unit-src.config.ts";
 const cronCompletion = "src/gateway/server-cron-completion.test.ts";
 const cronService = "src/gateway/server-cron.test.ts";
@@ -380,6 +381,11 @@ it.each([
     targets: [prProvision],
     config: "test/vitest/vitest.infra.config.ts",
   },
+  {
+    name: "update preparation failures",
+    targets: [updateFailure],
+    config: "test/vitest/vitest.infra.config.ts",
+  },
   { name: "GitHub publication target", targets: [githubReadTarget], config: gatewayAggregate },
   { name: "stream approval", targets: [streamApproval], config: gatewayAggregate },
   { name: "recap freshness", targets: [recapFreshness], config: gatewayDatabase },
@@ -426,6 +432,9 @@ it.each([
   { targets: [prProvision], extraArgs: false, preset: "runtime" },
   { targets: [prProvision, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [prProvision], extraArgs: true, preset: "full" },
+  { targets: [updateFailure], extraArgs: false, preset: "runtime" },
+  { targets: [updateFailure, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [updateFailure], extraArgs: true, preset: "full" },
   { targets: ciVolumeTargets, extraArgs: false, preset: "runtime" },
   { targets: [...ciVolumeTargets, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [githubReadTarget], extraArgs: false, preset: "runtime" },
