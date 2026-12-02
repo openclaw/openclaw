@@ -39,7 +39,7 @@ import {
   extractToolResultMediaArtifact,
   filterToolResultMediaUrls,
 } from "../embedded-agent-tool-media.js";
-import { readMcpConnectAction, type McpConnectAction } from "../mcp-connect-action.js";
+import type { McpConnectAction } from "../mcp-connect-action.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { readToolResultDetails } from "../tool-result-error.js";
 import { closeCliLiveSession } from "./cli-live-session-registry.js";
@@ -456,6 +456,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         const candidate = candidates.length === 1 ? candidates[0] : undefined;
         const isLatestToolResult = observeToolResult(candidate, candidate?.boundToolCallId);
         yieldTurnEnd.observe(toolName, call);
+        latestMcpConnectAction = Deadline.readCliCallMcpConnect(call) ?? latestMcpConnectAction;
         if (isMessagingToolDeliveryAction(toolName, call.args)) {
           commitMessagingToolResult({
             toolName,
@@ -466,7 +467,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
             isLatestToolResult,
           });
         } else if (call.outcome === "completed") {
-          latestMcpConnectAction = readMcpConnectAction(call.result) ?? latestMcpConnectAction;
           const artifact = extractToolResultMediaArtifact(call.result);
           const mediaUrls = artifact
             ? filterToolResultMediaUrls(toolName, artifact.mediaUrls, call.result)

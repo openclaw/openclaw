@@ -213,12 +213,13 @@ export function createCliEventHandlers(params: {
     }
     // Resolve presentation metadata before the result retires loopback correlation. Claude
     // relays only content, so the browser tab and the sign-in action come from the capture.
-    const loopbackCall =
-      tracked && !event.isError
-        ? params.toolTracking.resolveCliLoopbackCall(event.toolCallId)
-        : undefined;
+    const loopbackCall = tracked
+      ? params.toolTracking.resolveCliLoopbackCall(event.toolCallId)
+      : undefined;
     const browserTab =
-      stripOpenClawMcpToolPrefix(event.name) === "browser" ? loopbackCall?.browserTab : undefined;
+      !event.isError && stripOpenClawMcpToolPrefix(event.name) === "browser"
+        ? loopbackCall?.browserTab
+        : undefined;
     const presentation = {
       ...(browserTab === undefined ? {} : { browserTab }),
       ...(loopbackCall?.mcpConnect ? { mcpConnect: loopbackCall.mcpConnect } : {}),

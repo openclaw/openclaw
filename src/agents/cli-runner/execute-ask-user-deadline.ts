@@ -41,10 +41,18 @@ export function recordCliLoopbackPresentation(
   toolName: string,
   call: { outcome: string; result?: unknown },
 ): void {
-  const result = !candidate.ambiguous && call.outcome === "completed" ? call.result : undefined;
+  // A sign-in request can arrive as an error result; only the browser tab needs success.
+  const result = candidate.ambiguous ? undefined : call.result;
   candidate.browserTab =
-    toolName === "browser" ? readToolResultDetails(result)?.browserTab : undefined;
+    toolName === "browser" && call.outcome === "completed"
+      ? readToolResultDetails(result)?.browserTab
+      : undefined;
   candidate.mcpConnect = readMcpConnectAction(result);
+}
+
+/** A sign-in request can arrive as a failed call (URL elicitation -32042) or a completed one. */
+export function readCliCallMcpConnect(call: { result?: unknown }): McpConnectAction | undefined {
+  return readMcpConnectAction(call.result);
 }
 
 export function createAskUserDeadlineTracking(
