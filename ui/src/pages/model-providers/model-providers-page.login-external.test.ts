@@ -8,6 +8,7 @@ import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   chooseLogin,
   loginHarness,
+  museCodeCapability,
   openPicker,
   selectProvider,
 } from "./model-providers-page.login.test-support.ts";
@@ -15,6 +16,7 @@ import {
   appendPage,
   clickLoginChoice,
   createAuthStatus,
+  startSelectedLogin,
   unmountPage,
 } from "./model-providers-page.test-support.tsx";
 
@@ -228,6 +230,103 @@ describe("Models provider login", () => {
       }
     },
   );
+
+  it("does not claim success when the lost reply was a failure after the account was saved", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const { context, request, cancel, publishPhase, snapshot } = loginHarness();
+    snapshot.hello!.auth!.recoveryScope = "provider-sign-in-recovery";
+    const originalRequest = request.getMockImplementation()!;
+    const page = appendPage(context);
+    try {
+      await chooseLogin(page, "Example browser sign-in");
+      await waitForSolid(() =>
+        expect(page.querySelector("input[name=wizard-text]")).not.toBeNull(),
+      );
+      // The Gateway saved the account, then ended the sign-in with ProviderCredentialsSavedError
+      // ("the connection update could not be confirmed"). That reply went to the closed socket.
+      request.mockImplementation(async (method, ...args) => {
+        if (method === "wizard.next") {
+          throw new GatewayRequestError({
+            code: "INVALID_REQUEST",
+            message: "wizard not found",
+            details: { code: "WIZARD_NOT_FOUND" },
+          });
+        }
+        return method === "models.authStatus"
+          ? createAuthStatus([
+              {
+                provider: "example",
+                profiles: [{ profileId: "example:default", type: "oauth", status: "ok" }],
+              },
+            ])
+          : originalRequest(method, ...args);
+      });
+      publishPhase("reconnecting");
+      publishPhase("connected");
+      await waitForSolid(() =>
+        expect(document.body.textContent).toContain("This sign-in session ended."),
+      );
+      expect(page.querySelector(".model-setup-wizard--done")).toBeNull();
+    } finally {
+      cancel.resolve({ status: "cancelled" });
+      unmountPage(page);
+    }
+  });
+
+  it("finishes a lost setup sign-in with the model it selected for an agent without one", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const { context, request, cancel, publishPhase, snapshot } = loginHarness({
+      capabilities: [museCodeCapability()],
+    });
+    snapshot.hello!.auth!.recoveryScope = "provider-sign-in-recovery";
+    const originalRequest = request.getMockImplementation()!;
+    const page = appendPage(context);
+    const text = (selector: string) => page.querySelector(selector)?.textContent?.trim();
+    try {
+      await openPicker(page);
+      await selectProvider(page, "meta");
+      await startSelectedLogin(page, "Muse Code");
+      await waitForSolid(() =>
+        expect(page.querySelector("input[name=wizard-text]")).not.toBeNull(),
+      );
+      // Sign-in and activation finished; the reply carrying modelActivation was lost.
+      request.mockImplementation(async (method, ...args) => {
+        if (method === "wizard.next") {
+          throw new GatewayRequestError({
+            code: "INVALID_REQUEST",
+            message: "wizard not found",
+            details: { code: "WIZARD_NOT_FOUND" },
+          });
+        }
+        if (method === "models.authStatus") {
+          return createAuthStatus([
+            {
+              provider: "meta",
+              profiles: [{ profileId: "meta:default", type: "oauth", status: "ok" }],
+            },
+          ]);
+        }
+        if (method === "config.get") {
+          return {
+            config: { agents: { defaults: { model: { primary: "meta/muse-spark-1.3" } } } },
+            hash: "after-activation",
+            valid: true,
+          };
+        }
+        return originalRequest(method, ...args);
+      });
+      publishPhase("reconnecting");
+      publishPhase("connected");
+      await waitForSolid(() =>
+        expect(page.querySelector(".model-setup-wizard--done")).not.toBeNull(),
+      );
+      expect(text(".model-setup-wizard")).not.toContain("Couldn’t use the model.");
+      expect(text("[data-login-start-chat]")).toContain("Start a new chat with");
+    } finally {
+      cancel.resolve({ status: "cancelled" });
+      unmountPage(page);
+    }
+  });
 
   it("keeps the browser sign-in link visible while its automatic callback read is held", async () => {
     vi.spyOn(window, "open").mockReturnValue(null);
