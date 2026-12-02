@@ -1,9 +1,10 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import {
   publishedDriverFixtureVersion,
+  readPublishedDriverConfigBackup,
   withPublishedDriverUpdate,
 } from "../../scripts/e2e/lib/upgrade-survivor/published-driver-update.mjs";
 import { resolveExtendedStablePackage } from "../../src/infra/update-check.js";
@@ -20,6 +21,54 @@ it.each([
   ["2026.10.1", "2026.10.2", "2026.10.2"],
 ])("selects fixture %s from driver %s as %s", (candidate, driver, expected) => {
   expect(publishedDriverFixtureVersion(candidate, driver)).toBe(expected);
+});
+
+it.each([false, true])(
+  "reads the driver's original config backup (release trial: %s)",
+  (reportsRun) => {
+    const root = dirs.make("published-driver-config-");
+    const configPath = path.join(root, "openclaw.json");
+    const packageRoot = path.join(root, "releases", "candidate", "openclaw");
+    mkdirSync(packageRoot, { recursive: true });
+    const original = {
+      plugins: { entries: { "memory-wiki": { config: { ingest: { maxConcurrentJobs: 4 } } } } },
+    };
+    writeFileSync(configPath, JSON.stringify({ plugins: { enabled: false } }));
+    writeFileSync(configPath + ".pre-update", JSON.stringify(reportsRun ? {} : original));
+    if (reportsRun) {
+      const preimage = configPath + ".pre-candidate-build";
+      writeFileSync(preimage, JSON.stringify(original));
+      writeFileSync(
+        path.join(path.dirname(packageRoot), ".restore"),
+        JSON.stringify({
+          v: 1,
+          runId: "published-driver-update",
+          files: [
+            { live: path.join(root, "unrelated.sqlite"), preimage: null },
+            { live: configPath, preimage },
+          ],
+        }),
+      );
+    }
+    expect(readPublishedDriverConfigBackup({ configPath, packageRoot, reportsRun })).toEqual(
+      original,
+    );
+  },
+);
+
+it("does not substitute a legacy backup when the trial receipt omits the config", () => {
+  const root = dirs.make("published-driver-missing-config-");
+  const configPath = path.join(root, "openclaw.json");
+  const packageRoot = path.join(root, "releases", "candidate", "openclaw");
+  mkdirSync(packageRoot, { recursive: true });
+  writeFileSync(configPath + ".pre-update", "{}");
+  writeFileSync(
+    path.join(path.dirname(packageRoot), ".restore"),
+    JSON.stringify({ v: 1, runId: "published-driver-update", files: [] }),
+  );
+  expect(() =>
+    readPublishedDriverConfigBackup({ configPath, packageRoot, reportsRun: true }),
+  ).toThrow("Update restore manifest lost the original config backup");
 });
 
 it("resolves the exact candidate through the extended-stable selector without a tag or channel override", async () => {

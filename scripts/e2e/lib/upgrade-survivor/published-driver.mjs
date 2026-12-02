@@ -39,6 +39,7 @@ import {
 } from "./published-driver-sqlite.mjs";
 import {
   publishedDriverFixtureVersion,
+  readPublishedDriverConfigBackup,
   withPublishedDriverUpdate,
 } from "./published-driver-update.mjs";
 
@@ -770,7 +771,11 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         "Unattended update removed or changed the saved Ollama Cloud output cap",
       );
       assert.deepEqual(
-        readJson(env.OPENCLAW_CONFIG_PATH + ".pre-update").plugins.entries["memory-wiki"].config,
+        readPublishedDriverConfigBackup({
+          configPath: env.OPENCLAW_CONFIG_PATH,
+          packageRoot: servingPackageRoot,
+          reportsRun,
+        }).plugins.entries["memory-wiki"].config,
         legacyWikiConfig,
         "Update backup lost the original Memory Wiki settings",
       );
