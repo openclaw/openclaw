@@ -269,7 +269,12 @@ wss.on("connection", (ws) => {
       return;
     }
     const params = req.params ?? {};
-    requests.push({ method: req.method, sessionKey: params.sessionKey, id: params.id });
+    requests.push({
+      method: req.method,
+      sessionKey: params.sessionKey,
+      id: params.id,
+      includeDerivedTitles: params.includeDerivedTitles,
+    });
     console.log(JSON.stringify(requests.at(-1)));
     const reply = (payload) =>
       ws.send(JSON.stringify({ type: "res", id: req.id, ok: true, payload }));
