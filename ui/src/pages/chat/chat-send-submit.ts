@@ -587,7 +587,6 @@ export async function handleSendChat(
           normalizeChatFollowUpModeOverride(host.settings?.chatFollowUpMode));
     const allowActiveRunSend = !intent && applyRunPolicy && followUpMode !== "queue";
     const activeRunQueueMode = allowActiveRunSend ? followUpMode : undefined;
-    const refreshSessions = Boolean(intent) || isChatResetCommand(message);
     const sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
     const queuedText = trimHumanMentions(quotedMessage, effectiveMentions);
     if (!queuedText.text && !deliveredAttachments.length) {
@@ -606,7 +605,7 @@ export async function handleSendChat(
       createdAt: Date.now(),
       ...(resumedEdit?.orderKey !== undefined ? { orderKey: resumedEdit.orderKey } : {}),
       attachments: deliveredAttachments.length ? deliveredAttachments : undefined,
-      refreshSessions,
+      refreshSessions: Boolean(intent) || isChatResetCommand(message),
       sendAttempts: 0,
       sendRunId,
       sendState,
