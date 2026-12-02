@@ -25,6 +25,7 @@ const enChatProviderReview = {
       noContinuation: "This session can’t continue. It remains stopped.",
       continuationFailed: "Couldn’t continue this session. Try again.",
       continuationFailedWithReason: "Couldn’t continue this session.",
+      resetChat: "Reset chat",
       queueHelp:
         "Queued messages stay held. Review and retry each message separately after continuation is accepted.",
       queueStopped: "Queued messages remain held.",
