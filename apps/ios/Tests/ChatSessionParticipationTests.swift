@@ -36,4 +36,11 @@ struct ChatSessionParticipationTests {
         #expect(pills.map(\.kind) == [.approvalWaiting])
         #expect(pills.allSatisfy { $0.isPassive })
     }
+
+    @Test func `the approval notice reads as a status line without a final period`() {
+        let pill = ChatActivityRules.approvalWaiting()
+        #expect(pill.label == "Waiting for the session creator’s approval")
+        #expect(!pill.label.hasSuffix("."))
+        #expect(pill.accessibilityLabel == pill.label)
+    }
 }

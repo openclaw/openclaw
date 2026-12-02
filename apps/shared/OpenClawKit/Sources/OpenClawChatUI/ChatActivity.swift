@@ -298,7 +298,7 @@ enum ChatActivityRules {
 
     /// Your turn is waiting for the session creator (ui/src/pages/chat/session-approval-notice.tsx).
     static func approvalWaiting() -> ChatActivityPill {
-        let label = String(localized: "Waiting for the session creator’s approval.")
+        let label = String(localized: "Waiting for the session creator’s approval")
         return ChatActivityPill(
             kind: .approvalWaiting,
             symbol: "hourglass",
