@@ -1,5 +1,6 @@
 // Canonical-profile integration, through real invitation approval, sweep and database reopen.
 import { expect, vi } from "vitest";
+import type { UsersListResult } from "../../../packages/gateway-protocol/src/schema/users.js";
 import {
   bytesToBase64url,
   generateEd25519Signer,
@@ -42,6 +43,7 @@ import {
 } from "../../state/user-profile-writes.js";
 import { openclawIdHandlers } from "../server-methods/openclaw-id.js";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
+import { usersHandlers } from "../server-methods/users.js";
 import { createOpenClawIdAuthority } from "./authority.js";
 import { readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { fullClaw } from "./claw-store.test-support.js";
@@ -462,6 +464,20 @@ it("creates a role-holding placeholder for an email invite, reuses it, and links
     expect((await prepareUserProfileRoleAuthority(profileId))?.role).toBe("operator");
     // A placeholder is never offered as an existing person to bind another invite to.
     expect((await service.linkStatus()).existingProfiles).toEqual([]);
+    const listed = async (caps: string[]) => {
+      const respond = vi.fn();
+      await usersHandlers["users.list"]!({
+        params: {},
+        client: { connect: { caps } },
+        context: { getRuntimeConfig: () => ({}) },
+        respond,
+      } as unknown as GatewayRequestHandlerOptions);
+      return (respond.mock.calls[0]?.[1] as UsersListResult).profiles.find(
+        ({ id }) => id === profileId,
+      );
+    };
+    expect(await listed(["invite-pending-profiles"])).toMatchObject({ invitePending: true });
+    expect(await listed([])).not.toHaveProperty("invitePending");
     expect((await register(second, true))?.[1]?.profileId).toBe(profileId);
     // Only approval may attach a sign-in: manual email, channel and merge links are refused.
     const other = await ensureCanonicalUserProfileForEmail("other@example.test");

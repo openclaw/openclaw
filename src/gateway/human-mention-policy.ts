@@ -1,6 +1,10 @@
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   MAX_HUMAN_MENTIONS,
   MAX_MENTIONABLE_USERS,
@@ -549,6 +553,7 @@ export function createHumanMentionPolicy(params: {
                   avatarUrl: candidate.avatarUrl,
                   logins,
                   online: false,
+                  invitePending: candidate.invitePending,
                   ...(canInvite && ceiling
                     ? { inviteAccessOptions: levels.slice(0, levels.indexOf(ceiling) + 1) }
                     : {}),
@@ -584,6 +589,10 @@ export function createHumanMentionPolicy(params: {
           }
         }
       }
+      const showsInvitePending = hasGatewayClientCap(
+        client?.connect?.caps,
+        GATEWAY_CLIENT_CAPS.INVITE_PENDING_PROFILES,
+      );
       const projected = users.map((candidate) => ({
         profileId: candidate.profileId,
         displayName:
@@ -592,6 +601,7 @@ export function createHumanMentionPolicy(params: {
             : candidate.displayName,
         avatarUrl: candidate.avatarUrl,
         online: online.has(candidate.profileId),
+        ...(showsInvitePending && candidate.invitePending ? { invitePending: true as const } : {}),
         inviteAccessOptions: canInvite ? candidate.inviteAccessOptions : undefined,
       }));
       const ranking = prepared?.readRanking?.();

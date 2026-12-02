@@ -5,7 +5,11 @@ import { MAX_HUMAN_MENTIONS } from "../../../lib/chat/human-mentions.ts";
 import { focusComposerInput } from "../../../lib/composer-input.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { paneDomId } from "./chat-composer-dom.ts";
-import type { HumanMentionMenu, HumanMentionMenuHost } from "./chat-composer-mention-menu-state.ts";
+import {
+  mentionPersonStatus,
+  type HumanMentionMenu,
+  type HumanMentionMenuHost,
+} from "./chat-composer-mention-menu-state.ts";
 import "../../../styles/chat/mention-menu.css";
 import { ComposerMenu, ComposerMenuLoadingRows } from "./chat-composer-menu.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
@@ -72,7 +76,7 @@ export function HumanMentionMenuView(props: { args: [HumanMentionMenu, HumanMent
                     result()?.users.map((person, index) => ({
                       id: paneDomId(host().paneId, `mention-option-${index}`),
                       name: person.displayName,
-                      description: person.online ? t("chat.mentions.online") : undefined,
+                      description: mentionPersonStatus(person),
                       select: () => menu().select(person, host()),
                       hover: () => menu().hover(index, person.profileId),
                     })) ?? []
