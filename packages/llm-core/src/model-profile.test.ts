@@ -1,9 +1,9 @@
+import { describe, expect, it } from "vitest";
 import {
   resolveModelProfile,
   type ModelProfile,
   type ModelProfileBinding,
-} from "@openclaw/llm-core/model-profile";
-import { describe, expect, it } from "vitest";
+} from "./model-profile.js";
 
 type Fields = {
   enabled: boolean;

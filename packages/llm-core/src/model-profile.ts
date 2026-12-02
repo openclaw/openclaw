@@ -43,8 +43,8 @@ export type ModelProfile<T extends object> = Readonly<{
   parentId?: string;
   applicability?: readonly Condition[];
   requiredOwners?: readonly OwnerRequirement[];
-  // The owner provides one key per independently replaceable field. Compaction,
-  // prompt sources, task modes, and lists each occupy one key as a whole.
+  // Supply projected atomic fields. Schema and owner projection handle nested
+  // v2 settings and decide which task fields merge or get replaced on a mode change.
   fields: Readonly<Partial<T>>;
 }>;
 
@@ -227,7 +227,10 @@ function materialize<T extends object>(
   });
 }
 
-/** Resolve one model profile for an already selected route, using admitted data only. */
+/**
+ * Resolve a profile for an already selected route. The caller admits and freezes
+ * registry data before publishing it for runtime use. Field values keep those references.
+ */
 export function resolveModelProfile<T extends object>(
   options: Options<T>,
 ): Result<Selection<T>, ResolutionError> {

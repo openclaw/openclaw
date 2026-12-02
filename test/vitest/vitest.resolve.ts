@@ -248,7 +248,6 @@ export function createVitestResolveConfig(repoRoot: string) {
       },
       sourcePackageAlias("llm-core", "types"),
       sourcePackageAlias("llm-core", "model-contracts/anthropic"),
-      sourcePackageAlias("llm-core", "model-profile"),
       {
         find: "@openclaw/llm-core",
         replacement: path.join(repoRoot, "packages", "llm-core", "src", "index.ts"),
