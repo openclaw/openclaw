@@ -52,6 +52,28 @@ describe("classifyProviderRuntimeFailureKind", () => {
   ] as const)("classifies %j as %s", (signal, kind) => {
     expectKind(signal).toBe(kind);
   });
+
+  it.each([
+    [
+      {
+        code: "prefill_memory_aborted",
+        message:
+          "oMLX memory guard aborted this request mid-prefill: ... process memory limit exceeded ...",
+      },
+      "unclassified",
+    ],
+    [
+      {
+        status: 400,
+        code: "prefill_memory_exceeded",
+        message: "400 oMLX prefill memory guard rejected this prompt ...",
+      },
+      "unclassified",
+    ],
+  ] as const)("keeps %j out of schema failure classification", (signal, kind) => {
+    expectKind(signal).toBe(kind);
+  });
+
   it.each(["EACCES", "EPERM", "EROFS"])(
     "does not classify a provider transport %s as Gateway storage",
     (code) => {

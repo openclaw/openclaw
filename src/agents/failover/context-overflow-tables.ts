@@ -32,6 +32,19 @@ export function hasRateLimitTpmHint(raw: string): boolean {
   return matchesContextOverflowMessage(raw, "tpm-rate-limit-hint");
 }
 
+function isOmlxPrefillMemoryPressureError(errorMessage: string): boolean {
+  const providerIndex = errorMessage.search(/\bomlx\b/i);
+  if (providerIndex < 0) {
+    return false;
+  }
+  const providerMessage = errorMessage.slice(providerIndex, providerIndex + 180);
+  return (
+    /\bprefill\b/i.test(providerMessage) &&
+    /\bmemory\s+guard\b/i.test(providerMessage) &&
+    /\b(?:aborted|exceeded|rejected)\b/i.test(providerMessage)
+  );
+}
+
 /** Detect explicit context-window overflow without confusing TPM rate limits. */
 export function isContextOverflowErrorFromTables(errorMessage?: string): boolean {
   if (!errorMessage) {
@@ -44,6 +57,13 @@ export function isContextOverflowErrorFromTables(errorMessage?: string): boolean
     isReasoningConstraintErrorMessage(errorMessage)
   ) {
     return false;
+  }
+
+  // oMLX can reject prefill on process-memory pressure before the model's context
+  // window is full. Keep this provider and memory-guard wording specific; generic
+  // out-of-memory errors do not imply that reducing conversation context will help.
+  if (isOmlxPrefillMemoryPressureError(errorMessage)) {
+    return true;
   }
 
   return (
