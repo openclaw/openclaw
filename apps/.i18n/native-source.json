@@ -7169,6 +7169,8 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer+Capabilities.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.66dbbb764bf6e398","source":"Agent default"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer+Capabilities.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.749de202ddba855d","source":"Dismiss capability notice"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer+Capabilities.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.500176d9dd5168e1","source":"Session permissions"},
+    {"path":"apps/ios/Sources/Chat/IOSShareSuggestion.swift","kind":"ui-call","surface":"apple","id":"native.apple.501d6446285f2afd","source":"Share suggestion donation failed: \\(error.domain, privacy: .public) \\(error.code)"},
+    {"path":"apps/ios/Sources/Chat/IOSShareSuggestion.swift","kind":"ui-call","surface":"apple","id":"native.apple.2fed99e3163f06d6","source":"Share suggestion removal failed"},
     {"path":"apps/ios/Sources/Design/ChatInfoRows.swift","kind":"ui-call","surface":"apple","id":"native.apple.73ef7f4fe41213c4","source":"Compact"},
     {"path":"apps/ios/Sources/Design/ChatInfoRows.swift","kind":"ui-call","surface":"apple","id":"native.apple.d4d40add2415ce06","source":"Try again"},
     {"path":"apps/ios/Sources/Design/ChatInfoRows.swift","kind":"ui-call","surface":"apple","id":"native.apple.a3a90dea37e095a4","source":"Worktree"},
