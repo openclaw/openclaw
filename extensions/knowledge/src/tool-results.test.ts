@@ -1,15 +1,24 @@
 import { randomUUID } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { OpenClawPluginToolFactory } from "openclaw/plugin-sdk/plugin-entry";
 import { expect, it } from "vitest";
 import { HASH_PREFIX_CHARS, hashMatches } from "./hash-fence.js";
 import plugin from "./index.js";
-import { sessionActions, storeFixture, toolContext, useTestTempDirs } from "./test-support.js";
+import { KnowledgeStorage } from "./storage.js";
+import {
+  accessFor,
+  sessionActions,
+  storeFixture,
+  toolContext,
+  useTestTempDirs,
+} from "./test-support.js";
 
 const dirs = useTestTempDirs();
 
 // Drive the registered agent tools and session actions: the real feature entry,
 // its schema validation and the model-visible JSON text.
-async function registered() {
+async function registered(memoryFlush?: { flushId: string }) {
   const factories = new Map<string, OpenClawPluginToolFactory>();
   const actions = new Map<string, any>();
   const f = await storeFixture(dirs.make("knowledge-lean-"), {
@@ -22,13 +31,17 @@ async function registered() {
     },
   });
   plugin.register(f.api);
-  const context = toolContext(f.api).tool;
-  const call = async (name: string, input: Record<string, unknown> = {}) => {
+  const context = { ...toolContext(f.api).tool, memoryFlush };
+  const call = async (
+    name: string,
+    input: Record<string, unknown> = {},
+    toolCallId: string = randomUUID(),
+  ) => {
     const tool = factories.get(name)?.(context);
     if (!tool || Array.isArray(tool)) {
       throw new Error("Expected registered tool " + name);
     }
-    const result = await tool.execute(randomUUID(), input);
+    const result = await tool.execute(toolCallId, input);
     const [content] = result.content as { type: "text"; text: string }[];
     const value: any = result.details;
     return { value, chars: content!.text.length };
@@ -42,8 +55,136 @@ async function registered() {
     expect(response.ok, response.error).toBe(true);
     return response.result;
   };
-  return { f, call, tool, ui };
+  return { f, call, tool, ui, context };
 }
+
+it("distinguishes redelivery, receipt replay and a fresh save after withdrawal", async () => {
+  const { call, tool, context } = await registered();
+  const input = {
+    attribution: "Planning",
+    excerpt: "Meet Tuesday.",
+    items: [{ kind: "fact", text: "Meet Tuesday." }],
+  };
+  const save = async (callId: string, extra = {}) =>
+    (await call("knowledge_remember", { ...input, ...extra }, callId)).value;
+  const first = await save("first");
+  const receipt = first.receipt;
+  expect(first.items[0]).toMatchObject({ status: "inserted", id: receipt.id });
+  expect(receipt.requestId).toEqual(expect.any(String));
+  context.toolBindings = { knowledge_remember: () => "first" };
+  expect(await save("redelivered-with-a-new-child-id")).toEqual(first);
+  context.toolBindings = {};
+
+  const message = await save("wrong-vault", { expectedVaultId: randomUUID() }).then(
+    () => "",
+    (reason: unknown) => (reason instanceof Error ? reason.message : ""),
+  );
+  expect(message).toMatch(/check expectedVaultId/i);
+  const rejectedId = /This call used request ID ([a-f0-9-]{36})/.exec(message)?.[1];
+  const inspect = (requestId: string | undefined) =>
+    tool("knowledge_mutation", { requestId, includeFiles: false });
+  expect((await inspect(rejectedId)).receipt).toBeNull();
+
+  const duplicate = await save("duplicate");
+  expect(duplicate).toMatchObject({
+    requestId: expect.any(String),
+    items: [{ status: "duplicate", id: receipt.id }],
+    receipt: null,
+  });
+  await tool("knowledge_withdraw", {
+    requestId: randomUUID(),
+    id: receipt.id,
+    expectedRevision: receipt.revision,
+    expectedHash: receipt.hash,
+    reason: "No longer current.",
+  });
+  expect(await save("first")).toEqual(first);
+  expect(await save("retry", { requestId: receipt.requestId })).toEqual(first);
+  expect(await save("retry-duplicate", { requestId: duplicate.requestId })).toEqual(duplicate);
+  expect(await inspect(duplicate.requestId)).toMatchObject({
+    receipt: { state: "published", items: [] },
+    totalFiles: 0,
+    files: [],
+  });
+  const resumed = await tool("knowledge_resume", { requestId: duplicate.requestId });
+  expect(resumed.state).toBe("published");
+  await expect(save("duplicate", { attribution: "Changed" })).rejects.toThrow(/different payload/);
+  const fresh = await save("deliberate-new-save");
+  expect(fresh.items[0].status).toBe("inserted");
+  expect(fresh.items[0].id).not.toBe(receipt.id);
+});
+
+it("reports a conflicted flush replay as a failed tool call and retains the inspection receipt", async () => {
+  const { f, tool } = await registered({ flushId: "interrupted-save" });
+  const requestId = randomUUID(),
+    text = "The Alder file is green.";
+  const input = {
+    requestId,
+    attribution: "Minutes",
+    excerpt: text,
+    items: [{ kind: "fact" as const, text }],
+  };
+  const access = accessFor(toolContext(f.api), true);
+  const storage = new KnowledgeStorage(f.config, undefined, (stage) => {
+    if (stage === "after-accept") {
+      throw new Error("interrupted");
+    }
+  });
+  await expect(storage.remember(input, access, "agent")).rejects.toThrow("interrupted");
+  const { receipt } = storage.mutation(access, requestId);
+  const file = path.join(f.config.root, "private", receipt!.path);
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, "An external edit.", { flag: "wx" });
+  expect(await tool("knowledge_remember", input)).toMatchObject({
+    items: [],
+    receipt: { requestId, state: "conflict" },
+    error: expect.stringContaining(requestId),
+  });
+  expect((await tool("knowledge_mutation", { requestId, includeFiles: false })).receipt.state).toBe(
+    "conflict",
+  );
+});
+
+it.each(["page", "dated claim", "excerpt", "attribution"] as const)(
+  "a duplicate-only flush remember leaves a distinct %s writable and replayable",
+  async (next) => {
+    const { tool } = await registered({ flushId: "compaction-1" });
+    const text = "Meet Tuesday.";
+    const original = {
+      attribution: "Meeting notes",
+      excerpt: text,
+      items: [{ text, kind: "event", occurred_at: "2026-11-03" }],
+    };
+    const first = await tool("knowledge_remember", { ...original, requestId: randomUUID() });
+    const duplicate = await tool("knowledge_remember", original);
+    expect(duplicate).toMatchObject({
+      receipt: null,
+      items: [{ status: "duplicate", id: first.receipt.id }],
+    });
+    if (next === "page") {
+      const page = { title: text, type: "note", body: "A separate meeting note." };
+      const saved = await tool("knowledge_save_page", page);
+      expect(saved.id).not.toBe(first.receipt.id);
+      expect((await tool("knowledge_record", { id: saved.id })).record.body).toContain(page.body);
+      expect(await tool("knowledge_save_page", page)).toEqual(saved);
+    } else if (next === "dated claim") {
+      const later = { ...original, items: [{ ...original.items[0]!, occurred_at: "2026-11-10" }] };
+      const saved = await tool("knowledge_remember", later);
+      expect(saved.items[0]).toMatchObject({ status: "inserted", id: saved.receipt.id });
+      expect(saved.receipt.id).not.toBe(first.receipt.id);
+      expect(await tool("knowledge_remember", later)).toEqual(saved);
+    } else {
+      const changed = {
+        ...original,
+        [next]: next === "excerpt" ? "We agreed: Meet Tuesday." : "Approved minutes",
+      };
+      const revised = await tool("knowledge_remember", changed);
+      expect(revised.items).toEqual(duplicate.items);
+      expect(revised.receipt).toBeNull();
+      expect(await tool("knowledge_remember", changed)).toEqual(revised);
+    }
+  },
+);
 
 async function seeded() {
   const t = await registered();

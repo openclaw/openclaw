@@ -33,6 +33,7 @@ import type { RuntimeEnv } from "../runtime.js";
 import { prepareOpenClawStateDatabaseRemoval } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { resolveHomeDir, shortenHomeInString, shortenHomePath } from "../utils.js";
+import { removeAgentSessionStores } from "./cleanup-session-stores.js";
 
 type RemovalResult = {
   ok: boolean;
@@ -730,40 +731,4 @@ export async function removeConfigCredentialsAndSessions(
     }
     return removed;
   });
-}
-
-async function removeAgentSessionStores(
-  cfg: OpenClawConfig,
-  runtime: RuntimeEnv,
-  dryRun: boolean,
-): Promise<void> {
-  const { previewSessionStoreReset, resetSessionStore } =
-    await import("../config/sessions/session-accessor.sqlite-reset.js");
-  const { resolveAllAgentSessionStoreTargetsSync } = await import("../config/sessions/targets.js");
-  const failures: string[] = [];
-  for (const target of resolveAllAgentSessionStoreTargetsSync(cfg)) {
-    try {
-      const preview = previewSessionStoreReset(target);
-      const label = shortenHomePath(preview.databasePath);
-      if (dryRun) {
-        runtime.log(
-          `[dry-run] remove session history from ${label}: ${preview.sessionKeys.length} sessions, ${preview.transcriptCount} transcripts, ${preview.archiveCount} retained archives`,
-        );
-        for (const sessionKey of preview.sessionKeys) {
-          runtime.log(`[dry-run] remove session ${sessionKey}`);
-        }
-        for (const artifact of preview.artifactPaths) {
-          runtime.log(`[dry-run] remove ${shortenHomePath(artifact)}`);
-        }
-      } else {
-        await resetSessionStore(target);
-        runtime.log(`Removed session history from ${label}`);
-      }
-    } catch (error) {
-      failures.push(`${shortenHomePath(target.storePath)}: ${String(error)}`);
-    }
-  }
-  if (failures.length > 0) {
-    throw new Error(failures.join("\n"));
-  }
 }

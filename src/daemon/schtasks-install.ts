@@ -27,6 +27,7 @@ import {
   buildStartupLauncherScript,
   buildTaskScript,
   encodeWindowsLauncherScript,
+  findExistingGatewayStartupEntry,
   quoteSchtasksArg,
   readScheduledTaskCommand,
   resolveStartupEntryPath,
@@ -403,6 +404,13 @@ export async function installScheduledTask(
               "UPDATE_NATIVE_AUTHORITY: update-owned native commands require Task Scheduler; startup fallback is unsupported.",
             );
           }
+          if (startupEntryInstalled && shouldUseHiddenWindowsTaskLauncher(activationEnv)) {
+            const existing = await findExistingGatewayStartupEntry(activationEnv, scriptPath);
+            if (existing) {
+              // Direct Gateway activation cannot verify a VBS at the next sign-in.
+              return activateLoginItem(existing);
+            }
+          }
           const startupEntryPath = resolveStartupEntryPath(activationEnv);
           assertGatewayServiceUpdateCurrent();
           await fs.mkdir(path.dirname(startupEntryPath), { recursive: true });
@@ -425,6 +433,10 @@ export async function installScheduledTask(
               content: launcher,
             }),
           });
+          return activateLoginItem(startupEntryPath);
+        }
+
+        async function activateLoginItem(startupEntryPath: string): Promise<"startup-fallback"> {
           // Reinstalling a login item replaces its supervisor, not just its serving child.
           // Match the old command: the launcher on disk already names the new port.
           const previous =

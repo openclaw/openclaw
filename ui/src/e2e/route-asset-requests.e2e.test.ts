@@ -158,6 +158,11 @@ suite.define(() => {
           expect(readerRequests, "Opening the installed list still does not load its reader").toBe(
             0,
           );
+          await page.locator(".skill-discovery input[type=search]").fill("");
+          await page.waitForFunction(() =>
+            document.querySelector('.skill-discovery [aria-setsize="1000"]'),
+          );
+          expect(readerRequests).toBe(0);
           const held = await holdModuleResponse(page, reader);
           try {
             await page

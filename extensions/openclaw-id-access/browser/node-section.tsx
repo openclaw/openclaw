@@ -46,8 +46,9 @@ function NodeRow(props: {
           >
             {(device) => (
               <p role="note">
-                {device().label} stops running tools for this claw. It stays one of your devices and
-                can still open this claw. To remove the Mac completely, use Your devices.
+                {device().label} stops running tools for this claw. You stay signed in on it, and it
+                can still open this claw. To remove the Mac completely, use Signed-in devices in the
+                account menu.
               </p>
             )}
           </Show>

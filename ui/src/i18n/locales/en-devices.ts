@@ -73,7 +73,7 @@ const enDevices = {
       autoPaired: "auto-paired",
       openclawIdLabel: "Access",
       openclawIdManaged:
-        "Connects through OpenClaw ID. Manage people on the Access page, and your own browsers under Your devices in the account menu.",
+        "Connects through OpenClaw ID. Manage people on the Access page, and your own browsers under Signed-in devices in the account menu.",
       openclawIdOpen: "Open Access",
       versionDrift: "Version drift",
       versionDriftTitle:

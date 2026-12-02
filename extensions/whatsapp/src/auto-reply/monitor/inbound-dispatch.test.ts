@@ -367,6 +367,7 @@ describe("WhatsApp reply delivery", () => {
   it.each([
     { replyToId: "explicit", expected: "explicit" },
     { replyToId: undefined, expected: "trigger-message" },
+    { mode: "first" as const, replyToId: undefined, expected: "trigger-message" },
     { mode: "off" as const, replyToId: undefined, expected: null },
     { mode: "batched" as const, replyToId: undefined, expected: null },
     { replyToId: null, expected: null },
@@ -390,6 +391,7 @@ describe("WhatsApp reply delivery", () => {
       expect(await plan.delivery.durable(payload, { kind: "final" })).toMatchObject({
         to: "+1000",
         replyToId: expected,
+        replyToMode: mode,
       });
     },
   );
