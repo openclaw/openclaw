@@ -51,6 +51,7 @@ const env = {
   OPENCLAW_TEST_WORKSPACE_DIR: workspace,
 };
 delete env.OPENCLAW_PROFILE;
+delete env.DISCORD_BOT_TOKEN;
 
 function writeJson(name, value) {
   fs.writeFileSync(path.join(proofArtifacts, name), `${JSON.stringify(value, null, 2)}\n`, {
