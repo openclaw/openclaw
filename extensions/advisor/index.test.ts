@@ -65,7 +65,9 @@ async function startAdvisor(everyToolCalls = 1, reply = "NO_CHANGE", runTrigger 
         // SAFETY: Mirrors the host owner; run-context reads are caller-typed by namespace.
         getRunContext: ((namespace: string) =>
           runContexts.get(`${runId}:${namespace}`)) as EventContext["getRunContext"],
-        setRunContext: () => {},
+        setRunContext: (namespace: string, value: PluginJsonValue) => {
+          runContexts.set(`${runId}:${namespace}`, value);
+        },
         clearRunContext: () => {},
       },
     );
@@ -74,12 +76,24 @@ async function startAdvisor(everyToolCalls = 1, reply = "NO_CHANGE", runTrigger 
       expect(forkSession).toHaveBeenCalledTimes(reviews);
     }
   };
-  const startRun = async (runId = "run-1", trigger = "user", sessionKey = "agent:main:main") => {
+  // Channel turns on CLI runtimes publish lifecycle start before the reply hook; the built-in
+  // runtime publishes it after; `openclaw agent` and subagent runs on CLI runtimes never show it.
+  const startRun = async (
+    runId = "run-1",
+    trigger = "user",
+    sessionKey = "agent:main:main",
+    lifecycleStart: "before" | "after" | "none" = "after",
+  ) => {
     const beforeReply = on.mock.calls.find(([name]) => name === "before_agent_reply")?.[1] as
       | Hook
       | undefined;
+    if (lifecycleStart === "before") {
+      await send("lifecycle", "start", {}, undefined, runId);
+    }
     await beforeReply?.({}, { sessionKey, runId, trigger });
-    await send("lifecycle", "start", {}, undefined, runId);
+    if (lifecycleStart === "after") {
+      await send("lifecycle", "start", {}, undefined, runId);
+    }
   };
   const tool = async (reviews?: number) => {
     const toolCallId = `call-${(calls += 1)}`;
@@ -113,7 +127,7 @@ it("reviews complete tools at the threshold, rechecking queued and native calls"
   await run.send("codex_app_server.item", "completed", native, 2);
   // The same run's next review is told the delivered advice so it does not repeat it.
   expect(run.forkSession.mock.calls[1]?.[0].message).toContain('"Stop polling." Do not repeat it.');
-  await run.startRun("run-2");
+  await run.startRun("run-2", "user", "agent:main:main", "before");
   for (const [toolCallId, reviews] of [
     ["next-1", 2],
     ["next-2", 3],
@@ -178,7 +192,7 @@ it("reviews subagent runs, ignores non-user runs and does not review at run end"
   const run = await startAdvisor(1, "NO_CHANGE", "cron");
   await run.tool();
   await run.send("lifecycle", "end", {}, 0);
-  await run.startRun("run-sub", "user", "agent:main:subagent:child");
+  await run.startRun("run-sub", "user", "agent:main:subagent:child", "none");
   await run.send("tool", "start", { toolCallId: "sub" }, undefined, "run-sub");
   await run.send("tool", "result", { toolCallId: "sub" }, 1, "run-sub");
   expect(run.forkSession.mock.calls[0]?.[0].sessionKey).toBe("agent:main:subagent:child");
