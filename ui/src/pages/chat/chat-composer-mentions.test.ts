@@ -13,6 +13,15 @@ import { findPrimaryButton } from "./chat-composer.test-support.ts";
 
 afterEach(resetMentionComposerFixture);
 
+vi.mock("../../components/openclaw-id/mention-invite-dialog.tsx", () => ({
+  showMentionInviteDialog: vi.fn(
+    async (params: {
+      email: string;
+      resolvePerson: (email: string, profileId: string) => Promise<unknown>;
+    }) => params.resolvePerson("dana@example.test", "placeholder-dana"),
+  ),
+}));
+
 const peter = { profileId: "profile-peter", displayName: "Peter Steinberger", online: true };
 function expectSearch(view: ReturnType<typeof composerFixture>, query: string) {
   expect(view.request).toHaveBeenLastCalledWith(
@@ -515,4 +524,34 @@ it("normalizes a recovered invitation before an unchanged draft is submitted", a
     draft: "@Peter Steinberger ",
     mentions: [{ profileId: peter.profileId, start: 0, end: 18 }],
   });
+});
+
+it("invites someone new from the picker and mentions their placeholder with send access", async () => {
+  const view = composerFixture("chat", "", [], undefined, true, true);
+  const dana = {
+    profileId: "placeholder-dana",
+    displayName: "dana@example.test",
+    online: false,
+    invitePending: true as const,
+    inviteAccessOptions: ["read", "suggest", "send"] as const,
+  };
+  view.request.mockImplementation(async (_method: string, params?: { query?: string }) =>
+    params?.query === "dana@example.test"
+      ? {
+          users: [{ ...dana, inviteAccessOptions: [...dana.inviteAccessOptions] }],
+          truncated: false,
+        }
+      : people,
+  );
+  await view.search("Ask @dana");
+  const options = Array.from(view.options(), (option) => option.textContent?.trim());
+  expect(options.at(-1)).toBe("Invite someone new…");
+  view.key("ArrowDown");
+  view.key("ArrowDown");
+  view.key("Enter");
+  await vi.dynamicImportSettled();
+  await vi.advanceTimersByTimeAsync(0);
+  view.expectValue("Ask @dana@example.test ", [
+    { profileId: "placeholder-dana", start: 4, end: 22, access: "send" },
+  ]);
 });

@@ -360,7 +360,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                             email,
                             role,
                             confirmedAdmin,
-                            existingProfileId,
+                            existingProfileId ? { existingProfileId } : undefined,
                           ),
                         )
                       }
