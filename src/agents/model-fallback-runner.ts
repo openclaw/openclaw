@@ -67,13 +67,13 @@ import {
   type ModelFallbackDecisionParams,
 } from "./model-fallback-observation.js";
 import { prepareModelFallbackRateLimit } from "./model-fallback-rate-limit.js";
+import type { RunWithModelFallbackParams } from "./model-fallback-runner.types.js";
 import { takeStickyRateLimitFallback } from "./model-fallback-sticky.js";
 import { TranscriptContinuationUnsupportedError } from "./model-fallback-transcript-continuation.js";
 import {
   MODEL_FALLBACK_SKIPPED_CODE,
   type FallbackAttempt,
   type ModelFallbackCandidate,
-  type RunWithModelFallbackParams,
 } from "./model-fallback.types.js";
 import { buildProviderReauthCommand } from "./provider-reauth-command.js";
 import {
