@@ -224,7 +224,11 @@ export async function createUpdateRunNotifier(
         currentTarget.kind === "route"
           ? await findDeliveryIntentOwner(deliveryIntentId, undefined, context)
           : null;
-      const owned = delivered || custody !== null;
+      const owned =
+        delivered ||
+        custody?.status === "pending" ||
+        custody?.status === "completed" ||
+        (kind === "finished" && custody?.status === "failed");
       if (kind === "finished") {
         if (delivered) {
           await recordUpdateRunVerification(run.runId, { noticeDelivered: true }, { env });

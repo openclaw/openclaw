@@ -115,8 +115,8 @@ it("authorizes linked admins through Discord's direct-recipient grammar and curr
         sessionId: "moved-session",
         updatedAt: 2,
         delivery: normalizeSessionDeliveryState({
-          context: { ...target.route, to: "user:987654321098765432", threadId: "moved-thread" },
-          origin: { provider: "discord", chatType: "direct" },
+          context: { ...target.route, to: "channel:987654321098765432", threadId: "moved-thread" },
+          origin: { provider: "discord", chatType: "group" },
         }),
       }),
       agentId: "main",

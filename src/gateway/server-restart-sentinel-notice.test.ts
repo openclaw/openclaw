@@ -333,6 +333,34 @@ describe("restart sentinel notice recovery", () => {
     },
   );
 
+  it("does not acknowledge an exhausted queue entry", async () => {
+    const { createUpdateRunNotifier } = await import("./update-run-notice.runtime.js");
+    useMatrixPlugin(async () => ({ channel: "matrix", messageId: "notice" }));
+    const cfg = { commands: { ownerAllowFrom: ["matrix:@owner:example.org"] } };
+    const run = runs.createUpdateRun({
+      trigger: "chat",
+      origin: {
+        deliveryContext: {
+          channel: "matrix",
+          to: "@owner:example.org",
+          accountId: "default",
+        },
+      },
+    });
+    seedDeliveryQueueEntry({
+      queueName: OUTBOUND_DELIVERY_QUEUE_NAME,
+      stateDir,
+      status: "failed",
+      entry: { id: `update-run-ack:${run.runId}`, enqueuedAt: Date.now(), retryCount: 3 },
+    });
+    const notify = await createUpdateRunNotifier(run, () => cfg, {});
+    expect(await notify(run, "ack")).toEqual({ delivered: false, owned: false });
+    expect(runs.getUpdateRun(run.runId)?.steps).not.toContainEqual(
+      expect.objectContaining({ step: "notice:ack", status: "completed" }),
+    );
+    expect(sendBatch).not.toHaveBeenCalled();
+  });
+
   it.each(["sent", "suppressed", "failed", "throw", "ack-failed"] as const)(
     "reports %s lifecycle delivery without starting inline recovery",
     async (outcome) => {

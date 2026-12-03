@@ -245,7 +245,12 @@ export async function resolveUpdateRunNoticeTarget(params: {
     route
       ? {
           kind: "route",
-          route: { ...route, chatType },
+          route: {
+            ...route,
+            chatType: params.capturedDestinationOnly
+              ? getChannelPlugin(route.channel)?.messaging?.inferTargetChatType?.({ to: route.to })
+              : chatType,
+          },
           deliveryContext: { ...deliveryContext, channel: route.channel, to: route.to },
         }
       : { kind: "none", reason: "no delivery target" },
