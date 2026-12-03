@@ -442,7 +442,7 @@ describe("sessions view", () => {
         Array.from(thinking?.options ?? [])
           .find((option) => option.value === value)
           ?.textContent?.trim(),
-      ).toBe(binary ? "On" : "Maximum");
+      ).toBe(binary ? "On" : "Max");
       change(thinking!, value);
       expect(onPatch).toHaveBeenCalledWith("agent:main:main", { thinkingLevel: value });
     },

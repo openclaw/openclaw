@@ -237,7 +237,7 @@ it("keeps a saved thinking default the model no longer offers", () => {
   const selected = radios.find((radio) => radio.checked)!;
   expect(selected.value).toBe("max");
   expect(segmentLabel(radios[0]!)).toBe("Inherit default (Low)");
-  expect(segmentLabel(selected)).toBe("Maximum");
+  expect(segmentLabel(selected)).toBe("Max");
   expect(selected.disabled).toBe(true);
 });
 
