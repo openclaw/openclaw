@@ -325,7 +325,8 @@ function createSessionMemberMutationHandler(
   return defineManagedSessionHandler<SessionMemberAddParams>(
     `session.members.${action}`,
     action === "add" ? validateSessionMemberAddParams : validateSessionMemberRemoveParams,
-    async ({ params, respond, client, context }, access) => {
+    async ({ params: rawParams, respond, client, context }, access) => {
+      const params = { ...rawParams, identityId: rawParams.identityId.trim() };
       const managed = access.target;
       let addActor: SharingActorFacts | undefined;
       let refused = false;
@@ -636,7 +637,8 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
   "session.members.setAccess": defineManagedSessionHandler(
     "session.members.setAccess",
     validateSessionMemberSetAccessParams,
-    async ({ params, respond, client, context }, access) => {
+    async ({ params: rawParams, respond, client, context }, access) => {
+      const params = { ...rawParams, identityId: rawParams.identityId.trim() };
       let refused = false;
       let stopped: Promise<void> | undefined;
       await runExclusiveSharingMutation(access.target, access.lifecycleStorePath, async () => {

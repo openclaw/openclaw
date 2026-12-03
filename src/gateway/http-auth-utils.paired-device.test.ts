@@ -246,3 +246,29 @@ it("authenticates remote HTTP reads only from the grant and refuses reusable cre
     }
   });
 });
+
+it("retains the original read-only ceiling when config.set is requested", async () => {
+  await withOpenClawTestState({ label: "paired-config-ceiling" }, async () => {
+    const token = await pairBrowser(["operator.read"]);
+    const req = createRequest({
+      path: "/__openclaw__/assistant-media",
+      authorization: `Bearer ${token}`,
+    });
+    const res = new ServerResponse(req);
+    try {
+      const admitted = await authorizeControlUiReadRequestOrReply({
+        req,
+        res,
+        auth: AUTH_TOKEN,
+        cfg: {},
+        getRuntimeConfig: () => ({}),
+        requiredOperatorMethod: "config.set",
+      });
+      expect(admitted).toBeNull();
+      expect(res.statusCode).toBe(403);
+    } finally {
+      res.destroy();
+      req.destroy();
+    }
+  });
+});

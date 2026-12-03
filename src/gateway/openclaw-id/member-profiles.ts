@@ -5,6 +5,7 @@ import { operatorRoleSubject } from "../operator-role-enforcement.js";
 import {
   invalidateOperatorRolePolicy,
   resolveOperatorRoleSelection,
+  roleChangeLosesAccess,
 } from "../operator-role-policy.js";
 // Member display belongs to the Gateway's canonical profile owner, not expiring invitations.
 import type { StoredClaw } from "./claw-store.js";
@@ -38,94 +39,117 @@ export type OpenClawIdMemberProfiles = {
 };
 
 /** Routes profile persistence and reads through the existing shared-state worker. */
-export const canonicalMemberProfiles: OpenClawIdMemberProfiles = {
-  async inviteProfiles() {
-    const { readOpenClawIdInviteProfiles } =
-      await import("../../state/user-profile-openclaw-id.js");
-    return readOpenClawIdInviteProfiles();
-  },
-  async link(input) {
-    const { linkCanonicalOpenClawIdUserProfile } =
-      await import("../../state/user-profile-openclaw-id.js");
-    return linkCanonicalOpenClawIdUserProfile(input);
-  },
-  async save(input) {
-    const { ensureCanonicalUserProfileForOpenClawIdIdentity } =
-      await import("../../state/user-profile-openclaw-id.js");
-    return ensureCanonicalUserProfileForOpenClawIdIdentity(input);
-  },
-  async setRole(accountId, role, onlyIfUnassigned, isCurrent = () => true) {
-    const publication = runtimeConfigPublication.current;
-    const { ensureCanonicalUserProfileForOpenClawIdIdentity, setCanonicalUserProfileRole } =
-      await import("../../state/user-profile-writes.js");
-    const profile = await ensureCanonicalUserProfileForOpenClawIdIdentity({ accountId });
-    const { prepareUserProfileRoleAuthority } =
-      await import("../../state/user-channel-identity-operations.js");
-    const target = await prepareUserProfileRoleAuthority(profile.id);
-    if (!target) {
-      throw new Error("Member profile is unavailable; retry the role assignment.");
-    }
-    if (!isCurrent()) {
-      return;
-    }
-    if (!onlyIfUnassigned || !target.role) {
-      const config = getRuntimeConfigSnapshot() ?? {};
-      const policy = config.gateway?.roles?.definitions[role];
-      const importingSources = onlyIfUnassigned && !target.role && policy !== undefined;
-      const assertCurrent = () => {
-        if (
-          !isCurrent() ||
-          !target.isCurrent() ||
-          (importingSources && runtimeConfigPublication.current !== publication)
-        ) {
-          throw new Error(
-            "Member profile changed or role policy changed; retry the role assignment.",
-          );
-        }
-      };
-      if (importingSources) {
-        const { migrateLegacyMemberSessionSources } =
-          await import("./member-source-role-import-sessions.js");
-        const { migrateSharedOpenClawIdMemberSources } =
-          await import("./member-source-role-import-shared.js");
-        const input = { profileId: profile.id, accountId, role, policy };
-        // A partial import remains unassigned and can be retried: rewritten sources
-        // cannot pass recovery's assignment check before this final profile commit.
-        await migrateLegacyMemberSessionSources(input, config, assertCurrent);
-        await migrateSharedOpenClawIdMemberSources(input, assertCurrent);
+export function createCanonicalMemberProfiles(
+  onAccessReduced?: (profileId: string) => Promise<void>,
+): OpenClawIdMemberProfiles {
+  return {
+    async inviteProfiles() {
+      const { readOpenClawIdInviteProfiles } =
+        await import("../../state/user-profile-openclaw-id.js");
+      return readOpenClawIdInviteProfiles();
+    },
+    async link(input) {
+      const { linkCanonicalOpenClawIdUserProfile } =
+        await import("../../state/user-profile-openclaw-id.js");
+      return linkCanonicalOpenClawIdUserProfile(input);
+    },
+    async save(input) {
+      const { ensureCanonicalUserProfileForOpenClawIdIdentity } =
+        await import("../../state/user-profile-openclaw-id.js");
+      return ensureCanonicalUserProfileForOpenClawIdIdentity(input);
+    },
+    async setRole(accountId, role, onlyIfUnassigned, isCurrent = () => true) {
+      const publication = runtimeConfigPublication.current;
+      const { ensureCanonicalUserProfileForOpenClawIdIdentity, setCanonicalUserProfileRole } =
+        await import("../../state/user-profile-writes.js");
+      const profile = await ensureCanonicalUserProfileForOpenClawIdIdentity({ accountId });
+      const { prepareUserProfileRoleAuthority } =
+        await import("../../state/user-channel-identity-operations.js");
+      const target = await prepareUserProfileRoleAuthority(profile.id);
+      if (!target) {
+        throw new Error("Member profile is unavailable; retry the role assignment.");
       }
-      await setCanonicalUserProfileRole(profile.id, role, {
-        assertCurrent,
-        onCommitted: (id) => invalidateOperatorRolePolicy(id, { roleOnly: true }),
-      });
-    }
-  },
-  async read(accountIds) {
-    const { readOpenClawIdUserProfiles } = await import("../../state/user-profile-openclaw-id.js");
-    const profiles = await readOpenClawIdUserProfiles(accountIds);
-    const { prepareUserProfileRoleAuthority } =
-      await import("../../state/user-channel-identity-operations.js");
-    const config = getRuntimeConfigSnapshot() ?? {};
-    return Object.fromEntries(
-      await Promise.all(
-        Object.entries(profiles).map(async ([id, profile]) => {
-          const authority = await prepareUserProfileRoleAuthority(profile.id);
-          const selection = resolveOperatorRoleSelection(
-            profile.id,
-            authority?.role ?? null,
-            config,
-            authority?.githubLogin ?? null,
-            operatorRoleSubject(authority),
-          );
-          return [
-            id,
-            { ...profile, effectiveRole: selection.effectiveRole ?? authority?.role ?? undefined },
-          ];
-        }),
-      ),
-    );
-  },
-};
+      if (!isCurrent()) {
+        return;
+      }
+      if (!onlyIfUnassigned || !target.role) {
+        const config = getRuntimeConfigSnapshot() ?? {};
+        const policy = config.gateway?.roles?.definitions[role];
+        const importingSources = onlyIfUnassigned && !target.role && policy !== undefined;
+        const assertCurrent = () => {
+          if (
+            !isCurrent() ||
+            !target.isCurrent() ||
+            (importingSources && runtimeConfigPublication.current !== publication)
+          ) {
+            throw new Error(
+              "Member profile changed or role policy changed; retry the role assignment.",
+            );
+          }
+        };
+        if (importingSources) {
+          const { migrateLegacyMemberSessionSources } =
+            await import("./member-source-role-import-sessions.js");
+          const { migrateSharedOpenClawIdMemberSources } =
+            await import("./member-source-role-import-shared.js");
+          const input = { profileId: profile.id, accountId, role, policy };
+          // A partial import remains unassigned and can be retried: rewritten sources
+          // cannot pass recovery's assignment check before this final profile commit.
+          await migrateLegacyMemberSessionSources(input, config, assertCurrent);
+          await migrateSharedOpenClawIdMemberSources(input, assertCurrent);
+        }
+        let lostAccess: string | undefined;
+        try {
+          await setCanonicalUserProfileRole(profile.id, role, {
+            assertCurrent,
+            onCommitted: (id) => invalidateOperatorRolePolicy(id, { roleOnly: true }),
+            onRoleChanged: (change) => {
+              if (roleChangeLosesAccess(config, change, target)) {
+                lostAccess = change.profileId;
+              }
+            },
+          });
+        } finally {
+          // A committed reduction still stops work if its result delivery failed.
+          if (lostAccess) {
+            await onAccessReduced?.(lostAccess);
+          }
+        }
+      }
+    },
+    async read(accountIds) {
+      const { readOpenClawIdUserProfiles } =
+        await import("../../state/user-profile-openclaw-id.js");
+      const profiles = await readOpenClawIdUserProfiles(accountIds);
+      const { prepareUserProfileRoleAuthority } =
+        await import("../../state/user-channel-identity-operations.js");
+      const config = getRuntimeConfigSnapshot() ?? {};
+      return Object.fromEntries(
+        await Promise.all(
+          Object.entries(profiles).map(async ([id, profile]) => {
+            const authority = await prepareUserProfileRoleAuthority(profile.id);
+            const selection = resolveOperatorRoleSelection(
+              profile.id,
+              authority?.role ?? null,
+              config,
+              authority?.githubLogin ?? null,
+              operatorRoleSubject(authority),
+            );
+            return [
+              id,
+              {
+                ...profile,
+                effectiveRole: selection.effectiveRole ?? authority?.role ?? undefined,
+              },
+            ];
+          }),
+        ),
+      );
+    },
+  };
+}
+
+export const canonicalMemberProfiles = createCanonicalMemberProfiles();
 
 /** Retains approved profiles before deleting reports; approval times follow membership lifetime. */
 export async function retainMemberProfiles(

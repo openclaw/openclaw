@@ -491,3 +491,24 @@ it("keeps duplicate-source selection, newest pending request and last-seen tie p
     lastSeenReason: "surface",
   });
 });
+
+it("reports requester Stop support from the connected supervisor without disabling old hosts", async () => {
+  const fixture = createCatalogFixture({ nodeSurface: nodeSurface() }, [{}]);
+  const host = { enabled: true as const, capacity: { total: 1, available: 1 } };
+  await publishRunner(fixture, host, { status: "installed", version: "older" });
+  expect((await fixture.read()).nodes[0]).toMatchObject({
+    sessionHost: true,
+    workerHost: { requesterProcessStop: false },
+  });
+  await publishRunner(
+    fixture,
+    { ...host, requesterProcessStop: 1 },
+    { status: "installed", version: "current" },
+  );
+  expect((await fixture.read()).nodes[0]).toMatchObject({
+    sessionHost: true,
+    workerHost: { requesterProcessStop: true },
+  });
+  fixture.registry.unregister(expectDefined(fixture.sessions[0], "live node").connId);
+  expect((await fixture.read()).nodes[0]?.workerHost).toBeUndefined();
+});

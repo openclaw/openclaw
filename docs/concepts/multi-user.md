@@ -242,7 +242,8 @@ Other participants cannot invite new members. Draft and incognito restrictions
 remain in force, and mentions never change the session's visibility.
 
 Removing a member or lowering their access from send to read stops their work in that
-session unless their device can still send. For example, if an invitee starts a reply
+session unless their device can still send. Already admitted history reads and
+streams retain their original request lifetime. For example, if an invitee starts a reply
 in a shared session, making the session a draft does not stop that reply. Removing the
 invitee afterward does. A stopped reply keeps its partial text, and its child agents and
 commands end. Lowering a person's role with `users.setRole` stops their work in every

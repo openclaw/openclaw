@@ -203,7 +203,7 @@ function resolveNodeCoreVersion(entry: DeviceInventoryEntry): string | undefined
 }
 
 type EntryWarning = {
-  kind: "version" | "worker" | "wake" | "approval";
+  kind: "version" | "worker" | "background-stop" | "wake" | "approval";
   label: string;
   detail?: string;
 };
@@ -224,6 +224,13 @@ function entryWarnings(entry: DeviceInventoryEntry, gatewayVersion: string | nul
       kind: "worker",
       label: t("devices.inventory.workerMissing"),
       detail: t("devices.inventory.workerMissingTitle"),
+    });
+  }
+  if (entry.node?.connected && entry.node.workerHost?.requesterProcessStop === false) {
+    warnings.push({
+      kind: "background-stop",
+      label: t("devices.inventory.backgroundStopUnavailable"),
+      detail: t("devices.inventory.backgroundStopUnavailableTitle"),
     });
   }
   if (isApprovedNode && entry.node?.connected === false && isWindowsPlatform(entry.platform)) {

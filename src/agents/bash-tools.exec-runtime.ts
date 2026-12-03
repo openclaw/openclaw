@@ -248,6 +248,7 @@ export async function runExecProcess({
   processContinuationAvailable?: boolean;
   /** Explicit `background: true` service, handed off rather than stopped at one-shot exit. */
   independentService?: boolean;
+  accessLossOwners?: readonly ExecRequestOwner[];
   /** Cancels startup only; background process lifetime belongs to the supervisor. */
   startupSignal?: AbortSignal;
   onUpdate?: (partialResult: AgentToolResult<ExecToolDetails>) => void;
@@ -260,7 +261,8 @@ export async function runExecProcess({
   initiateSpawn?: SpawnInitiation;
   releaseSpawn?: (reason?: "retry") => void;
 }): Promise<ExecProcessHandle> {
-  const requestSignal = execRequestAbortSignal(opts.requestOwners);
+  const processOwners = opts.requestOwners ?? opts.accessLossOwners;
+  const requestSignal = execRequestAbortSignal(processOwners);
   const startupSignal =
     requestSignal && initialStartupSignal
       ? AbortSignal.any([requestSignal, initialStartupSignal])
@@ -314,14 +316,15 @@ export async function runExecProcess({
         truncated: false,
         backgrounded: false,
         ...(opts.independentService ? { independentService: true as const } : {}),
+        accessLossOwners: opts.accessLossOwners,
         cursorKeyMode: opts.usePty ? "unknown" : "normal",
       },
       opts.requestOwners,
     ),
   );
   withoutGatewayToolCallerIdentity(() => addSession(session));
-  if (opts.requestOwners?.length) {
-    retainExecRequestProcess(opts.requestOwners, waitForExecSession(session));
+  if (processOwners?.length) {
+    retainExecRequestProcess(processOwners, waitForExecSession(session));
   }
 
   const notificationTarget = prepareExecExitNotification(

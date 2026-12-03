@@ -195,6 +195,7 @@ export function collectNodeRunnerCatalogState(params: {
 }) {
   const sessionHostNodeIds = new Set<string>();
   const deviceFolderNodeIds = new Set<string>();
+  const requesterProcessStopByNodeId = new Map<string, boolean>();
   const issuesByNodeId = new Map<string, NodeRunnerInventoryIssue[]>();
   const workerSlotsByNodeId = new Map<string, NodeWorkerCapacitySnapshot>();
   const workerBundleByNodeId = new Map<string, NodeWorkerBundleStatus>();
@@ -207,6 +208,7 @@ export function collectNodeRunnerCatalogState(params: {
     const proof = resolveNodeWorkerSupervisorState(current, state.runnerInventoryByConn);
     if (proof && proof.pairingGeneration === node.pairingGeneration) {
       sessionHostNodeIds.add(node.nodeId);
+      requesterProcessStopByNodeId.set(node.nodeId, proof.workerHost.requesterProcessStop === 1);
       if (proof.workerHost.deviceFolders === true) {
         deviceFolderNodeIds.add(node.nodeId);
       }
@@ -230,6 +232,7 @@ export function collectNodeRunnerCatalogState(params: {
   return {
     sessionHostNodeIds,
     deviceFolderNodeIds,
+    requesterProcessStopByNodeId,
     issuesByNodeId,
     workerSlotsByNodeId,
     workerBundleByNodeId,
