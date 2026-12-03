@@ -11,6 +11,7 @@ import { ANTHROPIC_SONNET_55_MODEL_PROFILE } from "./anthropic-sonnet-5-5.genera
 import { BASE_MODEL_PROFILE_YAML } from "./base.generated.js";
 import { GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE } from "./google-gemini-3-5-flash.generated.js";
 import { GPT5_MODEL_PROFILE } from "./gpt-5.generated.js";
+import { META_MUSE_SPARK_1_3_MODEL_PROFILE } from "./meta-muse-spark-1-3.generated.js";
 import { MINIMAX_M31_FLASH_MODEL_PROFILE } from "./minimax-m31-flash.generated.js";
 import { OPENAI_GPT5_MODEL_PROFILE } from "./openai-gpt-5.generated.js";
 import { ZAI_GLM_53_MODEL_PROFILE } from "./zai-glm-5-3.generated.js";
@@ -27,6 +28,7 @@ const profiles = [
   ANTHROPIC_HAIKU_55_MODEL_PROFILE,
   MINIMAX_M31_FLASH_MODEL_PROFILE,
   ZAI_GLM_53_MODEL_PROFILE,
+  META_MUSE_SPARK_1_3_MODEL_PROFILE,
 ];
 const profilesWithReasoningDefault = profiles.filter(
   (profile) => profile.spec.common?.behavior?.chat?.defaults?.reasoning?.level !== undefined,
@@ -68,6 +70,10 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
         profileId: "openclaw/minimax-m31-flash",
       },
       { selector: { canonicalModelId: "glm-5.3" }, profileId: "openclaw/zai-glm-5-3" },
+      {
+        selector: { canonicalModelId: "muse-spark-1.3" },
+        profileId: "openclaw/meta-muse-spark-1-3",
+      },
     ],
   },
   {
@@ -83,6 +89,7 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
       "openclaw/anthropic-haiku-5-5": "openclaw/built-in",
       "openclaw/minimax-m31-flash": "openclaw/built-in",
       "openclaw/zai-glm-5-3": "openclaw/built-in",
+      "openclaw/meta-muse-spark-1-3": "openclaw/built-in",
     },
   },
 );

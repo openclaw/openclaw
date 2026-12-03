@@ -63,9 +63,19 @@ export default defineSingleProviderPluginEntry({
       }
       const efforts =
         context.compat?.supportedReasoningEfforts ?? catalogModel?.compat.supportedReasoningEfforts;
-      return context.thinkingLevelMap?.max !== null && efforts?.includes("max")
-        ? META_MAX_THINKING_PROFILE
-        : META_THINKING_PROFILE;
+      const profile =
+        context.thinkingLevelMap?.max !== null && efforts?.includes("max")
+          ? META_MAX_THINKING_PROFILE
+          : META_THINKING_PROFILE;
+      const requestedDefaultLevel = context.modelProfileDefaultThinkingLevel;
+      // The legacy High fallback still owns requests such as explicit Adaptive.
+      return context.agentRuntime === "muse" &&
+        requestedDefaultLevel !== undefined &&
+        context.thinkingLevelMap?.[requestedDefaultLevel] !== null &&
+        profile.levels.some(({ id }) => id === requestedDefaultLevel) &&
+        efforts?.some((effort) => effort === requestedDefaultLevel)
+        ? { ...profile, requestedDefaultLevel }
+        : profile;
     },
   },
 });

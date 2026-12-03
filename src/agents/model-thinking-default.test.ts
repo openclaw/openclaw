@@ -1,8 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ThinkLevel } from "../auto-reply/thinking.shared.js";
 import type { OpenClawConfig } from "../config/types.js";
+import { loadPluginRegistryHandle } from "../plugins/loader.js";
+import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { resolveDirectBundledProviderPolicySurface } from "../plugins/provider-policy-surface.js";
+import { disposePluginRegistryInstances } from "../plugins/runtime.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resolveInitialThinkLevel } from "./embedded-agent-runner/run/runtime-resolution.js";
 import { configFor, modelDefinition } from "./model-auth.fixtures.test-support.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
@@ -363,4 +367,137 @@ describe("GLM 5.3 profile default", () => {
       });
     },
   );
+});
+
+it("keeps the Meta owner's Muse Spark default and existing precedence", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg: OpenClawConfig = {
+      plugins: {
+        enabled: true,
+        allow: ["meta"],
+        entries: { meta: { enabled: true } },
+        slots: { memory: "none" },
+      },
+    };
+    const loaderOptions = { config: cfg, env: state.env, workspaceDir: state.workspaceDir };
+    const metadata = loadPluginMetadataSnapshot({
+      ...loaderOptions,
+      pluginIds: ["meta"],
+      allowCurrent: false,
+      preferPersisted: false,
+    });
+    const registry = loadPluginRegistryHandle({
+      ...loaderOptions,
+      manifestRegistry: metadata.manifestRegistry,
+      onlyPluginIds: ["meta"],
+      cache: false,
+      throwOnLoadError: true,
+    });
+    try {
+      expect(
+        registry.providers.find(
+          ({ pluginId, provider }) => pluginId === "meta" && provider.id === "meta",
+        )?.provider.resolveThinkingProfile,
+      ).toBeTypeOf("function");
+      const provider = "meta";
+      const model = "muse-spark-1.3";
+      const agentRuntime = "muse";
+      const nativeRow: ModelCatalogEntry = {
+        provider,
+        id: model,
+        name: "Muse Spark 1.3",
+        nativeRuntime: "muse",
+      };
+      const preparedModelProfile = prepareCandidateModelProfile({
+        provider,
+        modelId: model,
+        wireModelId: nativeRow.id,
+        runtime: agentRuntime,
+      });
+      expect(preparedModelProfile.modelProfile.resolved).toMatchObject({
+        profileId: "openclaw/meta-muse-spark-1-3",
+        selection: { source: "model" },
+        common: { behavior: { chat: { defaults: { reasoning: { level: "high" } } } } },
+      });
+      const cases: Array<{
+        name: string;
+        row?: Partial<ModelCatalogEntry>;
+        cfg?: OpenClawConfig;
+        level?: ThinkLevel;
+        requested: ThinkLevel;
+        effective: ThinkLevel;
+        accepted?: true;
+      }> = [
+        { name: "sparse native inventory", requested: "high", effective: "high", accepted: true },
+        {
+          name: "reasoning disabled",
+          row: { reasoning: false },
+          requested: "off",
+          effective: "off",
+        },
+        {
+          name: "High unavailable",
+          row: { reasoning: true, thinkingLevelMap: { high: null } },
+          requested: "medium",
+          effective: "medium",
+        },
+        {
+          name: "High missing from the declared efforts",
+          row: { compat: { supportedReasoningEfforts: ["medium"] } },
+          requested: "high",
+          effective: "high",
+        },
+        {
+          name: "row-owned default",
+          row: { compat: { defaultThinkingLevel: "low", thinkingLevels: ["off", "low", "high"] } },
+          requested: "low",
+          effective: "low",
+        },
+        { name: "explicit Off", level: "off", requested: "off", effective: "off" },
+        { name: "explicit Adaptive", level: "adaptive", requested: "adaptive", effective: "high" },
+        {
+          name: "operator thinking=false",
+          cfg: config({ models: modelThinking(`${provider}/${model}`, false) }),
+          requested: "off",
+          effective: "off",
+        },
+      ];
+      for (const testCase of cases) {
+        const input = {
+          cfg: testCase.cfg ?? cfg,
+          provider,
+          model,
+          agentRuntime,
+          catalog: [{ ...nativeRow, ...testCase.row }],
+          level: testCase.level,
+          providerPolicySource: registry,
+        };
+        const expected = {
+          requestedLevel: testCase.requested,
+          level: testCase.effective,
+          supported: testCase.level !== "adaptive",
+        };
+        expect(resolveThinkingSelection(input), testCase.name).toEqual(expected);
+        expect(resolveThinkingSelection({ ...input, preparedModelProfile }), testCase.name).toEqual(
+          {
+            ...expected,
+            ...(testCase.accepted ? { requestedProfileDefault: true } : {}),
+          },
+        );
+      }
+      for (const route of [
+        { provider, modelId: "muse-spark-1.3-contributor", runtime: agentRuntime },
+        { provider, modelId: "muse-spark-1.2", runtime: agentRuntime },
+        { provider, modelId: model, runtime: "openclaw" },
+        { provider: "other", modelId: model, runtime: agentRuntime },
+      ]) {
+        const profile = prepareCandidateModelProfile({ ...route, wireModelId: route.modelId });
+        expect(profile.modelProfile.resolved.profileId, JSON.stringify(route)).toBe(
+          "openclaw/base",
+        );
+      }
+    } finally {
+      await disposePluginRegistryInstances(registry);
+    }
+  });
 });
