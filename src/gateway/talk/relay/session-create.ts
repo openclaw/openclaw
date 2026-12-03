@@ -204,7 +204,7 @@ export function createTalkRealtimeRelaySession(
     (signal) => transcriptReadiness.wait(signal),
   );
   const runControl = createTalkRealtimeRunControlOwner({
-    controlSource: params.controlSource === "none" ? undefined : params.controlSource,
+    controlSource: params.controlSource,
     supportsToolCalls: params.capabilities?.supportsToolCalls,
     hasActiveRun: () => {
       const relay = getActiveRelay();

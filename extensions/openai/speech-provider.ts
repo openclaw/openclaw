@@ -21,8 +21,6 @@ import {
 
 const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1";
 
-type OpenAiTtsVoice = (typeof OPENAI_TTS_VOICES)[number];
-
 function normalizeOpenAITtsBaseUrl(baseUrl?: string): string {
   const trimmed = baseUrl?.trim();
   if (!trimmed) {
@@ -38,18 +36,18 @@ function isCustomOpenAITtsBaseUrl(baseUrl?: string): boolean {
   );
 }
 
-function isValidOpenAIModel(model: string, baseUrl?: string): boolean {
-  if (isCustomOpenAITtsBaseUrl(baseUrl)) {
-    return true;
-  }
-  return OPENAI_TTS_MODELS.some((candidate) => candidate === model);
-}
-
-function isValidOpenAIVoice(voice: string, baseUrl?: string): voice is OpenAiTtsVoice {
-  if (isCustomOpenAITtsBaseUrl(baseUrl)) {
-    return true;
-  }
-  return OPENAI_TTS_VOICES.some((candidate) => candidate === voice);
+// Directive routing only: an unscoped token goes to OpenAI when OpenAI is named, the
+// endpoint is custom or the id is a known example. Synthesis sends any configured id.
+function claimsOpenAIDirectiveValue(
+  value: string,
+  examples: readonly string[],
+  ctx: { selectedProvider?: string; providerConfig?: Record<string, unknown> },
+): boolean {
+  return (
+    ctx.selectedProvider === "openai" ||
+    isCustomOpenAITtsBaseUrl(normalizeOptionalString(ctx.providerConfig?.baseUrl)) ||
+    examples.includes(value)
+  );
 }
 
 const OPENAI_SPEECH_RESPONSE_FORMATS = ["mp3", "opus", "wav"] as const;
@@ -136,7 +134,7 @@ const parseDirectiveToken = createSpeechDirectiveParser({
     ["voice", "openai_voice", "openaivoice"],
     {
       parse: (ctx) =>
-        isValidOpenAIVoice(ctx.value, normalizeOptionalString(ctx.providerConfig?.baseUrl))
+        claimsOpenAIDirectiveValue(ctx.value, OPENAI_TTS_VOICES, ctx)
           ? { handled: true, overrides: { voice: ctx.value } }
           : { handled: true, warnings: [`invalid OpenAI voice "${ctx.value}"`] },
     },
@@ -146,7 +144,7 @@ const parseDirectiveToken = createSpeechDirectiveParser({
     ["model", "openai_model", "openaimodel"],
     {
       parse: (ctx) =>
-        isValidOpenAIModel(ctx.value, normalizeOptionalString(ctx.providerConfig?.baseUrl))
+        claimsOpenAIDirectiveValue(ctx.value, OPENAI_TTS_MODELS, ctx)
           ? { handled: true, overrides: { model: ctx.value } }
           : { handled: false },
     },
@@ -201,13 +199,6 @@ async function requestOpenAISpeech(
       : model.includes("gpt-4o-mini-tts")
         ? nextInstructions
         : undefined;
-
-  if (!isValidOpenAIModel(model, config.baseUrl)) {
-    throw new Error(`Invalid model: ${model}`);
-  }
-  if (!isValidOpenAIVoice(voice, config.baseUrl)) {
-    throw new Error(`Invalid voice: ${voice}`);
-  }
   const { assertOkOrThrowProviderError, resolveProviderRequestHeaders } =
     await import("openclaw/plugin-sdk/provider-http");
   const proxyCaptureSdk = await import("openclaw/plugin-sdk/proxy-capture");

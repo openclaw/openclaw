@@ -429,7 +429,7 @@ export function createSlackCommandHandler(params: {
 
       const sender = await ctx.resolveUserName(command.user_id, eventScope);
       const senderName = sender?.name ?? command.user_name ?? command.user_id;
-      const slashIngress = await resolveSlackCommandIngress({
+      const slashIngressParams: Parameters<typeof resolveSlackCommandIngress>[0] = {
         ctx,
         teamId: eventScope?.teamId ?? ctx.teamId,
         senderId: command.user_id,
@@ -444,17 +444,17 @@ export function createSlackCommandHandler(params: {
         hasControlCommand: false,
         eventKind: "slash-command",
         modeWhenAccessGroupsOff: "configured",
-      });
-      const senderGate = slashIngress.senderAccess.gate;
-      if (isRoomish && senderGate?.allowed === false) {
+      };
+      // The sender gate runs before route planning, which reads session state (and Slack) for
+      // threads; the turn itself starts under the decision bound to it below.
+      const slashGate = await resolveSlackCommandIngress(slashIngressParams);
+      if (isRoomish && slashGate.senderAccess.gate?.allowed === false) {
         await respondEphemeral("You are not authorized to use this command here.");
         return false;
       }
-
       // DMs: allow chatting in dmPolicy=open, but keep privileged command gating intact by setting
       // CommandAuthorized based on allowlists/access-groups (downstream decides which commands need it).
-      const commandAuthorized = slashIngress.commandAccess.authorized;
-      if (isRoomish && ctx.useAccessGroups && !commandAuthorized) {
+      if (isRoomish && ctx.useAccessGroups && !slashGate.commandAccess.authorized) {
         await respondEphemeral("You are not authorized to use this command.");
         return false;
       }
@@ -465,25 +465,20 @@ export function createSlackCommandHandler(params: {
         id: isDirectMessage ? command.user_id : command.channel_id,
       });
       const routingTeamId = (eventScope?.teamId ?? ctx.teamId) || undefined;
-      let resolvedSlashRoute: ResolvedAgentRoute | undefined;
       const sessionTarget: {
         isCurrent?: Awaited<
           ReturnType<typeof resolveSlackSessionEventRoutingContext>
         >["isCurrentSession"];
         source?: Awaited<ReturnType<typeof captureSlackSessionTargetGuard>>["source"];
       } = {};
-      const resolveSlashRoute = async () => {
-        if (resolvedSlashRoute) {
-          return resolvedSlashRoute;
-        }
+      const resolveSlashRoute = async (): Promise<ResolvedAgentRoute> => {
         if (p.threadTs) {
           if (p.sessionTarget) {
-            resolvedSlashRoute = p.sessionTarget.route;
             const current = await captureSlackSessionTargetGuard(ctx, p.sessionTarget);
             sessionTarget.isCurrent = current.isCurrent;
             sessionTarget.source = current.source;
             releaseSessionTarget = current.release;
-            return resolvedSlashRoute;
+            return p.sessionTarget.route;
           }
           const routing = await resolveSlackSessionEventRoutingContext({
             intent: "stop",
@@ -500,14 +495,13 @@ export function createSlackCommandHandler(params: {
             channelConfig,
             eventScope,
           });
-          resolvedSlashRoute = routing.route;
           sessionTarget.isCurrent = routing.isCurrentSession;
           sessionTarget.source = routing.sessionSource;
           releaseSessionTarget = routing.release;
-          return resolvedSlashRoute;
+          return routing.route;
         }
         const { resolveAgentRoute } = await loadSlashDispatchRuntime();
-        resolvedSlashRoute = resolveAgentRoute({
+        return resolveAgentRoute({
           cfg,
           channel: "slack",
           accountId: account.accountId,
@@ -517,8 +511,37 @@ export function createSlackCommandHandler(params: {
             id: routeTarget.peerId,
           },
         });
-        return resolvedSlashRoute;
       };
+
+      const route = await resolveSlashRoute();
+      const slashUserTarget = resolveSlackDeferredActionTarget({
+        eventScope,
+        kind: "user",
+        id: command.user_id,
+      });
+      const { sessionKey, commandTargetSessionKey } = resolveNativeCommandSessionTargets({
+        agentId: route.agentId,
+        sessionPrefix: slashCommand.sessionPrefix,
+        userId: slashUserTarget.peerId,
+        targetSessionKey: route.sessionKey,
+        sessionKeyCase: "lowercase",
+      });
+      const messageId = p.eventTs ?? command.trigger_id;
+      // As in message-handler/prepare.ts: the turn uses only this decision, bound to it.
+      const slashIngress = await resolveSlackCommandIngress({
+        ...slashIngressParams,
+        contextBinding: {
+          agentId: route.agentId,
+          sessionKey,
+          messageId,
+          inboundEventKind: "user_request",
+        },
+      });
+      const commandAuthorized = slashIngress.commandAccess.authorized;
+      if (slashIngress.ingress.admission !== "dispatch") {
+        await respondEphemeral("You are not authorized to use this command.");
+        return false;
+      }
 
       if (commandDefinition) {
         const menuNeedsModelContext =
@@ -527,9 +550,7 @@ export function createSlackCommandHandler(params: {
             (arg) => typeof arg.choices === "function" && commandArgs?.values?.[arg.name] == null,
           );
         const menuRoute =
-          menuNeedsModelContext || commandDefinition.key === "verbose"
-            ? await resolveSlashRoute()
-            : undefined;
+          menuNeedsModelContext || commandDefinition.key === "verbose" ? route : undefined;
         const menuModelContext =
           menuNeedsModelContext && menuRoute
             ? await resolveSlackCommandMenuModelContext({
@@ -555,7 +576,6 @@ export function createSlackCommandHandler(params: {
           catalog: menuModelCatalog,
         });
         if (menu) {
-          const route = menuRoute ?? (await resolveSlashRoute());
           const commandLabel = commandDefinition.nativeName ?? commandDefinition.key;
           const title = formatCommandArgMenuTitle({ command: commandDefinition, menu });
           const blocks = buildSlackCommandArgMenuBlocks({
@@ -597,17 +617,14 @@ export function createSlackCommandHandler(params: {
       const channelName = channelInfo?.name;
       const roomLabel = channelName ? `#${channelName}` : `#${command.channel_id}`;
       const {
+        buildChannelInboundEventContext,
         deliverSlackSlashReplies,
         dispatchChannelInboundTurn,
-        finalizeInboundContext,
         isChannelPartialDeliveryError,
         resolveChunkMode,
-        resolveConversationLabel,
         resolveMarkdownTableMode,
         sanitizeSlackMonitorReplyPayload,
       } = await loadSlashDispatchRuntime();
-
-      const route = await resolveSlashRoute();
 
       const { channelMetadata, groupSystemPrompt } = resolveSlackRoomContextHints({
         isRoomish,
@@ -615,18 +632,6 @@ export function createSlackCommandHandler(params: {
         channelConfig,
       });
 
-      const slashUserTarget = resolveSlackDeferredActionTarget({
-        eventScope,
-        kind: "user",
-        id: command.user_id,
-      });
-      const { sessionKey, commandTargetSessionKey } = resolveNativeCommandSessionTargets({
-        agentId: route.agentId,
-        sessionPrefix: slashCommand.sessionPrefix,
-        userId: slashUserTarget.peerId,
-        targetSessionKey: route.sessionKey,
-        sessionKeyCase: "lowercase",
-      });
       const slashReplyTarget = resolveSlackDeferredActionTarget({
         eventScope,
         kind: !slashCommand.ephemeral && isRoomish ? "channel" : "user",
@@ -637,47 +642,48 @@ export function createSlackCommandHandler(params: {
         : isRoom
           ? `slack:channel:${routeTarget.peerId}`
           : `slack:group:${routeTarget.peerId}`;
-      const ctxPayload = finalizeInboundContext({
-        Body: prompt,
-        BodyForAgent: prompt,
-        RawBody: prompt,
-        CommandBody: prompt,
-        CommandArgs: commandArgs,
-        From: from,
-        To: `slash:${slashUserTarget.peerId}`,
-        ChatType: chatType,
-        ConversationLabel:
-          resolveConversationLabel({
-            ChatType: chatType,
-            SenderName: senderName,
-            GroupSubject: isRoomish ? roomLabel : undefined,
-            From: from,
-          }) ?? (isDirectMessage ? senderName : roomLabel),
-        GroupSubject: isRoomish ? roomLabel : undefined,
-        GroupSpace: routingTeamId,
-        GroupSystemPrompt: groupSystemPrompt,
-        ChannelPromptContext: channelMetadata ? [channelMetadata] : undefined,
-        SenderName: senderName,
-        SenderId: command.user_id,
-        Provider: "slack" as const,
-        Surface: "slack" as const,
-        WasMentioned: true,
-        MessageSid: p.eventTs ?? command.trigger_id,
-        MessageThreadId: p.threadTs,
-        Timestamp: Date.now(),
-        SessionKey: sessionKey,
-        CommandTargetSessionKey: commandTargetSessionKey,
-        AccountId: route.accountId,
-        CommandSource: "native" as const,
-        CommandAuthorized: commandAuthorized,
-        OriginatingChannel: "slack" as const,
-        OriginatingTo: p.threadTs
-          ? resolveSlackDeferredActionTarget({
-              eventScope,
-              kind: "channel",
-              id: command.channel_id,
-            }).target
-          : slashReplyTarget,
+      const ctxPayload = (ctx.buildContext ?? buildChannelInboundEventContext)({
+        channelIngress: slashIngress,
+        channel: "slack",
+        accountId: route.accountId,
+        messageId,
+        timestamp: Date.now(),
+        from,
+        sender: { id: command.user_id, name: senderName },
+        // Finalization derives the label from the sender (DM) or the room subject.
+        conversation: {
+          kind: chatType,
+          id: command.channel_id,
+          spaceId: routingTeamId,
+          threadId: p.threadTs,
+        },
+        route: {
+          agentId: route.agentId,
+          accountId: route.accountId,
+          routeSessionKey: commandTargetSessionKey,
+          dispatchSessionKey: sessionKey,
+        },
+        reply: {
+          to: `slash:${slashUserTarget.peerId}`,
+          originatingTo: p.threadTs
+            ? resolveSlackDeferredActionTarget({
+                eventScope,
+                kind: "channel",
+                id: command.channel_id,
+              }).target
+            : slashReplyTarget,
+        },
+        message: { body: prompt, bodyForAgent: prompt, rawBody: prompt, commandBody: prompt },
+        access: { commands: { authorized: commandAuthorized } },
+        extra: {
+          CommandArgs: commandArgs,
+          GroupSubject: isRoomish ? roomLabel : undefined,
+          GroupSystemPrompt: groupSystemPrompt,
+          ChannelPromptContext: channelMetadata ? [channelMetadata] : undefined,
+          WasMentioned: true,
+          CommandTargetSessionKey: commandTargetSessionKey,
+          CommandSource: "native" as const,
+        },
       });
 
       const messageSentHookTarget = ctxPayload.OriginatingTo ?? ctxPayload.To ?? slashReplyTarget;

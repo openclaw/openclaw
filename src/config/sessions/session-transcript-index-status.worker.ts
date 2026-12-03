@@ -314,7 +314,9 @@ export function maintainSessionTranscriptIndexStatus(
             .limit(1),
         ) !== undefined);
   // Rebuild known work after enumeration without waiting for sibling writers to become quiet.
-  const traversalComplete = reachedTraversalEnd || (state.complete !== 0 && !hasUnknown);
+  const traversalComplete =
+    siblingWriteRevision !== undefined &&
+    (reachedTraversalEnd || (state.complete !== 0 && !hasUnknown));
   // Resume fair traversal when local churn outgrows queue classification. Sibling commits
   // restart only after reaching the end, so neither source of writes can starve late keys.
   if (
@@ -354,8 +356,12 @@ export function maintainSessionTranscriptIndexStatus(
       ).rows.map((row) => row.session_id);
   return {
     sessionIds,
+    // A retained pending row can outlive a sibling repair until traversal reaches it.
+    ...(readinessOnly && !traversalComplete && pending.some((row) => row.state === 1)
+      ? { foundPendingInBatch: true }
+      : {}),
     hasMore: siblingWriteRevision === undefined || !state.complete || hasUnknown,
-    traversalComplete: siblingWriteRevision !== undefined && traversalComplete,
+    traversalComplete,
     traversal: {
       schemaVersion: schema.schemaVersion,
       completedTraversals: state.completed_traversals,

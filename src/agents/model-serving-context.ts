@@ -30,6 +30,16 @@ export function readModelServingContextWindow(
     : undefined;
 }
 
+/** Authored limits can narrow, but not widen, the observed capacity on this route. */
+export function effectiveModelServingContextWindow(
+  model: ModelWithServingContextLimit & { contextTokens?: number; contextWindow?: number },
+): number | undefined {
+  const serving = readModelServingContextWindow(model);
+  return serving === undefined
+    ? undefined
+    : Math.min(serving, model.contextTokens ?? Infinity, model.contextWindow ?? Infinity);
+}
+
 /** Project only accepted same-route evidence after authored catalog merging has finished. */
 export function applyModelServingContextLimit(
   model: Model,

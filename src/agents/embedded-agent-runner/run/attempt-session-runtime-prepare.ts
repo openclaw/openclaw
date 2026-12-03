@@ -399,6 +399,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           historyBoundaryCount: sessionManager.getBoundaryCount(),
           tools,
           admitNewTools: !toolBase.fixedListing,
+          sessionId: attempt.sessionId,
         });
         if (sessionPromptState.pendingToolSurface !== pending) {
           declarePromptToolPin(attempt);

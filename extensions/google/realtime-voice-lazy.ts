@@ -12,7 +12,11 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveGoogleEnvApiKey } from "./gemini-auth.js";
-import { GOOGLE_REALTIME_VOICE_METADATA } from "./realtime-voice-metadata.js";
+import {
+  GOOGLE_REALTIME_VOICE_METADATA,
+  isGoogleLiveTranslateModel,
+  withGoogleLiveCapabilities,
+} from "./realtime-voice-metadata.js";
 
 const loadGoogleRealtimeVoiceProvider = createLazyRuntimeSurface(
   () => import("./realtime-voice-provider.js"),
@@ -75,6 +79,14 @@ function createLazyGoogleRealtimeVoiceBridge(
     }
   };
   return {
+    get outputAudioMode() {
+      return (
+        lifecycle.bridge?.outputAudioMode ??
+        (isGoogleLiveTranslateModel(normalizeOptionalString(req.providerConfig.model) ?? "")
+          ? "continuous"
+          : "response")
+      );
+    },
     get supportsToolResultContinuation() {
       return lifecycle.bridge?.supportsToolResultContinuation ?? false;
     },
@@ -175,7 +187,7 @@ export function createLazyGoogleRealtimeVoiceProvider(): RealtimeVoiceProviderPl
       normalizeOptionalString(cfg?.models?.providers?.google?.apiKey) ??
       resolveGoogleEnvApiKey(),
     );
-  return {
+  return withGoogleLiveCapabilities({
     ...GOOGLE_REALTIME_VOICE_METADATA,
     // Retained for public synchronous SDK calls through 2026-12-31.
     resolveConfig,
@@ -190,5 +202,5 @@ export function createLazyGoogleRealtimeVoiceProvider(): RealtimeVoiceProviderPl
       }
       return await provider.createBrowserSession(req);
     },
-  };
+  });
 }
