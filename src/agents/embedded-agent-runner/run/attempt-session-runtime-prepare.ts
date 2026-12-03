@@ -17,7 +17,6 @@ import {
   sessionManagerReadToolResultProjectionEntries,
   sessionManagerReadTranscriptBranch,
 } from "../../sessions/session-manager-view-types.js";
-import { resolveToolSearchConfig } from "../../tool-search-config.js";
 import {
   readToolUsageRankingSnapshot,
   type ToolUsageRankingSnapshot,
@@ -123,6 +122,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     localModelLeanEnabled,
     replaySafetyOptions,
     toolSearchCatalogRef,
+    toolSearchConfig,
+    toolSearchProfileDefaults,
     toolSearchRuntimeConfig,
   } = toolBase;
   const sessionPreparation = {
@@ -173,7 +174,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   const toolSurface = codeModeControlsEnabledForRun
     ? "code-mode"
     : toolBase.toolSearchControlsEnabledForRun
-      ? resolveToolSearchConfig(toolSearchRuntimeConfig).mode
+      ? toolSearchConfig.mode
       : "direct";
   // A move ends the default-workspace series, retiring its guidance and tool pin.
   const offersProjectMove = effectiveTools.some((tool) => tool.name === "session_project");
@@ -446,6 +447,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               sandboxSessionKey,
               sessionAgentId,
               toolSearchCatalogRef,
+              toolSearchConfig,
+              toolSearchProfileDefaults,
               toolSearchRuntimeConfig,
               uncompactedEffectiveTools,
               getToolAbortSignal: () => toolBase.toolAbortSignal,
