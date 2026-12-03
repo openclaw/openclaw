@@ -5,6 +5,7 @@ import {
 import type { Context } from "../../llm/types.js";
 import { renderDocumentTruncationNotice } from "../../media/document-extraction-metadata.js";
 import type { PdfExtractedContent } from "../../media/pdf-extract.js";
+import { wrapExternalContent } from "../../security/external-content.js";
 
 export function resolvePdfInputs(record: Record<string, unknown>): string[] {
   const pdfInputs = normalizeUniqueTrimmedStringList([
@@ -76,6 +77,8 @@ export function buildPdfExtractionContext(
   extractions: PdfExtractedContent[],
   explicitSelectionLimit?: number,
   model?: { api?: string },
+  /** Text from a downloaded PDF is web content; a local PDF is the owner's own file. */
+  downloaded = false,
 ): { context: Context; truncationNotices: string[] } {
   const content: Array<
     { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
@@ -89,7 +92,11 @@ export function buildPdfExtractionContext(
     }
     if (extraction.text.trim() || notice) {
       const label = extractions.length > 1 ? `[PDF ${i + 1} text]\n` : "[PDF text]\n";
-      const text = extraction.text.trim() ? extraction.text : undefined;
+      const text = !extraction.text.trim()
+        ? undefined
+        : downloaded
+          ? wrapExternalContent(extraction.text, { source: "web_fetch", includeWarning: false })
+          : extraction.text;
       content.push({
         type: "text",
         text: label + [notice, text].filter(Boolean).join("\n"),

@@ -510,6 +510,7 @@ export function createPdfTool(options?: {
             effectiveExtractions,
             explicitSelectionLimit,
             model,
+            loadedRemotePdf,
           );
           // A run cancelled mid-dispatch must not buy another provider call.
           assertModelCurrent();
