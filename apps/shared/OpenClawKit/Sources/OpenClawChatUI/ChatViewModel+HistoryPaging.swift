@@ -68,12 +68,16 @@ extension OpenClawChatViewModel {
             guard !Task.isCancelled, self.ownsOlderHistoryBoundary(cursor, session: session) else { return .stopped }
             // Recheck overlap after each suspension; a refresh can load the same rows.
             var unique = self.unloadedOlderHistory(older)
+            // While the reader's finger or fling holds the page back, only the cheap ownership check
+            // runs each tick. Overlap is rechecked once, when the scroll stops.
+            var waited = false
             while !unique.isEmpty, self.olderHistoryCanPublish?() == false {
+                waited = true
                 try await Task.sleep(for: .milliseconds(33))
                 guard !Task.isCancelled, self.ownsOlderHistoryBoundary(cursor, session: session)
                 else { return .stopped }
-                unique = self.unloadedOlderHistory(older)
             }
+            if waited { unique = self.unloadedOlderHistory(older) }
             self.historyOlderCursor = next
             let prepended = self.prependOlderHistory(unique)
             await self.confirmOutboxCommandsNow(

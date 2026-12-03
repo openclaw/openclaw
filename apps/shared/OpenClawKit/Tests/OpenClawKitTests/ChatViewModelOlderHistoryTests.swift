@@ -193,6 +193,36 @@ struct ChatViewModelOlderHistoryTests {
     }
 
     @Test @MainActor
+    func `rows loaded while an older page waits are not prepended twice`() async {
+        let (_, model) = self.fixture(
+            newest: [
+                historyPage([historyRow("two", id: "m2", seq: 2)], olderCursor: "page-1"),
+                historyPage(
+                    [historyRow("one", id: "m1", seq: 1), historyRow("two", id: "m2", seq: 2)],
+                    olderCursor: "page-1"),
+            ],
+            older: ["page-1": historyPage([historyRow("one", id: "m1", seq: 1)], hasMore: false)])
+        defer { model.detachTransport() }
+        #expect(await model.refreshHistoryAfterRun().applied)
+        let gate = PublishGate()
+        model.olderHistoryCanPublish = {
+            gate.checks += 1
+            return gate.open
+        }
+        let load = Task { await model.loadOlderHistory() }
+        while gate.checks < 2 {
+            await Task.yield()
+        }
+
+        // A refresh brings the same row in while the reader still scrolls.
+        #expect(await model.refreshHistoryAfterRun().applied)
+        gate.open = true
+        _ = await load.value
+
+        #expect(Self.texts(model) == ["one", "two"])
+    }
+
+    @Test @MainActor
     func `session switch while an older page waits to publish drops it`() async {
         let (_, model) = self.fixture(
             newest: [historyPage([historyRow("two", id: "m2", seq: 2)], olderCursor: "page-1")],

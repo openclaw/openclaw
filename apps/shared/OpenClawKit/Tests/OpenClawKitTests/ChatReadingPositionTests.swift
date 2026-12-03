@@ -179,6 +179,25 @@ struct ChatReadingPositionTests {
         #expect(abs(viewportY - 182) <= 4)
     }
 
+    @Test func `a page that lands with no captured rows still moves by the growth`() {
+        var policy = ChatReadingPolicy()
+        policy.setMode(nil)
+        // Nothing was laid out to capture before the insert.
+        policy.olderPageWillPrepend(Self.geometry(offset: 1173, content: 9000), rows: [])
+        #expect(policy.prepend != nil)
+        #expect(Self.layout(&policy, Self.geometry(offset: 427, content: 13196)) ==
+            ChatReadingWrite(y: 5369, reason: .prepend))
+        // Later growth above is added on top; there is no row to seek.
+        #expect(Self.layout(&policy, Self.geometry(offset: 5369, content: 13396)) ==
+            ChatReadingWrite(y: 5569, reason: .prepend))
+        #expect(policy.takePrependSeek() == nil)
+        for _ in 0..<ChatReadingPolicy.prependSettlePasses {
+            #expect(Self.layout(&policy, Self.geometry(offset: 5569, content: 13396)) == nil)
+        }
+        #expect(policy.takePrependSeek() == nil)
+        #expect(policy.prepend == nil)
+    }
+
     @Test func `a large prepend estimates an unmounted row, seeks it by id and then fine corrects`() {
         var policy = ChatReadingPolicy()
         policy.setMode(nil)

@@ -523,8 +523,8 @@ struct ChatReadingPolicy {
         }
 
         var write: ChatReadingWrite?
-        if let stableFrames = prepend.passesSinceLanding, let anchor {
-            if let held = mounted?.1 {
+        if let stableFrames = prepend.passesSinceLanding {
+            if let anchor, let held = mounted?.1 {
                 let target = anchor.target(for: held)
                 prepend.pendingSeek = nil
                 prepend.soughtVirtualizedAnchor = false
@@ -562,7 +562,7 @@ struct ChatReadingPolicy {
                     write = Self.write(estimate, .prepend, from: geometry)
                     prepend.passesSinceLanding = 0
                     if prepend.seekFromY != nil { prepend.seekFromY = estimate }
-                } else if !prepend.soughtVirtualizedAnchor {
+                } else if let anchor, !prepend.soughtVirtualizedAnchor {
                     // At the estimate and still not laid out: ask List for the row once.
                     prepend.passesSinceLanding = 0
                     prepend.soughtVirtualizedAnchor = true
@@ -578,8 +578,8 @@ struct ChatReadingPolicy {
             }
         }
         if observedFrame, prepend.passesSinceLanding != nil { prepend.shownFrames += 1 }
+        // With nothing captured, the growth estimate alone places the reader; it settles the same way.
         let settled = (prepend.passesSinceLanding ?? 0) >= Self.prependSettlePasses ||
-            (anchor == nil && prepend.passesSinceLanding != nil) ||
             (prepend.passesSinceLanding == nil && prepend.passes >= Self.prependPassLimit)
         self.prepend = settled ? nil : prepend
         // The rows that held the position may be gone; hold the new top row from the next pass.
