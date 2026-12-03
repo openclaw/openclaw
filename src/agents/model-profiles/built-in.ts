@@ -1,0 +1,129 @@
+import { parseAgentProfileV2Yaml } from "agentprofiles";
+import { prepareOpenClawModelProfiles, toolSearchDefaultsSchema } from "../model-profile.js";
+import type { ProviderModelProfilePolicy, PreparedModelProfile } from "../model-profile.types.js";
+import {
+  GPT5_PROMPT_CLASS,
+  resolveModelProfileClasses,
+} from "../model-selection-profile-classes.js";
+import { ANTHROPIC_HAIKU_55_MODEL_PROFILE } from "./anthropic-haiku-5-5.generated.js";
+import { ANTHROPIC_OPUS_55_MODEL_PROFILE } from "./anthropic-opus-5-5.generated.js";
+import { ANTHROPIC_SONNET_55_MODEL_PROFILE } from "./anthropic-sonnet-5-5.generated.js";
+import { BASE_MODEL_PROFILE_YAML } from "./base.generated.js";
+import { GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE } from "./google-gemini-3-5-flash.generated.js";
+import { GPT5_MODEL_PROFILE } from "./gpt-5.generated.js";
+import { OPENAI_GPT5_MODEL_PROFILE } from "./openai-gpt-5.generated.js";
+import { ZAI_GLM_53_MODEL_PROFILE } from "./zai-glm-5-3.generated.js";
+
+const BASE_PROFILE_ID = "openclaw/base";
+
+const profiles = [
+  parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML),
+  GPT5_MODEL_PROFILE,
+  OPENAI_GPT5_MODEL_PROFILE,
+  GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE,
+  ANTHROPIC_OPUS_55_MODEL_PROFILE,
+  ANTHROPIC_SONNET_55_MODEL_PROFILE,
+  ANTHROPIC_HAIKU_55_MODEL_PROFILE,
+  ZAI_GLM_53_MODEL_PROFILE,
+];
+const profilesWithReasoningDefault = profiles.filter(
+  (profile) => profile.spec.common?.behavior?.chat?.defaults?.reasoning?.level !== undefined,
+);
+
+/** Avoid loading provider policy where the built-in pack has no reasoning default for status. */
+export function hasBuiltInReasoningDefault(provider: string): boolean {
+  return profilesWithReasoningDefault.some(
+    (profile) =>
+      !profile.appliesTo?.providers?.length || profile.appliesTo.providers.includes(provider),
+  );
+}
+
+const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
+  {
+    schemaVersion: 2,
+    profiles,
+    bindings: [
+      { selector: { classId: GPT5_PROMPT_CLASS }, profileId: "openclaw/gpt-5" },
+      { selector: { classId: "openclaw:openai-gpt-5" }, profileId: "openclaw/openai-gpt-5" },
+      {
+        selector: { canonicalModelId: "gemini-3.5-flash" },
+        profileId: "openclaw/google-gemini-3-5-flash",
+      },
+      {
+        selector: { classId: "openclaw:anthropic-opus-5-5" },
+        profileId: "openclaw/anthropic-opus-5-5",
+      },
+      {
+        selector: { classId: "openclaw:anthropic-sonnet-5-5" },
+        profileId: "openclaw/anthropic-sonnet-5-5",
+      },
+      {
+        selector: { classId: "openclaw:anthropic-haiku-5-5" },
+        profileId: "openclaw/anthropic-haiku-5-5",
+      },
+      { selector: { canonicalModelId: "glm-5.3" }, profileId: "openclaw/zai-glm-5-3" },
+    ],
+  },
+  {
+    fallbackProfileId: BASE_PROFILE_ID,
+    baseProfileIds: [BASE_PROFILE_ID],
+    packIdentities: {
+      [BASE_PROFILE_ID]: "openclaw/built-in",
+      "openclaw/gpt-5": "openclaw/built-in",
+      "openclaw/openai-gpt-5": "openclaw/built-in",
+      "openclaw/google-gemini-3-5-flash": "openclaw/built-in",
+      "openclaw/anthropic-opus-5-5": "openclaw/built-in",
+      "openclaw/anthropic-sonnet-5-5": "openclaw/built-in",
+      "openclaw/anthropic-haiku-5-5": "openclaw/built-in",
+      "openclaw/zai-glm-5-3": "openclaw/built-in",
+    },
+  },
+);
+
+type BuiltInContext = Parameters<typeof resolvePreparedBuiltInProfile>[0] & {
+  catalogCanonicalModelId?: string;
+};
+type BuiltInSelection = Parameters<typeof resolvePreparedBuiltInProfile>[1];
+export function resolveBuiltInModelProfile(
+  context: BuiltInContext & { runtime: "embedded" },
+  selection?: BuiltInSelection,
+  policy?: ProviderModelProfilePolicy,
+): PreparedModelProfile & Required<Pick<PreparedModelProfile, "toolSearch">>;
+export function resolveBuiltInModelProfile(
+  context: BuiltInContext,
+  selection?: BuiltInSelection,
+  policy?: ProviderModelProfilePolicy,
+): PreparedModelProfile;
+export function resolveBuiltInModelProfile(
+  context: BuiltInContext,
+  selection?: BuiltInSelection,
+  policy?: ProviderModelProfilePolicy,
+): PreparedModelProfile {
+  const { catalogCanonicalModelId, ...route } = context;
+  const shared = {
+    ...route,
+    classes: resolveModelProfileClasses(route.canonicalModelId, route.classes),
+  };
+  const classes = policy?.resolveModelProfileClasses?.({
+    provider: context.providerId ?? "",
+    modelId: context.canonicalModelId ?? "",
+    ...(catalogCanonicalModelId !== undefined ? { catalogCanonicalModelId } : {}),
+    runtime: context.runtime,
+    task: "chat",
+    classes: shared.classes ?? [],
+  });
+  return resolvePreparedBuiltInProfile(
+    classes === undefined ? shared : { ...shared, classes },
+    selection,
+  );
+}
+
+const builtInBase = resolveBuiltInModelProfile({ runtime: "embedded", task: "chat" });
+
+/** Embedded tool presentation can use these defaults even when inference is native-owned. */
+export const BASE_TOOL_SEARCH_PROFILE = builtInBase.toolSearch;
+
+/** Shared defaults for callers that resolve Tool Search without a selected model. */
+export const BASE_TOOL_SEARCH_DEFAULTS = Object.freeze(
+  toolSearchDefaultsSchema.parse(builtInBase.toolSearch.defaults),
+);

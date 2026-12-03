@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
+import type { ThinkLevel } from "../auto-reply/thinking.shared.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { resolveDirectBundledProviderPolicySurface } from "../plugins/provider-policy-surface.js";
+import { resolveInitialThinkLevel } from "./embedded-agent-runner/run/runtime-resolution.js";
 import { configFor, modelDefinition } from "./model-auth.fixtures.test-support.js";
-import { resolveThinkingDefault } from "./model-thinking-default.js";
+import type { ModelCatalogEntry } from "./model-catalog.types.js";
+import { prepareCandidateModelProfile } from "./model-profile-selection.js";
+import { resolveThinkingDefault, resolveThinkingSelection } from "./model-thinking-default.js";
 
 const metadataSnapshot = createPluginMetadataSnapshotFixture({ plugins: [] });
 type Agents = NonNullable<OpenClawConfig["agents"]>;
@@ -38,7 +42,7 @@ function policyResolver(provider: string, model: string, agentId?: string, agent
   return resolveFor(provider, model, {
     agentId,
     agentRuntime,
-    catalog: [{ provider, id: model, name: model, reasoning: true }],
+    catalog: [{ provider, id: model, reasoning: true }],
     providerPolicySource: { providers: [{ provider: { id: provider, resolveThinkingProfile } }] },
   });
 }
@@ -99,4 +103,264 @@ describe("resolveThinkingDefault", () => {
     });
     expect(resolveFor("google", "gemma-4-26b-a4b-it")(cfg)).toBe("off");
   });
+});
+
+describe("Gemini 3.5 Flash profile default", () => {
+  const modelId = "gemini-3.5-flash";
+  const studio = "https://generativelanguage.googleapis.com/v1beta";
+  const routes = [
+    { name: "official Interactions", api: "google-interactions", baseUrl: studio },
+    { name: "authored GenerateContent", api: "google-generative-ai", baseUrl: studio },
+    {
+      name: "authored proxy",
+      api: "google-generative-ai",
+      baseUrl: "https://proxy.example.test/v1beta",
+    },
+    {
+      name: "authored Vertex transport on logical Google",
+      api: "google-vertex",
+      baseUrl: "https://us-central1-aiplatform.googleapis.com",
+    },
+  ] as const;
+  const cases: Array<{
+    name: string;
+    row: Partial<ModelCatalogEntry>;
+    cfg?: OpenClawConfig;
+    level?: ThinkLevel;
+    reply: ThinkLevel;
+    standalone: ThinkLevel;
+    accepted?: true;
+  }> = [
+    ...routes.map(({ name, api, baseUrl }) => ({
+      name,
+      row: { api, baseUrl },
+      reply: "medium" as const,
+      standalone: "medium" as const,
+      accepted: true as const,
+    })),
+    {
+      name: "reasoning disabled in catalog",
+      row: { reasoning: false },
+      reply: "off",
+      standalone: "off",
+    },
+    {
+      name: "reasoning unreported in catalog",
+      row: { reasoning: undefined },
+      reply: "off",
+      standalone: "off",
+    },
+    {
+      name: "Medium unavailable on the wire row",
+      row: { thinkingLevelMap: { medium: null } },
+      reply: "adaptive",
+      standalone: "medium",
+    },
+    {
+      name: "authored catalog ladder and default",
+      row: { compat: { defaultThinkingLevel: "low", thinkingLevels: ["off", "low", "high"] } },
+      reply: "low",
+      standalone: "medium",
+    },
+    {
+      name: "explicit Off",
+      row: {},
+      level: "off",
+      reply: "off",
+      standalone: "off",
+    },
+    {
+      name: "operator thinking=false",
+      row: {},
+      cfg: config({ models: modelThinking("google/gemini-3.5-flash", false) }),
+      reply: "off",
+      standalone: "off",
+    },
+  ];
+
+  it.each(cases)(
+    "preserves reply and standalone thinking for $name",
+    ({ row, cfg = {}, level, reply, standalone, accepted }) => {
+      const model: ModelCatalogEntry = {
+        provider: "google",
+        id: modelId,
+        name: "Gemini 3.5 Flash",
+        api: "google-interactions",
+        baseUrl: studio,
+        reasoning: true,
+        ...row,
+      };
+      const preparedModelProfile = prepareCandidateModelProfile({
+        provider: model.provider,
+        modelId,
+        wireModelId: model.id,
+        runtime: "openclaw",
+      });
+      expect(preparedModelProfile.modelProfile.resolved).toMatchObject({
+        profileId: "openclaw/google-gemini-3-5-flash",
+        selection: { source: "model" },
+        context: {
+          providerId: "google",
+          canonicalModelId: modelId,
+          wireModelId: model.id,
+          runtime: "embedded",
+        },
+      });
+
+      const input = {
+        cfg,
+        provider: model.provider,
+        model: modelId,
+        catalog: [model],
+        agentRuntime: "openclaw",
+        level,
+      };
+      const expected = { requestedLevel: reply, level: reply, supported: true };
+      expect(resolveThinkingSelection(input)).toEqual(expected);
+      expect(resolveThinkingSelection({ ...input, preparedModelProfile })).toEqual({
+        ...expected,
+        ...(accepted ? { requestedProfileDefault: true } : {}),
+      });
+
+      const attempt = {
+        config: cfg,
+        provider: model.provider,
+        modelId,
+        model,
+        agentRuntime: "openclaw",
+        requested: level,
+      };
+      expect(resolveInitialThinkLevel(attempt)).toBe(standalone);
+      expect(resolveInitialThinkLevel({ ...attempt, preparedModelProfile })).toBe(standalone);
+    },
+  );
+
+  it.each([
+    ["google", "gemini-3.5-flash-lite", "openclaw"],
+    ["google", "gemini-3.5-flash-preview-06-17", "openclaw"],
+    ["google", "gemini-flash-latest", "openclaw"],
+    ["google-vertex", modelId, "openclaw"],
+    ["google-gemini-cli", modelId, "cli"],
+    ["google", modelId, "codex"],
+  ] as const)("keeps %s/%s on %s outside the profile", (provider, id, runtime) => {
+    const profile = prepareCandidateModelProfile({
+      provider,
+      modelId: id,
+      wireModelId: id,
+      runtime,
+    });
+    expect(profile.modelProfile.resolved.profileId).toBe("openclaw/base");
+    expect(profile.modelProfile.resolved.context.wireModelId).toBe(id);
+  });
+});
+
+describe("GLM 5.3 profile default", () => {
+  const modelId = "glm-5.3";
+  const resolveThinkingProfile =
+    resolveDirectBundledProviderPolicySurface("zai")?.resolveThinkingProfile;
+  if (!resolveThinkingProfile) {
+    throw new Error("Missing Z.AI thinking policy");
+  }
+  const providerPolicySource = {
+    providers: [{ provider: { id: "zai", resolveThinkingProfile } }],
+  };
+  const cases: Array<{
+    name: string;
+    row?: Partial<ModelCatalogEntry>;
+    cfg?: OpenClawConfig;
+    level?: ThinkLevel;
+    wireModelId?: string;
+    expected: { requestedLevel: ThinkLevel; level: ThinkLevel; supported: boolean };
+    withoutProfile?: { requestedLevel: ThinkLevel; level: ThinkLevel; supported: boolean };
+    accepted?: true;
+  }> = [
+    {
+      name: "implicit max",
+      expected: { requestedLevel: "max", level: "max", supported: true },
+      accepted: true,
+    },
+    {
+      name: "explicit low",
+      level: "low",
+      expected: { requestedLevel: "low", level: "low", supported: true },
+    },
+    {
+      name: "explicit off still lowers to low",
+      level: "off",
+      expected: { requestedLevel: "off", level: "low", supported: false },
+    },
+    {
+      name: "configured thinking false",
+      cfg: config({ models: modelThinking("zai/glm-5.3", false) }),
+      expected: { requestedLevel: "off", level: "low", supported: false },
+    },
+    {
+      name: "reasoning disabled",
+      row: { reasoning: false },
+      expected: { requestedLevel: "off", level: "off", supported: true },
+    },
+    {
+      name: "reasoning unreported",
+      row: { reasoning: undefined },
+      expected: { requestedLevel: "max", level: "max", supported: true },
+      accepted: true,
+    },
+    {
+      name: "max unavailable",
+      row: { thinkingLevelMap: { max: null } },
+      expected: { requestedLevel: "max", level: "high", supported: false },
+      withoutProfile: { requestedLevel: "low", level: "low", supported: true },
+      accepted: true,
+    },
+    {
+      name: "catalog-owned ladder and default",
+      row: { compat: { defaultThinkingLevel: "low", thinkingLevels: ["low", "high", "max"] } },
+      expected: { requestedLevel: "low", level: "low", supported: true },
+    },
+    {
+      name: "different wire identity",
+      wireModelId: "glm-5.3-other",
+      expected: { requestedLevel: "max", level: "max", supported: true },
+    },
+    {
+      name: "different backing identity",
+      row: { params: { canonicalModelId: "other-model" } },
+      expected: { requestedLevel: "max", level: "max", supported: true },
+    },
+  ];
+
+  it.each(cases)(
+    "resolves $name",
+    ({ row, cfg = {}, level, wireModelId, expected, withoutProfile, accepted }) => {
+      const model: ModelCatalogEntry = {
+        provider: "zai",
+        id: modelId,
+        name: "GLM-5.3",
+        api: "openai-completions",
+        baseUrl: "https://api.z.ai/api/paas/v4",
+        reasoning: true,
+        ...row,
+      };
+      const preparedModelProfile = prepareCandidateModelProfile({
+        provider: "zai",
+        modelId,
+        wireModelId: wireModelId ?? model.id,
+        runtime: "openclaw",
+      });
+      const input = {
+        cfg,
+        provider: "zai",
+        model: modelId,
+        catalog: [model],
+        agentRuntime: "openclaw",
+        providerPolicySource,
+        level,
+      };
+      expect(resolveThinkingSelection(input)).toEqual(withoutProfile ?? expected);
+      expect(resolveThinkingSelection({ ...input, preparedModelProfile })).toEqual({
+        ...expected,
+        ...(accepted ? { requestedProfileDefault: true } : {}),
+      });
+    },
+  );
 });

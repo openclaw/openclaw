@@ -19,6 +19,11 @@ import {
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { overlayPluginNativeAdmissions } from "../plugins/plugin-native-admission-state.js";
 import type { NativeReferenceProgress } from "../plugins/plugin-native-reference.js";
+import {
+  captureProfileDefaultBindings,
+  captureProfileDefaultSources,
+  restoreProfileDefaultBindings,
+} from "../plugins/provider-manifest-defaults.js";
 import { captureProviderSyntheticAuthFacts } from "../plugins/provider-runtime.js";
 import type { PreparedSyntheticAuthFacts } from "../plugins/provider-synthetic-auth.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
@@ -303,8 +308,31 @@ export function createPreparedModelCatalogWorkerInput(params: {
   const cache = getPluginMetadataSnapshotCache(params.pluginMetadataSnapshot);
   const index = overlayPluginNativeAdmissions(pluginMetadataSnapshot.index, cache);
   const sharedAuthStoreOwnership = getPreparedSharedAuthStoreOwnership(params.agentFacts.env);
+  const metadataCompat = pluginMetadataSnapshot.plugins.flatMap((plugin) =>
+    Object.entries(plugin.manifestModelDefaults ?? {}).flatMap(([provider, defaults]) =>
+      [...defaults.models, ...(plugin.modelCatalog?.providers?.[provider]?.models ?? [])].map(
+        (model) => model.compat,
+      ),
+    ),
+  );
+  const configuredCompat = params.agentFacts.configuredRuntimeModels.map(
+    ({ model }) => model.compat,
+  );
+  const profileDefaultSources = captureProfileDefaultSources([
+    ...metadataCompat,
+    ...configuredCompat,
+  ]);
   return {
     remoteCatalog: captureRemoteModelCatalogSnapshot(),
+    profileDefaultSources,
+    metadataProfileDefaultBindings: captureProfileDefaultBindings(
+      metadataCompat,
+      profileDefaultSources,
+    ),
+    configuredProfileDefaultBindings: captureProfileDefaultBindings(
+      configuredCompat,
+      profileDefaultSources,
+    ),
     input,
     sourceConfigForSecrets,
     configResolutionFacts,
@@ -362,6 +390,8 @@ export function createPreparedModelCatalogWorker(
   const {
     remoteCatalog: _remoteCatalog,
     pluginMetadataSnapshot: _metadata,
+    profileDefaultSources: _profileDefaultSources,
+    metadataProfileDefaultBindings: _metadataProfileDefaultBindings,
     ...requestInput
   } = workerInput;
   // Parent probes retain the canonical generation; only the worker restores a cloned payload.
@@ -576,7 +606,11 @@ export function createPreparedModelCatalogWorker(
             context,
             value:
               command.kind === "auth-refresh"
-                ? { ...taskInput, catalogFacts: EMPTY_CATALOG_FACTS }
+                ? {
+                    ...taskInput,
+                    catalogFacts: EMPTY_CATALOG_FACTS,
+                    configuredProfileDefaultBindings: [],
+                  }
                 : taskInput,
             request: workerRequest,
           };
@@ -667,6 +701,11 @@ export function createPreparedModelCatalogWorker(
         await saveCatalogs(message.pluginCatalogs);
         assertCurrent();
       }
+      // The request has passed its current-generation fence; restore only its captured sources.
+      restoreProfileDefaultBindings(
+        workerInput.profileDefaultSources ?? [],
+        message.profileDefaultBindings ?? [],
+      );
       const modelCatalog = markPreparedModelCatalogFull(message.snapshot);
       setPreparedModelFullCatalogAuth(modelCatalog, {
         authStore: message.authStore,

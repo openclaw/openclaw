@@ -207,6 +207,7 @@ async function waitForTerminalOutput(page: Page) {
   return output;
 }
 const excluded: Partial<Record<RouteId, string>> = {
+  access: "Remote access exists only while OpenClaw ID is on; its Access e2e suites own it.",
   chat: "Chat transcript is owned by the active transcript lane.",
   dashboard: "Board and Board tabs are owned by the active Board lane.",
   usage: "Usage is owned by the active Usage lane.",
@@ -2928,7 +2929,10 @@ const transitionDefinitions: Partial<Record<RouteId, PageDefinition>> = {
   },
 };
 
-export const engineRouteTransitionCoverage = APP_ROUTE_IDS.map((id) => ({
+// The shared transition fixture runs with OpenClaw ID off, where Remote access does not exist.
+const transitionRouteIds: readonly RouteId[] = APP_ROUTE_IDS.filter((id) => id !== "access");
+
+export const engineRouteTransitionCoverage = transitionRouteIds.map((id) => ({
   id,
   path: `${transitionDefinitions[id]?.pathname ?? pathForRoute(id)}${transitionDefinitions[id]?.search ?? ""}`,
   status: "measured" as const,
@@ -2939,7 +2943,7 @@ export function createEngineRouteTransitionScenarios(
   collect: EngineRouteTransitionCallback,
   targetPaths?: readonly string[],
 ): readonly EngineScenario[] {
-  const routeIds = APP_ROUTE_IDS;
+  const routeIds = transitionRouteIds;
   const targets = routeIds.map((id) => {
     const definition = transitionDefinitions[id];
     assert(definition, `Missing transition definition for ${id}`);

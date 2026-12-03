@@ -152,6 +152,8 @@ type RateLimitResetContext = {
   locale?: string;
   timeZone?: string;
   nowMs?: number;
+  /** Overload wording; the provider-stated wait renders the same way. */
+  overloaded?: boolean;
 };
 
 /** Provider deadlines outrank generic retry advice; diagnostic bodies never become this copy. */
@@ -186,7 +188,7 @@ export function renderRateLimitResetCopy(params: RateLimitResetContext): string 
   if (accounts && accounts.earliest.at > nowMs) {
     return `⚠️ Retry with account ${accounts.earliest.account} ${format(accounts.earliest.at)}. Account ${accounts.latest.account} resets ${format(accounts.latest.at)}. To try sooner, choose another model or set up fallbacks in Settings.`;
   }
-  return `⚠️ ${route} is rate-limited. The provider says to retry ${format(resetAt)}. Choose another model in the model picker, or configure Model fallbacks in Settings (\`agents.defaults.model.fallbacks\`).`;
+  return `⚠️ ${route} is ${params.overloaded ? "overloaded" : "rate-limited"}. The provider says to retry ${format(resetAt)}. Choose another model in the model picker, or configure Model fallbacks in Settings (\`agents.defaults.model.fallbacks\`).`;
 }
 
 /** Render rate-limit versus overload copy from the canonical classified reason. */
@@ -197,16 +199,14 @@ export function renderRateLimitOrOverloadedCopy(
     rateLimitRetriesExhausted?: number;
   },
 ): string {
-  const resetCopy = params.reason === "rate_limit" ? renderRateLimitResetCopy(params) : undefined;
-  if (resetCopy) {
-    return resetCopy;
-  }
-  const exhaustion =
-    params.reason === "rate_limit"
+  // A provider-stated wait outranks generic "in a moment" advice for both reasons.
+  const deadlineCopy =
+    renderRateLimitResetCopy({ ...params, overloaded: params.reason === "overloaded" }) ??
+    (params.reason === "rate_limit"
       ? renderRateLimitRetryExhaustion(params.rateLimitRetriesExhausted)
-      : undefined;
-  if (exhaustion) {
-    return exhaustion;
+      : undefined);
+  if (deadlineCopy) {
+    return deadlineCopy;
   }
   const raw = params.raw ?? "";
   if (MODEL_CAPACITY_ERROR_RE.test(raw)) {

@@ -1358,7 +1358,7 @@ async function prepareCliRunContextWithinReadFence(
             sessionKey: params.sessionKey,
             sessionId: params.sessionId,
           });
-    const transformedSystemPrompt = !skipsTurnPrefix
+    let systemPrompt = !skipsTurnPrefix
       ? (backendResolved.transformSystemPrompt?.({
           config: params.config,
           workspaceDir,
@@ -1374,7 +1374,6 @@ async function prepareCliRunContextWithinReadFence(
               : [],
         }) ?? builtSystemPrompt)
       : builtSystemPrompt;
-    let systemPrompt = transformedSystemPrompt;
     const allowRawTranscriptReseed =
       backendResolved.config.reseedFromRawTranscriptWhenUncompacted === true;
     const historyParams = (params = await admitCliRunParams(params, workspaceResolution.agentId));
@@ -1399,6 +1398,7 @@ async function prepareCliRunContextWithinReadFence(
             rawTranscriptReseedReason,
             nativeSessionId: reusableCliSessionId,
             forkRequesterUserEntryId: cliHistoryAdmission?.forkRequesterUserEntryId,
+            liveForkRequester: cliHistoryAdmission?.liveForkRequester,
             tools: promptTools,
           });
     // Fresh native sessions receive only account-owned history via stdin.
@@ -1571,6 +1571,7 @@ async function prepareCliRunContextWithinReadFence(
       claudeSkillsPlugin,
       ...(cliHistoryAdmission ? { cliHistoryAdmission } : {}),
       resumeContext: sessionPromptContext?.resumeContext,
+      forkReplay: sessionPromptContext?.forkReplay,
       transcriptCursor: sessionPromptContext?.transcriptCursor,
       authEpoch,
       authBindingFingerprint,
@@ -1672,4 +1673,3 @@ async function prepareCliRunContextWithinReadFence(
     return await throwCliPreparationFailure(params, err, cleanupPreparedResources);
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

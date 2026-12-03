@@ -557,7 +557,7 @@ export async function processResponsesStream<TApi extends Api>(
             // Cumulative snapshot of the prior message item: replace its text
             // instead of appending another copy. The deferred block was never
             // started publicly, and the newest item's signature is kept so
-            // replay carries the item that produced this content (#91959).
+            // replay carries the item that produced this content.
             const extended = extendResponsesMessageText(
               rendered,
               outputSlot.collapseCandidate.rendered,

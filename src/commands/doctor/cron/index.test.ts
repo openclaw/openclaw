@@ -952,7 +952,7 @@ describe("maybeRepairLegacyCronStore", () => {
   });
 
   it("warns and continues when the cron job store cannot be read", async () => {
-    // EISDIR is deterministic even under root, which can bypass permission failures (#86102).
+    // EISDIR is deterministic even under root, which can bypass permission failures.
     await fs.mkdir(storePath.replace(/\.json$/, "-quarantine.json"), { recursive: true });
     const prompter = makePrompter(true);
     await expect(repairCronStore(prompter)).resolves.toBeUndefined();

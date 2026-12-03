@@ -283,7 +283,14 @@ when the plugin is enabled — for example, the browser plugin ships a
 
 Plugin skill directories merge at the same low-precedence level as
 `skills.load.extraDirs`, so a same-named bundled, managed, agent, or workspace
-skill overrides them. Gate a plugin skill's own eligibility via
+skill overrides them. When discovered plugin skills declare the same name in
+`SKILL.md`, the first plugin root in discovery order supplies that skill. If
+several copies in that root declare the same name, the last published SDK link
+in sorted order wins. If none of the matching copies has a published link, the
+last matching directory in discovery order wins. Increasing
+`skills.limits.maxSkillsLoadedPerSource` can reveal additional plugin skills.
+A name already visible from a plugin keeps its winning plugin root.
+Gate a plugin skill's own eligibility via
 `metadata.openclaw.requires` in its frontmatter, same as any other skill.
 
 For multi-account channel plugins, gate general messaging skills on the channel

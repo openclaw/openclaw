@@ -1446,4 +1446,3 @@ describe("subagent registry seam flow", () => {
     }
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

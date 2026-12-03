@@ -164,14 +164,14 @@ flow:
             items: [1, 2, 3]
             item: checkpoint
             actions:
-              - call: waitForCondition
+              - call: waitForRestartCheckpoint
                 saveAs: checkpointTranscript
                 args:
-                  - lambda:
-                      async: true
-                      expr: "readSessionTranscriptSummary(env, sessionKey, { probeText: config.finalMarker, pendingCodeModeExecNeedle: `CHECKPOINT-${checkpoint}` }).then((summary) => summary.hasPendingCodeModeWait ? summary : undefined).catch(() => undefined)"
-                  - expr: liveTurnTimeoutMs(env, 180000)
-                  - 50
+                  - { ref: env }
+                  - { ref: sessionKey }
+                  - { ref: checkpoint }
+                  - { ref: config.finalMarker }
+                  - expr: resumeEventCursors.at(-1)
               - assert:
                   expr: "checkpointTranscript.userMessageCount >= checkpoint && checkpointTranscript.eventCursor > 0 && (checkpointTranscript.probeTextEndLine ?? 0) > 0"
                   message: pending work did not retain the original task transcript

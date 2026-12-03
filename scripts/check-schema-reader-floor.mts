@@ -24,6 +24,7 @@ import {
   type FloorSide,
   type SchemaFamily,
 } from "./lib/schema-reader-floor.mts";
+import { classifyValidationPaths } from "./lib/typecheck-inert.mts";
 
 type Modules = Map<string, Record<string, unknown>>;
 
@@ -187,10 +188,12 @@ async function main() {
     throw new Error("Usage: pnpm check:schema-reader-floor <base-ref>");
   }
   const started = performance.now();
-  const changedGuardFiles = SCHEMA_READER_FLOOR_GUARD_FILES.filter((file) => {
-    const before = gitShow(base, file);
-    return before !== undefined && before !== fs.readFileSync(path.join(repoRoot, file), "utf8");
-  });
+  const { remaining: changedGuardFiles } = classifyValidationPaths(
+    base,
+    SCHEMA_READER_FLOOR_GUARD_FILES,
+    "src/state/openclaw-agent-db-schema-helpers.ts",
+    repoRoot,
+  );
   const messages = evaluateSchemaReaderFloor({
     base: await readBaseFloorSides(base),
     head: await readHeadFloorSides(),

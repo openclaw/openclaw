@@ -103,6 +103,27 @@ describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  it("drains the manual pause commit and its timestamp echo before the stop commit", async () => {
+    const onTranscript = vi.fn();
+    const { session, chunks, wss } = await createSession([], {
+      providerConfig: { commitStrategy: "manual" },
+      onTranscript,
+    });
+    await session.connect();
+    session.sendAudio(Buffer.alloc(800, 0x20));
+    session.sendAudio(Buffer.alloc(6400, 0xff));
+    session.sendAudio(Buffer.alloc(800, 0x20));
+    session.close();
+    await vi.waitFor(() => expect(chunks.filter((chunk) => chunk.commit)).toHaveLength(2));
+    for (const socket of wss.clients) {
+      for (const event of [committed, timestamped, committedNo]) {
+        socket.send(JSON.stringify(event));
+      }
+    }
+    await vi.waitFor(() => expect(wss.clients.size).toBe(0));
+    expect(onTranscript.mock.calls).toEqual([["yes"], ["no"]]);
+  });
+
   it("normalizes nested config and connects with the configured URL params", async () => {
     const elevenlabs = {
       apiKey: "eleven-key",

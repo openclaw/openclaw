@@ -104,7 +104,7 @@ export async function runLocalAgentCliTurn(
       sessionKey,
       connection: opts.abortSignal,
       // The owner agent.wait reads, in this process, with agent.wait's default wait.
-      readRun: async (runId) => {
+      readRun: async ({ runId }) => {
         const snapshot = await waitForAgentJob({
           runId,
           timeoutMs: AGENT_WAIT_DEFAULT_TIMEOUT_MS,

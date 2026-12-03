@@ -48,8 +48,7 @@ import { recordSkillFileHost, resolveSkillFileHost } from "../skill-file-host.js
 import { SkillLibraryError } from "../skill-library-error.js";
 import type { ExplicitSkillSelection, SkillSnapshot, SkillResourceSourceReader } from "../types.js";
 import { resolveSkillReadPath } from "../workspace-skill-read-path.js";
-import { resolveSkillResourceCandidates } from "./resource-candidates.js";
-import { prepareSkillReadIndex } from "./skill-read-index.js";
+import { prepareSkillReadIndex, resolveSkillResourceCandidates } from "./skill-read-index.js";
 
 const log = createSubsystemLogger("skills/resources");
 
@@ -193,7 +192,7 @@ export async function prepareSkillResourceDelivery(
       )
     : [];
   library.assertCurrent();
-  const candidates = resolveSkillResourceCandidates(snapshot, libraryEntries)!;
+  const candidates = resolveSkillResourceCandidates(snapshot, libraryEntries);
   for (const selected of explicitSelections) {
     if (
       selected.path.startsWith("node://") ||

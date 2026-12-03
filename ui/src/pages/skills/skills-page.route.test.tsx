@@ -53,7 +53,14 @@ describe("Skill page addresses", () => {
 
 describe("Installed skill page route", () => {
   function inventory() {
-    const report = createReport([createSkill()]);
+    const report = createReport([
+      createSkill({ skillKey: "other", source: "unknown" }),
+      createSkill({ skillKey: "extra", source: "openclaw-extra" }),
+      createSkill({ skillKey: "installed", source: "openclaw-managed" }),
+      createSkill({ skillKey: "bundled", source: "openclaw-custodian", bundled: true }),
+      createSkill({ skillKey: "learned", source: "openclaw-workshop" }),
+      createSkill({ source: "openclaw-workspace" }),
+    ]);
     const request = vi.fn(async (method: string) => {
       if (method === "skills.status") {
         return report;
@@ -80,6 +87,20 @@ describe("Installed skill page route", () => {
       );
       await waitForFast(() =>
         expect(mounted.page.querySelector(".plugins-item__detail-button")).not.toBeNull(),
+      );
+      await waitForFast(() =>
+        expect(
+          [...mounted.page.querySelectorAll(".skills-group h2")].map((heading) =>
+            heading.textContent?.replace(/\s+/g, " ").trim(),
+          ),
+        ).toEqual([
+          "Workspace skills 1",
+          "Learned skills 1",
+          "Built-in skills 1",
+          "Installed skills 1",
+          "Extra skills 1",
+          "Other skills 1",
+        ]),
       );
       const link = mounted.page.querySelector<HTMLAnchorElement>("a.plugins-item__detail-button")!;
       expect(link?.getAttribute("href")).toBe("/settings/skills/repo-skill" + search);

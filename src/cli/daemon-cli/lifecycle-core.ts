@@ -254,8 +254,8 @@ export async function runServiceStart(params: {
   if (loaded === null) {
     return;
   }
-  // Validate before both loaded and not-loaded start paths (#35862).
-  const preflight = await getServiceActionPreflightFailure("start");
+  // Validate before both loaded and not-loaded start paths.
+  const preflight = await getServiceActionPreflightFailure("start", params.serviceNoun, json);
   if (preflight) {
     fail(
       !preflight.hints

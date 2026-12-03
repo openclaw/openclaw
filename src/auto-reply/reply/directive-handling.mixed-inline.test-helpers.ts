@@ -51,6 +51,8 @@ export function createInlineDirectiveParams(params: MixedDirectiveParams) {
     params.directives ??
     parseInlineSessionDirectives(params.body, { modelAliases: params.modelAliases });
   const allowedModels = params.allowedModels ?? [];
+  const resolveDefaultThinkingLevel: ModelState["resolveDefaultThinkingLevel"] =
+    params.resolveDefaultThinkingLevel ?? (async () => "off");
   const modelState: ModelState = {
     provider,
     model,
@@ -67,7 +69,11 @@ export function createInlineDirectiveParams(params: MixedDirectiveParams) {
     allowedModelCatalog: allowedModels,
     resetModelOverride: false,
     resolveThinkingCatalog: params.resolveThinkingCatalog ?? (async () => allowedModels),
-    resolveDefaultThinkingLevel: params.resolveDefaultThinkingLevel ?? (async () => "off"),
+    resolveDefaultThinkingLevel,
+    resolvePreparedThinkingDefault: async (selection, preparedModelProfile) => ({
+      level: await resolveDefaultThinkingLevel(selection),
+      preparedModelProfile,
+    }),
     resolveDefaultReasoningLevel: async () => "off",
   };
   const typing = { ...createMockTypingController(), cleanup: vi.fn() };
