@@ -1205,6 +1205,13 @@ openclaw-chat-sidebar-region,
   display: none;
 }
 
+/* Details reads the destination content width before the panel animation settles. */
+@property --desktop-side-reserve {
+  syntax: "<length-percentage>";
+  inherits: false;
+  initial-value: 0px;
+}
+
 /* The native presentation owner supplies desktop independently of pane width.
    Keep split allocation behind a side overlay; never move live panel roots. */
 .sidebar-region--desktop {
@@ -1348,6 +1355,25 @@ openclaw-chat-sidebar-region,
     );
   grid-template-rows: auto minmax(0, 1fr);
   grid-template-areas: "main-header divider side-header" "main divider side";
+}
+
+/* Put the resize strip inside the right panel. The transcript can scroll right
+   up to the line, and the entire grab area stays clear of panel controls. */
+.sidebar-region--desktop.sidebar-region--right.sidebar-region--open:not(.sidebar-region--expanded) {
+  --desktop-side-reserve: calc(var(--side-panel-width) - var(--sidebar-divider-size));
+
+  [data-region="side"],
+  [data-region-header="side"] {
+    border-inline-start: var(--sidebar-divider-size) solid transparent;
+  }
+
+  .sidebar-column__divider {
+    z-index: 4;
+
+    &::after {
+      inset-inline: 0 auto;
+    }
+  }
 }
 
 .sidebar-region--desktop.sidebar-region--left {
