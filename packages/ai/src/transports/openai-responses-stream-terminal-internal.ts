@@ -5,7 +5,7 @@ import type {
   ResponseOutputMessage,
   ResponseStreamEvent,
 } from "openai/resources/responses/responses.js";
-import { calculateCost } from "../model-utils.js";
+import { applyProviderReportedUsageCost, calculateCost } from "../model-utils.js";
 import {
   extendResponsesMessageText,
   renderResponsesMessageText,
@@ -418,6 +418,13 @@ export function createResponsesTerminalController(params: {
         ? options.resolveServiceTier(response.service_tier, options.serviceTier)
         : (response.service_tier ?? options.serviceTier);
       options.applyServiceTierPricing(output.usage, tier);
+    }
+    if (model.provider === "xai") {
+      const ticks = asOptionalRecord(response.usage)?.cost_in_usd_ticks;
+      if (typeof ticks === "number" && ticks >= 0) {
+        // xAI's final bill uses 1e-10 USD ticks, inclusive of cache/tier discounts and tools.
+        applyProviderReportedUsageCost(output.usage, ticks / 1e10);
+      }
     }
   };
   const finalizeResponse = (
