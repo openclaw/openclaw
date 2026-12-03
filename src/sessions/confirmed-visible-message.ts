@@ -4,15 +4,11 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { resolveDefaultAgentId } from "../agents/agent-scope-config.js";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import type { ChannelId } from "../channels/plugins/types.public.js";
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
+import { isUnobservedDirectParticipant } from "../config/sessions/conversation-record-policy.js";
 import {
   resolveCurrentConversationByDelivery,
   resolveCurrentConversationByNativeChannel,
 } from "../config/sessions/conversation-registry.js";
-=======
-import { isUnobservedDirectParticipant } from "../config/sessions/conversation-record-policy.js";
-import { resolveCurrentConversationByDelivery } from "../config/sessions/conversation-registry.js";
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { readSessionEntryInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
@@ -196,48 +192,6 @@ async function resolveConfirmedDestination(input: {
       threadId: params.threadId == null ? undefined : String(params.threadId),
     },
   );
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
-  if (selection.ambiguous) {
-    logWarn("Conversation context lookup is ambiguous: multiple current destinations match.");
-    return { skip: "Conversation context skipped: multiple current destinations match." };
-  }
-  const local = selection.conversation;
-  if (local?.sessionKey) {
-    return {
-      destination: { sessionKey: local.sessionKey, peer: { kind: local.kind, id: local.peerId } },
-      route: params.route,
-    };
-  }
-  // A DM is addressed to a user but physically delivered to its DM channel, so the
-  // recorder's base channel address must still find the conversation stored under
-  // the user's address by matching the channel's native conversation id.
-  const nativeChannelId = baseChannelNativeId(params.to, params.threadId);
-  if (nativeChannelId) {
-    const byNativeChannel = await resolveCurrentConversationByNativeChannel(
-      { agentId, storePath },
-      {
-        channel: params.channel,
-        accountId: normalizeAccountId(params.accountId),
-        nativeChannelId,
-      },
-    );
-    if (byNativeChannel.ambiguous) {
-      logWarn("Conversation context lookup is ambiguous: multiple current destinations match.");
-      return { skip: "Conversation context skipped: multiple current destinations match." };
-    }
-    const matched = byNativeChannel.conversation;
-    if (matched?.sessionKey) {
-      return {
-        destination: {
-          sessionKey: matched.sessionKey,
-          peer: { kind: matched.kind, id: matched.peerId },
-        },
-        route: params.route,
-      };
-    }
-  }
-=======
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
   // `null` means the caller already proved there is no channel route.
   const discoverRoute = () =>
     params.route === null
@@ -273,6 +227,34 @@ async function resolveConfirmedDestination(input: {
       destination: { sessionKey: local.sessionKey, peer: { kind: local.kind, id: local.peerId } },
       route: params.route,
     };
+  }
+  // A DM is addressed to a user but physically delivered to its DM channel, so the
+  // recorder's base channel address must still find the conversation stored under
+  // the user's address by matching the channel's native conversation id.
+  const nativeChannelId = local ? undefined : baseChannelNativeId(params.to, params.threadId);
+  if (nativeChannelId) {
+    const byNativeChannel = await resolveCurrentConversationByNativeChannel(
+      { agentId, storePath },
+      {
+        channel: params.channel,
+        accountId: normalizeAccountId(params.accountId),
+        nativeChannelId,
+      },
+    );
+    if (byNativeChannel.ambiguous) {
+      logWarn("Conversation context lookup is ambiguous: multiple current destinations match.");
+      return { skip: "Conversation context skipped: multiple current destinations match." };
+    }
+    const matched = byNativeChannel.conversation;
+    if (matched?.sessionKey) {
+      return {
+        destination: {
+          sessionKey: matched.sessionKey,
+          peer: { kind: matched.kind, id: matched.peerId },
+        },
+        route: params.route,
+      };
+    }
   }
   const route = await discoverRoute();
   if (unobservedParticipant) {
