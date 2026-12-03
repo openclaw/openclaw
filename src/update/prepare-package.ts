@@ -183,22 +183,28 @@ export async function preparePackage(params: {
           `npm ${npmVersion} on Windows silently skips install scripts for local archives. Upgrade npm to 12.2.1 or later and retry.`,
         );
       }
-      // Distinguish an explicit global npmrc from the default without reading any settings.
-      const globalConfigAt = async (probePrefix: string) =>
+      // Only the default global npmrc moves with --prefix. Probe from the volume root rather
+      // than the staging path: npm rejects UUIDs in config-get output as possible secrets.
+      const volume = path.parse(path.resolve(prefix)).root;
+      const probePrefix = path.join(volume, "openclaw-npm-config-probe");
+      const globalConfigAt = async (location: string) =>
         readPackageManagerProbeValue(
           await run(
-            [...params.npm, "config", "get", "globalconfig", "--global", "--prefix", probePrefix],
+            [...params.npm, "config", "get", "globalconfig", "--global", "--prefix", location],
             prefix,
           ),
         );
-      let globalConfig = await globalConfigAt(prefix);
+      let globalConfig = await globalConfigAt(probePrefix);
       if (
-        globalConfig === path.join(prefix, "etc", "npmrc") &&
-        (await globalConfigAt(path.join(prefix, "probe"))) !== globalConfig
+        globalConfig === path.join(probePrefix, "etc", "npmrc") &&
+        (await globalConfigAt(volume)) !== globalConfig
       ) {
         // A global npmrc can set prefix itself. Ask for the prefix *before* loading that file.
         const ownerPrefix = readPackageManagerProbeValue(
-          await run([...params.npm, "prefix", "--global", "--globalconfig", globalConfig], prefix),
+          await run(
+            [...params.npm, "prefix", "--global", "--globalconfig", path.join(prefix, "no-npmrc")],
+            prefix,
+          ),
         );
         globalConfig = path.join(ownerPrefix, "etc", "npmrc");
       }
