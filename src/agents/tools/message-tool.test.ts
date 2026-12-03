@@ -40,6 +40,7 @@ import {
   wrapToolWithBeforeToolCallHook,
 } from "../agent-tools.before-tool-call.js";
 import { createOpenClawTools } from "../openclaw-tools.js";
+import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import { createMessageTool } from "./message-tool-execution.js";
 import { sanitizeMessageToolVisiblePayload } from "./message-tool-visible-content.js";
@@ -844,17 +845,24 @@ describe("message tool secret scoping", () => {
       name,
       arguments: {},
     });
-    const executeIn = (calls: ReturnType<typeof toolCall>[]) =>
+    const executeIn = (
+      send: ReturnType<typeof toolCall>,
+      ...siblings: ReturnType<typeof toolCall>[]
+    ) =>
       runWithAgentToolExecutionContext(
         {
-          assistantMessage: { role: "assistant", content: calls } as never,
-          toolCall: calls[0],
+          assistantMessage: makeAssistantMessageFixture({
+            content: [send, ...siblings],
+            stopReason: "toolUse",
+            errorMessage: undefined,
+          }),
+          toolCall: send,
         },
-        () => tool.execute(calls[0].id, { action: "send", message: "checking", to: "123" }),
+        () => tool.execute(send.id, { action: "send", message: "checking", to: "123" }),
       );
 
-    await executeIn([toolCall("message_ack", "message"), toolCall("read_1", "read")]);
-    await executeIn([toolCall("message_only", "message")]);
+    await executeIn(toolCall("message_ack", "message"), toolCall("read_1", "read"));
+    await executeIn(toolCall("message_only", "message"));
 
     const [batched, alone] = mocks.dispatch.mock.calls.map((call) => call[0]);
     expect(batched?.sourceReplyFinal).toBe(false);
