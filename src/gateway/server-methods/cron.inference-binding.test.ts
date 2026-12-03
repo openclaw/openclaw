@@ -215,58 +215,62 @@ describe("cron handler inference binding persistence", () => {
     });
   });
 
-  it("rebinds a session job without its own model to the target session's model route", async ({
-    fixture,
-  }) => {
-    const routes = (runtimes: Record<string, string>) => {
-      const agents = fixture.getConfig().agents!;
-      fixture.publish({
-        agents: {
-          ...agents,
-          defaults: {
-            ...agents.defaults,
-            models: Object.fromEntries(
-              Object.entries(runtimes).map(([ref, id]) => [ref, { agentRuntime: { id } }]),
-            ),
+  it.for([
+    { target: `session:${sessionKey}`, conversation: sessionKey },
+    { target: "main", conversation: "agent:main:main" },
+  ])(
+    "rebinds a $target job without its own model to its conversation's model route",
+    async ({ target, conversation }, { fixture }) => {
+      const routes = (runtimes: Record<string, string>) => {
+        const agents = fixture.getConfig().agents!;
+        fixture.publish({
+          agents: {
+            ...agents,
+            defaults: {
+              ...agents.defaults,
+              models: Object.fromEntries(
+                Object.entries(runtimes).map(([ref, id]) => [ref, { agentRuntime: { id } }]),
+              ),
+            },
           },
+        });
+      };
+      // Session-target creation checks the target's harness, so stand in for the Codex plugin.
+      registerAgentHarness({
+        id: "codex",
+        label: "Synthetic Codex",
+        supports: () => ({ supported: true }),
+        runAttempt: async () => {
+          throw new Error("not used");
         },
       });
-    };
-    // Session-target creation checks the target's harness, so stand in for the Codex plugin.
-    registerAgentHarness({
-      id: "codex",
-      label: "Synthetic Codex",
-      supports: () => ({ supported: true }),
-      runAttempt: async () => {
-        throw new Error("not used");
-      },
-    });
-    // The agent default stays on Codex; the target session runs another model.
-    routes({ "openai/gpt-4.1": "codex", "openai/gpt-4o": "codex" });
-    await upsertSessionEntryCore(
-      { sessionKey, agentId: "main" },
-      {
-        sessionId: "synthetic-target-session",
-        updatedAt: 1,
-        providerOverride: "openai",
-        modelOverride: "gpt-4o",
-        modelOverrideSource: "user",
-      },
-    );
-    await fixture.invoke("cron.add", modelParams(undefined, `session:${sessionKey}`));
-    const created = await fixture.reload();
-    expect(created.payload).not.toHaveProperty("model");
-    expect(created.inferenceBinding).toMatchObject({ runtime: "codex" });
+      // The agent default stays on Codex; the target session runs another model.
+      routes({ "openai/gpt-4.1": "codex", "openai/gpt-4o": "codex" });
+      await upsertSessionEntryCore(
+        { sessionKey: conversation, agentId: "main" },
+        {
+          sessionId: "synthetic-target-session",
+          updatedAt: 1,
+          providerOverride: "openai",
+          modelOverride: "gpt-4o",
+          modelOverrideSource: "user",
+        },
+      );
+      await fixture.invoke("cron.add", modelParams(undefined, target));
+      const created = await fixture.reload();
+      expect(created.payload).not.toHaveProperty("model");
+      expect(created.inferenceBinding).toMatchObject({ runtime: "codex" });
 
-    // Only the target session's model moves to OpenClaw.
-    routes({ "openai/gpt-4.1": "codex", "openai/gpt-4o": "openclaw" });
-    await fixture.invoke("cron.update", { id: created.id, patch: {}, rebindRuntime: true });
+      // Only the target session's model moves to OpenClaw.
+      routes({ "openai/gpt-4.1": "codex", "openai/gpt-4o": "openclaw" });
+      await fixture.invoke("cron.update", { id: created.id, patch: {}, rebindRuntime: true });
 
-    expect((await fixture.reload()).inferenceBinding).toEqual({
-      ...created.inferenceBinding,
-      runtime: "openclaw",
-    });
-  });
+      expect((await fixture.reload()).inferenceBinding).toEqual({
+        ...created.inferenceBinding,
+        runtime: "openclaw",
+      });
+    },
+  );
 
   it("refuses a runtime rebind for an automation without a recorded account", async ({
     fixture,

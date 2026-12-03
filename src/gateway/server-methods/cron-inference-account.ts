@@ -8,6 +8,7 @@ import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { resolveCliRuntimeExecutionProvider } from "../../agents/model-runtime-aliases.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { resolveSimpleCompletionSelectionForAgent } from "../../agents/simple-completion-selection.js";
+import { resolveCanonicalMainSessionKey } from "../../config/sessions/main-session-key.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../../cron/agent-id.js";
@@ -136,7 +137,16 @@ async function captureCronRebindRuntimeOnly(
   if (!recorded || nextJob.payload.kind !== "agentTurn") {
     throw new TypeError(CRON_REBIND_RUNTIME_USAGE);
   }
-  const executionKey = resolveCronSessionTargetSessionKey(nextJob.sessionTarget);
+  // Resolve the execution target as creation does: a main-session job runs in the agent's
+  // canonical main conversation, which carries its model and runtime overrides.
+  const executionKey =
+    nextJob.sessionTarget === "main"
+      ? resolveCanonicalMainSessionKey({
+          agentId,
+          mainKey: cfg.session?.mainKey,
+          sessionScope: cfg.session?.scope,
+        })
+      : resolveCronSessionTargetSessionKey(nextJob.sessionTarget);
   const executionEntry = executionKey
     ? (await loadGatewaySessionEntryReadOnlyInWorker({ cfg, key: executionKey, agentId }))?.entry
     : undefined;
@@ -224,7 +234,11 @@ export async function captureCronUpdatedInferenceBinding(
       nextJob,
       cfg,
       caller,
-      resolveCronJobEffectiveAgentId(nextJob, tryResolveAmbientOwnerAgentId(cfg)),
+      // A main-session job runs as its own agent, as at creation.
+      resolveCronJobEffectiveAgentId(
+        nextJob.sessionTarget === "main" ? { agentId: nextJob.agentId } : nextJob,
+        tryResolveAmbientOwnerAgentId(cfg),
+      ),
     );
   }
   if (
