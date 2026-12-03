@@ -123,7 +123,8 @@ Direct generation example:
 | OpenRouter | `google/lyria-3-pro-preview` | Up to 1 image    | `lyrics`, `instrumental`, `durationSeconds`, `format` | `OPENROUTER_API_KEY`                   |
 
 The table lists bundled plugins. Installed plugins can add providers;
-`music_generate action=list` lists the providers on this host.
+`openclaw capability music providers` and `music_generate action=list` list the
+providers on this host.
 
 MiniMax registers two provider ids sharing the same models: `minimax` for
 API-key auth and `minimax-portal` for OAuth. Model refs follow the auth path
