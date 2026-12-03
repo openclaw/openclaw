@@ -65,6 +65,7 @@ const fixtures = [
   },
 ] as const;
 const relatedKey = "agent:main:heating-plan";
+const relatedText = "Grzejniki w salonie na 21 stopni.";
 const literalKey = "agent:main:heating-quote";
 let instance: OpenClawTestInstance | undefined;
 
@@ -317,6 +318,11 @@ async function capture(page: Page, name: string, surface: Locator, content: Loca
   }
 }
 
+async function expectOpenedRelatedConversation(page: Page) {
+  await page.waitForURL(/\/chat\/main\/heating-plan/);
+  await page.getByText(relatedText).first().waitFor({ timeout: 30_000 });
+}
+
 const settledSemantic = (searches: SearchObservation[]) =>
   searches.find((entry) => entry.mode === "semantic" && entry.elapsedMs !== undefined);
 
@@ -358,6 +364,8 @@ suite.define(() => {
             expect(
               searches.find((entry) => entry.mode === undefined && entry.elapsedMs)?.results,
             ).toEqual([literalKey]);
+            await related.click();
+            await expectOpenedRelatedConversation(page);
           },
         );
         const layout: Record<string, unknown>[] = [];
@@ -399,6 +407,11 @@ suite.define(() => {
                 [group],
               );
               expect(result.value, `Threads layout shift at ${width}px`).toBe(0);
+              await group
+                .locator(".sessions-transcript-search__result")
+                .filter({ hasText: "Winter heating schedule" })
+                .click();
+              await expectOpenedRelatedConversation(page);
             },
           );
         }
