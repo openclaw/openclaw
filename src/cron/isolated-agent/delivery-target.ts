@@ -5,7 +5,10 @@ import { resolveSessionConversationRef } from "../../channels/plugins/session-co
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { stripTargetProviderPrefix } from "../../infra/outbound/channel-target-prefix.js";
+import {
+  stripOutboundTargetKindPrefix,
+  stripTargetProviderPrefix,
+} from "../../infra/outbound/channel-target-prefix.js";
 import type { OutboundSessionRoute } from "../../infra/outbound/outbound-session.js";
 import { isReservedTargetLiteralError } from "../../infra/outbound/target-errors.js";
 import type { ResolvedMessagingTarget } from "../../infra/outbound/target-resolver.js";
@@ -508,7 +511,8 @@ export async function resolveDeliveryTarget(
   // Some channels encode the topic family in the address. Let its owner encode
   // the child only when its base id is the already qualified recipient.
   const boundTarget =
-    conversation?.channel === channel && conversation.id === toCandidate
+    conversation?.channel === channel &&
+    conversation.id === stripOutboundTargetKindPrefix(toCandidate)
       ? deliveryTargetRuntime
           .getLoadedChannelPluginForRead(channel)
           ?.messaging?.resolveSessionTarget?.(conversation)

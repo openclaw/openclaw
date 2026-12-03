@@ -96,40 +96,52 @@ export function resolveCronFailureAlertSessionRoute(
     "mode" | "target" | "channel" | "to" | "accountId" | "threadId"
   >,
 ) {
+  const sessionKey = resolveCronDeliverySessionKey({
+    sessionTarget: job.sessionTarget,
+    sessionKey: job.sessionKey,
+  });
   if (route.mode === "webhook" || hasExplicitCronDeliveryTarget(route)) {
-    // Explicit alerts inherit any missing recipient/account from the job's selected session.
+    return { sessionKey };
+  }
+  const source = job.sourceConversation;
+  const sourceKey = source?.sessionKey.trim();
+  const sourceAgent = parseAgentSessionKey(sourceKey)?.agentId;
+  const owner = job.owner;
+  const ownerKey = owner?.sessionKey?.trim();
+  const sameAgentOwner =
+    ownerKey &&
+    (!owner?.agentId || owner.agentId === agentId) &&
+    parseAgentSessionKey(ownerKey)?.agentId === agentId;
+  const named = resolveCronSessionTargetSessionKey(job.sessionTarget);
+  // A name selects a run target, not a stored creator. Keep ordinary native
+  // routing unless a captured conversation corroborates that exact name.
+  if (
+    (sourceAgent && sourceAgent !== agentId) ||
+    (named && (sourceKey !== named || (ownerKey && (!sameAgentOwner || ownerKey !== named))))
+  ) {
+    return { sessionKey };
+  }
+  if (sourceKey) {
     return {
-      sessionKey: resolveCronDeliverySessionKey({
-        sessionTarget: job.sessionTarget,
-        sessionKey: job.sessionKey,
-      }),
+      sessionKey: sourceKey,
+      conversationKey: sourceKey,
+      storedConversation: true,
+      sourceConversation: source,
     };
   }
-  const sessionKey = resolveCronDeliverySessionKey(job);
-  if (sessionKey && (job.sourceConversation || job.sessionTarget === "current")) {
-    const storedConversation = Boolean(
-      job.sourceConversation ||
-      parseAgentSessionKey(sessionKey) ||
-      sessionKey === "global" ||
-      sessionKey === "unknown",
-    );
+  if (job.sessionTarget === "current" && sessionKey) {
     return {
       sessionKey,
       conversationKey: sessionKey,
-      storedConversation,
-      sourceConversation: job.sourceConversation,
+      storedConversation: Boolean(
+        parseAgentSessionKey(sessionKey) || sessionKey === "global" || sessionKey === "unknown",
+      ),
     };
   }
-  if (resolveCronSessionTargetSessionKey(job.sessionTarget)) {
-    return { sessionKey, conversationKey: sessionKey };
-  }
-  const owner = job.owner;
-  const ownerKey = owner?.sessionKey?.trim();
   if (
-    ownerKey &&
-    (!sessionKey || ownerKey === sessionKey) &&
-    (!owner?.agentId || owner.agentId === agentId) &&
-    parseAgentSessionKey(ownerKey)?.agentId === agentId
+    job.sessionTarget === "isolated" &&
+    sameAgentOwner &&
+    (!sessionKey || sessionKey === ownerKey)
   ) {
     return { sessionKey: ownerKey, conversationKey: ownerKey, storedConversation: true };
   }

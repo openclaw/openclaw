@@ -32,6 +32,19 @@ afterEach(() => {
 
 // The scheduler and the real Gateway transport together: the incident was a routing
 // decision in the transport, which the service suites replace with a mock.
+async function recordSession(storePath: string, key: string, sessionId: string, to?: string) {
+  await replaceSessionEntry(
+    { agentId: "main", sessionKey: key, storePath },
+    {
+      sessionId,
+      updatedAt: 1,
+      ...(to && {
+        delivery: normalizeSessionDeliveryState({ context: { channel: "telegram", to } }),
+      }),
+    },
+  );
+}
+
 async function withOwnerConversation(
   run: (owner: {
     storePath: string;
@@ -44,7 +57,7 @@ async function withOwnerConversation(
     async (state) => {
       const sessionStore = path.join(state.root, "agents", "main", "sessions", "sessions.json");
       const scope = { agentId: "main", sessionKey, storePath: sessionStore };
-      await replaceSessionEntry(scope, { sessionId: "owner-session", updatedAt: 1 });
+      await recordSession(sessionStore, sessionKey, "owner-session");
       try {
         await run({
           storePath: state.path("cron", "jobs.json"),
@@ -102,19 +115,24 @@ it.each([
       });
       try {
         await cron.start();
-        const job = await cron.add({
-          name: "watcher",
-          enabled: true,
-          schedule: { kind: "cron", expr: "0 */6 * * *", staggerMs: 0 },
-          trigger: { script: "json({ fire: false })" },
-          sessionTarget,
-          ...(sessionTarget === "current" && { sessionKey }),
-          owner: { agentId: "main", sessionKey },
-          agentId: "main",
-          wakeMode: "now",
-          payload: { kind: "agentTurn", message: "check" },
-          delivery: { mode },
-        });
+        const job = await cron.add(
+          {
+            name: "watcher",
+            enabled: true,
+            schedule: { kind: "cron", expr: "0 */6 * * *", staggerMs: 0 },
+            trigger: { script: "json({ fire: false })" },
+            sessionTarget,
+            ...(sessionTarget === "current" && { sessionKey }),
+            owner: { agentId: "main", sessionKey },
+            agentId: "main",
+            wakeMode: "now",
+            payload: { kind: "agentTurn", message: "check" },
+            delivery: { mode },
+          },
+          sessionTarget.startsWith("session:")
+            ? { sourceConversation: { sessionKey, sessionId: "owner-session" } }
+            : undefined,
+        );
         vi.setSystemTime(job.state.nextRunAtMs!);
         await cron.run(job.id, "due");
         await vi.waitFor(() => expect(delivery).toBeDefined(), { timeout: 5_000 });
@@ -139,7 +157,7 @@ const otherKey = "agent:main:dashboard:another";
 function sendAlert(
   cfg: OpenClawConfig,
   job: Pick<FailureAlert["job"], "sessionTarget" | "sessionKey" | "owner" | "sourceConversation">,
-  route?: Pick<FailureAlert, "channel" | "inheritSessionThread">,
+  route?: Pick<FailureAlert, "channel" | "to" | "inheritSessionThread">,
 ) {
   const onDeliverySettled = vi.fn<FailureAlert["onDeliverySettled"]>(async () => {});
   const sent = sendGatewayCronFailureAlert({
@@ -157,21 +175,19 @@ function sendAlert(
   return { sent, onDeliverySettled };
 }
 
-it.each([
-  { sessionTarget: `session:${sessionKey}`, owner: { agentId: "main", sessionKey: otherKey } },
-  {
-    sessionTarget: `session:${otherKey}`,
-    sourceConversation: { sessionKey, sessionId: "previous-transcript" },
-    owner: { agentId: "main", sessionKey: otherKey },
-  },
-] as const)(
-  "uses the authoritative conversation even when the owner differs ($sessionTarget)",
-  async (job) => {
+it.each([undefined, { agentId: "main", sessionKey: otherKey }])(
+  "does not acknowledge a routeless named alert from a name alone",
+  async (owner) => {
     await withOwnerConversation(async ({ cfg, transcript }) => {
-      const { sent, onDeliverySettled } = sendAlert(cfg, job);
-      await sent;
-      expect(onDeliverySettled).toHaveBeenCalledWith({ delivered: true, status: "delivered" });
-      expect(await transcript()).toContain("Automation failed");
+      const { sent, onDeliverySettled } = sendAlert(cfg, {
+        sessionTarget: `session:${sessionKey}`,
+        owner,
+      });
+      await expect(sent).rejects.toThrow();
+      expect(onDeliverySettled).toHaveBeenCalledWith(
+        expect.objectContaining({ status: "not-delivered" }),
+      );
+      expect(await transcript()).not.toContain("Automation failed");
     });
   },
 );
@@ -180,16 +196,7 @@ it.each(["sent", "refused"] as const)(
   "settles the isolated failure alert from its owner's native send (%s)",
   async (outcome) => {
     await withOwnerConversation(async ({ cfg, transcript }) => {
-      await replaceSessionEntry(
-        { agentId: "main", sessionKey, storePath: cfg.session.store },
-        {
-          sessionId: "owner-session",
-          updatedAt: 2,
-          delivery: normalizeSessionDeliveryState({
-            context: { channel: "telegram", to: "12345" },
-          }),
-        },
-      );
+      await recordSession(cfg.session.store, sessionKey, "owner-session", "12345");
       const registry = captureActivePluginRegistrySnapshot();
       try {
         const sendText = vi.fn(async () => {
@@ -246,19 +253,8 @@ it("keeps a missing captured conversation owed without using the owner's transcr
 
 it("inherits the named recipient for an explicit channel even if the source conversation differs", async () => {
   await withOwnerConversation(async ({ cfg }) => {
-    for (const [key, to] of [
-      [sessionKey, "12345"],
-      [otherKey, "67890"],
-    ] as const) {
-      await replaceSessionEntry(
-        { agentId: "main", sessionKey: key, storePath: cfg.session.store },
-        {
-          sessionId: key === sessionKey ? "owner-session" : "named-session",
-          updatedAt: 2,
-          delivery: normalizeSessionDeliveryState({ context: { channel: "telegram", to } }),
-        },
-      );
-    }
+    await recordSession(cfg.session.store, sessionKey, "owner-session", "12345");
+    await recordSession(cfg.session.store, otherKey, "named-session", "67890");
     const registry = captureActivePluginRegistrySnapshot();
     try {
       const sendText = vi.fn(async () => ({ channel: "telegram", messageId: "alert-receipt" }));
@@ -278,28 +274,6 @@ it("inherits the named recipient for an explicit channel even if the source conv
     }
   });
 });
-
-it.each([
-  { sessionTarget: "session:global", sessionScope: "global", key: "global" },
-  { sessionTarget: "session:main", sessionScope: "global", key: "global" },
-  { sessionTarget: "session:global", sessionScope: "per-sender", key: "agent:main:global" },
-] as const)(
-  "commits $sessionTarget to the matching $sessionScope transcript",
-  async ({ sessionTarget, sessionScope, key }) => {
-    await withOwnerConversation(async ({ cfg }) => {
-      const scope = { agentId: "main", sessionKey: key, storePath: cfg.session.store };
-      await replaceSessionEntry(scope, { sessionId: "global-session", updatedAt: 1 });
-      const { sent } = sendAlert(
-        { session: { ...cfg.session, scope: sessionScope } },
-        { sessionTarget, owner: { agentId: "main", sessionKey } },
-      );
-      await sent;
-      expect(
-        JSON.stringify(await loadTranscriptEvents({ ...scope, sessionId: "global-session" })),
-      ).toContain("Automation failed");
-    });
-  },
-);
 
 it.each([
   "captured",
@@ -327,46 +301,22 @@ it.each([
         sessionId: "captured-session",
       };
       if (thread) {
-        await replaceSessionEntry(
-          { ...store, sessionKey: parentKey },
-          {
-            sessionId: "parent-session",
-            updatedAt: 1,
-            ...((binding === "wrong parent peer" ||
-              binding === "matching parent" ||
-              groupTopic) && {
-              delivery: normalizeSessionDeliveryState({
-                context: {
-                  channel: "telegram",
-                  to: groupTopic ? "-100123" : binding === "wrong parent peer" ? "67890" : "12345",
-                },
-              }),
-            }),
-          },
-        );
+        const parentTarget = groupTopic
+          ? "telegram:group:-100123"
+          : binding === "wrong parent peer"
+            ? "67890"
+            : binding === "matching parent"
+              ? "12345"
+              : undefined;
+        await recordSession(store.storePath, parentKey, "parent-session", parentTarget);
       }
-      await replaceSessionEntry(
-        { ...store, sessionKey: captured.sessionKey },
-        {
-          sessionId: captured.sessionId,
-          updatedAt: 1,
-          ...(binding === "own topic" && {
-            delivery: normalizeSessionDeliveryState({
-              context: { channel: "telegram", to: "12345" },
-            }),
-          }),
-        },
+      await recordSession(
+        store.storePath,
+        captured.sessionKey,
+        captured.sessionId,
+        binding === "own topic" ? "12345" : undefined,
       );
-      await replaceSessionEntry(
-        { ...store, sessionKey: "global" },
-        {
-          sessionId: "global-session",
-          updatedAt: 2,
-          delivery: normalizeSessionDeliveryState({
-            context: { channel: "telegram", to: "12345" },
-          }),
-        },
-      );
+      await recordSession(store.storePath, "global", "global-session", "12345");
       const registry = captureActivePluginRegistrySnapshot();
       try {
         const sendText = vi.fn(async () => ({ channel: "telegram", messageId: "alert-receipt" }));
@@ -440,30 +390,12 @@ it.each([
 
 it("keeps an explicit failure recipient owed when no channel can be selected", async () => {
   await withOwnerConversation(async ({ cfg, transcript }) => {
-    const onDeliverySettled = vi.fn(async () => {});
-    await expect(
-      sendGatewayCronFailureAlert({
-        job: {
-          id: "watcher",
-          name: "watcher",
-          agentId: "main",
-          sessionTarget: "current",
-          sessionKey,
-          owner: { agentId: "main", sessionKey },
-          wakeMode: "now",
-          state: {},
-        },
-        routing: {},
-        payload: { text: 'Automation "watcher" failed' },
-        channel: "last",
-        to: "12345",
-        mode: "announce",
-        onDeliverySettled,
-        deps: {} as never,
-        logger: createNoopLogger(),
-        resolveCronAgent: () => ({ agentId: "main", cfg }),
-      }),
-    ).rejects.toThrow("Channel is required");
+    const { sent, onDeliverySettled } = sendAlert(
+      cfg,
+      { sessionTarget: "current", sessionKey, owner: { agentId: "main", sessionKey } },
+      { channel: "last", to: "12345" },
+    );
+    await expect(sent).rejects.toThrow("Channel is required");
     expect(onDeliverySettled).toHaveBeenCalledWith(
       expect.objectContaining({ status: "not-delivered" }),
     );

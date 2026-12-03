@@ -18,15 +18,11 @@ import {
   requiresExternalCronDelivery,
   resolveDeliveryTarget,
 } from "../cron/isolated-agent/delivery-target.js";
-import { resolveCronAgentSessionKey } from "../cron/isolated-agent/session-key.js";
 import { createCronExecutionId } from "../cron/run-id.js";
 import type { CronEvent, CronService } from "../cron/service.js";
 import { resolveCronFailureAlertSessionRoute } from "../cron/service/notification-intents.js";
 import type { CronFailureRepairRequest, CronServiceDeps } from "../cron/service/state.js";
-import {
-  resolveCronDeliverySessionKey,
-  resolveCronSessionTargetSessionKey,
-} from "../cron/session-target.js";
+import { resolveCronDeliverySessionKey } from "../cron/session-target.js";
 import type {
   CronFailureNotificationDelivery,
   CronJob,
@@ -518,17 +514,11 @@ async function sendGatewayCronFailureAlertUnderAdmission(
         const session = resolveCronFailureAlertSessionRoute(params.job, agentId, route);
         let conversationKey = session.conversationKey;
         if (conversationKey && !session.storedConversation) {
-          const key = { cfg: runtimeConfig, sessionKey: conversationKey };
-          // A named run uses cron's agent-scoped keys under per-sender scope, including "global".
-          conversationKey =
-            runtimeConfig.session?.scope !== "global" &&
-            resolveCronSessionTargetSessionKey(params.job.sessionTarget)
-              ? resolveCronAgentSessionKey({
-                  ...key,
-                  agentId,
-                  mainKey: runtimeConfig.session?.mainKey,
-                })
-              : resolveSessionStoreKey({ ...key, storeAgentId: agentId });
+          conversationKey = resolveSessionStoreKey({
+            cfg: runtimeConfig,
+            sessionKey: conversationKey,
+            storeAgentId: agentId,
+          });
         }
         const resolved = await resolveDeliveryTarget(
           runtimeConfig,
