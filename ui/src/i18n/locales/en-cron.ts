@@ -113,6 +113,7 @@ const enCron = {
       running: "A new run is in progress. Review its outcome before starting another run.",
       effectsUnknown: "Check for completed actions before running again.",
       reviewRun: "Review run",
+      resolve: "Mark resolved",
       errorDetails: "Error details",
     },
 

@@ -206,3 +206,42 @@ it("opens an attention job without a recorded run id on its history, leaving it 
     page.remove();
   }
 });
+
+it("resolves the shown blocker for every operator with the result's timestamp", async () => {
+  let job = createCronViewJob("resolve-blocker", {
+    state: {
+      lastRunStatus: "ok",
+      lastRunAtMs: 10,
+      lastMeaningfulResult: { outcome: "needs_attention", summary: "Stock API down", atMs: 11 },
+    },
+  });
+  const { page, client } = mountCronPage(
+    cronRpc({
+      "cron.get": () => structuredClone(job),
+      "cron.list": () => ({ jobs: [structuredClone(job)], total: 1, offset: 0, hasMore: false }),
+      "cron.resolveAttention": () => {
+        job = { ...job, state: { ...job.state, lastMeaningfulResult: undefined } };
+        return { resolved: true };
+      },
+    }),
+  );
+  const warning = () => page.querySelector(".cron-failure-details");
+  const resolve = () =>
+    page.querySelector<HTMLButtonElement>('[data-test-id="cron-resolve-attention"]');
+  try {
+    page.routeSearch = `?job=${job.id}`;
+    await waitForCronPage(() => expect(warning()?.textContent).toContain("Stock API down"));
+    expect(resolve()?.textContent).toBe("Mark resolved");
+    resolve()!.click();
+    await page.settle();
+    expect(
+      vi
+        .mocked(client)
+        .request.mock.calls.filter(([method]) => method === "cron.resolveAttention")
+        .map(([, params]) => params),
+    ).toEqual([{ id: job.id, resultAtMs: 11 }]);
+    await waitForCronPage(() => expect(warning()).toBeNull());
+  } finally {
+    page.remove();
+  }
+});

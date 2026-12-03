@@ -736,6 +736,11 @@ describe("sidebar attention source publication", () => {
       expect(store.hasFailedAutomation).toBe(false);
       publish(quiet, "scheduled");
       expect(store.hasFailedAutomation).toBe(true);
+      // Another operator resolved it: the committed job arrives without the retained result.
+      publish({ ...quiet, state: { ...quiet.state, lastMeaningfulResult: undefined } }, "updated");
+      expect(store.hasFailedAutomation).toBe(false);
+      publish(quiet, "updated");
+      expect(store.hasFailedAutomation).toBe(true);
       for (const recovered of ["progress", "done"] as const) {
         publish({
           ...quiet,

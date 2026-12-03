@@ -117,6 +117,11 @@ export function DetailView(
                           const runId = failedRunId(currentJob);
                           return runId ? () => props.onSelectJob(currentJob, runId) : undefined;
                         })()}
+                        onResolve={
+                          props.canManage
+                            ? (resultAtMs) => props.onResolveAttention(current().job, resultAtMs)
+                            : undefined
+                        }
                       />
                     )}
                   </Show>

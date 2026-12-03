@@ -18,6 +18,7 @@ import {
   invalidateCronRefresh,
   loadCronJobsPage,
   removeCronJob,
+  resolveCronAttention,
   runCronJob,
   startCronClone,
   startCronEdit,
@@ -714,6 +715,8 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     onClone: cloneJob,
     onToggle: (job: CronJob, enabled: boolean) => toggle(job, enabled),
     onRun: (job: CronJob) => runCronAdminTask(job, (cronState) => runCronJob(cronState, job.id)),
+    onResolveAttention: (job: CronJob, resultAtMs: number) =>
+      runCronAdminTask(job, (cronState) => resolveCronAttention(cronState, job, resultAtMs)),
     onRemove: (job: CronJob) => {
       const view = presentation.capture();
       return removeJob(job).catch((error: unknown) => presentation.reportError(view, error));

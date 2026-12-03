@@ -7,7 +7,12 @@ import { createMsFormatter } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 
 /** Saved-job diagnostics remain available even when the run is no longer retained. */
-export function AttentionDetails(props: { job: CronJob; onReviewRun?: () => void }) {
+export function AttentionDetails(props: {
+  job: CronJob;
+  onReviewRun?: () => void;
+  /** Resolves the shown blocked or needs_attention result for every operator. */
+  onResolve?: (resultAtMs: number) => void;
+}) {
   const causeId = createUniqueId();
   // Raw errors are diagnostics: collapsed unless the reader asks for them.
   const [open, setOpen] = createSignal(false);
@@ -63,6 +68,23 @@ export function AttentionDetails(props: { job: CronJob; onReviewRun?: () => void
               </button>
             </>
           ) : undefined}
+          <Show
+            when={!executionFailed() && props.onResolve && props.job.state.lastMeaningfulResult}
+          >
+            {(result) => (
+              <>
+                {" "}
+                <button
+                  type="button"
+                  class="settings-row__desc-action"
+                  data-test-id="cron-resolve-attention"
+                  onClick={() => props.onResolve?.(result().atMs)}
+                >
+                  {t("cron.attention.resolve")}
+                </button>
+              </>
+            )}
+          </Show>
         </span>
         <Show when={executionFailed()}>
           <button

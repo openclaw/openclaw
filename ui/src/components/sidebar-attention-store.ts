@@ -323,7 +323,8 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       document.visibilityState === "hidden" ||
       !isRecord(payload) ||
       typeof payload.action !== "string" ||
-      !["removed", "started", "finished", "scheduled"].includes(payload.action) ||
+      // "updated" carries the committed job, such as one an operator resolved or paused elsewhere.
+      !["removed", "started", "finished", "scheduled", "updated"].includes(payload.action) ||
       !isSidebarCronJob(payload.job) ||
       payload.jobId !== payload.job.id
     ) {

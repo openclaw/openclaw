@@ -451,6 +451,16 @@ export async function runCronJob(state: CronState, jobId: string) {
   });
 }
 
+/** Resolves the retained blocker shown for a job, for every operator, then reloads the job. */
+export async function resolveCronAttention(state: CronState, job: CronJob, resultAtMs: number) {
+  await withCronBusy(state, job, async (client, _reportFeedback, isCurrent) => {
+    await client.request("cron.resolveAttention", { id: job.id, resultAtMs });
+    if (isCurrent()) {
+      await reloadCronJobsSnapshot(state);
+    }
+  });
+}
+
 export async function removeCronJob(state: CronState, job: CronJob) {
   await withCronBusy(state, job, async (client, _reportFeedback, isCurrent) => {
     await client.request("cron.remove", { id: job.id });

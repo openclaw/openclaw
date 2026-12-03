@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { buildCronCommandBody } from "../run-prompt.js";
 import {
   createCronServiceWithStateForTest,
   setupCronServiceSuite,
@@ -85,4 +86,29 @@ it("keeps a newer blocker than the one the operator saw", async () => {
 
   expect(retained(updated)?.atMs).toBe(STORE_TEST_NOW - 1_000);
   expect(retained((await loadCronStore(storePath)).jobs[0]!)?.outcome).toBe("blocked");
+});
+
+it("drops the resolved blocker from the next run's prompt", async () => {
+  const { storePath, job } = await blockedJob(STORE_TEST_NOW - 5_000);
+  const writer = await createView(storePath);
+  const prompt = async (current: CronJob) =>
+    (
+      await buildCronCommandBody({
+        job: { ...current, payload: { kind: "agentTurn", message: "Check the stock API." } },
+        cfg: {},
+        message: "Check the stock API.",
+        formattedTime: "2026-12-03T00:00:00Z",
+        timeLine: "Current time: 2026-12-03T00:00:00Z",
+      })
+    ).commandBody;
+  expect(await prompt(job)).toContain("Previous meaningful automation result");
+
+  const resolved = await writer.cron.updateWithPrecondition(
+    job.id,
+    { resolveAttentionAtMs: STORE_TEST_NOW - 5_000 },
+    () => undefined,
+  );
+
+  expect(await prompt(resolved)).not.toContain("Previous meaningful automation result");
+  expect(await prompt(resolved)).not.toContain("API returned 500");
 });
