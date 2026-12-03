@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolveHumanDelayConfig } from "openclaw/plugin-sdk/agent-runtime";
+import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { sendJson } from "openclaw/plugin-sdk/http-response-runtime";
 import { finalizeInboundContext } from "openclaw/plugin-sdk/reply-runtime";
@@ -53,6 +54,7 @@ import {
   type MattermostCommandResponse,
   type MattermostSlashCommandPayload,
 } from "./slash-commands.js";
+import { mattermostSlashPickerReplayGuard } from "./slash-picker-replay.js";
 
 type SlashHttpHandlerParams = {
   account: ResolvedMattermostAccount;
@@ -527,63 +529,75 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
       const pickerEntry = resolveMattermostModelPickerEntry(commandText);
       if (pickerEntry) {
         const accountId = account.accountId;
-        const sessionEntry = await getSessionEntryAsync({
-          agentId: route.agentId,
-          storePath: resolveStorePath(cfg.session?.store, { agentId: route.agentId }),
-          sessionKey: route.sessionKey,
-          readConsistency: "latest",
-        });
-        const recordModelPickerExchange = (replyText: string) =>
-          recordDeliveredCommandExchange({
-            config: cfg,
+        const deliverPicker = async () => {
+          const sessionEntry = await getSessionEntryAsync({
             agentId: route.agentId,
+            storePath: resolveStorePath(cfg.session?.store, { agentId: route.agentId }),
             sessionKey: route.sessionKey,
-            expectedSessionId: sessionEntry?.sessionId,
-            commandText,
-            commandId: `mattermost:${accountId}:${channelId}:${messageSid}`,
-            replyId: "model-picker",
-            replyText,
+            readConsistency: "latest",
           });
-        const data = await buildPreparedModelsProviderData(cfg, route.agentId, { sessionEntry });
-        if (data.providers.length === 0) {
+          const recordModelPickerExchange = (replyText: string) =>
+            recordDeliveredCommandExchange({
+              config: cfg,
+              agentId: route.agentId,
+              sessionKey: route.sessionKey,
+              expectedSessionId: sessionEntry?.sessionId,
+              commandText,
+              commandId: `mattermost:${accountId}:${channelId}:${messageSid}`,
+              replyId: "model-picker",
+              replyText,
+            });
+          const data = await buildPreparedModelsProviderData(cfg, route.agentId, { sessionEntry });
+          if (data.providers.length === 0) {
+            const delivered = await sendMessageMattermost(
+              `channel:${channelId}`,
+              [data.refreshWarning, "No models available."].filter(Boolean).join("\n\n"),
+              { cfg, accountId, replyToId: replyRootId },
+            );
+            await recordModelPickerExchange(delivered.content);
+            return;
+          }
+
+          const currentModel = await resolveMattermostModelPickerCurrentModel({
+            cfg,
+            route,
+            data,
+            sessionEntry,
+          });
+          const viewParams = { ownerUserId: senderId, data, currentModel };
+          const view =
+            pickerEntry.kind === "summary"
+              ? renderMattermostModelSummaryView(viewParams)
+              : pickerEntry.kind === "providers"
+                ? renderMattermostProviderPickerView(viewParams)
+                : renderMattermostModelsPickerView({
+                    ...viewParams,
+                    provider: pickerEntry.provider,
+                    page: 1,
+                  });
           const delivered = await sendMessageMattermost(
             `channel:${channelId}`,
-            [data.refreshWarning, "No models available."].filter(Boolean).join("\n\n"),
-            { cfg, accountId, replyToId: replyRootId },
+            [data.refreshWarning, view.text].filter(Boolean).join("\n\n"),
+            { cfg, accountId, buttons: view.buttons, replyToId: replyRootId },
           );
-          await recordModelPickerExchange(delivered.content);
-          return;
-        }
-
-        const currentModel = await resolveMattermostModelPickerCurrentModel({
-          cfg,
-          route,
-          data,
-          sessionEntry,
-        });
-        const viewParams = { ownerUserId: senderId, data, currentModel };
-        const view =
-          pickerEntry.kind === "summary"
-            ? renderMattermostModelSummaryView(viewParams)
-            : pickerEntry.kind === "providers"
-              ? renderMattermostProviderPickerView(viewParams)
-              : renderMattermostModelsPickerView({
-                  ...viewParams,
-                  provider: pickerEntry.provider,
-                  page: 1,
-                });
-        const delivered = await sendMessageMattermost(
-          `channel:${channelId}`,
-          [data.refreshWarning, view.text].filter(Boolean).join("\n\n"),
-          { cfg, accountId, buttons: view.buttons, replyToId: replyRootId },
+          await recordModelPickerExchange(
+            [
+              delivered.content,
+              ...view.buttons.map((row) => row.map((button) => button.text).join(", ")),
+            ].join("\n"),
+          );
+          runtime.log?.(`delivered model picker to ${to}`);
+        };
+        // Duplicate and in-flight provider retries of the same authenticated
+        // callback ACK without republishing the picker or repeating catalog work.
+        await mattermostSlashPickerReplayGuard.processGuarded(
+          { accountId, triggerId },
+          deliverPicker,
+          {
+            // A partial delivery already posted a visible message; retrying would duplicate it.
+            onError: (error) => (isChannelPartialDeliveryError(error) ? "commit" : "release"),
+          },
         );
-        await recordModelPickerExchange(
-          [
-            delivered.content,
-            ...view.buttons.map((row) => row.map((button) => button.text).join(", ")),
-          ].join("\n"),
-        );
-        runtime.log?.(`delivered model picker to ${to}`);
         return;
       }
 
