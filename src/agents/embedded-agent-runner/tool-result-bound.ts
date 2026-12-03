@@ -28,11 +28,7 @@ import {
   sliceToolResultTextTailToBudget,
   sliceToolResultTextToBudget,
 } from "./tool-result-text-budget.js";
-import {
-  formatOmittedCharsNotice,
-  getToolResultSpillDetails,
-  truncateToolResultMessage,
-} from "./tool-result-truncation.js";
+import { getToolResultSpillDetails, truncateToolResultMessage } from "./tool-result-truncation.js";
 
 // The context guard's weighting of a tool result's visible content.
 const SHAPE: AgentMessage = {
@@ -48,6 +44,8 @@ const contextChars = (content: unknown[]) => estimateMessageChars(SHAPE, content
 // Context-guard weight of text: estimateMessageChars weighs tool-result text by this floor.
 const WEIGHTED = { minimumRawWeight: TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE };
 const ELISION = "\n…\n";
+// A cut page can carry a cursor that points past the omitted text.
+const INCOMPLETE = "Incomplete result; do not follow a continuation cursor in it.";
 
 /** Head and tail of `text` within both remaining budgets, and how many of its chars they keep. */
 function keepEnds(text: string, chars: number, context: number) {
@@ -219,7 +217,7 @@ export async function boundToolResult<T extends { content: unknown[]; details?: 
   // short-record rules.
   const minKeepChars =
     result.content.filter((block) => isToolResultTextBlock(block)).length === 1 ? 0 : undefined;
-  const cut = (suffix: (omittedChars: number) => string = formatOmittedCharsNotice) => {
+  const cut = (suffix: (omittedChars: number) => string) => {
     if (frames.some((found) => found.length > 0)) {
       return cutFrames(
         result,
@@ -240,7 +238,10 @@ export async function boundToolResult<T extends { content: unknown[]; details?: 
           { suffix, minKeepChars, minimumRawWeight: TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE },
         );
   };
-  const sizeOnly = cut();
+  const sizeOnly = cut(
+    (omitted) =>
+      `[... ${Math.max(1, Math.floor(omitted))} chars omitted. ${INCOMPLETE} Request a smaller page from the same start.]`,
+  );
   if (sizeOnly === result) {
     return result;
   }
@@ -262,7 +263,7 @@ export async function boundToolResult<T extends { content: unknown[]; details?: 
   }
   const footer = formatFullOutputFooter(path);
   const bounded = cut(
-    (omitted) => `[... ${Math.max(1, Math.floor(omitted))} chars omitted. ${footer}]`,
+    (omitted) => `[... ${Math.max(1, Math.floor(omitted))} chars omitted. ${INCOMPLETE} ${footer}]`,
   );
   // A budget too small for the whole path would name a cut path; say only the size.
   if (

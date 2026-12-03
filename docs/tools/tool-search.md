@@ -130,10 +130,13 @@ the external-content wrapper and sanitization overhead. Tool Search does not
 apply a separate 20,000-character ceiling. Each structured control call carries
 the network provenance of its own result or error.
 
-If a complete network result cannot fit, Tool Search omits the payload rather than
-showing a partial page with a misleading continuation cursor. For a read-only
-operation, request a smaller page from the same starting position. The original
-operation has already run; do not repeat a mutation just to recover its output.
+If a network result cannot fit, it is bounded like any other tool result: the
+model gets the sanitized start and end of the result inline, and the full text
+goes to a private file named in a `Full output:` footer that the agent can read
+with `read` or search. The footer also says the inline text is incomplete, so a
+continuation cursor in it must not be followed. A reader that cannot open
+Gateway files (for example a sandboxed or remote agent) gets no path; for a
+read-only page it should request a smaller page from the same start.
 
 ## Modes
 
