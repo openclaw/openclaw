@@ -3,7 +3,7 @@ import { extractMarkdownBody } from "./frontmatter.js";
 
 type MarkdownNode = ReturnType<typeof fromMarkdown>["children"][number];
 type MarkdownFileReference = {
-  kind: "link" | "path";
+  kind: "link" | "image" | "path";
   line: number;
   target: string;
   owner?: string;
@@ -41,6 +41,8 @@ export function findMarkdownFileReferences(source: string): MarkdownFileReferenc
     ],
   });
   const references: MarkdownFileReference[] = [];
+  const imageLabels = new Set<string>();
+  const definitions = new Map<MarkdownFileReference, string>();
 
   function addPath(target: string, line: number, precedingText: string, followingText = ""): void {
     if (
@@ -65,7 +67,17 @@ export function findMarkdownFileReferences(source: string): MarkdownFileReferenc
   function visit(node: MarkdownNode, linkLabel = false, precedingText = ""): string {
     const line = lineOffset + (node.position?.start.line ?? 1);
     if (node.type === "link" || node.type === "image" || node.type === "definition") {
-      references.push({ kind: "link", line, target: node.url });
+      const ref: MarkdownFileReference = {
+        kind: node.type === "image" ? "image" : "link",
+        line,
+        target: node.url,
+      };
+      references.push(ref);
+      if (node.type === "definition") {
+        definitions.set(ref, node.identifier);
+      }
+    } else if (node.type === "imageReference") {
+      imageLabels.add(node.identifier);
     } else if (!linkLabel && node.type === "inlineCode") {
       addPath(
         node.value,
@@ -114,6 +126,11 @@ export function findMarkdownFileReferences(source: string): MarkdownFileReferenc
 
   for (const node of tree.children) {
     visit(node);
+  }
+  for (const [ref, label] of definitions) {
+    if (imageLabels.has(label)) {
+      ref.kind = "image";
+    }
   }
   return references;
 }
