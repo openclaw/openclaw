@@ -5,7 +5,7 @@ import type {
 } from "../hooks/internal-hook-types.js";
 import {
   hasInternalHookListeners,
-  omitHookSessionOperatorSources,
+  omitHookSessionPrivateAuthority,
   triggerInternalHook,
 } from "../hooks/internal-hooks.js";
 
@@ -19,7 +19,7 @@ export function triggerSessionPatchHook(
   }
 
   const hookContext: SessionPatchHookContext = structuredClone({
-    sessionEntry: omitHookSessionOperatorSources(params.sessionEntry),
+    sessionEntry: omitHookSessionPrivateAuthority(params.sessionEntry),
     patch: params.patch,
     cfg: params.cfg,
   });

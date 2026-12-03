@@ -73,6 +73,7 @@ export {
   isWizardStartParams,
   isMcpAuthLoginParams,
   isMcpAuthLogoutParams,
+  isMcpAuthStatusParams,
   isWizardNextParams,
   isWizardPrivateSetupViewerParams,
   isWizardCancelParams,

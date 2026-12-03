@@ -9,24 +9,17 @@ import {
   throwIfSetupInferenceCancelled,
   waitForProviderAuth,
   type ActivateSetupInferenceParams,
+  type SetupNativeEnrollment,
+  type SetupNativeEnrollmentLifecycle,
   type StageContext,
 } from "./setup-inference-core.js";
 import { verifySetupHarness, type SetupHarnessVerification } from "./setup-inference-harness.js";
-
-export type SetupNativeEnrollment = ProviderNativeEnrollmentStage & {
-  pluginId: string;
-  agentId: string;
-  agentDir: string;
-  assertOriginCurrent: () => void;
-  mayBeCommitted: boolean;
-  activationCache?: ReturnType<typeof createPluginCache>;
-};
 
 export async function runGuidedSetupProviderAuth(
   params: Parameters<typeof runProviderPluginAuthMethodUnpersisted>[0],
   native?: {
     owner: Pick<SetupNativeEnrollment, "pluginId" | "agentId" | "agentDir">;
-    lifecycle: ReturnType<typeof createSetupNativeEnrollment>;
+    lifecycle: SetupNativeEnrollmentLifecycle;
     allowStage: boolean;
   },
 ) {
@@ -76,7 +69,7 @@ export async function promoteSetupNativeEnrollment(params: {
   const current = await params.resolveCurrent(latest);
   if (!current) {
     throw new SetupInferenceOwnerDriftError(
-      "Connection settings changed before native enrollment activation.",
+      "No current connection route matches this native enrollment. Restart setup to select the account again.",
     );
   }
   if (!writeConfig) {
@@ -103,7 +96,9 @@ export async function promoteSetupNativeEnrollment(params: {
   return promoted.activation;
 }
 
-export function createSetupNativeEnrollment(params: ActivateSetupInferenceParams) {
+export function createSetupNativeEnrollment(
+  params: ActivateSetupInferenceParams,
+): SetupNativeEnrollmentLifecycle {
   let stage: SetupNativeEnrollment | undefined;
   let deferred = false;
   const release = async () => {
@@ -125,16 +120,24 @@ export function createSetupNativeEnrollment(params: ActivateSetupInferenceParams
       value: ProviderNativeEnrollmentStage,
     ) {
       throwIfSetupInferenceCancelled(params);
-      if (stage || !/^[a-zA-Z0-9_-]{1,128}$/u.test(value.generation)) {
+      const enrollmentId = value.generation;
+      if (stage || !/^[a-zA-Z0-9_-]{1,128}$/u.test(enrollmentId)) {
         throw new Error("Setup expected one valid pending native enrollment.");
       }
       stage = {
         ...owner,
         runtimeId: value.runtimeId,
-        generation: value.generation,
+        generation: enrollmentId,
         release: value.release,
         mayBeCommitted: false,
         assertOriginCurrent: () => throwIfSetupInferenceCancelled(params),
+        assertVerifiedEnrollment(verifiedEnrollmentId) {
+          if (verifiedEnrollmentId !== enrollmentId) {
+            throw new SetupInferenceOwnerDriftError(
+              "The runtime did not verify the pending native enrollment.",
+            );
+          }
+        },
       };
       params.onNativeEnrollmentStaged?.();
     },

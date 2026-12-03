@@ -674,6 +674,8 @@ export type SessionScheduledMemoryParent = {
 };
 
 export type InternalSessionEntryCore = SessionEntryCore & {
+  /** Explicit admin Full Access opt-in for this Antigravity model pin, not a mode default. */
+  antigravityFullAccessModel?: string;
   /** A failed naming attempt released the transcript fallback; retries must not hide it. */
   titleFallbackReady?: true;
   /** Last human tool definition, bound to this incarnation and carrying no authoring grant. */

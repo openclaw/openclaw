@@ -11,6 +11,7 @@ import { resolveAgentConfig, resolveAgentDir } from "../agents/agent-scope.js";
 import { prepareAuthProfileProvider } from "../agents/auth-profiles/store-runtime.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
+import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import {
   resolveDefaultModelForAgent,
   resolveSubagentConfiguredModelSelection,
@@ -237,7 +238,20 @@ export function prepareSessionCreatePermissionSelection(
     return { ok: true, mode: request.permissionMode };
   }
   const configuredMode = resolveAgentConfig(request.cfg, target.agentId)?.newSessionPermissionMode;
-  const mode = resolveAttendedSessionPermissionDefault(configuredMode, authority.scopes);
+  // Antigravity uses Ask me when selected directly or inherited from the agent.
+  // Model and runtime admission still validate the selected route.
+  const antigravityRoute =
+    request.model !== undefined
+      ? (request.agentRuntime === undefined || request.agentRuntime === "antigravity-native") &&
+        splitTrailingAuthProfile(request.model).model.startsWith("antigravity-native/")
+      : request.agentRuntime === undefined &&
+        !request.parentSessionKey &&
+        resolveDefaultModelForAgent({ cfg: request.cfg, agentId: target.agentId })?.provider ===
+          "antigravity-native";
+  const mode =
+    antigravityRoute && configuredMode !== "read-only"
+      ? "guarded"
+      : resolveAttendedSessionPermissionDefault(configuredMode, authority.scopes);
   if (!mode) {
     return { ok: true };
   }

@@ -164,6 +164,8 @@ export type CreateGatewaySessionParams = {
   permissionMode?: SessionEntry["permissionMode"];
   /** Direct profiled operator creation only; never inherited by autonomous callers. */
   applyAgentPermissionDefault?: boolean;
+  /** Attested explicit Full selection from sessions.create, before applying defaults. */
+  attendedFullAccessOptIn?: boolean;
   toolOverrides?: SessionToolOverrides;
   communication?: SessionEntry["communication"];
   /** Prepares session-owned resources while the target lifecycle fence is held. */

@@ -150,7 +150,13 @@ function controlReader(socket, signal) {
 
 function send(target, payload) {
   return new Promise((resolve, reject) => {
-    target.write(payload, (error) => (error ? reject(error) : resolve()));
+    target.write(payload, (error) => {
+      if (error) {
+        reject(error instanceof Error ? error : new Error("service stream write failed"));
+      } else {
+        resolve();
+      }
+    });
   });
 }
 

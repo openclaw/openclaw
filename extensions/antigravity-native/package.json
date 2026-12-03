@@ -30,6 +30,18 @@
           "output": "assets/local-service.mjs"
         },
         {
+          "source": "assets/local-service-owner.py",
+          "output": "assets/local-service-owner.py"
+        },
+        {
+          "source": "assets/local-service-policy.mjs",
+          "output": "assets/local-service-policy.mjs"
+        },
+        {
+          "source": "assets/local-service-process.mjs",
+          "output": "assets/local-service-process.mjs"
+        },
+        {
           "source": "assets/local-service-wire.mjs",
           "output": "assets/local-service-wire.mjs"
         },
@@ -76,6 +88,26 @@
         {
           "source": "assets/openclaw-antigravity-tools@.service",
           "output": "assets/openclaw-antigravity-tools@.service"
+        },
+        {
+          "source": "assets/full-tool-runner.py",
+          "output": "assets/full-tool-runner.py"
+        },
+        {
+          "source": "assets/full_runner.py",
+          "output": "assets/full_runner.py"
+        },
+        {
+          "source": "assets/full_fs.py",
+          "output": "assets/full_fs.py"
+        },
+        {
+          "source": "assets/openclaw-agy-full.socket",
+          "output": "assets/openclaw-agy-full.socket"
+        },
+        {
+          "source": "assets/openclaw-agy-full@.service",
+          "output": "assets/openclaw-agy-full@.service"
         }
       ]
     },

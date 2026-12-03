@@ -86,7 +86,7 @@ export async function runAccountAttempt(
   const admittedMessage = recorder?.message ?? (await recorder?.resolveMessage());
   const admission = recorder?.getAdmissionReceipt();
   assertCurrent();
-  if (!admission?.generation || admission.sessionId !== params.sessionId) {
+  if (!admission?.generation) {
     throw new AgentHarnessPreflightError(
       "Antigravity needs the current OpenClaw transcript generation before it can start or resume.",
     );

@@ -1,6 +1,14 @@
+import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.js";
 import { patchSessionEntryCore } from "./session-accessor.js";
+import {
+  resolveSqliteTranscriptReadScope,
+  toDatabaseOptions,
+} from "./session-accessor.sqlite-scope.js";
+import type { SessionTranscriptRuntimeTarget } from "./session-accessor.types.js";
 import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
 import { resolveSessionWorkStartBlock } from "./session-work-start.js";
+import type { TranscriptTurnAdmission } from "./transcript-entry-anchor.js";
+import { sameSessionTranscriptTargetBinding } from "./transcript-target-binding.js";
 import type { InternalSessionEntry } from "./types.js";
 
 type EntryScope = Parameters<typeof patchSessionEntryCore>[0];
@@ -16,6 +24,41 @@ function sameIncarnation(entry: Incarnation | undefined, snapshot: Incarnation):
 
 function receiptWrite(assertCurrent: () => void) {
   return { requireWriteSuccess: true, skipMaintenance: true, assertCommitAllowed: assertCurrent };
+}
+
+/** Native continuity and tool writes must use the same admitted transcript as the host turn. */
+export function hasNativeHarnessTranscriptAdmission(
+  sessionId: string,
+  target: Partial<SessionTranscriptRuntimeTarget> | undefined,
+  receipt: TranscriptTurnAdmission | undefined,
+): boolean {
+  if (
+    !receipt?.generation ||
+    receipt.sessionId !== sessionId ||
+    !target?.sessionId ||
+    !target.sessionKey ||
+    !target.storePath
+  ) {
+    return false;
+  }
+  const binding = {
+    agentId: target.agentId ?? receipt.agentId,
+    sessionId: target.sessionId,
+    sessionKey: target.sessionKey,
+  };
+  // Attempt targets carry the logical store selector; receipts name the database that admitted them.
+  let database: ReturnType<typeof toDatabaseOptions>;
+  try {
+    database = toDatabaseOptions(
+      resolveSqliteTranscriptReadScope({ ...binding, storePath: target.storePath }),
+    );
+  } catch {
+    return false; // A store owned by another agent cannot hold this admission.
+  }
+  return sameSessionTranscriptTargetBinding(receipt, {
+    ...binding,
+    storePath: database.path ?? resolveOpenClawAgentSqlitePath(database),
+  });
 }
 
 /** Record custody before a native writer starts; terminal lifecycle settlement clears it. */
@@ -73,6 +116,32 @@ export function readInterruptedNativeRestartReceipt(
     return receipt;
   }
   return undefined;
+}
+
+/** Discover a held/releasing receipt, or a running receipt backed by its active writer. */
+export function hasDiscoverableNativeRestartReceipt(
+  entry: Pick<InternalSessionEntry, "nativeRestartRecovery" | "activeWriterRunId">,
+): boolean {
+  const receipt = entry.nativeRestartRecovery;
+  return (
+    receipt !== undefined &&
+    (receipt.state !== "running" || receipt.runId === entry.activeWriterRunId)
+  );
+}
+
+/** The receipt can precede lifecycle start, but must still name the discovered unfinished writer. */
+export function readNativeWriterInterruptedBeforeStart(
+  current: InternalSessionEntry,
+  discovered: Pick<InternalSessionEntry, "activeWriterRunId">,
+): NativeRecovery | undefined {
+  const receipt = readInterruptedNativeRestartReceipt(current);
+  return receipt &&
+    !current.lifecycleRunId &&
+    receipt.runId === current.activeWriterRunId &&
+    receipt.runId === discovered.activeWriterRunId &&
+    receipt.runId !== current.lastRunId
+    ? receipt
+    : undefined;
 }
 
 /** Use the caller's admitted view and acknowledge only the held receipt it names. */

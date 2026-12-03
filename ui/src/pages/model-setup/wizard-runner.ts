@@ -44,8 +44,6 @@ export type WizardRunnerOptions = {
   onChange: (state: ModelSetupWizardState) => void;
   onBackgroundCompletion?: (completion: ModelSetupWizardCompletion) => Promise<void>;
   onSessionMissing?: () => void;
-  /** Settles a failed `wizard.next`, such as a sign-in the Gateway lost; rejects to keep the failure. */
-  readLostSession?: (error: unknown) => Promise<WizardNextResult>;
   onStart?: (
     method: ModelSetupWizardStartMethod,
     activation?: Parameters<FirstRunSetup["beginActivation"]>[0],
@@ -487,18 +485,11 @@ export class ModelSetupWizardRunner {
     let nextAnswer = answer;
     let acceptsFirstResult = acceptResult;
     while (true) {
-      const result = await client
-        .request<WizardNextResult>(
-          "wizard.next",
-          { sessionId, ...(nextAnswer ? { answer: nextAnswer } : {}) },
-          { timeoutMs: MODEL_SETUP_WIZARD_NEXT_TIMEOUT_MS, signal },
-        )
-        .catch(async (error: unknown) => {
-          if (!this.options.readLostSession) {
-            throw error;
-          }
-          return await this.options.readLostSession(error);
-        });
+      const result = await client.request<WizardNextResult>(
+        "wizard.next",
+        { sessionId, ...(nextAnswer ? { answer: nextAnswer } : {}) },
+        { timeoutMs: MODEL_SETUP_WIZARD_NEXT_TIMEOUT_MS, signal },
+      );
       if (acceptsFirstResult && !acceptsFirstResult() && !result.done) {
         return null;
       }

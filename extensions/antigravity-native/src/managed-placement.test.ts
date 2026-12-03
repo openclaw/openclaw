@@ -1,4 +1,4 @@
-import { Duplex } from "node:stream";
+import { Socket } from "node:net";
 import { expect, it, vi } from "vitest";
 import { prepareManagedAgyPlacement } from "./managed-placement.js";
 import { openAgyService } from "./service-client.js";
@@ -19,7 +19,7 @@ const params = {
   toolNames: ["exec"],
   bridge: { url: "http://127.0.0.1:1234/mcp", authorization: "Bearer synthetic" },
   signal: new AbortController().signal,
-  assertCurrent() {},
+  assertCurrent: () => {},
 };
 
 it.each(["Read @file.txt", "x".repeat(24001)])(
@@ -34,17 +34,21 @@ it.each(["Read @file.txt", "x".repeat(24001)])(
 
 it("hands only typed turn facts to the service and keeps tool grants out of the prompt pipe", async () => {
   const writes: string[] = [];
-  const socket = new Duplex({
-    write(chunk, _encoding, done) {
+  const socket = new Socket();
+  vi.spyOn(socket, "write").mockImplementation(
+    (chunk, encoding: BufferEncoding | ((error?: Error) => void) | undefined, done) => {
       writes.push(String(chunk));
-      done();
+      if (typeof encoding === "function") {
+        encoding();
+      } else {
+        done?.();
+      }
+      return true;
     },
-  });
-  const close = vi.fn(() => socket.destroy());
-  // The fixture implements the real net.Socket surface used by the turn adapter.
+  );
   vi.mocked(openAgyService).mockResolvedValueOnce({
-    socket: socket as import("node:net").Socket,
-    close,
+    socket,
+    close: () => socket.destroy(),
     first: { ok: true },
     read: async () => ({ ok: true }),
   });

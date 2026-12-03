@@ -37,6 +37,7 @@ import {
   formatExecAutoReviewAssessment,
   resolveExecAutoReviewDecision,
 } from "../infra/exec-auto-review.js";
+import { deniesExecAllowlistMisses } from "../infra/exec-policy.js";
 import { hasPosixShellStartupBeforeInlineCommand } from "../infra/exec-wrapper-resolution.js";
 import {
   prepareSystemRunMutableFileBinding,
@@ -107,6 +108,7 @@ export async function processGatewayAllowlist(
   params: ProcessGatewayAllowlistParams,
 ): Promise<ProcessGatewayAllowlistResult> {
   const deny = createGatewayExecDenial(params);
+  const requiresForegroundAllowOnce = params.isolatedProfile !== undefined;
   const {
     approvals,
     hostSecurity,
@@ -118,8 +120,9 @@ export async function processGatewayAllowlist(
     ask: params.ask,
     bypassHostApprovalFloors: params.bypassHostApprovalFloors,
     host: "gateway",
+    separateApprovalFilePolicy: requiresForegroundAllowOnce,
   });
-  const askFallback = params.requiresForegroundAllowOnce ? "deny" : configuredAskFallback;
+  const askFallback = requiresForegroundAllowOnce ? "deny" : configuredAskFallback;
   const cwdAuthorizationBound = hostSecurity === "allowlist" || hostAsk !== "off";
   const capturedCwd = cwdAuthorizationBound
     ? await captureApprovedCwdSnapshot(params.workdir)
@@ -165,6 +168,13 @@ export async function processGatewayAllowlist(
     !durableApprovalSatisfied;
   if (params.participationDenyMisses && hasAllowlistMiss) {
     return deny("participant-allowlist-miss");
+  }
+  if (
+    requiresForegroundAllowOnce &&
+    hasAllowlistMiss &&
+    (deniesExecAllowlistMisses(params) || deniesExecAllowlistMisses(approvals.agent))
+  ) {
+    throw new Error(buildGatewayExecAllowlistDeniedMessage(allowlistEval));
   }
   function emitApprovalEvent(event: {
     action: "exec.approval.requested" | "exec.approval.approved" | "exec.approval.denied";
@@ -455,7 +465,9 @@ export async function processGatewayAllowlist(
   // Special approval classes (inline eval, heredoc) and
   // mutable operands keep prompting — mirroring one-shot durable-trust guards.
   const cronExecutionSource =
-    params.runId && params.agentId ? lookupCronRunExecSource(params.runId) : undefined;
+    !requiresForegroundAllowOnce && params.runId && params.agentId
+      ? lookupCronRunExecSource(params.runId)
+      : undefined;
   const cronStandingGrantEligible =
     policyRequiresAsk &&
     // Mirror durable-approval semantics: ask "always" and security "deny"
@@ -550,6 +562,7 @@ export async function processGatewayAllowlist(
         : dispatchEligibility;
   // Mutable operands and unenforceable patterns cannot authorize later cwd/env bindings.
   const approvalAllowAlwaysPersistence =
+    requiresForegroundAllowOnce ||
     params.approvalTransport ||
     mutableFileApprovalRequiresOneShot ||
     (params.autoReview === true &&
@@ -795,8 +808,7 @@ export async function processGatewayAllowlist(
       register: registerGatewayApproval,
       askFallback,
       resolveTimedOut: applyTimedOutAllowlistFallback,
-      requiresExplicitApproval:
-        requiresInlineEvalApproval || params.requiresForegroundAllowOnce === true,
+      requiresExplicitApproval: requiresInlineEvalApproval || requiresForegroundAllowOnce,
       requiresAutoReviewHumanApproval:
         autoReviewRequiresHumanApproval ||
         requiresHeredocApproval ||
@@ -880,8 +892,7 @@ export async function processGatewayAllowlist(
         signal: params.signal,
         askFallback,
         resolveTimedOut: applyTimedOutAllowlistFallback,
-        requiresExplicitApproval:
-          requiresInlineEvalApproval || params.requiresForegroundAllowOnce === true,
+        requiresExplicitApproval: requiresInlineEvalApproval || requiresForegroundAllowOnce,
         requiresAutoReviewHumanApproval:
           autoReviewRequiresHumanApproval ||
           requiresHeredocApproval ||
@@ -920,7 +931,7 @@ export async function processGatewayAllowlist(
       }
       const { approvedByAsk } = resolvedDecision;
       let { deniedReason } = resolvedDecision;
-      if (params.requiresForegroundAllowOnce && decision !== "allow-once") {
+      if (requiresForegroundAllowOnce && decision !== "allow-once") {
         deniedReason ??= "approval-required";
       }
 
@@ -973,12 +984,12 @@ export async function processGatewayAllowlist(
 
     // Keep the original run and its delivery callback until approval resolves.
     // Only callers with an explicit follow-up owner may detach this work.
-    if (params.requiresForegroundAllowOnce && unavailableReason !== null) {
+    if (requiresForegroundAllowOnce && unavailableReason !== null) {
       return deny("approval-unavailable", approvalId);
     }
     if (
       unavailableReason === null &&
-      (params.requiresForegroundAllowOnce || params.approvalFollowupMode === undefined)
+      (requiresForegroundAllowOnce || params.approvalFollowupMode === undefined)
     ) {
       const emitApprovalLifecycle = (phase: "waiting-approval" | "approval-resolved") => {
         if (params.runId) {

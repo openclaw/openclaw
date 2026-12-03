@@ -556,10 +556,7 @@ type AgentHarnessSetupVerificationContext = {
    * Bind the exact pending generation once. "inference" reports a successful
    * model test previously authorized in this setup flow, not permission to run one here.
    */
-  bindEnrollmentGeneration: (
-    generation: string,
-    evidence?: { verification: "inference"; starterPermissionMode?: "guarded" },
-  ) => void;
+  bindEnrollmentGeneration: (generation: string, evidence?: { verification: "inference" }) => void;
   /** Pending enrollment to check; never select a previous account instead. */
   pendingEnrollmentGeneration?: string;
 };

@@ -16,6 +16,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { startDiffReadTiming, type DiffReadTiming } from "../../infra/diff-read-timing.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
+import { resolveGatewaySessionDiffCwd } from "../../sessions/session-diff-local-checkout.js";
 import { loadCheckoutDiff } from "../../sessions/session-diff.js";
 import { getOrCreateWeakOwnerMap } from "../../shared/weak-owner-map.js";
 import { SessionFileWorkspaceChangedError } from "../session-mutation-authorization-error.js";
@@ -178,7 +179,12 @@ export async function loadSessionDiff(
       if (!entry?.sessionId || !storePath || !agentId) {
         return empty("unknown_session");
       }
-      const cwd = loaded.diffCwd;
+      const selectedCwd = loaded.diffCwd;
+      const cwd = selectedCwd && (await resolveGatewaySessionDiffCwd(selectedCwd));
+      if (selectedCwd && !cwd) {
+        assertCurrent();
+        return empty("not_git");
+      }
       const hasLocalWorktreeBinding = Boolean(cwd && entry.worktree?.id);
       // The first turn captures the pre-session baseline before any workspace write.
       // A named commit does not use the baseline.
@@ -215,7 +221,7 @@ export async function loadSessionDiff(
         return result;
       }
       const checkoutPending = Boolean(entry.pendingWorktree || entry.pendingProjectGitUrl);
-      if (!cwd) {
+      if (!selectedCwd || !cwd) {
         return empty(checkoutPending ? undefined : loaded.root ? "not_git" : "unknown_session");
       }
       timing?.mark("managedBase");
@@ -226,7 +232,7 @@ export async function loadSessionDiff(
             agentId,
             sessionKey: loaded.canonicalKey,
             entry,
-            cwd,
+            cwd: selectedCwd,
             assertCurrent,
           })
         : undefined;

@@ -2,8 +2,8 @@ import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
+import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import plugin from "./index.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -11,13 +11,14 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 it("registers only an explicitly selected native account route", () => {
   const runtime = "antigravity-native";
   const registerAgentHarness = vi.fn<(harness: AgentHarnessV2) => void>();
-  const registerProvider = vi.fn();
+  const registerProvider = vi.fn<ReturnType<typeof createTestPluginApi>["registerProvider"]>();
   plugin.register(createTestPluginApi({ id: runtime, registerAgentHarness, registerProvider }));
   expect(registerAgentHarness).toHaveBeenCalledTimes(1);
   expect(registerProvider).toHaveBeenCalledOnce();
-  expect(registerProvider.mock.calls[0][0].auth.map((method: { id: string }) => method.id)).toEqual(
-    ["oauth-personal", "oauth-business"],
-  );
+  expect(registerProvider.mock.lastCall?.[0].auth.map((method) => method.id)).toEqual([
+    "oauth-personal",
+    "oauth-business",
+  ]);
   const harness = registerAgentHarness.mock.calls[0]?.[0];
   expect(harness).toMatchObject({
     id: runtime,

@@ -1,6 +1,7 @@
 import { getSubagentRunsForRequesterSession } from "../agents/subagents/registry/subagent-registry-memory.js";
 import type { resolveSessionYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
 import { readSessionEntrySummariesInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { hasDiscoverableNativeRestartReceipt } from "../config/sessions/session-native-restart-recovery.js";
 import { listOrphanedSessionPendingInputTargets } from "../config/sessions/session-pending-input-withdrawal.js";
 import {
   createRestartResumeMarker,
@@ -86,10 +87,7 @@ async function prepareRestartStore(
         entry.resumeAfterRestart ||
         entry.mainRestartRecovery ||
         entry.lifecycleRunId ||
-        // A native receipt precedes the lifecycle start write, so its unreleased writer is enough.
-        (entry.nativeRestartRecovery &&
-          (entry.nativeRestartRecovery.state !== "running" ||
-            entry.nativeRestartRecovery.runId === entry.activeWriterRunId))
+        hasDiscoverableNativeRestartReceipt(entry)
       ) {
         return true;
       }

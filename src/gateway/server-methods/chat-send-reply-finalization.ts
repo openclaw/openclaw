@@ -5,6 +5,8 @@ import {
   type ReplyPayload,
 } from "../../auto-reply/reply-payload.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
+import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
+import { buildRunUserTurnIdempotencyKey } from "../../sessions/user-turn-transcript.metadata.js";
 import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import { combineNonStreamingReplyParts } from "../../shared/text/trim-code-text.js";
 import { appendChatCanvasBlocksToMessage } from "../chat-display-projection.canvas.js";
@@ -267,16 +269,20 @@ export async function finalizeChatSendDispatchedReplies(
       contextFreeCommand ? { contextFreeCommand: true } : undefined,
     );
     const prompt = persistedUser?.admission;
-    // Dispatch threads the current response to the WebUI request ID. The history
-    // reader needs the committed user entry in this exact transcript instead.
+    // Resolve the dispatch target through the committed user receipt, not the
+    // current run: the history reader needs a user entry in this exact transcript.
     const inputs =
-      prompt &&
-      prompt.sessionId === sessionId &&
-      prompt.agentId === transcriptAgentId &&
-      prompt.sessionKey === resolvedTranscriptSession.canonicalKey
+      prompt?.idempotencyKey &&
+      sameSessionTranscriptTargetBinding(prompt, {
+        sessionId,
+        agentId: transcriptAgentId,
+        sessionKey: resolvedTranscriptSession.canonicalKey,
+        storePath: resolvedTranscriptSession.readSource?.path ?? latestStorePath,
+      })
         ? selectedInputs.flatMap((input) => {
             const payload = readChatSendReplyPayload(input);
-            return payload.replyToId === clientRunId
+            return payload.replyToId &&
+              buildRunUserTurnIdempotencyKey(payload.replyToId) === prompt.idempotencyKey
               ? replaceChatSendReplyPayload(
                   input,
                   copyReplyPayloadMetadata(payload, { ...payload, replyToId: prompt.entryId }),

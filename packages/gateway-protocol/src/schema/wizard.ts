@@ -2,7 +2,10 @@ import type { Static } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
-import { SetupInferenceActivationRejectionSchema } from "./setup-inference.js";
+import {
+  SetupInferenceActivationRecoverySchema,
+  SetupInferenceActivationRejectionSchema,
+} from "./setup-inference.js";
 
 const WizardRunStatusSchema = Type.Union([
   Type.Literal("running"),
@@ -163,7 +166,6 @@ const WizardResultFields = {
       modelRef: NonEmptyString,
       modelName: Type.Optional(NonEmptyString),
       verification: Type.Optional(Type.Literal("catalog")),
-      starterPermissionMode: Type.Optional(Type.Literal("guarded")),
       modelTarget: Type.Optional(Type.Literal("utility")),
       gatewayRestartRequired: Type.Optional(Type.Literal(true)),
     }),
@@ -171,6 +173,7 @@ const WizardResultFields = {
   // Only a finalized activation rejection may release recovery. Generic terminal
   // errors can follow committed writes; the top-level error retains their detail.
   activationRejection: Type.Optional(SetupInferenceActivationRejectionSchema),
+  activationRecovery: Type.Optional(SetupInferenceActivationRecoverySchema),
 };
 
 export const WizardNextResultSchema = closedObject(WizardResultFields);

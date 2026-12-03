@@ -4,14 +4,6 @@ import { resolveStateDir } from "../config/paths.js";
 import type { ShellCallReceipt } from "../config/sessions/transcript-shell-receipt.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import { captureDiagnosticToolExecutionAwaiting } from "../infra/diagnostic-tool-execution-liveness.js";
-import {
-  loadExecApprovalsReadOnlyAsync,
-  maxAsk,
-  minSecurity,
-  normalizeExecAsk,
-  resolveExecApprovalsFromFile,
-  resolveExecModePolicy,
-} from "../infra/exec-approvals.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import {
   rejectUnsafeExecControlShellCommand,
@@ -31,6 +23,7 @@ import { markBackgrounded } from "./bash-process-registry.js";
 import { describeExecTool } from "./bash-tools.descriptions.js";
 import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
 import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
+import { resolveExecRunApprovalPolicy } from "./bash-tools.exec-host-shared.js";
 import { ExecProcessPreflightError } from "./bash-tools.exec-launch.js";
 import { buildExecRuntimeErrorOutcome, MAX_EXEC_YIELD_MS } from "./bash-tools.exec-output.js";
 import {
@@ -86,6 +79,7 @@ type GatewayApprovalResult = Awaited<ReturnType<typeof processGatewayAllowlist>>
 
 export function createExecTool(defaults?: ExecToolDefaults) {
   const isolatedLocalRunner = defaults?.isolatedLocalRunner;
+  const isolatedProfile = isolatedLocalRunner && (isolatedLocalRunner.profile ?? "guarded");
   const secretEgressEnabled = !isolatedLocalRunner && isSecretEgressProxyActive();
   const cleanupMs = defaults?.cleanupMs;
   const requestOwners =
@@ -130,10 +124,9 @@ export function createExecTool(defaults?: ExecToolDefaults) {
     MAX_EXEC_YIELD_MS,
   );
   // An owner that has no later turn to collect a handle turns continuation off for good.
+  const processToolAvailable = defaults?.processToolAvailabilityRef?.value ?? true;
   const backgroundAvailable =
-    !isolatedLocalRunner &&
-    defaults?.allowBackground !== false &&
-    (defaults?.processToolAvailabilityRef?.value ?? true);
+    !isolatedLocalRunner && defaults?.allowBackground !== false && processToolAvailable;
   const [defaultTimeoutSec, serviceTimeoutSec] = resolveExecTimeoutDefaults(defaults);
   const defaultPathPrepend = normalizePathPrepend(defaults?.pathPrepend);
   let safeBinPolicy: ReturnType<typeof resolveExecSafeBinRuntimePolicy> | undefined;
@@ -221,9 +214,19 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       if (isolatedLocalRunner) {
         assertIsolatedLocalExecArgs(params);
       }
+      const host = resolveExecHost(params, defaults);
       // A required command remains an owned tool call until its terminal result is collected.
-      // Explicit detached services retain their existing independent process lifetime.
+      // Continuation (yield, approval and timeout guidance) follows this owner: one with no
+      // later turn gets none. An explicit background: true still launches a detached process
+      // on gateway and sandbox that survives that owner's abort, when the process tool can
+      // poll or stop it. host=node stays synchronous.
       const allowBackground = backgroundAvailable && params.awaitResults !== true;
+      const explicitDetachedBackground =
+        !isolatedLocalRunner &&
+        params.background === true &&
+        host !== "node" &&
+        processToolAvailable;
+      const launchesBackground = allowBackground || explicitDetachedBackground;
       const resolveExecEnvPrepared = requestPreparation.isResolveExecEnvPrepared(
         args as ExecToolArgs,
       );
@@ -240,7 +243,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       let execCommandOverride: string | undefined;
       let gatewayApproval: GatewayApprovalResult | undefined;
       let approvalReview: ExecToolApprovalReview | undefined;
-      const yieldWindow = allowBackground
+      const yieldWindow = launchesBackground
         ? params.background === true
           ? 0
           : clampWithDefault(
@@ -282,10 +285,10 @@ export function createExecTool(defaults?: ExecToolDefaults) {
             .join("\n"),
         );
       }
-      const host = resolveExecHost(params, defaults);
       if (
         isolatedLocalRunner &&
         (host !== "gateway" ||
+          defaults?.sandbox ||
           elevatedRequested ||
           approvalTransport ||
           defaults?.bypassHostApprovalFloors)
@@ -294,72 +297,25 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       }
       assertDurableExecAvailable(params, host, allowBackground);
       // host=node ignores background and runs synchronously: it keeps ordinary timeouts.
-      const startsService = allowBackground && params.background === true && host !== "node";
+      const startsService = launchesBackground && params.background === true && host !== "node";
       // Hold a service slot through approval and startup; a running session then counts itself.
       using _ = reserveServiceSlot(defaults?.scopeKey, startsService);
       const foregroundFallbackWarning =
-        (host === "node" || !backgroundAvailable) &&
+        (host === "node" || (!backgroundAvailable && !explicitDetachedBackground)) &&
         (params.background === true || typeof params.yieldMs === "number")
           ? host === "node"
             ? "Warning: continuation options are unavailable for host=node; running synchronously via remote system.run without a process session."
             : "Warning: continuation options are unavailable; running synchronously."
           : undefined;
 
-      const explicitSecurity = defaults?.security;
-      const configuredSecurity = explicitSecurity ?? (host === "sandbox" ? "deny" : "full");
-      const modePolicy = resolveExecModePolicy({
-        mode: defaults?.mode,
-        security: configuredSecurity,
-        ask: defaults?.ask ?? "off",
+      const { security, ask, autoReview, bypassApprovals } = await resolveExecRunApprovalPolicy({
+        defaults,
+        host,
+        agentId,
+        isolatedProfile,
+        elevatedFull: elevatedMode === "full",
+        requestedAsk: params.ask,
       });
-      const approvalPolicy =
-        host === "sandbox" || defaults?.bypassHostApprovalFloors === true
-          ? undefined
-          : resolveExecApprovalsFromFile({
-              file: await loadExecApprovalsReadOnlyAsync(),
-              agentId,
-              overrides: {
-                security: "full",
-                ask: "off",
-              },
-            }).agent;
-      const security = minSecurity(
-        modePolicy.security,
-        approvalPolicy?.security ?? modePolicy.security,
-      );
-      if (
-        security === "deny" &&
-        (host !== "sandbox" || defaults?.mode === "deny" || explicitSecurity === "deny")
-      ) {
-        throw new Error(`exec denied: host=${host} security=deny`);
-      }
-      const hostPolicyAllowsFullBypass =
-        (approvalPolicy?.security ?? "full") === "full" && (approvalPolicy?.ask ?? "off") === "off";
-      const modePolicyAllowsFullBypass = modePolicy.security === "full" && modePolicy.ask === "off";
-      // Explicit full-session authority is the sole exception to host approval floors.
-      const requestedAsk = normalizeExecAsk(params.ask);
-      const hostAsk = maxAsk(modePolicy.ask, approvalPolicy?.ask ?? modePolicy.ask);
-      const trustedAsk = defaults?.messageProvider && hostAsk === "off" ? undefined : requestedAsk;
-      let ask = maxAsk(hostAsk, trustedAsk ?? hostAsk);
-      const bypassApprovals =
-        (defaults?.bypassHostApprovalFloors === true && modePolicy.ask === "off") ||
-        (elevatedRequested &&
-          elevatedMode === "full" &&
-          modePolicyAllowsFullBypass &&
-          hostPolicyAllowsFullBypass);
-      if (bypassApprovals) {
-        ask = "off";
-      }
-      const autoReview = modePolicy.autoReview && ask === modePolicy.ask && !bypassApprovals;
-      if (isolatedLocalRunner) {
-        // Never turn an allowlist-only denial into permission to ask for an exception.
-        if (modePolicy.security !== "full" && modePolicy.ask === "off") {
-          throw new Error(
-            "Isolated exec requires a policy that permits one-time Gateway approval.",
-          );
-        }
-        ask = "always";
-      }
 
       const sandbox = host === "sandbox" ? defaults?.sandbox : undefined;
       if (host === "sandbox" && !sandbox) {
@@ -576,7 +532,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           gatewayApproval = await processGatewayAllowlist({
             ...hostApprovalParams(),
             legacyScratchRequestedEnv,
-            requiresForegroundAllowOnce: isolatedLocalRunner !== undefined,
+            isolatedProfile,
             workdir,
             secretEgressBindings,
             durable: params.durable ? durableNotifications : undefined,
@@ -742,7 +698,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       };
 
       try {
-        if (!toolAborted && allowBackground && yieldWindow !== null) {
+        if (!toolAborted && launchesBackground && yieldWindow !== null) {
           if (yieldWindow === 0) {
             onYieldNow();
           } else {

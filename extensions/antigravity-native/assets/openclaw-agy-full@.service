@@ -1,0 +1,60 @@
+# Optional reference; no activation before the packaged boundary is qualified.
+[Unit]
+Description=Antigravity Full one-request tool runner
+RefuseManualStart=yes
+
+[Service]
+Type=exec
+User=openclaw-agy-full
+Group=openclaw-agy-full
+RootDirectory=/var/lib/openclaw-agy-full/root
+WorkingDirectory=/
+ExecStart=/usr/bin/python3 -I -S -B /usr/libexec/openclaw-agy-full/full_runner.py
+UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT GLIBC_TUNABLES GCONV_PATH LOCPATH NLSPATH
+StandardInput=socket
+StandardOutput=null
+StandardError=null
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateMounts=yes
+PrivateIPC=yes
+PrivatePIDs=yes
+MountAPIVFS=yes
+PrivateDevices=yes
+BindLogSockets=no
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+InaccessiblePaths=+/sys -+/run/host
+TemporaryFileSystem=/run:ro /tmp:rw,nosuid,nodev,noexec,size=256M,mode=1777
+BindPaths=/srv/openclaw-agy-full/projects:/projects:norbind
+ReadWritePaths=/projects /tmp
+PrivateNetwork=yes
+SystemCallArchitectures=native
+SystemCallFilter=~@mount @raw-io @reboot @swap @module @debug bpf socket socketcall io_uring_setup io_uring_enter io_uring_register
+SystemCallErrorNumber=EPERM
+Delegate=no
+Slice=system.slice
+KillMode=control-group
+KillSignal=SIGKILL
+SendSIGKILL=yes
+Restart=no
+RuntimeMaxSec=120s
+TimeoutStopSec=2s
+TasksMax=32
+MemoryMax=256M
+CPUQuota=100%
+LimitCORE=0
+LimitFSIZE=256M

@@ -267,14 +267,15 @@ export function createAgyEnrollmentOwner(openStore: OpenAgyEnrollmentStore) {
       const store = openStore(assertCurrent);
       const before = await store.observe(agentId);
       assertCurrent();
+      const promoted = structuredClone({ agentDir, generation, models });
       const result = await store.compareAndApply(agentId, before.comparison, {
         operation: "update",
         action: "set",
-        value: { agentDir, generation, models },
+        value: promoted,
       });
       if (result.status !== "applied") {
         throw new Error(
-          "The Antigravity enrollment changed before activation. No replacement was selected.",
+          "Could not activate this Antigravity enrollment. Restart setup to verify the selected account.",
         );
       }
       let active = true;
@@ -285,10 +286,10 @@ export function createAgyEnrollmentOwner(openStore: OpenAgyEnrollmentStore) {
           }
         },
         async rollback() {
-          // Recovery retains only this generation's effect, even if the originating request is closed.
+          // Roll back only the exact row we wrote, not a later refresh or enrollment.
           const recovery = openStore();
           const current = await recovery.observe(agentId);
-          if (current.value?.generation !== generation) {
+          if (!isDeepStrictEqual(current.value, promoted)) {
             throw new Error("A newer Antigravity enrollment is active; it was not changed.");
           }
           const restored = await recovery.compareAndApply(

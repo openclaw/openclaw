@@ -171,17 +171,26 @@ export class DesktopClient {
     if (!options.isCurrent()) {
       throw new DOMException("Desktop connection is no longer current", "AbortError");
     }
-    const socket = options.createChannel
-      ? options.createChannel()
-      : new WebSocket(resolveGatewayWebSocketUrl(options.wsUrl, options.gatewayUrl));
     let closeDetail: Pick<CloseEvent, "code" | "reason"> | undefined;
-    const trackSocketClose = (event: CloseEvent) => {
-      closeDetail = { code: event.code, reason: event.reason };
-    };
-    const stopSocketClose =
-      socket instanceof WebSocket
-        ? listen(socket, "close", trackSocketClose, { once: true })
-        : () => {};
+    let stopSocketClose: (() => void) | undefined;
+    let socket: WebSocket | DesktopRfbChannel;
+    if (options.wsUrl !== undefined) {
+      const webSocket = new WebSocket(
+        resolveGatewayWebSocketUrl(options.wsUrl, options.gatewayUrl),
+      );
+      // Capture the wire close before noVNC binds its handler and emits disconnect.
+      stopSocketClose = listen(
+        webSocket,
+        "close",
+        (event) => {
+          closeDetail = { code: event.code, reason: event.reason };
+        },
+        { once: true },
+      );
+      socket = webSocket;
+    } else {
+      socket = options.createChannel();
+    }
     const viewport = createDesktopViewport(options.target);
     let rfb: RfbClient;
     try {
@@ -191,6 +200,7 @@ export class DesktopClient {
         options.credentials ? { credentials: options.credentials } : undefined,
       );
     } catch (error) {
+      stopSocketClose?.();
       socket.close();
       viewport.dispose();
       throw error;
@@ -299,7 +309,7 @@ export class DesktopClient {
         retired = true;
         disableInput();
         stopInputTracking();
-        stopSocketClose();
+        stopSocketClose?.();
         stopRfb.forEach((stop) => stop());
         viewport.dispose();
         // SAFETY: noVNC's public disconnect event carries clean, even before the socket closes.

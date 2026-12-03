@@ -14,6 +14,7 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { resolveChatAgentId } from "./chat-agent-id.ts";
 import { isExpiredIncognitoSession } from "./chat-history-state.ts";
+import type { ChatSelectedRowState } from "./chat-native-recovery.types.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 
 export { resolveChatAgentId } from "./chat-agent-id.ts";
@@ -61,17 +62,17 @@ export function canCreateChatSession(state: ChatPageHost) {
 }
 
 const selectedRows = new WeakMap<
-  NonNullable<ChatPageHost["sessionsResult"]>,
+  NonNullable<ChatSelectedRowState["sessionsResult"]>,
   WeakMap<
-    ChatPageHost,
+    ChatSelectedRowState,
     {
       inputs: readonly unknown[];
-      row: NonNullable<ChatPageHost["sessionsResult"]>["sessions"][number] | undefined;
+      row: NonNullable<ChatSelectedRowState["sessionsResult"]>["sessions"][number] | undefined;
     }
   >
 >();
 
-export function selectedChatSessionRow(state: ChatPageHost) {
+export function selectedChatSessionRow(state: ChatSelectedRowState) {
   const result = state.sessionsResult;
   if (!result) {
     return undefined;

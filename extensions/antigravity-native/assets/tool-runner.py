@@ -2,6 +2,7 @@
 """Local Antigravity tool client and one-request systemd socket worker."""
 
 import ctypes
+from contextlib import contextmanager
 import os
 import select
 import socket
@@ -21,6 +22,20 @@ IO_TIMEOUT = 5
 CLIENT_TIMEOUT = 125  # The service's hard lifetime is 120 seconds.
 FRAME = struct.Struct("!cI")
 LENGTH = struct.Struct("!I")
+PEER_CREDENTIALS = struct.Struct("iII")
+FULL_PROJECTS = b"/projects"
+FULL_FS_TAG = b"FSv1"  # Cannot be a valid shell cwd length.
+FULL_FS_BYTES = 256 * 1024
+FULL_FS_HEADER = 8192
+FULL_FS_PATH = 4096
+FULL_FS_LIST_BYTES = 64 * 1024
+FULL_FS_STAT_BYTES = 128
+FULL_FS_MAX_BODY = len(FULL_FS_TAG) + LENGTH.size + FULL_FS_HEADER + FULL_FS_BYTES
+FULL_FS_OPTIONS = {
+    "canonical-parent": 0, "read": 1, "stat": 0, "create": 1, "write": 1,
+    "remove": 0, "list": 1, "search": 3,
+}
+FULL_FS_MUTATIONS = {"create", "write"}  # Only these accept stdin bytes.
 FIXED_ERRORS = {
     b"invalid invocation",
     b"workspace unavailable",
@@ -31,6 +46,75 @@ FIXED_ERRORS = {
 
 class RunnerError(Exception):
     pass
+
+
+def unix_peer_uid(peer):
+    # The peer PID may be 0 across PID namespaces. The UID is authoritative here.
+    return PEER_CREDENTIALS.unpack(peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                                                  PEER_CREDENTIALS.size))[1]
+
+
+def canonical_suffix(cwd, prefix):
+    if cwd == prefix:
+        return b""
+    suffix = cwd[len(prefix):]
+    if (cwd.startswith(prefix + b"/") and b"\0" not in suffix
+            and all(part not in (b"", b".", b"..") for part in suffix[1:].split(b"/"))):
+        return suffix
+    raise RunnerError("workspace unavailable")
+
+
+def full_fs_segment(name):
+    return (name not in ("", ".", "..") and not any(char in name for char in ("/", "\\", "\0"))
+            and len(name.encode("utf-8", "strict")) <= 255)
+
+
+def full_fs_args(fields, projects):
+    if len(fields) < 2 or FULL_FS_OPTIONS.get(fields[0]) != len(fields) - 2:
+        raise RunnerError("invalid invocation")
+    kind, path, *options = fields
+    raw = path.encode("utf-8", "strict")
+    suffix = canonical_suffix(raw, projects)
+    if (len(raw) > FULL_FS_PATH or
+            (not suffix and kind not in ("canonical-parent", "list", "stat")) or
+            (suffix and not all(map(full_fs_segment, suffix[1:].decode("utf-8").split("/"))))):
+        raise RunnerError("workspace unavailable")
+
+    def number(value, lo, hi):
+        if (not 0 < len(value) <= len(str(hi)) or not value.isascii() or not value.isdecimal()
+                or not lo <= int(value) <= hi or value != str(int(value))):
+            raise RunnerError("invalid invocation")
+        return int(value)
+
+    if kind in FULL_FS_MUTATIONS:
+        options = [number(options[0], 0, 1)]
+    elif kind == "read":
+        options = [number(options[0], 0, FULL_FS_BYTES)]
+    elif kind == "list":
+        options = [number(options[0], 1, 64)]
+    elif kind == "search":
+        limit, hits, literal = options
+        if not 0 < len(literal.encode("utf-8", "strict")) <= 1024 or any(c in literal for c in "\r\n\0"):
+            raise RunnerError("invalid invocation")
+        options = [number(limit, 0, FULL_FS_BYTES), number(hits, 1, 64), literal]
+    return kind, suffix, options
+
+
+def full_fs_response(kind, options):
+    # Only explicit settled outcomes are representable; transport faults are not results.
+    if kind == "read":
+        return {0, 2, 27}, options[0]
+    if kind == "search":
+        return {0, 2, 27}, options[1] * 8 + 2
+    if kind == "list":
+        return {0, 2, 27}, FULL_FS_LIST_BYTES
+    if kind == "stat":
+        return {0, 2}, FULL_FS_STAT_BYTES
+    if kind == "create":
+        return {0, 17}, 0
+    if kind == "remove":
+        return {0, 2}, 0
+    return {0}, 0
 
 
 def receive_exact(peer, size, deadline):
@@ -53,14 +137,22 @@ def send_frame(peer, kind, payload):
     peer.sendall(FRAME.pack(kind, len(payload)) + payload)
 
 
-def run_client(cwd, command):
+@contextmanager
+def connect_client(socket_path, verify_peer):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+        peer.settimeout(IO_TIMEOUT)
+        peer.connect(socket_path)
+        if verify_peer is not None:
+            verify_peer(peer)
+        yield peer
+
+
+def run_client(cwd, command, *, socket_path, verify_peer=None):
     cwd, command = os.fsencode(cwd), os.fsencode(command)
     size = LENGTH.size + len(cwd) + len(command)
     if size > MAX_REQUEST:
         raise RunnerError("invocation exceeds the request limit")
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
-        peer.settimeout(IO_TIMEOUT)
-        peer.connect(SOCKET_PATH)
+    with connect_client(socket_path, verify_peer) as peer:
         # Leave our write side open after the one request: EOF means cancel.
         peer.sendall(LENGTH.pack(size) + LENGTH.pack(len(cwd)) + cwd + command)
         total = 0
@@ -97,7 +189,7 @@ def assert_unprivileged():
         raise RunnerError("isolated service unavailable")
 
 
-def run_command(peer, cwd, command):
+def run_command(peer, cwd, command, *, tmp_dir="/tmp"):
     try:
         workdir = os.open(cwd, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError as exc:
@@ -107,7 +199,7 @@ def run_command(peer, cwd, command):
     try:
         if os.readlink(pinned) != cwd:
             raise RunnerError("workspace unavailable")
-        home = tempfile.mkdtemp(prefix="tool-home-", dir="/tmp")  # Per-unit private tmpfs.
+        home = tempfile.mkdtemp(prefix="tool-home-", dir=tmp_dir)  # Per-unit private tmpfs.
         shell = subprocess.Popen(
             [b"/bin/sh", b"-c", command],
             cwd=pinned,
@@ -115,6 +207,7 @@ def run_command(peer, cwd, command):
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            close_fds=True,
         )
     finally:
         os.close(workdir)
@@ -188,7 +281,7 @@ def main(args):
     try:
         if len(args) != 3 or args[0] != "--":
             raise RunnerError("expected -- followed by the approved cwd and command")
-        return run_client(args[1], args[2])
+        return run_client(args[1], args[2], socket_path=SOCKET_PATH)
     except (RunnerError, OSError, EOFError) as exc:
         detail = str(exc) if isinstance(exc, RunnerError) else "isolated service unavailable or disconnected"
         print(f"Antigravity tool runner: {detail}", file=sys.stderr)

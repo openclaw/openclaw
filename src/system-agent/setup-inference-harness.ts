@@ -17,6 +17,7 @@ import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import type { SystemAgentConfiguredRoute } from "./inference-route.js";
 import {
+  type SetupNativeEnrollment,
   type StageContext,
   type StagedCandidate,
   parseInferenceRef,
@@ -25,7 +26,6 @@ import {
   SetupInferenceOwnerDriftError,
 } from "./setup-inference-core.js";
 import type { SetupCredentialActivationReceipt } from "./setup-inference-credential-access.js";
-import type { SetupNativeEnrollment } from "./setup-inference-enrollment.js";
 import { loadSetupInferencePluginGeneration } from "./setup-inference-turn.js";
 import type { SetupInferencePluginGeneration } from "./setup-inference-turn.js";
 import {
@@ -42,7 +42,6 @@ export type SetupHarnessVerification = {
     agentDir: string;
     enrollmentGeneration: string | undefined;
     verification?: "inference";
-    starterPermissionMode?: "guarded";
   };
   activation?: SetupCredentialActivationReceipt;
 };
@@ -249,7 +248,6 @@ export async function verifySetupHarness(params: {
     const started = Date.now();
     let enrollmentGeneration: string | undefined;
     let verification: "inference" | undefined;
-    let starterPermissionMode: "guarded" | undefined;
     const context = {
       config: route.runConfig,
       agentId,
@@ -270,12 +268,7 @@ export async function verifySetupHarness(params: {
             assertCurrent();
             if (
               enrollmentGeneration !== undefined ||
-              (evidence !== undefined &&
-                (!enrollment ||
-                  evidence.verification !== "inference" ||
-                  (evidence.starterPermissionMode !== undefined &&
-                    (evidence.starterPermissionMode !== "guarded" ||
-                      harness.hostToolAuthority !== "exclusive")))) ||
+              (evidence !== undefined && (!enrollment || evidence.verification !== "inference")) ||
               !/^[a-zA-Z0-9_-]{1,128}$/u.test(enrollmentId)
             ) {
               throw new Error(
@@ -284,7 +277,6 @@ export async function verifySetupHarness(params: {
             }
             enrollmentGeneration = enrollmentId;
             verification = evidence?.verification;
-            starterPermissionMode = evidence?.starterPermissionMode;
           },
         }),
         signal,
@@ -295,18 +287,13 @@ export async function verifySetupHarness(params: {
           "The setup verification plugin changed during its check.",
         );
       }
-      if (enrollment && enrollmentGeneration !== enrollment.generation) {
-        throw new SetupInferenceOwnerDriftError(
-          "The runtime did not verify the pending native enrollment.",
-        );
-      }
+      enrollment?.assertVerifiedEnrollment(enrollmentGeneration);
       const binding = {
         artifacts,
         agentId,
         agentDir,
         enrollmentGeneration,
         ...(verification ? { verification } : {}),
-        ...(starterPermissionMode ? { starterPermissionMode } : {}),
       };
       let activation: SetupCredentialActivationReceipt | undefined;
       if (params.activateAfterVerifying) {
@@ -315,7 +302,9 @@ export async function verifySetupHarness(params: {
           !harness.activateSetupEnrollment ||
           !isDeepStrictEqual(binding, params.activateAfterVerifying)
         ) {
-          throw new SetupInferenceOwnerDriftError("The native sign-in changed before activation.");
+          throw new SetupInferenceOwnerDriftError(
+            "Restart native setup to verify the current account before activation.",
+          );
         }
         // Await the write receipt even if cancellation arrives during the write so the transaction can roll it back.
         // Never discard a generation after an uncertain write; only a successful rollback

@@ -38,7 +38,7 @@ test("rule and cleanup failure do not open a page", async () => {
     continueVerification({
       ...f,
       setRules: async () => {
-        throw Error("rule denied");
+        throw new Error("rule denied");
       },
     }),
     /rule denied/,
@@ -48,7 +48,9 @@ test("rule and cleanup failure do not open a page", async () => {
     continueVerification({
       ...f,
       setRules: async (rules) => {
-        if (!rules.addRules) throw Error("cannot retire");
+        if (!rules.addRules) {
+          throw new Error("cannot retire");
+        }
       },
     }),
     /cannot retire/,

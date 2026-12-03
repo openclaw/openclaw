@@ -202,8 +202,9 @@ describe("native setup authority", () => {
         }),
       )
       .finally(detach);
-    assert(retainedStage);
-    expect(() => retainedStage({ runtimeId: "muse", generation: "late", release })).toThrow(
+    const stageAfterClose = retainedStage;
+    assert(stageAfterClose);
+    expect(() => stageAfterClose({ runtimeId: "muse", generation: "late", release })).toThrow(
       "closed",
     );
     expect(current).toBe("previous");

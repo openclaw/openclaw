@@ -40,7 +40,6 @@ suite.define(() => {
               modelRef,
               modelName: "Example Antigravity model",
               ...(kind === "catalog" ? { verification: "catalog" } : {}),
-              ...(kind === "retry" ? { starterPermissionMode: "guarded" } : {}),
             },
           };
           const choice = (id: string, label: string, message: string) => ({
@@ -138,7 +137,7 @@ suite.define(() => {
             await captureProviderProof("antigravity-test-disclosure.png", dialog);
             await test.click();
             await gateway.waitForRequest("wizard.next", {
-              answer: { stepId: "test", value: "test" },
+              match: { answer: { stepId: "test", value: "test" } },
             });
           }
           const description = dialog.locator(".model-setup-wizard__success-description");
@@ -166,10 +165,9 @@ suite.define(() => {
             await dialog
               .getByRole("button", { name: "Start a new chat with Example Antigravity model" })
               .click();
-            expect((await gateway.waitForRequest("sessions.create")).params).toMatchObject({
-              model: modelRef,
-              permissionMode: "guarded",
-            });
+            const created = await gateway.waitForRequest("sessions.create");
+            expect(created.params).toMatchObject({ model: modelRef });
+            expect(created.params).not.toHaveProperty("permissionMode");
           }
         },
       );

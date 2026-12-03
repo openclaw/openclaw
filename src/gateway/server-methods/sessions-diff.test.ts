@@ -24,6 +24,7 @@ import {
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { withLocalWorkspaceStore } from "../worker-environments/local-workspace-store.js";
+import { registerCheckoutBoundaryDiffTests } from "./sessions-diff-checkout-boundary.test-support.js";
 import { loadSessionDiff, sessionsDiffHandlers } from "./sessions-diff.js";
 import {
   git,
@@ -36,6 +37,17 @@ import type { GatewayRequestHandlerOptions } from "./types.js";
 const { sessionWorkspaceMocks: hoisted } =
   await import("./sessions-files.repository.test-support.js");
 const patchSessionEntryCore = vi.hoisted(() => vi.fn());
+const antigravityExport = vi.hoisted(() => ({ root: undefined as string | undefined }));
+
+// mock-isolation: Exercise the real checkout trust guard against disposable exports.
+vi.mock("../../infra/antigravity-full-layout.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../infra/antigravity-full-layout.js")>();
+  return {
+    get ANTIGRAVITY_FULL_PROJECTS() {
+      return antigravityExport.root ?? actual.ANTIGRAVITY_FULL_PROJECTS;
+    },
+  };
+});
 
 // mock-isolation: Diff RPC cases supply session discovery while exercising real Git reads.
 vi.mock("../session-utils-store-worker.js", () => ({
@@ -617,23 +629,12 @@ describe("loadSessionDiff", () => {
     expect(diffFile(result, "a.txt")?.patch).toContain("+two");
   });
 
-  it("withholds patch content for hardlinked files pointing outside the checkout", async () => {
-    const secretDir = tempDir("openclaw-secret-");
-    const secretFile = path.join(secretDir, "secret.txt");
-    fs.writeFileSync(secretFile, "TOP SECRET VALUE\n");
-    seedRepo({ "seed.txt": "seed\n" }, "init");
-    fs.linkSync(secretFile, path.join(repoRoot, "leak.txt"));
-    write("tracked.txt", "original\n");
-    commitFiles("add tracked", "tracked.txt");
-    fs.rmSync(path.join(repoRoot, "tracked.txt"));
-    fs.linkSync(secretFile, path.join(repoRoot, "tracked.txt"));
-    const result = await readDiff();
-    expect(JSON.stringify(result)).not.toContain("TOP SECRET VALUE");
-    for (const name of ["leak.txt", "tracked.txt"]) {
-      const file = diffFile(result, name);
-      expect(file?.patch).toBeUndefined();
-      expect(file?.truncated).toBe(true);
-    }
+  registerCheckoutBoundaryDiffTests({
+    tempDir,
+    mockSession,
+    requestDiff,
+    antigravityExport,
+    readDiff,
   });
 
   it("reports staged files and filters the session baseline before the first sha256 commit", async () => {

@@ -83,7 +83,6 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["openclaw.setup.activate", "system-agent", "operator.admin", "<=2026.7"],
   ["openclaw.setup.activate.start", "system-agent", "operator.admin", "2026.8"],
   ["openclaw.setup.auth.start", "system-agent", "operator.admin", "<=2026.7"],
-  ["openclaw.setup.viewer", "wizard", "operator.admin", "2026.11"],
   ["openclaw.setup.prepare.start", "system-agent", "operator.admin", "<=2026.7"],
   ["wizard.start", "wizard", "operator.admin", "<=2026.7"],
   ["wizard.next", "wizard", "operator.admin", "<=2026.7"],
@@ -635,7 +634,7 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["webSearch.status", "web-search", "operator.read", "2026.9", PROFILE_DEPENDENT],
   ["webSearch.test", "web-search", "operator.admin", "2026.9", PROFILE_DEPENDENT],
   ["sessions.providerReview.continue", "sessions-provider-review", "operator.write", "2026.9"],
-  ["sessions.nativeRecovery.resume", "sessions-native-recovery", "operator.write", "2026.11"],
+  ["sessions.nativeRecovery.resume", "sessions-native-recovery", "operator.write", "2026.12"],
   ["users.linkChannelIdentity", "users", "operator.admin", "2026.9", PROFILE_DEPENDENT],
   ["users.unlinkChannelIdentity", "users", "operator.admin", "2026.9", PROFILE_DEPENDENT],
   ["users.listChannelIdentities", "users", "operator.admin", "2026.9", PROFILE_DEPENDENT],
@@ -743,4 +742,5 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["sessions.groups.create", "sessions-groups", "operator.write", "2026.10"],
   ["sessions.catalog.resolve", "session-catalog", "operator.read", "2026.10"],
   ...CORE_GATEWAY_METHOD_SPECS_APPENDED,
+  ["openclaw.setup.viewer", "wizard", "operator.admin", "2026.12"],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];

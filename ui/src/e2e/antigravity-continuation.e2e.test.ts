@@ -211,7 +211,6 @@ suite.define(() => {
                     modelActivation: {
                       modelRef,
                       modelName: "Example Antigravity model",
-                      starterPermissionMode: "guarded",
                     },
                   };
                 }
@@ -330,10 +329,9 @@ suite.define(() => {
           await starter.waitFor();
           await capture("antigravity-inline-ready.png", dialog);
           await starter.click();
-          expect((await gateway.waitForRequest("sessions.create")).params).toMatchObject({
-            model: modelRef,
-            permissionMode: "guarded",
-          });
+          const created = await gateway.waitForRequest("sessions.create");
+          expect(created.params).toMatchObject({ model: modelRef });
+          expect(created.params).not.toHaveProperty("permissionMode");
           expect(await gateway.getRequests("models.authLogin")).toHaveLength(1);
           expect(context.pages()).toHaveLength(1);
           expect(approvedTests).toBe(1);

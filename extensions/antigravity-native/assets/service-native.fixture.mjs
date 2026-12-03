@@ -125,12 +125,12 @@ if (args[0] === "acp" && args.includes("--login")) {
     for await (const line of createInterface({ input: process.stdin })) {
       assert.deepEqual(JSON.parse(line), {
         event: "user",
-        message: { content: "Reply with exactly OPENCLAW_READY. Do not use tools." },
+        message: { content: "Reply with exactly openclaw-ready. Do not use tools." },
       });
       appendFileSync(file("setup-prompts"), "1\n");
       send({
         event: "result",
-        result: { status: "SUCCESS", response: "OPENCLAW_READY", conversation_id: cursor },
+        result: { status: "SUCCESS", response: "openclaw-ready", conversation_id: cursor },
       });
     }
   } else {
@@ -147,6 +147,10 @@ if (args[0] === "acp" && args.includes("--login")) {
     }
     assert.equal(prompts, 1);
     if (model === "fixture-cancel") {
+      process.once("SIGTERM", () => {
+        writeFileSync(file("cancel-term"), "received");
+        process.exit(0); // Native success cannot override the client's cancellation.
+      });
       const nested = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
         stdio: "inherit",
       });

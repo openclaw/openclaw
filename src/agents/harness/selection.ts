@@ -51,6 +51,7 @@ import {
   resolvePluginHarnessDenyAllToolPolicyPrompt,
   resolvePluginHarnessToolPolicies,
 } from "./execution-environment.js";
+import { prepareAntigravityFullToolAdmission } from "./host-isolated-tool-placement.js";
 import { bindHarnessSettledTurnCallback } from "./host-source-authority.js";
 import {
   runAgentHarnessLifecycleAttempt,
@@ -320,8 +321,25 @@ export async function runAgentHarnessAttempt(
           if (harness.interruptedRestartRecovery !== "explicit-resume") {
             return harness.runAttempt(attempt);
           }
-          const { recordNativeRestartRecovery } =
+          const { hasNativeHarnessTranscriptAdmission, recordNativeRestartRecovery } =
             await import("../../config/sessions/session-native-restart-recovery.js");
+          if (
+            selection.ownerPluginId === "antigravity-native" &&
+            harness.id === "antigravity-native"
+          ) {
+            params.preparedSessionTarget?.assertCurrent();
+            if (
+              !hasNativeHarnessTranscriptAdmission(
+                attempt.sessionId,
+                attempt.sessionTarget,
+                attempt.userTurnTranscriptRecorder?.getAdmissionReceipt(),
+              )
+            ) {
+              throw new AgentHarnessPreflightError(
+                "Antigravity needs the current OpenClaw transcript before it can start or resume.",
+              );
+            }
+          }
           const recorded = await recordNativeRestartRecovery(
             params.sessionTarget,
             params.sessionId,
@@ -416,6 +434,10 @@ export async function runAgentHarnessAttempt(
     harness,
     selection.builtIn,
     selection.ownerPluginId,
+    selection.ownerPluginId === "antigravity-native" &&
+      harness.id === "antigravity-native" &&
+      !nativeOwnsModel &&
+      (await prepareAntigravityFullToolAdmission(attemptParams)),
   );
   let result: EmbeddedRunAttemptResult;
   let assembly: ContextEngineAssemblySnapshot | undefined;
@@ -640,6 +662,7 @@ async function withoutInternalHarnessAuthority(
   harness: AgentHarness,
   builtIn: boolean,
   ownerPluginId: string | undefined,
+  antigravityFullAccess: boolean,
 ): Promise<{
   params: import("./types.js").AgentHarnessAttemptParamsV2;
   closeHostCapabilities: () => void;
@@ -665,6 +688,7 @@ async function withoutInternalHarnessAuthority(
   const pluginParams = withoutPluginHarnessPrivateState(params);
   const host = createAgentHarnessHostCapabilities({
     attempt: params,
+    antigravityFullAccess,
     requiredNodeCommands: harness.cloudPlacement?.devicePlacement?.requiredNodeCommands,
     nativeModelPolicySupport: harness.nativeModelPolicySupport,
     pluginId:

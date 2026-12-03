@@ -33,6 +33,7 @@ import {
   resolveSystemAgentConfiguredRouteFromConfig,
   type SystemAgentConfiguredRoute,
 } from "./inference-route.js";
+import { describeClaudeCliAuthFailure } from "./setup-inference-claude-cli.js";
 import { stageCodexCandidate } from "./setup-inference-codex.js";
 import {
   type ActivateSetupInferenceParams,
@@ -495,6 +496,13 @@ async function verifyAndActivateCandidate(
   }).finally(endProgress);
   throwIfSetupInferenceCancelled(params);
   if (!verification.ok) {
+    if (params.kind === "claude-cli" && verification.status === "auth") {
+      const { error } = verification;
+      const diagnosis = await withGeneration(() =>
+        describeClaudeCliAuthFailure(route.runConfig, error, params.signal),
+      );
+      return failure({ ...verification, ...diagnosis });
+    }
     return failure(verification);
   }
   const evidence =
@@ -702,9 +710,6 @@ async function verifyAndActivateCandidate(
     ...(staged.modelTarget ? { modelTarget: staged.modelTarget } : {}),
     latencyMs: verification.latencyMs,
     ...(catalogOnly ? { verification: "catalog" as const } : {}),
-    ...("binding" in verification && verification.binding.starterPermissionMode
-      ? { starterPermissionMode: verification.binding.starterPermissionMode }
-      : {}),
     lines: evidence.warning && !params.prompter ? [...lines, evidence.warning] : lines,
   };
 }

@@ -4,10 +4,16 @@ import { dirname, isAbsolute } from "node:path";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { ToolInputError } from "./tools/common.js";
 
-export type IsolatedLocalToolRunner = Readonly<{ executable: string }>;
+export type IsolatedLocalToolRunner = Readonly<{
+  executable: string;
+  profile?: "guarded" | "full";
+}>;
 
 /** The deployment owns the unprivileged service; the host only launches its trusted client. */
-export async function prepareIsolatedLocalToolRunner(executable: string | undefined) {
+export async function prepareIsolatedLocalToolRunner(
+  executable: string | undefined,
+  profile?: IsolatedLocalToolRunner["profile"],
+): Promise<IsolatedLocalToolRunner | undefined> {
   const uid = process.getuid?.();
   if (
     process.platform !== "linux" ||
@@ -27,7 +33,7 @@ export async function prepareIsolatedLocalToolRunner(executable: string | undefi
     for (let entry = resolved; ; entry = dirname(entry)) {
       const info = await stat(entry);
       if (
-        (info.uid !== 0 && info.uid !== uid) ||
+        (info.uid !== 0 && (profile === "full" || info.uid !== uid)) ||
         (info.mode & 0o6022) !== 0 ||
         (entry === resolved ? !info.isFile() : !info.isDirectory())
       ) {
@@ -38,7 +44,7 @@ export async function prepareIsolatedLocalToolRunner(executable: string | undefi
       }
     }
     await access(resolved, constants.X_OK);
-    return Object.freeze({ executable: resolved });
+    return Object.freeze({ executable: resolved, ...(profile ? { profile } : {}) });
   } catch {
     return undefined;
   }

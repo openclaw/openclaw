@@ -234,6 +234,46 @@ describe("buildAssistantMessage", () => {
 });
 
 describe("createOllamaStreamFn thinking events", () => {
+  it("measures generation from reported output and decode time only", async () => {
+    const events = await streamOllamaEvents([
+      chunk({ content: "ok" }),
+      {
+        ...makeOllamaResponse({}),
+        prompt_eval_duration: 3_000_000_000,
+        eval_duration: 2_000_000_000,
+        load_duration: 4_000_000_000,
+      },
+    ]);
+    expect(doneEvent(events)?.message.usage.generationTokensPerSecond).toBe(25);
+  });
+
+  it.each([{ remote_model: "upstream" }, { remote_host: "https://ollama.com" }])(
+    "omits generation speed when a local Ollama alias reports an upstream",
+    async (upstream) => {
+      const events = await streamOllamaEvents([
+        { ...makeOllamaResponse({ content: "ok" }), ...upstream, eval_duration: 2_000_000_000 },
+      ]);
+      const usage = doneEvent(events)?.message.usage;
+      expect(usage?.output).toBe(50);
+      expect(usage?.generationTokensPerSecond).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ["https://hosted.example", "qwen3.5"],
+    [STREAM_MODEL.baseUrl, "qwen3.5:cloud"],
+  ])("omits generation speed for hosted Ollama (%s, %s)", async (baseUrl, id) => {
+    const events = await streamOllamaEvents(
+      [{ ...makeOllamaResponse({ content: "ok" }), eval_duration: 2_000_000_000 }],
+      {},
+      realContext,
+      { ...STREAM_MODEL, baseUrl, id },
+    );
+    const terminal = doneEvent(events);
+    expect(terminal?.message.usage.output).toBe(50);
+    expect(terminal?.message.usage.generationTokensPerSecond).toBeUndefined();
+  });
+
   it.each([
     [
       { prompt_eval_duration: 1_250_000, eval_duration: 2_500_000, load_duration: 900_000_000 },

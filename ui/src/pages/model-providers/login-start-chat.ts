@@ -13,7 +13,6 @@ export function createModelProviderStartChat(options: {
   };
   getGeneration: () => number;
   getModel: () => ModelCatalogEntry | undefined;
-  getStarterPermissionMode: (modelRef: string) => "guarded" | undefined;
   canStart: () => boolean;
   onCreated: () => void;
   onError: (message: string) => void;
@@ -59,12 +58,10 @@ export function createModelProviderStartChat(options: {
       try {
         const agentRuntime = selectableRuntimeId(selectedModel.agentRuntime);
         const modelRef = `${selectedModel.provider}/${selectedModel.id}`;
-        const permissionMode = options.getStarterPermissionMode(modelRef);
         const key = await context.sessions.create(
           {
             agentId: selectedAgentId,
             model: modelRef,
-            ...(permissionMode ? { permissionMode } : {}),
             ...(agentRuntime ? { agentRuntime } : {}),
           },
           { signal: request.signal },

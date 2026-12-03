@@ -28,6 +28,8 @@ import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { ToastNotice } from "../../lib/toast-notice.tsx";
 import { openModelProviderSettings } from "../model-providers/navigation.ts";
 import { EXPECTED_CHAT_REFUSAL } from "./chat-error-state.ts";
+import { resumeNativeRecovery } from "./chat-native-recovery.ts";
+import type { ChatNativeRecoveryResume } from "./chat-native-recovery.types.ts";
 import { isChatSendReconnecting } from "./chat-send-presentation.ts";
 import type { ChatComposerNoticesProps, ChatViewNoticesProps } from "./chat-view-notices.tsx";
 import { ChatGPTUsageLimit } from "./chatgpt-usage-limit.tsx";
@@ -48,17 +50,17 @@ registerEnglishCatalog(registerChatComposerEnglish);
 registerNewSessionRuntimeEnglish();
 registerChatSessionEnglish();
 
-export function NativeRecoveryNotice(props: { onResume?: () => Promise<void> }) {
+function NativeRecoveryNotice(props: { resume?: ChatNativeRecoveryResume }) {
   const [pending, setPending] = createSignal(false);
   let resuming = false;
   const resume = async () => {
-    if (resuming || !props.onResume) {
+    if (resuming || !props.resume) {
       return;
     }
     resuming = true;
     setPending(true);
     try {
-      await props.onResume();
+      await resumeNativeRecovery(props.resume);
     } finally {
       resuming = false;
       setPending(false);
@@ -76,7 +78,7 @@ export function NativeRecoveryNotice(props: { onResume?: () => Promise<void> }) 
         <strong>{t("chat.nativeRecovery.title")}</strong>
         <span>{t("chat.nativeRecovery.body")}</span>
       </div>
-      <Show when={props.onResume}>
+      <Show when={props.resume}>
         <button
           type="button"
           class="btn btn--sm"
@@ -530,6 +532,9 @@ export function ChatComposerNoticesContent(props: ChatComposerNoticesProps) {
   );
   return (
     <>
+      <Show when={props.nativeRecovery?.key} keyed>
+        <NativeRecoveryNotice resume={props.nativeRecovery?.resume} />
+      </Show>
       <Show when={props.providerPolicyNotice}>
         {(notice) => <ProviderPolicyNoticeView notice={notice()} />}
       </Show>

@@ -71,7 +71,6 @@ export function createAntigravityAccountHarness(
       await enrollment.verify({ ...ctx, generation: ctx.pendingEnrollmentGeneration });
       ctx.bindEnrollmentGeneration(ctx.pendingEnrollmentGeneration, {
         verification: "inference",
-        starterPermissionMode: "guarded",
       });
     },
     async activateSetupEnrollment(ctx) {

@@ -124,7 +124,12 @@ suite.define(() => {
 
         const sent = chatRequests.length;
         await chat("Second message");
-        await page.getByText("Couldn’t finish this reply").waitFor({ timeout: 60_000 });
+        await page
+          .getByRole("button", {
+            name: "Tencent TokenHub didn’t accept the saved credentials",
+            exact: true,
+          })
+          .waitFor({ timeout: 60_000 });
         expect(chatRequests.slice(sent)).toEqual([]);
         expect(chatRequests.every((request) => request.hasAuth)).toBe(true);
       },

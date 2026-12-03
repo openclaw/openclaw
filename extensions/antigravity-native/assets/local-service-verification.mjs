@@ -126,7 +126,9 @@ export async function openBrowserGuardChannel({ id, signal }) {
   );
   server.maxConnections = 8;
   const dispose = () => {
-    if (closed) return;
+    if (closed) {
+      return;
+    }
     closed = true;
     abort[Symbol.dispose]();
     live?.dispose();
@@ -168,7 +170,9 @@ export async function openBrowserGuardChannel({ id, signal }) {
           bootIssued: false,
           actionIssued: false,
           dispose: () => {
-            if (live !== grant) return;
+            if (live !== grant) {
+              return;
+            }
             live = undefined;
             grant.action = undefined;
             cancelled[Symbol.dispose]();

@@ -11,6 +11,7 @@ import {
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
 import {
+  SetupInferenceActivationRecoverySchema,
   SetupInferenceActivationRejectionSchema,
   SetupInferenceFailureStatusSchema,
 } from "./setup-inference.js";
@@ -431,7 +432,6 @@ export const SystemAgentSetupActivateResultSchema = closedObject({
   modelRef: Type.Optional(Type.String()),
   /** Catalog-only setup has not sent a live inference prompt. */
   verification: Type.Optional(Type.Literal("catalog")),
-  starterPermissionMode: Type.Optional(Type.Literal("guarded")),
   modelTarget: Type.Optional(Type.Literal("utility")),
   latencyMs: Type.Optional(Type.Number()),
   /** Human-readable setup summary lines (workspace, model, gateway). */
@@ -443,6 +443,7 @@ export const SystemAgentSetupActivateResultSchema = closedObject({
   error: Type.Optional(Type.String()),
   /** Owner-recorded rejection, not a claim that preparation had no persistent effects. */
   disposition: Type.Optional(SetupInferenceActivationRejectionSchema.properties.disposition),
+  activationRecovery: Type.Optional(SetupInferenceActivationRecoverySchema),
 });
 
 /** Starts one provider-owned interactive login as a gateway wizard session. */

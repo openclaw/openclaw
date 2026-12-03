@@ -20,7 +20,7 @@ export class AccountVerificationRequired extends Refusal {
   }
 }
 
-export const setupReadyResponse = "OPENCLAW_READY";
+export const setupReadyResponse = "openclaw-ready";
 const setupProbe = "Reply with exactly " + setupReadyResponse + ". Do not use tools.";
 
 export async function turn(native, run, request, signal, socket, stream) {
@@ -108,7 +108,8 @@ export async function turn(native, run, request, signal, socket, stream) {
           throw new Error("wrong native init");
         }
         if (request.mode === "startup") {
-          return; // Never write or close stdin as a prompt on an admission-only check.
+          // Never write or close stdin as a prompt on an admission-only check.
+          return undefined;
         }
         writePrompt = (async () => {
           const promptLine = stream

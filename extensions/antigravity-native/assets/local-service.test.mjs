@@ -15,9 +15,11 @@ import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { createInterface } from "node:readline";
+import { text as readStream } from "node:stream/consumers";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { ownedChild } from "./local-service-process.mjs";
 import { startLocalService } from "./local-service.mjs";
 
 const owner = { agentId: "main", generation: "af2aea07-a094-4dea-9dfb-9d905f515206" };
@@ -42,6 +44,57 @@ async function eventually(fn) {
     await sleep(20);
   }
 }
+
+test(
+  "native exit joins TERM-resistant orphans with and without a retained pipe",
+  options,
+  async (t) => {
+    const cwd = await mkdtemp(join(tmpdir(), "agy-owner-"));
+    t.after(() => rm(cwd, { recursive: true, force: true }));
+    for (const [output, detached, status] of [
+      ["inherit", false, 0],
+      ["ignore", true, 7],
+    ]) {
+      const proc = ownedChild(
+        process.execPath,
+        [
+          "-e",
+          `const { spawn } = require("node:child_process");
+        const { writeSync } = require("node:fs");
+        process.stdin.once("data", (input) => {
+          writeSync(3, JSON.stringify([process.cwd(), process.env, input.toString()]));
+          const nested = spawn(process.execPath, ["-e", ${JSON.stringify(`
+            process.on("SIGTERM", () => require("node:fs").writeFileSync("term", "received"));
+            process.send("ready");
+            process.disconnect();
+            setTimeout(() => require("node:fs").writeFileSync("survived", "not cleaned"), 3000);
+          `)}], { detached: ${detached}, stdio: ["ignore", ${JSON.stringify(output)}, "ignore", "ipc"] });
+          nested.once("message", () => process.stdout.write(String(nested.pid), () => process.exit(${status})));
+        });`,
+        ],
+        { cwd, env: { FIXTURE: output }, stdio: ["pipe", "pipe", "ignore", "pipe"] },
+        AbortSignal.timeout(5000),
+      );
+      try {
+        await proc.spawned;
+        proc.child.stdin.end("fixture input");
+        const [stdout, fd3, exited] = await Promise.all([
+          readStream(proc.child.stdout),
+          readStream(proc.child.stdio[3]),
+          proc.exited,
+        ]);
+        assert.equal(exited, status === 0);
+        assert.deepEqual(JSON.parse(fd3), [cwd, { FIXTURE: output }, "fixture input"]);
+        assert.equal(await readFile(join(cwd, "term"), "utf8"), "received");
+        await rm(join(cwd, "term"));
+        await assert.rejects(access(join(cwd, "survived")), { code: "ENOENT" });
+        await assert.rejects(access("/proc/" + stdout), { code: "ENOENT" });
+      } finally {
+        await proc.dispose();
+      }
+    }
+  },
+);
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "agy-svc-"));
@@ -73,7 +126,8 @@ async function fixture(t) {
       socket.write("RFB 003.008\n");
       socket.on("data", (chunk) => {
         if (chunk.toString() !== "synthetic operator input\n") {
-          return socket.destroy();
+          socket.destroy();
+          return;
         }
         const marker = verification ? "verification-completed" : "viewer-confirmed";
         void writeFile(join(run.env.HOME, marker), "connected", { mode: 0o600 }).then(() => {
@@ -415,6 +469,7 @@ await test(
           () => true,
         ),
     );
+    assert.equal(await readFile(join(service.home, "cancel-term"), "utf8"), "received");
     assert.equal(
       await readFile(join(service.home, "turn-starts"), "utf8"),
       "fixture-model\nfixture-model\nfixture-spoof\nfixture-cancel\n",

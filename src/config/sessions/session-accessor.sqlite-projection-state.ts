@@ -191,6 +191,10 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
         : [];
     });
     writeSessionEntry(database, sessionKey, entry, {
+      antigravityFullAccessOptIn:
+        options.creation?.antigravityFullAccessOptIn?.sessionKey === sessionKey
+          ? options.creation.antigravityFullAccessOptIn.model
+          : undefined,
       // Inbound initialization observes activity even without authoritative route facts.
       observeConversation: true,
       publishConversationBinding: relatedRemovalKeys.length > 0,

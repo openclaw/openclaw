@@ -136,8 +136,8 @@ export async function prepareManagedTools(
   assertCurrent();
   const source = params.sessionTarget;
   const target =
-    source?.sessionKey && source.storePath && source.sessionId === params.sessionId
-      ? { ...source, sessionId: params.sessionId, sessionKey: source.sessionKey }
+    source?.sessionKey && source.storePath && source.sessionId
+      ? { ...source, sessionId: source.sessionId, sessionKey: source.sessionKey }
       : undefined;
   if (boundTools.length && !target) {
     throw new AgentHarnessPreflightError(

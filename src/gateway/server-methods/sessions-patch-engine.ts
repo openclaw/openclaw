@@ -461,6 +461,8 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           entry: projected.entry,
                           expectedEntry: existingEntry,
                           callerCanConsent: callerIsAdmin,
+                          attendedFullAccessOptIn:
+                            params.attendedFullAccessOptIn && !params.participationOnly,
                           operatorAuthority,
                           catalog: (await catalogs.available(target.targetAgentId))?.entries,
                           validateModelSelection: projected.validateModelSelection,
@@ -559,6 +561,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                       const replacement = prepareSessionPatchReplacement({
                         existingEntry,
                         projectedEntry: projected.entry,
+                        antigravityFullAccessOptIn: runtimeSelection.antigravityFullAccessOptIn,
                         primaryKey,
                         canonicalKey: target.canonicalKey,
                         candidateKeys,

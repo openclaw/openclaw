@@ -22,6 +22,7 @@ import {
   bindUserTurnInputActor,
   withSessionInputActor,
 } from "./session-input-actor.js";
+import { hasNativeHarnessTranscriptAdmission } from "./session-native-restart-recovery.js";
 import { SessionPendingInputCustodyError } from "./session-pending-input-custody-error.js";
 import { createUserPendingInput } from "./session-pending-input.test-support.js";
 import { buildSessionTranscriptTurnExpectedState } from "./session-transcript-turn-state.js";
@@ -135,6 +136,19 @@ it.each([
         }
         bindUserTurnInputActor(recorder, { phase: "acceptInput", acquire: async () => input });
         await expect(recorder.persistApproved()).resolves.toMatchObject({ appended: true });
+        // Gateway attempts carry the logical store selector; the receipt names its database.
+        const receipt = recorder.getAdmissionReceipt();
+        expect(hasNativeHarnessTranscriptAdmission(scope.sessionId, scope, receipt)).toBe(true);
+        expect(
+          hasNativeHarnessTranscriptAdmission(
+            scope.sessionId,
+            {
+              ...scope,
+              storePath: state.statePath("agents", "other", "sessions", "sessions.json"),
+            },
+            receipt,
+          ),
+        ).toBe(false);
         expect(readExactSessionEntryRow(f.database, scope.sessionKey)?.entry).toMatchObject({
           sessionId: scope.sessionId,
           status: "done",

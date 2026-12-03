@@ -13,6 +13,7 @@ import {
   setupContext,
   setupRpc,
 } from "./model-setup-fixtures.test-support.ts";
+import { openModelSetup } from "./model-setup.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI private RFB setup viewer",
@@ -20,6 +21,10 @@ const suite = createControlUiE2eSuite({
 });
 const viewerMethod = "openclaw.setup.viewer";
 const featureMethods = [
+  "config.get",
+  "config.patch",
+  "models.authStatus",
+  "models.list",
   setupRpc.detect,
   setupRpc.activate,
   setupRpc.auth,
@@ -27,6 +32,9 @@ const featureMethods = [
   setupRpc.cancel,
   viewerMethod,
 ];
+const discoveryResponses = {
+  "models.authStatus": { ts: 1, providers: [], providerCapabilities: [] },
+};
 
 async function capture(name: string, modal: Locator) {
   if (process.env.OPENCLAW_UI_E2E_RECORD !== "1") {
@@ -140,6 +148,7 @@ suite.define(() => {
           {
             featureMethods,
             methodResponses: {
+              ...discoveryResponses,
               [setupRpc.detect]: makeDetection({
                 authOptions: [
                   { ...providerLogin, kind: "oauth", label: "Google Antigravity (personal)" },
@@ -153,7 +162,9 @@ suite.define(() => {
             requestHandlers: {
               [setupRpc.next]: (params) => {
                 const answer = (params as { answer?: { stepId: string; value: string } }).answer;
-                if (answer?.stepId === "test") testRequested = true;
+                if (answer?.stepId === "test") {
+                  testRequested = true;
+                }
                 const index = answer ? steps.findIndex((step) => step.id === answer.stepId) + 1 : 0;
                 return {
                   done: false,
@@ -164,7 +175,7 @@ suite.define(() => {
             },
           },
         );
-        await page.goto(suite.server.baseUrl + "settings/model-setup?firstRun=1");
+        await openModelSetup(page, suite.server.baseUrl);
         await page.locator('[data-auth-choice="provider-login"] button').click();
         const dialog = page.locator("openclaw-modal-dialog .model-setup-wizard");
         const code = dialog.locator('input[type="password"]');
@@ -222,6 +233,7 @@ suite.define(() => {
           {
             featureMethods,
             methodResponses: {
+              ...discoveryResponses,
               [setupRpc.detect]: makeDetection({
                 authOptions: [
                   { ...providerLogin, kind: variant === "viewer" ? "oauth" : "custom" },
@@ -271,7 +283,7 @@ suite.define(() => {
           },
         );
         try {
-          await page.goto(suite.server.baseUrl + "settings/model-setup?firstRun=1");
+          await openModelSetup(page, suite.server.baseUrl);
           await page.locator('[data-auth-choice="provider-login"] button').click();
           const dialog = page.locator("openclaw-modal-dialog .model-setup-wizard");
           if (variant === "before") {
@@ -284,7 +296,10 @@ suite.define(() => {
           await expect.poll(() => page.context().pages().length).toBe(1);
           const start = await gateway.waitForRequest(setupRpc.auth);
           const sessionId = (start.params as { sessionId: string }).sessionId;
-          await gateway.waitForRequest(viewerMethod, { operation: "open", sessionId });
+          await gateway.waitForRequest(viewerMethod, {
+            match: { operation: "open", sessionId },
+            exactParams: true,
+          });
           await capture("after-opening", dialog);
           opener.resolve();
           const canvas = dialog.locator(".wizard-step__private-viewer canvas");
@@ -315,7 +330,10 @@ suite.define(() => {
           await capture("after-closed", dialog);
           expect(await gateway.getRequests(viewerMethod, { operation: "close" })).toHaveLength(0);
           await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
-          await gateway.waitForRequest(setupRpc.cancel, { sessionId });
+          await gateway.waitForRequest(setupRpc.cancel, {
+            match: { sessionId },
+            exactParams: true,
+          });
         } finally {
           opener.resolve();
           pendingRead.resolve({});

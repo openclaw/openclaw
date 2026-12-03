@@ -201,8 +201,7 @@ it("restores participation and literal commands from durable restart custody", a
 });
 
 it("keeps the next native restart input durable until the prior chat reply settles", async () => {
-  const { fixture } = await createFixture();
-  await using cleanup = fixture;
+  await using fixture = (await createFixture()).fixture;
   expectStarted(await fixture.send(undefined, {}, { ...fixture.params, message: "FIRST_REPLAY" }));
   expectStarted(
     await fixture.send(

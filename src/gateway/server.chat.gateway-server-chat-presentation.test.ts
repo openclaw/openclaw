@@ -1,4 +1,4 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, test, vi } from "vitest";
 import { WebSocket } from "ws";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
@@ -226,7 +226,7 @@ describe("gateway server chat", () => {
           (row) =>
             row.role === "assistant" && extractFirstTextBlock(row) === "Attribution test reply",
         );
-        const id = isRecord(user?.__openclaw) ? user.__openclaw.id : undefined;
+        const id = asOptionalRecord(user?.["__openclaw"])?.id;
         expect(id).toEqual(expect.any(String));
         expect(id).not.toBe(requestId);
         expect(reply).toMatchObject({

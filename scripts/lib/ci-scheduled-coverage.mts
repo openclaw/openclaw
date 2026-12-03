@@ -324,6 +324,14 @@ export function listScheduledTestFiles(): string[] {
   // These scheduled Vitest wrappers execute standalone Node/Python child tests.
   const delegated: Array<[string, (file: string) => boolean]> = [
     [
+      "test/scripts/antigravity-service-fixtures.test.ts",
+      (file) =>
+        file === "extensions/antigravity-native/assets/full-runner.test.py" ||
+        file === "extensions/antigravity-native/assets/local-service.test.mjs" ||
+        file === "extensions/antigravity-native/assets/local-service-verification.test.mjs" ||
+        file === "extensions/antigravity-native/assets/verification-guard/handoff.test.mjs",
+    ],
+    [
       "test/scripts/telegram-e2e-userbot-skill.test.ts",
       (file) =>
         file.startsWith(".agents/skills/telegram-e2e-userbot/scripts/") &&
@@ -345,6 +353,9 @@ export function listScheduledTestFiles(): string[] {
       }
     }
   }
+  // The secretless antigravity_guarded_isolation job in
+  // openclaw-scheduled-live-checks.yml supplies rootless Podman and a delegated cgroup.
+  selected.add("extensions/antigravity-native/assets/tool-runner.test.py");
   scheduledTestFiles = tracked.filter((file) => selected.has(file));
   return scheduledTestFiles;
 }

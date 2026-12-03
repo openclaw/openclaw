@@ -77,7 +77,8 @@ async function withFixture(
             stdoutConsumption: "awaited",
           });
           return {
-            consumeStdout: (consume) => child.consumeStdout(consume),
+            consumeStdout: (consume) =>
+              child.consumeStdout((chunk) => consume(Buffer.from(chunk, "utf8"))),
             async writePrompt(message) {
               const stdin = child.stdin;
               if (!stdin) {

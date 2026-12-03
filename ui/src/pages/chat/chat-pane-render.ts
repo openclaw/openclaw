@@ -601,8 +601,8 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           participationBlocked: sessionParticipationBlocked,
           canResume: hasWriteScope,
           connectionGeneration: selectionConnectionGeneration,
-          isCurrent: () =>
-            this.state === state && this.connectionGeneration === selectionConnectionGeneration,
+          agentId: currentAgentId,
+          isCurrentAgent,
         },
       ),
       onDiscardQueuedMessage: (id) => state.removeQueuedMessage(id, "discard"),

@@ -1,4 +1,3 @@
-import { realpath } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { buildActiveNodeContextText } from "../../infra/active-node-context.js";
 import { emitAgentRunOutputTokens } from "../../infra/agent-events.js";
@@ -35,7 +34,6 @@ import { log } from "../embedded-agent-runner/logger.js";
 import { runBestEffortCallback } from "../embedded-agent-subscribe.callback.js";
 import { prepareAgentExecScratch } from "../exec-scratch.js";
 import { createCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
-import { prepareIsolatedLocalToolRunner } from "../isolated-local-tool-runner.js";
 import { throwAgentRunRestartAbortReason } from "../run-termination.js";
 import { isToolExecutionAllowed } from "../tool-policy-shared.js";
 import type { AnyAgentTool } from "../tools/common.js";
@@ -65,6 +63,10 @@ import {
   prepareHostWorkspaceReadiness,
 } from "./host-capability-workspace.js";
 import { normalizeNativeOperationCwd, prepareAgentHarnessEnvironment } from "./host-environment.js";
+import {
+  captureIsolatedHostToolPlacement,
+  prepareIsolatedHostToolPlacement,
+} from "./host-isolated-tool-placement.js";
 import { bindHarnessMedia } from "./host-media.js";
 import {
   registerAgentHarnessBeforeToolCallRetention,
@@ -177,15 +179,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   };
   const requester = buildHarnessHostRequester(attempt);
   const config = attempt.config ? cloneSnapshot(attempt.config) : undefined;
-  const isolatedToolPlacement =
-    params.pluginId === "antigravity-native"
-      ? {
-          executable: process.env.OPENCLAW_ANTIGRAVITY_TOOL_RUNNER,
-          workspace: attempt.workspaceDir,
-          sessionRoot: attempt.sessionRoot,
-          permissionMode: attempt.permissionMode,
-        }
-      : undefined;
+  const isolatedToolPlacement = captureIsolatedHostToolPlacement(params);
   const hostSandboxEnabled = attempt.sandbox?.enabled === true;
   const requiredWorkspace = captureRequiredWorkspaceToolFloor(attempt, params.pluginId, config);
   const capturedWorkspaceOptions = requiredWorkspace?.apply();
@@ -534,51 +528,20 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         bindingOptions,
       );
     },
-    createToolSurfaceAsync: async (options, bindingOptions) => {
-      let isolatedLocalRunner: Awaited<ReturnType<typeof prepareIsolatedLocalToolRunner>>;
-      if (isolatedToolPlacement) {
-        assertActive();
-        const { workspace, sessionRoot, permissionMode, executable } = isolatedToolPlacement;
-        if (
-          !boundGatewayContext ||
-          !workspace ||
-          permissionMode !== "guarded" ||
-          hostSandboxEnabled ||
-          requiredWorkspace ||
-          options.sandbox?.enabled ||
-          bindingOptions?.nativeLocalExecution
-        ) {
-          throw new AgentHarnessPreflightError(
-            "Antigravity tools require a local Gateway and a Guarded session without sandbox or project placement.",
-          );
-        }
-        const [root, permissionRoot, runner] = await Promise.all([
-          realpath(workspace),
-          sessionRoot ? realpath(sessionRoot) : undefined,
-          prepareIsolatedLocalToolRunner(executable),
-        ]);
-        assertActive();
-        if (!runner || (permissionRoot !== undefined && permissionRoot !== root)) {
-          throw new AgentHarnessPreflightError(
-            "Antigravity's isolated local tool runner or session workspace is unavailable. Ask the Gateway operator to check tool placement.",
-          );
-        }
-        isolatedLocalRunner = runner;
-        options = {
-          ...options,
-          workspaceDir: root,
-          cwd: root,
-          sessionPermissionPolicy: { mode: "guarded", root },
-          toolConstructionPlan: {
-            includeShellTools: options.toolConstructionPlan?.includeShellTools ?? true,
-            includeBaseCodingTools: false,
-            includeChannelTools: false,
-            includeOpenClawTools: false,
-            includePluginTools: false,
-          },
-        };
-        bindingOptions = { cwd: root };
-      }
+    createToolSurfaceAsync: async (requestedOptions, requestedBinding) => {
+      const isolated = isolatedToolPlacement
+        ? await prepareIsolatedHostToolPlacement(
+            isolatedToolPlacement,
+            requestedOptions,
+            requestedBinding,
+            Boolean(boundGatewayContext) && !hostSandboxEnabled && !requiredWorkspace,
+            assertActive,
+            lifetime.bindAbortSignal(attemptSignal),
+          )
+        : undefined;
+      const options = isolated?.options ?? requestedOptions;
+      const bindingOptions = isolated?.bindingOptions ?? requestedBinding;
+      const isolatedLocalRunner = isolated?.runner;
       const readDelegationConfig = readToolPolicyConfig(options);
       const librarySelections = skillResourceSnapshot(options)?.librarySelections ?? [];
       const library = librarySelections.length
@@ -593,7 +556,11 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       );
       const sourceTools = await withToolConstructionScope(() =>
         createOpenClawCodingToolsInternalAsync(
-          { ...inputs.options, isolatedLocalRunner },
+          {
+            ...inputs.options,
+            isolatedLocalRunner,
+            isolatedFileWorkspace: isolated?.fileWorkspace,
+          },
           inputs.skillReadResources,
           undefined,
           undefined,
@@ -604,7 +571,14 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         ),
       );
       return bindCreatedTools(
-        isolatedLocalRunner ? sourceTools.filter((tool) => tool.name === "exec") : sourceTools,
+        isolatedLocalRunner
+          ? sourceTools.filter(
+              (tool) =>
+                tool.name === "exec" ||
+                (isolated?.fileWorkspace &&
+                  ["read", "ls", "write", "edit", "apply_patch"].includes(tool.name)),
+            )
+          : sourceTools,
         bindingOptions,
       );
     },

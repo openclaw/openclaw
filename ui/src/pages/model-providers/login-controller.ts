@@ -80,7 +80,6 @@ export function createModelProviderLogin(options: {
     onAnswer: (value, includeValue) => void run(() => runner.answer(value, includeValue)),
     onBackgroundCompletion: (completion) => run(() => Promise.resolve(completion), true),
     onStart: (method, intent) => signIn.onStart(method, intent),
-    readLostSession: (error) => signIn.readLostSession(error),
     requestFailedMessage: () => t("modelProviders.requestFailed"),
     sessionExpiredMessage: () => t("modelProviders.login.sessionExpired"),
     recovery: {
@@ -133,8 +132,6 @@ export function createModelProviderLogin(options: {
     getScope: options.getScope,
     getGeneration: () => generation,
     getModel: () => completionModel,
-    getStarterPermissionMode: (modelRef) =>
-      activation?.modelRef === modelRef ? activation.starterPermissionMode : undefined,
     canStart: options.canContinue,
     onCreated: reset,
     onError: (error) => {

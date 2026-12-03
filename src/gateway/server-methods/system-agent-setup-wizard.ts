@@ -4,6 +4,7 @@ import { isSetupViewerClient, openNativeSetupViewer } from "../desktop/setup-vie
 import {
   bindWizardLoginOwner,
   isWizardSessionUnwatched,
+  keepWizardTerminalResult,
   noteWizardReader,
 } from "../server-wizard-sessions.js";
 import {
@@ -102,6 +103,7 @@ export async function admitProviderSignIn(
     if (session) {
       request.started = session;
       noteWizardReader(session, params.starter);
+      keepWizardTerminalResult(session);
       void whenAdmittedWizardSessionSettled(session).then(release, release);
     } else {
       release();
@@ -220,19 +222,19 @@ export async function runSetupActivation(params: {
   signal.throwIfAborted();
   if (!result.ok) {
     if (result.disposition === "rejected-before-promotion") {
-      runnerSession.setActivationRejection({
-        disposition: result.disposition,
-        status: result.status,
-      });
+      runnerSession.setActivationRejection(
+        {
+          disposition: result.disposition,
+          status: result.status,
+        },
+        result.activationRecovery,
+      );
     }
     throw new Error(result.error);
   }
   runnerSession.setModelActivation({
     modelRef: result.modelRef,
     ...(result.verification ? { verification: result.verification } : {}),
-    ...(result.starterPermissionMode
-      ? { starterPermissionMode: result.starterPermissionMode }
-      : {}),
     ...(result.modelName ? { modelName: result.modelName } : {}),
     ...(result.modelTarget ? { modelTarget: result.modelTarget } : {}),
     ...(result.gatewayRestartRequired ? { gatewayRestartRequired: true } : {}),

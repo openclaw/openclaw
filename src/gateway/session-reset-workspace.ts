@@ -1,3 +1,4 @@
+import { resolvePinnedAntigravityModel } from "../config/sessions/session-antigravity-full-access-write.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { PreparedGatewaySessionLifecycle } from "./session-create-service.types.js";
 
@@ -9,6 +10,11 @@ export function buildResetWorkspaceFields(
   },
   preparedLifecycle?: PreparedGatewaySessionLifecycle,
 ) {
+  const requestedMode = params.permissionMode ?? currentEntry?.permissionMode;
+  const permissionMode =
+    requestedMode === "full" && currentEntry && resolvePinnedAntigravityModel(currentEntry)
+      ? "guarded"
+      : requestedMode;
   return {
     spawnedWorkspaceDir: currentEntry?.spawnedWorkspaceDir,
     spawnedCwd: params.clearSpawnedCwd
@@ -17,9 +23,7 @@ export function buildResetWorkspaceFields(
     sessionRoot: params.clearSpawnedCwd
       ? undefined
       : (preparedLifecycle?.sessionRoot ?? params.sessionRoot ?? currentEntry?.sessionRoot),
-    permissionMode: params.clearSpawnedCwd
-      ? undefined
-      : (params.permissionMode ?? currentEntry?.permissionMode),
+    permissionMode: params.clearSpawnedCwd ? undefined : permissionMode,
     // Reset keeps this logical chat's authorized containment choice.
     sandboxMode: currentEntry?.sandboxMode,
     worktree: params.clearSpawnedCwd

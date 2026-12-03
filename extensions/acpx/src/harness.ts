@@ -170,15 +170,16 @@ export function createAcpAgentHarness(params: {
   return {
     id,
     label: params.label,
-    autoSelection: { providerIds: [] },
+    modelCatalogProviderIds: [id],
+    autoSelection: { providerIds: [id] },
     authBootstrap: "harness",
     executionEnvironment: "host-only",
     conversationToolPolicyNativeTools: NATIVE_TOOL_REQUIREMENTS[params.agent],
-    supports: ({ requestedRuntime, modelProvider }) => {
+    supports: ({ provider, requestedRuntime, modelProvider }) => {
       if (!params.isEnabled()) {
         return { supported: false, reason: `${params.label} is disabled in Models settings.` };
       }
-      if (requestedRuntime !== id) {
+      if (requestedRuntime !== id && !(requestedRuntime === "auto" && provider === id)) {
         return { supported: false, reason: `Choose ${params.label} explicitly` };
       }
       if (modelProvider?.endpointOverrides === undefined) {

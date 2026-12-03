@@ -83,6 +83,22 @@ it("publishes only the verified generation and does not retire the previous one 
   synthetic.abort();
   await receipt.rollback();
   await expect(owner.lookup(agent)).resolves.toEqual(previous);
+
+  const next = await owner.promote({
+    ...admission,
+    signal: new AbortController().signal,
+    assertCurrent: () => {},
+    generation: proposed,
+    models: verified,
+  });
+  const refreshed = {
+    agentDir: agent.agentDir,
+    generation: proposed,
+    models: [{ id: "later", label: "Refreshed" }],
+  };
+  rows.set(agent.agentId, refreshed);
+  await expect(next.rollback()).rejects.toThrow(/was not changed/);
+  await expect(owner.lookup(agent)).resolves.toEqual(refreshed);
 });
 
 it("keeps the enrollment pending when the native verification display expires", async () => {

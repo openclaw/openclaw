@@ -694,6 +694,7 @@ describe("Muse native MSP harness", () => {
         modelId: "muse-spark-1.3",
         signal: new AbortController().signal,
         assertCurrent: () => {},
+        bindEnrollmentGeneration: vi.fn(),
       };
       if (!harness.verifySetup || !harness.loadModelCatalog || !harness.readModelCatalogReadiness) {
         throw new Error("Muse must own its catalog readiness and setup verification");
@@ -744,7 +745,12 @@ describe("Muse native MSP harness", () => {
       const { harness, params } = setup();
       const config = { plugins: { entries: { muse: { config: { binaryPath: fixture } } } } };
       const scope = { config, agentId: "main", agentDir: workspace, workspaceDir: workspace };
-      const context = { ...params, ...scope, assertCurrent: () => {} };
+      const context = {
+        ...params,
+        ...scope,
+        assertCurrent: () => {},
+        bindEnrollmentGeneration: vi.fn(),
+      };
       const sockets: Socket[] = [];
       await using server = createServer((socket) => sockets.push(socket));
       const gatePath = join(workspace, "catalog-gate.sock");

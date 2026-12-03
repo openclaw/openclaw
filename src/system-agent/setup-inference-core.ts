@@ -15,8 +15,12 @@ import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.opencla
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import type { PluginCache } from "../plugins/plugin-cache.js";
 import type { ProviderAuthChoiceMetadata } from "../plugins/provider-auth-choices.js";
-import type { NativeSetupViewerOpener } from "../plugins/provider-authentication.types.js";
+import type {
+  NativeSetupViewerOpener,
+  ProviderNativeEnrollmentStage,
+} from "../plugins/provider-authentication.types.js";
 import type { SetupRecommendedInstall } from "../plugins/recommended-tool-installs.js";
 import type { ProviderAuthResult } from "../plugins/types.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -28,7 +32,6 @@ import type {
   SetupInferenceManualProvider,
   SetupInferencePrepareOption,
 } from "./setup-inference-auth-options.js";
-import type { createSetupNativeEnrollment } from "./setup-inference-enrollment.js";
 import type { SetupNativeSessionCatalogOption } from "./setup-native-session-catalogs.js";
 import type { SystemAgentVerifiedInferenceBinding } from "./verified-inference.js";
 
@@ -151,11 +154,11 @@ export type ActivateSetupInferenceResult =
       lines: string[];
       modelName?: string;
       verification?: "catalog";
-      starterPermissionMode?: "guarded";
       gatewayRestartRequired?: true;
     })
   | (Extract<VerifySetupInferenceResult, { ok: false }> & {
       disposition?: SetupInferenceActivationRejection["disposition"];
+      activationRecovery?: "claude-code-sign-in";
     });
 
 /**
@@ -583,9 +586,31 @@ export function validateSetupModelTarget(
             : "The requested setup model role does not match this provider choice. Refresh setup and choose again.",
       };
 }
+export type SetupNativeEnrollment = ProviderNativeEnrollmentStage & {
+  pluginId: string;
+  agentId: string;
+  agentDir: string;
+  assertOriginCurrent: () => void;
+  assertVerifiedEnrollment: (enrollmentId: string | undefined) => void;
+  mayBeCommitted: boolean;
+  activationCache?: PluginCache;
+};
+
+export interface SetupNativeEnrollmentLifecycle extends AsyncDisposable {
+  readonly stage: SetupNativeEnrollment | undefined;
+  adopt(
+    owner: Pick<SetupNativeEnrollment, "pluginId" | "agentId" | "agentDir">,
+    stage: ProviderNativeEnrollmentStage,
+  ): void;
+  defer(
+    register: NonNullable<ActivateSetupInferenceParams["onActivationCompletion"]>,
+    complete: () => Promise<boolean>,
+  ): void;
+}
+
 export type StageContext = {
   params: ActivateSetupInferenceParams;
-  nativeEnrollment?: ReturnType<typeof createSetupNativeEnrollment>;
+  nativeEnrollment?: SetupNativeEnrollmentLifecycle;
   snapshot: ConfigFileSnapshot;
   cfg: OpenClawConfig;
   routeAgentId: string;

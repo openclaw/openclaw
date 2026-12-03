@@ -25,6 +25,25 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
+  antigravity_guarded_isolation:
+    name: Antigravity Guarded isolation (Linux)
+    if: github.repository == 'openclaw/openclaw' && (github.event_name == 'workflow_dispatch' || github.event.schedule == '23 4 * * *')
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the rootless tool fixture in a delegated user cgroup
+        run: |
+          systemd-run --user --wait --pipe --collect --service-type=exec --expand-environment=no \
+            --property=Delegate=yes --working-directory="$GITHUB_WORKSPACE" \
+            --setenv="TMPDIR=$RUNNER_TEMP" \
+            /usr/bin/python3 -I extensions/antigravity-native/assets/tool-runner.test.py
+
   every_file_plan:
     if: github.repository == 'openclaw/openclaw' && (github.event_name == 'workflow_dispatch' || github.event.schedule == '23 4 * * *')
     permissions:

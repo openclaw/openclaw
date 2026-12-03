@@ -31,6 +31,7 @@ export function projectCanonicalSessionEntryShape(
   value: Partial<
     Record<
       | keyof SessionEntry
+      | "antigravityFullAccessModel"
       | "sessionFile"
       | "transcriptPath"
       | "conversationLink"
@@ -91,6 +92,14 @@ export function projectCanonicalSessionEntryShape(
       delete canonicalValue[key];
     }
   };
+  setOptionalField(
+    "antigravityFullAccessModel",
+    typeof canonicalValue.antigravityFullAccessModel === "string" &&
+      canonicalValue.antigravityFullAccessModel.length > 0 &&
+      !canonicalValue.antigravityFullAccessModel.includes("/")
+      ? canonicalValue.antigravityFullAccessModel
+      : undefined,
+  );
   setOptionalField(
     "clientCapabilities",
     Array.isArray(canonicalValue.clientCapabilities)

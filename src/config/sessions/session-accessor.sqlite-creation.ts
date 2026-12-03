@@ -288,6 +288,9 @@ export async function createSessionEntryWithTranscriptInScope<TError>(
               }
             },
             creation: {
+              antigravityFullAccessOptIn: created.antigravityFullAccessOptIn
+                ? { sessionKey: normalizedKey, model: created.antigravityFullAccessOptIn }
+                : undefined,
               receipt: options.creationOperation
                 ? {
                     operation: options.creationOperation,
@@ -318,6 +321,7 @@ export async function createSessionEntryWithTranscriptInScope<TError>(
             },
             previousSessionKeys: legacyKeys,
             entry: created.entry,
+            antigravityFullAccessOptIn: created.antigravityFullAccessOptIn,
             assertCommitAllowed: assertCurrent,
             withCommit,
             ownerAssignment: owner ? { sessionKey: normalizedKey, owner } : undefined,

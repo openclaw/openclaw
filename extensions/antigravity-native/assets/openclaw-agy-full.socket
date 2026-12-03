@@ -1,0 +1,14 @@
+# Optional reference; no activation before the packaged boundary is qualified.
+[Unit]
+Description=Antigravity Full private Gateway transport
+
+[Socket]
+ListenStream=/run/openclaw-agy-full/gateway.sock
+Accept=yes
+SocketUser=root
+SocketGroup=openclaw-agy-gateway-connect
+SocketMode=0660
+DirectoryMode=0711
+RemoveOnStop=yes
+# One typed request plus a foreground command; both workers retain hard limits.
+MaxConnections=2

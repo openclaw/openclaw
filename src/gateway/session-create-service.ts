@@ -939,6 +939,7 @@ async function createGatewaySessionInScope(
           sessionKey: target.canonicalKey,
           storePath: target.storePath,
           existingEntry,
+          parentEntry: currentParentSessionEntry,
           entry,
           catalog: preparedModelCatalog,
           validateModelSelection: validateSelection,
@@ -961,10 +962,13 @@ async function createGatewaySessionInScope(
           entry.publicShare = prepareSessionPublicShareGrant(entry, target.canonicalKey);
         }
         if (params.fork !== true) {
-          return withInitialSessionTranscript(patched, entry, params, {
-            cwd: runtimeCwd,
-            isNew: createdNewEntry,
-          });
+          return {
+            ...withInitialSessionTranscript(patched, entry, params, {
+              cwd: runtimeCwd,
+              isNew: createdNewEntry,
+            }),
+            antigravityFullAccessOptIn: runtimeSelection.antigravityFullAccessOptIn,
+          };
         }
         if (!canonicalParentSessionKey || !currentParentSessionEntry || !parentSessionTarget) {
           return unavailableSessionRequest("failed to resolve parent session for fork");

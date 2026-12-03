@@ -2,7 +2,10 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { normalizeAgentLabel, resolveAgentTextAvatar } from "../../lib/agents/display.ts";
 import { resolveAgentAvatarUrl } from "../../lib/avatar.ts";
 import type { AgentIdentity } from "../../lib/identity-avatar-view.ts";
-import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
+import {
+  scopedAgentParamsForSession,
+  type SessionScopeHostWithKey,
+} from "../../lib/sessions/navigation.ts";
 import {
   normalizeAgentId,
   parseAgentSessionKey,
@@ -20,7 +23,7 @@ export function selectedGlobalEventAgentId(state: ChatState, agentId: string | n
   return agentId ? normalizeAgentId(agentId) : resolveUiDefaultAgentId(state);
 }
 
-export function resolveChatAgentId(state: ChatState) {
+export function resolveChatAgentId(state: SessionScopeHostWithKey) {
   return normalizeAgentId(
     parseAgentSessionKey(state.sessionKey)?.agentId ??
       scopedAgentParamsForSession(state, state.sessionKey).agentId ??
