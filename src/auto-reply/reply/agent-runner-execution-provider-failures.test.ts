@@ -160,12 +160,12 @@ describe("executeAgentTurn: provider failures", () => {
         [primary, initial],
         [fallback, profile(fallback, "medium")],
       ]);
-      using select = vi
+      using _ = vi
         .spyOn(profileSelection, "prepareCandidateModelProfile")
         .mockImplementation(({ modelId }) =>
           expectDefined(profiles.get(modelId), `prepared profile for ${modelId}`),
         );
-      const thinkLevel =
+      const requestedThinkLevel =
         source === "admission"
           ? resolveThinkingDefault({
               cfg: {},
@@ -180,7 +180,7 @@ describe("executeAgentTurn: provider failures", () => {
         provider,
         model: primary,
         thinkingCatalog,
-        thinkLevel,
+        thinkLevel: requestedThinkLevel,
         thinkingExplicit: explicit !== undefined,
         thinkLevelOverride: explicit ?? (source === "queue-reset" ? "default" : undefined),
       });
