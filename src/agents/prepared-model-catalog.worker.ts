@@ -45,7 +45,6 @@ import {
   resolveRegisteredAgentIdForDir,
   unregisterResolvedAgentDir,
 } from "./agent-dir-registry.js";
-import { hasUsableOAuthCredential } from "./auth-profiles/credential-state.js";
 import { overlayExternalAuthProfiles } from "./auth-profiles/external-auth-runtime.js";
 import { listExternalCliSyncProviderIds } from "./auth-profiles/external-cli-sync.js";
 import { noteCommittedSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
@@ -386,39 +385,13 @@ async function runCatalogRequest(
         onlyPluginIds: discoveryPluginIds,
       }),
     );
-    const runtimePluginIds = new Set(
-      discoveryPlan.kind === "runtime" ? (discoveryPlan.pluginIds ?? discoveryPluginIds) : [],
-    );
-    if (
-      discoveryScope &&
-      Object.values(authStore.profiles).some(
-        (profile) =>
-          profile.type === "oauth" && !profile.oauthRef && !hasUsableOAuthCredential(profile),
-      )
-    ) {
-      await withPluginRuntimeGenerationScope(pluginGenerationScope, async () => {
-        const { addCatalogOAuthRuntimeOwners } =
-          await import("./models-config.providers.discovery-auth.runtime.js");
-        addCatalogOAuthRuntimeOwners({
-          providers: discoveryPlan.providers,
-          providerIds: exactAgentFacts.providerIds,
-          discoveryScope,
-          registered: prepared.pluginIds,
-          runtimePluginIds,
-          manifests: pluginMetadataSnapshot.byPluginId,
-          config: value.input.config,
-          sourceConfig: value.sourceConfigForSecrets,
-          authStore,
-          env: value.input.env,
-          workspaceDir: value.input.workspaceDir,
-        });
-      });
-    }
     let catalogGeneration = prepared.pluginGeneration;
-    if (runtimePluginIds.size) {
+    if (discoveryPlan.kind === "runtime") {
       // Keep newly observed owners in this bounded metadata generation. Alternating agents
       // must not reconstruct each other's registrations or retry recorded load failures.
-      const pluginIds = [...new Set([...prepared.pluginIds, ...runtimePluginIds])].toSorted();
+      const pluginIds = [
+        ...new Set([...prepared.pluginIds, ...(discoveryPlan.pluginIds ?? discoveryPluginIds)]),
+      ].toSorted();
       if (pluginIds.length > prepared.pluginIds.size) {
         acquiredGeneration = await prepareWorkerGeneration(value, prepared, pluginIds);
         catalogGeneration = acquiredGeneration.pluginGeneration;
