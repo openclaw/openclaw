@@ -23,7 +23,7 @@ import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { resolveAgentWorkspaceDir } from "../../agent-scope-config.js";
 import * as cliBackends from "../../cli-backends.js";
-import { readLiveCliForkRequesterRunId } from "../../cli-fork-requester.js";
+import { readLiveCliForkRequester } from "../../cli-fork-requester.js";
 import { createOperationalRunInstanceRef } from "../../operational-run-instance.js";
 import { createParticipationTestAuthority } from "../../participation-ceiling.test-support.js";
 import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
@@ -300,14 +300,11 @@ it.each(["creation", "fork"] as const)(
             sessionKey: childSessionKey,
           };
           expect(
-            readLiveCliForkRequesterRunId(
-              { ...child, storePath: original.path },
-              "claude-cli",
-              "opener",
-            ),
+            readLiveCliForkRequester({ ...child, storePath: original.path }, "claude-cli", "opener")
+              ?.runId,
           ).toBe("original-run");
           expect(
-            readLiveCliForkRequesterRunId(
+            readLiveCliForkRequester(
               { ...child, storePath: successor.path },
               "claude-cli",
               "opener",
