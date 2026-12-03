@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { hostname } from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getSelfAndAncestorPidsSync } from "./restart-stale-pids.js";
@@ -264,3 +265,56 @@ describe("Windows update repair continuation", () => {
     },
   );
 });
+
+it.each(["current", "reused", "unreadable", "cycle", "stray"] as const)(
+  "verifies Linux continuation with unavailable native ancestry: %s",
+  (fault) => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    vi.spyOn(process, "kill").mockReturnValue(true);
+    readProcessAncestry.mockImplementation(() => {
+      throw new Error("GLIBC_2.33 not found");
+    });
+    const pid =
+      repairPid + 400 + ["current", "reused", "unreadable", "cycle", "stray"].indexOf(fault);
+    const callerStart = 20;
+    const start = fault === "reused" ? callerStart + 1 : 10;
+    const parents = new Map([
+      [process.pid, pid],
+      [pid, 1],
+    ]);
+    if (fault === "stray") {
+      parents.set(process.pid, 1);
+    }
+    if (fault === "cycle") {
+      parents.set(process.pid, process.pid);
+    }
+    const originalRead = fs.readFileSync;
+    vi.spyOn(fs, "readFileSync").mockImplementation((file, options) => {
+      const observed = /^\/proc\/(\d+)\/stat$/.exec(String(file));
+      if (!observed) {
+        return originalRead(file, options);
+      }
+      const current = Number(observed[1]);
+      if (!parents.has(current) || (fault === "unreadable" && current === pid)) {
+        throw new Error("procfs unavailable");
+      }
+      return (
+        current +
+        " (node (update)) S " +
+        parents.get(current) +
+        " " +
+        "0 ".repeat(17) +
+        (current === process.pid ? callerStart : start)
+      );
+    });
+    const run = updateRun();
+    run.origin = { driver: { host: hostname(), pid, startIdentity: String(start) } };
+    try {
+      expect(inspectUpdateRepairDriverAdmission([run], runId).kind).toBe(
+        fault === "current" ? "continuation" : "conflict",
+      );
+    } finally {
+      vi.restoreAllMocks();
+    }
+  },
+);
