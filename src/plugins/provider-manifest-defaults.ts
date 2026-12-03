@@ -28,10 +28,13 @@ export function copyProfileDefaultOrigin<T extends ModelCatalogCompatConfig | un
   const origin =
     target.defaultThinkingLevel !== undefined &&
     source?.defaultThinkingLevel !== undefined &&
+    // SAFETY: Read only the optional private symbol; ordinary compat objects have no origin.
     (source as DefaultOrigin | undefined)?.[profileDefaultOrigin];
+  // SAFETY: The optional private symbol is minted here or restored from a captured source table.
   if ((target as DefaultOrigin)[profileDefaultOrigin] === (origin || undefined)) {
     return target;
   }
+  // SAFETY: Destructuring removes only the private symbol and preserves every field of T.
   const { [profileDefaultOrigin]: _origin, ...values } = target as T & DefaultOrigin;
   // SAFETY: Only the private origin property changes; all fields in T retain their values.
   return (origin ? { ...values, [profileDefaultOrigin]: origin } : values) as T;
@@ -81,7 +84,9 @@ export function prepareProviderManifestModelDefaults(params: {
       ...catalog,
       models: catalog.models.map((model) => {
         const owned = models.find((entry) => entry.id === model.id);
-        return owned ? { ...model, compat: { ...model.compat, ...owned.compat } } : model;
+        return owned
+          ? Object.assign({}, model, { compat: Object.assign({}, model.compat, owned.compat) })
+          : model;
       }),
     };
   }
@@ -101,6 +106,7 @@ export function bindProviderManifestModelDefaults<T extends { id: string }>(
 export function readProviderManifestModelDefaults(provider: {
   id: string;
 }): ProviderManifestModelDefaults | undefined {
+  // SAFETY: Only bindProviderManifestModelDefaults attaches this optional private symbol.
   return (provider as DefaultsCarrier)[manifestDefaults]?.[normalizeProviderId(provider.id)];
 }
 
@@ -139,6 +145,7 @@ export function captureProfileDefaultSources(
   return Object.freeze([
     ...new Set(
       targets.flatMap((target) => {
+        // SAFETY: Read only the optional private symbol; absence produces no captured source.
         const source = (target as DefaultOrigin | undefined)?.[profileDefaultOrigin];
         return source ? [source] : [];
       }),
@@ -152,6 +159,7 @@ export function captureProfileDefaultBindings(
 ): readonly ProfileDefaultBinding[] {
   const indices = new Map(sources.map((source, index) => [source, index]));
   return [...new Set(targets)].flatMap((target) => {
+    // SAFETY: Read only the optional private symbol, then require its exact captured identity.
     const source = (target as DefaultOrigin | undefined)?.[profileDefaultOrigin];
     if (!source || !target) {
       return [];
@@ -175,6 +183,7 @@ export function restoreProfileDefaultBindings(
       throw new Error("Unknown profile default source in catalog worker result");
     }
     // Metadata and configured rows can share a target already restored and frozen by metadata.
+    // SAFETY: Only compare the optional private symbol with the validated captured table entry.
     if ((target as DefaultOrigin)[profileDefaultOrigin] !== source) {
       Object.assign(target, { [profileDefaultOrigin]: Object.freeze(source) });
     }

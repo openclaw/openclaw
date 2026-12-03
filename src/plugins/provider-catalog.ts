@@ -15,12 +15,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types.models.js";
-import type {
-  ProviderCatalogBuilder,
-  ProviderCatalogContext,
-  ProviderCatalogResult,
-  ProviderPlugin,
-} from "./types.js";
+import type { ProviderCatalogContext, ProviderCatalogResult, ProviderPlugin } from "./types.js";
 
 /** Finds a provider catalog template entry by normalized provider and template id. */
 export function findCatalogTemplate(params: {
@@ -58,7 +53,7 @@ export function resolveFirstProviderCatalogAuth(
 export async function buildSingleProviderApiKeyCatalog(params: {
   ctx: ProviderCatalogContext;
   providerId: string;
-  buildProvider: ProviderCatalogBuilder;
+  buildProvider: () => ModelProviderConfig | Promise<ModelProviderConfig>;
   allowExplicitBaseUrl?: boolean;
 }): Promise<ProviderCatalogResult> {
   const providerId = normalizeProviderId(params.providerId);
@@ -74,7 +69,7 @@ export async function buildSingleProviderApiKeyCatalog(params: {
 
   return {
     provider: {
-      ...(await params.buildProvider(params.ctx)),
+      ...(await params.buildProvider()),
       ...(explicitBaseUrl ? { baseUrl: explicitBaseUrl } : {}),
       apiKey,
     },

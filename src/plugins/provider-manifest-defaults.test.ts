@@ -21,7 +21,8 @@ import {
   restoreProfileDefaultBindings,
 } from "./provider-manifest-defaults.js";
 
-vi.mock("./provider-manifest-defaults.generated.js", () => ({
+vi.mock("./provider-manifest-defaults.generated.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./provider-manifest-defaults.generated.js")>()),
   PROVIDER_MANIFEST_MODEL_DEFAULTS: [
     {
       profileId: "fixture/model",
@@ -93,7 +94,7 @@ describe("manifest profile default source", () => {
     };
     const { defaults } = prepare({ modelCatalog });
     const selected = defaults!.fixture!;
-    expect(JSON.parse(JSON.stringify(selected))).toEqual({
+    expect(structuredClone(selected)).toEqual({
       models: [{ id: "model", compat: { defaultThinkingLevel: "high" } }],
     });
     for (const value of [

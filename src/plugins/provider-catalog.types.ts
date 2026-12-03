@@ -43,11 +43,6 @@ export type ProviderCatalogContext = {
   ) => ReturnType<ProviderAuthResolver>;
 };
 
-/** Builders also support standalone calls without a host-prepared context. */
-export type ProviderCatalogBuilder = (
-  ctx?: ProviderCatalogContext,
-) => ModelProviderConfig | Promise<ModelProviderConfig>;
-
 export type ProviderCatalogResult =
   | {
       provider: ModelProviderConfig;

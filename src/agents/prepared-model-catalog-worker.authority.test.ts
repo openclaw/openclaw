@@ -34,7 +34,8 @@ import type {
 import { closePreparedModelRuntimeSnapshots } from "./prepared-model-runtime.lifecycle.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
-vi.mock("../plugins/provider-manifest-defaults.generated.js", () => ({
+vi.mock("../plugins/provider-manifest-defaults.generated.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/provider-manifest-defaults.generated.js")>()),
   PROVIDER_MANIFEST_MODEL_DEFAULTS: [
     {
       profileId: "fixture/model",

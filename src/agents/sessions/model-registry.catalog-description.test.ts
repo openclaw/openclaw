@@ -11,7 +11,10 @@ import { PLUGIN_MODEL_CATALOG_GENERATED_BY } from "../plugin-model-catalog.js";
 import { AuthStorage } from "./auth-storage.js";
 import { ModelRegistry } from "./model-registry.js";
 
-vi.mock("../../plugins/provider-manifest-defaults.generated.js", () => ({
+vi.mock("../../plugins/provider-manifest-defaults.generated.js", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../plugins/provider-manifest-defaults.generated.js")
+  >()),
   PROVIDER_MANIFEST_MODEL_DEFAULTS: [
     {
       profileId: "fixture/listed",

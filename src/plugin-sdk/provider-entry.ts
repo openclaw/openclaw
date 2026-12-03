@@ -462,8 +462,8 @@ export function defineSingleProviderPluginEntry(options: SingleProviderPluginOpt
             : manifestStaticProvider
               ? {
                   order: "simple",
-                  run: async (ctx) => ({
-                    provider: await manifestStaticProvider(ctx),
+                  run: async () => ({
+                    provider: await manifestStaticProvider(),
                   }),
                 }
               : undefined;
