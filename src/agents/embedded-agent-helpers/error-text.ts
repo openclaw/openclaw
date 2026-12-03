@@ -1,3 +1,4 @@
+import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { REPETITIVE_OUTPUT_ERROR_MESSAGE } from "../../../packages/agent-core/src/errors.js";
@@ -134,6 +135,9 @@ export function formatAssistantErrorText(
   const raw = (msg.errorMessage ?? "").trim();
   if (msg.stopReason !== "error" && !raw) {
     return undefined;
+  }
+  if (msg.errorCode === LOCAL_SERVICE_ERROR_CODE && raw) {
+    return raw;
   }
   const providerRefusalText = formatProviderRefusalText(msg);
   if (providerRefusalText) {
@@ -334,6 +338,10 @@ export function formatUserFacingAssistantError(
   msg: AssistantHistoryMessage,
   opts?: AssistantErrorTextOptions,
 ): { text: string; providerAuthored?: true } {
+  if (msg.errorCode === LOCAL_SERVICE_ERROR_CODE && msg.errorMessage?.trim()) {
+    // This is the host's bounded, redacted process diagnostic, not arbitrary network prose.
+    return { text: msg.errorMessage.trim() };
+  }
   if (msg.errorCode === REPETITIVE_OUTPUT_ERROR_CODE) {
     return { text: REPETITIVE_OUTPUT_ERROR_MESSAGE };
   }

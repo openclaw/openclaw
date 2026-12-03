@@ -26,6 +26,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/subagents/completion/subagent-child-status-history.test.ts",
   "src/agents/subagents/registry/subagent-registry-restart-collector.test.ts",
   "src/agents/clawrouter-failover.integration.test.ts",
+  "src/agents/provider-local-service-fallback.integration.test.ts",
   "src/agents/clawrouter-hosted-search.integration.test.ts",
   "src/auto-reply/reply/agent-runner-event-handler.socket-retry.integration.test.ts",
   "src/infra/backup-local-companion.test.ts",

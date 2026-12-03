@@ -11,7 +11,11 @@ describe("local service diagnostic egress", () => {
   it.each(["Error", "TimeoutError"])(
     "redacts reused leases and preserves %s identity across replacement",
     (kind) => {
-      const first = { healthUrl: "http://127.0.0.1/health", stderrTail: "" };
+      const first = {
+        providerId: "local-demo",
+        healthUrl: "http://127.0.0.1/health",
+        stderrTail: "",
+      };
       const stderr = new PassThrough();
       captureLocalServiceOutput({ stderr }, first, { command: "/synthetic/server" }, undefined);
       const original = createLocalServiceLease(() => {}, first, {
@@ -32,7 +36,7 @@ describe("local service diagnostic egress", () => {
       expect(error.message).toContain("old-child");
       expect(error.message).not.toContain("synthetic-second");
 
-      const second = { healthUrl: first.healthUrl, stderrTail: "" };
+      const second = { providerId: "local-demo", healthUrl: first.healthUrl, stderrTail: "" };
       const replacementStderr = new PassThrough();
       captureLocalServiceOutput(
         { stderr: replacementStderr },
@@ -53,7 +57,11 @@ describe("local service diagnostic egress", () => {
   );
 
   it("redacts retained lines of a multiline secret after the line limit", () => {
-    const diagnostics = { healthUrl: "http://127.0.0.1/health", stderrTail: "" };
+    const diagnostics = {
+      providerId: "local-demo",
+      healthUrl: "http://127.0.0.1/health",
+      stderrTail: "",
+    };
     const stderr = new PassThrough();
     const secret = `synthetic-first-line${"\n".repeat(65)}synthetic-last-line`;
     captureLocalServiceOutput(

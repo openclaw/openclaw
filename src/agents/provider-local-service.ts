@@ -34,8 +34,8 @@ import {
   formatLocalServiceDiagnosticTail,
   formatLocalServiceExit,
   type LocalServiceDiagnostics,
-  type LocalServiceExit,
 } from "./provider-local-service-diagnostics.js";
+import { LocalServiceError } from "./provider-local-service-error.js";
 import {
   forceStopLocalServiceProcess,
   hasLocalServiceProcessExited,
@@ -73,7 +73,6 @@ type ManagedLocalService = {
   startupAbort?: AbortController;
   active: number;
   idleTimer?: NodeJS.Timeout;
-  lastExit?: LocalServiceExit;
   diagnostics?: LocalServiceDiagnostics;
 };
 
@@ -419,6 +418,7 @@ async function startAndWaitForLocalService(params: {
 
   const startedAt = Date.now();
   const diagnostics: LocalServiceDiagnostics = {
+    providerId: provider,
     healthUrl,
     stderrTail: "",
   };
@@ -440,7 +440,6 @@ async function startAndWaitForLocalService(params: {
   const owned = trackLocalServiceProcess(child);
   managed.process = owned;
   diagnostics.pid = child.pid;
-  managed.lastExit = undefined;
   child.stdout?.resume();
   captureLocalServiceOutput(child, diagnostics, service, healthHeaders);
   child.unref();
@@ -449,15 +448,15 @@ async function startAndWaitForLocalService(params: {
     log.info(
       `${provider} local service exited: ${signalLocal ? `signal=${signalLocal}` : `code=${code ?? 0}`}`,
     );
-    if (managed.process === owned) {
-      managed.lastExit = exit;
-    }
+    // Leases retain this child's facts even if a later request replaces it.
+    diagnostics.exit = exit;
   });
   const spawnError = await waitForSpawnResult(child, signal);
   if (spawnError) {
-    throw new Error(
-      `${provider} local service failed to start: ${spawnError.message}${formatLocalServiceDiagnosticTail(diagnostics)}`,
-    );
+    throw new LocalServiceError(provider, `failed to start: ${spawnError.message}`, {
+      stderrTail: formatLocalServiceDiagnosticTail(diagnostics),
+      cause: spawnError,
+    });
   }
   diagnostics.spawnedAt = Date.now();
 
@@ -480,15 +479,17 @@ async function startAndWaitForLocalService(params: {
       );
       return;
     }
-    if (managed.lastExit) {
-      throw new Error(
-        `${provider} local service exited before readiness with ${formatLocalServiceExit(
-          managed.lastExit,
-        )}${formatLocalServiceDiagnosticTail(diagnostics)}`,
+    if (diagnostics.exit) {
+      throw new LocalServiceError(
+        provider,
+        `exited before readiness with ${formatLocalServiceExit(diagnostics.exit)}`,
+        { exit: diagnostics.exit, stderrTail: formatLocalServiceDiagnosticTail(diagnostics) },
       );
     }
     if (monotonicNow() >= deadline) {
-      throw new Error(`${provider} local service did not become ready at ${healthUrl}`);
+      throw new LocalServiceError(provider, `did not become ready at ${healthUrl}`, {
+        stderrTail: formatLocalServiceDiagnosticTail(diagnostics),
+      });
     }
     await sleepWithAbort(PROBE_INTERVAL_MS, signal, { ref: false });
   }
@@ -581,7 +582,6 @@ function stopManagedService(
 async function stopManagedProcess(managed: ManagedLocalService, signal?: AbortSignal) {
   throwIfAborted(signal);
   const owned = managed.process;
-  managed.lastExit = undefined;
   if (!owned) {
     return;
   }

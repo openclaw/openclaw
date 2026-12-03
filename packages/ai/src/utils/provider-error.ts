@@ -6,6 +6,9 @@ import { projectDiagnosticValue, redactDiagnosticText } from "./credential-redac
 
 const MAX_ERROR_BODY_LENGTH = 4000;
 
+/** Host-owned local process failure, not a retryable connection to a remote provider. */
+export const LOCAL_SERVICE_ERROR_CODE = "local_service_failed";
+
 /** Diagnostics accept provider classification labels, not arbitrary error prose or objects. */
 export function readTransportDiagnosticLabel(value: unknown): string | number | undefined {
   if (typeof value === "number") {
@@ -75,7 +78,17 @@ function stringifyField(value: unknown, maxLength?: number): string | undefined 
 }
 
 function buildProjection(snapshot: unknown, signal?: AbortSignal): ProviderErrorProjection {
-  const error = asOptionalRecord(snapshot);
+  let error = asOptionalRecord(snapshot);
+  // SDKs wrap a throwing fetch as "Connection error.". Preserve the tagged
+  // owner's diagnostic after redaction, rather than inferring it from prose.
+  const seen = new Set<Record<string, unknown>>();
+  for (let cause = error; cause && !seen.has(cause); cause = asOptionalRecord(cause.cause)) {
+    seen.add(cause);
+    if (cause.code === LOCAL_SERVICE_ERROR_CODE) {
+      error = cause;
+      break;
+    }
+  }
   const response = asOptionalRecord(error?.response);
   const nestedError =
     asOptionalRecord(error?.error) ??

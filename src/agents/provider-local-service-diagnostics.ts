@@ -1,9 +1,14 @@
 import type { ChildProcess } from "node:child_process";
+import {
+  collectNestedErrorCandidates,
+  extractErrorCodeOrErrno,
+} from "@openclaw/normalization-core/error-coercion";
 import type { ModelProviderLocalServiceConfig } from "../config/types.models.js";
 import { collectRequestHeaderSecretValues } from "../infra/request-header-secrets.js";
 import { isSensitiveFieldKey, redactSensitiveText } from "../logging/redact.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { truncateUtf8Suffix } from "../utils/utf8-truncate.js";
+import { LocalServiceError } from "./provider-local-service-error.js";
 import type { ProviderLocalServiceLease } from "./provider-local-service-target.js";
 import { redactProviderResponseErrorText } from "./provider-request-header-redaction.js";
 
@@ -16,6 +21,8 @@ export type LocalServiceExit = {
 };
 
 export type LocalServiceDiagnostics = {
+  providerId: string;
+  exit?: LocalServiceExit;
   healthUrl: string;
   pid?: number;
   spawnedAt?: number;
@@ -127,6 +134,21 @@ export function attachLocalServiceDiagnostics(
 ): unknown {
   if (error instanceof Error && error.name !== "AbortError") {
     const tail = getLocalServiceDiagnosticTail(lease);
+    const diagnostics = lease && leaseDiagnostics.get(lease)?.diagnostics;
+    if (
+      diagnostics?.exit &&
+      collectNestedErrorCandidates(error).some((candidate) =>
+        ["ECONNRESET", "ECONNREFUSED", "EPIPE", "ECONNABORTED", "UND_ERR_SOCKET"].includes(
+          extractErrorCodeOrErrno(candidate) ?? "",
+        ),
+      )
+    ) {
+      return new LocalServiceError(
+        diagnostics.providerId,
+        `exited with ${formatLocalServiceExit(diagnostics.exit)}`,
+        { exit: diagnostics.exit, stderrTail: tail, cause: error },
+      );
+    }
     if (tail) {
       // DOMException has a getter-only message. Preserve the error and its metadata.
       Object.defineProperty(error, "message", {

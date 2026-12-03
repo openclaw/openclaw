@@ -224,6 +224,7 @@ function buildManagedResponse(
   release: () => Promise<void>,
   refreshTimeout?: () => void,
   localServiceLease?: ProviderLocalServiceLease,
+  signal?: AbortSignal,
 ): Response {
   const finalizeLocalServiceLease = () => {
     localServiceLease?.release();
@@ -237,6 +238,10 @@ function buildManagedResponse(
     // Lease release must survive a failed guard release so local services do not leak.
     cleanup: () => release().finally(finalizeLocalServiceLease),
     refreshTimeout,
+    mapError: localServiceLease
+      ? (error) =>
+          signal?.aborted ? error : attachLocalServiceDiagnostics(error, localServiceLease)
+      : undefined,
   });
   return new Response(wrappedBody, response);
 }
@@ -469,6 +474,7 @@ export function buildGuardedModelFetch(
       result.release,
       result.refreshTimeout,
       localServiceLease,
+      localServiceSignal,
     );
     return prepareOpenAISdkSseResponse(response, {
       sanitize: options?.sanitizeSse !== false && shouldSanitizeOpenAISdkSseResponse(model),
