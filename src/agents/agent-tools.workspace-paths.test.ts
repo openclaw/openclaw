@@ -262,16 +262,19 @@ it.runIf(process.platform !== "win32")(
       ["plugin", pluginAlias, "plugin"],
       ["remote", remoteSkill, "workspace"],
     ] as const;
-    const resolvedSkills = skillSources.map(([name, baseDir, source]) => ({
-      ...createCanonicalFixtureSkill({
+    const resolvedSkills = skillSources.map(([name, baseDir, source]) => {
+      const skill = createCanonicalFixtureSkill({
         name,
         description: name,
         baseDir,
         filePath: path.join(baseDir, "SKILL.md"),
         source,
-      }),
-      ...(name === "remote" ? { fileHost: "workspace" as const } : {}),
-    }));
+      });
+      if (name === "remote") {
+        skill.fileHost = "workspace";
+      }
+      return skill;
+    });
     const snapshot = { skills: [], prompt: "", resolvedSkills };
     prepareSkillReadIndex(snapshot);
     const assemble = () => workspaceTools(workspaceDir, { skillsSnapshot: snapshot }).readTool;
