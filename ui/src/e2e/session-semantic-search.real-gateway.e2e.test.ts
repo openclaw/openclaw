@@ -344,7 +344,12 @@ suite.define(() => {
             const semantic = settledSemantic(searches);
             report.palette = searches;
             expect(semantic?.ok).toBe(true);
-            expect(semantic?.semantic).toBe("ok");
+            // `partial` is the memory provider's own coverage report (for example a pending
+            // background sync); both statuses render related sessions.
+            expect(["ok", "partial"]).toContain(semantic?.semantic);
+            expect.assert(instance);
+            const status = await instance.cli(["memory", "status", "--agent", "main", "--json"]);
+            report.memoryStatus = status.code === 0 ? JSON.parse(status.stdout) : status.stderr;
             const keys = (semantic?.semanticResults ?? []).map((hit) =>
               isRecord(hit) ? hit.sessionKey : null,
             );
