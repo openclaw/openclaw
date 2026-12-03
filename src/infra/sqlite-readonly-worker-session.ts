@@ -26,6 +26,7 @@ import {
   isSqliteReadOnlyWorkerResult,
   isSqliteSnapshotStagingMode,
   readSqliteReadOnlyWorkerValue,
+  SQLITE_READONLY_SESSION_READY_ARG,
   SQLITE_READONLY_STDERR_TAIL_CHARS,
   SQLITE_READONLY_WORKER_MAX_BUFFER,
   type SqliteReadOnlyWorkerMode,
@@ -77,7 +78,9 @@ export function createSqliteReadOnlyWorkerSession(
       ? { kind: "broker", owner: host.transport.owner }
       : { kind: "native" };
   const capturedLaunch = { env, cwd, transport, runtimeGeneration: host.runtimeGeneration };
-  const argv = [...host.argv];
+  const argv = host.argv.includes(SQLITE_READONLY_SESSION_READY_ARG)
+    ? [...host.argv]
+    : [...host.argv, SQLITE_READONLY_SESSION_READY_ARG];
   const spawnOptions: SpawnOptions = {
     env,
     // Inheriting the current directory avoids a redundant chdir that can fail under sudo -u.
@@ -108,6 +111,8 @@ export function createSqliteReadOnlyWorkerSession(
     }
   };
   let retired = false;
+  let workerReady = false;
+  const { promise: workerReadySignal, resolve: resolveWorkerReady } = createDeferredCore();
   let sequence = 0;
   let pendingOperation: Promise<SqliteReadOnlyWorkerValue> | undefined;
   let stderr = "";
@@ -199,6 +204,7 @@ export function createSqliteReadOnlyWorkerSession(
   const finishClose = async (code: number | null, signal: NodeJS.Signals | null) => {
     nativeClosed = true;
     retired = true;
+    resolveWorkerReady();
     const failure =
       pending?.failure ??
       createSqliteReadOnlyWorkerError(
@@ -242,8 +248,17 @@ export function createSqliteReadOnlyWorkerSession(
   }
   child.on(
     "message",
-    (message: { id: number; result: SqliteReadOnlyTransferReply | SqliteReadOnlyWorkerResult }) => {
+    (
+      message:
+        | "ready"
+        | { id: number; result: SqliteReadOnlyTransferReply | SqliteReadOnlyWorkerResult },
+    ) => {
       receivedMessage = true;
+      if (message === "ready" && !workerReady) {
+        workerReady = true;
+        resolveWorkerReady();
+        return;
+      }
       if (retired) {
         return;
       }
@@ -379,6 +394,12 @@ export function createSqliteReadOnlyWorkerSession(
                 return;
               }
             }
+            if (!workerReady) {
+              await workerReadySignal;
+              if (retired) {
+                return;
+              }
+            }
             const request = {
               id,
               args: host.requestArgs(pathname, options),
@@ -431,8 +452,16 @@ export function createSqliteReadOnlyWorkerSession(
       // inspection budget as a ceiling if shutdown does not finish normally.
       const timer = setTimeout(() => retire(), host.closeTimeoutMs);
       try {
+        if (ready) {
+          await ready;
+        }
+        if (!workerReady) {
+          await workerReadySignal;
+        }
         // Child-owned disconnect preserves Node's process-and-pipes close event.
-        sendMessage("close");
+        if (!nativeClosed) {
+          sendMessage("close");
+        }
       } catch (error) {
         retire(error);
       }
