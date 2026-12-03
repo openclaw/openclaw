@@ -65,7 +65,7 @@ async function prepareAttemptAccessPrograms(
   const authStore = attempt.authProfileStore;
   const credential = profileId ? authStore?.profiles[profileId] : undefined;
   const provider = runtime?.pluginRegistry?.providers.find(
-    ({ provider }) => provider.id === attempt.provider,
+    (entry) => entry.provider.id === attempt.provider,
   )?.provider;
   const runtimeAuth =
     resolveAgentHarnessPreparedAuthSupport({ plan: attempt.auth })?.source === "harness"
@@ -139,6 +139,7 @@ async function prepareAttemptAccessPrograms(
     if (selectedCredential?.source === "direct") {
       await runtime.loadFullModelCatalog?.({
         providerIds: [attempt.provider],
+        includeNative: false,
         refresh: true,
         wait: true,
       });
@@ -151,9 +152,8 @@ async function prepareAttemptAccessPrograms(
     ) {
       const workspaceDir = runtime.workspaceDir ?? runtime.catalogOwner?.workspaceDir;
       if (workspaceDir) {
-        const { profileId } = selectedCredential;
         account = await runtime.accountCatalog.acquire({
-          profileId,
+          profileId: selectedCredential.profileId,
           credential,
           refresh: true,
           allowDiscovery: true,
@@ -163,7 +163,7 @@ async function prepareAttemptAccessPrograms(
             return loadSelectedProviderAccountCatalog({
               provider,
               providerId: attempt.provider,
-              profileId,
+              profileId: selectedCredential.profileId,
               authStore,
               config: runtime.config,
               agentDir: runtime.agentDir,
