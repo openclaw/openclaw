@@ -120,14 +120,35 @@ export function registerMattermostInteractions(params: {
         };
         return response;
       },
-      authorizeButtonClick: async ({ payload }) => {
+      // A click's turn starts under the decision that admitted it; dispatch runs after the
+      // post update and the HTTP reply, so it never re-checks.
+      authorizeButtonClick: async ({ payload, post, actionId }) => {
+        const eventPlan = await buildMattermostEventPlan(monitor, {
+          channelId: payload.channel_id,
+          senderId: payload.user_id,
+          postId: post.id || payload.post_id,
+          threadRootId: post.root_id,
+          dropLabel: "interaction dispatch",
+        });
+        const messageId = buildMattermostButtonInteractionMessageSid({
+          postId: payload.post_id,
+          actionId,
+        });
         const decision = await authorizeClick(
           payload.channel_id,
           payload.user_id,
           payload.user_name ?? "",
+          eventPlan?.turn(messageId),
         );
         if (decision.ok) {
-          return { ok: true };
+          return {
+            ok: true,
+            admitted: eventPlan && {
+              eventPlan,
+              messageId,
+              channelIngress: decision.channelIngress,
+            },
+          };
         }
         // An ignored click leaves the post alone. Echoing it back as an update
         // makes Mattermost re-issue the attachment's action ids, and every
@@ -141,45 +162,24 @@ export function registerMattermostInteractions(params: {
         };
       },
       dispatchButtonClick: async (button) => {
-        const sourcePostId = button.post.id || button.postId;
-        const interactionMessageSid = buildMattermostButtonInteractionMessageSid({
-          postId: button.postId,
-          actionId: button.actionId,
-        });
-        const eventPlan = await buildMattermostEventPlan(monitor, {
-          channelId: button.channelId,
-          senderId: button.userId,
-          postId: sourcePostId,
-          threadRootId: button.post.root_id,
-          dropLabel: "interaction dispatch",
-        });
-        if (!eventPlan) {
+        if (!button.admitted) {
           return;
         }
-        // The click was admitted before the post update; its turn takes a decision bound to it.
-        const auth = await authorizeClick(
-          button.channelId,
-          button.userId,
-          button.userName,
-          eventPlan.turn(interactionMessageSid),
-        );
-        if (!auth.ok) {
-          return;
-        }
+        const { eventPlan, messageId, channelIngress } = button.admitted;
         const bodyText =
           agentControlText(button.callbackData) ??
           `[Button click: user @${button.userName} selected "${button.actionName}"]`;
         const ctxPayload = eventPlan.buildContext({
-          channelIngress: auth.channelIngress,
-          messageId: interactionMessageSid,
+          channelIngress,
+          messageId,
           sender: { name: button.userName },
           message: { rawBody: bodyText },
           commandAuthorized: false,
         });
         await dispatchMattermostInteractionReply(monitor, eventPlan, {
           ctxPayload,
-          interactionMessageSid,
-          sourcePostId,
+          interactionMessageSid: messageId,
+          sourcePostId: button.post.id || button.postId,
           kind: "button-click",
         });
       },
