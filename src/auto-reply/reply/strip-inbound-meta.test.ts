@@ -29,7 +29,7 @@ const LEGACY_PRETTY_CONV_BLOCK = metadataBlock(
   true,
 );
 
-// Frozen #159694 producer bytes, before #161012 moved the hint inside JSON.
+// Frozen #159694 producer bytes, from when the hint was outside JSON.
 const LEGACY_REQUESTER_HINT =
   'requester_profile is the verified linked requester. For "assign to me", use sessions assign_owner with ownerType="human" and ownerId=requester_profile.id, if available.';
 const LEGACY_REQUESTER_BLOCK = `${markInboundContextLabel("Conversation info:")}\n\`\`\`json\n${JSON.stringify({ requester_profile: { id: "human-1", display_name: "Ada" } })}\n\`\`\``;

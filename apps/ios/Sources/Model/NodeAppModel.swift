@@ -7698,7 +7698,7 @@ extension NodeAppModel {
             wakeId: wakeId,
             trigger: .silentPush)
         let chat = await self.drainChatOutboxForBackgroundWake(wakeId: wakeId, startedAt: wakeStartedAt)
-        // A throttled beacon mutates nothing and reports no data (#129026); delivered chat
+        // A throttled beacon mutates nothing and reports no data; delivered chat
         // sends and their history refresh are new data for that same wake.
         let disposition: SilentPushWakeResult = result.disposition == .noData && chat == .delivered
             ? .newData

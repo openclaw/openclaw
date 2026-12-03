@@ -1,6 +1,6 @@
 import { Type, type Static } from "typebox";
 import { text, id, Envelope } from "./model.js";
-import { requestId, Receipt } from "./mutation-contract.js";
+import { ClaimInput, requestId, Receipt } from "./mutation-contract.js";
 
 /** Largest conversation excerpt one remember call retains; one attachment chunk. */
 export const REMEMBER_EXCERPT_MAX_BYTES = 16 * 1024;
@@ -44,7 +44,7 @@ export const RememberItem = Type.Object(
           "Default source: stated in the excerpt. user_belief: the user's own belief. Agent inference is not remembered.",
       }),
     ),
-    occurred_at: Envelope.properties.occurred_at,
+    occurred_at: ClaimInput.properties.occurred_at,
     due_at: Envelope.properties.due_at,
     valid_from: Envelope.properties.valid_from,
     expires_at: Envelope.properties.expires_at,

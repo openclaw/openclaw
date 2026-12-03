@@ -8,10 +8,11 @@
 # timeout, assertion exception, or baseline/threshold change.
 # Includes 32 lines moved into the prepared-runtime fixture registration owner;
 # the inherited over-cap harness has no growth, with all lazy mock behavior retained.
-# Includes one 93-line real-worker admission regression in the existing hydration suite:
+# Includes one 93-line regression for compaction workers running out of memory on large histories:
 # plan and render must reject an oversized cohort before decoding a corrupted payload,
 # then the unchanged host stream must return the complete restored context. This
-# protects predecessor #194536 without a new cold shard, test-only seam or heap change.
+# exercises real-worker admission in the existing hydration suite without a new cold shard,
+# test-only seam or heap change.
 # Includes 17 net lines across the existing diagnostic/Gateway fixtures: an explicit
 # scoped host with a failing inherited-provider probe and distinct long-history read
 # arguments. Existing lifecycle, 40-call sender-policy and repeat-guard assertions stay.

@@ -854,7 +854,7 @@ describe("archived Control UI performance", () => {
     "check-control-ui-precompressed-assets",
   ];
   const candidateMain =
-    'import "./style.css"; import { message } from "../packages/styles/main.js"; document.body.textContent = message;';
+    'import "../dist/extensions/fixture/dist/control-ui/runtime.js"; import "./style.css"; import { message } from "../packages/styles/main.js"; document.body.textContent = message;';
   const baseConfig = `
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -875,6 +875,8 @@ export default {
       [...this.getModuleIds()].filter((file) => path.isAbsolute(file) && !file.includes("node_modules/")).map((file) => path.relative(path.resolve(import.meta.dirname, ".."), file))
     ));
     fs.appendFileSync(process.env.OPENCLAW_TEST_BUILD_IDENTITY_CAPTURE, JSON.stringify({
+      phase: "vite",
+      sourceRootMatches: process.env.OPENCLAW_DEV_SOURCE_ROOT === path.resolve(import.meta.dirname, ".."),
       identity: ["GIT_COMMIT", "OPENCLAW_BUILD_TIMESTAMP", "GIT_BRANCH", "OPENCLAW_CONTROL_UI_BUILD_ID", "OPENCLAW_CONTROL_UI_RELEASE_BUILD"].map((key) => process.env[key]),
       gitDisabled: !fs.existsSync(process.env.GIT_DIR ?? "") && spawnSync("git", ["rev-parse", "HEAD"]).status !== 0,
       packageVersion: JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, "../package.json"), "utf8")).version,
@@ -974,8 +976,27 @@ export default {
       "ui/main.js": brokenSource
         ? "export const = broken;"
         : baseOnlyDependency
-          ? 'import "./style.css"; import { message } from "../packages/styles/main.js"; import { value } from "base-only-library"; document.body.textContent = message + "/" + value;'
+          ? 'import "../dist/extensions/fixture/dist/control-ui/runtime.js"; import "./style.css"; import { message } from "../packages/styles/main.js"; import { value } from "base-only-library"; document.body.textContent = message + "/" + value;'
           : candidateMain,
+      "packages/styles/native.mjs": 'export { message } from "fixture-workspace-value";',
+      "scripts/build-all.mts": `
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { message } from "../packages/styles/native.mjs";
+import { isDirectRunUrl } from "./lib/direct-run.mjs";
+if (isDirectRunUrl(process.argv[1], import.meta.url)) {
+if (process.argv[2] !== "sourcePerformance" || process.env.OPENCLAW_CONTROL_UI_REQUIRE_PLUGIN_DISTRIBUTIONS !== "1") throw new Error("unqualified native preparation");
+const root = path.resolve(import.meta.dirname, "..");
+const settings = spawnSync(process.execPath, ["--import", path.join(root, "scripts/tsx.mjs"), path.join(root, "scripts/build-plugin-control-ui.mts"), "--prepare-settings", root], { env: process.env, stdio: "inherit" });
+if (settings.error || settings.signal || settings.status !== 0) throw new Error("native Settings preparation failed");
+const packageVersion = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
+const output = path.join(root, "dist/extensions/fixture/dist/control-ui");
+fs.mkdirSync(output, { recursive: true });
+fs.writeFileSync(path.join(output, "runtime.js"), "globalThis.nativeDistribution = " + JSON.stringify({ packageVersion, workspace: message }) + ";");
+fs.appendFileSync(process.env.OPENCLAW_TEST_BUILD_IDENTITY_CAPTURE, JSON.stringify({ phase: "prepare", packageVersion, workspace: message, sourceRootMatches: process.env.OPENCLAW_DEV_SOURCE_ROOT === root }) + "\\n");
+}
+`,
       "packages/styles/main.js":
         'import "sizing-library/style.css"; export { message } from "fixture-workspace-value";',
       "packages/workspace-value/package.json":
@@ -1064,7 +1085,11 @@ fs.writeFileSync(path.join(output, "dist/control-ui/index.js"), "native presente
       fs.copyFileSync(at("scripts", `${name}.js`), at("scripts", `${name}.mts`));
     }
 
-    const runComparison = async (baseRef: string, status: number) => {
+    const runComparison = async (
+      baseRef: string,
+      status: number,
+      extraEnv: NodeJS.ProcessEnv = {},
+    ) => {
       diagnostics.stage("compare");
       fs.rmSync(identityCapture, { force: true });
       const result = await run(
@@ -1078,6 +1103,7 @@ fs.writeFileSync(path.join(output, "dist/control-ui/index.js"), "native presente
           TMPDIR: scratch,
           TMP: scratch,
           TEMP: scratch,
+          ...extraEnv,
         },
       );
       const output = `${result.stdout}${result.stderr}`;
@@ -1087,12 +1113,16 @@ fs.writeFileSync(path.join(output, "dist/control-ui/index.js"), "native presente
       ).toEqual([]);
       return { ...result, output };
     };
+    const readIdentityEvents = () =>
+      fs.existsSync(identityCapture)
+        ? fs
+            .readFileSync(identityCapture, "utf8")
+            .trim()
+            .split("\n")
+            .map((line) => JSON.parse(line))
+        : [];
     const readIdentities = () =>
-      fs
-        .readFileSync(identityCapture, "utf8")
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line)) as Array<{
+      readIdentityEvents().filter((entry) => entry.phase === "vite") as Array<{
         gitDisabled: boolean;
         identity: unknown;
         packageVersion: string;
@@ -1111,6 +1141,7 @@ fs.writeFileSync(path.join(output, "dist/control-ui/index.js"), "native presente
       commit,
       runComparison,
       readIdentities,
+      readIdentityEvents,
       prependScript,
     };
   }
@@ -1172,6 +1203,101 @@ fs.writeFileSync(path.join(output, "dist/control-ui/index.js"), "native presente
     }
     expect(fs.existsSync(repo.at("dist/control-ui/index.html"))).toBe(true);
   });
+
+  test(
+    "prepares both native distributions from their own workspace before Vite",
+    {},
+    async (repo) => {
+      const scratchAlias = path.join(repo.temporaryRoot, "scratch-alias");
+      fs.symlinkSync(path.join(repo.temporaryRoot, "scratch"), scratchAlias, "junction");
+      const { output } = await repo.runComparison(repo.base, 0, {
+        OPENCLAW_DEV_SOURCE_ROOT: repo.root,
+        TMPDIR: scratchAlias,
+        TMP: scratchAlias,
+        TEMP: scratchAlias,
+      });
+      expect(output).not.toContain("absolute budgets without a differential comparison");
+      expect(repo.readIdentityEvents()).toMatchObject([
+        {
+          phase: "prepare",
+          packageVersion: "1.0.1",
+          workspace: "candidate workspace",
+          sourceRootMatches: true,
+        },
+        {
+          phase: "prepare",
+          packageVersion: "1.0.0",
+          workspace: "base workspace",
+          sourceRootMatches: true,
+        },
+        { phase: "vite", packageVersion: "1.0.1", sourceRootMatches: true },
+        { phase: "vite", packageVersion: "1.0.0", sourceRootMatches: true },
+      ]);
+      expect(
+        repo.readIdentities().map(({ entryCode }) => {
+          const context = {
+            document: {
+              createElement: () => ({ relList: { supports: () => true } }),
+              body: { textContent: "" },
+            },
+            nativeDistribution: null as unknown,
+          };
+          runInNewContext(entryCode, context);
+          return context.nativeDistribution;
+        }),
+      ).toEqual([
+        { packageVersion: "1.0.1", workspace: "candidate workspace" },
+        { packageVersion: "1.0.0", workspace: "base workspace" },
+      ]);
+    },
+  );
+
+  for (const failure of ["exit", "signal", "launch"] as const) {
+    test(`refuses native preparation ${failure} before Vite or fallback`, {}, async (repo) => {
+      if (failure === "launch") {
+        repo.prependScript(
+          "check-control-ui-performance-base",
+          `
+import nativeChildProcess from "node:child_process";
+import { syncBuiltinESMExports as syncNativeBuiltins } from "node:module";
+const nativeSpawn = nativeChildProcess.spawnSync;
+nativeChildProcess.spawnSync = (command, args, options) => args.some((arg) => typeof arg === "string" && arg.endsWith("/scripts/build-all.mts"))
+  ? { status: null, signal: null, error: Object.assign(new Error("native launch failed"), { code: "ENOENT" }) }
+  : nativeSpawn(command, args, options);
+syncNativeBuiltins();`,
+        );
+      } else {
+        repo.write(
+          "scripts/build-all.mts",
+          failure === "exit" ? "process.exit(23);\n" : 'process.kill(process.pid, "SIGTERM");\n',
+        );
+      }
+      const { output } = await repo.runComparison(repo.base, 1);
+      expect(output).toContain(
+        `failed (${failure === "exit" ? "23" : failure === "signal" ? "SIGTERM" : "launch"})`,
+      );
+      expect(output).not.toContain("absolute budgets without a differential comparison");
+      expect(repo.readIdentities()).toEqual([]);
+    });
+  }
+
+  test(
+    "refuses failed historical native preparation without an absolute fallback",
+    {},
+    async (repo) => {
+      const preparation = fs.readFileSync(repo.at("scripts/build-all.mts"), "utf8");
+      repo.write("scripts/build-all.mts", "process.exit(23);\n");
+      const failedBase = await repo.commit("failed native base");
+      repo.write("scripts/build-all.mts", preparation);
+      await repo.commit("working native candidate");
+      const { output } = await repo.runComparison(failedBase, 1);
+      expect(output).not.toContain("absolute budgets without a differential comparison");
+      expect(repo.readIdentities()).toEqual([]);
+      expect(repo.readIdentityEvents()).toMatchObject([
+        { phase: "prepare", packageVersion: "1.0.1" },
+      ]);
+    },
+  );
 
   test("preserves comparison failure when candidate attribution is malformed", {}, async (repo) => {
     repo.write("ui/style.css", css(1_400));
