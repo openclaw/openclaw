@@ -1,9 +1,9 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { configuredPackEntryId } from "../plugins/config-policy.js";
 import { normalizePluginsConfig, resolveEffectiveEnableState } from "../plugins/config-state.js";
 import type { PluginCandidate } from "../plugins/discovery.js";
 import { resolvePluginDoctorContractArtifact } from "../plugins/doctor-contract-artifact.js";
 import { loadPluginManifest } from "../plugins/manifest.js";
-import { configuredPackEntryId } from "../plugins/package-entry-resolution.js";
 import { inspectPluginSourceDependencies } from "../plugins/plugin-generation-source-inspection.js";
 import { inspectPluginSourceDependenciesAsync } from "../plugins/plugin-generation-worker.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "./update-run-limits.js";

@@ -51,6 +51,7 @@ import {
   preparePackEntryIds,
   resolvePackageRuntimeExtensions,
   resolvePackageSetupSource,
+  type PackEntryIdHints,
 } from "./package-entry-resolution.js";
 import { PUBLIC_SURFACE_SOURCE_EXTENSIONS } from "./package-entrypoints.js";
 import { formatPosixMode, isPathInside } from "./path-safety.js";
@@ -357,7 +358,7 @@ function derivePackagePluginIdHint(packageName: unknown): string | undefined {
 
 export function resolvePluginPackageEntries(
   params: Parameters<typeof resolvePackageRuntimeExtensions>[0] & { manifestId?: string },
-): Array<{ idHint: string; runtimeIdHint?: string; entryPath: string; source: string }> {
+): Array<PackEntryIdHints & { entryPath: string; source: string }> {
   const packageId =
     normalizeOptionalString(params.manifestId) ??
     derivePackagePluginIdHint(params.manifest?.name) ??
@@ -556,7 +557,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
         ? { requiredPluginIds: params.requiredPluginIds }
         : {}),
       ...(params.requiredPluginSource ? { requiredPluginSource: params.requiredPluginSource } : {}),
-    } satisfies PluginCandidate;
+    } satisfies PluginCandidate & PackEntryIdHints;
     recordPluginCandidateInstallOwner(
       candidate,
       params.installOwner,
@@ -631,9 +632,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       rejectHardlinks,
     };
     const setupSource = resolvePackageSetupSource(packageEntryParams);
-    const addPackageCandidate = (
-      entry: Pick<PluginCandidate, "source" | "idHint" | "runtimeIdHint">,
-    ) => {
+    const addPackageCandidate = (entry: PackEntryIdHints & { source: string }) => {
       addCandidate({
         ...entry,
         effectivePluginId: extensions.length > 1 ? entry.idHint : undefined,

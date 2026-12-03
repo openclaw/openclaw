@@ -4,8 +4,6 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
 import { matchRootFileOpenFailure, openRootFile } from "../infra/boundary-file-read.js";
 import { resolveRootPath } from "../infra/boundary-path.js";
-import type { NormalizedPluginsConfig } from "./config-normalization-shared.js";
-import type { PluginCandidate } from "./discovery.types.js";
 import type { PluginDiagnostic } from "./manifest-types.js";
 import { getPackageManifestMetadata, type PackageManifest } from "./manifest.js";
 import {
@@ -455,25 +453,8 @@ export function resolvePackageRuntimeExtensions(params: {
   });
 }
 
-/** Keep a configured released spelling only for the entry that declared its runtime file. */
-export function configuredPackEntryId(candidate: PluginCandidate, config: NormalizedPluginsConfig) {
-  if (!candidate.runtimeIdHint) {
-    return candidate.effectivePluginId;
-  }
-  const named = (id: string) => {
-    const key = id.toLowerCase();
-    return (
-      Object.hasOwn(config.entries, key) ||
-      config.allow.includes(key) ||
-      config.deny.includes(key) ||
-      config.slots.memory === id ||
-      config.slots.contextEngine === id
-    );
-  };
-  return named(candidate.runtimeIdHint) && !named(candidate.idHint)
-    ? candidate.runtimeIdHint
-    : candidate.effectivePluginId;
-}
+/** Only package discovery supplies a runtime spelling; index and manual candidates keep their ID. */
+export type PackEntryIdHints = { idHint: string; runtimeIdHint?: string };
 
 export function preparePackEntryIds(
   packageId: string,
@@ -484,7 +465,7 @@ export function preparePackEntryIds(
     path.win32.parse(file).name.toLowerCase(),
   );
   const released = groupPluginRecords(runtimeIds, (id) => id.toLowerCase());
-  return (entry: string, runtimeId: string) => {
+  return (entry: string, runtimeId: string): PackEntryIdHints => {
     const name = path.win32.parse(entry).name;
     const idHint = packageId + "/" + name;
     // Keep the released ids when a declaration would take a sibling's name.

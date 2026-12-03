@@ -12,7 +12,7 @@ import {
   isPluginCandidateInstallOwnerAmbiguous,
   resolvePluginCandidateInstallOwner,
 } from "./candidate-install-owner.js";
-import { normalizePluginsConfigWithResolver } from "./config-policy.js";
+import { configuredPackEntryId, normalizePluginsConfigWithResolver } from "./config-policy.js";
 import { isBundledPluginInsideDevSourceRoot } from "./dev-source-root.js";
 import {
   discoverOpenClawPlugins,
@@ -40,7 +40,6 @@ import {
   type PluginManifest,
 } from "./manifest.js";
 import { checkOpenClawPackageCompatibility } from "./package-compat.js";
-import { configuredPackEntryId } from "./package-entry-resolution.js";
 import {
   pluginCacheExistsSync,
   pluginCacheRealpathSync,
