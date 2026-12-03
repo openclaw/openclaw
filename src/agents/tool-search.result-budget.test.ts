@@ -93,6 +93,7 @@ it("bounds an over-budget network page to a framed prefix and spills the complet
   const sizeOnly = text(await boundToolResult(raw, CONTEXT_WINDOW, false));
   expect(sizeOnly).toContain(lines[0]);
   expect(sizeOnly).toContain("do not follow a continuation cursor");
-  expect(sizeOnly).toContain("Request a smaller page from the same start");
+  expect(sizeOnly).toContain("request a smaller page from the same start");
+  expect(sizeOnly).toContain("do not repeat a mutation");
   expect(sizeOnly).not.toContain("Full output:");
 });

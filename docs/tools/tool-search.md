@@ -136,7 +136,9 @@ goes to a private file named in a `Full output:` footer that the agent can read
 with `read` or search. The footer also says the inline text is incomplete, so a
 continuation cursor in it must not be followed. A reader that cannot open
 Gateway files (for example a sandboxed or remote agent) gets no path; for a
-read-only page it should request a smaller page from the same start.
+read-only page it should request a smaller page from the same start. The
+original operation has already run, so a mutation is never repeated just to
+recover its output.
 
 ## Modes
 
