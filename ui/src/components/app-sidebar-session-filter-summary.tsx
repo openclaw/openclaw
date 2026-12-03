@@ -119,7 +119,9 @@ function SidebarOwnerPicker(props: { host: SessionListHost }) {
               aria-expanded="false"
               onClick={() => (openOnLoad = true)}
               onBlur={(event) => {
-                if (event.relatedTarget) openOnLoad = false;
+                if (event.relatedTarget) {
+                  openOnLoad = false;
+                }
               }}
             >
               <Show when={picker().params.renderLeading({ value: picker().params.value })}>
