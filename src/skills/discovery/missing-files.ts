@@ -44,6 +44,8 @@ function isMissingReference(
   if (!name || /^(?:[a-z][a-z\d+.-]*:|[~/\\])|[<>*${}]/iu.test(name) || name.includes("\0")) {
     return false;
   }
+  // A trailing slash names a folder; every other target must be a file, even where a folder exists.
+  const expected = name.endsWith("/") ? "isDirectory" : "isFile";
   const owner =
     !anchored && ref.kind === "path" && ref.owner ? skillDirs.get(ref.owner) : undefined;
   const boundaries = owner
@@ -72,7 +74,7 @@ function isMissingReference(
   return [...candidates].every(
     (candidate) =>
       isInScope(candidate, boundaries) &&
-      !fs.statSync(candidate, { throwIfNoEntry: false })?.isFile(),
+      !fs.statSync(candidate, { throwIfNoEntry: false })?.[expected](),
   );
 }
 

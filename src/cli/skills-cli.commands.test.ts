@@ -209,6 +209,7 @@ describe("skills cli commands", () => {
       await fs.writeFile(path.join(path.dirname(installed), "installed.md"), "");
       await fs.writeFile(path.join(skillDir, "guide#v2.md"), "");
       await fs.mkdir(path.join(skillDir, "directory.md"));
+      await fs.mkdir(path.join(skillDir, "assets"));
       await fs.mkdir(path.join(peer, "scripts"), { recursive: true });
       await fs.mkdir(path.join(workspace, "src"));
       await fs.writeFile(path.join(workspace, "src", "present.ts"), "");
@@ -229,6 +230,7 @@ describe("skills cli commands", () => {
           "Config default: `./config/example.json`.",
           "Read [installed](../installed.md) and `{baseDir}/guide#v2.md`. Read `./guide#v2.md` in peer.",
           "Read [directory](directory.md). Read `referencez/gone.md`.",
+          "See [examples](assets/) and [retired](retired/).",
         ].join("\r\n"),
       );
       await expectFailure(["lint", "--agent", "reader", "--json"]);
@@ -242,6 +244,7 @@ describe("skills cli commands", () => {
           { skill: "sample", file, line: 8, target: "../gone/SKILL.md" },
           { skill: "sample", file, line: 9, target: "./scripts/render.py" },
           { skill: "sample", file, line: 12, target: "directory.md" },
+          { skill: "sample", file, line: 13, target: "retired/" },
         ],
       });
     });
