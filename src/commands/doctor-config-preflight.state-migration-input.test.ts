@@ -4,6 +4,9 @@ import {
   makePreflightConfigSnapshot,
   makeStateMigrationResult,
 } from "./doctor-config-preflight.state-migration.test-helpers.js";
+import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
+import { hasPluginGenerationSourceCustody } from "../plugins/plugin-generation-source-lookup.js";
+import * as migrationInput from "./doctor/shared/legacy-config-state-migration-input.js";
 import { prepareLegacyConfigMigrationRuntime } from "./doctor/shared/legacy-config-migrate.test-support.js";
 
 const mocks = vi.hoisted(() => ({
@@ -101,6 +104,23 @@ afterAll(() => restoreMigrationRuntime?.());
 
 describe("runDoctorConfigPreflight state migration input", () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it("keeps plugin source preparation available during a cold legacy migration read", async () => {
+    const resolve = migrationInput.resolveStateMigrationConfigInput;
+    const custody: boolean[] = [];
+    const spy = vi.spyOn(migrationInput, "resolveStateMigrationConfigInput").mockImplementation((params) => {
+      custody.push(hasPluginGenerationSourceCustody());
+      return resolve(params);
+    });
+    try {
+      await using cache = createPluginCache();
+      useInvalidConfig({ memory }, memoryIssue, {});
+      await withPluginCache(cache, () => runDoctorConfigPreflight(options));
+      expect(custody).toEqual([true]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 
   it("preserves a retired custom cron partition with invalid Gateway config", async () => {
     const sourceConfig = {
