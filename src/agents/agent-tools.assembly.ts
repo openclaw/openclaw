@@ -143,9 +143,11 @@ export function* assembleOpenClawCodingTools(
     ? [...TOOL_SEARCH_CONTROL_TOOL_NAMES]
     : [];
   // One listing per session: `message` is always offered; a scheduled allowlist gates calls.
-  const fixedListing = listsFixedToolSet(options?.sessionKey)
-    ? { profileAlsoAllow: ["message"], includeRuntimeToolPolicy: false }
-    : undefined;
+  // A memory flush builds its own narrow set; its request reuses the session pin instead.
+  const fixedListing =
+    !isMemoryFlushRun && listsFixedToolSet(options?.sessionKey)
+      ? { profileAlsoAllow: ["message"], includeRuntimeToolPolicy: false }
+      : undefined;
   const runtimeToolAllowlistIncludesMessage = expandToolGroups(
     options?.runtimeToolAllowlist ?? [],
   ).some((toolName) => {

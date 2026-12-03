@@ -88,6 +88,9 @@ the tool from the list:
 An isolated cron run is the exception: it has one request series of its own, so
 its turn policy still narrows its list. On-demand promotion of a tool found
 through the catalog is the one way a tool joins a series after its first request.
+A memory flush reuses matching session prompts and tools without widening what it
+can execute; overflow recovery and flushes without a usable pin keep their smaller
+request.
 
 A tool already in the pinned list keeps its pinned definition. A turn that builds
 it with a different description or schema

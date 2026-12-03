@@ -5,6 +5,7 @@ import {
   type ModelDefinitionConfig,
   type ModelProviderConfig,
 } from "../config/types.models.js";
+import { mergeProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import {
   isVllmQwenThinkingCompat,
@@ -80,7 +81,7 @@ function mergeHarnessCompat(
   if (!observed && !provider) {
     return undefined;
   }
-  const compat = { ...provider, ...observed };
+  const compat = mergeProfileDefaultOrigin({ ...provider, ...observed }, provider, observed);
   if (observed?.supportedReasoningEfforts?.length === 0) {
     return { ...compat, supportsReasoningEffort: false, supportedReasoningEfforts: [] };
   }

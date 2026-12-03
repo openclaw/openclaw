@@ -34,9 +34,9 @@ function resolveDeferredReceiverRunAt(job: CronJob, nowMs: number): number | und
   ) {
     return undefined;
   }
-  // One-shots wait for their window to open; equal endpoints never open.
+  // Receivers wait for their window to open; equal endpoints never open.
   const { activeHours } = job;
-  if (job.schedule.kind === "at" && activeHours && activeHours.start === activeHours.end) {
+  if (activeHours && activeHours.start === activeHours.end) {
     return undefined;
   }
   if (typeof job.state.runningAtMs !== "number" && !isCronJobActive(job.id)) {

@@ -43,7 +43,7 @@ import {
   mintReplyMessageActionTurnCapability,
   resolveModelFallbackOptions,
   resolveRunFastModeForFallbackCandidate,
-  resolveRunThinkingLevelForFallbackCandidate,
+  resolveRunThinkingForFallbackCandidate,
 } from "./agent-runner-utils.js";
 import { hasBlockReplyDeliveryCustody } from "./block-reply-delivery.js";
 import { beginReplyOperationFinalizationWork } from "./reply-run-finalization-lease.js";
@@ -112,6 +112,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
     milestone: "before_model_fallback",
   });
   const selection = resolveModelFallbackOptions(params.effectiveRun, params.runtimeConfig);
+  const sessionThinkLevel = turn.getActiveSessionEntry()?.thinkingLevel;
   // A scheduled run resolves candidates on the runtime its account was captured for.
   // The recorded provider runs on its account; other providers select one live.
   const scheduledAuthProfileId = (provider: string) => {
@@ -299,30 +300,36 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             executionProvider: runtime.cliExecutionProvider,
           });
         }
+        const thinkingModel = findModelInCatalog(
+          turn.followupRun.run.thinkingCatalog ?? [],
+          provider,
+          model,
+        );
         const preparedModelProfile = prepareCandidateModelProfile({
           provider,
           modelId: model,
-          wireModelId: findModelInCatalog(
-            turn.followupRun.run.thinkingCatalog ?? [],
-            provider,
-            model,
-          )?.id,
+          wireModelId: thinkingModel?.id,
+          modelParams: thinkingModel?.params,
           runtime: candidateAgentRuntime,
           policy: resolveProviderModelProfilePolicy({ provider }),
           previous: previousModelProfile,
         });
         previousModelProfile = preparedModelProfile;
-        const candidateThinkLevel = resolveRunThinkingLevelForFallbackCandidate({
+        const queuedRun = turn.followupRun.run;
+        const candidateThinking = resolveRunThinkingForFallbackCandidate({
           cfg: params.runtimeConfig,
           provider,
           modelId: model,
-          run: turn.followupRun.run,
-          catalog: turn.followupRun.run.thinkingCatalog,
-          agentId: turn.followupRun.run.agentId,
-          sessionKey: turn.followupRun.run.runtimePolicySessionKey ?? turn.sessionKey,
-          sessionEntry: params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
+          catalog: queuedRun.thinkingCatalog,
+          agentId: queuedRun.agentId,
           agentRuntime: candidateAgentRuntime,
+          run: queuedRun,
+          sessionThinkLevel,
+          preparedModelProfile,
+          sessionKey: queuedRun.runtimePolicySessionKey ?? turn.sessionKey,
+          sessionEntry: params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
         });
+        const candidateThinkLevel = candidateThinking.level;
         const candidateFastMode = resolveRunFastModeForFallbackCandidate({
           run: candidateRun,
           config: params.runtimeConfig,
@@ -439,6 +446,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             const candidate = await runEmbeddedFallbackCandidate({
               ...common,
               candidateAgentRuntime,
+              candidateThinkingExplicit: candidateThinking.thinkingExplicit,
               getLifecycleGeneration: () => params.state.lifecycleGeneration,
               onLifecycleGeneration: (generation) => {
                 params.state.lifecycleGeneration = generation;
@@ -460,7 +468,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           }
           const thinking = result.meta.requestShaping?.thinking ?? candidateThinkLevel;
           const thinkingClamp = formatThinkingLevelClampNotice({
-            requested: turn.followupRun.run.thinkLevel,
+            requested: candidateThinking.requestedLevel,
             effective: thinking,
             provider: result.meta.agentMeta?.provider ?? provider,
             model: result.meta.agentMeta?.model ?? model,

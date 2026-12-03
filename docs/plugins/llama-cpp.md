@@ -603,7 +603,8 @@ embedding-only setup and preserves your chat model. It honors an enabled agent's
 configured embedding model; agents using local memory must agree on that model.
 An existing external server or managed chat route cannot be replaced by this
 embedding-only path. Without the consent flag, non-interactive managed setup fails
-before downloading anything.
+before downloading anything. Non-interactive managed setup is embedding-only;
+managed chat models require interactive setup.
 
 To choose the embedding model explicitly:
 

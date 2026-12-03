@@ -21,6 +21,8 @@ export type PreparedModelProfile = Readonly<{
 export type ProviderModelProfileClassesContext = Readonly<{
   provider: string;
   modelId: string;
+  /** Backing identity declared on the selected catalog row, when present. */
+  catalogCanonicalModelId?: string;
   runtime: string;
   task: "chat";
   classes: readonly string[];
@@ -48,5 +50,6 @@ export type ProviderModelProfilePolicy = {
 
 export type PreparedCandidateModelProfile = Readonly<{
   modelProfile: PreparedModelProfile;
+  catalogCanonicalModelId?: string;
   policy: ProviderModelProfilePolicy | undefined;
 }>;
