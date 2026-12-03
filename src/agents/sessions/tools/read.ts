@@ -161,7 +161,6 @@ interface ReadOperations {
   resolveQueueKey?: (absolutePath: string, signal?: AbortSignal) => string | Promise<string>;
   /** Resolve a user-supplied path for this read backend. */
   resolvePath?: (filePath: string, cwd: string) => string | Promise<string>;
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
   /**
    * Refuse a resolved path before it is opened.
    *
@@ -169,12 +168,8 @@ interface ReadOperations {
    * variant search rewrites (typographic quotes, Unicode spaces) cannot slip past a caller's guard.
    */
   assertAdmissible?: (absolutePath: string) => void;
-  /** Decode text bytes for this backend. Custom backends default to UTF-8. */
-  decodeText?: (params: { buffer: Buffer; absolutePath: string }) => string;
-=======
   /** Decode backend text, or retain complete UTF-8 bytes for range selection. */
   decodeText?: (params: { buffer: Buffer; absolutePath: string }) => string | Buffer;
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
   readFile: (absolutePath: string, signal?: AbortSignal) => Promise<Buffer>;
   /** Check if file is readable (throw if not) */
   access: (absolutePath: string, signal?: AbortSignal) => Promise<void>;
