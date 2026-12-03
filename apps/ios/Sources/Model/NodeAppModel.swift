@@ -877,7 +877,6 @@ final class NodeAppModel {
         return "\(self.chatTransportModeID)|\(gatewayID)|\(agentID)|\(self.chatTranscriptCacheGeneration)"
     }
 
-    /// Chat and the persistent sidebar consume the same Gateway-scoped request lifecycle.
     struct DesktopCommandPresentation: Identifiable, Equatable {
         let id = UUID()
         let sourceID: String?
@@ -887,6 +886,7 @@ final class NodeAppModel {
     }
 
     var pendingDesktopCommand: DesktopCommandPresentation?
+    /// Chat and the persistent sidebar consume the same Gateway-scoped request lifecycle.
     let chatPresentation = IOSChatViewModelOwner()
     private let chatMessageSubscriptions = IOSChatMessageSubscriptions()
     private let chatSessionViewers = IOSChatSessionViewers()
