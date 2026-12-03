@@ -1,5 +1,0 @@
-# Telegram reasoning-in-content regressions: a flagged model's untagged reasoning stays out of
-# block-streamed text, answer previews and silent finals, automatic speech never reads it aloud
-# (block, stripped final, and speech of earlier blocks), and parallel group-thread participants
-# each keep their own model's flag. Exact net growth over the allowance for PR #206998.
-130
