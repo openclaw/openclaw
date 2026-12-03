@@ -22,7 +22,7 @@ function readHeader(init: RequestInit | undefined, name: string): string | null 
 }
 
 describe("Fish Audio transcription", () => {
-  it("posts the recording to /v1/asr with transcribe-1-pro selected by header", async () => {
+  it("posts the recording to /v1/asr with transcribe-2-pro selected by header", async () => {
     const { fetchFn, getRequest } = createRequestCaptureJsonFetch({
       text: "<|speaker:0|> [sighing] wat een dag",
       duration: 2.1,
@@ -40,11 +40,11 @@ describe("Fish Audio transcription", () => {
     });
 
     // Emotion and vocal-event cues are part of Fish's transcript and stay intact.
-    expect(result).toEqual({ text: "[sighing] wat een dag", model: "transcribe-1-pro" });
+    expect(result).toEqual({ text: "[sighing] wat een dag", model: "transcribe-2-pro" });
     const { url, init } = getRequest();
     expect(url).toBe("https://api.fish.audio/v1/asr");
     expect(readHeader(init, "authorization")).toBe("Bearer fish-key");
-    expect(readHeader(init, "model")).toBe("transcribe-1-pro");
+    expect(readHeader(init, "model")).toBe("transcribe-2-pro");
     const form = readForm(init);
     expect(form.get("audio")).toBeInstanceOf(Blob);
     expect(form.get("file")).toBeNull();
@@ -60,18 +60,24 @@ describe("Fish Audio transcription", () => {
       fileName: "voice.mp3",
       apiKey: "fish-key",
       timeoutMs: 1000,
-      model: "transcribe-1",
+      model: "transcribe-1-pro",
       language: "Dutch",
-      query: { tag_audio_events: false, diarize: "false", model: "ignored" },
+      query: {
+        tag_audio_events: false,
+        diarize: "false",
+        keyterms: ["OpenClaw", "Fish Audio"],
+        model: "ignored",
+      },
       fetchFn,
     });
 
-    expect(result.model).toBe("transcribe-1");
+    expect(result.model).toBe("transcribe-1-pro");
     const { init } = getRequest();
-    expect(readHeader(init, "model")).toBe("transcribe-1");
+    expect(readHeader(init, "model")).toBe("transcribe-1-pro");
     const form = readForm(init);
     expect(form.get("tag_audio_events")).toBe("false");
     expect(form.get("diarize")).toBe("false");
+    expect(form.getAll("keyterms")).toEqual(["OpenClaw", "Fish Audio"]);
     expect(form.get("model")).toBeNull();
     // A language name is not an ISO 639-1 code; Fish would reject it, so it is omitted.
     expect(form.get("language")).toBeNull();

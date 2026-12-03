@@ -1,5 +1,5 @@
 ---
-summary: "Use Fish Audio Drama 3 or S2.1 hosted TTS, transcribe-1-pro speech-to-text, or local S2 Pro on Apple silicon"
+summary: "Use Fish Audio Drama 3 or S2.1 hosted TTS, transcribe-2-pro speech-to-text, or local S2 Pro on Apple silicon"
 read_when:
   - You want Fish Audio text-to-speech in OpenClaw
   - You want expressive or cloned voices with Fish Audio
@@ -11,7 +11,7 @@ title: "Fish Audio"
 OpenClaw supports Fish Audio in two distinct ways:
 
 - **Hosted S2.1 and Drama 3** run through the `fish-audio` speech provider on the Gateway and work across channels, voice notes, Talk, and telephony.
-- **Hosted speech-to-text** uses the same plugin and key to transcribe inbound audio with `transcribe-1-pro`.
+- **Hosted speech-to-text** uses the same plugin and key to transcribe inbound audio with `transcribe-2-pro`.
 - **Local S2 Pro** runs inside the native macOS app through the existing `mlx` Talk provider. It stays on the Mac and does not require a Fish API key.
 
 <Warning>
@@ -126,10 +126,11 @@ in the Fish Audio app or API.
 ## Speech-to-text
 
 The same plugin registers a `fish-audio` audio transcription provider that uses
-Fish's `transcribe-1-pro` model. Select it in `tools.media.models`. It has no
-automatic-detection priority, so installing the plugin for speech, the speech
-key, `FISH_API_KEY` or a Fish auth profile never move existing transcription or
-its billing. The one exception is the documented
+Fish's `transcribe-2-pro` model by default. Select it in `tools.media.models`;
+set `model: "transcribe-1-pro"` on the entry to keep the previous Pro model.
+The provider has no automatic-detection priority, so installing the plugin for
+speech, the speech key, `FISH_API_KEY` or a Fish auth profile never move
+existing transcription or its billing. The one exception is the documented
 [configured-provider step](/nodes/audio#auto-detection-default): a
 `models.providers.fish-audio` entry with a key makes Fish eligible for automatic
 audio selection, as it does for Deepgram.
@@ -139,7 +140,7 @@ audio selection, as it does for Deepgram.
   tools: {
     media: {
       models: [
-        { provider: "fish-audio", model: "transcribe-1-pro", capabilities: ["audio"] },
+        { provider: "fish-audio", model: "transcribe-2-pro", capabilities: ["audio"] },
         // Optional fallback when Fish rejects or cannot be reached.
         { provider: "openai", model: "gpt-4o-transcribe", capabilities: ["audio"] },
       ],
@@ -154,7 +155,7 @@ The key comes from the normal provider auth order (auth profiles,
 reuses `tts.providers.fish-audio.apiKey`, so an installation that already speaks
 with Fish needs no second credential.
 
-`transcribe-1-pro` keeps Fish's inline emotion and vocal-event cues (for
+Fish's Pro models keep inline emotion and vocal-event cues (for
 example `[laughter]`) in the transcript, which lets the agent react to how
 something was said. A single-speaker voice note comes back without speaker
 markers; recordings with several speakers keep `<|speaker:N|>` markers. Both are
@@ -164,10 +165,16 @@ on the model entry:
 ```json5
 {
   provider: "fish-audio",
-  model: "transcribe-1-pro",
+  model: "transcribe-2-pro",
   providerOptions: { "fish-audio": { tag_audio_events: false, diarize: false } },
 }
 ```
+
+`transcribe-2-pro` also takes `text_format` (`written` or `spoken`), `verbatim`
+(`false` drops filler words) and `keyterms` (a list of names or terms to spell
+as given) as provider options; `transcribe-1-pro` ignores them. Fish matches
+the model name exactly: an unknown or misspelled value is served and billed as
+the older `transcribe-1` without an error.
 
 Language hints are sent as ISO 639-1 codes (`nl-NL` becomes `nl`); other forms
 are left out because Fish rejects them. Fish bills transcription per second of audio.

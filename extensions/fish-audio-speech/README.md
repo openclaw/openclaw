@@ -19,8 +19,8 @@ direction (`"drama-3-preview"` is still accepted). The default remains
 tags such as `<whisper>...</whisper>` are passed through in the spoken text.
 
 The plugin also registers a `fish-audio` audio transcription provider
-(`transcribe-1-pro`) for inbound voice notes. Select it explicitly in
-`tools.media.models`; it reuses the Fish speech key.
+(`transcribe-2-pro` by default, `transcribe-1-pro` on request) for inbound voice
+notes. Select it explicitly in `tools.media.models`; it reuses the Fish speech key.
 
 See [Fish Audio](https://docs.openclaw.ai/providers/fish-audio) for setup,
 models, voice selection, expressive tags, and local macOS MLX usage.

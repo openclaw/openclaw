@@ -18,7 +18,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const DEFAULT_FISH_AUDIO_STT_BASE_URL = "https://api.fish.audio";
-const DEFAULT_FISH_AUDIO_STT_MODEL = "transcribe-1-pro";
+const DEFAULT_FISH_AUDIO_STT_MODEL = "transcribe-2-pro";
 
 /** Fish only accepts ISO 639-1 codes such as `nl`; `nl-NL` or `Dutch` can be rejected with 400. */
 function normalizeFishLanguage(value?: string): string | undefined {
@@ -33,10 +33,6 @@ const SPEAKER_MARKER = /<\|speaker:(\d+)\|>\s*/gu;
 function normalizeFishTranscript(text: string): string {
   const speakers = new Set([...text.matchAll(SPEAKER_MARKER)].map((match) => match[1]));
   return speakers.size > 1 ? text : text.replace(SPEAKER_MARKER, "").trim();
-}
-
-function formField(value: string | number | boolean | string[]): string {
-  return Array.isArray(value) ? value.join(",") : String(value);
 }
 
 async function transcribeFishAudio(
@@ -72,11 +68,14 @@ async function transcribeFishAudio(
   if (language) {
     form.append("language", language);
   }
-  // providerOptions (for example tag_audio_events=false or diarize=false) become form
-  // fields; the recording, model and language stay owned by this request.
+  // providerOptions (for example tag_audio_events=false or keyterms) become form fields;
+  // the recording, model and language stay owned by this request. Fish reads a list such as
+  // keyterms as one repeated field per item and rejects a comma inside a term.
   for (const [key, value] of Object.entries(params.query ?? {})) {
     if (value !== undefined && !["audio", "model", "language"].includes(key)) {
-      form.append(key, formField(value));
+      for (const item of Array.isArray(value) ? value : [value]) {
+        form.append(key, String(item));
+      }
     }
   }
 
