@@ -1,2 +1,2 @@
-# Exact excess coverage for first-visible-frame readiness, stalled connection recovery, task-bound desktop routing, and question lifecycle browser boundaries. Reuses suite fixtures; shared baseline unchanged.
-359
+# Exact excess coverage for first-visible-frame readiness, stalled connection recovery, task-bound desktop routing, question lifecycle, and readable keyboard/landscape controls. Reuses suite fixtures; shared baseline unchanged.
+424
