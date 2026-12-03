@@ -219,21 +219,29 @@ can replace a completed goal; it must not be used to invent more work after
 achievement.
 
 `update_goal` should mark a goal `complete` only when the objective is
-verified against the full objective with no required work remaining. It should
-mark a goal `blocked` only after the same blocking condition recurs for at least
-three consecutive goal turns, not for ordinary difficulty or missing polish.
-Resuming a blocked goal starts a fresh count of three consecutive turns. Earlier
-blocked turns do not count toward it.
-A nearly exhausted budget does not justify marking unfinished work complete.
-Updating goal status does not send a chat reply. The agent must still provide
-the user's requested final response.
+verified against the full objective with no required work remaining. A nearly
+exhausted budget does not justify marking unfinished work complete.
+
+The agent keeps working while it can make meaningful progress within the
+session's authorization. If a confirmed authorization limit prevents a required
+action and no meaningful authorized work remains, it marks the goal `blocked`
+on that turn. A failed capability check alone leaves authorization for the
+required action unknown. A pending approval follows its normal flow.
+
+For other blockers, the same condition must recur for at least three consecutive
+goal turns, with no meaningful progress possible without user input or an
+external change. Resuming starts a fresh count for these blockers. Keep working
+through ordinary difficulty.
+
+After updating the goal, the agent provides the requested visible final response.
+If the goal is blocked, it explains what would unblock it.
 
 ## Goal context on every turn
 
 Every user/chat turn with an active goal includes this user-role context line:
 
 ```text
-Active goal: <objective> — advance; keep active until fully achieved; block only after the same blocker on 3 consecutive turns; after update_goal, provide the requested visible final.
+Active goal: <objective> — Advance until fully achieved. Block immediately when a confirmed authorization limit prevents a required action and no meaningful authorized work remains. For other blockers, require the same blocker on 3 consecutive turns with no meaningful progress possible. After update_goal, give the requested visible final.
 ```
 
 OpenClaw keeps the line compact by truncating long objectives. Paused,
