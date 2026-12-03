@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   sanitizeEmbeddingCacheHeaders,
   type MemoryEmbeddingProviderAdapter,
@@ -18,13 +19,14 @@ const OLLAMA_EMBEDDING_CACHE_EXCLUDED_HEADERS = ["authorization", "content-type"
 async function readOllamaEmbeddingModelDigest(
   client: OllamaEmbeddingClient,
 ): Promise<string | undefined> {
+  const tagsUrl = `${client.baseUrl.replace(/\/$/, "")}/api/tags`;
   let localServiceLease: { release: () => void } | undefined;
   try {
     if (client.localServiceTarget && client.acquireLocalService) {
       localServiceLease = await client.acquireLocalService(client.localServiceTarget);
     }
     const { response, release } = await fetchConfiguredLocalOriginWithSsrFGuard({
-      url: `${client.baseUrl.replace(/\/$/, "")}/api/tags`,
+      url: tagsUrl,
       policy: client.ssrfPolicy,
       configuredLocalOriginBaseUrl: client.baseUrl,
       allowPodmanHostGatewayLinkLocal: client.allowPodmanHostGatewayLinkLocal,
@@ -35,7 +37,11 @@ async function readOllamaEmbeddingModelDigest(
     try {
       if (!response.ok) {
         void response.body?.cancel().catch(() => undefined);
-        return undefined;
+        // Embedding-only proxies need not implement Ollama model discovery.
+        if (response.status === 404 || response.status === 405) {
+          return undefined;
+        }
+        throw new Error(`HTTP ${response.status}`);
       }
       const data = await readProviderJsonObjectResponse(response, "Ollama model tags");
       const models: unknown[] = Array.isArray(data.models) ? data.models : [];
@@ -57,9 +63,12 @@ async function readOllamaEmbeddingModelDigest(
     } finally {
       await release();
     }
-  } catch {
-    // Embedding-only proxies need not implement Ollama model discovery.
-    return undefined;
+  } catch (err) {
+    // An unreadable digest is not evidence that the indexed model identity changed.
+    throw new Error(
+      `Ollama embedding provider unavailable: could not read ${tagsUrl}: ${formatErrorMessage(err)}`,
+      { cause: err },
+    );
   } finally {
     localServiceLease?.release();
   }

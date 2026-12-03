@@ -355,6 +355,9 @@ server does not expose tags or a digest, as with some embedding-only proxies,
 OpenClaw retains the configured model and endpoint identity. Run
 `openclaw memory reset` after retargeting an alias on those servers, then index
 again to avoid reusing vectors from the previous model.
+Connection failures, timeouts, and server errors from `/api/tags` instead report
+Ollama as unavailable; they do not change the index identity. Only HTTP 404/405
+or a successful response without a matching model digest use the digest-less identity.
 
 ## Provider-specific config
 

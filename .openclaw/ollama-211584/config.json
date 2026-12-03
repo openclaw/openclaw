@@ -1,0 +1,38 @@
+{
+  "agents": {
+    "defaults": {
+      "workspace": "/workspace/.openclaw/ollama-211584/workspace"
+    },
+    "entries": {
+      "main": {}
+    }
+  },
+  "gateway": {
+    "mode": "local",
+    "port": 18793,
+    "auth": {
+      "mode": "token",
+      "token": "isolated-ollama-proof-token"
+    }
+  },
+  "memory": {
+    "search": {
+      "provider": "ollama",
+      "model": "nomic-embed-text",
+      "fallback": "none",
+      "query": {
+        "minScore": 0
+      }
+    }
+  },
+  "models": {
+    "providers": {
+      "ollama": {
+        "baseUrl": "http://127.0.0.1:37633",
+        "api": "ollama",
+        "apiKey": "ollama-local",
+        "models": []
+      }
+    }
+  }
+}
