@@ -2081,4 +2081,3 @@ describe("memory plugin e2e", () => {
     expect(looksLikeEnvelopeSludge("[slack #general user] message")).toBe(true);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

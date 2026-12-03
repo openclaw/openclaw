@@ -1278,4 +1278,3 @@ it.each([
   });
   expect(liveTextSignatures).toEqual([undefined, undefined, undefined]);
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

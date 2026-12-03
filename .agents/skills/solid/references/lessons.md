@@ -92,6 +92,6 @@ The [rc.17 and rc.18 changelogs](https://github.com/solidjs/solid/tree/225014bf8
 ## Process
 
 - **Keep ports reviewable.** Split shared foundations from the changes that adopt them.
-- **Check the size of a port.** Ask for net LOC at or below the original. Check expanded JSX, wrapper layers, and defensive branches before explaining any growth.
+- **Review port complexity.** Check expanded JSX and remove wrappers and defensive branches that have no distinct behavior.
 - **Attribute, don't stop.** Read PR CI failure classification before attribution. Matching-signature pre-existing: record + continue under landing rule. Job-name-only: compare failed tests with main run. New/unknown: investigate; `pnpm test:ci-failed <pr>` selects failed local proof, never whole merge-base suite.
 - **Startup bytes vary by machine.** Compare the merge base and the head on the same host before blaming a change.
