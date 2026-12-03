@@ -366,6 +366,7 @@ struct QuickChatView: View {
             fastModeIsInherited: self.model.speed.override == nil,
             showsFastMode: self.model.speed.showsControls,
             supportsFastMode: self.model.speed.supportsFastMode,
+            keepsSessionDefaultVisible: true,
             isEnabled: self.model.canUseModelControls && !self.model.isUpdatingModel,
             onSelectThinkingLevel: self.model.selectThinkingLevel,
             onSelectFastMode: { self.model.selectSpeed($0.map { $0 ? .on : .off }) })
