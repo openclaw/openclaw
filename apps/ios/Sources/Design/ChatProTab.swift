@@ -519,7 +519,7 @@ struct ChatProTab: View {
                         .transition(.opacity)
                 } else {
                     self.sessionHeaderText(
-                        title: self.headerSessionTitle ?? self.agentDisplayName,
+                        title: self.headerSessionTitle,
                         subtitle: self.headerProjectName)
                         .transition(.opacity)
                 }
@@ -540,8 +540,9 @@ struct ChatProTab: View {
         return !viewModel.isNewChatDraft && !viewModel.hasLoadedLiveHistory
     }
 
-    private func sessionHeaderText(title: String, subtitle: String?) -> some View {
-        let name = Text(verbatim: title).font(OpenClawType.subheadSemiBold)
+    private func sessionHeaderText(title: String?, subtitle: String?) -> some View {
+        let name = Text(verbatim: title ?? self.agentDisplayName)
+            .font(title == nil ? OpenClawType.subheadSemiBold : OpenClawType.subheadSemiBold(growingBelowDefaultBy: 1))
         return ZStack(alignment: .leading) {
             if self.childKey != nil, !self.usesSideToolbar {
                 // At large text sizes the two-line name can be taller than either glass control.

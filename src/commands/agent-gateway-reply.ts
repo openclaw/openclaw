@@ -22,7 +22,12 @@ export type GatewayAgentResponse = {
   reason?: string;
   pendingInputId?: string;
   result?: {
-    payloads?: Array<{ text?: string; mediaUrl?: string | null; mediaUrls?: string[] }>;
+    payloads?: Array<{
+      text?: string;
+      mediaUrl?: string | null;
+      mediaUrls?: string[];
+      presentation?: unknown;
+    }>;
     deliveryStatus?: unknown;
     meta?: EmbeddedAgentRunMeta;
     acceptedSessionSpawns?: readonly AcceptedSessionSpawn[];
@@ -89,12 +94,16 @@ export async function printGatewayAgentReply(
     // Lazy: plain CLI startup must not load outbound formatting.
     const { resolveSendableOutboundReplyParts } = await import("openclaw/plugin-sdk/reply-payload");
     const { formatOutboundPayloadLog } = await import("../infra/outbound/payloads.js");
+    const { normalizeMessagePresentation } = await import("../interactive/payload.js");
     const parts = resolveSendableOutboundReplyParts({
       text: payload.text,
       mediaUrls: payload.mediaUrls,
       mediaUrl: typeof payload.mediaUrl === "string" ? payload.mediaUrl : undefined,
     });
-    const out = formatOutboundPayloadLog(parts).trimEnd();
+    const out = formatOutboundPayloadLog({
+      ...parts,
+      presentation: normalizeMessagePresentation(payload.presentation),
+    }).trimEnd();
     if (out) {
       runtime.log(out);
     }
@@ -105,6 +114,7 @@ export async function printGatewayAgentReply(
 type YieldFollowUp =
   | { kind: "reply"; payloads?: unknown[] }
   | { kind: "failed"; reason: string }
+  | { kind: "stopped" }
   | { kind: "timeout" }
   | { kind: "disconnected" };
 
@@ -154,14 +164,18 @@ export function createYieldFollower(params: {
         return;
       }
       const payload = asOptionalRecord(event.payload);
-      if (event.event === "chat") {
-        const text = payload?.state === "final" ? messageText(payload.message) : undefined;
-        if (!json && text) {
-          chatFinals.set(String(payload?.runId), text);
-        }
+      if (!payload) {
         return;
       }
-      if (event.event !== "agent" || payload?.stream !== "lifecycle") {
+      if (event.event === "chat") {
+        const text = !json && payload.state === "final" ? messageText(payload.message) : undefined;
+        if (text) {
+          chatFinals.set(String(payload.runId), text);
+        }
+        if (payload.state !== "aborted") {
+          return;
+        }
+      } else if (event.event !== "agent" || payload.stream !== "lifecycle") {
         return;
       }
       if (observe) {
@@ -186,7 +200,7 @@ export function createYieldFollower(params: {
       sessionKey: string | undefined;
       connection: AbortSignal;
       /** The follow-up run's `agent.wait` result, read by its exact run id. */
-      readRun: (runId: string) => Promise<unknown>;
+      readRun: (params: { runId: string; timeoutMs?: 0 }) => Promise<unknown>;
       /** Text mode prints the turn's own reply before the wait. */
       printTurnReply?: () => Promise<void>;
       progress?: ProgressReporter;
@@ -217,9 +231,10 @@ export function createYieldFollower(params: {
         enabled: !json,
       });
       const done = Promise.withResolvers<YieldFollowUp>();
+      let yieldedRunId = gatewayRunId;
       const settle = async (runId: string, phase: unknown) => {
         // agent.wait's existing fields plus `payloads` (absent from a Gateway without it).
-        const run = asOptionalRecord(await input.readRun(runId).catch(() => undefined));
+        const run = asOptionalRecord(await input.readRun({ runId }).catch(() => undefined));
         const status = run?.status;
         if (status === "ok" && run?.yielded === true) {
           return;
@@ -255,7 +270,28 @@ export function createYieldFollower(params: {
       const followUp = new Set<string>();
       observe = (event) => {
         const runId = String(event.runId);
-        const phase = asOptionalRecord(event.data)?.phase;
+        if (event.state === "aborted") {
+          // The frame belongs to the chat, not necessarily this command. Only its own
+          // committed job outcome can end the wait; an unrelated Stop is just a wake.
+          if (event.sessionKey === input.sessionKey && yieldedRunId) {
+            void input
+              .readRun({ runId: yieldedRunId, timeoutMs: 0 })
+              .catch(() => undefined)
+              .then((result) => {
+                const job = asOptionalRecord(result);
+                if (
+                  job?.status === "error" &&
+                  job.stopReason === "rpc" &&
+                  job.endedAt !== undefined
+                ) {
+                  done.resolve({ kind: "stopped" });
+                }
+              });
+          }
+          return;
+        }
+        const data = asOptionalRecord(event.data);
+        const phase = data?.phase;
         const ended = phase === "end" || phase === "error";
         if (children.has(runId) && ended) {
           childEnded = true;
@@ -267,6 +303,9 @@ export function createYieldFollower(params: {
         ) {
           followUp.add(runId);
         } else if (ended && followUp.delete(runId)) {
+          if (data?.yielded === true) {
+            yieldedRunId = runId;
+          }
           void settle(runId, phase);
         }
       };
@@ -319,11 +358,13 @@ export function createYieldFollower(params: {
         return;
       }
       const message =
-        outcome.kind === "failed"
-          ? `The follow-up reply failed: ${outcome.reason}`
-          : outcome.kind === "timeout"
-            ? `Stopped waiting after ${timeoutSeconds}s. The subagents' result will be added to ${where}.`
-            : `Stopped waiting for the subagents. Their result will still be added to ${where}.`;
+        outcome.kind === "stopped"
+          ? `The run in ${where} was stopped. No follow-up reply will arrive.`
+          : outcome.kind === "failed"
+            ? `The follow-up reply failed: ${outcome.reason}`
+            : outcome.kind === "timeout"
+              ? `Stopped waiting after ${timeoutSeconds}s. The subagents' result will be added to ${where}.`
+              : `Stopped waiting for the subagents. Their result will still be added to ${where}.`;
       if (json) {
         const failure = new Error(message);
         recordCliGatewayRunFailure(failure, gatewayRunId);

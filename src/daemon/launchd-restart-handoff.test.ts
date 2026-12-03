@@ -217,7 +217,7 @@ it("executes the generated reload handoff through a delayed launchd stop", async
 
   expectReload(result, { print: 21, bootstrap: 1 });
   expect(result.calls.at(-1)).toBe("kickstart gui/501/test.label");
-  // #110137: the executed handoff must outwait teardown and reload in order.
+  // The executed handoff must outwait teardown and reload in order.
   expect(spawnCall()[1][1]).toContain('bootout_wait_count="345"');
   expect(result.log).toContain("mode=reload");
   expect(result.calls.slice(0, 2)).toEqual([

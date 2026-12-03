@@ -94,12 +94,12 @@ export type DatabaseTarget = {
   version: number;
   minReader: number;
   engine: "sqlite" | "postgres";
-  postgres?: { namespace: string; physicalBytes: number };
 };
 
 export type StateUpgradeInventory = {
   targets: DatabaseTarget[];
   metadataRows: PluginMetadataStateRow[];
+  legacySources?: boolean;
   stateAppVersion?: string;
 };
 
@@ -156,7 +156,7 @@ export async function discoverDatabases(
       using db = openNodeSqliteDatabase(readable, { readOnly: true });
       const version = readVersion(db, kind);
       return {
-        engine: readEngineAnchorIdentity(db, pathname).engine,
+        anchor: readEngineAnchorIdentity(db, pathname),
         version: version.version,
         minReader:
           kind === "state"
@@ -210,36 +210,19 @@ export async function discoverDatabases(
       retainedAgentIds = image.state.retainedIds;
       registeredAgents = image.state.registered;
     }
-    const { engine } = image;
-    if (engine === "postgres") {
-      const physical = await inspectPostgresUpgrade(pathname, config);
-      if (kind === "state") {
-        stateAppVersion = physical.appVersion;
-        retainedAgentIds = new Set(physical.retainedAgentIds);
-        registeredAgents = physical.registeredAgentDatabases.map((entry) => ({
-          ...entry,
-          path: resolveOpenClawRegisteredAgentDatabasePath(pathname, entry.path),
-        }));
-      }
-      targets.push({
-        kind,
-        agentId,
-        path: pathname,
-        version: physical.version,
-        minReader: physical.minReader,
-        engine,
-        postgres: { namespace: physical.namespace, physicalBytes: physical.physicalBytes },
-      });
-    } else {
-      targets.push({
-        kind,
-        agentId,
-        path: pathname,
-        version: image.version,
-        minReader: image.minReader,
-        engine,
-      });
+    const { anchor } = image;
+    const physical =
+      anchor.engine === "postgres" ? await inspectPostgresUpgrade(anchor, config) : undefined;
+    if (physical && kind === "state") {
+      stateAppVersion = physical.appVersion;
+      retainedAgentIds = new Set(physical.retainedAgentIds);
+      registeredAgents = physical.registeredAgentDatabases.map((entry) => ({
+        ...entry,
+        path: resolveOpenClawRegisteredAgentDatabasePath(pathname, entry.path),
+      }));
     }
+    const { version, minReader } = physical ?? image;
+    targets.push({ kind, agentId, path: pathname, version, minReader, engine: anchor.engine });
   };
   await add("state", path.join(stateDir, "state", "openclaw.sqlite"));
   let agents: string[] = [];
@@ -275,11 +258,11 @@ export async function discoverDatabases(
   // Fresh catalogs belong to bootstrap, not schema rollback. Only retained
   // legacy sources can make an import create them during this upgrade. Use
   // source owners here: the full detector needs already-migrated agent readers.
+  const legacySources = await hasLegacyStateSources(stateDir, config, env, targets);
   return {
-    targets: (await hasLegacyStateSources(stateDir, config, env, targets))
-      ? targets
-      : targets.filter((target) => target.version !== 0),
+    targets: legacySources ? targets : targets.filter((target) => target.version !== 0),
     metadataRows,
+    legacySources,
     stateAppVersion,
   };
 }

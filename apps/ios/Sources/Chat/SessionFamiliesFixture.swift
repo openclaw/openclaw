@@ -29,6 +29,7 @@ extension ScreenshotFixtureMode {
             entry.category = category
             return entry
         }
+        let unreadFailures = ProcessInfo.processInfo.arguments.contains("--openclaw-family-unread-failures")
         let launchTasks = [
             "Draft the announcement", "Record the demo", "Update the changelog", "Refresh the screenshots",
             "Check the docs links", "Write the release notes", "Prepare the newsletter", "Schedule the posts",
@@ -39,8 +40,15 @@ extension ScreenshotFixtureMode {
             fixtureSession("family-audit", "Landing page audit", minutesAgo: 1, parent: "family-website"),
             fixtureSession("family-copy", "Copy review", minutesAgo: 3, parent: "family-website", category: "Delivery"),
             fixtureSession("family-launch", "Launch week", minutesAgo: 4),
-        ] + launchTasks.enumerated().map { index, label in
-            fixtureSession("family-launch-\(index + 1)", label, minutesAgo: 5 + Double(index), parent: "family-launch")
+        ] + launchTasks.prefix(unreadFailures ? 11 : launchTasks.count).enumerated().map { index, label in
+            let number = index + 1
+            var child = fixtureSession(
+                "family-launch-\(number)", label, minutesAgo: 5 + Double(index), parent: "family-launch")
+            if unreadFailures, (6...10).contains(number) {
+                child.unread = true
+                child.status = "failed"
+            }
+            return child
         } + [
             fixtureSession("family-roadmap", "Plan the Q1 roadmap", minutesAgo: 40),
         ]

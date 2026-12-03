@@ -217,10 +217,7 @@ it.each(["matching", "stale"] as const)(
         error: { message: "Changed entry refused by live policy" },
       });
       expect(snapshots[0]).toMatchObject({
-        snapshot:
-          revision === "matching"
-            ? { entryReference: initial.writeToken }
-            : { entry: initial.entry },
+        snapshot: revision === "matching" ? true : { entry: initial.entry },
       });
       expect(f.nativeEntry()).toEqual(initial.entry);
     });
@@ -294,7 +291,7 @@ it("installs native commits before reply, retains known commits after reply fail
         facts: {
           kind: "committed",
           receipt: {
-            entryReference: initial.writeToken,
+            entryReference: true,
             entryDelta: { values: [["updatedAt", 10]], removed: [] },
             postimage: { entry: undefined },
           },

@@ -91,6 +91,41 @@ it.each([false, true])("reports a thinking clamp through local output (json=%s)"
   }
 });
 
+it.each([false, true])(
+  "gives the person an MCP sign-in link without model text (json=%s)",
+  async (json) => {
+    const authorizationUrl = "https://auth.example.test/authorize?state=fixture-state";
+    const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
+    const delivered = await deliverForTest({
+      runtime,
+      opts: { deliver: false, json },
+      payloads: [{ text: "Tap the sign-in button for linear." }],
+      result: createResult({
+        latestMcpConnectAction: { serverName: "linear", authorizationUrl },
+      }),
+    });
+
+    expect(delivered.payloads[0]).toMatchObject({
+      text: "Tap the sign-in button for linear.",
+      presentation: {
+        blocks: [
+          {
+            type: "buttons",
+            buttons: [{ label: "Connect linear", action: { type: "url", url: authorizationUrl } }],
+          },
+        ],
+      },
+    });
+    if (json) {
+      expect(runtime.log).not.toHaveBeenCalled();
+    } else {
+      expect(runtime.log).toHaveBeenCalledWith(
+        `Tap the sign-in button for linear.\nConnect linear: ${authorizationUrl}`,
+      );
+    }
+  },
+);
+
 type MessagingToolSentTarget = NonNullable<RunResult["messagingToolSentTargets"]>[number];
 
 type DeliveryFixture = Omit<Partial<DeliverParams>, "opts" | "payloads" | "result"> & {

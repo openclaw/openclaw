@@ -485,7 +485,7 @@ export function registerPathCli(program: Command): void {
   });
 
   // Bare `openclaw path` prints help and exits 0 (matches the core
-  // applyParentDefaultHelpAction contract — see openclaw#73077).
+  // applyParentDefaultHelpAction contract).
   path.action(() => {
     path.outputHelp();
     process.exitCode = 0;

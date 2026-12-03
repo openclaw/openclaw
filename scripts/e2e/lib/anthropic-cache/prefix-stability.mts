@@ -80,7 +80,7 @@ function firstDifference(before: unknown, after: unknown, path = "$"): string {
 /**
  * Responses item envelopes (`id`, `status`) render no model tokens. A warm continuation
  * inherits stored output items with them, while cold replay omits IDs the store cannot
- * verify (#200163). Every prefix comparison uses this one projection, so the release gate
+ * verify. Every prefix comparison uses this one projection, so the release gate
  * and the transport tests cannot disagree about which fields count.
  */
 export function omitResponsesReplayEnvelopes(input: readonly unknown[]): unknown[] {

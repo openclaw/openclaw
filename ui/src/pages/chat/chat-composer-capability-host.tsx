@@ -592,7 +592,11 @@ export class ChatComposerCapabilityHost {
         ) {
           void this.library.load();
         }
-        if (effectiveToolsAvailable && view === "connectors") {
+        if (
+          effectiveToolsAvailable &&
+          (view === "connectors" ||
+            (view === "session-tools" && session?.toolOverrides?.mcpToolsDeny))
+        ) {
           this.loadEffectiveTools(context, state, agentId);
         }
       },

@@ -142,6 +142,18 @@ describe("createAgentCommandLifecycle", () => {
     },
   );
 
+  it("stamps a CLI run's start like its terminal event, which subagent tracking pairs by startedAt", () => {
+    const lifecycle = createLifecycle();
+    lifecycle.emitStart();
+    lifecycle.emitBasicError("failed");
+    expect(
+      emitAgentEvent.mock.calls.map(([event]) => [event.data?.phase, event.data?.startedAt]),
+    ).toEqual([
+      ["start", 100],
+      ["error", 100],
+    ]);
+  });
+
   it("publishes an outer timeout that arrives after a yielded result", () => {
     const controller = new AbortController();
     const lifecycle = createLifecycle({

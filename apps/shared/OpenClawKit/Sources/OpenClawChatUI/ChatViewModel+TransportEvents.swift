@@ -1231,16 +1231,19 @@ extension OpenClawChatViewModel {
     /// outbox pass. Background sessions only retire confirmed rows; the
     /// visible session also runs the normal reconciliation/cache pipeline.
     func refreshHistoriesAfterOutboxFlush(
-        targets: Set<OutboxDeliveryTarget>,
+        targets: [OutboxDeliveryTarget: Set<String>],
         routeLease: OpenClawChatTransportRouteLease) async
     {
-        let sortedTargets = targets.sorted { lhs, rhs in
+        let sortedTargets = targets.keys.sorted { lhs, rhs in
             if lhs.deliverySessionKey != rhs.deliverySessionKey {
                 return lhs.deliverySessionKey < rhs.deliverySessionKey
             }
             return (lhs.agentID ?? "") < (rhs.agentID ?? "")
         }
         for target in sortedTargets {
+            // chat.history accepts up to the native outbox's 50-command capacity per request.
+            let inputRunIDs = Array((targets[target] ?? []).sorted()
+                .prefix(OpenClawChatSQLiteTranscriptCache.maxQueuedCommands))
             let visibleRequest = !self.usesWebConversation && matchesCurrentSessionKey(
                 incoming: target.presentationSessionKey,
                 agentId: target.agentID,
@@ -1257,10 +1260,13 @@ extension OpenClawChatViewModel {
                         canonicalRead: {
                             let payload = try await routeLease.requestHistory(
                                 sessionKey: target.deliverySessionKey,
-                                agentID: target.agentID)
+                                agentID: target.agentID,
+                                inputRunIDs: inputRunIDs)
                             let incoming = await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
                             try Task.checkCancellation()
-                            await self.confirmOutboxCommandsNow(in: incoming)
+                            await self.confirmOutboxCommandsNow(
+                                in: incoming,
+                                cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs))
                             return (payload, incoming)
                         })
                     if result.cancelled {
@@ -1270,10 +1276,13 @@ extension OpenClawChatViewModel {
                 } else {
                     let payload = try await routeLease.requestHistory(
                         sessionKey: target.deliverySessionKey,
-                        agentID: target.agentID)
+                        agentID: target.agentID,
+                        inputRunIDs: inputRunIDs)
                     let incoming = await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
                     try Task.checkCancellation()
-                    await confirmOutboxCommandsNow(in: incoming)
+                    await confirmOutboxCommandsNow(
+                        in: incoming,
+                        cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs))
                 }
             } catch is CancellationError {
                 // The gateway route changed during confirmation. Keep every

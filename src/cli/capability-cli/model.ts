@@ -454,7 +454,7 @@ export function registerModelCapabilityCommands(capability: Command): void {
           );
         }
         // A running Gateway owns the shared credentials, including OAuth refresh. A local
-        // run must not refresh them beside it, so it runs through that Gateway (#198108).
+        // run must not refresh them beside it, so it runs through that Gateway.
         const { runWithLocalStateOwner } = await import("../local-state-owner.js");
         return await runWithLocalStateOwner({
           method: "infer model run",

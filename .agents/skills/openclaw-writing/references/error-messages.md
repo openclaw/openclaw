@@ -5,7 +5,7 @@ Use for failures anywhere a reader sees them, including a tool result an agent r
 ## Start with the cause
 
 1. Read what the producer knows and how the message reaches the reader. Give each detectable cause its own short plain sentence. Use the generic sentence only when the cause is unknown: “OpenClaw couldn’t finish this reply.”
-2. For run failures, select the cause in `src/shared/failure-causes.ts` and use its typed facts and recovery choices. Keep the sentence at that owner. If the checkout predates the shared cause list, reconcile the owning errors change before implementation rather than creating a competing list in a caller.
+2. For assistant request failures, use the classified facts in `src/agents/failover/assistant-request-failure-copy.ts`. Keep cause-specific copy with its owner rather than rebuilding a cause list in the caller.
 3. Resolve provider and model display names through their owners. The templates are “{provider} is rate limiting {model} until {time}.” and “{provider} reported a billing problem with the account OpenClaw uses.” Include a time only when it is known.
 4. Tell the reader what happened to their work when the code knows: saved, unchanged, not sent, or still running. An uncertain result stays uncertain. Distinguish uncertainty about completion from a known cause. Neither proves that nothing happened.
 

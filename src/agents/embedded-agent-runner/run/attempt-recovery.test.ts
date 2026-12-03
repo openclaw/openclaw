@@ -398,6 +398,32 @@ describe("recoverEmbeddedRunAttempt", () => {
     ).rejects.toThrow("overflow compaction requested");
   });
 
+  describe("a provider rejection of earlier history", () => {
+    const rejection = (rejectedEarlierItem?: string) =>
+      buildEmbeddedRunnerAssistant({
+        stopReason: "error",
+        errorMessage:
+          '400 {"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0.tool_result: all content must be type `text` if `is_error` is true"}}',
+        errorType: "invalid_request_error",
+        errorCode: "400",
+        content: [],
+        ...(rejectedEarlierItem ? { rejectedEarlierItem } : {}),
+      });
+    const scenario = { noTools: true, replaySafe: true, compactionEnabled: true } as const;
+
+    it("compacts when the transport names an earlier history item", async () => {
+      await expect(
+        recoverAfterTransportDrop({ ...scenario, assistant: rejection("messages.1") }),
+      ).rejects.toThrow("overflow compaction requested");
+    });
+
+    it("leaves an unattributed rejection terminal without compaction", async () => {
+      // The fixture throws if any recovery compaction starts.
+      const fixture = await recoverAfterTransportDrop({ ...scenario, assistant: rejection() });
+      expect(fixture.recovery).toEqual({ action: "proceed" });
+    });
+  });
+
   it.each([
     { eventType: "response.incomplete", incompleteReason: "unknown" },
     { eventType: "response.incomplete", incompleteReason: "content_filter" },

@@ -61,7 +61,7 @@ export function resolveDiscordNativeCommandAccess(params: {
   pluginCommand: boolean;
 }) {
   const cfg = getRuntimeConfigSnapshot() ?? params.cfg;
-  const owners = resolveDiscordCommandOwnerAllowFrom(cfg);
+  const owners = resolveDiscordCommandOwnerAllowFrom(cfg, params.accountId);
   const senderIsOwner =
     resolveDiscordOwnerAccess({
       allowFrom: owners,
@@ -341,7 +341,7 @@ export async function resolveDiscordNativeAutocompleteAuthorized(params: {
       return false;
     }
   }
-  const commandOwnerAllowFrom = resolveDiscordCommandOwnerAllowFrom(cfg);
+  const commandOwnerAllowFrom = resolveDiscordCommandOwnerAllowFrom(cfg, params.accountId);
   if (
     params.skipCommandOwnerAllowFrom !== true &&
     commandOwnerAllowFrom &&

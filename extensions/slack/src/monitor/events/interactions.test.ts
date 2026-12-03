@@ -242,7 +242,7 @@ describe("registerSlackInteractionEvents", () => {
       installationIdentity: { kind: "enterprise", enterpriseId: "E1" },
     });
     const trackEvent = vi.fn();
-    registerSlackInteractionEvents({ ctx: ctx as never, trackEvent });
+    registerSlackInteractionEvents({ ctx: ctx as never, handleSlackMessage: vi.fn(), trackEvent });
     await getShortcutHandler()({ ack, context: { teamId: "T9" }, body: shortcutBody() });
     expect(ack).toHaveBeenCalledOnce();
     expect(trackEvent).toHaveBeenCalledOnce();
@@ -344,7 +344,7 @@ describe("registerSlackInteractionEvents", () => {
       installationIdentity: { kind: "enterprise", enterpriseId: "E1" },
     });
     const trackEvent = vi.fn();
-    registerSlackInteractionEvents({ ctx: ctx as never, trackEvent });
+    registerSlackInteractionEvents({ ctx: ctx as never, handleSlackMessage: vi.fn(), trackEvent });
     const untouched = () => [{ type: "divider" }, actions("deploy_row", [control("deploy")])];
     await act(
       actionBody(
@@ -1064,7 +1064,7 @@ describe("registerSlackInteractionEvents", () => {
       installationIdentity: { kind: "enterprise", enterpriseId: "E1" },
     });
     const trackEvent = vi.fn();
-    registerSlackInteractionEvents({ ctx: ctx as never, trackEvent });
+    registerSlackInteractionEvents({ ctx: ctx as never, handleSlackMessage: vi.fn(), trackEvent });
     await getViewHandler()({
       ack,
       context: { teamId: "T1" },
@@ -1276,7 +1276,7 @@ describe("registerSlackInteractionEvents", () => {
   it("captures modal close events and enqueues view closed event", async () => {
     const { ctx, close, resolveSessionKey } = interactionContext();
     const trackEvent = vi.fn();
-    registerSlackInteractionEvents({ ctx: ctx as never, trackEvent });
+    registerSlackInteractionEvents({ ctx: ctx as never, handleSlackMessage: vi.fn(), trackEvent });
     await close(
       modalView(
         {
@@ -1313,7 +1313,7 @@ describe("registerSlackInteractionEvents", () => {
       },
     });
     Object.assign(ctx, { teamId: "T11111111" });
-    registerSlackInteractionEvents({ ctx: ctx as never });
+    registerSlackInteractionEvents({ ctx: ctx as never, handleSlackMessage: vi.fn() });
     await act(
       {
         user: { id: "U123OWNER" },
@@ -1366,4 +1366,3 @@ describe("registerSlackInteractionEvents", () => {
     expect(dispatchPlugin).toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

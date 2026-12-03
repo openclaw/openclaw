@@ -293,23 +293,23 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertTrue(waiting.waitForNonExistence(timeout: 5))
     }
 
-    func testFinishedTurnShowsWaitingHelperAndOpensItsSession() throws {
-        self.launchApp(
-            for: Self.chatScreenshotTarget,
-            additionalArguments: ["--openclaw-subagent-wait-fixture"])
-        let app = try XCTUnwrap(self.app)
-        XCTAssertTrue(app.otherElements["chat-composer-surface"].waitForExistence(timeout: 8))
-        let waiting = app.staticTexts["Waiting on subagents"]
-        let isWaiting = waiting.waitForExistence(timeout: 5)
-        self.attachScreenshot(named: "subagent-wait-parent")
-        XCTAssertTrue(isWaiting, "Finished turn has no Waiting on subagents line")
-        let child = app.buttons["chat-subagent-wait-child"]
-        XCTAssertTrue(child.exists)
-        XCTAssertEqual(child.label, "Project helper")
-        child.tap()
-        XCTAssertTrue(waiting.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["OPENCLAW_HELPER_SESSION"].waitForExistence(timeout: 5))
-        self.attachScreenshot(named: "subagent-wait-child")
+    func testIdleParentShowsRunningSubagentOnlyAboveComposer() throws {
+        for appearance in ["light", "dark"] {
+            self.launchApp(for: Self.chatScreenshotTarget, appearance: appearance, additionalArguments: [
+                "--openclaw-reset-onboarding", "--openclaw-activity-fixture",
+                "--openclaw-activity-fixture-status-marks", "--openclaw-activity-fixture-working", "1",
+            ])
+            let app = try XCTUnwrap(self.app)
+            let subagents = app.buttons["chat-activity-pill-subagents"]
+            XCTAssertTrue(subagents.waitForExistence(timeout: 8))
+            XCTAssertFalse(app.buttons["Stop response"].exists)
+            self.attachScreenshot(named: "idle-parent-subagent-" + appearance)
+            XCTAssertFalse(app.staticTexts["Waiting on subagents"].exists)
+            XCTAssertFalse(app.buttons["chat-subagent-wait-child"].exists)
+            subagents.tap()
+            XCTAssertTrue(app.buttons["chat-activity-child-agent:main:subagent:activity-working-0"]
+                .waitForExistence(timeout: 5))
+        }
     }
 
     func testAssistantRepliesNameTheSpeakerWhenTheAvatarIsHidden() throws {
@@ -568,29 +568,8 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertTrue(disclosure.exists)
     }
 
-    /// Pair with a test Gateway that has a pending system-agent approval in its main chat.
-    func testFirstWebReviewOpensTheChatApprovalAndReturnsToIt() throws {
-        guard let detail = ProcessInfo.processInfo.environment["OPENCLAW_IOS_SYSTEM_APPROVAL_DETAIL"] else {
-            throw XCTSkip("Requires a pending system-agent approval in the test Gateway’s main chat")
-        }
-        let app = try self.startPairedLiveGatewayApp(
-            initialTab: "chat",
-            initialDestination: "chat",
-            appearance: "light")
-        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 45))
-        app.buttons["Go to Chat"].tap()
-        let review = app.buttons["approval-dashboard-review"].firstMatch
-        XCTAssertTrue(review.waitForExistence(timeout: 10))
-        review.tap()
-        let close = app.buttons["DashboardPage.Close"]
-        let hasClose = close.waitForExistence(timeout: 5)
-        let hasContent = hasClose && app.webViews.staticTexts[detail].firstMatch.waitForExistence(timeout: 15)
-        self.attachScreenshot(named: "first-approval-review-light")
-        XCTAssertTrue(hasClose, "The first presentation must not be an empty sheet")
-        XCTAssertTrue(app.navigationBars["Review approval"].exists)
-        XCTAssertTrue(hasContent, "The web page must show the selected approval’s details")
-        close.tap()
-        XCTAssertTrue(review.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    func testSystemApprovalLight() async throws {
+        try await self.exerciseSystemApproval(appearance: "light")
     }
 
     func testLiveGatewayApprovalNotificationsFromSettings() async throws {

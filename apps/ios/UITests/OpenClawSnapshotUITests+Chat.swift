@@ -3,6 +3,56 @@ import Vision
 import XCTest
 
 extension OpenClawSnapshotUITests {
+    func testPendingSendStaysNearActivityPillsWithKeyboardOpen() throws {
+        var gaps: [CGFloat] = []
+        for (history, appearance) in [("shared-chat", "dark"), ("empty-chat", "light")] {
+            launchApp(for: Self.chatScreenshotTarget, appearance: appearance, additionalArguments: [
+                "--openclaw-reset-onboarding", "--openclaw-activity-fixture", "--openclaw-\(history)-fixture",
+                "--openclaw-activity-fixture-working", "8",
+                "--openclaw-hold-initial-chat-run",
+            ])
+            let app = try XCTUnwrap(self.app)
+            let pills = app.buttons["chat-activity-pill-subagents"]
+            XCTAssertTrue(pills.waitForExistence(timeout: 8))
+            let input = chatMessageInput(in: app)
+            waitForEnabled(input)
+            input.tap()
+            let keyboard = app.keyboards.firstMatch
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+            let prompt = history == "empty-chat" ? "What are the options?" :
+                "Please review the settings for opening a pull request. " +
+                "Compare opening it in the app with opening it in the browser. " +
+                "Tell me which option makes sense as the default, and where someone could change it later. " +
+                "Think about using the app while traveling, or accessing the same conversation later on a laptop. " +
+                "Would the same preference work for both devices?"
+            UIPasteboard.general.string = prompt
+            input.press(forDuration: 0.8)
+            let paste = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Paste")).firstMatch
+            XCTAssertTrue(paste.waitForExistence(timeout: 5))
+            paste.tap()
+            XCTAssertEqual(input.value as? String, prompt)
+            let send = app.buttons["chat-send-message"]
+            let qKey = keyboard.keys.matching(NSPredicate(format: "label ==[c] %@", "q")).firstMatch
+            XCTAssertTrue(qKey.exists && app.frame.contains(qKey.frame))
+            XCTAssertLessThan(keyboard.frame.minY, app.frame.maxY - 150)
+            XCTAssertLessThanOrEqual(send.frame.maxY, keyboard.frame.minY)
+            send.tap()
+            let sent = app.staticTexts.matching(NSPredicate(format: "label == %@", prompt)).firstMatch
+            XCTAssertTrue(sent.waitForExistence(timeout: 5))
+            let working = app.descendants(matching: .any)["chat-working-status"].firstMatch
+            XCTAssertTrue(working.waitForExistence(timeout: 5))
+            attachScreenshot(named: "pending-send-\(history)-\(appearance)")
+            let gap = pills.frame.minY - working.frame.maxY
+            let promptGap = pills.frame.minY - sent.frame.maxY
+            print("PENDING_SEND \(history) \(appearance) workingToDock=\(gap) promptToDock=\(promptGap) " +
+                "prompt=\(sent.frame) working=\(working.frame) pills=\(pills.frame) keyboard=\(keyboard.frame)")
+            XCTAssertTrue(keyboard.keys.firstMatch.exists)
+            XCTAssertGreaterThanOrEqual(keyboard.frame.minY, pills.frame.maxY)
+            gaps.append(gap)
+        }
+        XCTAssertTrue(gaps.allSatisfy { (-1...20).contains($0) }, "Pending response gaps: \(gaps)")
+    }
+
     func testLiveGatewayNewChatDraftAndSlashCommandCompletion() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Phone drawer")
         let app = try self.launchPairedLiveGatewayApp(initialTab: "chat", initialDestination: "chat")
@@ -492,6 +542,51 @@ extension OpenClawSnapshotUITests {
         XCTAssertGreaterThan(preview.frame.width, second.frame.width)
     }
 
+    func testAddSheetKeepsItsPositionWhenSkillsArrive() throws {
+        var changes: [CGFloat] = []
+        for appearance in ["light", "dark"] {
+            self.launchApp(
+                for: Self.chatScreenshotTarget,
+                appearance: appearance,
+                additionalArguments: ["--openclaw-add-slow-catalog"])
+            let app = try XCTUnwrap(self.app)
+            let add = app.buttons["chat-attachment-picker"]
+            let close = app.buttons["chat-composer-add-close"]
+            let skills = app.buttons["chat-composer-add-skills"]
+            add.tap()
+            XCTAssertTrue(close.waitForExistence(timeout: 4))
+            XCTAssertFalse(skills.exists && skills.isEnabled, "The first opening must precede the reply")
+            let before = close.frame.midY
+            self.attachScreenshot(named: "add-\(appearance)-loading")
+            XCTAssertTrue(skills.wait(for: \.isEnabled, toEqual: true, timeout: 15))
+            let after = close.frame.midY
+            self.attachScreenshot(named: "add-\(appearance)-loaded")
+            close.tap()
+            add.tap()
+            XCTAssertTrue(skills.waitForExistence(timeout: 4))
+            self.attachScreenshot(named: "add-\(appearance)-reopened")
+            changes += [abs(after - before), abs(close.frame.midY - after)]
+        }
+        XCTAssertTrue(changes.allSatisfy { $0 <= 1 }, "Close-button displacement in points: \(changes)")
+    }
+
+    func testAddSheetOmitsKnownEmptyCatalog() throws {
+        var showsEmptyPages = false
+        for appearance in ["light", "dark"] {
+            self.launchApp(
+                for: Self.chatScreenshotTarget,
+                appearance: appearance,
+                additionalArguments: ["--openclaw-add-empty-catalog"])
+            let app = try XCTUnwrap(self.app)
+            app.buttons["chat-attachment-picker"].tap()
+            XCTAssertTrue(app.buttons["chat-composer-add-files"].waitForExistence(timeout: 4))
+            self.attachScreenshot(named: "add-\(appearance)-empty")
+            showsEmptyPages = showsEmptyPages || app.buttons["chat-composer-add-skills"].exists
+                || app.buttons["chat-composer-add-connectors"].exists
+        }
+        XCTAssertFalse(showsEmptyPages)
+    }
+
     func testChatComposerAddSheetReachesSkillsAndConnectorTools() throws {
         self.launchApp(for: ScreenshotTarget(
             initialTab: "chat", initialDestination: "chat", name: "chat-composer-add-pages"))
@@ -889,7 +984,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(send.isEnabled)
         send.tap()
 
-        // Regression proof for #108692 and #135214: the transcript remains rendered while typing,
+        // The transcript remains rendered while typing,
         // then the sent turn follows the live edge without a manual redraw or scroll.
         XCTAssertTrue(keyboard.exists)
         let sentPrompt = app.staticTexts.matching(

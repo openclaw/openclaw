@@ -41,6 +41,7 @@ live activation of that batch is separate from this single-plugin command.
 openclaw plugins search "calendar"                           # search ClawHub plugins
 openclaw plugins install @openclaw/<package>                 # official package from ClawHub
 openclaw plugins install discord                             # official plugin-id shortcut
+openclaw plugins install --bundled memory-core               # use the copy included with OpenClaw
 openclaw plugins install <package>                           # ClawHub by default
 openclaw plugins install @composio/composio                  # scoped ClawHub package
 openclaw plugins install clawhub:<package>                   # explicit ClawHub source
@@ -138,6 +139,10 @@ pin becomes the exact replacement version on the same registry.
 </Note>
 
 ### Sources and locators
+
+If a local file or directory has the same name as a bare plugin ID, `plugins install`
+chooses the local path. Use `openclaw plugins install --bundled <id>` to select
+the copy included with OpenClaw from any directory.
 
 ClawHub is the default for package specs, including scoped names and optional
 version or tag selectors:

@@ -188,6 +188,9 @@ Antigravity client; ordinary tool permissions still become OpenClaw approvals.
 The native permission and sandbox boundaries below apply, including
 Antigravity's browser, scheduling, subagent and image tools.
 
+To use an installed agent for new chats, choose one of its `acp-…` models under
+**Models → Defaults**. You do not need to select the runtime again in each chat.
+
 Installed native agents keep their own sign-in. During discovery, `/models` can
 report **Checking native agent** without requiring an OpenClaw API key. If
 availability is unconfirmed, check the native app on the Gateway host and run

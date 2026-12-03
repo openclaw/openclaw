@@ -701,6 +701,8 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
 
     public var modelProvider: String?
     public var model: String?
+    public var activeModelProvider: String?
+    public var activeModel: String?
     public var contextTokens: Int?
     public var thinkingLevels: [OpenClawChatThinkingLevelOption]?
     public var thinkingOptions: [String]?

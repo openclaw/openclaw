@@ -10,6 +10,25 @@ import type { SessionEntry } from "./types.js";
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/;
 type CliSessionBindingEntry = Pick<SessionEntry, "cliSessionBindings" | "cliSessionIds">;
 
+export function readCliTranscriptRunMetadata(message: object) {
+  return asOptionalRecord(asOptionalRecord(message)?.["__openclaw"]);
+}
+
+/** A resume cursor covers the turn and its confirmed steers; a fork selects only the steers. */
+export function matchCliTranscriptRun(
+  message: object,
+  runId: string | undefined,
+): "turn" | "steer" | undefined {
+  if (runId === undefined) {
+    return undefined;
+  }
+  const metadata = readCliTranscriptRunMetadata(message);
+  if (metadata?.steerTargetRunId === runId) {
+    return "steer";
+  }
+  return metadata?.runId === runId ? "turn" : undefined;
+}
+
 export function normalizeCliTranscriptCursor(value: CliSessionBinding["transcriptCursor"]) {
   const localSessionId = normalizeOptionalString(value?.localSessionId);
   const runId = normalizeOptionalString(value?.runId);
@@ -49,7 +68,7 @@ export function resolveCliTranscriptResumeStart(params: {
         return false;
       }
       // A delivered reply keeps OpenClaw as its transcript author and Claude as its native origin.
-      const meta = asOptionalRecord(asOptionalRecord(entry.message)?.["__openclaw"]);
+      const meta = readCliTranscriptRunMetadata(entry.message);
       return (
         meta?.importedFrom === "claude-cli" &&
         meta.cliSessionId === binding.sessionId &&
