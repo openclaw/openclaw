@@ -109,7 +109,7 @@ it.each([
     { plugin: telegramPlugin, config: cfg, setRuntime: setTelegramRuntime },
     async (runtime) => {
       const { accountId, chat, topic, messageIds } = row;
-      const senderId = "senderId" in row ? row.senderId : ownerId;
+      const senderId = ("senderId" in row && row.senderId) || ownerId;
       const isGroup = chat.type === "supergroup";
       const authorization = createTelegramHandlerAuthorization({
         accountId,
@@ -124,7 +124,7 @@ it.each([
         resolveGroupPolicy: (chatId) => ({
           allowlistEnabled: true,
           allowed: true,
-          groupConfig: resolveTelegramGroupConfig(chatId).groupConfig,
+          ...(chatId === listedChatId ? { groupConfig: listedConfig } : {}),
         }),
         resolveGroupActivation: () => undefined,
         resolveGroupRequireMention: () => false,

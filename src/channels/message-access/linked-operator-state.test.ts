@@ -14,7 +14,7 @@ import {
 } from "./operator-authority.test-support.js";
 
 const roles = expectDefined(createCommandOwnerTestRoles(), "roles");
-const testRoles = {
+const testRoles: typeof roles = {
   ...roles,
   definitions: {
     ...roles.definitions,
@@ -26,7 +26,7 @@ const testRoles = {
       modelPolicy: { allow: [] },
     },
   },
-} as const;
+};
 
 it.each(["empty", "nomodel"])(
   "refuses a linked sender whose %s role denies every turn instead of running it as unlinked",
