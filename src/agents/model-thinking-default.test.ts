@@ -153,7 +153,7 @@ describe("Gemini 3.5 Flash profile default", () => {
     {
       name: "Medium unavailable on the wire row",
       row: { thinkingLevelMap: { medium: null } },
-      reply: "low",
+      reply: "adaptive",
       standalone: "medium",
     },
     {
