@@ -155,6 +155,71 @@ struct ChatViewModelOlderHistoryTests {
         var texts: [[String]] = []
     }
 
+    @MainActor
+    private final class PublishGate {
+        var open = false
+        var checks = 0
+    }
+
+    @Test @MainActor
+    func `older page waits for the reader's scroll to stop before it is published`() async {
+        let (_, model) = self.fixture(
+            newest: [historyPage([historyRow("two", id: "m2", seq: 2)], olderCursor: "page-1")],
+            older: ["page-1": historyPage([historyRow("one", id: "m1", seq: 1)], hasMore: false)])
+        defer { model.detachTransport() }
+        #expect(await model.refreshHistoryAfterRun().applied)
+        let gate = PublishGate()
+        model.olderHistoryCanPublish = {
+            gate.checks += 1
+            return gate.open
+        }
+        let observed = ObservedTranscripts()
+        model.olderHistoryWillPrepend = { observed.texts.append(Self.texts(model)) }
+        let load = Task { await model.loadOlderHistory() }
+        while gate.checks < 2 {
+            await Task.yield()
+        }
+
+        // Fetched and decoded, but the reader still scrolls: nothing is published yet.
+        #expect(observed.texts.isEmpty)
+        #expect(Self.texts(model) == ["two"])
+        #expect(model.isLoadingOlderHistory)
+
+        gate.open = true
+        #expect(await load.value)
+        #expect(observed.texts == [["two"]])
+        #expect(Self.texts(model) == ["one", "two"])
+        #expect(!model.isLoadingOlderHistory)
+    }
+
+    @Test @MainActor
+    func `session switch while an older page waits to publish drops it`() async {
+        let (_, model) = self.fixture(
+            newest: [historyPage([historyRow("two", id: "m2", seq: 2)], olderCursor: "page-1")],
+            older: ["page-1": historyPage([historyRow("one", id: "m1", seq: 1)], hasMore: false)])
+        defer { model.detachTransport() }
+        #expect(await model.refreshHistoryAfterRun().applied)
+        let gate = PublishGate()
+        model.olderHistoryCanPublish = {
+            gate.checks += 1
+            return gate.open
+        }
+        let observed = ObservedTranscripts()
+        model.olderHistoryWillPrepend = { observed.texts.append(Self.texts(model)) }
+        let load = Task { await model.loadOlderHistory() }
+        while gate.checks < 2 {
+            await Task.yield()
+        }
+
+        model.switchSession(to: "other")
+        gate.open = true
+
+        #expect(await !(load.value))
+        #expect(observed.texts.isEmpty)
+        #expect(!Self.texts(model).contains("one"))
+        #expect(model.historyOlderCursor == nil)
+    }
+
     @Test @MainActor
     func `newest page refresh keeps prepended rows and their boundary`() async {
         let (log, model) = self.fixture(

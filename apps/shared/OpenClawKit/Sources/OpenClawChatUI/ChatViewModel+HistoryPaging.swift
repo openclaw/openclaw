@@ -66,8 +66,16 @@ extension OpenClawChatViewModel {
             }
             let older = await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
             guard !Task.isCancelled, self.ownsOlderHistoryBoundary(cursor, session: session) else { return .stopped }
+            // Recheck overlap after each suspension; a refresh can load the same rows.
+            var unique = self.unloadedOlderHistory(older)
+            while !unique.isEmpty, self.olderHistoryCanPublish?() == false {
+                try await Task.sleep(for: .milliseconds(33))
+                guard !Task.isCancelled, self.ownsOlderHistoryBoundary(cursor, session: session)
+                else { return .stopped }
+                unique = self.unloadedOlderHistory(older)
+            }
             self.historyOlderCursor = next
-            let prepended = self.prependOlderHistory(older)
+            let prepended = self.prependOlderHistory(unique)
             await self.confirmOutboxCommandsNow(
                 in: older,
                 cancelledRunIDs: payload.cancelledInputRunIDs.intersection(self.outboxMessageIDsByCommandID.keys))
@@ -86,11 +94,14 @@ extension OpenClawChatViewModel {
 
     /// Prepends rows not already loaded, matched by `__openclaw.id`, else `__openclaw.seq`
     /// (web `lib/chat/history-message-identity.ts:57-127`).
-    private func prependOlderHistory(_ older: [OpenClawChatMessage]) -> Bool {
-        let loaded = Set(self.messages.compactMap(Self.historySourceIdentity(for:)))
-        let unique = older.filter { message in
-            Self.historySourceIdentity(for: message).map { !loaded.contains($0) } ?? true
+    private func unloadedOlderHistory(_ older: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
+        var loaded = Set(self.messages.compactMap(Self.historySourceIdentity(for:)))
+        return older.filter { message in
+            Self.historySourceIdentity(for: message).map { loaded.insert($0).inserted } ?? true
         }
+    }
+
+    private func prependOlderHistory(_ unique: [OpenClawChatMessage]) -> Bool {
         guard !unique.isEmpty else { return false }
         // A local send has no transcript ID until its canonical page arrives. Move that same
         // bubble into transcript order; equal text from another send is not a match.
