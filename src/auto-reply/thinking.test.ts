@@ -96,6 +96,16 @@ it("offers only an exact prepared profile default through the selected owner's l
     level: "medium",
     supported: true,
   });
+  mocks.profile.mockReturnValueOnce({
+    levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+    defaultLevel: "low",
+    requestedDefaultLevel: "ultra",
+  });
+  expect(resolveThinkingSelectionForModel(disabledHigh)).toEqual({
+    requestedLevel: "low",
+    level: "low",
+    supported: true,
+  });
 });
 
 describe("thinking normalization", () => {

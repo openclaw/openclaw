@@ -56,7 +56,7 @@ type RankedThinkingLevelOption = ThinkingLevelOption & {
 type ResolvedThinkingProfile = {
   levels: RankedThinkingLevelOption[];
   defaultLevel?: ThinkLevel | null;
-  requestedDefaultLevel?: ThinkLevel;
+  requestedDefaultLevel?: ProviderThinkingProfile["requestedDefaultLevel"];
 };
 
 function buildCatalogModelKey(provider: string, model: string, legacy = false): string {
@@ -303,7 +303,7 @@ function resolveModelThinkingProfile(params: ThinkingProfileParams): ResolvedThi
       modelProfileDefaultThinkingLevel === undefined
         ? undefined
         : normalizeThinkLevel(providerProfile?.requestedDefaultLevel);
-    return requestedDefaultLevel === undefined
+    return requestedDefaultLevel === undefined || requestedDefaultLevel === "ultra"
       ? normalized
       : { ...normalized, requestedDefaultLevel };
   }
