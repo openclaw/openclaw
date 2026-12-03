@@ -1,6 +1,7 @@
 import { hasSetupAutoEnableRelevantConfig } from "../config/plugin-auto-enable.shared.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { withActivatedPluginIds } from "./activation-context.js";
+import { registryContainsRuntimePluginIds } from "./active-runtime-registry.js";
 import { normalizePluginId } from "./config-state.js";
 import { loadOpenClawPlugins, loadOpenClawPluginsAsync } from "./loader.js";
 import type { PluginLoadOptions } from "./loader.js";
@@ -9,6 +10,7 @@ import { hasExplicitPluginIdScope, normalizePluginIdScope } from "./plugin-scope
 import { withPreparedPluginSetupRead } from "./plugin-setup-module.js";
 import type { PluginRegistry } from "./registry.js";
 import { getActivePluginRegistryWorkspaceDir } from "./runtime.js";
+import { getPluginRuntimeGatewayRequestScope } from "./runtime/gateway-request-scope.js";
 import { getPluginRuntimeGenerationRegistry } from "./runtime/generation-state.js";
 import {
   buildPluginRuntimeLoadOptions,
@@ -181,13 +183,23 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
     params.sandboxed === true
       ? candidatePluginIds
       : undefined;
-  // Gateway turns run in a generation planned from the committed config; it owns the answer.
+  // Gateway turns and requests use the registry planned from the committed config: a turn's
+  // generation, else the Gateway request scope (HTTP tool invoke, MCP, plugin runtime clients)
+  // when it holds every declared candidate. Secrets preparation can see a newer config first.
   const generationRegistry = getPluginRuntimeGenerationRegistry();
+  const requestRegistry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
+  const ownerRegistry =
+    generationRegistry ??
+    (requestRegistry &&
+    candidatePluginIds &&
+    registryContainsRuntimePluginIds(requestRegistry, candidatePluginIds)
+      ? requestRegistry
+      : undefined);
   const current = getCurrentPluginToolInspection(params.config, env, params.workspaceDir);
-  if (generationRegistry && !current) {
-    return deps.mapRegistryProviders({ registry: generationRegistry, onlyPluginIds });
+  if (ownerRegistry && !current) {
+    return deps.mapRegistryProviders({ registry: ownerRegistry, onlyPluginIds });
   }
-  // Hosts without a generation (CLI, Doctor, secrets preparation) load the candidates.
+  // Hosts without a Gateway owner (CLI, Doctor, secrets preparation) load the candidates.
   const loadOptions = buildPluginRuntimeLoadOptions(
     {
       config,
