@@ -194,14 +194,20 @@ it("parses whole-repo check runs and rejects filtered or copy-phase checks", () 
   }
 });
 
-it("reports declared generated outputs that differ from the committed bytes", async () => {
-  const { rootDir, write } = pluginAssetFixture();
+it("requires ignored build outputs as well as fresh committed assets", () => {
+  const { rootDir, write } = pluginAssetFixture({
+    buildOutputs: ["assets/generated-runtime.js", "dist/browser.js"],
+  });
   const generatedPath = "extensions/canvas/assets/generated-runtime.js";
+  const browserPath = "extensions/canvas/dist/browser.js";
+  write(".gitignore", "dist/\n");
   write(generatedPath, "export const generated = 1;\n");
   git(rootDir, "init", "--quiet");
   git(rootDir, "-c", "user.email=t@t", "-c", "user.name=t", "add", ".");
   git(rootDir, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "--quiet", "-m", "init");
 
+  expect(() => assets.listStaleGeneratedPluginAssets({ rootDir })).toThrow(browserPath);
+  write(browserPath, "export {};\n");
   expect(assets.listStaleGeneratedPluginAssets({ rootDir })).toEqual([]);
 
   write(generatedPath, "export const generated = 2;\n");
