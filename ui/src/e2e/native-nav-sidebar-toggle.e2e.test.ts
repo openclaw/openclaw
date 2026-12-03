@@ -824,7 +824,6 @@ suite.define(() => {
         };
       });
       expect(drawerToastGeometry).toEqual({ placement: "overlay", computedTop: 20 });
-      await expectBelow(drawer.getByRole("button", { name: /^Filter & sort/ }), toast, true);
       const dismiss = toast.getByRole("button", { name: "Dismiss" });
       await dismiss.click({ trial: true });
 

@@ -12,7 +12,7 @@ import {
   isPluginCandidateInstallOwnerAmbiguous,
   resolvePluginCandidateInstallOwner,
 } from "./candidate-install-owner.js";
-import { normalizePluginsConfigWithResolver } from "./config-policy.js";
+import { configuredPackEntryId, normalizePluginsConfigWithResolver } from "./config-policy.js";
 import { isBundledPluginInsideDevSourceRoot } from "./dev-source-root.js";
 import {
   discoverOpenClawPlugins,
@@ -250,7 +250,12 @@ export function buildPluginManifestRegistry(
       .map((loadPath) => path.resolve(loadPath)),
   );
 
-  for (const candidate of candidates) {
+  for (const discoveredCandidate of candidates) {
+    const selectedId = configuredPackEntryId(discoveredCandidate, normalized);
+    const candidate =
+      selectedId && selectedId !== discoveredCandidate.effectivePluginId
+        ? { ...discoveredCandidate, idHint: selectedId, effectivePluginId: selectedId }
+        : discoveredCandidate;
     const rejectHardlinks = shouldRejectHardlinkedPluginFiles({
       origin: candidate.origin,
       rootDir: candidate.rootDir,

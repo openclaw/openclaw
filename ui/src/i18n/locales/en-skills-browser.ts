@@ -35,6 +35,7 @@ const catalog = {
     brokenLinks: "Broken links",
     brokenLinksCount: "{count} with broken links",
     brokenLinksNotice: "Some links in this skill point to files that don't exist.",
+    missingLinkNotice: "Line {line} links to a missing file: {target}",
     fixInChat: "Fix in chat",
     fixLinksRequest:
       "Fix the broken links in my {name} skill ({path}). Point each link to a file that exists, or remove it.",

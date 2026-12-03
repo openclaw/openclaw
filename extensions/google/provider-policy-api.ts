@@ -50,7 +50,7 @@ export function resolveModelRoutes(
       requestTransportOverrides: context.requestTransportOverrides ?? "none",
     }) satisfies ProviderModelRouteCandidate;
   // The plan is served only by Interactions; an API key keeps an authored API (for example
-  // GenerateContent for cachedContent, #189395).
+  // GenerateContent for cachedContent).
   const plan = route("subscription");
   const apiKey = route(
     "api-key",

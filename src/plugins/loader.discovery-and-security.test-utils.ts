@@ -998,7 +998,7 @@ describe("loadOpenClawPlugins", () => {
   });
 
   it("stays quiet when plugins.allow matches only bundled plugin ids, even while workspace/global plugins are present", () => {
-    // Regression for Codex P2 feedback on #68389: the mismatch warning should be computed
+    // The mismatch warning should be computed
     // against the full discovered plugin set (bundled + workspace + global), not only the
     // workspace/global subset that the warning talks about. An allowlist that intentionally
     // trusts bundled ids like ["telegram"] is valid and must not trip the mismatch path just

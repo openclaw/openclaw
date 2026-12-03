@@ -538,7 +538,7 @@ describe("runMemoryFlushIfNeeded", () => {
 
   it.each([
     { failure: "error payload", outcome: "failed", initialFailures: 0 },
-    // #80755: caller cancellation must not consume a flush attempt.
+    // Caller cancellation must not consume a flush attempt.
     { failure: "user abort", outcome: "failed", initialFailures: 0 },
     { failure: "exhaustion", outcome: "exhausted", initialFailures: TEST_MAX_FLUSH_FAILURES - 1 },
   ] as const)(

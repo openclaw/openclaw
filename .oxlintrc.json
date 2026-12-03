@@ -521,7 +521,7 @@
     {
       "files": ["src/agents/agent-command.live-model-switch.test.ts"],
       "rules": {
-        // expectations updated for equal-primary saved selections keeping configured fallbacks; #185496
+        // Equal-primary saved selections keep configured fallbacks.
         "max-lines": ["error", { "max": 3736, "skipBlankLines": true, "skipComments": true }]
       }
     },
@@ -534,7 +534,7 @@
     {
       "files": ["src/cli/gateway-cli/run-loop.ts"],
       "rules": {
-        // #204868: inherited 1235 lines plus three for the stop-budget join and required import.
+        // Inherited 1235 lines plus three for the stop-budget join and required import.
         // The cohesive persistence/custody release block already moved to run-loop-cleanup.ts.
         "max-lines": ["error", { "max": 1238, "skipBlankLines": true, "skipComments": true }]
       }

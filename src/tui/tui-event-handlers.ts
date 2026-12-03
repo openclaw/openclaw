@@ -316,7 +316,7 @@ export function createEventHandlers(context: EventHandlerContext) {
         projectTuiSessionFinal(state, evt, finalText, hasStreamedText);
       }
       // Skip history reload for displayable output: loadHistory() rebuilds from
-      // server data that may not contain the final yet, making it vanish (#87922).
+      // server data that may not contain the final yet, making it vanish.
       maybeRefreshHistoryForRun(evt.runId, {
         hasDisplayableFinal: !suppressEmptyExternalPlaceholder,
         wasPendingChatRun: isPendingChatRun,

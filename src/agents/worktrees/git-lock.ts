@@ -126,7 +126,7 @@ export async function lockWorktreeForProcess(
   }
   // Reclaim dead-pid residue, as remove()/release() do. Concurrent reclaimers can
   // both win this observe-then-unlock race; fixing it requires a guard shared by
-  // all three paths (openclaw#114129).
+  // all three paths.
   if (state.kind !== "dead") {
     throw commandError("git worktree lock", result);
   }
