@@ -808,8 +808,11 @@ const insideRun = (runId: string, run: () => Promise<unknown>) =>
   withExecRequestTurn({ identity: { runId, ...parentIdentity } }, run);
 const adminClient = () => sharingPolicyClient({ scopes: ["operator.admin"] });
 
-it("exact chat.abort stops a run with no RPC chat source through one controller capture", async () => {
-  const runId = "resumed-run";
+it.each([
+  ["restart-resumed", "resumed-run"],
+  ["cron conversation target", "cron:nightly-digest:run-1"],
+  ["goal continuation", "goal-continuation-run"],
+])("exact chat.abort stops a %s run with one controller capture", async (_kind, runId) => {
   const target = await seedEmbeddedSession(runId);
   const context = createDirectChatContext({ getRuntimeConfig });
   const abort = vi.fn(() => clearActiveEmbeddedRun(parentId, handle, parentKey));
