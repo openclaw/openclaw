@@ -6,7 +6,7 @@ import OpenClawProtocol
 
 struct ChatSessionRosterSnapshot: Sendable {
     private static let maximumPageCount = 50
-    private static let maximumSessionCount = 10000
+    fileprivate static let maximumSessionCount = 10000
 
     let sessions: [OpenClawChatSessionEntry]
     let isCached: Bool
@@ -99,6 +99,40 @@ struct ChatSessionRosterSnapshot: Sendable {
 }
 
 extension NodeAppModel {
+    fileprivate func loadChatSessionRosterPage(
+        route: GatewayNodeSessionRoute,
+        agentID: String?,
+        limit: Int,
+        offset: Int = 0,
+        search: String? = nil,
+        archived: Bool = false) async throws -> OpenClawChatSessionsListResponse
+    {
+        let base = OpenClawChatGatewayRequests.sessionsList(
+            limit: limit,
+            search: search,
+            archived: archived,
+            agentID: agentID,
+            offset: offset)
+        // ui/src/lib/sessions/session-list-query.ts:54: lists ask for titles derived from the first message.
+        var params = base.params
+        params["includeDerivedTitles"] = AnyCodable(true)
+        let request = OpenClawChatGatewayRequest(
+            method: base.method, params: params, timeoutMs: base.timeoutMs)
+        let data = try await self.operatorSession.request(request, ifCurrentRoute: route)
+        let response: Result<OpenClawChatSessionsListResponse, Error>
+        do {
+            response = try await .success(GatewayPayloadDecoding.decode(
+                OpenClawChatSessionsListResponse.self, from: data))
+        } catch {
+            response = .failure(error)
+        }
+        // Decoding suspends this owner; a retired page or error cannot publish a partial roster.
+        guard await self.operatorSession.currentRoute() == route else {
+            throw CancellationError()
+        }
+        return try response.get()
+    }
+
     func loadChatSessionRoster(
         limit: Int,
         archived: Bool = false,
@@ -133,30 +167,8 @@ extension NodeAppModel {
                 // Every page belongs to one physical authenticated Gateway route;
                 // reconnects and gateway switches must never splice two rosters.
                 snapshot = try await ChatSessionRosterSnapshot.collect { offset in
-                    let base = OpenClawChatGatewayRequests.sessionsList(
-                        limit: limit,
-                        search: nil,
-                        archived: archived,
-                        agentID: sourceAgentID,
-                        offset: offset)
-                    // ui/src/lib/sessions/session-list-query.ts:54: lists ask for titles derived from the first message.
-                    var params = base.params
-                    params["includeDerivedTitles"] = AnyCodable(true)
-                    let request = OpenClawChatGatewayRequest(
-                        method: base.method, params: params, timeoutMs: base.timeoutMs)
-                    let data = try await self.operatorSession.request(request, ifCurrentRoute: route)
-                    let response: Result<OpenClawChatSessionsListResponse, Error>
-                    do {
-                        response = try await .success(GatewayPayloadDecoding.decode(
-                            OpenClawChatSessionsListResponse.self, from: data))
-                    } catch {
-                        response = .failure(error)
-                    }
-                    // Decoding suspends this owner; a retired page or error cannot publish a partial roster.
-                    guard await self.operatorSession.currentRoute(ifGatewayID: sourceGatewayID) == route else {
-                        throw CancellationError()
-                    }
-                    return try response.get()
+                    try await self.loadChatSessionRosterPage(
+                        route: route, agentID: sourceAgentID, limit: limit, offset: offset, archived: archived)
                 }
                 guard GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, sourceGatewayID),
                       self.chatDeliveryAgentId == sourceAgentID
@@ -201,8 +213,13 @@ final class RootSidebarModel {
         didSet {
             self.resolvedSessionKeys = [:]
             self.updateSnoozeWakeDeadline()
+            // The share sheet offers this roster's conversations; the app coalesces the writes.
+            self.shareDestinationsOwner?.scheduleShareDestinationsPublish(self.sessions)
         }
     }
+
+    /// The app model that publishes this roster to the share sheet.
+    @ObservationIgnored private weak var shareDestinationsOwner: NodeAppModel?
 
     /// The drawer asks for the selected and main keys once per row, and each answer scans the roster.
     @ObservationIgnored private var resolvedSessionKeys: [[String?]: String] = [:]
@@ -310,7 +327,8 @@ final class RootSidebarModel {
             // Empty headers are move targets while browsing, not search results.
             includeEmptyGroups: !isSearching,
             query: query,
-            sessionRoutingContract: sessionRoutingContract)
+            sessionRoutingContract: sessionRoutingContract,
+            placesFamilies: true)
     }
 
     func setSnoozeWakeUpdatesActive(_ active: Bool) {
@@ -436,18 +454,17 @@ final class RootSidebarModel {
                 appModel.chatViewModelIdentityID == sessionIdentity && appModel.sidebarOwner == owner
         }
         let retainingRows = self.liveDrawerOwner != nil && self.liveDrawerOwner == owner
+        let previousPins = appModel.personalSidebarPins
         async let pins = readPins(appModel)
         async let cronJobs = self.loadCronJobs(appModel: appModel)
         let loadedRoster = await self.loadRoster(appModel: appModel)
         // First display needs the pin order; a retained drawer can settle as soon as the roster answers.
         let startupPins = retainingRows ? nil : await pins
         guard isCurrentDrawer() else { return }
-        var acceptsPins = false
         if rosterGeneration == self.rosterGeneration {
             switch loadedRoster {
             case let .success(loadedRoster):
-                acceptsPins = self.applyLoadedRoster(loadedRoster, appModel: appModel, pinsPrepared: true)
-                if acceptsPins, let startupPins { appModel.personalSidebarPins = startupPins }
+                _ = self.applyLoadedRoster(loadedRoster, appModel: appModel, pinsPrepared: true)
             case let .failure(message):
                 self.sessionErrorText = self.pendingRosterOwner(appModel: appModel) == nil ? message : nil
             case .cancelled:
@@ -460,14 +477,18 @@ final class RootSidebarModel {
 
         let loadedPins = retainingRows ? await pins : startupPins
         guard isCurrentDrawer() else { return }
-        if retainingRows && acceptsPins || rosterGeneration != self.rosterGeneration, let loadedPins {
-            appModel.personalSidebarPins = loadedPins
-        }
         self.loadedDrawerPinsAuthority = authority
-        if acceptsPins, let owner, let loadedPins, rosterGeneration == self.rosterGeneration,
-           case let .success(roster) = loadedRoster, !roster.isCached, roster.isComplete
-        {
-            await appModel.storeConfirmedSidebar(roster.sessions, pins: loadedPins, owner: owner)
+        if let loadedPins {
+            // A pin change made while the roster was loading takes precedence over the earlier read.
+            let pins = appModel.personalSidebarPins == previousPins ? loadedPins : appModel.personalSidebarPins
+            if let owner, rosterGeneration == self.rosterGeneration,
+               case let .success(roster) = loadedRoster, !roster.isCached, roster.isComplete
+            {
+                appModel.personalSidebarPins = pins
+                await appModel.storeConfirmedSidebar(roster.sessions, pins: pins, owner: owner)
+            } else {
+                await appModel.applyConfirmedSidebarPins(pins, owner: owner)
+            }
         }
 
         let loadedCronJobs = await cronJobs
@@ -478,6 +499,7 @@ final class RootSidebarModel {
     }
 
     func refreshSessions(appModel: NodeAppModel) async {
+        self.shareDestinationsOwner = appModel
         await appModel.sessionGroups.refresh(appModel: appModel)
         let authority = appModel.operatorAuthorityGeneration
         let owner = appModel.sidebarOwner
@@ -537,7 +559,7 @@ final class RootSidebarModel {
         return true
     }
 
-    func pinnedRows(for owner: IOSSidebarOwner, missing keys: Set<String>) -> [OpenClawChatSessionEntry] {
+    func pinnedRows(for owner: IOSSidebarOwner, matching keys: Set<String>) -> [OpenClawChatSessionEntry] {
         guard self.liveDrawerOwner == owner, !keys.isEmpty else { return [] }
         return self.sessions.filter { keys.contains($0.key) }
     }
@@ -565,6 +587,7 @@ final class RootSidebarModel {
     }
 
     func observeSessionEvents(appModel: NodeAppModel) async {
+        self.shareDestinationsOwner = appModel
         var subscription: GatewayServerEventSubscription?
         defer {
             subscription?.cancel()
@@ -707,7 +730,9 @@ final class RootSidebarModel {
                 }
             } else {
                 if let key = change.sessionKey { self.sessionChangesDuringLoad[key] = nil }
-                self.scheduleSessionRefresh(appModel: appModel)
+                if await !self.reconcileMissingRow(change, appModel: appModel) {
+                    self.scheduleSessionRefresh(appModel: appModel)
+                }
             }
         case let .sessionObserver(digest):
             self.applyEventRows(ChatSessionSidebarModel.applying(
@@ -721,6 +746,53 @@ final class RootSidebarModel {
             return false
         }
         return false
+    }
+
+    /// A readable event (or sessions.describe result) is not proof of membership in sessions.list.
+    /// Ask the same roster for one match; only accept the exact key, never a partial event or a fuzzy hit.
+    private func reconcileMissingRow(_ change: OpenClawChatSessionsChangedEvent, appModel: NodeAppModel) async -> Bool {
+        switch change.reason {
+        case "create", "new", "message", "send", "patch", "chat.title", "lifecycle", "subagent-status": break
+        default: return false
+        }
+        let authority = appModel.operatorAuthorityGeneration
+        let generation = self.rosterGeneration
+        guard !self.isRefreshing, self.isSessionRosterComplete, self.loadedDrawerRosterAuthority == authority,
+              let owner = self.liveDrawerOwner, owner == appModel.sidebarOwner, appModel.isOperatorGatewayConnected,
+              let row = change.session, row.key == change.sessionKey, row.sessionId != nil, row.kind != nil,
+              !row.isArchived, change.parentSessionKey == nil, change.spawnedBy == nil,
+              OpenClawChatSessionKey.agentID(from: row.key) == owner.agentID,
+              change.agentId == nil || change.agentId == owner.agentID,
+              !self.sessions.contains(where: { $0.key == row.key }),
+              self.sessions.count + self.hiddenRunActivity.count < ChatSessionRosterSnapshot.maximumSessionCount,
+              let gatewayID = appModel.chatTranscriptCacheGatewayID,
+              let route = await appModel.operatorSession.currentRoute(ifGatewayID: gatewayID) else { return false }
+        let page: OpenClawChatSessionsListResponse
+        do {
+            page = try await appModel.loadChatSessionRosterPage(
+                route: route, agentID: owner.agentID, limit: 1, search: row.key)
+        } catch is CancellationError {
+            return true
+        } catch {
+            return false
+        }
+        // A newer full load or connection owns reconciliation now. Do not publish or queue work for the old one.
+        guard !Task.isCancelled, generation == self.rosterGeneration, authority == appModel.operatorAuthorityGeneration,
+              owner == appModel.sidebarOwner else { return true }
+        if page.sessions.isEmpty, page.totalCount == 0, page.hasMore == false { return true }
+        guard let member = page.sessions.first, member.key == row.key, member.sessionId == row.sessionId,
+              member.kind != nil,
+              !member.isArchived, member.agentId == nil || member.agentId == owner.agentID,
+              member.parentSessionKey == nil, member.spawnedBy == nil, member.childSessions?.isEmpty != false,
+              member.category == nil else { return false } // Families and groups can change other rows or headers.
+        guard !self.sessions.contains(where: { $0.key == member.key }) else { return true }
+        self.sessions.append(member)
+        if appModel.personalPinsOwner == owner, self.loadedDrawerPinsAuthority == authority {
+            await appModel.storeConfirmedSidebar(self.sessions, pins: appModel.personalSidebarPins, owner: owner)
+        } else {
+            await appModel.storeCachedChatSessions(self.sessions, gatewayID: gatewayID, agentID: owner.agentID)
+        }
+        return true
     }
 
     private func applyEventRows(_ rows: [OpenClawChatSessionEntry]) {

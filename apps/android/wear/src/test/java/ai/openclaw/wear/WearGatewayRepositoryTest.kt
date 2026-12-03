@@ -616,11 +616,12 @@ class WearGatewayRepositoryTest {
   }
 
   @Test
-  fun canonicalSnapshotDeduplicatesItsIdentityLessObservedFinal() {
+  fun canonicalSnapshotKeepsItsVersionOfAnObservedFinal() {
     val canonical = WearChatMessage(id = "m1", role = "assistant", text = "done", timestamp = 7)
     val observed = WearChatMessage(id = null, role = "assistant", text = "done", timestamp = null)
 
     assertEquals(listOf(canonical), mergeObservedMessageIntoSnapshot(listOf(canonical), observed))
+    assertEquals(listOf(canonical), mergeObservedMessageIntoSnapshot(listOf(canonical), canonical.copy(text = "Earlier text")))
   }
 
   @Test

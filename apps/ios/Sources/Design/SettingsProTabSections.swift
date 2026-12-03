@@ -2,55 +2,6 @@ import OpenClawKit
 import SwiftUI
 
 extension SettingsProTab {
-    var offlineDeviceSection: some View {
-        Section {
-            self.settingsListRow(
-                icon: "iphone",
-                title: "Device Settings",
-                route: .deviceSettings)
-                .accessibilityIdentifier("settings-device-row")
-            self.settingsListRow(
-                icon: "cpu",
-                title: "ESP device setup",
-                route: .espSetup)
-                .accessibilityIdentifier("settings-esp-setup-row")
-            self.settingsListRow(
-                icon: "applewatch",
-                title: "Apple Watch",
-                route: .appleWatch)
-                .accessibilityIdentifier("settings-watch-row")
-            self.settingsListRow(
-                icon: "stethoscope",
-                title: "Diagnostics",
-                route: .diagnostics)
-            self.settingsListRow(
-                icon: "doc.text",
-                title: "Licenses",
-                route: .licenses)
-                .accessibilityIdentifier("settings-licenses-row")
-            self.settingsListRow(
-                icon: "info.circle.fill",
-                title: "About",
-                route: .about)
-        } header: {
-            SettingsSectionTitle("Device")
-        }
-    }
-
-    func settingsListRow(
-        icon: String,
-        title: LocalizedStringKey,
-        route: SettingsRoute) -> some View
-    {
-        NavigationLink(value: route) {
-            Label {
-                Text(title).font(SettingsType.label)
-            } icon: {
-                NativeSettingsRowIcon(systemName: icon)
-            }
-        }
-    }
-
     func destination(for route: SettingsRoute) -> some View {
         Group {
             if route == .deviceSettings {
@@ -60,7 +11,7 @@ extension SettingsProTab {
             } else {
                 List {
                     switch route {
-                    case .deviceSettings, .voiceAndTalk, .permissions, .accessories,
+                    case .deviceSettings, .voiceAndTalk, .liveActivities, .permissions, .accessories,
                          .chatPreferences, .storage, .sidebarPages, .skills, .plugins, .advanced:
                         EmptyView()
                     case .gateway:
@@ -82,6 +33,7 @@ extension SettingsProTab {
                     }
                 }
                 .listStyle(.insetGrouped)
+                .sheet(item: self.$systemReview) { SystemApprovalDetail(prompt: $0) }
             }
         }
         .font(OpenClawType.body)
@@ -321,34 +273,35 @@ extension SettingsProTab {
                     }
                 } else {
                     if pendingApproval.kind == "system-agent" {
-                        ApprovalDashboardReviewButton(prompt: pendingApproval)
-                    }
-                    if pendingApproval.allowsAllowOnce {
-                        Button {
-                            Task { await self.appModel.resolvePendingExecApprovalPrompt(decision: "allow-once") }
-                        } label: {
-                            Text("Allow Once")
-                                .font(SettingsType.label)
+                        SystemApprovalReviewButton(prompt: pendingApproval) { self.systemReview = pendingApproval }
+                    } else {
+                        if pendingApproval.allowsAllowOnce {
+                            Button {
+                                Task { await self.appModel.resolvePendingExecApprovalPrompt(decision: "allow-once") }
+                            } label: {
+                                Text("Allow Once")
+                                    .font(SettingsType.label)
+                            }
+                            .disabled(self.appModel.pendingExecApprovalPromptResolving)
                         }
-                        .disabled(self.appModel.pendingExecApprovalPromptResolving)
-                    }
-                    if pendingApproval.allowsAllowAlways {
-                        Button {
-                            Task { await self.appModel.resolvePendingExecApprovalPrompt(decision: "allow-always") }
-                        } label: {
-                            Text("Allow Always")
-                                .font(SettingsType.label)
+                        if pendingApproval.allowsAllowAlways {
+                            Button {
+                                Task { await self.appModel.resolvePendingExecApprovalPrompt(decision: "allow-always") }
+                            } label: {
+                                Text("Allow Always")
+                                    .font(SettingsType.label)
+                            }
+                            .disabled(self.appModel.pendingExecApprovalPromptResolving)
                         }
-                        .disabled(self.appModel.pendingExecApprovalPromptResolving)
-                    }
-                    if pendingApproval.allowsDeny {
-                        Button(role: .destructive) {
-                            Task { await self.appModel.resolvePendingExecApprovalPrompt(decision: "deny") }
-                        } label: {
-                            Text("Deny")
-                                .font(SettingsType.label)
+                        if pendingApproval.allowsDeny {
+                            Button(role: .destructive) {
+                                Task { await self.appModel.resolvePendingExecApprovalPrompt(decision: "deny") }
+                            } label: {
+                                Text("Deny")
+                                    .font(SettingsType.label)
+                            }
+                            .disabled(self.appModel.pendingExecApprovalPromptResolving)
                         }
-                        .disabled(self.appModel.pendingExecApprovalPromptResolving)
                     }
                     if self.appModel.pendingExecApprovalPromptResolving,
                        self.appModel.pendingExecApprovalPromptCanDismiss

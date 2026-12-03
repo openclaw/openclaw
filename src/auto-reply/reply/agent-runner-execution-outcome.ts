@@ -38,13 +38,18 @@ async function recordAgentTurnExecutionOutcome(
   }
   const executionStatus = resolveAgentTurnExecutionStatus(result?.outcome);
   if (
-    executionStatus !== "cancelled" &&
     !(
       result?.outcome.kind === "rejected" &&
       resolveReplyOperationRunState(params.opts)?.replyCompletion?.outcome === "pending"
     )
   ) {
-    params.opts?.onAgentRunTerminalOutcome?.(executionStatus === "ok" ? "completed" : "failed");
+    params.opts?.onAgentRunTerminalOutcome?.(
+      executionStatus === "ok"
+        ? "completed"
+        : executionStatus === "cancelled"
+          ? "aborted"
+          : "failed",
+    );
   }
   const sourceReplyDeliveryMode =
     params.followupRun.run.sourceReplyDeliveryMode ?? params.opts?.sourceReplyDeliveryMode;

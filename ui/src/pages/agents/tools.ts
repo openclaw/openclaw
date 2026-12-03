@@ -67,7 +67,7 @@ type CatalogRequest = {
   agentId: string;
 };
 
-export function createAgentToolsCatalog(options: ReadOptions) {
+function createAgentToolsCatalog(options: ReadOptions) {
   let target: CatalogRequest | null = null;
   let accepted: CatalogRequest | null = null;
   const [request, setRequest] = createSignal<{
@@ -143,7 +143,7 @@ type EffectiveReadScope = Pick<
   "client" | "connected" | "requestGeneration" | "agentsSelectedId" | "agentsList"
 > & { sessionKey: string };
 
-export function createAgentEffectiveTools(
+function createAgentEffectiveTools(
   options: Omit<ReadOptions, "scope"> & {
     scope: () => EffectiveReadScope;
     isSessionAgent: (agentId: string) => boolean;

@@ -108,6 +108,7 @@ export const GATEWAY_CLIENT_CAPS = {
   RUN_TOOL_BINDINGS: "run-tool-bindings",
   ROSTER_MESSAGE_BODIES_OPTIONAL: "roster-message-bodies-optional",
   SESSION_SCOPED_EVENTS: "session-scoped-events",
+  SESSION_SCOPED_STREAM_DELTAS: "session-scoped-stream-deltas",
   PERSONAL_SESSION_PINS: "personal-session-pins",
   SESSION_SEARCH_MATCH_LINES: "session-search-match-lines",
   SESSION_ROW_DELTAS: "session-row-deltas",

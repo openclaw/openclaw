@@ -40,6 +40,7 @@ import {
   TOOL_DESCRIBE_RAW_TOOL_NAME,
   TOOL_SCHEMA_DIRECTORY_CONTROL_TOOL_NAMES,
   TOOL_SEARCH_RAW_TOOL_NAME,
+  type ToolSearchConfig,
   type ToolSearchMode,
 } from "./tool-search-protocol.js";
 import {
@@ -234,12 +235,13 @@ function shouldExposeControlTool(name: string, mode: ToolSearchMode): boolean {
 export function applyToolSearchCatalog(params: {
   tools: AnyAgentTool[];
   config?: OpenClawConfig;
+  toolSearchConfig?: ToolSearchConfig;
   catalogRef?: ToolSearchCatalogRef;
   toolHookContext?: HookContext;
   shouldCatalogTool?: (tool: AnyAgentTool) => boolean;
   directToolNames?: Iterable<string>;
 }) {
-  const config = resolveToolSearchConfig(params.config);
+  const config = params.toolSearchConfig ?? resolveToolSearchConfig(params.config);
   const directToolNames = new Set(normalizeStringEntries(Array.from(params.directToolNames ?? [])));
   // Configured selectors already choose which MCP tools are deferred. Without a session pin's
   // choice, every MCP tool stays deferred so the tool list never follows one run's inventory.
@@ -328,7 +330,7 @@ function resolveSearchParameters(searchDefaultLimit: number): AnyAgentTool["para
 }
 
 export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[] {
-  const config = resolveToolSearchConfig(ctx.runtimeConfig ?? ctx.config);
+  const config = ctx.toolSearchConfig ?? resolveToolSearchConfig(ctx.runtimeConfig ?? ctx.config);
   const runtime = new ToolSearchRuntime(ctx, config, { validateInput: true });
   return [
     {

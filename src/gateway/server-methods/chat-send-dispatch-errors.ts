@@ -12,6 +12,7 @@ import { resolveAgentRunErrorLifecycleFields } from "../../agents/run-terminatio
 import { isReplyPayloadStatusNotice, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { COLLABORATIVE_STEERING_DISABLED_TEXT } from "../../auto-reply/reply/dispatch-from-config.payloads.js";
 import { DispatchSessionRefreshRequiredError } from "../../auto-reply/reply/dispatch-session-refresh-error.js";
+import { MessageInjectionAuthorityError } from "../../auto-reply/reply/message-injection-authority.js";
 import { readAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
 import { clearAgentRunContext, getAgentRunContext } from "../../infra/agent-run-registry.js";
@@ -24,6 +25,7 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import { resolveStateContentionPresentation } from "../../sessions/session-run-error-presentation.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { SESSION_REFRESH_GUIDANCE } from "../../shared/run-failure-notice.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import {
   captureChatAbortRegistrationGuard,
@@ -93,7 +95,12 @@ export function resolveChatSendReturnedOutcome(params: {
   // Delivered warnings or source replies cannot replace either authoritative result.
   const runtimeClassification = runtimeOutcome
     ? classifyAgentRunTerminalOutcome(runtimeOutcome)
-    : recordedOutcome && (recordedOutcome === "failed" ? "failure" : "success");
+    : recordedOutcome &&
+      (recordedOutcome === "failed"
+        ? "failure"
+        : recordedOutcome === "aborted"
+          ? "cancellation"
+          : "success");
   const runtimeCancelled = runtimeClassification === "cancellation";
   const runtimeFailed = runtimeClassification === "failure" || runtimeClassification === "timeout";
   const returnedAgentErrorPayloads = deliveredReplies
@@ -164,11 +171,11 @@ function resolveDesktopChatSendErrorNotice(error: unknown): string | undefined {
 }
 
 function formatChatSendError(error: unknown): string {
+  if (error instanceof MessageInjectionAuthorityError) {
+    return error.message;
+  }
   if (error instanceof DispatchSessionRefreshRequiredError) {
-    return (
-      "Your message didn't run because the conversation changed. Refresh the conversation, then send it again." +
-      `\n\n${String(error)}`
-    );
+    return `${SESSION_REFRESH_GUIDANCE}\n\n${String(error)}`;
   }
   const failover = describeFailoverError(error);
   return (

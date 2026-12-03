@@ -21,6 +21,8 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
     timeoutCompactionAttempts: 0,
     toolResultTruncationAttempted: false,
     itemConflictRecoveryAttempted: false,
+    degenerateOutputRetryAttempted: false,
+    rejectedHistoryCompactionAttempted: false,
     observeToolSettlement(settled: boolean | undefined) {
       if (settled !== undefined) {
         settledToolEffects = settledToolEffects !== false && settled;

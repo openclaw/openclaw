@@ -45,6 +45,10 @@ const refusalCauses = {
     why: "Your role on this Gateway does not include this agent.",
     nextStep: "Choose an allowed agent, or ask a Gateway admin to add it to your role.",
   },
+  "sandbox-required": {
+    why: "Your role requires a sandboxed session.",
+    nextStep: "Create a new sandboxed session, then start the task there.",
+  },
   "tool-policy-denies": {
     why: "This session's current tool policy does not allow it.",
     nextStep: "Ask a Gateway admin to change the session's tool policy, or use another session.",

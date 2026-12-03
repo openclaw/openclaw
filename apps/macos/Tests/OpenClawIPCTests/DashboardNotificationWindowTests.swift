@@ -215,7 +215,7 @@ extension DashboardWindowOwnershipTests {
             let reopened = try #require(manager._testController())
             #expect(reopened.window === window)
             #expect(reopened.isWindowOpen)
-            try await self.waitForDashboard(reopened, path: "/chat/main/dashboard/completed")
+            try await self.waitForSessionEntry(reopened, path: "/chat/main/dashboard/completed")
         }
     }
 
@@ -237,7 +237,7 @@ extension DashboardWindowOwnershipTests {
             await gate.release()
             try await click.value
 
-            try await self.waitForDashboard(controller, path: "/chat/main/dashboard/completed")
+            try await self.waitForSessionEntry(controller, path: "/chat/main/dashboard/completed")
             #expect(manager._testAuxiliaryWindows().first?.controller === controller)
         }
     }
@@ -263,7 +263,7 @@ extension DashboardWindowOwnershipTests {
             await gate.release()
             try await click.value
 
-            try await self.waitForDashboard(controller, path: "/chat/main/dashboard/completed")
+            try await self.waitForSessionEntry(controller, path: "/chat/main/dashboard/completed")
         }
     }
 
@@ -402,7 +402,7 @@ extension DashboardWindowOwnershipTests {
                 #expect(manager._testAuxiliaryWindows().isEmpty)
             } else {
                 let completed = try #require(manager._testAuxiliaryWindows().first?.controller)
-                try await self.waitForDashboard(completed, path: "/chat/main/dashboard/completed")
+                try await self.waitForSessionEntry(completed, path: "/chat/main/dashboard/completed")
                 #expect(opened.webView.url?.path == "/")
             }
         }
@@ -469,7 +469,7 @@ extension DashboardWindowOwnershipTests {
             }
             let restored = try #require(window.windowController as? DashboardWindowController)
             #expect(manager._testController() === restored)
-            try await self.waitForDashboard(restored, path: "/chat/main/dashboard/completed")
+            try await self.waitForSessionEntry(restored, path: "/chat/main/dashboard/completed")
         }
     }
 
@@ -509,7 +509,7 @@ extension DashboardWindowOwnershipTests {
             await gate.release()
             try await click.value
 
-            try await self.waitForDashboard(clicked, path: "/chat/main/dashboard/completed")
+            try await self.waitForSessionEntry(clicked, path: "/chat/main/dashboard/completed")
             #expect(main.webView.url?.path == "/")
             #expect(other.webView.url?.path == "/")
         }

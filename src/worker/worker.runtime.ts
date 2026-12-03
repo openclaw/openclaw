@@ -1,7 +1,10 @@
 import { chmod, mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { WorkerHelloOk } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
+import {
+  type WorkerHelloOk,
+  WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE,
+} from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_GATEWAY_TOOLS_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-model-observation.js";
 import { WORKER_TURN_ADMISSION_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
@@ -299,6 +302,9 @@ export async function runWorkerDescriptor(
       throw new Error("Gateway does not support the admitted worker tool surface.");
     }
     const toolSurface = hello.toolSurface;
+    const observeToolAttempts =
+      hello.observeToolAttempts === true &&
+      hello.protocolFeatures.includes(WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE);
     const [{ runWorkerEmbeddedTurn }, { createWorkerInferenceStreamAdapter }] =
       await loadWorkerTurnRuntime();
     const computerContextEpoch: ComputerContextEpoch = { value: 0 };
@@ -350,6 +356,7 @@ export async function runWorkerDescriptor(
         options.assertWorkspaceCurrent?.();
         return runWorkerEmbeddedTurn({
           ...assignment,
+          observeToolAttempts,
           nativeInference,
           cwd: workspaceDir,
           workerContainmentRoot,
@@ -422,7 +429,7 @@ export async function runWorkerDescriptor(
           mcpTools: toolAuthority.mcpTools,
           localMcp: options.localMcp,
           createApprovalTransport: (toolCallId, signal) =>
-            createWorkerExecApprovalTransport(connection, toolCallId, signal),
+            createWorkerExecApprovalTransport(connection, toolCallId, signal, observeToolAttempts),
           signal: abortController.signal,
         });
       };

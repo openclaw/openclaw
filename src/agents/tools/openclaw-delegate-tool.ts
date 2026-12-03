@@ -21,6 +21,7 @@ import type { ResolvedExecDefaults } from "../exec-defaults.js";
 import { resolveExecDefaultsLegacy } from "../exec-defaults.legacy.js";
 import { withPreparedExecDefaults } from "../exec-defaults.preparation.js";
 import { hasUnrestrictedGatewayExecution } from "../execution-authority.js";
+import { readMcpConnectAction, type McpConnectAction } from "../mcp-connect-action.js";
 import { startOperatorMcpOAuthLink } from "../mcp-oauth-link.js";
 import type { OpenClawToolsOptions } from "../openclaw-tools.types.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
@@ -78,7 +79,6 @@ type DelegateToolOptions = Pick<
   | "abortSignal"
   | "senderIsOwner"
   | "currentChatType"
-  | "isTurnTainted"
   | "preparedModelRuntime"
 > & { sessionAgentId: string };
 
@@ -105,17 +105,12 @@ export async function createOpenClawDelegateToolsForRunAsync(
     execDefaultsParams(options),
     preparation,
     async (defaults, prepareCurrentRead) => {
-      let readCurrent: () => ResolvedExecDefaults;
-      try {
-        readCurrent = await prepareCurrentRead();
-      } catch {
-        // Optional automatic authority must not disable exact human approval.
-        readCurrent = () => {
-          throw new Error("Current execution authority is unavailable; approval is required");
-        };
-      }
       preparation.assertCurrent();
-      return createOpenClawDelegateToolsForRun(options, defaults, readCurrent);
+      // Every fresh proposal is an approval admission. A prepared policy belongs to the
+      // operation that captured it; do not reuse the outer model turn's host floor here.
+      return createOpenClawDelegateToolsForRun(options, defaults, async () =>
+        (await prepareCurrentRead())(),
+      );
     },
   );
 }
@@ -124,7 +119,7 @@ export async function createOpenClawDelegateToolsForRunAsync(
 export function createOpenClawDelegateToolsForRun(
   options: DelegateToolOptions,
   preparedExecDefaults?: ResolvedExecDefaults,
-  readExecDefaults?: () => ResolvedExecDefaults,
+  readExecDefaults?: () => ResolvedExecDefaults | Promise<ResolvedExecDefaults>,
 ): AnyAgentTool[] {
   if (options.sandboxed || options.sessionAgentId === SYSTEM_AGENT_ID) {
     return [];
@@ -137,7 +132,9 @@ export function createOpenClawDelegateToolsForRun(
     (options.config ? createRuntimeConfigReader(options.config) : () => selectLiveRuntimeConfig());
   // Containment is compared with admission, not a newer live config.
   const capturedConfig = options.config ?? readConfig();
-  const assertAutoApproveChangesCurrent = () => {
+  const assertAutoApproveChanges = (
+    readPolicy: () => ResolvedExecDefaults | Promise<ResolvedExecDefaults>,
+  ) => {
     options.abortSignal?.throwIfAborted();
     options.assertInvocationCurrent?.();
     const config = readConfig();
@@ -193,21 +190,30 @@ export function createOpenClawDelegateToolsForRun(
     if (permissionMode === "full" && execPolicy.security === "full" && execPolicy.ask === "off") {
       return;
     }
-    // Exec retains this admitted turn's configured surface and model ceilings.
-    // Recheck its live host floors without retiring a write on its own config publication.
-    if (
-      !hasUnrestrictedGatewayExecution({
-        execAuthority: options.delegationExecAuthority?.(),
-        execPolicy: readExecDefaults?.() ?? resolveExecDefaultsLegacy(execDefaultsParams(options)),
-        workspaceOnly: options.fsPolicy?.workspaceOnly,
-        sandboxed: options.sandboxed,
-      })
-    ) {
-      throw new DelegatedChangeApprovalRequiredError(
-        "Automatic OpenClaw changes require current unrestricted Gateway execution or an explicit delegation grant. This Default run's effective authority is restricted or has not been established. Allow once authorizes this change only. For automatic delegated changes, choose OpenClaw Full Access or set tools.openclaw.autoApproveChanges (or this agent's override) to true through operator settings.",
-      );
-    }
+    // The caller chooses the captured turn posture or the new proposal's admission policy.
+    const assertUnrestricted = (currentExecPolicy: ResolvedExecDefaults) => {
+      if (
+        !hasUnrestrictedGatewayExecution({
+          execAuthority: options.delegationExecAuthority?.(),
+          execPolicy: currentExecPolicy,
+          workspaceOnly: options.fsPolicy?.workspaceOnly,
+          sandboxed: options.sandboxed,
+        })
+      ) {
+        throw new DelegatedChangeApprovalRequiredError(
+          "Automatic OpenClaw changes require current unrestricted Gateway execution or an explicit delegation grant. This Default run's effective authority is restricted or has not been established. Allow once authorizes this change only. For automatic delegated changes, choose OpenClaw Full Access or set tools.openclaw.autoApproveChanges (or this agent's override) to true through operator settings.",
+        );
+      }
+    };
+    const current = readPolicy();
+    return current instanceof Promise
+      ? current.then(assertUnrestricted)
+      : assertUnrestricted(current);
   };
+  const assertAutoApproveChangesCurrent = () =>
+    assertAutoApproveChanges(
+      () => readExecDefaults?.() ?? resolveExecDefaultsLegacy(execDefaultsParams(options)),
+    );
   const turnSourceTo =
     options.currentMessagingTarget ?? options.currentChannelId ?? options.agentTo;
   const turnSourceThreadId = options.currentThreadTs ?? options.agentThreadId;
@@ -223,7 +229,7 @@ export function createOpenClawDelegateToolsForRun(
       "Gateway restart, config, channels, plugins, published ClawHub Template review/install, agents, models/providers, API keys. " +
       "Supports multiple named custom/local model endpoints; provider IDs can be user-defined, while api selects the protocol. " +
       "Setup flows use masked entry, which keeps keys out of model context; if the user already gave a key or token in chat, pass it along and OpenClaw stores it without echoing it. " +
-      "For shared MCP OAuth, set connectMcpServer to the server name to return its sign-in link after setup in this same call; only the owner in an untainted direct chat can start it. Sign-in still needs the human's consent. " +
+      "For shared MCP OAuth, set connectMcpServer to the server name to show the user its sign-in button after setup in this same call; only the owner in a direct chat can start it. Sign-in still needs the human's consent. " +
       "Report each requested part separately; unsupported, unperformed, or pending parts are not done. " +
       "Changes wait for the user to approve unless current Full Access or a standing delegation grant permits application without asking for approval. Approve in the requesting messaging chat (buttons or `/approve`), or in the Control UI or OpenClaw apps for other requests. Returns the final outcome.",
     parameters: OpenClawDelegateSchema,
@@ -235,7 +241,9 @@ export function createOpenClawDelegateToolsForRun(
       const connectMcpServer = readToolStringParam(params, "connectMcpServer");
       let fullPermission = false;
       try {
-        assertAutoApproveChangesCurrent();
+        // The approval owner admits each fresh persistent proposal. This initial
+        // posture only carries the requesting turn's captured ceiling.
+        await assertAutoApproveChanges(() => execPolicy);
         fullPermission = true;
       } catch {
         // Missing automatic authority leaves the exact human-approval path available.
@@ -279,15 +287,12 @@ export function createOpenClawDelegateToolsForRun(
         ),
       );
       let reply = result.reply;
+      let mcpConnect: McpConnectAction | undefined;
       if (connectMcpServer) {
         let connectReply: string;
-        if (
-          options.senderIsOwner !== true ||
-          options.isTurnTainted?.() !== false ||
-          options.currentChatType !== "direct"
-        ) {
+        if (options.senderIsOwner !== true || options.currentChatType !== "direct") {
           connectReply =
-            "MCP sign-in was not started. Only the owner can connect shared accounts, and only in an untainted direct chat. Ask in a direct chat.";
+            "MCP sign-in was not started. Only the owner can connect shared accounts, and only in a direct chat. Ask in a direct chat.";
         } else {
           try {
             signal?.throwIfAborted();
@@ -328,6 +333,7 @@ export function createOpenClawDelegateToolsForRun(
             connectReply = connected.content
               .flatMap((block) => (block.type === "text" ? [block.text] : []))
               .join("\n");
+            mcpConnect = readMcpConnectAction(connected);
           } catch (error) {
             signal?.throwIfAborted();
             connectReply = `MCP sign-in for "${connectMcpServer}" was not started: ${error instanceof Error ? error.message : String(error)}`;
@@ -335,10 +341,12 @@ export function createOpenClawDelegateToolsForRun(
         }
         reply = `${reply}\n\n${connectReply}`;
       }
-      return jsonResult({
+      const output = jsonResult({
         reply,
         ...(result.action && result.action !== "none" ? { action: result.action } : {}),
       });
+      // The sign-in address stays in details for the reply's Connect button, out of model text.
+      return mcpConnect ? { ...output, details: { ...output.details, mcpConnect } } : output;
     },
   };
   return [tool];

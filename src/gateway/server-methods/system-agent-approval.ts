@@ -322,7 +322,10 @@ export async function prepareDelegatedSystemAgentApproval(params: {
       );
       if (!approvalReason && signedFullPermission && assertAutomaticChangePolicyCurrent) {
         try {
-          assertAutomaticChangePolicyCurrent();
+          // The admitted in-process caller carries this closure on its run identity;
+          // a signed wire Full Access grant redeems the host-owned closure attached
+          // during verification. Await either so a stale policy denies automatic use.
+          await assertAutomaticChangePolicyCurrent();
           automatic = true;
         } catch (error) {
           if (error instanceof DelegatedChangeApprovalRequiredError) {

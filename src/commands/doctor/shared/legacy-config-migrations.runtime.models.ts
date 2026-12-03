@@ -70,7 +70,7 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_MODELS: LegacyConfigMigrationSpec[
         return;
       }
       const migrated = materializeUtilityModelSeparation(raw, context?.authoredRaw ?? raw);
-      // Marker-only conversion is stamped by the config writer, not an unrelated Doctor repair.
+      // A marker-only conversion must not change routing during an unrelated Doctor repair.
       if (migrated.changes.length === 0) {
         return;
       }

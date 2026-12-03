@@ -576,7 +576,7 @@ describe("session transcript reader facade", () => {
     ).resolves.toMatchObject({ messages: [{ content: "retained archive" }] });
   });
 
-  // #190690 refused both: a ~10x production transcript and its own 2 MiB repeated-byte frame.
+  // Both a ~10x production transcript and a 2 MiB repeated-byte frame exceeded the old limit.
   // History's own per-message payload cap still applies once the archive is readable.
   test.each([
     [
@@ -599,7 +599,7 @@ describe("session transcript reader facade", () => {
       const body = chain(24, "m", content).map((entry) => JSON.stringify(entry));
       const plaintext = `${JSON.stringify({ type: "session", id: sessionId })}\n${body.join("\n")}\n`;
       const stored = zstdCompressSync(Buffer.from(plaintext));
-      // Stored size plus 1 MiB was #190690's refusal threshold.
+      // The old reader refused data larger than the stored size plus 1 MiB.
       expect(Buffer.byteLength(plaintext)).toBeGreaterThan(stored.length + 1024 * 1024);
       fs.writeFileSync(archivePath, stored);
       const damaged = zstdCompressSync(Buffer.from("corrupt suffix"), {

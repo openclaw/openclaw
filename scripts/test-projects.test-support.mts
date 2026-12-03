@@ -1951,10 +1951,11 @@ export function resolveImportSpecifiers(
 
   // A .js runtime sibling must not hide the TypeScript source selected by
   // extension substitution. Combined graphs retain both kinds of consumers.
-  const resolved = [...new Set(candidates.filter((candidate) => fileSet.has(candidate)))];
-  return runtimeOnly || ![".js", ".jsx", ".mjs", ".cjs"].includes(ext)
-    ? resolved.slice(0, 1)
-    : resolved;
+  if (runtimeOnly || ![".js", ".jsx", ".mjs", ".cjs"].includes(ext)) {
+    const first = candidates.find((candidate) => fileSet.has(candidate));
+    return first === undefined ? [] : [first];
+  }
+  return [...new Set(candidates.filter((candidate) => fileSet.has(candidate)))];
 }
 
 // Full-inventory facts reached 16 MiB on main in October 2026; this is not a Git inventory.

@@ -111,7 +111,7 @@ export function readInlineProviderApiKeyUsage(store: AuthProfileStore, provider:
   return { stats, unusableUntil: stats ? resolveProfileUnusableUntil(stats) : null };
 }
 
-// Per-attempt transient failures (#87462, #116464): block only the failing
+// Per-attempt transient failures: block only the failing
 // model so fallback models on the same auth profile can still try. A model that
 // the provider does not serve (model_not_found) says nothing about sibling
 // models, so it stays model-scoped too. Other reasons (auth, billing, format,
@@ -270,7 +270,7 @@ export function getSoonestCooldownExpiry(
 }
 
 /** Returns the next usable deadline only when its account recorded a rate limit for this model. */
-export function getStoredRateLimitResetAt(
+function getStoredRateLimitResetAt(
   store: AuthProfileStore,
   profileIds: string[],
   model: string,
@@ -299,6 +299,71 @@ export function getStoredRateLimitResetAt(
     }
   }
   return undefined;
+}
+
+/** The enforced provider reset for a model, plus which account resets first when known. */
+export function getStoredRateLimitReset(
+  store: AuthProfileStore,
+  profileIds: string[],
+  model: string,
+): { rateLimitResetAt?: number; rateLimitAccounts?: RateLimitAccountResets } {
+  const rateLimitResetAt = getStoredRateLimitResetAt(store, profileIds, model);
+  return rateLimitResetAt === undefined
+    ? {}
+    : {
+        rateLimitResetAt,
+        rateLimitAccounts: resolveRateLimitAccountResets(store, profileIds, model),
+      };
+}
+
+/** One account's provider-stated reset; accounts are numbered in auth profile ID order. */
+type RateLimitAccountReset = { account: number; at: number };
+
+/** Per-account resets when every admitted account is rate-limited for one model. */
+export type RateLimitAccountResets = {
+  earliest: RateLimitAccountReset;
+  latest: RateLimitAccountReset;
+};
+
+/**
+ * Names the account that resets first without changing the enforced model-wide expiry.
+ * Returns facts only when each admitted account has its own provider reset for this model.
+ */
+function resolveRateLimitAccountResets(
+  store: AuthProfileStore,
+  profileIds: readonly string[],
+  model: string,
+): RateLimitAccountResets | undefined {
+  const now = Date.now();
+  const ids = [...new Set(profileIds)];
+  // An unnamed entry is a direct credential, which records no reset.
+  if (ids.length < 2 || ids.some((id) => !id)) {
+    return undefined;
+  }
+  let earliest: RateLimitAccountReset | undefined;
+  let latest: RateLimitAccountReset | undefined;
+  for (const [index, id] of ids.toSorted((a, b) => a.localeCompare(b)).entries()) {
+    const stats = readAuthProfileUsageStats(store, id);
+    const at = stats?.cooldownUntil;
+    if (
+      !stats ||
+      !at ||
+      at <= now ||
+      stats.cooldownReason !== "rate_limit" ||
+      stats.rateLimitReset?.at !== at ||
+      (stats.rateLimitReset.model !== undefined && stats.rateLimitReset.model !== model) ||
+      isCooldownScopedToDifferentModel(stats, model) ||
+      isBlockedWindowActiveForModel(stats, now, model) ||
+      isActiveUnusableWindow(stats.disabledUntil, now)
+    ) {
+      return undefined;
+    }
+    const reset = { account: index + 1, at };
+    earliest = !earliest || at < earliest.at ? reset : earliest;
+    latest = !latest || at > latest.at ? reset : latest;
+  }
+  // Within a minute the model-wide reset already describes every account.
+  return earliest && latest && latest.at - earliest.at >= 60_000 ? { earliest, latest } : undefined;
 }
 
 /** Clear each expired window in memory; the next store write persists it. */

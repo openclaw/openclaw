@@ -238,7 +238,7 @@ child.once("spawn", () => {
         const hosts = new Set([process.pid, getSpawnBroker()?.pid]);
         helpers.push(...group.filter((pid) => !hosts.has(pid)));
       }
-      // OpenClaw's own relay and anchor processes always exit (#150750).
+      // OpenClaw's own relay and anchor processes always exit.
       expect(await waitFor(() => helpers.every((pid) => !isPidAlive(pid)))).toBe(true);
       expect(adopted.filter((pid) => !isPidAlive(pid))).toEqual([]);
       // Adopted survivors are ordinary background sessions of this session.

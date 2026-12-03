@@ -78,7 +78,7 @@ export async function assertSlackSteeringTransportTrace(params: {
     await import("./monitor/events/system-event-test-harness.js");
   const { registerSlackMessageEvents } = await import("./monitor/events/messages.js");
   const ingress = createSlackSystemEventTestHarness({ channelType: "channel" });
-  registerSlackMessageEvents({ ctx: ingress.ctx, handleSlackMessage: async () => {} });
+  registerSlackMessageEvents({ ctx: ingress.ctx, handleSlackMessage: async () => false });
   const handleHumanMessage = ingress.getHandler("message");
   expect(handleHumanMessage).toBeDefined();
   let firstStreamTs: string | undefined;
