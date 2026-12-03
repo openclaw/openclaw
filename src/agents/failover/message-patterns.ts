@@ -1,6 +1,10 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 type ErrorPattern = RegExp | string;
 
+export function isRoleOrderingErrorMessage(raw: string): boolean {
+  return /incorrect role information|roles must alternate/i.test(raw);
+}
+
 const EXECUTION_APPROVAL_FAILURE_MESSAGES = new Set([
   "Codex node execution approval expired before a decision. Retry the action and approve the new request.",
   "Codex node execution was denied. Retry the action and choose Allow once or Allow always to continue.",

@@ -181,11 +181,34 @@ describe("formatAssistantErrorText", () => {
       "Session history or replay state is invalid. Use /new to start a fresh session and try again.";
     expectBothCopies(msg, replayCopy);
   });
-  it("handles JSON-wrapped role errors", () => {
-    const msg = makeAssistantError('{"error":{"message":"400 Incorrect role information"}}');
-    const result = formatAssistantErrorText(msg);
-    expect(result).toContain("Message ordering conflict");
-    expect(result).not.toContain("400");
+  it.each([
+    "400 Incorrect role information",
+    "roles must alternate",
+    '{"error":{"message":"400 Incorrect role information"}}',
+    '{"error":{"message":"roles must alternate"}}',
+  ])("preserves ordering recovery for %s", (raw) => {
+    expectBothCopies(
+      makeAssistantError(raw),
+      "Message ordering conflict - please try again. If this persists, use /new to start a fresh session.",
+    );
+  });
+  it.each([
+    ["400 System role not supported", "System role not supported"],
+    [
+      "400 Only user and assistant roles are supported!",
+      String.raw`Only user and assistant roles are supported\!`,
+    ],
+    ["400 Invalid value for messages[0].role", String.raw`Invalid value for messages\[0\]\.role`],
+    [
+      '400 {"error":{"message":"System role not supported","type":"BadRequestError","code":400}}',
+      "System role not supported",
+    ],
+    [
+      '400\n{"error":{"message":"Unsupported role in provider information"}}',
+      "Unsupported role in provider information",
+    ],
+  ])("preserves non-ordering role rejection details for %s", (raw, detail) => {
+    expectBothCopies(makeAssistantError(raw), `LLM request rejected: ${detail}`);
   });
   it("points unclassified failures to diagnostics", () => {
     expect(

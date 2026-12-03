@@ -35,6 +35,7 @@ import {
 import {
   isPeriodicUsageLimitErrorMessage,
   isProviderCompletedErrorFinishReasonMessage,
+  isRoleOrderingErrorMessage,
   splitFailoverAggregateLegs,
 } from "./message-patterns.js";
 import {
@@ -320,7 +321,7 @@ export function renderSanitizedUserFacingText(
       return copy;
     }
   }
-  if (/incorrect role information|roles must alternate/i.test(trimmed)) {
+  if (isRoleOrderingErrorMessage(trimmed)) {
     return "Message ordering conflict - please try again. If this persists, use /new to start a fresh session.";
   }
   const reason = classifyFailoverReasonCore(trimmed);

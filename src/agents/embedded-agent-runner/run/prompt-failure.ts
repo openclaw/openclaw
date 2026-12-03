@@ -18,6 +18,7 @@ import {
   resolveFailoverStatus,
 } from "../../failover-error.js";
 import { classifyFailoverReason } from "../../failover/classify.js";
+import { isRoleOrderingErrorMessage } from "../../failover/message-patterns.js";
 import { classifyRateLimitWindow, resolveRetryAfterMs } from "../../failover/retry-evidence.js";
 import type { FailoverReason } from "../../failover/signal.js";
 import { resolveSessionSuspensionReason } from "../../session-suspension.js";
@@ -357,7 +358,7 @@ function resolveBlockedPromptResult(
 ): PromptFailureOutcome | undefined {
   let text: string;
   let errorKind: "role_ordering" | "image_size";
-  if (/incorrect role information|roles must alternate/i.test(errorText)) {
+  if (isRoleOrderingErrorMessage(errorText)) {
     text =
       "Message ordering conflict - please try again. " +
       "If this persists, use /new to start a fresh session.";

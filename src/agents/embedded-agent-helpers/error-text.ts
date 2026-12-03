@@ -33,7 +33,10 @@ import {
   isTimeoutErrorMessage,
 } from "../failover/classify.js";
 import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-tables.js";
-import { resolveExecutionApprovalFailureMessage } from "../failover/message-patterns.js";
+import {
+  isRoleOrderingErrorMessage,
+  resolveExecutionApprovalFailureMessage,
+} from "../failover/message-patterns.js";
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
 import {
   AUTH_INVALID_TOKEN_USER_TEXT,
@@ -224,12 +227,8 @@ export function formatAssistantErrorText(
     return "LLM request failed: provider returned an invalid streaming response. Please try again.";
   }
 
-  // Catch role ordering errors - including JSON-wrapped and "400" prefix variants
-  if (
-    /incorrect role information|roles must alternate|400.*role|"message".*role.*information/i.test(
-      raw,
-    )
-  ) {
+  // Match explicit ordering errors, not unsupported roles or other role validation failures.
+  if (isRoleOrderingErrorMessage(raw)) {
     return (
       "Message ordering conflict - please try again. " +
       "If this persists, use /new to start a fresh session."
