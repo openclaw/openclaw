@@ -96,6 +96,11 @@ Classify a failure before changing Git state:
 - P-only admission/verifier/publisher, credential, infrastructure, monitor,
   approval, or selector failure: keep C/Q and recover the smallest failed surface.
   Change independent P only when needed; preserve original producer identities.
+- Stale notes on an already signed regular stable tag: regenerate the notes and
+  contribution record for the exact tagged SHA, land them on main, and pin the
+  publisher to that reviewed tooling commit. Preflight, stable carry, and GitHub
+  rendering use the repaired notes only when the record names the exact signed
+  candidate. Neither the signed tag nor its qualification evidence changes.
 - Uncertain qualification dispatch: reconcile the retained request read-only.
   Explicit resume is allowed only before any Q ref mutation or FRV POST; never
   retry an uncertain mutation or relabel historical requests as candidate-owned.

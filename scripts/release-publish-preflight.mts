@@ -271,6 +271,14 @@ export async function runReleasePublishPreflight(
       }),
     );
   }
+  const notesToolingRoot = fileURLToPath(new URL("../", import.meta.url));
+  const pinnedNotesRoot =
+    toolingSha &&
+    execFileSync("git", ["-C", notesToolingRoot, "rev-parse", "HEAD"], {
+      encoding: "utf8",
+    }).trim() === toolingSha
+      ? notesToolingRoot
+      : undefined;
   if (sourceSha) {
     if (options.publishOpenclawNpm !== false) {
       await check(
@@ -283,6 +291,7 @@ export async function runReleasePublishPreflight(
             repository: options.repo,
             tag: options.tag,
             targetSha: sourceSha,
+            toolingRoot: pinnedNotesRoot,
           }),
       );
     }
@@ -557,7 +566,14 @@ export async function runReleasePublishPreflight(
             if (options.publishOpenclawNpm !== false && options.npmDistTag === "latest") {
               const { checkPublishedStableCarry } =
                 await import("./check-release-stable-carry.mts");
-              checkPublishedStableCarry(manifest, options.tag, sourceSha, `v${version}`);
+              checkPublishedStableCarry(
+                manifest,
+                options.tag,
+                sourceSha,
+                `v${version}`,
+                process.cwd(),
+                pinnedNotesRoot,
+              );
             }
             return validatePublishPreflightNpm(
               {
