@@ -1,7 +1,7 @@
 import type {
   ProviderModelProfileClassesContext,
   ProviderModelProfileExtraParamsContext,
-} from "openclaw/plugin-sdk/provider-model-types";
+} from "openclaw/plugin-sdk/plugin-entry";
 
 const GPT5_PROMPT_CLASS = "openclaw:gpt-5-prompt";
 const OPENAI_GPT5_CLASS = "openclaw:openai-gpt-5";

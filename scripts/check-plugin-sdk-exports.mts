@@ -92,11 +92,11 @@ import type {
   EmbeddingProviderBatchRuntime,
 } from "openclaw/plugin-sdk/embedding-provider-runtime-contract";
 import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
-import type { ProviderPlugin } from "openclaw/plugin-sdk/plugin-entry";
 import type {
+  ProviderPlugin,
   ProviderModelProfileClassesContext,
   ProviderModelProfileExtraParamsContext,
-} from "openclaw/plugin-sdk/provider-model-types";
+} from "openclaw/plugin-sdk/plugin-entry";
 import { identityEntryAuthenticationClassifier, meetsIdentifierAuthentication } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import type {
   ChannelIngressIdentitySubjectInput,
