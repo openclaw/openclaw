@@ -279,6 +279,7 @@ it.each([
   "captured",
   "owner thread",
   "wrong parent peer",
+  "shared owner",
   "matching parent",
   "channel DM topic",
   "own topic",
@@ -290,7 +291,7 @@ it.each([
       const store = { agentId: "main", storePath: cfg.session.store };
       const groupTopic = binding === "channel DM topic";
       const parentKey = groupTopic ? "agent:main:telegram:group:-100123" : "agent:main:main";
-      const thread = binding !== "captured";
+      const thread = binding !== "captured" && binding !== "shared owner";
       const captured = {
         sessionKey: groupTopic
           ? `${parentKey}:direct-topic:99`
@@ -313,7 +314,7 @@ it.each([
         store.storePath,
         captured.sessionKey,
         captured.sessionId,
-        binding === "own topic" ? "12345" : undefined,
+        binding === "own topic" || binding === "shared owner" ? "12345" : undefined,
       );
       await recordSession(store.storePath, "global", "global-session", "12345");
       const registry = captureActivePluginRegistrySnapshot();
@@ -346,8 +347,12 @@ it.each([
           // A channel:last failure alert with primary delivery disabled is an alternate route.
           { channel: "last", inheritSessionThread: false },
         );
-        if (binding === "wrong parent peer") {
-          await expect(sent).rejects.toThrow("does not identify the alert conversation");
+        if (binding === "wrong parent peer" || binding === "shared owner") {
+          await expect(sent).rejects.toThrow(
+            binding === "shared owner"
+              ? "shared agent-main session"
+              : "does not identify the alert conversation",
+          );
           expect(sendText).not.toHaveBeenCalled();
           expect(onDeliverySettled).toHaveBeenCalledWith(
             expect.objectContaining({ status: "not-delivered" }),

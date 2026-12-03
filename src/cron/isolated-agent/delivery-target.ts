@@ -14,7 +14,7 @@ import { isReservedTargetLiteralError } from "../../infra/outbound/target-errors
 import type { ResolvedMessagingTarget } from "../../infra/outbound/target-resolver.js";
 import { tryResolveLoadedOutboundTarget } from "../../infra/outbound/targets-loaded.js";
 import { resolveSessionDeliveryTarget } from "../../infra/outbound/targets-session.js";
-import { normalizeAccountId } from "../../routing/session-key.js";
+import { buildAgentMainSessionKey, normalizeAccountId } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -395,14 +395,19 @@ export async function resolveDeliveryTarget(
     }
   }
 
-  // The shared main bucket is last-writer-wins across conversations (#91613).
-  // Refuse keyless inheritance before durable enqueue, but allow a target
-  // rerouted by allowFrom above or owned by the cron's explicit session.
+  // An isolated job's shared main owner identifies a transcript, not the peer
+  // who created it. The last native recipient in that row can belong to anyone.
+  const boundKey = options?.boundConversationKey;
+  const isolatedSharedMain =
+    jobPayload.sessionTarget === "isolated" &&
+    boundKey &&
+    (boundKey === sessionContext.mainSessionKey ||
+      boundKey === buildAgentMainSessionKey({ agentId }) ||
+      boundKey === "global");
   if (
-    !rawSessionKey &&
+    ((!rawSessionKey && usedSharedMainFallback) || isolatedSharedMain) &&
     mode === "implicit" &&
     !explicitTo &&
-    usedSharedMainFallback &&
     toCandidate != null &&
     toCandidate === resolved.lastTo
   ) {
