@@ -214,7 +214,9 @@ describe("prepared status", () => {
       ...(fixture.session ? { sessionEntry: entry({ thinkingLevel: "low" }) } : {}),
     });
     expect(result.text).toContain(`think ${fixture.expected}`);
-    if (!fixture.marked) expect(result.text).not.toContain("requested high");
+    if (!fixture.marked) {
+      expect(result.text).not.toContain("requested high");
+    }
     expect(prepare).toHaveBeenCalledTimes(
       fixture.explicit || fixture.configured || fixture.session ? 0 : 1,
     );
