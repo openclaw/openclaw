@@ -150,7 +150,10 @@ describe("OpenClaw model profiles", () => {
       { fallbackProfileId: baseProfileId, explicit: { profileId, source: "agent-explicit" } },
     );
     expect(foreign.common?.behavior?.chat?.prompt).toEqual(prompt);
-    expect(foreign.ancestry.map(({ profileId }) => profileId)).toEqual([baseProfileId, profileId]);
+    expect(foreign.ancestry.map(({ profileId: ancestorProfileId }) => ancestorProfileId)).toEqual([
+      baseProfileId,
+      profileId,
+    ]);
     expect(foreign.requiredOwners).toEqual([]);
     expect(foreign.ownerSections).toMatchObject([
       { profileId: baseProfileId, namespace: "openclaw.ai", value: { schemaVersion: 1 } },
@@ -178,10 +181,9 @@ describe("OpenClaw model profiles", () => {
         { runtime: "foreign", task },
         { fallbackProfileId: baseProfileId, explicit: { profileId, source: "agent-explicit" } },
       );
-      expect(resolved.ancestry.map(({ profileId }) => profileId)).toEqual([
-        baseProfileId,
-        profileId,
-      ]);
+      expect(
+        resolved.ancestry.map(({ profileId: ancestorProfileId }) => ancestorProfileId),
+      ).toEqual([baseProfileId, profileId]);
       expect(resolved.common?.behavior).toEqual(behavior);
       expect(resolved.requiredOwners).toEqual([]);
     },
