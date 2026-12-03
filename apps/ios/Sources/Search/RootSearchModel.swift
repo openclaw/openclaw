@@ -72,15 +72,13 @@ enum RootSearchRanking {
     static let archivedLimit = 3
     static let messageLimit = 10
 
-    static func normalized(_ text: String) -> String {
+    private static func normalized(_ text: String) -> String {
         text.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping.lowercased()
     }
 
     /// 3 exact name, 2 prefix, 1 contains, 0 no match.
-    static func rank(_ title: String, query: String) -> Int {
+    private static func rank(_ title: String, normalizedQuery query: String) -> Int {
         let title = self.normalized(title)
-        let query = self.normalized(query)
-        guard !query.isEmpty else { return 0 }
         if title == query { return 3 }
         if title.hasPrefix(query) { return 2 }
         return title.contains(query) ? 1 : 0
@@ -89,8 +87,11 @@ enum RootSearchRanking {
     /// Commands first, then at most ten catalog items; inside a rank, base items keep their
     /// alphabetical lead over catalog items, as the palette's stable sort does.
     static func pages(base: [RootSearchPage], catalog: [RootSearchPage], query: String) -> [RootSearchPage] {
+        let query = self.normalized(query)
+        guard !query.isEmpty else { return [] }
+
         func ranked(_ items: [RootSearchPage]) -> [(page: RootSearchPage, rank: Int)] {
-            items.map { (page: $0, rank: self.rank($0.title, query: query)) }
+            items.map { (page: $0, rank: self.rank($0.title, normalizedQuery: query)) }
                 .filter { $0.rank > 0 }
                 .sorted {
                     if $0.rank != $1.rank { return $0.rank > $1.rank }
@@ -110,8 +111,10 @@ enum RootSearchRanking {
         query: String,
         limit: Int = Self.sessionLimit) -> [OpenClawChatSessionEntry]
     {
-        sessions.compactMap { session -> (session: OpenClawChatSessionEntry, exact: Bool)? in
-            let rank = self.rank(SessionPresentation.title(session), query: query)
+        let query = self.normalized(query)
+        guard !query.isEmpty else { return [] }
+        return sessions.compactMap { session -> (session: OpenClawChatSessionEntry, exact: Bool)? in
+            let rank = self.rank(SessionPresentation.title(session), normalizedQuery: query)
             return rank > 0 ? (session, rank == 3) : nil
         }
         .sorted {

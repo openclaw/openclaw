@@ -132,6 +132,9 @@ export function InstalledSkillPage(props: {
   const canFixInChat = () => {
     const snapshot = gateway?.read().snapshot;
     return (
+      (props.skill.source === "openclaw-workspace" ||
+        props.skill.source === "agents-skills-project") &&
+      !props.skill.clawhub &&
       Boolean(props.view.state.skillsAgentId) &&
       readSessionMethodAccess(snapshot, { method: "sessions.create", sessionScope: true })
         .allowed &&
@@ -146,7 +149,7 @@ export function InstalledSkillPage(props: {
     const location = context.router.getState().location;
     const isCurrent = () =>
       context.router.getState().location === location && props.view.state.skillsAgentId === agentId;
-    const draft = t("skillsPage.fixLinksRequest", {
+    const draft = t("skillsPage.fixMissingFilesRequest", {
       name: props.skill.name,
       path: props.skill.filePath,
     });
@@ -262,7 +265,7 @@ export function InstalledSkillPage(props: {
               !props.skill.disabled && isSkillAvailable(props.skill) && props.skill.missingFiles
             }
           >
-            <SettingsStatus kind="muted" label={t("skillsPage.brokenLinks")} />
+            <SettingsStatus kind="warn" label={t("skillsPage.missingFiles")} />
           </Show>
         </>
       }
@@ -286,7 +289,7 @@ export function InstalledSkillPage(props: {
             }
           >
             <InlineAlert
-              tone="info"
+              tone="warning"
               action={
                 canFixInChat() ? (
                   <button
@@ -300,15 +303,19 @@ export function InstalledSkillPage(props: {
                 ) : undefined
               }
             >
-              <Show
-                when={props.skill.firstMissingFile}
-                fallback={t("skillsPage.brokenLinksNotice")}
-              >
-                {(file) =>
-                  t("skillsPage.missingLinkNotice", {
-                    target: file().target,
-                    line: String(file().line),
-                  })
+              <Show when={props.skill.missingFiles}>
+                {(missing) =>
+                  t(
+                    missing().count > 1
+                      ? "skillsPage.moreMissingFilesNotice"
+                      : "skillsPage.missingFileNotice",
+                    {
+                      file: props.skill.filePath.split(/[\\/]/u).pop() ?? "",
+                      line: String(missing().first.line),
+                      target: missing().first.target,
+                      count: String(missing().count - 1),
+                    },
+                  )
                 }
               </Show>
             </InlineAlert>

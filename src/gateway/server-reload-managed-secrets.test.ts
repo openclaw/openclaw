@@ -260,6 +260,46 @@ async function createReload(
 }
 
 describe("managed reload authored source", () => {
+  it("applies an empty approvals section before acknowledging the write", async () => {
+    const initial = { logging: { level: "info" } } satisfies OpenClawConfig;
+    const config = { ...initial, approvals: {} };
+    activateSecretsRuntimeSnapshotWithSource(await prepare(initial), initial);
+    const handlers = createSecretHandlers(createActivator(), prepare);
+    const { clock, scheduler } = createConfigReloadTestClock();
+    const readSnapshot = vi.fn(async () => makeSnapshot({ config: initial }));
+    const harness = createReloaderHarness(readSnapshot, {
+      scheduler,
+      initialConfig: initial,
+      onNoopConfigCommit: handlers.onHotReload,
+      onEffectiveConfigUnchanged: handlers.onEffectiveConfigUnchanged,
+    });
+    await harness.reloader.ready;
+    const application = createRuntimeConfigWriteApplication();
+    const write = makeWrite(config, "saved");
+    readSnapshot.mockResolvedValue(write.snapshot);
+    harness.emitWrite(attachRuntimeConfigWriteApplication(write, application));
+    await clock.advanceBy(0);
+    expect(getRuntimeConfigSnapshot()?.approvals).toEqual({});
+    await expect(application.result).resolves.toBe("applied");
+    harness.watcher.emit("change");
+    await clock.advanceBy(0);
+    expect(harness.onConfigCandidateCommitted).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ persistedHash: "saved", changedPaths: ["approvals"] }),
+    );
+
+    const mixed = makeWrite({ logging: { level: "debug" } }, "mixed");
+    readSnapshot.mockResolvedValue(mixed.snapshot);
+    harness.emitWrite(mixed);
+    await clock.advanceBy(0);
+    expect(harness.onConfigCandidateCommitted).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        persistedHash: "mixed",
+        changedPaths: expect.arrayContaining(["approvals", "logging.level"]),
+      }),
+    );
+    expect(harness.onHotReload).not.toHaveBeenCalled();
+  });
+
   it("acknowledges a delayed managed write already applied by the watcher with resolved secrets", async () => {
     const initial: OpenClawConfig = { gateway: { reload: {} } };
     const source: OpenClawConfig = {
