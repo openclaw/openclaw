@@ -249,6 +249,8 @@ describe("devices pending rendering", () => {
           pendingRequestId: "node-req-1",
           pendingDeclaredCaps: ["screen"],
           pendingDeclaredCommands: ["screen.snapshot"],
+          permissions: { notifications: true, motion: false },
+          pendingDeclaredPermissions: { notifications: true, motion: true, camera: false },
         },
       ],
       onNodeApprove: (requestId) => approvals.push(requestId),
@@ -260,6 +262,9 @@ describe("devices pending rendering", () => {
     const row = getSettingsRow(section, "clawmac");
     expect(row.textContent).toContain("Screen");
     expect(row.textContent).toContain("screen.snapshot");
+    expect(Array.from(row.querySelectorAll("dd"), (fact) => fact.textContent)).toContain(
+      "Physical activity",
+    );
     findButton(row, "Approve").click();
     findButton(row, "Reject").click();
     expect(approvals).toEqual(["node-req-1"]);

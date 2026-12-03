@@ -154,6 +154,26 @@ function PendingDevice(props: {
 /** Node approvals are the same decision as device requests, so they sit beside them. */
 export function PendingNode(props: { node: NodeListNode; devices: DevicesProps }) {
   const name = () => normalizeOptionalString(props.node.displayName) || props.node.nodeId;
+  const requestedPermissions = createMemo(() => {
+    const added = Object.entries(props.node.pendingDeclaredPermissions ?? {}).filter(
+      ([key, granted]) => granted && props.node.permissions?.[key] !== true,
+    );
+    if (added.length === 0) {
+      return null;
+    }
+    const visible = added
+      .slice(0, 3)
+      .map(([key]) =>
+        Object.hasOwn(registerDevicesEnglish.catalog.devices.permissionNames, key)
+          ? t(`devices.permissionNames.${key}`)
+          : key,
+      );
+    const permissions = formatList(visible);
+    const remaining = added.length - visible.length;
+    return remaining
+      ? t("devices.inventory.morePermissions", { permissions, count: String(remaining) })
+      : permissions;
+  });
   return (
     <PendingRow
       name={name()}
@@ -175,6 +195,11 @@ export function PendingNode(props: { node: NodeListNode; devices: DevicesProps }
         />
       }
     >
+      <Show when={requestedPermissions()}>
+        {(names) => (
+          <DeviceFact label={t("devices.inventory.requestedPermissions")}>{names()}</DeviceFact>
+        )}
+      </Show>
       <Show when={(props.node.pendingDeclaredCaps ?? []).length > 0}>
         <DeviceFact label={t("devices.inventory.capabilities")}>
           <CapabilityList caps={props.node.pendingDeclaredCaps ?? []} />

@@ -41,6 +41,10 @@ has no effective commands. During an expansion, previously approved commands
 remain effective only while the node still declares them and Gateway policy
 allows them.
 
+In **Settings → Devices → Pending approval**, **Requested device permissions**
+lists newly requested access, such as physical activity or the microphone. A
+request for new commands alone does not show this field.
+
 SSH-verified and administrator-minted bootstrap enrollment can approve the first
 surface automatically. Trusted-network device approval alone does not; inspect
 `nodes pending` and approve the surface separately. Later command, capability,
