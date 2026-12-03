@@ -1,5 +1,8 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import { findCapabilityProviderById } from "../../../packages/media-generation-core/src/capability-model-ref.js";
+import {
+  type CapabilityModelProviderCandidate,
+  findCapabilityProviderById,
+} from "../../../packages/media-generation-core/src/capability-model-ref.js";
 import { parseGenerationModelRef } from "../../../packages/media-generation-core/src/model-ref.js";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -47,7 +50,7 @@ export async function listGenerationProviders(
     ...new Set(
       candidates.map(
         (candidate) =>
-          findCapabilityProviderById({
+          findCapabilityProviderById<CapabilityModelProviderCandidate>({
             providers,
             providerId: candidate.provider,
             normalizeProviderId,
