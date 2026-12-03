@@ -115,8 +115,7 @@ struct ConnectionSettingsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(self.connectionStatusTitle)
                         .font(.headline)
-                    Text(self.localGatewayFailure ?? AttributedString(self.connectionStatusSubtitle))
-                        .environment(\.openURL, AppActivation.shared.openURLAction)
+                    self.statusSubtitle
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -136,7 +135,7 @@ struct ConnectionSettingsView: View {
 
     private var latencyText: String? {
         guard ControlChannel.shared.state == .connected,
-              self.localGatewayFailure == nil,
+              !self.hasLocalGatewayFailure,
               let ping = ControlChannel.shared.lastPingMs
         else { return nil }
         return String(format: String(localized: "%lld ms"), Int(ping))
@@ -151,7 +150,7 @@ struct ConnectionSettingsView: View {
     }
 
     private var connectionStatusTint: Color {
-        if self.localGatewayFailure != nil { return .red }
+        if self.hasLocalGatewayFailure { return .red }
         switch ControlChannel.shared.state {
         case .connected: return .green
         case .connecting, .disconnected, .degraded: return .orange
@@ -169,6 +168,7 @@ struct ConnectionSettingsView: View {
     private var connectionStatusSubtitle: String {
         switch self.state.connectionMode {
         case .local:
+            if let failure = self.gatewayManager.lastFailureReason { return failure }
             return self.gatewayManager.installation == .external
                 ? "OpenClaw connects to an independently managed Gateway on this Mac."
                 : "OpenClaw starts and monitors the Gateway on this Mac."
@@ -201,16 +201,25 @@ struct ConnectionSettingsView: View {
             self.gatewayManager.lastFailureReason, alongside: self.protectedTokenFailure)
     }
 
-    private var localGatewayFailure: AttributedString? {
-        guard self.state.connectionMode == .local else { return nil }
-        guard self.protectedTokenFailure != nil else {
-            return self.gatewayManager.lastFailureReason.map { AttributedString($0) }
+    private var hasLocalGatewayFailure: Bool {
+        self.state.connectionMode == .local &&
+            (self.protectedTokenFailure != nil || self.gatewayManager.lastFailureReason != nil)
+    }
+
+    @ViewBuilder
+    private var statusSubtitle: some View {
+        if self.protectedTokenFailure != nil {
+            if let readiness = self.additionalReadinessFailure { Text(readiness) }
+            HStack(alignment: .lastTextBaseline, spacing: 3) {
+                Text(String(localized: "OpenClaw can't connect because this app can't read its saved sign-in details."))
+                Link(ControlChannel.tokenHelpTitle, destination: ControlChannel.tokenHelpURL)
+                    .buttonStyle(.link)
+                    .fixedSize()
+                    .environment(\.openURL, AppActivation.shared.openURLAction)
+            }
+        } else {
+            Text(self.connectionStatusSubtitle)
         }
-        let warning = String(localized: "OpenClaw can't connect because this app can't read its saved sign-in details.")
-        let message = [self.additionalReadinessFailure, warning].compactMap { $0 }.joined(separator: "\n")
-        var link = AttributedString(ControlChannel.tokenHelpTitle)
-        link.link = ControlChannel.tokenHelpURL
-        return AttributedString(message + " ") + link
     }
 
     private var controlStatusLine: String {
