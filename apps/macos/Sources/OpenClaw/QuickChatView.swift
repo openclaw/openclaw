@@ -162,6 +162,7 @@ struct QuickChatView: View {
         ZStack(alignment: .topLeading) {
             if self.model.text.isEmpty {
                 Text(verbatim: self.model.messagePlaceholder)
+                    .lineLimit(1)
                     .font(.system(size: 16))
                     .foregroundStyle(.secondary)
                     .padding(.leading, 2)
