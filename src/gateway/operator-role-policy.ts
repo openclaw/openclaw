@@ -432,11 +432,11 @@ export function resolveCurrentProjectGrant(
 ): CurrentProjectGrant | undefined {
   if ("profileId" in subject) {
     const { profileId } = subject;
+    // One reader for the profile's identity and verified GitHub accounts.
+    const profileAccess = (id: string) => captureResidentUserProfileAccess(id);
     const projects = openclawIdSubjectRolePolicy(subject.openclawIdPrincipal, () => {
       const policy = resolveOperatorRolePolicyForProfile(profileId, cfg);
-      return policy &&
-        profileId &&
-        captureResidentUserProfileAccess(profileId).assertCurrent().id !== profileId
+      return policy && profileId && profileAccess(profileId).assertCurrent().id !== profileId
         ? undefined
         : policy;
     })?.projects;
@@ -445,7 +445,7 @@ export function resolveCurrentProjectGrant(
     }
     // Private granted repositories also need the person's own verified GitHub access.
     const githubAccountIds = profileId
-      ? captureResidentUserProfileAccess(profileId).readCurrentFacts().githubAccountIds
+      ? profileAccess(profileId).readCurrentFacts().githubAccountIds
       : undefined;
     return githubAccountIds?.length ? { projects, githubAccountIds } : { projects };
   }
