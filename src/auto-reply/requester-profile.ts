@@ -2,6 +2,8 @@ import type {
   AdmittedRunOperatorAuthority,
   OperationalRunInstanceRef,
 } from "../agents/admitted-run-context.js";
+import type { ChannelOperatorDenial } from "../gateway/channel-operator-authority.js";
+import { operatorRefusalText } from "../gateway/operator-refusal.js";
 import type { MsgContext } from "./templating.js";
 
 const REQUESTER_PROFILE = Symbol("openclaw.requesterProfile");
@@ -10,7 +12,7 @@ const unlinkedChannelRuns = new WeakMap<OperationalRunInstanceRef, () => void>()
 export type PreparedRequesterProfile = Readonly<{
   id: string;
   displayName: string | null;
-  operatorAuthority?: AdmittedRunOperatorAuthority;
+  operatorAuthority?: AdmittedRunOperatorAuthority | ChannelOperatorDenial;
   isCurrent: () => boolean;
 }>;
 
@@ -40,13 +42,17 @@ class RequesterProfile {
     Object.freeze(this);
   }
 
-  static read(value: unknown, context?: MsgContext): PreparedRequesterIdentity | undefined {
+  static read(
+    value: unknown,
+    context?: MsgContext,
+    current = true,
+  ): PreparedRequesterIdentity | undefined {
     if (typeof value !== "object" || value === null || !(#profile in value)) {
       return undefined;
     }
     const binding = context && requesterBinding(context);
     return (!binding || value.#binding.every((part, index) => part === binding[index])) &&
-      value.#profile.isCurrent()
+      (!current || value.#profile.isCurrent())
       ? value.#profile
       : undefined;
   }
@@ -101,6 +107,25 @@ export function bindRequesterProfile(context: MsgContext, profile: PreparedReque
 export function getRequesterProfile(context: MsgContext): PreparedRequesterProfile | undefined {
   const identity = RequesterProfile.read(Reflect.get(context, REQUESTER_PROFILE), context);
   return identity && "id" in identity ? identity : undefined;
+}
+
+/**
+ * The refusal for a linked channel sender whose role or access refuses them, read where a turn
+ * would start. A role-bound link that stopped being current since ingress refuses too.
+ */
+export function readChannelOperatorRefusal(context: MsgContext): string | undefined {
+  const identity = RequesterProfile.read(Reflect.get(context, REQUESTER_PROFILE), context, false);
+  const authority = identity && "id" in identity ? identity.operatorAuthority : undefined;
+  if (!authority) {
+    return undefined;
+  }
+  if ("refusal" in authority) {
+    return operatorRefusalText(authority.refusal);
+  }
+  // A configured owner keeps owner authority; only a role-bound link refuses once it changes.
+  return authority.channelOwner || identity?.isCurrent()
+    ? undefined
+    : operatorRefusalText("access-ended");
 }
 
 /** Transfer ingress identity to its runtime carriers, never serialized requester facts. */

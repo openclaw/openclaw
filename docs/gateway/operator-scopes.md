@@ -1035,6 +1035,12 @@ actions. Session restrictions do not turn that scope into a per-person
 isolation boundary. Use separate Gateways when mutually untrusted people must
 not share diagnostics or control-plane write authority.
 
+A linked channel sender always runs under its role. When that role has no scopes,
+or its access policy refuses the person, a message that would start a turn (a
+mention, a direct message or a command) gets one refusal and runs nothing; other
+group messages get no reply. A sender in `commands.ownerAllowFrom` keeps owner
+authority.
+
 ## Identity scope grants
 
 `gateway.auth.identityScopes` grants operator scopes to verified user

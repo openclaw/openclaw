@@ -30,15 +30,17 @@ vi.mock("./forum-topic-metadata.js", () => ({
 }));
 
 const forumChatId = -1001234567890;
+// Listed without a sender list: the group gate admits every member.
+const listedChatId = -1009876543210;
 const topicId = 99;
 const ownerId = "42";
 const forumConfig = { allowFrom: [ownerId], groupPolicy: "allowlist" as const };
+const listedConfig = { requireMention: false };
 const telegram = {
   dmPolicy: "open" as const,
   allowFrom: ["*"],
   groupPolicy: "allowlist" as const,
-  groupAllowFrom: [ownerId],
-  groups: { [String(forumChatId)]: forumConfig },
+  groups: { [String(forumChatId)]: forumConfig, [String(listedChatId)]: listedConfig },
   accounts: { default: { botToken: "default-token" }, ops: { botToken: "ops-token" } },
 };
 const cfg: OpenClawConfig = {
@@ -48,7 +50,8 @@ const cfg: OpenClawConfig = {
   messages: { groupChat: { mentionPatterns: [] } },
 };
 const resolveTelegramGroupConfig = (chatId: string | number) => ({
-  groupConfig: chatId === forumChatId ? forumConfig : undefined,
+  groupConfig:
+    chatId === forumChatId ? forumConfig : chatId === listedChatId ? listedConfig : undefined,
   topicConfig: undefined,
 });
 beforeEach(() => setRuntimeConfigSnapshot(cfg));
@@ -56,6 +59,12 @@ afterEach(clearRuntimeConfigSnapshot);
 afterEach(clearTelegramRuntimeForTest);
 
 const forumChat = { id: forumChatId, type: "supergroup", title: "Forum", is_forum: true } as const;
+const listedChat = {
+  id: listedChatId,
+  type: "supergroup",
+  title: "Team",
+  is_forum: false,
+} as const;
 const privateChat = { id: Number(ownerId), type: "private", first_name: "Pat" } as const;
 
 // The authorization gate and the context builder each describe the conversation.
@@ -63,6 +72,12 @@ const privateChat = { id: Number(ownerId), type: "private", first_name: "Pat" } 
 // row runs both real producers instead of a hand-written context.
 it.each([
   { name: "forum topic", accountId: "default", chat: forumChat, topic: topicId, messageIds: [7] },
+  {
+    name: "listed group without a sender list",
+    accountId: "default",
+    chat: listedChat,
+    messageIds: [7],
+  },
   {
     name: "private topic",
     accountId: "default",
@@ -100,7 +115,11 @@ it.each([
         runtime: { error: vi.fn(), exit: vi.fn(), log: vi.fn() },
         telegramCfg: telegram,
         logger: getChildLogger({ module: "telegram/admission-test" }),
-        resolveGroupPolicy: () => ({ allowlistEnabled: true, allowed: true }),
+        resolveGroupPolicy: (chatId) => ({
+          allowlistEnabled: true,
+          allowed: true,
+          groupConfig: resolveTelegramGroupConfig(chatId).groupConfig,
+        }),
         resolveGroupActivation: () => undefined,
         resolveGroupRequireMention: () => false,
         resolveTelegramGroupConfig,
@@ -124,7 +143,7 @@ it.each([
           msg,
           chatId: chat.id,
           isGroup,
-          isForum: isGroup,
+          isForum: "is_forum" in chat && chat.is_forum,
           senderId: ownerId,
           requireConfiguredGroup: false,
           dmAccess: "silent",

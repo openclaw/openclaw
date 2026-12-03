@@ -41,6 +41,7 @@ import { waitForAgentInputAdmission } from "../../state/agent-database-preparati
 import { normalizeTtsAutoMode } from "../../tts/tts-config.js";
 import { prepareTtsPreferences, type PreparedTtsPreferences } from "../../tts/tts-preferences.js";
 import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
+import { readChannelOperatorRefusal } from "../requester-profile.js";
 import type { FinalizedRuntimeMsgContext as FinalizedMsgContext } from "../templating.js";
 import { normalizeVerboseLevel } from "../thinking.js";
 import {
@@ -164,6 +165,16 @@ export async function gatherDispatchRequest(
   };
   const { cfg, dispatcher } = normalizedParams;
   bindReplyDispatcherConversationContext(dispatcher, ctx.agentText);
+  const operatorRefusal = readChannelOperatorRefusal(ctx);
+  if (operatorRefusal) {
+    const queuedFinal = dispatcher.sendFinalReply({ text: operatorRefusal, isError: true });
+    noteDispatchProcessedOutcome({ outcome: "error", reason: "operator-refused" });
+    messageAuditTerminal?.note("error", { reason: "operator-refused" });
+    return {
+      status: "complete" as const,
+      result: { queuedFinal, counts: dispatcher.getQueuedCounts() },
+    };
+  }
   const targetSessionKey = resolveCommandTurnTargetSessionKey(ctx) ?? ctx.SessionKey;
   const targetAgentId = resolveSessionAgentId({
     sessionKey: targetSessionKey,
