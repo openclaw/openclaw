@@ -19,14 +19,7 @@ import {
 import { readServiceChildControl } from "./service-child-control-reader.js";
 import { isOwnedProcessGroupGone } from "./service-child-group-ownership.js";
 import { createOutputRelay } from "./service-child-output-relay.js";
-import {
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
-  sendServiceChildMessage,
-=======
-  readServiceChildMessage,
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
-  type ServiceChildAnchorMessage,
-} from "./service-child-protocol.js";
+import type { ServiceChildAnchorMessage } from "./service-child-protocol.js";
 import {
   createPreReadyDiagnosis,
   isTransportCloseError,
@@ -338,7 +331,6 @@ export async function createServiceChildRelayAdapter(
       return;
     }
     void sendControlMessage({ type: "lineage-closed" }).catch((error: unknown) => {
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
       // A control channel that is already closed cannot receive this notification,
       // so its write failure carries no new fact: the close itself is what
       // finishPosixAuthority reports, with the full pre-ready diagnosis
@@ -356,11 +348,7 @@ export async function createServiceChildRelayAdapter(
         useWindowsJobAnchor ||
         (control !== null && !control.destroyed && !isTransportCloseError(error));
       if ((state === "starting" || state === "active") && notificationIsAuthoritative) {
-        loseIdentity(toErrorObject(error, "lineage notification failed").message);
-=======
-      if (state === "starting" || state === "active") {
         recordAuthorityError(error, "lineage notification failed");
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
       }
     });
   });
@@ -384,13 +372,8 @@ export async function createServiceChildRelayAdapter(
     if (state === "closed" || state === "identity-lost") {
       return;
     }
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
-    if (!closingReceipt) {
-      loseIdentity(missingReceiptError());
-=======
     if (!closingReceipt && !custody?.confirmed) {
-      loseIdentity(missingReceiptError);
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
+      loseIdentity(missingReceiptError());
       return;
     }
     state = "closed";
@@ -431,10 +414,6 @@ export async function createServiceChildRelayAdapter(
     if (state === "closed" || state === "identity-lost") {
       return;
     }
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
-    if (!closingReceipt || !anchorPid) {
-      loseIdentity(missingReceiptError());
-=======
     if (custody) {
       cleanupDeadline.begin();
       // A lost anchor receipt is recoverable only through the independent
@@ -455,8 +434,7 @@ export async function createServiceChildRelayAdapter(
       }
     }
     if ((!closingReceipt && !custody?.confirmed) || !anchorPid) {
-      loseIdentity(missingReceiptError);
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
+      loseIdentity(missingReceiptError());
       return;
     }
     if (useLinuxSubreaper && closingReceipt !== "linux-subreaper" && !custody?.confirmed) {
@@ -646,7 +624,6 @@ export async function createServiceChildRelayAdapter(
     control.on("error", recordControlError);
   }
 
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
   child.on("message", (raw: unknown) =>
     routeRelayMessage(
       raw,
@@ -655,37 +632,9 @@ export async function createServiceChildRelayAdapter(
       handleAnchorMessage,
       (error) => retirement.recordSignalError(error),
       loseIdentity,
+      () => custody?.confirm(),
     ),
   );
-=======
-  child.on("message", (raw: unknown) => {
-    const message = readServiceChildMessage(raw);
-    if (!message || typeof message !== "object") {
-      if (useWindowsJobAnchor) {
-        loseIdentity("invalid anchor message");
-      }
-      return;
-    }
-    if (useWindowsJobAnchor) {
-      if (!("sequence" in message)) {
-        loseIdentity("invalid anchor message");
-        return;
-      }
-      handleAnchorMessage(message);
-      return;
-    }
-    if (message.generation !== generation) {
-      return;
-    }
-    if (message.type === "custody-closed") {
-      custody?.confirm();
-    } else if (message.type === "relay-error") {
-      if (!retirement.recordSignalError(new Error(message.error))) {
-        loseIdentity(message.error);
-      }
-    }
-  });
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
   child.once("error", (error) => {
     // The direct control pipe may still contain the anchor's authoritative closing receipt.
     childError ??= error;
@@ -764,13 +713,8 @@ export async function createServiceChildRelayAdapter(
       signal: normalized,
     }).catch((error: unknown) => {
       // Delivery can fail after the anchor has already sent its closing receipt.
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
       if (state === "active" && !isTransportCloseError(error)) {
-        loseIdentity(toErrorObject(error, "service child cancellation failed").message);
-=======
-      if (state === "active") {
         recordAuthorityError(error, "service child cancellation failed");
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
       }
     });
   }

@@ -171,6 +171,7 @@ export function routeRelayMessage(
   handleAnchorMessage: (message: ServiceChildAnchorMessage) => void,
   recordSignalError: (error: Error) => boolean,
   loseIdentity: (message: string) => void,
+  onCustodyClosed?: () => void,
 ): void {
   const message = readServiceChildMessage(raw);
   if (!message || typeof message !== "object") {
@@ -190,7 +191,9 @@ export function routeRelayMessage(
   if (message.generation !== generation) {
     return;
   }
-  if (message.type === "relay-error") {
+  if (message.type === "custody-closed") {
+    onCustodyClosed?.();
+  } else if (message.type === "relay-error") {
     if (!recordSignalError(new Error(message.error))) {
       loseIdentity(message.error);
     }
