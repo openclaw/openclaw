@@ -196,6 +196,20 @@ export default definePluginEntry({
       resolveSourceSyncSignal: () => sourceSyncAbortController?.signal,
       refreshSources,
     });
+    api.on("agent_end", (event, ctx) => {
+      if (!event.success) {
+        return;
+      }
+      const appConfig = getAppConfig();
+      if (
+        config.vault.scope === "agent" &&
+        !ctx.agentId &&
+        resolveMemoryWikiConfiguredAgentIds(appConfig).length > 1
+      ) {
+        return;
+      }
+      refreshSources(resolveConfig(ctx.agentId, appConfig), appConfig);
+    });
     for (const [name, createTool] of [
       ["wiki_status", createWikiStatusTool],
       ["wiki_lint", createWikiLintTool],

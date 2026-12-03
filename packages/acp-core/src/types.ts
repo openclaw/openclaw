@@ -87,4 +87,8 @@ export type SessionAcpMeta = {
   state: "idle" | "running" | "error";
   lastActivityAt: number;
   lastError?: string;
+  /** Fingerprint of the last injected workspace bootstrap + memory digest for this ACP session. */
+  bootstrapFingerprint?: string;
+  /** Cumulative ACP turn counter / usage watermark since last host memory flush. */
+  memoryFlushTurnCount?: number;
 };

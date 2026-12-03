@@ -9,6 +9,9 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { resolveAcpAgentPolicyError, resolveAcpDispatchPolicyError } from "../../acp/policy.js";
+import { prepareAcpTurnPromptContext } from "../../acp/control-plane/acp-prompt-bootstrap.js";
+import { upsertAcpSessionMeta } from "../../acp/runtime/session-meta.js";
+import { runAgentEndSideEffectsAsync } from "../../agents/harness/agent-end-side-effects.js";
 import {
   prepareAcpTurnLoopbackMcp,
   type PreparedAcpTurnLoopbackMcp,
@@ -61,6 +64,7 @@ import type {
 import type { FinalizedRuntimeMsgContext } from "../templating.js";
 import { resolveAcpChannelAnswerScope } from "./acp-channel-answer-scope.js";
 import { createLazyAcpElicitationHandler } from "./acp-elicitation-handler-lazy.js";
+import { maybeRunAcpMemoryFlush } from "./acp-memory-flush.js";
 import { createAcpReplyProjector } from "./acp-projector.js";
 import { resolveAcpProjectionSettings } from "./acp-stream-settings.js";
 import {
@@ -393,6 +397,9 @@ export async function tryDispatchAcpReplyCore(
   // Hoisted so the failure path can persist the same user turn the success path
   // records: a bound ACP session must not silently diverge from the channel.
   let transcriptPromptText = "";
+  let preparedWorkspaceDir = resolveAgentWorkspaceDir(params.cfg, acpAgentId);
+  const turnStartedAt = Date.now();
+  let turnFailure: unknown;
   // Set once the turn is actually dispatched. Attachment-only turns carry an
   // empty prompt, so prompt text alone cannot stand in for "a turn happened".
   let turnDispatched = false;
@@ -424,6 +431,40 @@ export async function tryDispatchAcpReplyCore(
       prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
       assistantIdempotencyKey: existingRunId,
     });
+    try {
+      await runAgentEndSideEffectsAsync({
+        event: {
+          messages: [
+            { role: "user", content: transcriptPromptText, timestamp: turnStartedAt },
+            { role: "assistant", content: finalText, timestamp: Date.now() },
+          ],
+          success: !turnFailure && auditResultStatus !== "cancelled" && !params.abortSignal?.aborted,
+          ...(turnFailure ? { error: formatErrorMessage(turnFailure) } : {}),
+          durationMs: Date.now() - turnStartedAt,
+        },
+        ...(assistantTranscript?.anchor
+          ? {
+              completedTurnSource: {
+                agentId: assistantTranscript.agentId,
+                sessionId: assistantTranscript.sessionId,
+                sessionKey: assistantTranscript.sessionKey,
+                storePath: assistantTranscript.storePath,
+                entryId: assistantTranscript.anchor.entryId,
+              },
+            }
+          : {}),
+        ctx: {
+          runId: auditRunId,
+          agentId: acpAgentId,
+          sessionId: assistantTranscript?.sessionId ?? transcriptSessionId,
+          sessionKey: canonicalSessionKey,
+          workspaceDir: preparedWorkspaceDir,
+          config: params.cfg,
+        },
+      });
+    } catch (error) {
+      logVerbose(`dispatch-acp: agent_end side effects failed: ${formatErrorMessage(error)}`);
+    }
   };
   let admittedRunContext: AdmittedRunContext | undefined;
   let loopbackMcp: PreparedAcpTurnLoopbackMcp | undefined;
@@ -575,6 +616,18 @@ export async function tryDispatchAcpReplyCore(
       return { queuedFinal: false, counts };
     }
 
+    const preparedPrompt = await prepareAcpTurnPromptContext({
+      cfg: params.cfg,
+      agentId: acpAgentId,
+      sessionKey: canonicalSessionKey,
+      sessionId: transcriptSessionId,
+      promptText: turnPromptText,
+      meta: acpResolution.kind === "ready" ? acpResolution.meta : undefined,
+      workspaceDir: preparedWorkspaceDir,
+      channelId: normalizedDispatchChannel ?? undefined,
+    });
+    preparedWorkspaceDir = preparedPrompt.workspaceDir;
+
     admittedRunContext = await prepareChannelRunAdmission({
       cfg: params.cfg,
       runId: requestId,
@@ -657,7 +710,7 @@ export async function tryDispatchAcpReplyCore(
         sessionEffects: params.ctx.InboundEventKind === "room_event" ? "internal" : "visible",
       }).actorType,
       text: resolveAcpTurnText({
-        promptText: turnPromptText,
+        promptText: preparedPrompt.promptText,
         sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
       }),
       attachments: attachments.length > 0 ? attachments : undefined,
@@ -741,10 +794,44 @@ export async function tryDispatchAcpReplyCore(
 
     await persistTranscript(delivery.getAccumulatedTranscriptText());
 
+    const activeMeta = acpResolution.kind === "ready" ? acpResolution.meta : undefined;
+    try {
+      const flushOutcome = await maybeRunAcpMemoryFlush({
+        cfg: params.cfg,
+        agentId: acpAgentId,
+        sessionKey: canonicalSessionKey,
+        workspaceDir: preparedWorkspaceDir,
+        meta: activeMeta,
+        summaryText: delivery.getAccumulatedTranscriptText(),
+      });
+      if (activeMeta && (preparedPrompt.injectedBootstrap || flushOutcome.nextTurnCount !== activeMeta.memoryFlushTurnCount)) {
+        await upsertAcpSessionMeta({
+          cfg: params.cfg,
+          sessionKey: canonicalSessionKey,
+          agentId: acpAgentId,
+          mutate: (current) => {
+            if (!current) {
+              return null;
+            }
+            return {
+              ...current,
+              ...(preparedPrompt.injectedBootstrap
+                ? { bootstrapFingerprint: preparedPrompt.bootstrapFingerprint }
+                : {}),
+              memoryFlushTurnCount: flushOutcome.nextTurnCount,
+            };
+          },
+        });
+      }
+    } catch (error) {
+      logVerbose(`dispatch-acp: post-turn memory flush/meta update failed: ${formatErrorMessage(error)}`);
+    }
+
     const result = finishAttempt(queuedFinal);
     emitAuditTerminal();
     return result;
   } catch (err) {
+    turnFailure = err;
     params.turnAdoption?.assertCurrent();
     const acpError = toAcpRuntimeError({
       error: err,

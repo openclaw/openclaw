@@ -1,0 +1,244 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { SessionAcpMeta } from "../../config/sessions/types.js";
+
+type TestContextFile = { path: string; content: string };
+
+const bootstrapMocks = vi.hoisted(() => ({
+  resolveBootstrapContextForRun: vi.fn<
+    () => Promise<{ bootstrapFiles: unknown[]; contextFiles: TestContextFile[] }>
+  >(async () => ({
+    bootstrapFiles: [],
+    contextFiles: [
+      { path: "AGENTS.md", content: "Agent rules" },
+      { path: "SOUL.md", content: "Be concise and helpful." },
+      { path: "IDENTITY.md", content: "Name: FinanceBot" },
+      { path: "USER.md", content: "User prefers tables." },
+      { path: "MEMORY.md", content: "Key fact: Q4 budget is $1M." },
+    ],
+  })),
+  resolveAgentWorkspaceDir: vi.fn(() => "/tmp/workspace-finance"),
+}));
+
+const memoryStateMocks = vi.hoisted(() => ({
+  prepareMemoryPromptSection: vi.fn(async () => ({
+    context: { availableTools: [] },
+    lines: [
+      "## Compiled Wiki Snapshot",
+      "- [[entities/acme|Acme Corp]]: Primary vendor.",
+    ] as readonly string[],
+  })),
+}));
+
+const hookMocks = vi.hoisted(() => ({
+  runBeforePromptBuild: vi.fn<
+    (
+      event: { prompt: string; currentUserMessage?: string; messages: unknown[] },
+      ctx: Record<string, unknown>,
+    ) => Promise<{
+      prependContext?: string;
+      appendContext?: string;
+      prependSystemContext?: string;
+      appendSystemContext?: string;
+      toolsAllow?: string[];
+    } | undefined>
+  >(async () => undefined),
+}));
+
+vi.mock("../../agents/bootstrap-files.js", () => ({
+  resolveBootstrapContextForRun: bootstrapMocks.resolveBootstrapContextForRun,
+}));
+
+vi.mock("../../agents/agent-scope.js", () => ({
+  resolveAgentWorkspaceDir: bootstrapMocks.resolveAgentWorkspaceDir,
+}));
+
+vi.mock("../../plugins/memory-state.js", () => ({
+  prepareMemoryPromptSection: memoryStateMocks.prepareMemoryPromptSection,
+}));
+
+vi.mock("../../plugins/hook-runner-global.js", () => ({
+  getGlobalHookRunner: () => ({
+    hasHooks: (name: string) => name === "before_prompt_build",
+    runBeforePromptBuild: hookMocks.runBeforePromptBuild,
+  }),
+}));
+
+import { prepareAcpTurnPromptContext } from "./acp-prompt-bootstrap.js";
+
+function createMeta(overrides: Partial<SessionAcpMeta> = {}): SessionAcpMeta {
+  return {
+    backend: "acpx",
+    agent: "antigravity",
+    runtimeSessionName: "acp-session-1",
+    mode: "persistent",
+    state: "idle",
+    lastActivityAt: 1_000,
+    identity: {
+      state: "resolved",
+      agentSessionId: "agy-session-1",
+      source: "status",
+      lastUpdatedAt: 1_000,
+    },
+    ...overrides,
+  };
+}
+
+describe("prepareAcpTurnPromptContext", () => {
+  const cfg = {} as OpenClawConfig;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("injects workspace persona files and memory-wiki digest on turn 1 while keeping transcriptPromptText clean", async () => {
+    const result = await prepareAcpTurnPromptContext({
+      cfg,
+      agentId: "finance",
+      sessionKey: "agent:finance:acp:1",
+      sessionId: "sess-1",
+      promptText: "Summarize Q4 spend.",
+      meta: createMeta(),
+    });
+
+    expect(result.injectedBootstrap).toBe(true);
+    expect(result.bootstrapFingerprint).toMatch(/^[a-f0-9]{64}$/);
+    expect(result.transcriptPromptText).toBe("Summarize Q4 spend.");
+    expect(result.promptText).toContain("<openclaw-agent-persona>");
+    expect(result.promptText).toContain("SOUL.md");
+    expect(result.promptText).toContain("Be concise and helpful.");
+    expect(result.promptText).toContain("MEMORY.md");
+    expect(result.promptText).toContain("## Compiled Wiki Snapshot");
+    expect(result.promptText).toContain("Summarize Q4 spend.");
+    expect(result.promptText.indexOf("<openclaw-agent-persona>")).toBeLessThan(
+      result.promptText.indexOf("Summarize Q4 spend."),
+    );
+    expect(memoryStateMocks.prepareMemoryPromptSection).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentId: "finance",
+        agentSessionKey: "agent:finance:acp:1",
+      }),
+    );
+  });
+
+  it("skips static persona and memory digest on turn 2 when bootstrapFingerprint matches", async () => {
+    const turn1 = await prepareAcpTurnPromptContext({
+      cfg,
+      agentId: "finance",
+      sessionKey: "agent:finance:acp:1",
+      promptText: "Turn 1",
+      meta: createMeta(),
+    });
+
+    const turn2 = await prepareAcpTurnPromptContext({
+      cfg,
+      agentId: "finance",
+      sessionKey: "agent:finance:acp:1",
+      promptText: "Turn 2",
+      meta: createMeta({ bootstrapFingerprint: turn1.bootstrapFingerprint }),
+    });
+
+    expect(turn2.injectedBootstrap).toBe(false);
+    expect(turn2.bootstrapFingerprint).toBe(turn1.bootstrapFingerprint);
+    expect(turn2.promptText).toBe("Turn 2");
+    expect(turn2.transcriptPromptText).toBe("Turn 2");
+  });
+
+  it("re-injects persona when workspace files change or agentSessionId changes", async () => {
+    const turn1 = await prepareAcpTurnPromptContext({
+      cfg,
+      agentId: "finance",
+      sessionKey: "agent:finance:acp:1",
+      promptText: "Turn 1",
+      meta: createMeta(),
+    });
+
+    // Simulate SOUL.md edit
+    bootstrapMocks.resolveBootstrapContextForRun.mockResolvedValueOnce({
+      bootstrapFiles: [],
+      contextFiles: [{ path: "SOUL.md", content: "Updated persona instructions." }],
+    });
+    const afterEdit = await prepareAcpTurnPromptContext({
+      cfg,
+      agentId: "finance",
+      sessionKey: "agent:finance:acp:1",
+      promptText: "Turn 2",
+      meta: createMeta({ bootstrapFingerprint: turn1.bootstrapFingerprint }),
+    });
+    expect(afterEdit.injectedBootstrap).toBe(true);
+    expect(afterEdit.bootstrapFingerprint).not.toBe(turn1.bootstrapFingerprint);
+    expect(afterEdit.promptText).toContain("Updated persona instructions.");
+
+    // Simulate agentSessionId change
+    const afterSessionChange = await prepareAcpTurnPromptContext({
+      cfg,
+      agentId: "finance",
+      sessionKey: "agent:finance:acp:1",
+      promptText: "Turn 3",
+      meta: createMeta({
+        bootstrapFingerprint: turn1.bootstrapFingerprint,
+        identity: {
+          state: "resolved",
+          agentSessionId: "agy-session-2",
+          source: "status",
+          lastUpdatedAt: 2_000,
+        },
+      }),
+    });
+    expect(afterSessionChange.injectedBootstrap).toBe(true);
+    expect(afterSessionChange.bootstrapFingerprint).not.toBe(turn1.bootstrapFingerprint);
+  });
+
+  it("applies before_prompt_build hook outputs and fails closed on toolsAllow", async () => {
+    hookMocks.runBeforePromptBuild.mockResolvedValueOnce({
+      prependSystemContext: "SYS_PRE",
+      appendSystemContext: "SYS_APP",
+      prependContext: "CTX_PRE",
+      appendContext: "CTX_APP",
+    });
+
+    const result = await prepareAcpTurnPromptContext({
+      cfg,
+      agentId: "finance",
+      sessionKey: "agent:finance:acp:1",
+      promptText: "User question",
+      meta: createMeta({ bootstrapFingerprint: "force-skip-mismatch" }),
+      channelId: "telegram",
+    });
+
+    expect(result.transcriptPromptText).toBe("User question");
+    expect(result.promptText).toContain("SYS_PRE");
+    expect(result.promptText).toContain("SYS_APP");
+    expect(result.promptText).toContain("CTX_PRE");
+    expect(result.promptText).toContain("User question");
+    expect(result.promptText).toContain("CTX_APP");
+    expect(hookMocks.runBeforePromptBuild).toHaveBeenCalledWith(
+      {
+        prompt: "User question",
+        currentUserMessage: "User question",
+        messages: [],
+      },
+      expect.objectContaining({
+        agentId: "finance",
+        sessionKey: "agent:finance:acp:1",
+        channelId: "telegram",
+      }),
+    );
+
+    hookMocks.runBeforePromptBuild.mockResolvedValueOnce({
+      toolsAllow: ["read"],
+    });
+    await expect(
+      prepareAcpTurnPromptContext({
+        cfg,
+        agentId: "finance",
+        sessionKey: "agent:finance:acp:1",
+        promptText: "User question",
+      }),
+    ).rejects.toThrow("ACP cannot enforce this prompt-hook tool restriction");
+  });
+});

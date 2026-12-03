@@ -412,6 +412,8 @@ describe("tryDispatchAcpReplyCore", () => {
     });
   });
   beforeEach(() => {
+    loopbackMcpMocks.didSendViaMessagingTool = false;
+    loopbackMcpMocks.cleanup.mockClear();
     auditMocks.emitAcpLifecycleStart.mockReset();
     auditMocks.emitAcpRuntimeEvent.mockReset();
     auditMocks.emitAcpLifecycleEnd.mockReset();
@@ -2004,5 +2006,75 @@ describe("tryDispatchAcpReplyCore", () => {
     } finally {
       loopbackMcpMocks.didSendViaMessagingTool = false;
     }
+  });
+  it("injects persona context into acpManager.runTurn while keeping transcript clean and running agent_end side effects", async () => {
+    const acpPromptBootstrap = await import("../../acp/control-plane/acp-prompt-bootstrap.js");
+    const agentEndSideEffects = await import("../../agents/harness/agent-end-side-effects.js");
+
+    const bootstrapSpy = vi
+      .spyOn(acpPromptBootstrap, "prepareAcpTurnPromptContext")
+      .mockResolvedValueOnce({
+        promptText: "<openclaw-agent-persona>\nSOUL: Be brief.\n</openclaw-agent-persona>\n\nhello world",
+        transcriptPromptText: "hello world",
+        bootstrapFingerprint: "fp-123",
+        injectedBootstrap: true,
+        workspaceDir: "/tmp/ws-acp",
+      });
+    const agentEndSpy = vi
+      .spyOn(agentEndSideEffects, "runAgentEndSideEffectsAsync")
+      .mockResolvedValueOnce(undefined);
+    onTestFinished(() => {
+      bootstrapSpy.mockRestore();
+      agentEndSpy.mockRestore();
+    });
+
+    transcriptMocks.persistAcpDispatchTranscript.mockResolvedValueOnce({
+      agentId: "main",
+      sessionId: "sess-1",
+      sessionKey: "agent:main:acp:1",
+      storePath: "/tmp/store",
+      messageId: "msg-1",
+      anchor: {
+        agentId: "main",
+        sessionId: "sess-1",
+        sessionKey: "agent:main:acp:1",
+        storePath: "/tmp/store",
+        entryId: "entry-1",
+      },
+      idempotencyKey: "idem-1",
+    } as never);
+
+    mockVisibleTextTurn("final reply");
+    const { dispatcher } = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "hello world",
+      cfg: createAcpTestConfig({ acp: { enabled: true } }),
+      dispatcher,
+    });
+
+    expect(bootstrapSpy).toHaveBeenCalledTimes(1);
+    const turnInput = managerMocks.runTurn.mock.calls.at(-1)?.[0] as {
+      text?: string;
+      mcpServers?: unknown[];
+    };
+    expect(turnInput?.text).toContain("<openclaw-agent-persona>");
+    expect(turnInput?.text).toContain("hello world");
+    expect(turnInput?.mcpServers).toHaveLength(1);
+
+    const transcriptInput = transcriptMocks.persistAcpDispatchTranscript.mock.calls.at(-1)?.[0] as {
+      promptText?: string;
+    };
+    expect(transcriptInput?.promptText).toBe("hello world");
+    expect(transcriptInput?.promptText).not.toContain("<openclaw-agent-persona>");
+
+    expect(agentEndSpy).toHaveBeenCalledTimes(1);
+    expect(agentEndSpy.mock.calls[0]?.[0]).toMatchObject({
+      completedTurnSource: {
+        entryId: "entry-1",
+      },
+      ctx: {
+        workspaceDir: "/tmp/ws-acp",
+      },
+    });
   });
 });

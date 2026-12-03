@@ -12,7 +12,8 @@ import { loadMemoryWikiValidatedVaultIdentity, loadMemoryWikiVaultIdentity } fro
 import { withMemoryWikiVaultMutation } from "./src/mutation-coordinator.js";
 import { closeMemoryWikiQueryReader } from "./src/query-reader.js";
 import { getMemoryWikiPage } from "./src/query.js";
-import { waitForMemoryWikiImportedSourceSyncs } from "./src/source-sync.js";
+import * as sourceSync from "./src/source-sync.js";
+const { waitForMemoryWikiImportedSourceSyncs } = sourceSync;
 import {
   createCompiledSnapshot as emptyCompiledSnapshot,
   createMemoryWikiTestHarness,
@@ -259,5 +260,49 @@ describe("memory-wiki plugin", () => {
     vi.spyOn(fs, "open").mockRejectedValueOnce(new Error("transient restore read failure"));
     await expect(service?.start?.()).rejects.toThrow("transient restore read failure");
     await expect(loadMemoryWikiCompiledCache(config)).resolves.toBeNull();
+  });
+
+  it("refreshes imported sources on agent_end when success is true and skips on failure or ambiguous agent scope", async () => {
+    const rootDir = await createTempDir("memory-wiki-agent-end-");
+    const appConfig = {
+      agents: { entries: { finance: {}, support: {} } },
+    };
+    const { api, registerService } = createPluginApi();
+    api.config = appConfig;
+    api.pluginConfig = { vault: { scope: "agent", path: rootDir } };
+    Object.assign(api.runtime, { config: { current: () => appConfig } });
+    const onSpy = vi.spyOn(api, "on");
+    const refreshSpy = vi
+      .spyOn(sourceSync, "refreshMemoryWikiImportedSources")
+      .mockImplementation(() => {});
+
+    plugin.register(api);
+    const service = registerService.mock.calls[0]?.[0];
+    await service?.start?.();
+
+    const agentEndCall = onSpy.mock.calls.find(([hookName]) => hookName === "agent_end");
+    expect(agentEndCall).toBeDefined();
+    const handler = agentEndCall?.[1] as (
+      event: { messages: unknown[]; success: boolean },
+      ctx: { agentId?: string; sessionKey?: string },
+    ) => void;
+
+    // Skips when success is false
+    handler({ messages: [], success: false }, { agentId: "finance", sessionKey: "agent:finance:acp:1" });
+    expect(refreshSpy).not.toHaveBeenCalled();
+
+    // Skips when vault.scope === "agent", multi-agent, and ctx.agentId is missing
+    handler({ messages: [], success: true }, { sessionKey: "agent:finance:acp:1" });
+    expect(refreshSpy).not.toHaveBeenCalled();
+
+    // Triggers refresh scoped to ctx.agentId when success is true
+    handler({ messages: [], success: true }, { agentId: "finance", sessionKey: "agent:finance:acp:1" });
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+    expect(refreshSpy.mock.calls[0]?.[0]).toMatchObject({
+      config: { agentId: "finance", vault: { scope: "agent", path: path.join(rootDir, "finance") } },
+      appConfig,
+    });
+
+    await service?.stop?.();
   });
 });
