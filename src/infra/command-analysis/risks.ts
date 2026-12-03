@@ -390,11 +390,14 @@ export function buildGuardedPayloadCandidates(
       shellLines.push(shellStringPayload);
     } else {
       const innerArgv = splitShellArgs(shellStringPayload);
-      if (innerArgv && innerArgv.length > 0) {
-        descend(innerArgv);
-      } else {
+      if (innerArgv === null) {
+        // Broken quoting hides the payload; nothing can be ruled out.
         incomplete = true;
+      } else if (innerArgv.length > 0) {
+        descend(innerArgv);
       }
+      // A blank or comment-only payload splits to no words: it runs nothing, so the walk
+      // is complete. Such a payload must not feed the raw fail-closed rule.
     }
   }
   const shellWrapperPayload = extractShellWrapperInlineCommand(executableArgv);

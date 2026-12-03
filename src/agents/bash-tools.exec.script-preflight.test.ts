@@ -162,6 +162,16 @@ describeNonWin("exec live OpenClaw state SQLite guard", () => {
       ]);
       // A benign `-c` payload and the bare command-run form stay allowed.
       await check([`flock /tmp/l.lock echo hi`, `flock /tmp/l.lock -c ${quote("echo hi")}`], null);
+      // A comment-only or blank `-c` payload runs nothing; the raw rule must not read the
+      // comment as an `/approve` marker, so these stay allowed.
+      await check(
+        [`flock /tmp/l.lock -c ${quote("# /approve documentation")}`, `flock /tmp/l.lock -c '#'`],
+        null,
+      );
+      // The attached `-c<cmd>` form is kept conservatively unsafe: util-linux runs the word
+      // `-c<cmd>` as a program name so the payload never executes, but the guard keeps the
+      // whole-argv scan rather than hard-coding one flock grammar.
+      await check([`flock /tmp/l.lock -c${quote(payload)}`]);
     });
 
     it("pins the cd residual and the raw sqlite3 rule", async () => {

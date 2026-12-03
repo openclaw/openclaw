@@ -269,6 +269,65 @@ describe("exec control command guard", () => {
         ).resolves.toBeNull();
       });
 
+      it("keeps a comment-only flock -c payload a complete analysis, not a raw marker", async () => {
+        const { root, stateDir } = databaseFixture();
+        const context = { stateDir, workdir: root };
+
+        // A comment-only or blank `-c` payload runs nothing. It is a complete analysis, so the
+        // raw fail-closed rule must not read the comment text as an `/approve` marker.
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `flock /tmp/exec-guard.lock -c '# /approve documentation'`,
+            context,
+          ),
+        ).resolves.toBeNull();
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `flock /proc/self -c '# /approve documentation'`,
+            context,
+          ),
+        ).resolves.toBeNull();
+        await expect(
+          detectUnsafeExecControlShellCommand(`flock /tmp/exec-guard.lock -c '#'`, context),
+        ).resolves.toBeNull();
+        await expect(
+          detectUnsafeExecControlShellCommand(`flock /tmp/exec-guard.lock -c''`, context),
+        ).resolves.toBeNull();
+      });
+
+      it("keeps a live-state sqlite3 behind flock -c unsafe in every order", async () => {
+        const { root, stateDir, databasePath } = databaseFixture();
+        const context = { stateDir, workdir: root };
+        const direct = `sqlite3 ${JSON.stringify(databasePath)} .tables`;
+
+        await expect(
+          detectUnsafeExecControlShellCommand(`flock /tmp/exec-guard.lock -c '${direct}'`, context),
+        ).resolves.toBe("live-state-sqlite");
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `flock -x /tmp/exec-guard.lock -c '${direct}'`,
+            context,
+          ),
+        ).resolves.toBe("live-state-sqlite");
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `flock /tmp/exec-guard.lock -c 'echo hi; ${direct}'`,
+            context,
+          ),
+        ).resolves.toBe("live-state-sqlite");
+        await expect(
+          detectUnsafeExecControlShellCommand(`flock /tmp/exec-guard.lock ${direct}`, context),
+        ).resolves.toBe("live-state-sqlite");
+        // The attached `-c'…'` form (no space): util-linux executes the word `-c…` as a
+        // program name, so the payload never runs on that build and this block is a
+        // deliberately accepted false alarm. The guard keeps the whole-argv scan instead of
+        // hard-coding one flock grammar, which would fail open on a build that accepts the
+        // option-position/attached `-c`.
+        await expect(
+          detectUnsafeExecControlShellCommand(`flock /tmp/exec-guard.lock -c'${direct}'`, context),
+        ).resolves.toBe("live-state-sqlite");
+      });
+
       it("proves the wrapped verdict comes from unwrapping, not a raw string hit", async () => {
         const { root, stateDir, databasePath } = databaseFixture();
         const context = { stateDir, workdir: root };

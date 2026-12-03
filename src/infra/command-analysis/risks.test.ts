@@ -230,6 +230,14 @@ describe("command-analysis risks", () => {
     // A benign `-c` payload and the bare command-run form stay payload-only, never a state open.
     expectGuardCandidates(["flock", "/tmp/l.lock", "-c", "echo hi"], ["echo", "hi"]);
     expectGuardCandidates(["flock", "/tmp/l.lock", "echo", "hi"], ["echo", "hi"]);
+    // A comment-only or blank `-c` payload runs nothing: it splits to no words, so the walk
+    // stays complete and never feeds the raw fail-closed rule with the comment text.
+    expectGuarded(
+      ["flock", "/tmp/l.lock", "-c", "# /approve documentation"],
+      [["flock", "/tmp/l.lock", "-c", "# /approve documentation"]],
+    );
+    expectGuarded(["flock", "/tmp/l.lock", "-c", "#"], [["flock", "/tmp/l.lock", "-c", "#"]]);
+    expectGuarded(["eval", "#"], [["eval", "#"]]);
   });
 
   it("reports the guard walk as incomplete once the wrapper depth limit is reached", () => {
@@ -237,6 +245,8 @@ describe("command-analysis risks", () => {
     const shallow = [...Array<string>(4).fill("nice"), "sqlite3", "db", ".tables"];
     expect(buildGuardedPayloadCandidates(deep).incomplete).toBe(true);
     expect(buildGuardedPayloadCandidates(shallow).incomplete).toBe(false);
+    // A payload whose quoting is broken cannot be split, so the walk stays incomplete.
+    expect(buildGuardedPayloadCandidates(["eval", "echo 'unterminated"]).incomplete).toBe(true);
   });
 
   it("checks both effective and original argv for segment inline eval", () => {
