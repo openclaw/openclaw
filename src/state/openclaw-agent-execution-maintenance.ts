@@ -45,6 +45,7 @@ export function createAgentDatabaseMaintenanceOwner(context: {
   let preparation:
     | {
         plan: PreparationInput;
+        consumedInput?: MetadataInput;
         prepared: ReturnType<
           typeof import("../config/sessions/session-accessor.sqlite-maintenance-transaction.js").prepareSessionMaintenanceInWorker
         >;
@@ -105,6 +106,7 @@ export function createAgentDatabaseMaintenanceOwner(context: {
           : undefined;
       if (selected && input.kind === "maintenance-plan") {
         Object.assign(selected.plan.input, input.protection);
+        selected.consumedInput = input;
       }
       const plan: SessionMaintenanceMetadataCommand =
         input.kind === "maintenance-plan"
@@ -238,7 +240,9 @@ export function createAgentDatabaseMaintenanceOwner(context: {
       });
     },
     cleanup(input: MetadataInput) {
-      if (input.kind === "maintenance-plan") {
+      // A settled pass can deliver its cleanup after the next preparation was
+      // installed; release only the preparation this input actually consumed.
+      if (input.kind === "maintenance-plan" && preparation?.consumedInput === input) {
         releasePreparation();
       }
     },
