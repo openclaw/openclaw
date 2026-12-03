@@ -358,6 +358,7 @@ struct RootTabs: View {
             // Agent identity pill owns the chat header (prototype parity).
             ChatProTab(
                 selectLinkedSession: self.selectSidebarSession,
+                isCurrentRoute: self.subagentChat == nil,
                 headerSidebarAction: self.sidebarHeaderAction,
                 startFirstGatewaySetup: self.hasNeverHadGateway
                     ? { self.evaluateOnboardingPresentation(force: true) }
