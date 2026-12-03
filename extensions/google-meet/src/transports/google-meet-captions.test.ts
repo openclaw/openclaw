@@ -223,3 +223,106 @@ it("does not finalize a shared source while a duplicate row is still visible", a
   expect(page.read().pendingLines).toEqual([]);
   expect(lines(page).at(-1)?.source).toMatchObject({ id: live.source.id, finalized: true });
 });
+
+const writable = { readOnly: false };
+const captionsOff = (works?: (click: number) => boolean) => ({ label: "Turn on captions", works });
+
+it("retries enabling captions after an ineffective click", async () => {
+  const page = createCaptionPage(
+    [],
+    captionsOff((click) => click >= 2),
+  );
+  expect(await page.poll("session-1", writable)).toMatchObject({ captionsEnabledAttempted: true });
+  expect(page.captionClicks()).toBe(1);
+  // Retries are spaced out so a slow Meet UI is not hammered.
+  await page.poll("session-1", writable);
+  expect(page.captionClicks()).toBe(1);
+  page.advance(10_000);
+  await page.poll("session-1", writable);
+  expect(page.captionClicks()).toBe(2);
+  // Once Meet reports captions on, the observer stops clicking.
+  page.advance(60_000);
+  await page.poll("session-1", writable);
+  expect(page.captionClicks()).toBe(2);
+  // A later read-only poll still reports that activation was attempted.
+  expect(await page.poll()).toMatchObject({ captionsEnabledAttempted: true });
+});
+
+it("does not click a captions button that already reads Turn off live captions", async () => {
+  const page = createCaptionPage([], { label: "Turn off live captions" });
+  await page.poll("session-1", writable);
+  page.advance(60_000);
+  await page.poll("session-1", writable);
+  expect(page.captionClicks()).toBe(0);
+});
+
+it("does not mistake another captions-related button for the toggle", async () => {
+  const alreadyOn = createCaptionPage([], {
+    label: "Turn off live captions",
+    others: ["Captions settings", "Show captions settings"],
+  });
+  await alreadyOn.poll("session-1", writable);
+  alreadyOn.advance(60_000);
+  await alreadyOn.poll("session-1", writable);
+  expect(alreadyOn.captionClicks()).toBe(0);
+
+  const off = createCaptionPage([], {
+    ...captionsOff((click) => click >= 1),
+    others: ["Captions settings", "Show captions settings"],
+  });
+  await off.poll("session-1", writable);
+  expect(off.captionClicks()).toBe(1);
+});
+
+it("stops retrying after a bounded number of ineffective clicks per session", async () => {
+  const page = createCaptionPage([], captionsOff());
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    await page.poll("session-1", writable);
+    page.advance(60_000);
+  }
+  expect(page.captionClicks()).toBe(6);
+  // Exhaustion is reported in status notes instead of staying silent.
+  expect((await page.poll("session-1", writable)).notes).toContain(
+    "Meet captions did not turn on after 6 attempts; turn them on in the Meet tab.",
+  );
+  // A replacement session starts with a fresh budget.
+  await page.poll("session-2", writable);
+  expect(page.captionClicks()).toBe(7);
+});
+
+it("stops activating captions once the call has been left", async () => {
+  const page = createCaptionPage([], captionsOff());
+  await page.poll("session-1", writable);
+  expect(page.captionClicks()).toBe(1);
+  page.leaveCall();
+  page.advance(60_000);
+  await page.poll("session-1", writable);
+  page.show([]);
+  expect(page.captionClicks()).toBe(1);
+});
+
+it("never clicks captions from a read-only status poll", async () => {
+  const page = createCaptionPage([], captionsOff());
+  await page.poll();
+  page.advance(60_000);
+  await page.poll();
+  expect(page.captionClicks()).toBe(0);
+});
+
+it("retries from page mutations only after a writable poll allowed activation", async () => {
+  const readOnlyPage = createCaptionPage([], captionsOff());
+  await readOnlyPage.poll();
+  readOnlyPage.advance(60_000);
+  readOnlyPage.show([]);
+  expect(readOnlyPage.captionClicks()).toBe(0);
+
+  const page = createCaptionPage(
+    [],
+    captionsOff((click) => click >= 2),
+  );
+  await page.poll("session-1", writable);
+  expect(page.captionClicks()).toBe(1);
+  page.advance(10_000);
+  page.show([]);
+  expect(page.captionClicks()).toBe(2);
+});
