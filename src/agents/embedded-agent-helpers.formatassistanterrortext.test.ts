@@ -20,6 +20,21 @@ import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fi
 import { withPreparedFailoverProviders } from "./test-helpers/provider-failover-generation.js";
 
 describe("formatAssistantErrorText", () => {
+  it("renders the reasoning-disabled diagnostic template, not arbitrary error text", () => {
+    const message = makeAssistantMessageFixture({
+      provider: "local",
+      model: "proof-model",
+      stopReason: "error",
+      errorCode: "reasoning_disabled",
+      errorMessage: "PRIVATE_PROVIDER_TEXT",
+      content: [],
+    });
+    expect(formatUserFacingAssistantErrorText(message)).toBe(
+      "local/proof-model returned only reasoning while configured reasoning: false. " +
+        "Set reasoning: true for this model in models.providers.local.models or choose a non-thinking model.",
+    );
+  });
+
   const BILLING_ERROR_USER_MESSAGE =
     "⚠️ The AI service reported a billing problem. Check your account's credit balance and usage limits before trying again.";
   const makeAssistantError = (errorMessage: string): AssistantMessage =>

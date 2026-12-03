@@ -1,3 +1,7 @@
+import {
+  formatReasoningDisabledError,
+  REASONING_DISABLED_ERROR_CODE,
+} from "@openclaw/llm-core/diagnostics";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { REPETITIVE_OUTPUT_ERROR_MESSAGE } from "../../../packages/agent-core/src/errors.js";
@@ -334,6 +338,9 @@ export function formatUserFacingAssistantError(
   msg: AssistantHistoryMessage,
   opts?: AssistantErrorTextOptions,
 ): { text: string; providerAuthored?: true } {
+  if (msg.errorCode === REASONING_DISABLED_ERROR_CODE) {
+    return { text: formatReasoningDisabledError(msg) };
+  }
   if (msg.errorCode === REPETITIVE_OUTPUT_ERROR_CODE) {
     return { text: REPETITIVE_OUTPUT_ERROR_MESSAGE };
   }

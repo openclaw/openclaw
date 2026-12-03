@@ -1,5 +1,8 @@
 import { hasOnlyAssistantReasoningContent } from "@openclaw/ai/internal/shared";
-import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
+import {
+  isProviderRefusalAssistantError,
+  REASONING_DISABLED_ERROR_CODE,
+} from "@openclaw/llm-core/diagnostics";
 import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import {
@@ -181,7 +184,8 @@ export function resolveIncompleteTurnPayloadText(params: {
   if (
     !promptError &&
     assistant?.stopReason === "error" &&
-    assistant.errorCode === "incomplete_tool_call"
+    (assistant.errorCode === "incomplete_tool_call" ||
+      assistant.errorCode === REASONING_DISABLED_ERROR_CODE)
   ) {
     return formatUserFacingAssistantErrorText(assistant);
   }
@@ -214,8 +218,15 @@ export function resolveIncompleteTurnPayloadText(params: {
           cfg: params.terminalFailure?.runParams.config,
         })
       : undefined;
+  const suppressedReasoningText =
+    stopReason === "stop" &&
+    !assistantState.visibleText &&
+    !assistant?.content.some((block) => block.type === "toolCall") &&
+    assistant?.diagnostics?.some((entry) => entry.type === "reasoning_suppressed")
+      ? "The model returned only reasoning and no answer. Ask again, or turn off thinking for this model on its server."
+      : undefined;
   if (params.hadPotentialSideEffects || params.attempt.replayMetadata.hadPotentialSideEffects) {
-    const failureText = promptFailureText ?? providerRefusalText;
+    const failureText = promptFailureText ?? providerRefusalText ?? suppressedReasoningText;
     return failureText
       ? `${failureText} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`
       : MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT;
@@ -246,6 +257,7 @@ export function resolveIncompleteTurnPayloadText(params: {
   }
   return (
     promptFailureText ??
+    suppressedReasoningText ??
     (stopReason === "length"
       ? "⚠️ The model reached its output token limit before generating an answer. Please try again."
       : MISSING_REPLY_NOTICE_TEXT)

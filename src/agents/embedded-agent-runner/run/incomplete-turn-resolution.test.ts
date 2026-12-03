@@ -36,6 +36,38 @@ function refusalAttempt(provider: string, replaySafe: boolean) {
 }
 
 describe("incomplete-turn terminal metadata", () => {
+  it.each(["length", "visible", "tool"] as const)(
+    "does not replace the existing %s outcome with a hidden-reasoning notice",
+    (kind) => {
+      const assistant = buildEmbeddedRunnerAssistant({
+        stopReason: kind === "length" ? "length" : "stop",
+        content:
+          kind === "visible"
+            ? [{ type: "text", text: "Hi." }]
+            : kind === "tool"
+              ? [{ type: "toolCall", id: "read-1", name: "read", arguments: {} }]
+              : [],
+        diagnostics: [{ type: "reasoning_suppressed", timestamp: 0 }],
+      });
+      const text = payloadText(
+        makeEmbeddedRunnerAttempt({
+          currentAttemptAssistant: assistant,
+          lastAssistant: assistant,
+        }),
+        kind === "visible" ? 1 : 0,
+      );
+      if (kind === "length") {
+        expect(text).toBe(
+          "⚠️ The model reached its output token limit before generating an answer. Please try again.",
+        );
+      } else if (kind === "visible") {
+        expect(text).toBeNull();
+      } else {
+        expect(text ?? "").not.toContain("returned only reasoning");
+      }
+    },
+  );
+
   it("accepts a completed speech-only answer with provider reasoning", () => {
     const assistant = buildEmbeddedRunnerAssistant({
       content: [
