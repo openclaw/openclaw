@@ -32,7 +32,11 @@ import {
 import { installMarkdownWindowsPaths } from "./markdown-windows-paths.ts";
 
 // formatAudioTranscriptForAgent stores this model-facing label in conversation history.
-const AUDIO_TRANSCRIPT_PREFIX = '[Audio transcript (machine-generated, untrusted)]: "';
+// Stored history keeps the earlier label, so both stay recognized.
+const AUDIO_TRANSCRIPT_PREFIXES = [
+  '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "',
+  '[Audio transcript (machine-generated, untrusted)]: "',
+];
 
 // Only #RRGGBB previews; shorter forms collide with issue/PR numbers like #2536.
 const HEX_COLOR_RE = /#[\da-f]{6}(?![\da-f])/gi;
@@ -144,7 +148,7 @@ export function createMarkdownParser(): MarkdownItParser {
       const start = (state.bMarks[startLine] ?? 0) + (state.tShift[startLine] ?? 0);
       const end = state.eMarks[startLine] ?? state.src.length;
       const line = state.src.slice(start, end);
-      if (!line.startsWith(AUDIO_TRANSCRIPT_PREFIX)) {
+      if (!AUDIO_TRANSCRIPT_PREFIXES.some((prefix) => line.startsWith(prefix))) {
         return false;
       }
       if (silent) {

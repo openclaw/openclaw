@@ -1222,8 +1222,6 @@ it("runWithImageModelFallback preserves cancellation without starting a fallback
   expect(run).toHaveBeenCalledOnce();
 });
 
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
-
 describe("model fallback live selection", () => {
   const switchTarget = { provider: "anthropic", model: "claude-sonnet-4-6" };
   it.each([true, false])(

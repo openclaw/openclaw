@@ -17,6 +17,7 @@ import {
   assertCanonicalPathWithinBase,
   assertInstallBaseStable,
   INSTALL_BASE_CHANGED_ERROR_MESSAGE,
+  INSTALL_TRANSACTION_DIR_PREFIX,
   resolveInstallPublishTarget,
 } from "./install-safe-path.js";
 import { formatNpmCommandFailureOutput } from "./install-source-utils.js";
@@ -316,7 +317,7 @@ export async function installPackageDir<
       }
       if (!quarantine) {
         const directory = await fs.mkdtemp(
-          path.join(installBaseRealPath, ".openclaw-install-rollback-"),
+          path.join(installBaseRealPath, `${INSTALL_TRANSACTION_DIR_PREFIX}rollback-`),
         );
         const identity = await readDirectoryIdentity(directory);
         try {
@@ -470,7 +471,9 @@ export async function installPackageDir<
       candidatePath: canonicalTargetDir,
       boundaryLabel: "install directory",
     });
-    stageDir = await fs.mkdtemp(path.join(installBaseRealPath, ".openclaw-install-stage-"));
+    stageDir = await fs.mkdtemp(
+      path.join(installBaseRealPath, `${INSTALL_TRANSACTION_DIR_PREFIX}stage-`),
+    );
     if (params.sourceDir !== undefined) {
       await withInstallActivity(params.logger, "files", () =>
         fs.cp(params.sourceDir!, stageDir!, {
@@ -579,7 +582,7 @@ export async function installPackageDir<
     return await fail(`${params.copyErrorPrefix}: required update target disappeared`);
   }
   if (hasUpdateTarget) {
-    const backupRoot = path.join(installBaseRealPath, ".openclaw-install-backups");
+    const backupRoot = path.join(installBaseRealPath, `${INSTALL_TRANSACTION_DIR_PREFIX}backups`);
     const backupPath = path.join(
       backupRoot,
       `${path.basename(canonicalTargetDir)}-${randomUUID()}`,

@@ -243,7 +243,7 @@ restart the Slack monitor. The Gateway remains running.
     - unresolved channel-name entries are kept as configured but ignored for routing by default
     - inbound authorization and channel routing are ID-first by default; direct username/slug matching requires `channels.slack.dangerouslyAllowNameMatching: true`
 
-    Per-channel `tools`/`toolsBySender`/`requireMention` follow the same rule: resolved names bind to channel IDs, so a renamed channel never inherits another channel's name entry unless direct name matching is explicitly enabled.
+    Per-channel `tools`/`toolsBySender`/`requireMention` and the `message` tool's channel actions (`read`, `reactions`, pins, `edit`, `delete`, file downloads) follow the same rule: resolved names bind to channel IDs, so a name-keyed entry such as `"#hr-private": { enabled: false }` applies exactly like the same entry keyed by ID, and a renamed channel never inherits another channel's name entry unless direct name matching is explicitly enabled. When an ID entry and a name entry resolve to the same channel, the ID entry's fields win.
 
     <Warning>
     Name-based keys (`#channel-name` or `channel-name`) depend on successful Slack lookup to resolve a stable channel ID. Under `groupPolicy: "allowlist"`, unresolved names are denied unless `dangerouslyAllowNameMatching` explicitly enables direct name matching.

@@ -29,7 +29,7 @@ export const RememberItem = Type.Object(
         minLength: 1,
         maxLength: 200,
         description:
-          'What the claim is about, in your own words from context (e.g. "bundled plugin hot reload, PR #180466"); no lookup needed. Stored with the claim and used to link it now or by later maintenance.',
+          'What the claim is about, in your own words from context (e.g. "bundled plugin hot reload"); no lookup needed. Stored with the claim and used to link it now or by later maintenance.',
       }),
     ),
     infer_subject: Type.Optional(

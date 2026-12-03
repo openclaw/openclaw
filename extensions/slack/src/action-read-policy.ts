@@ -6,6 +6,7 @@ import { resolveOpenProviderRuntimeGroupPolicy } from "openclaw/plugin-sdk/runti
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { ResolvedSlackAccount } from "./accounts.js";
 import type { SlackActionContext } from "./action-context.js";
+import { resolveSlackBoundChannelEntries } from "./channel-policy-state.js";
 import type { SlackConversationInfo } from "./channel-type.js";
 import { buildSlackChannelIdCandidates, hasPotentialSlackNamedPolicy } from "./group-policy.js";
 import { getSlackInstallationKind } from "./installation-identity-state.js";
@@ -86,7 +87,11 @@ export function resolveSlackChannelReadPolicy(params: {
   metadataResolved?: boolean;
   currentConversation?: boolean;
 }) {
-  const channels = params.account.config.channels;
+  // Same entries inbound uses: a resolved name key applies to its channel ID.
+  const channels = resolveSlackBoundChannelEntries(
+    params.account.accountId,
+    params.account.config.channels,
+  );
   const channelKeys = Object.keys(channels ?? {});
   const channelConfig = resolveSlackChannelConfig({
     teamId: params.teamId,

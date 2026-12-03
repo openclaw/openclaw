@@ -14,6 +14,7 @@ import {
   recordSlackThreadParticipation,
 } from "../../sent-thread-cache.js";
 import type { SlackMessageEvent } from "../../types.js";
+import { slackInboundLog } from "../inbound-log.js";
 import { createSlackMessageHandler } from "../message-handler.js";
 import { prepareSlackMessage } from "./prepare.js";
 import {
@@ -75,7 +76,7 @@ function fixture(
   });
   ctx.resolveUserName = async () => ({ name: "Synthetic sender" });
   ctx.resolveChannelName = async () => ({ name: "synthetic-room", type: "channel" });
-  const info = vi.spyOn(ctx.logger, "info").mockImplementation(() => undefined);
+  const info = vi.spyOn(slackInboundLog, "info").mockImplementation(() => undefined);
   const message: SlackMessageEvent = {
     type: "message",
     channel: "C123",
@@ -88,7 +89,10 @@ function fixture(
   };
   const prepare = () => prepareSlackMessage({ ctx, account, message, opts: { source: "message" } });
   const expectDrop = (reason: string) =>
-    expect(info).toHaveBeenCalledWith(expect.objectContaining({ reason }), expect.any(String));
+    expect(info).toHaveBeenCalledWith(
+      `Slack inbound dropped: reason=${reason} source=message channel=C123 ts=${message.ts}`,
+      expect.objectContaining({ reason }),
+    );
   return { ctx, message, replies, addReaction, prepare, threadTs, expectDrop, info };
 }
 
@@ -250,10 +254,7 @@ describe("Slack strict bot mentions", () => {
         handler({ ...test.message }, { source: "message", awaitDispatch: true });
       await receive();
       expect(onPrepared).not.toHaveBeenCalled();
-      expect(test.info).toHaveBeenCalledWith(
-        expect.objectContaining({ reason: "bot-missing-mention" }),
-        expect.any(String),
-      );
+      test.expectDrop("bot-missing-mention");
       test.message.text = "<@B1> Continue here";
       await receive();
       expect(onPrepared).toHaveBeenCalledTimes(1);
@@ -321,8 +322,8 @@ describe("Slack strict bot mentions", () => {
         await vi.advanceTimersByTimeAsync(25);
         await vi.waitFor(() =>
           expect(test.info).toHaveBeenCalledWith(
+            `Slack inbound dropped: reason=bot-missing-mention source=message channel=C123 ts=${test.message.ts}`,
             expect.objectContaining({ reason: "bot-missing-mention", messageTs: test.message.ts }),
-            expect.any(String),
           ),
         );
         expect(onPrepared).not.toHaveBeenCalled();

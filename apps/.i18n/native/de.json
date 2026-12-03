@@ -5173,6 +5173,7 @@
     "native.apple.e00ba94979473403": "Bearbeiten",
     "native.apple.e04d9251a64e2283": "Ergebnis der Erstellung des untergeordneten Chats unbekannt",
     "native.apple.e04df4e4341bd87d": "Koppeln Sie ein Gateway, um es hier anzuzeigen.",
+    "native.apple.e04e35b94288da2c": "OpenClaw konnte sein Gateway nicht aktualisieren",
     "native.apple.e051fdadf264e938": "OpenClaw konnte das Gateway-Zertifikat für %@ nicht lesen.",
     "native.apple.e0521e70c34d32b2": "macOS · dieses Gerät",
     "native.apple.e06933dfffd86644": "Die Aktualisierung des mitgelieferten Gateway konnte nicht abgeschlossen werden.",
