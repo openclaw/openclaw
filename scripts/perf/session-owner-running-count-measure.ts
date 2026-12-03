@@ -219,6 +219,12 @@ if (!values.sample) {
         : context.subagentRuns.activeRequesterSessionKeys();
     };
     const projection: Parameters<typeof source.project>[1] = {
+      capture({ key, agentId, storePath }) {
+        const row = rows.get(key);
+        return row?.agentId === agentId && (!storePath || storePath === row.storeTarget.storePath)
+          ? row
+          : undefined;
+      },
       selectEntries(query) {
         assert(query?.candidateSessionIdsOrKeys);
         // The fixture uses each session key as its session ID.

@@ -1,7 +1,17 @@
-import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
+import {
+  matchesSubagentChildSessionOwner,
+  resolveRecordedRequester,
+} from "../agents/subagents/registry/subagent-child-owner-match.js";
+import type { SubagentRunReadRecord } from "../agents/subagents/registry/subagent-registry-read.types.js";
+import { isSubagentSessionFromEntry } from "../agents/subagents/spawn/subagent-depth-policy.js";
+import { isIncognitoSessionKey } from "../routing/session-key.js";
 import type { SessionEntrySelection } from "./session-list-filters.js";
 import type { prepareLinkedSessionEntryFilter } from "./session-row-prepared-read.js";
-import { identity as physicalRowIdentity, type EntryRow } from "./session-row-projection-record.js";
+import {
+  hasEntry,
+  identity as physicalRowIdentity,
+  type EntryRow,
+} from "./session-row-projection-record.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import type {
   SessionListActiveRunProjector,
@@ -12,7 +22,7 @@ import { resolveSessionChildOwners, shouldPropagateChildActivity } from "./sessi
 /** Open membership is metadata; running state is read from the current runtime owners. */
 export function projectSessionOwnerRunningCounts(
   selection: SessionEntrySelection,
-  projection: Pick<SessionRowProjection, "selectEntries" | "readLinkedWorkParents">,
+  projection: Pick<SessionRowProjection, "selectEntries" | "readLinkedWorkParents" | "capture">,
   presentation: {
     rowContext: SessionListRowContext;
     executionCandidates?: () => ReadonlySet<string> | undefined;
@@ -40,26 +50,78 @@ export function projectSessionOwnerRunningCounts(
     { candidateSessionIdsOrKeys: identities, sortBy: null },
     true,
   );
-  const visibleParents = (child: EntryRow) => {
+  const registration = (child: EntryRow) => {
+    const run = rowContext.subagentRuns.latestRunsByChildSessionKey.get(child.key);
+    return run && matchesSubagentChildSessionOwner(run, child.key, child.agentId) ? run : undefined;
+  };
+  const links = (child: EntryRow, run?: SubagentRunReadRecord) => {
     const parents = projection.readLinkedWorkParents(child);
-    if (!parents.length || !canReadLinkedEntry) {
-      return parents;
+    const agentId = run && resolveRecordedRequester(run);
+    if (
+      !run ||
+      (run.requesterAgentId && !agentId) ||
+      isIncognitoSessionKey(run.requesterSessionKey)
+    ) {
+      return { parents, requester: undefined };
     }
-    const readable = (row: EntryRow) =>
-      canReadLinkedEntry(row.key, row.entry, row.agentId, row.storeTarget.storePath);
-    if (!readable(child)) {
+    // Plugin completions may return to a conversation distinct from the controller indexed for navigation.
+    const requester = parents.find(
+      (parent) =>
+        parent.key === run.requesterSessionKey &&
+        (!agentId || parent.agentId === agentId) &&
+        (!run.requesterStorePath || parent.storeTarget.storePath === run.requesterStorePath),
+    );
+    if (requester || !agentId) {
+      return { parents, requester };
+    }
+    const recorded = projection.capture({
+      key: run.requesterSessionKey,
+      agentId,
+      storePath: run.requesterStorePath,
+    });
+    return hasEntry(recorded)
+      ? { parents: [...parents, recorded], requester: recorded }
+      : { parents, requester: undefined };
+  };
+  const readable = (row: EntryRow) =>
+    canReadLinkedEntry?.(row.key, row.entry, row.agentId, row.storeTarget.storePath) !== false;
+  const visibleParents = (child: EntryRow, execution: boolean) => {
+    const run = registration(child);
+    if (
+      child.entry.createdIndependently ||
+      (!run && !isSubagentSessionFromEntry(child.key, child.entry, child.preparedAcpMeta)) ||
+      !readable(child)
+    ) {
       return [];
     }
-    // A hidden physical competitor excludes this key for its own parent, as in the row view.
+    const { parents, requester } = links(child, run);
+    const durable =
+      execution &&
+      resolveSessionChildOwners({
+        key: child.key,
+        entry: child.entry,
+        now,
+        subagentRuns: rowContext.subagentRuns,
+        hasActiveRun: true,
+      });
+    const supervised = parents.filter(
+      (parent) =>
+        (parent === requester || (durable && durable.includes(parent.key))) &&
+        shouldPropagateChildActivity(child.key, child.entry, parent.key),
+    );
+    if (!supervised.length || !canReadLinkedEntry) {
+      return supervised;
+    }
+    // An unreadable physical competitor excludes this key for its own parents.
     let hiddenParents: Set<EntryRow> | undefined;
     for (const other of projection.selectEntries({ key: child.key, sortBy: null }, true)) {
       if (other !== child && !readable(other)) {
-        for (const parent of projection.readLinkedWorkParents(other)) {
+        for (const parent of links(other, registration(other)).parents) {
           (hiddenParents ??= new Set()).add(parent);
         }
       }
     }
-    return hiddenParents ? parents.filter((parent) => !hiddenParents.has(parent)) : parents;
+    return hiddenParents ? supervised.filter((parent) => !hiddenParents.has(parent)) : supervised;
   };
   const counted = new Set<string>();
   const running = new Map<string, number>();
@@ -95,37 +157,14 @@ export function projectSessionOwnerRunningCounts(
     if (executing) {
       include(row, Infinity);
     }
-    const spawnedExecution =
-      executing &&
-      (isSubagentSessionKey(row.key) ||
-        Boolean(row.entry.spawnedBy) ||
-        rowContext.subagentRuns.latestRunsByChildSessionKey.has(row.key));
-    if (!row.parents.size || (!spawnedExecution && !registered.has(row.key))) {
+    if (!executing && !registered.has(row.key)) {
       continue;
     }
-    const deadline = spawnedExecution ? Infinity : registered.get(row.key)!;
+    const deadline = executing ? Infinity : registered.get(row.key)!;
     const seen = new Set([row]);
     for (const child of seen) {
-      for (const parent of visibleParents(child)) {
-        if (
-          seen.has(parent) ||
-          (child === row &&
-            !spawnedExecution &&
-            rowContext.subagentRuns.latestRunsByChildSessionKey.get(row.key)
-              ?.requesterSessionKey !== parent.key)
-        ) {
-          continue;
-        }
-        if (
-          shouldPropagateChildActivity(child.key, child.entry, parent.key) &&
-          resolveSessionChildOwners({
-            key: child.key,
-            entry: child.entry,
-            now,
-            subagentRuns: rowContext.subagentRuns,
-            hasActiveRun: true,
-          }).includes(parent.key)
-        ) {
+      for (const parent of visibleParents(child, child !== row || executing)) {
+        if (!seen.has(parent)) {
           include(parent, deadline);
           seen.add(parent);
         }

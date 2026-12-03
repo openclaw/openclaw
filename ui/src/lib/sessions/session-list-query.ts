@@ -39,6 +39,18 @@ import type {
 
 type SessionListRowLookup = (key: string, agentId?: string | null) => GatewaySessionRow | undefined;
 
+function changesOwnerExecution(reason: string | null | undefined, phase: unknown): boolean {
+  return (
+    phase === "start" ||
+    phase === "end" ||
+    phase === "error" ||
+    reason === "run-capacity" ||
+    reason === "subagent-status" ||
+    reason === "agent.run.started" ||
+    reason === "agent.input.settled"
+  );
+}
+
 /** Config and profile-targeted pin writes can move a window boundary without a row event. */
 export function isSessionListInvalidation(event: GatewayEventFrame): boolean {
   if (event.event !== "users.prefs.changed") {
@@ -94,15 +106,7 @@ export function canApplySessionListSnapshot(
   }
   const snapshots = sessionChangedSnapshots(payload);
   const complete = Array.isArray(event.ancestorSessions);
-  const ownerExecutionChanged =
-    countsOnly &&
-    (event.phase === "start" ||
-      event.phase === "end" ||
-      event.phase === "error" ||
-      change.reason === "run-capacity" ||
-      change.reason === "subagent-status" ||
-      change.reason === "agent.run.started" ||
-      change.reason === "agent.input.settled");
+  const ownerExecutionChanged = countsOnly && changesOwnerExecution(change.reason, event.phase);
   let covered = false;
   for (const snapshot of snapshots) {
     const parsedSnapshot = parseSessionChangedEvent(snapshot);
@@ -366,6 +370,8 @@ function sessionListSnapshotMatcher(payload: unknown) {
   const info = parsed?.[0];
   const event = parsed?.[1] ?? asOptionalRecord(payload);
   const source = parsed?.[2];
+  const executionWithoutAncestry =
+    !Array.isArray(event?.ancestorSessions) && changesOwnerExecution(info?.reason, event?.phase);
   const matchesAgent = sessionListAgentMatcher(
     info?.agentId ??
       parseAgentSessionKey(info?.key)?.agentId ??
@@ -383,7 +389,8 @@ function sessionListSnapshotMatcher(payload: unknown) {
       return true;
     }
     if (!matchesAgent(scope.agentId)) {
-      return false;
+      // A worker may contribute to a different agent's owner count through an unreported ancestor.
+      return scope.includeOwnerSessionCounts === true && executionWithoutAncestry;
     }
     if (!parent || !info) {
       return true;

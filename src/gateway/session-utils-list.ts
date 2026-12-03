@@ -458,7 +458,9 @@ export function prepareProjectedSessionList(params: {
     ownerFirstActorId: opts.ownerFirst ? identity : undefined,
     restrictProfileReferences: client !== undefined,
     viewerProfileId: identity,
-    projectActiveRun: context ? (key) => presentation.active(prepared.getTarget(key)!)! : undefined,
+    projectActiveRun: projectRun
+      ? (key) => presentation.active(prepared.getTarget(key)!)!
+      : undefined,
     entryFilter:
       (client === undefined || !presentation.sharing.entryFilter) &&
       opts.hasBoard === undefined &&

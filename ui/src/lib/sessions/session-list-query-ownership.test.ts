@@ -286,6 +286,16 @@ it.each([
     expect(sessionListEventMatcher({ ...event, ancestorSessions: [] })(query, result)).toBe(
       agentId === "main",
     );
+    const incomplete = { ...event, ancestorSessions: undefined };
+    const matchesIncomplete = sessionListEventMatcher(incomplete);
+    expect(matchesIncomplete(query, result)).toBe(true);
+    expect(matchesIncomplete({ ...query, includeOwnerSessionCounts: false }, result)).toBe(
+      agentId === "main",
+    );
+    expect(
+      sessionListEventMatcher({ ...incomplete, reason: "patch", phase: undefined })(query, result),
+    ).toBe(agentId === "main");
+    expect(canApplySessionListSnapshot(result, incomplete, query)).toBe(false);
     expect(canApplySessionListSnapshot(result, event, query)).toBe(false);
     expect(
       canApplySessionListSnapshot(result, event, query, "updatedAt", (key) =>

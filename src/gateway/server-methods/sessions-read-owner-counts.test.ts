@@ -10,6 +10,7 @@ import {
   replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
 import { recordSessionParticipant } from "../../config/sessions/session-accessor.sqlite-participants.native.js";
+import { resolvePhysicalSessionStorePath } from "../../config/sessions/session-store-path.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { registerAgentRunCapacityWait } from "../../infra/agent-run-capacity-wait.js";
 import {
@@ -435,6 +436,117 @@ it("counts only executing, readable work in the affected family across caller sc
       releaseWait?.();
       clearAgentRunContext("dashboard-follow-up");
       subagentRuns.delete(registered.runId);
+    }
+  }));
+
+it("keeps independent and forked work with its owner, including embedded search and activity", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const context = requestContext(cfg);
+    const creator = ensureProfileForEmail("source@example.test").id;
+    const owner = ensureProfileForEmail("independent@example.test").id;
+    const client = identifiedClient(owner);
+    const now = Date.now();
+    const source = mainScope("dashboard:source");
+    const independent = mainScope("dashboard:independent");
+    const fork = mainScope("dashboard:fork");
+    const leaf = mainScope("subagent:fork-worker");
+    replaceSessionEntrySync(source, profileEntry("source", now, creator));
+    replaceSessionEntrySync(independent, {
+      ...profileEntry("independent", now, owner),
+      spawnedBy: source.sessionKey,
+      spawnDepth: 1,
+      createdIndependently: true,
+    });
+    replaceSessionEntrySync(fork, {
+      ...profileEntry("fork", now, owner),
+      parentSessionKey: source.sessionKey,
+      forkedFromParent: true,
+    });
+    replaceSessionEntrySync(leaf, {
+      ...profileEntry("leaf", now, owner),
+      spawnedBy: fork.sessionKey,
+    });
+    const request = { includeOwnerSessionCounts: true, excludeSubagents: true };
+    const expected = [count(creator, 1, 0), count(owner, 2, 1)].toSorted(byProfile);
+    startRun("independent-run", independent.sessionKey);
+    try {
+      const listed = await listSessions({ client, context, request });
+      expect.soft(listed.ownerSessionCounts).toEqual(expected);
+      const projection = getSessionRowProjection(context)!;
+      const embedded = await listProjectedSessions({
+        projection,
+        client,
+        opts: {
+          ...request,
+          activityPulseBoundaries: [now - 60_000, now + 60_000],
+          search: "live running",
+        },
+      });
+      expect.soft(embedded.sessions.map((row) => row.key)).toEqual([independent.sessionKey]);
+      expect.soft(embedded.activityPulse?.running).toBe(1);
+      expect.soft(embedded.ownerSessionCounts).toEqual([count(owner, 1, 1)]);
+    } finally {
+      clearAgentRunContext("independent-run");
+    }
+    startRun("fork-child-run", leaf.sessionKey);
+    try {
+      expect((await listSessions({ client, context, request })).ownerSessionCounts).toEqual(
+        expected,
+      );
+    } finally {
+      clearAgentRunContext("fork-child-run");
+    }
+  }));
+
+it("credits a readable plugin worker's recorded requester across controllers and agents", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = { agents: { entries: { main: {}, work: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const context = requestContext(cfg);
+    const owner = ensureProfileForEmail("plugin-owner@example.test").id;
+    const outsider = ensureProfileForEmail("plugin-outsider@example.test").id;
+    const now = Date.now();
+    const requester = mainScope("telegram:direct:123");
+    const controller = { agentId: "work", sessionKey: "agent:work:main" };
+    const child = { agentId: "work", sessionKey: "agent:work:subagent:plugin-completion" };
+    replaceSessionEntrySync(requester, profileEntry("requester", now, owner));
+    replaceSessionEntrySync(controller, profileEntry("controller", now, owner));
+    replaceSessionEntrySync(child, {
+      ...profileEntry("plugin-child", now, owner),
+      visibility: "draft",
+    });
+    const run = createSubagentRunRecord({
+      runId: "plugin-spawn",
+      childAgentId: "work",
+      childSessionKey: child.sessionKey,
+      requesterSessionKey: requester.sessionKey,
+      requesterAgentId: "main",
+      requesterStorePath: resolvePhysicalSessionStorePath({ agentId: "main" }, cfg),
+      controllerSessionKey: controller.sessionKey,
+      startedAt: now,
+    });
+    const assertRequester = async (viewer: string, running: number) => {
+      const result = await listSessions({
+        client: identifiedClient(viewer),
+        context,
+        request: { agentId: "main", includeOwnerSessionCounts: true },
+      });
+      expect.soft(result.ownerSessionCounts).toEqual([count(owner, 1, running)]);
+    };
+    try {
+      retainRun(run);
+      await assertRequester(owner, 1);
+      await assertRequester(outsider, 0);
+      finishRun(run);
+      await assertRequester(owner, 0);
+      startRun("plugin-follow-up", child.sessionKey, "work");
+      await assertRequester(owner, 1);
+      await assertRequester(outsider, 0);
+    } finally {
+      clearAgentRunContext("plugin-follow-up");
+      subagentRuns.delete(run.runId);
     }
   }));
 
