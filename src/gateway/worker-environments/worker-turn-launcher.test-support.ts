@@ -249,7 +249,6 @@ export async function setupWorkerTurnLauncherTest(): Promise<void> {
     fallbackEntry: entry,
     skipMaintenance: true,
   });
-  await SessionManager.openAsync(sessionTarget);
   sessionFile = SESSION_KEY;
 }
 

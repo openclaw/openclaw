@@ -215,6 +215,9 @@ it.each(["system helper", "foreign Node runtime"])(
   async (helper) => {
     const held = projection("Held01");
     const free = projection("Free01");
+    const foreignPid = process.pid + 1;
+    const portalPid = process.pid + 2;
+    const holderPid = process.pid + 3;
     const actual = await vi.importActual<typeof import("../infra/openclaw-process-census.js")>(
       "../infra/openclaw-process-census.js",
     );
@@ -225,13 +228,13 @@ it.each(["system helper", "foreign Node runtime"])(
       for (const [pid, argv] of [
         [process.pid, ["openclaw-doctor"]],
         [
-          4242,
+          foreignPid,
           helper === "foreign Node runtime"
             ? ["node", "/app/server/index.mjs"]
             : ["/usr/bin/gpg-agent", "--supervised"],
         ],
-        [4243, ["/usr/bin/fusermount3", "-o", "subtype=portal"]],
-        [4244, ["/bin/sleep", "600"]],
+        [portalPid, ["/usr/bin/fusermount3", "-o", "subtype=portal"]],
+        [holderPid, ["/bin/sleep", "600"]],
       ] as const) {
         yield {
           pid,
@@ -240,7 +243,7 @@ it.each(["system helper", "foreign Node runtime"])(
           command: {
             ppid: 0,
             argv: [...argv],
-            uid: pid === 4242 ? (process.getuid?.() === 0 ? 2000 : 0) : process.getuid?.(),
+            uid: pid === foreignPid ? (process.getuid?.() === 0 ? 2000 : 0) : process.getuid?.(),
           },
         };
       }
@@ -248,12 +251,12 @@ it.each(["system helper", "foreign Node runtime"])(
     vi.spyOn(processArgv, "readProcessWorkingDirectories").mockReturnValue(
       new Map([
         [process.pid, parent],
-        [4244, held],
+        [holderPid, held],
       ]),
     );
     const readFile = fs.readFileSync;
     vi.spyOn(fs, "readFileSync").mockImplementation((...args) => {
-      if (args[0] === "/proc/4242/environ") {
+      if (args[0] === `/proc/${foreignPid}/environ`) {
         throw Object.assign(new Error("permission denied"), { code: "EACCES" });
       }
       return readFile(...args);
@@ -262,9 +265,9 @@ it.each(["system helper", "foreign Node runtime"])(
     expect(fs.existsSync(free)).toBe(false);
     expect(fs.existsSync(held)).toBe(true);
     expect(output).toContain(`Removed abandoned updater runtime: ${free}`);
-    expect(output).toContain("PIDs: 4244");
-    expect(output).not.toContain("4242");
-    expect(output).not.toContain("4243");
+    expect(output).toContain(`PIDs: ${holderPid}`);
+    expect(output).not.toContain(String(foreignPid));
+    expect(output).not.toContain(String(portalPid));
   },
 );
 
@@ -275,6 +278,7 @@ it.each([
   ["title-erased CLI that may be its updater", "shipped", ["openclaw"], false],
 ] as const)("Doctor with a live %s (%s runtime)", async (_name, kind, argv, reclaimed) => {
   const runtime = kind === "current" ? projection("Gate01") : shippedRuntime("Gate02");
+  const holderPid = process.pid + 1;
   const actual = await vi.importActual<typeof import("../infra/openclaw-process-census.js")>(
     "../infra/openclaw-process-census.js",
   );
@@ -284,7 +288,7 @@ it.each([
   vi.spyOn(processGroups, "readProcessGroupMembers").mockImplementation(function* () {
     for (const [pid, command] of [
       [process.pid, ["openclaw-doctor"]],
-      [4245, argv],
+      [holderPid, argv],
     ] as const) {
       yield { pid, pgid: process.pid, state: "S", command: { ppid: 0, argv: [...command] } };
     }
@@ -292,13 +296,13 @@ it.each([
   vi.spyOn(processArgv, "readProcessWorkingDirectories").mockReturnValue(
     new Map([
       [process.pid, parent],
-      [4245, "/"],
+      [holderPid, "/"],
     ]),
   );
   const output = await runDoctor(true);
   expect(fs.existsSync(runtime)).toBe(!reclaimed);
   expect(output).toContain(
-    reclaimed ? `Removed abandoned updater runtime: ${runtime}` : "PIDs: 4245",
+    reclaimed ? `Removed abandoned updater runtime: ${runtime}` : `PIDs: ${holderPid}`,
   );
 });
 

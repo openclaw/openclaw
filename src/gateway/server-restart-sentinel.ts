@@ -49,7 +49,10 @@ import {
   recordUpdateRunNoticeSkipped,
   resolveUpdateRunNoticeTarget,
 } from "./update-run-notice-target.js";
-import { appendUpdateRunFinishedNotice } from "./update-run-notice.runtime.js";
+import {
+  appendUpdateRunFinishedNotice,
+  createUpdateRunNotifier,
+} from "./update-run-notice.runtime.js";
 
 const log = createSubsystemLogger("gateway/restart-sentinel");
 const CONTROL_PLANE_UPDATE_PENDING_RETRY_DELAY_MS = 2_000;
@@ -218,6 +221,25 @@ async function loadRestartSentinelStartupTask(params: {
     }
 
     if (updateRun?.origin.noticeSurface === "app") {
+      await clearRestartSentinelIfRevision(sentinelRevision, env);
+      return { status: "ran" as const };
+    }
+    if (
+      updateRun?.steps.some((step) => step.step === "notice:ack" && step.status === "completed")
+    ) {
+      // Acknowledged updates share the same captured destination and completion
+      // custody as readiness and history recovery; raw sentinel routing is stale.
+      const notify = await createUpdateRunNotifier(
+        updateRun,
+        getRuntimeConfig,
+        params.deps,
+        undefined,
+        noticeContext,
+      );
+      const result = await notify(updateRun, "finished");
+      if (!result.owned) {
+        return { status: "skipped" as const, reason: "update-notice-unowned" };
+      }
       await clearRestartSentinelIfRevision(sentinelRevision, env);
       return { status: "ran" as const };
     }

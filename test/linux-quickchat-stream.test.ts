@@ -644,6 +644,18 @@ test("widget URLs stay inside the capability-scoped Canvas host", () => {
   }
 });
 
+test("a confirmed silent retry finishes the reply and unlocks the next draft", async () => {
+  const harness = readyHarness("Finish silently");
+  const retry = harness.send(false);
+  harness.event("silent-run", "delta", { message: { role: "assistant", content: "Working." } });
+  harness.resolveSend({ ...chatTarget("silent-run"), status: "ok", recoveredMessages: [] });
+  await retry;
+  await harness.advanceTime(450);
+  expectState(harness, { draft: "", replyText: "Working.", thinking: false });
+  harness.setMessage("Next draft");
+  expectState(harness, { sendDisabled: false });
+});
+
 test("a cached terminal retry presents the recovered reply and unlocks without another event", async () => {
   const harness = readyHarness("recover my reply");
   const first = harness.send(false);
@@ -1224,7 +1236,14 @@ test("prepared request keeps its pre-ack text and widgets across more than 64 fo
   assert.equal(harness.replyText(), `right${"x".repeat(64)}!`);
 });
 
-for (const outcome of ["retained", "evicted", "repaired", "recovered"] as const) {
+for (const outcome of [
+  "retained",
+  "evicted",
+  "repaired",
+  "recovered",
+  "blank-snapshot",
+  "silent-receipt",
+] as const) {
   test(`a retry prefix received before preparation is ${outcome} explicitly`, async () => {
     const harness = readyHarness("retry my reply");
     const sending = harness.send(false);
@@ -1253,19 +1272,36 @@ for (const outcome of ["retained", "evicted", "repaired", "recovered"] as const)
     );
     harness.resolveSend({
       ...target,
-      ...(outcome === "recovered"
+      ...(["recovered", "blank-snapshot", "silent-receipt"].includes(outcome)
         ? {
             status: "ok",
-            recoveredMessages: [{ role: "assistant", content: "prefix suffix more" }],
+            recoveredMessages:
+              outcome === "silent-receipt"
+                ? []
+                : [
+                    {
+                      role: "assistant",
+                      content:
+                        outcome === "blank-snapshot"
+                          ? [
+                              { type: "thinking", thinking: "Reasoning" },
+                              { type: "text", text: "" },
+                            ]
+                          : "prefix suffix more",
+                    },
+                  ],
           }
         : {}),
     });
     await sending;
     await harness.advanceTime(450);
     expectState(harness, {
-      replyText: outcome === "evicted" ? "" : "prefix suffix more",
-      replyError:
-        outcome === "evicted" ? "Reply text is incomplete. Open OpenClaw to recover it." : "",
+      replyText: ["evicted", "blank-snapshot", "silent-receipt"].includes(outcome)
+        ? ""
+        : "prefix suffix more",
+      replyError: ["evicted", "silent-receipt"].includes(outcome)
+        ? "Reply text is incomplete. Open OpenClaw to recover it."
+        : "",
       readOnly: false,
       pendingCount: 0,
     });

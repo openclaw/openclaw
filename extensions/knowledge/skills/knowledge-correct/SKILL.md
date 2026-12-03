@@ -25,20 +25,25 @@ when the requested target or correction remains materially ambiguous.
 Distinguish an erroneous saved assertion from an unsupported answer, conflicting
 source statements, and a fact that changed over time. Contradiction alone does
 not authorize supersession; the one non-user case is a standing statement its own
-holder explicitly replaced
+holder explicitly replaced, including a hold they now lift for the same task
 ([assertions](references/assertions.md#before-creating-reuse-or-reconcile)). Do not manufacture a stored “guard fact” when no
-record exists or treat a retraction as evidence for its opposite.
+record exists or treat a retraction as evidence for its opposite. For an all-clear, retain the new statement as evidence of the lift; the old hold is not evidence that it ended.
+<!-- On ecf62e75dd88, current search returned the Orchid hold even after its all-clear was saved separately. -->
 
 ## Apply the right operation
 
 - **Claim or explicit relationship correction:** call `knowledge_correct` with
   the exact ID, observed `expectedRevision` and `expectedHash`, reason, observed
-  vault UUID and ontology fingerprint, and a complete `replacement` of the same
-  `kind`. Replacement fields use the create-claim/create-relationship contract;
-  there is one outer request ID, not a second replacement request. Preserve
-  supported context, attribution, precise dates and evidence; remove or revise
-  what the correction actually changes. The operation publishes the replacement
-  and supersedes the old assertion together, with links in both directions.
+  vault UUID and ontology fingerprint. For a date-only claim correction, send
+  `replacement: {kind: "claim", occurred_at: "YYYY-MM-DD"}`. Knowledge preserves
+  the authored body, assertion fields and retained evidence. Supply evidence
+  only if the citations should change. Other corrections use a complete
+  same-kind create payload without inner fences. Read the full authored body
+  with `offset: 0` and follow `nextOffset` when reusing its text. In Code Mode
+  forward citations from `knowledge_record` without `excerpt`, `excerptTruncated`
+  or `verified`.
+  Reuse the original request and UUID after an interruption.
+  The operation supersedes the original and publishes the replacement together.
 - **Replaced by a claim that already exists:** call `knowledge_supersede` with
   the existing claim as `by` and the earlier claims' fences in `superseded`
   instead of correcting, which would write a duplicate of the replacement. The

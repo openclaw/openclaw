@@ -14,6 +14,7 @@ import { hasInboundAudio } from "../auto-reply/reply/inbound-media.js";
 import {
   enqueueMessageInjection,
   MessageInjectionAuthorityError,
+  MessageInjectionTargetUnavailableError,
 } from "../auto-reply/reply/message-injection-authority.js";
 import { hasPromptImageInput } from "../media/prompt-image-input.js";
 import { recordRunInjectedInputDevice } from "../plugins/hook-requester-device.js";
@@ -170,7 +171,7 @@ function resolveReplyMessageInjectionRejection(params: {
     return { reason: "no_active_run" };
   }
   const operationState = readSessionControllerOperationState(operation);
-  if (operation.result || operationState?.phase !== "running") {
+  if (operation.result || operation.abortSignal.aborted || operationState?.phase !== "running") {
     return { reason: "not_running" };
   }
   if (isReplyRunEvidenceStale(operation)) {
@@ -222,10 +223,15 @@ function resolveReplyMessageInjectionRejection(params: {
     if (
       !isCurrentSessionControllerOperation(operation) ||
       operation.result ||
+      operation.abortSignal.aborted ||
       operationState?.phase !== "running" ||
       getAttachedBackendAttachment(operation) !== backendAttachment
     ) {
-      return false;
+      // The receiver no longer owns this delivery. The independent sender's input
+      // may still run as a follow-up if the backend did not accept it.
+      throw new MessageInjectionTargetUnavailableError(
+        "Reply steering target is no longer running",
+      );
     }
     toolAuthority?.assertActive();
     if (

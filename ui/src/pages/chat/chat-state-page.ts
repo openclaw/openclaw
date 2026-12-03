@@ -5,11 +5,7 @@ import {
 } from "../../app/command-client-presentation.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { createGatewayControlUiReloadOptions } from "../../app/gateway-control-ui-reload.ts";
-import {
-  autoPromptNotificationsOnSend,
-  hasActiveNotificationPromptGesture,
-  shouldAutoPromptNotificationsOnSend,
-} from "../../app/notifications-auto-prompt.ts";
+import { promptComposerNotifications } from "../../app/notifications-auto-prompt.ts";
 import { loadLocalUserIdentity, loadSettings, patchSettings } from "../../app/settings.ts";
 import { retryStaleChunkReloadWhenReachable } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
@@ -22,7 +18,6 @@ import { resolveSafeExternalUrl } from "../../lib/open-external-url.ts";
 import { projectOwner, projectSource } from "../../lib/reactive/projection.ts";
 import { canonicalUiSessionKeyForPersistence } from "../../lib/sessions/session-key.ts";
 import { resolveSpeechTextLimit } from "../../lib/speech-playback.ts";
-import { DraftPreferenceState } from "../new-session/draft-preference-state.ts";
 import { loadPageAssistantIdentity } from "./chat-assistant-identity.ts";
 import { cachedChatAssistantIdentity } from "./chat-avatar.ts";
 import { createChatErrorState } from "./chat-error-state.ts";
@@ -49,7 +44,7 @@ import {
 } from "./chat-send-actions.ts";
 import { requestChatSend, resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
-import type { ChatPageHost } from "./chat-state-host.ts";
+import type { ChatPageElement, ChatPageHost } from "./chat-state-host.ts";
 import { refreshPageChat } from "./chat-state-refresh.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import { safeMediaAttachmentHref } from "./components/chat-attachment-href.ts";
@@ -96,17 +91,6 @@ import type { RunOutputUsage } from "./tool-stream-contract.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
 registerChatComposerEnglish();
-
-type ChatPageElement = {
-  inlineCommandPresentation?: import("./chat-inline-command-presentation.ts").InlineCommandPresentation;
-  inlineCommandPreparationError?: string;
-  isCurrent?: () => boolean;
-  sessionKey?: string;
-  agentId?: string;
-  dispatchEvent: (event: Event) => boolean;
-  getBoundingClientRect?: () => DOMRect;
-  transcriptLoadingChanged?: () => void;
-};
 
 export function invalidateImageLightbox(state: ChatPageHost) {
   state.imageLightboxRequestVersion += 1;
@@ -307,7 +291,7 @@ export function createPageState(
   state.handleChatScroll = (event) => handleChatScroll(state, event);
   state.handleChatDraftChange = (next, mentions) => handleChatDraftChange(state, next, mentions);
   state.handleChatInputHistoryKey = (input) => handleChatInputHistoryKey(state, input);
-  initializeChatPaneSettings(state, page);
+  initializeChatPaneSettings(state, page, context);
   attachChatRealtimePageActions(
     state,
     () => !chatProviderReviewRow(state)?.providerReview,
@@ -315,6 +299,7 @@ export function createPageState(
       requestChatSend(state, {
         message,
         runId,
+        useTalkSettings: true,
         expectedLeafEntryId: resolveDisplayedLeafEntryId(state),
       }),
     async () => {
@@ -326,7 +311,6 @@ export function createPageState(
       return resolveSpeechTextLimit(config);
     },
   );
-  state.accessPreferences = DraftPreferenceState.forChat(context);
   state.loadAssistantIdentity = () => {
     if (!state.connected) {
       const cachedIdentity = cachedChatAssistantIdentity(state, context);
@@ -342,21 +326,23 @@ export function createPageState(
     const isCommand =
       parseSlashCommand(message) !== null ||
       (isChatStopCommand(message) && hasAbortableSessionRun(state));
-    if (
-      shouldAutoPromptNotificationsOnSend({
+    const onOutboxAdmitted = promptComposerNotifications(
+      context,
+      {
         connected: state.connected,
-        directComposerSend:
-          messageOverride === undefined &&
-          options === undefined &&
-          hasActiveNotificationPromptGesture(),
+        directComposerSend: messageOverride === undefined && options === undefined,
         message,
         hasAttachments: state.chatAttachments.length > 0,
         isCommand,
-      })
-    ) {
-      autoPromptNotificationsOnSend(context);
-    }
-    return handleSendChat(state, messageOverride, options, submissionAction);
+      },
+      true,
+    );
+    return handleSendChat(
+      state,
+      messageOverride,
+      onOutboxAdmitted ? { onOutboxAdmitted } : options,
+      submissionAction,
+    );
   };
   state.handleAbortChat = (options) => handleAbortChat(state, options);
   state.removeQueuedMessage = (id, source = "remove") => {
@@ -703,6 +689,19 @@ export function createPageState(
             return;
           }
           value = next;
+          const workspace = state.sessionWorkspaceState;
+          if (
+            key === "sessionsResult" &&
+            workspace?.diffContent &&
+            workspace.sessionKey === state.sessionKey &&
+            state.sessionWorktreeRemoved
+          ) {
+            // A closed Review can miss both removal and restore between renders.
+            if (state.sidebarContent === workspace.diffContent) {
+              state.sidebarContent = null;
+            }
+            delete workspace.diffContent;
+          }
           onChange?.();
         },
       });
@@ -710,6 +709,9 @@ export function createPageState(
   }
   Object.defineProperty(state, "sessionWorkspaceReadDisabledReason", {
     get: () => selectedChatSessionRow(state)?.workspaceReadDisabledReason,
+  });
+  Object.defineProperty(state, "sessionWorktreeRemoved", {
+    get: () => (selectedChatSessionRow(state)?.worktreeState ?? "ready") !== "ready",
   });
   // SAFETY: This literal owns every enumerable key passed to the projection.
   return projectChatFields(state, Object.keys(presentedFields) as (keyof typeof presentedFields)[]);

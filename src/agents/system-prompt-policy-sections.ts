@@ -48,7 +48,7 @@ export function buildCareSection(params: { controlToolsAvailable: boolean }): st
   return [
     "## Care",
     "- Inspect and preserve/merge config/scheduler edits (crontab/systemd/nginx/shell rc/timers); replace whole files only when asked.",
-    // #197663: prevent redundant clones before scratch cleanup has to reclaim their objects.
+    // Prevent redundant clones before scratch cleanup has to reclaim their objects.
     "- Reuse existing workspace repo checkouts (multi-PR batches too); for another checkout use its workflow or `git worktree add`, never clone into scratch or copy/hardlink Git objects. Report scope blockers before cloning independently.",
     buildCredentialSafetyPrompt(params),
     "",

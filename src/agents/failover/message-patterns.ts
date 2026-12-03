@@ -238,7 +238,7 @@ const ERROR_PATTERNS = {
     /without sending (?:any )?chunks?/i,
     // Completed `error` reasons are server errors; these reasons describe transport failure.
     /\breason:\s*(?:abort|malformed_response|network_error)\b/i,
-    // `\breason:` does not match provider payloads like `finish_reason: network_error` (#61281).
+    // `\breason:` does not match provider payloads like `finish_reason: network_error`.
     /\bfinish_reason:\s*(?:abort|malformed_response|network_error)\b/i,
     /\boperation was aborted\b/i,
     /\bstream (?:was )?(?:closed|aborted)\b/i,
@@ -284,7 +284,7 @@ const ERROR_PATTERNS = {
     // HTTP 400 + InvalidSubscription means the plan is missing or expired.
     VOLCENGINE_INVALID_SUBSCRIPTION_RE,
     /\bdoes not have a valid coding\s*plan subscription\b/i,
-    // Z.ai: error 1311 = model not included in current subscription plan (#48988)
+    // Z.ai: error 1311 = model not included in current subscription plan
     ZAI_BILLING_CODE_1311_RE,
     /\bcurrent\s+subscription\s+plan\b.*\b(?:does\s+not|doesn't|not)\b.*\binclude\s+access\b/i,
     /\bmodel\b.*\bnot\s+available\b.*\bcurrent\s+plan\b/i,
@@ -304,14 +304,13 @@ const ERROR_PATTERNS = {
     /tool call id was.*must be/i,
     // Prefill-strict models (e.g. claude-opus-4-7) reject requests that end
     // with an assistant turn. The lane must not re-queue these — the same
-    // payload will fail identically on every retry, causing an infinite loop
-    // (#79688).
+    // payload will fail identically on every retry, causing an infinite loop.
     "does not support assistant message prefill",
     "conversation must end with a user message",
     // Agent harness provider mismatch: the harness rejects the model because
     // the provider id is not in its supported set. Retrying the same model
     // will fail identically — classify so the fallback notice is informative
-    // instead of "unknown" (#91710).
+    // instead of "unknown".
     /agent harness .* does not support .*provider is not one of/i,
   ],
 } as const;

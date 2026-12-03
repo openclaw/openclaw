@@ -285,7 +285,7 @@ describe("followup queue collect routing", () => {
         await vi.runAllTimersAsync();
         expect(delivered).toEqual(["earlier turn", "deeper queued turn"]);
       } finally {
-        clearFollowupQueue(key);
+        clearFollowupQueue(key, "reset");
         vi.useRealTimers();
       }
     },
@@ -368,7 +368,7 @@ describe("followup queue collect routing", () => {
         expect(getExistingFollowupQueue(q.key)).toBeUndefined();
       } finally {
         releaseAdoption.resolve();
-        clearFollowupQueue(q.key);
+        clearFollowupQueue(q.key, "reset");
         await drainReleased;
         vi.unstubAllEnvs();
         vi.useRealTimers();
@@ -476,7 +476,7 @@ describe("followup queue collect routing", () => {
       expect(dispatched.map((run) => run.prompt)).toEqual(["existing input", "subsequent input"]);
       expect(dispatched).not.toContain(failed);
     } finally {
-      clearFollowupQueue(key);
+      clearFollowupQueue(key, "reset");
     }
   });
 
@@ -698,7 +698,7 @@ describe("followup queue collect routing", () => {
         expect(q.calls.map((run) => run.prompt)).toEqual(["survivor"]);
       } finally {
         dropCommit.resolve();
-        clearFollowupQueue(q.key);
+        clearFollowupQueue(q.key, "reset");
       }
     },
   );
@@ -1008,7 +1008,7 @@ describe("followup queue collect routing", () => {
         "priority retry",
       ]);
       expect(getExistingFollowupQueue(q.key)?.summarySources).toHaveLength(0);
-      clearFollowupQueue(q.key);
+      clearFollowupQueue(q.key, "reset");
     },
   );
 
@@ -1413,7 +1413,7 @@ describe("followup queue collect routing", () => {
       );
       await expect(fs.stat(oldTranscriptPath)).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
-      clearFollowupQueue(q.key);
+      clearFollowupQueue(q.key, "reset");
     }
   });
 
@@ -1629,7 +1629,7 @@ describe("followup queue collect routing", () => {
           failureAt === "adoption" ? 2 : 1,
         );
       } finally {
-        clearFollowupQueue(q.key);
+        clearFollowupQueue(q.key, "reset");
       }
     },
   );
@@ -1702,7 +1702,7 @@ describe("followup queue collect routing", () => {
         expect(secondComplete).toHaveBeenCalledOnce();
       } finally {
         releaseFirstAdmission.resolve();
-        clearFollowupQueue(q.key);
+        clearFollowupQueue(q.key, "reset");
         await Promise.allSettled(settlements);
         vi.useRealTimers();
       }
@@ -1732,7 +1732,7 @@ describe("followup queue collect routing", () => {
       expect(run.abortSignal).toBeUndefined();
       expect(run.queueAbortSignal?.aborted).toBe(false);
       await run.turnAdoptionLifecycle?.onAdopted?.();
-      clearFollowupQueue(q.key);
+      clearFollowupQueue(q.key, "reset");
       expect(run.queueAbortSignal?.aborted).toBe(true);
       q.done.resolve();
     });
@@ -1808,7 +1808,7 @@ describe("followup queue collect routing", () => {
         expect(secondSettled).toHaveBeenCalledOnce();
         expect(getExistingFollowupQueue(q.key)).toBeUndefined();
       } finally {
-        clearFollowupQueue(q.key);
+        clearFollowupQueue(q.key, "reset");
       }
     },
   );
@@ -2263,4 +2263,3 @@ describe("followup authorization delivery context", () => {
     expect(keyFor("device-a")).not.toBe(keyFor("device-b"));
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

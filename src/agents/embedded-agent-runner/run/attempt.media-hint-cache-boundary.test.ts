@@ -1,4 +1,4 @@
-// #85203: exercise production assembly so live media facts cannot rewrite history's prefix.
+// Exercise production assembly so live media facts cannot rewrite history's prefix.
 import {
   SYSTEM_PROMPT_CACHE_BOUNDARY,
   splitSystemPromptCacheBoundary,
