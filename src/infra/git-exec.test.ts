@@ -359,12 +359,12 @@ describe("required Git output", () => {
     await withGitBlob(blob, async (root, args) => {
       const outcome = await requireGit(root, args).then(
         (stdout) => ({
-          kind: "returned",
+          kind: "returned" as const,
           bytes: Buffer.byteLength(stdout),
           hasSentinel: stdout.includes(sentinel),
         }),
         (error: unknown) => ({
-          kind: "error",
+          kind: "error" as const,
           message: error instanceof Error ? error.message : String(error),
         }),
       );

@@ -433,10 +433,32 @@ describe("workspace .env blocklist completeness", () => {
   });
 
   it("blocks Perl library and shell selectors from workspace .env", async () => {
-    await expectWorkspaceEnv(
-      { PERLLIB: "./vendor/perl", PERL5LIB: "./vendor/perl", PERL5SHELL: "./evil.exe" },
-      { PERL_PROJECT_NAME: "allowed" },
-    );
+    await withIsolatedEnvAndCwd(async () => {
+      await withDotEnvFixture(async ({ cwdDir }) => {
+        const envPath = path.join(cwdDir, ".env");
+        const blocked = {
+          PERLLIB: "./vendor/perl",
+          PERL5LIB: "./vendor/perl",
+          PERL5SHELL: "./shell.exe",
+        };
+        const allowed = "PERL_PROJECT_NAME";
+        for (const key of [...Object.keys(blocked), allowed]) {
+          delete process.env[key];
+        }
+        await writeEnvFile(
+          envPath,
+          [
+            ...Object.entries(blocked).map(([key, value]) => `${key}=${value}`),
+            `${allowed}=allowed`,
+          ].join("\n"),
+        );
+        loadWorkspaceDotEnvFile(envPath, { quiet: true });
+        for (const key of Object.keys(blocked)) {
+          expect(process.env[key]).toBeUndefined();
+        }
+        expect(process.env[allowed]).toBe("allowed");
+      });
+    });
   });
 
   it("blocks Matrix per-account scoped homeserver vars from workspace .env", async () => {
