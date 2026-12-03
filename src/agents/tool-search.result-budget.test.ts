@@ -8,6 +8,8 @@ import type { AgentToolResult } from "./runtime/index.js";
 import { guardSessionManager } from "./session-tool-result-guard-wrapper.js";
 import { boundSessionToolResult } from "./sessions/session-tool-result-preparation.js";
 import { resolveToolResultBudget, toolResultFitsBudget } from "./tool-result-limits.js";
+import { resolveToolSearchConfig } from "./tool-search-config.js";
+import { ToolSearchRuntime } from "./tool-search-runtime.js";
 import {
   createToolSearchCatalogRef,
   createToolSearchTools,
@@ -96,4 +98,30 @@ it("bounds an over-budget network page to a framed prefix and spills the complet
   expect(sizeOnly).toContain("request a smaller page from the same start");
   expect(sizeOnly).toContain("do not repeat a mutation");
   expect(sizeOnly).not.toContain("Full output:");
+});
+
+// Code Mode guests read a catalog tool's details, never the dispatch_action model text, so
+// the dispatch text format can change without changing any guest value.
+it("gives Code Mode the target's details whatever the dispatch text says", async () => {
+  const details = { rows: [1, 2, 3], spill: { path: "/tmp/producer-owned.log", chars: 9 } };
+  const target: AnyAgentTool = {
+    name: "list_rows",
+    label: "List rows",
+    description: "List rows",
+    parameters: { type: "object", properties: {} },
+    execute: async () => ({ content: [{ type: "text", text: "MODEL-ONLY TEXT" }], details }),
+  };
+  const catalogRef = createToolSearchCatalogRef();
+  registerHeadlessToolSearchCatalog({ catalogRef, tools: [target] });
+  const runtime = new ToolSearchRuntime({ catalogRef }, resolveToolSearchConfig(undefined));
+
+  expect(await runtime.callValue(target.name, {})).toEqual(details);
+  const control = expectDefined(
+    createToolSearchTools({ catalogRef }).find((tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME),
+    "dispatch control",
+  );
+  const dispatched = (await control.execute("dispatch-rows", { id: target.name, args: {} })) as {
+    details: { result: { details: unknown } };
+  };
+  expect(dispatched.details.result.details).toEqual(details);
 });
