@@ -11,6 +11,7 @@ import { getSpawnBroker } from "../process/spawn-broker/context.js";
 import type { SpawnBrokerHost } from "../process/spawn-broker/host.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
+import { withSelectedSqliteLibraryEnv } from "./bun-sqlite-library.js";
 import { hasErrnoCode } from "./errno.js";
 import { resolveNodeCompileCacheEnv } from "./node-compile-cache-env.js";
 import { SQLITE_READONLY_CHILD_ARG } from "./runtime-process-entrypoints.js";
@@ -214,7 +215,7 @@ export function captureSqliteReadOnlyWorkerLaunch(
       resolveRuntimeProcessEntrypointUrl("sqliteReadOnly"),
     ).runtimeGeneration,
     env: {
-      ...resolveNodeCompileCacheEnv(env),
+      ...withSelectedSqliteLibraryEnv(resolveNodeCompileCacheEnv(env)),
       // Auth readers pin this default explicitly; equivalent roots share one child.
       OPENCLAW_STATE_DIR: resolveStateDir(env),
     },
@@ -452,7 +453,7 @@ export function runOneShotSqliteInspection<T>(params: {
       {
         encoding: "utf8",
         windowsHide: true,
-        env: params.env ?? resolveNodeCompileCacheEnv(),
+        env: withSelectedSqliteLibraryEnv(params.env ?? resolveNodeCompileCacheEnv()),
         cwd: params.cwd,
         maxBuffer: SQLITE_READONLY_WORKER_MAX_BUFFER,
         timeout: params.deadlineStopsOwner || params.deadlineOwnedByCaller ? undefined : timeoutMs,
@@ -541,7 +542,7 @@ export function runSqliteReadOnlyWorkerSync(
       encoding: "utf8",
       windowsHide: true,
       stdio: "pipe",
-      env: resolveNodeCompileCacheEnv(),
+      env: withSelectedSqliteLibraryEnv(resolveNodeCompileCacheEnv()),
       maxBuffer: SQLITE_READONLY_WORKER_MAX_BUFFER,
       timeout: timeoutMs,
       killSignal: "SIGKILL",

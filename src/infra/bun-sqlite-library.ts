@@ -287,6 +287,19 @@ function inheritedSelection(): SqliteLibrarySelection | undefined {
   throw new Error("Invalid inherited SQLite library selection");
 }
 
+/** Project the already-admitted library into fresh macOS Bun processes. */
+export function withSelectedSqliteLibraryEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (!process.versions.bun || process.platform !== "darwin") {
+    return env;
+  }
+  const selection = inheritedSelection();
+  return selection &&
+    selection.source !== "runtime" &&
+    env.OPENCLAW_SQLITE_LIBRARY !== selection.path
+    ? { ...env, OPENCLAW_SQLITE_LIBRARY: selection.path }
+    : env;
+}
+
 function createRuntimeSelector(): ReturnType<typeof createSelector> {
   const isBun = Boolean(process.versions.bun);
   const sharedLibrary = isBun && process.platform === "darwin";

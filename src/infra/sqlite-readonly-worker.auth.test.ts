@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { getEnvironmentData, setEnvironmentData } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -29,6 +30,7 @@ import { openNodeSqliteDatabase, requireNodeSqlite } from "./node-sqlite.js";
 import { SQLITE_READONLY_CHILD_ARG } from "./runtime-process-entrypoints.js";
 import { cleanupSnapshotOperations } from "./sqlite-readonly-location-cleanup.js";
 import {
+  captureSqliteReadOnlyWorkerLaunch,
   createSqliteReadOnlyWorkerScope,
   runSqliteReadOnlyOperation,
   runSqliteReadOnlyWorker,
@@ -49,6 +51,33 @@ afterEach(async () => {
   vi.mocked(spawn).mockReset();
 });
 const skipBroker = process.platform === "win32";
+
+it("carries a published macOS Bun library into the projected read-only worker environment", () => {
+  const key = "openclaw.bunSqliteLibrarySelection";
+  const previous = getEnvironmentData(key);
+  const env = { OPENCLAW_STATE_DIR: tempDirs.make("sqlite-library-projection-") };
+  const library = path.join(env.OPENCLAW_STATE_DIR, "libsqlite3.dylib");
+  try {
+    vi.stubGlobal(
+      "process",
+      Object.create(process, {
+        platform: { value: "darwin" },
+        versions: { value: { ...process.versions, bun: "fixture" } },
+      }),
+    );
+    setEnvironmentData(key, {
+      source: "discovered",
+      path: library,
+      version: "3.51.0",
+      extensionLoadingSupported: true,
+    });
+    expect(captureSqliteReadOnlyWorkerLaunch(env).env.OPENCLAW_SQLITE_LIBRARY).toBe(library);
+    expect(env).not.toHaveProperty("OPENCLAW_SQLITE_LIBRARY");
+  } finally {
+    setEnvironmentData(key, previous);
+    vi.unstubAllGlobals();
+  }
+});
 
 it.skipIf(skipBroker)(
   "reuses the Gateway reader through detached observations and retained-state restart",
