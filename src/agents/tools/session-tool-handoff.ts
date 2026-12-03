@@ -9,6 +9,7 @@ import {
   assertSessionEventSettingsCurrent,
   prepareSessionEventTargetForHost,
 } from "../../auto-reply/reply/session-event-target.js";
+import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import {
   captureOperatorToolGatewayContinuationContext,
   captureOperatorToolGatewayRequestContinuationContext,
@@ -32,6 +33,7 @@ import {
 } from "../../sessions/session-controller.identity.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { waitForReplyRunSuccessorAdmission } from "../../sessions/session-controller.wait.js";
+import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { isInternalRouteContext } from "../../utils/delivery-context.shared.js";
@@ -88,6 +90,12 @@ export async function handoffSessionTool(
   }
   const caller = getGatewayToolCallerIdentity();
   const operation = params.operation;
+  // A one-shot automation run ends with this turn: no later turn could receive the result.
+  if (isCronRunSessionKey(caller?.sessionKey)) {
+    throw new OperatorRefusalError("automation-run-ends-with-turn", {
+      action: `start the ${params.name.toLowerCase()}`,
+    });
+  }
   if (
     !caller ||
     !params.onYield ||
