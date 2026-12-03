@@ -73,6 +73,8 @@ it("runs a goal started as the first message of a new session, like one started 
       token,
       scopes: ["operator.admin"],
     });
+    // An active Goal keeps queueing hidden continuation turns after each turn it runs.
+    const goals: Array<{ sessionKey: string; goalId: string }> = [];
     const startGoal = async (sessionKey: string) => {
       const accepted = await client.request<{ runId: string; status: string }>("chat.send", {
         sessionKey,
@@ -92,6 +94,9 @@ it("runs a goal started as the first message of a new session, like one started 
         { key: sessionKey },
       );
       const goal = session.goal as Record<string, unknown> | undefined;
+      if (typeof goal?.id === "string") {
+        goals.push({ sessionKey, goalId: goal.id });
+      }
       return { status: session.status, goal: goal?.status, note: goal?.lastStatusNote };
     };
     try {
@@ -105,6 +110,17 @@ it("runs a goal started as the first message of a new session, like one started 
         expected,
       );
     } finally {
+      // Clear each Goal first so no turn queues another continuation, then stop the turn
+      // in flight and its queued continuations before the Gateway closes.
+      for (const { sessionKey, goalId } of goals) {
+        await client.request("sessions.goal.clear", {
+          sessionKey,
+          goalId,
+          operationId: randomUUID(),
+          issuedAtMs: Date.now(),
+        });
+        await client.request("sessions.abort", { key: sessionKey, clearQueued: true });
+      }
       await disconnectGatewayClient(client);
       await server.close({ reason: "goal first turn test complete" });
     }

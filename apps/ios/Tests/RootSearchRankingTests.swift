@@ -16,7 +16,7 @@ struct RootSearchRankingTests {
     @Test func `pages rank exact then prefix then contains, alphabetical inside a rank`() {
         let base = ["Skill Workshop", "Usage", "Sessions"].map { Self.page($0) }
         let catalog = ["Skills", "speech skills", "Azure skill", "skill"].map { Self.page($0, kind: .skill) }
-        let titles = RootSearchRanking.pages(base: base, catalog: catalog, query: "skill").map(\.title)
+        let titles = RootSearchRanking.pages(base: base, catalog: catalog, query: "  SkIlL\n").map(\.title)
         #expect(titles == ["skill", "Skill Workshop", "Skills", "Azure skill", "speech skills"])
     }
 
@@ -34,7 +34,7 @@ struct RootSearchRankingTests {
             Self.session("c", label: "Wedding speech draft", updatedAt: 5),
             Self.session("d", label: "Grocery list", updatedAt: 9),
         ]
-        #expect(RootSearchRanking.sessions(sessions, query: "Speech").map(\.key) == ["b", "c", "a"])
+        #expect(RootSearchRanking.sessions(sessions, query: "  sPeEcH\n").map(\.key) == ["b", "c", "a"])
     }
 
     @Test func `messages skip sessions already found by title and keep one row per session`() {
