@@ -413,7 +413,8 @@ export function buildOllamaModelDefinition(
 ): ModelDefinitionConfig {
   const cloudModel = resolveOllamaCloudDefaultModel(modelId);
   const remote = opts?.remote || isCloudModelRef(modelId);
-  const inputCapabilities = capabilities ?? (remote ? cloudModel?.capabilities : undefined);
+  const inputCapabilities: readonly string[] | undefined =
+    capabilities ?? (remote ? cloudModel?.capabilities : undefined);
   const resolvedContext =
     contextWindow ?? cloudModel?.contextWindow ?? OLLAMA_DEFAULT_CONTEXT_WINDOW;
   return {
