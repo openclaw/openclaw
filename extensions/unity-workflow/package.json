@@ -1,0 +1,18 @@
+{
+  "name": "@openclaw/unity-workflow",
+  "version": "2026.12.1",
+  "private": true,
+  "description": "Stage gate for autonomous Unity game development.",
+  "type": "module",
+  "dependencies": {
+    "typebox": "1.4.3"
+  },
+  "devDependencies": {
+    "@openclaw/plugin-sdk": "workspace:*"
+  },
+  "openclaw": {
+    "extensions": [
+      "./index.ts"
+    ]
+  }
+}

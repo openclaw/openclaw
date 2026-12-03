@@ -1,0 +1,26 @@
+{
+  "id": "unity-workflow",
+  "name": "Unity Workflow",
+  "description": "Checks Unity game stages from files and CLI output, and stops repeated tool failures.",
+  "activation": {
+    "onStartup": true
+  },
+  "contracts": {
+    "tools": [
+      "workflow_advance",
+      "unity_create_project",
+      "unity_execute_script",
+      "unity_build_windows"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "editorVersion": {
+        "type": "string",
+        "description": "Editor version required at PROJECT_READY. Defaults to 6000.6.7f1."
+      }
+    }
+  }
+}
