@@ -365,6 +365,7 @@ extension OpenClawChatView {
             resolveInputModel: self.resolveComposerModel)
     }
 
+    #if !os(iOS)
     /// The turn has ended, but a helper it started is still running.
     @ViewBuilder
     private var subagentWaitRow: some View {
@@ -392,7 +393,6 @@ extension OpenClawChatView {
         }
     }
 
-    #if !os(iOS)
     @ViewBuilder
     private var turnRecapRow: some View {
         if self.showsTurnRecap, !self.showsWorkingIndicator,
@@ -436,7 +436,6 @@ extension OpenClawChatView {
                     self.messageListRows(transcript: transcript)
                         .environment(\.openClawToolRepeats, transcript.repeats)
                     if self.usesInlineProgressCard { self.progressCard }
-                    self.subagentWaitRow
                 }
                 .chatColumn(self.columnLayout)
                 .listRowSeparator(.hidden)
@@ -444,6 +443,7 @@ extension OpenClawChatView {
                 .listRowInsets(EdgeInsets())
                 Color.clear
                     .frame(height: Layout.messageListPaddingBottom + 1)
+                    .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
             }
@@ -1486,7 +1486,7 @@ extension OpenClawChatView {
             self.scroll.hasNewerContentBelow = false
             // The anchored-question layout assumes a viewport tall enough to read the turn
             // below the anchor. With the keyboard up that space is gone and the reply streams
-            // straight past the fold (#108692), so follow the live edge instead.
+            // straight past the fold, so follow the live edge instead.
             if self.isKeyboardVisible {
                 self.scroll.followTarget = .latest
                 self.moveScrollPosition(to: self.scrollerBottomID)

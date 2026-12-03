@@ -795,4 +795,3 @@ export async function modelsAuthLoginCommand(opts: ModelsAuthLoginOptions, runti
     );
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

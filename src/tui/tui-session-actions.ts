@@ -43,7 +43,7 @@ import {
 } from "./tui-session-projection.js";
 import { describeTuiStop, sendTuiStop, TUI_TURN_ONLY_STOP } from "./tui-session-stop.js";
 import * as submit from "./tui-submit-state.js";
-import { renderTuiHistoryToolResult } from "./tui-tool-activity.js";
+import { includeTuiHistoryMessage, renderTuiHistoryToolResult } from "./tui-tool-activity.js";
 import type {
   TuiHistoryLoadResult,
   TuiOptions,
@@ -274,7 +274,7 @@ export function createSessionActions(context: SessionActionContext) {
     } else if (entry?.totalTokensFresh === true) {
       // Fresh session: the total is known to be 0. The gateway strips the 0 via
       // resolvePositiveNumber but still flags it fresh, so render 0 (not "?"),
-      // mirroring the /status fix in #93798. See followup to #93771.
+      // matching /status.
       next.totalTokens = 0;
       next.totalTokensFresh = true;
     }
@@ -499,10 +499,7 @@ export function createSessionActions(context: SessionActionContext) {
         scope: readTuiSessionProjectionScope(state),
         options: {
           shouldIncludeMessage: (message) =>
-            Boolean(message) &&
-            typeof message === "object" &&
-            ((message as { role?: unknown }).role !== "toolResult" ||
-              (state.sessionInfo.verboseLevel ?? "off") !== "off"),
+            includeTuiHistoryMessage(message, state.sessionInfo.verboseLevel),
         },
       });
       chatLog.clearAll();

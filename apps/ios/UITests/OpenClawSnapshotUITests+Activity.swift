@@ -15,6 +15,51 @@ extension OpenClawSnapshotUITests {
         start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
     }
 
+    func testSubagentSheetOpensExpandedAndRemainsResizable() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "iPhone sheet detents")
+        self.launchApp(for: Self.activityTarget, additionalArguments: [
+            "--openclaw-activity-fixture", "--openclaw-activity-fixture-working", "12",
+        ])
+        let app = try XCTUnwrap(self.app)
+        self.activityPill("subagents", in: app).tap()
+        XCTAssertTrue(app.segmentedControls.buttons["Running 12"].waitForExistence(timeout: 5))
+        let grabber = app.buttons["Sheet Grabber"]
+        let initialY = grabber.frame.midY
+        XCTAssertLessThan(initialY, app.frame.height * 0.25, "The list should open at the large detent")
+        grabber.tap()
+        XCTAssertGreaterThan(grabber.frame.midY, app.frame.height * 0.4)
+        let start = grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15))
+        start.press(forDuration: 0.1, thenDragTo: top)
+        XCTAssertEqual(grabber.frame.midY, initialY, accuracy: 2)
+        let bottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9))
+        start.press(forDuration: 0.1, thenDragTo: bottom)
+        XCTAssertTrue(grabber.waitForNonExistence(timeout: 5))
+    }
+
+    func testSubagentModelRowsInBothAppearances() throws {
+        self.continueAfterFailure = false
+        for appearance in ["light", "dark"] {
+            self.launchApp(for: Self.activityTarget, appearance: appearance, additionalArguments: [
+                "--openclaw-reset-onboarding", "--openclaw-activity-fixture", "--openclaw-subagents-tabs-fixture",
+            ])
+            let app = try XCTUnwrap(self.app)
+            self.activityPill("subagents", in: app).tap()
+            let tabs = app.segmentedControls.firstMatch
+            XCTAssertTrue(tabs.waitForExistence(timeout: 5))
+            let cases = [("Running", ["flights", "hotels", "river"]), ("Finished", ["packing", "train", "tickets"])]
+            for (tab, ids) in cases {
+                tabs.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", tab)).firstMatch.tap()
+                for (id, provider) in zip(ids, ["Anthropic", "OpenAI", "Local Test"]) {
+                    let row = app.buttons["chat-activity-child-agent:main:subagent:activity-\(id)"]
+                    XCTAssertEqual(row.value as? String, provider)
+                }
+                self.attachScreenshot(named: "subagent-models-\(appearance)-\(tab)")
+            }
+            app.terminate()
+        }
+    }
+
     func testSubagentPickerKeepsEqualWidthsAcrossDigitChanges() throws {
         self.continueAfterFailure = false
         self.launchApp(
@@ -22,7 +67,6 @@ extension OpenClawSnapshotUITests {
             additionalArguments: ["--openclaw-activity-fixture", "--openclaw-subagent-count-boundary"])
         let app = try XCTUnwrap(self.app)
         self.activityPill("subagents", in: app).tap()
-        app.buttons["Sheet Grabber"].swipeUp()
         let tabs = app.segmentedControls.firstMatch
         let running = tabs.buttons["Running 10"], finished = tabs.buttons["Finished 99"]
         XCTAssertTrue(finished.waitForExistence(timeout: 5))
@@ -180,7 +224,6 @@ extension OpenClawSnapshotUITests {
         self.activityPill("subagents", in: app).tap()
         let tabs = app.segmentedControls.firstMatch
         XCTAssertTrue(tabs.buttons["Running 2"].waitForExistence(timeout: 8))
-        app.buttons["Sheet Grabber"].swipeUp()
         let header = tabs.frame
         let flight = app.buttons["chat-activity-child-agent:main:subagent:activity-flights"]
         let hotels = app.buttons["chat-activity-child-agent:main:subagent:activity-hotels"]
@@ -404,7 +447,6 @@ extension OpenClawSnapshotUITests {
         ])
         let app = try XCTUnwrap(self.app)
         self.activityPill("subagents", in: app).tap()
-        app.buttons["Sheet Grabber"].swipeUp()
         let tabs = app.segmentedControls.firstMatch
         XCTAssertTrue(tabs.buttons["Running 2"].waitForExistence(timeout: 5))
         XCTAssertTrue(tabs.buttons["Finished 2"].exists)
@@ -458,7 +500,6 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(tabs.buttons["Finished 4"].waitForExistence(timeout: 6))
         XCTAssertFalse(hotels.exists)
         tabs.buttons["Finished 4"].tap()
-        app.buttons["Sheet Grabber"].swipeUp()
         XCTAssertTrue(hotels.waitForExistence(timeout: 5))
         XCTAssertTrue(hotels.label.contains("Stopped"))
     }
@@ -714,6 +755,96 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(app.buttons["Back"].firstMatch.isHittable)
     }
 
+    func testBrowseLinkedPullRequestsFromPill() throws {
+        let date = try Date.ISO8601FormatStyle().parse("2026-03-18T12:00:00Z")
+        let dateLabel = date.formatted(.dateTime.month(.abbreviated).day())
+        let overview = try JSONSerialization.data(withJSONObject: [[
+            "url": "https://github.com/paper-trail/review-notes/pull/148", "createdAt": date.ISO8601Format(),
+        ]])
+        let fixture = try [
+            "--openclaw-reset-onboarding",
+            "--openclaw-activity-fixture",
+            "--openclaw-activity-fixture-pr-only",
+            "--pr-reader-fixtures",
+            XCTUnwrap(String(bytes: overview, encoding: .utf8)),
+        ]
+        for style in ["light", "dark"] {
+            self.launchApp(for: Self.activityTarget, appearance: style, additionalArguments: fixture)
+            let app = try XCTUnwrap(self.app)
+            let first = self.activityPill("pr-paper-trail/review-notes#148", in: app)
+            XCTAssertTrue(first.waitForExistence(timeout: 8))
+            first.tap()
+            let title = app.staticTexts["chat-activity-pr-title"]
+            XCTAssertTrue(title.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts[dateLabel].waitForExistence(timeout: 5))
+            self.attachScreenshot(named: "pr-entry-" + style)
+            let back = app.navigationBars["Pull request"].buttons.element(boundBy: 0)
+            XCTAssertNotEqual(back.identifier, "chat-activity-sheet-close")
+            back.tap()
+            let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat-pr-list-"))
+            let draft = rows["chat-pr-list-paper-trail/review-notes#32"]
+            XCTAssertTrue(draft.waitForExistence(timeout: 5))
+            XCTAssertTrue(draft.label.contains("Draft"))
+            XCTAssertTrue(draft.label.contains("paperbird"))
+            let visited = rows["chat-pr-list-paper-trail/review-notes#148"]
+            XCTAssertTrue(visited.label.contains("Open") && visited.label.contains("Checks passed"))
+            XCTAssertTrue(visited.label.contains("paperbird") && visited.label.contains("Opened \(dateLabel)"))
+            XCTAssertFalse(draft.label.contains(dateLabel))
+            XCTAssertTrue(rows["chat-pr-list-paper-trail/review-notes#9"].label.contains("Merged"))
+            let failing = rows["chat-pr-list-paper-trail/review-notes#7"]
+            XCTAssertTrue(failing.label.contains("Checks failed") && failing.label.contains("603 lines added"))
+            XCTAssertFalse(draft.label.contains("Checks"))
+            XCTAssertTrue(draft.label.contains("12 lines added"))
+            // The longest title stops at two lines, the same height as a title that just wraps once.
+            XCTAssertEqual(
+                failing.frame.height,
+                rows["chat-pr-list-paper-trail/review-notes#148"].frame.height,
+                accuracy: 1)
+            self.attachScreenshot(named: "pr-list-" + style)
+            draft.tap()
+            XCTAssertEqual(title.label, "Describe the review preview")
+            self.attachScreenshot(named: "pr-next-" + style)
+            if style == "dark" {
+                app.buttons["chat-activity-pr-menu"].tap()
+                app.buttons["Hide"].tap()
+                XCTAssertTrue(first.wait(for: \.isHittable, toEqual: true, timeout: 5))
+                XCTAssertFalse(self.activityPill("pr-paper-trail/review-notes#32", in: app).exists)
+                first.tap()
+                back.tap()
+                XCTAssertTrue(draft.waitForExistence(timeout: 5))
+                app.buttons["chat-activity-sheet-close"].tap()
+                app.buttons["Chat actions"].tap()
+                app.buttons["Pull requests"].tap()
+                app.buttons["Show #32"].tap()
+                XCTAssertTrue(self.activityPill("pr-paper-trail/review-notes#32", in: app).waitForExistence(timeout: 5))
+            }
+        }
+        self.launchApp(
+            for: Self.activityTarget,
+            additionalArguments: fixture + ["--openclaw-activity-fixture-pr-alternate"])
+        let alternate = try XCTUnwrap(self.app)
+        let running = self.activityPill("pr-paper-trail/review-notes#148", in: alternate)
+        XCTAssertTrue(running.waitForExistence(timeout: 8))
+        running.tap()
+        alternate.navigationBars["Pull request"].buttons.element(boundBy: 0).tap()
+        let runningRow = alternate.buttons["chat-pr-list-paper-trail/review-notes#148"]
+        XCTAssertTrue(runningRow.waitForExistence(timeout: 5))
+        XCTAssertTrue(runningRow.label.contains("Checks running"))
+        XCTAssertFalse(alternate.buttons["chat-pr-list-paper-trail/review-notes#9"].label.contains("Checks"))
+        self.attachScreenshot(named: "pr-list-running")
+        self.launchApp(
+            for: Self.activityTarget,
+            additionalArguments: fixture + ["--openclaw-activity-fixture-single-pr"])
+        let app = try XCTUnwrap(self.app)
+        let only = self.activityPill("pr-paper-trail/review-notes#148", in: app)
+        XCTAssertTrue(only.waitForExistence(timeout: 8))
+        only.tap()
+        let close = app.buttons["chat-activity-sheet-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        XCTAssertTrue(only.isHittable)
+    }
+
     func testReopeningPullRequestKeepsReaderDetails() throws {
         let numbers = [148, 32, 32, 7, 148]
         let date = try Date.ISO8601FormatStyle().parse("2026-03-18T12:00:00Z")
@@ -744,6 +875,7 @@ extension OpenClawSnapshotUITests {
             if !seen.insert(number).inserted, !dateLabel.exists { missingOnRevisit.append(number) }
             if index == 2 { self.attachScreenshot(named: "pr-revisit") }
             XCTAssertTrue(dateLabel.waitForExistence(timeout: 8))
+            app.navigationBars["Pull request"].buttons.element(boundBy: 0).tap()
             app.buttons["chat-activity-sheet-close"].tap()
         }
         XCTAssertEqual(missingOnRevisit, [], "Opening a previously read PR should include its date immediately")
@@ -752,6 +884,7 @@ extension OpenClawSnapshotUITests {
     func testHideMergedAndClosedPullRequestPills() throws {
         var missingAction: [String] = []
         let fixture = [
+            "--openclaw-reset-onboarding",
             "--openclaw-activity-fixture",
             "--openclaw-activity-fixture-pr-only",
             "--openclaw-activity-fixture-bulk-prs",
@@ -802,7 +935,7 @@ extension OpenClawSnapshotUITests {
             self.attachScreenshot(named: "bulk-restored-" + style)
         }
         XCTAssertEqual(missingAction, [], "Both PR menus must offer bulk hiding with two eligible pills")
-        self.launchApp(for: Self.activityTarget, additionalArguments: Array(fixture.prefix(2)))
+        self.launchApp(for: Self.activityTarget, additionalArguments: Array(fixture.dropLast()))
         let app = try XCTUnwrap(self.app)
         let open = self.activityPill("pr-paper-trail/review-notes#148", in: app)
         XCTAssertTrue(open.waitForExistence(timeout: 8))
@@ -842,6 +975,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(last.isHittable)
         XCTAssertEqual(action.frame, frame)
         attachScreenshot(named: "activity-sheet-pr")
+        app.navigationBars["Pull request"].buttons.element(boundBy: 0).tap()
         app.buttons["chat-activity-sheet-close"].tap()
     }
 }

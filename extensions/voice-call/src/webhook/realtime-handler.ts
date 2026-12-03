@@ -1749,4 +1749,3 @@ export class RealtimeCallHandler {
     return await submitFinalToolResult(result);
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

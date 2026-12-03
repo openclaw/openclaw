@@ -5,16 +5,12 @@ import type { ApplicationConfigCapability } from "../../app/config.ts";
 import type { ExecApprovalRequest } from "../../app/exec-approval.ts";
 import type { ApplicationOverlays } from "../../app/overlays-types.ts";
 import type { AuthenticatedUser } from "../../app/user-profile.ts";
-import type {
-  ChatAttachment,
-  ChatQueueItem,
-  ChatReplyTarget,
-  HumanMention,
-} from "../../lib/chat/chat-types.ts";
+import type { ChatAttachment, ChatQueueItem, ChatReplyTarget } from "../../lib/chat/chat-types.ts";
 import type { SessionCapability, SessionMessageSubscription } from "../../lib/sessions/index.ts";
 import type { ChatHistoryCursor, ChatHistoryPagination } from "./chat-history-pagination.ts";
 import type { ChatPendingInputView } from "./chat-pending-inputs.types.ts";
 import type { ChatRunStartupState } from "./chat-run-startup.ts";
+import type { ChatDraftWithRecall } from "./input-history.ts";
 import type { ChatRunError, LocalTerminalReconcile } from "./run-lifecycle.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
 import type { StreamCausalBoundaryState } from "./stream-causal-boundary.ts";
@@ -58,7 +54,6 @@ export type ChatState = StreamCausalBoundaryState & {
   connectionEpoch: number;
   /** Config changes retire preview tickets even when session permissions stay inherited. */
   mediaPolicyEpoch?: number;
-  sessionKey: string;
   currentSessionId?: string | null;
   reconnectResumeSessionId?: string | null;
   chatLoading: boolean;
@@ -75,8 +70,6 @@ export type ChatState = StreamCausalBoundaryState & {
   /** Pane-owned effective queue mode from this session's latest history response. */
   chatEffectiveQueueMode?: GatewaySessionRow["effectiveQueueMode"];
   chatSending: boolean;
-  chatMessage: string;
-  chatMentions?: readonly HumanMention[];
   chatAttachments: ChatAttachment[];
   chatQueue: ChatQueueItem[];
   chatRunId: string | null;
@@ -125,4 +118,5 @@ export type ChatState = StreamCausalBoundaryState & {
   transcriptLoadingChanged?: () => void;
   /** Reports transient read recovery to the shell connection indicator. */
   historyRecoveryChanged?: () => void;
-} & ToolStreamState;
+} & ToolStreamState &
+  ChatDraftWithRecall;

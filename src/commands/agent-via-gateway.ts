@@ -639,9 +639,8 @@ async function agentViaGatewayCommand(
               gatewayRunId: turn.runId,
               sessionKey: runContext.accepted?.sessionKey,
               connection,
-              // agent.wait bounds its own wait for the published result (its 30 s default);
-              // no client deadline races it.
-              readRun: async (runId) => await request("agent.wait", { runId }, { timeoutMs: null }),
+              // agent.wait owns the deadline; a Stop probe reads only the committed snapshot.
+              readRun: async (params) => await request("agent.wait", params, { timeoutMs: null }),
               printTurnReply: async () => await printGatewayAgentReply(turn, {}, runtime),
               progress,
             });
@@ -784,7 +783,7 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
   }
   // `/compact` cannot run as a plain CLI agent turn: the slash-command handler
   // rejects CLI-originated senders, so the message would fall through to a
-  // normal turn and exit 0 without compacting anything (issue #90640 Gap B).
+  // normal turn and exit 0 without compacting anything.
   // Fail loudly and point at the first-class command instead of no-opping.
   if (isCompactControlCommand(message)) {
     throwExpectedCliError(
@@ -858,4 +857,3 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
     signalBridge.dispose();
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
