@@ -1,4 +1,6 @@
+import { buildModelCatalogMergeKey } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { NormalizedModelCatalogRow } from "@openclaw/model-catalog-core/model-catalog-types";
+import { normalizeStaticProviderModelIdWithPolicies } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { planEffectiveModelCatalogRows } from "../model-catalog/index.js";
@@ -6,6 +8,7 @@ import { normalizePluginsConfig, type NormalizedPluginsConfig } from "../plugins
 import { isManifestPluginAvailableForControlPlane } from "../plugins/manifest-contract-eligibility.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { buildEffectiveManifestProviderConfig } from "../plugins/provider-catalog.js";
+import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 
 export function resolveEligibleManifestCatalogPlugins(
   snapshot: PluginMetadataSnapshot,
@@ -23,6 +26,36 @@ export function resolveEligibleManifestCatalogPlugins(
           config.plugins && (normalizedConfig ??= normalizePluginsConfig(config.plugins)),
       }),
   );
+}
+
+/** Read names from the admitted provider's catalog, without building the full catalog. */
+export function findSnapshotModelDisplayName(
+  snapshot: PluginMetadataSnapshot,
+  config: OpenClawConfig,
+  provider: string,
+  model: string,
+): string | undefined {
+  if (config.models?.mode === "replace") {
+    return undefined;
+  }
+  const normalized = normalizeStaticProviderModelIdWithPolicies(
+    provider,
+    splitTrailingAuthProfile(model).model,
+    snapshot.owners.modelIdNormalizationPolicies,
+  );
+  const { rows } = planEffectiveModelCatalogRows({
+    registry: { plugins: resolveEligibleManifestCatalogPlugins(snapshot, config) },
+    config,
+    providerFilter: provider,
+    mergeKeyFilter: new Set(
+      [model, normalized].map((id) => buildModelCatalogMergeKey(provider, id)),
+    ),
+  });
+  const row =
+    rows.find((entry) => entry.id === model) ??
+    rows.find((entry) => entry.id === normalized) ??
+    rows[0];
+  return row && row.name !== row.id ? row.name : undefined;
 }
 
 /**
