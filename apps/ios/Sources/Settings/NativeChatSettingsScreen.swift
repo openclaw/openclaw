@@ -171,7 +171,8 @@ struct NativeChatSettingsScreen: View {
     private var endPullSection: some View {
         Section {
             ChatEndPullPreview(
-                destinations: self.endPullPreviewDestinations,
+                destination: self.endPullShortcutBinding.wrappedValue,
+                isEnabled: self.endPullEnabled,
                 avatar: self.appModel.agentAvatarImage(for: self.appModel.chatAgentId),
                 userAccent: ColorHexSupport.color(fromHex: self.appModel.gatewayAccentColorHex) ?? OpenClawBrand.accent)
                 .settingsFeaturePreviewRow()
@@ -195,10 +196,6 @@ struct NativeChatSettingsScreen: View {
         } footer: {
             SettingsFootnote("Swipe up past the last message.")
         }
-    }
-
-    private var endPullPreviewDestinations: [ChatEndPullShortcut] {
-        self.endPullEnabled ? [self.endPullShortcutBinding.wrappedValue] : ChatEndPullShortcut.allCases
     }
 
     /// A saved choice that no longer applies reads as Sessions, which is also what the gesture does.

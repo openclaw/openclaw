@@ -3,26 +3,30 @@ import SwiftUI
 
 /// The swipe-up preview at the top of Settings > Chat: a small chat whose transcript a finger pulls up
 /// past the last message, the ring above the composer filling, then the destination rising from below
-/// and covering the chat as the finger lets go. With several destinations it moves to the next one on every loop.
+/// and covering the chat as the finger lets go. It plays once and rests with the ring full.
 struct ChatEndPullPreview: View {
-    static let period: TimeInterval = 4.2
-    /// The Reduce Motion frame: pulled past the threshold, the ring full and the destination named.
+    /// One run: the pull, the destination opening, and the destination lowering back to the resting frame.
+    static let duration: TimeInterval = ChatEndPullPreviewPhase.end
+    /// The resting frame, also the Reduce Motion frame: pulled past the threshold, the ring full and the
+    /// destination named.
     static let stillTime: TimeInterval = 1.85
 
-    let destinations: [ChatEndPullShortcut]
+    let destination: ChatEndPullShortcut
+    /// Off, the preview rests until it is tapped; turning the shortcut on plays it.
+    let isEnabled: Bool
     let avatar: UIImage?
     let userAccent: Color
 
     var body: some View {
         SettingsFeaturePreview(
-            stillTime: Self.stillTime,
-            restartKey: self.destinations)
+            duration: Self.duration,
+            finalTime: Self.stillTime,
+            autoplay: self.isEnabled,
+            replayKey: [AnyHashable(self.destination), AnyHashable(self.isEnabled)])
         { time in
-            let destinations = self.destinations.isEmpty ? [ChatEndPullShortcut.sessions] : self.destinations
-            let index = Int(time / Self.period) % destinations.count
             ChatEndPullPreviewScreen(
-                destination: destinations[index],
-                phase: ChatEndPullPreviewPhase(time: time.truncatingRemainder(dividingBy: Self.period)),
+                destination: self.destination,
+                phase: ChatEndPullPreviewPhase(time: time),
                 avatar: self.avatar,
                 userAccent: self.userAccent)
         }
@@ -51,9 +55,10 @@ struct ChatEndPullPreviewPhase: Equatable {
     var fingerLift: CGFloat = 0
     var exit: CGFloat = 0
     var reveal: CGFloat = 0
-    /// The loop going back: the destination lowers over the chat, already at rest, the way a screen is
-    /// dismissed downward.
+    /// The end of the run: the destination lowers back over the chat, which waits with the ring full.
     var isResetting = false
+    /// When the run ends on the resting frame.
+    static let end: TimeInterval = 4.0
 
     init(time t: TimeInterval) {
         func progress(_ start: TimeInterval, _ end: TimeInterval) -> CGFloat {
@@ -79,12 +84,19 @@ struct ChatEndPullPreviewPhase: Equatable {
 
         let release = Self.release
         if t >= 3.6 {
-            // The destination covers the screen while the chat underneath goes back to rest, then lowers
-            // out of the way with the chat settling back into place.
-            let lower = progress(3.6, 4.0)
+            // The destination lowers out of the way, and the chat settles back with the ring full and
+            // the finger on the glass: the resting frame.
+            let lower = progress(3.6, Self.end)
             self.isResetting = true
             self.reveal = 1 - lower * lower * lower
             self.exit = self.reveal
+            self.pull = 1
+            self.showsRing = true
+            self.ringOpacity = 1
+            self.reachedThreshold = true
+            self.thresholdSettle = 1
+            self.fingerTravel = 1
+            self.finger = ease(progress(3.85, Self.end))
             return
         }
 

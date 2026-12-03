@@ -1,3 +1,4 @@
+import SwiftUI
 import Testing
 @testable import OpenClaw
 
@@ -42,14 +43,34 @@ struct ChatEndPullShortcutTests {
         #expect(!ChatEndPullPreviewPhase(time: 3.5).isResetting && ChatEndPullPreviewPhase(time: 3.7).isResetting)
     }
 
-    @Test func `the preview loop goes back by lowering the destination over the chat at rest`() {
+    @Test func `the preview ends by lowering the destination onto the resting frame, with no jump`() {
         let lowering = ChatEndPullPreviewPhase(time: 3.8)
-        #expect(lowering.isResetting && lowering.pull == 0 && !lowering.showsRing)
+        #expect(lowering.isResetting && lowering.pull == 1 && lowering.showsRing)
         #expect(lowering.reveal > 0 && lowering.reveal < 1 && lowering.exit == lowering.reveal)
-        let back = ChatEndPullPreviewPhase(time: 4.0)
-        #expect(back.reveal == 0 && back.exit == 0)
-        let start = ChatEndPullPreviewPhase(time: 0)
-        #expect(start.reveal == 0 && start.exit == 0 && !start.showsRing)
+        let end = ChatEndPullPreviewPhase(time: ChatEndPullPreviewPhase.end - 0.0001)
+        let still = ChatEndPullPreviewPhase(time: ChatEndPullPreview.stillTime)
+        for (a, b) in [
+            (end.reveal, still.reveal), (end.exit, still.exit), (end.pull, still.pull),
+            (end.finger, still.finger), (end.fingerTravel, still.fingerTravel),
+            (end.thresholdPulse, still.thresholdPulse), (end.thresholdSettle, still.thresholdSettle),
+        ] {
+            #expect(abs(a - b) < 0.01)
+        }
+        #expect(end.showsRing == still.showsRing && end.reachedThreshold == still.reachedThreshold)
+    }
+
+    @Test func `the preview plays once and then rests on its final frame`() {
+        func time(_ elapsed: TimeInterval?) -> TimeInterval {
+            SettingsFeaturePreview<EmptyView>.time(
+                elapsed: elapsed,
+                duration: ChatEndPullPreview.duration,
+                finalTime: ChatEndPullPreview.stillTime)
+        }
+        #expect(time(0) == 0)
+        #expect(time(1.2) == 1.2)
+        #expect(time(ChatEndPullPreview.duration) == ChatEndPullPreview.stillTime)
+        #expect(time(60) == ChatEndPullPreview.stillTime)
+        #expect(time(nil) == ChatEndPullPreview.stillTime)
     }
 
     @Test func `a choice with nothing to open from this chat goes to Sessions`() {
