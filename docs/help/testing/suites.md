@@ -33,14 +33,6 @@ pass locally and push once. Do not run the full local suite or use
 See [failed CI test selection](/reference/scripts/pr-tooling#rerun-failed-ci-tests)
 for targets, classification, and command options.
 
-Oxlint's `max-lines` rule warns when files exceed the per-scope limits in
-`.oxlintrc.json`; these warnings remain visible in lint logs and do not fail CI.
-Local `pnpm check:changed` rejects over-cap changed files and separately checks
-new violations and growth; untouched overages found by broad lint are warnings.
-PR CI reports numeric ratchet violations as warnings too. The suppression
-baseline ratchet remains strict locally. See [surface ratchets](/ci/local-proof#surface-ratchets) for
-comparison bases and shrink-only maintenance.
-
 ## Released mobile apps against a candidate Gateway
 
 The existing mobile release E2E suites build candidate apps against a published
@@ -253,10 +245,11 @@ Native dependency policy:
       processes by default to reduce V8 compile churn during big local runs.
       Set `OPENCLAW_VITEST_ENABLE_MAGLEV=1` to compare against stock V8
       behavior.
-    - `scripts/run-vitest.mjs` terminates explicit non-watch Vitest runs
-      when their configured no-output deadline expires. Expiry fails the run
-      without retrying the shard, even when the child shuts down with exit code zero. Set
-      `OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS=0` to disable the watchdog for
+    - `scripts/run-vitest.mjs` measures silence from the last child output or
+      advancing progress count it receives. Module transforms, worker compilation,
+      and artifact verification report completed work. When the deadline expires,
+      the runner terminates the process group and fails the run without retrying,
+      even if the child exits zero. Set `OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS=0` for
       an intentionally silent investigation.
     - `scripts/run-tsgo.mjs` (`pnpm tsgo*`) type checks with tsrs on
       Linux and Apple Silicon macOS, and with tsgo on Windows and Intel macOS,
@@ -450,9 +443,11 @@ optional missing-browser skips remain unchanged. If later Gateway readiness
 expires, its error also retains the last completed HTTP failure so a final
 deadline-edge timeout does not hide useful status and error-category evidence.
 
-Gateway-hosted exec can inherit the [secret egress proxy](/gateway/secrets/secret-store-and-egress#secret-egress-proxy). Its plain-HTTP refusal also applies to a test process calling its own loopback fixture. A Gateway can therefore log that it is ready while its parent receives a proxy error from `/readyz`. Building the UI again or increasing the readiness timeout does not repair that transport mismatch.
+Gateway-hosted exec can inherit the [secret egress proxy](/gateway/secrets/secret-store-and-egress#secret-egress-proxy). Loopback HTTP is still subject to proxy authentication. A successful Node preflight does not prove that WebKit can reach the same preview.
 
-For trusted, keyless local tests, run the complete invocation in an isolated Linux container instead. Select an already prepared, trusted image by its full image ID or digest; the runner never pulls an image or falls back to the host:
+On Linux with the Gateway’s credentialed HTTP proxy, ordinary `pnpm test:ui:e2e` runs (including full-suite and sharded runs) automatically put the browser and fixture on private loopback using the rootless Podman launcher below. Calling `scripts/run-vitest.mjs run` with the standard UI E2E config selects the same route. Prepare the pinned Playwright image locally first. Missing prerequisites fail rather than falling back to the proxy. Host-only scenario settings and artifact exports are rejected rather than silently dropped. Full-suite and shard discovery stop if a matching test would be left out of the snapshot. Stage a new source test, or move it outside excluded private paths. Watch on a keyless host: the isolated snapshot cannot observe subsequent edits. Unproxied watch and CI retain their normal browser preparation.
+
+For other trusted, keyless local tests, you can explicitly run the complete invocation in an isolated Linux container. Select an already prepared, trusted image by its full image ID or digest; the runner never pulls an image or falls back to the host:
 
 ```bash
 node scripts/run-vitest.mjs --isolated-image "$IMAGE_ID" run \
@@ -478,7 +473,7 @@ It runs Vitest, the selected browser, the provider fixture, and the test Gateway
 
 Runtime builds also require the existing lock-pinned Darwin worker-native archives in `.artifacts/worker-native-assets`, prepared by the normal build before isolation. The adapter copies only the exact packages selected by the installed fs-safe manifest and snapshot lockfile, verifies their integrity, and records their package identities and SHA-256 hashes. Missing, corrupt, mismatched, or symlinked archives fail setup; unrelated cache files are never copied. This does not admit the surrounding artifact cache or enable network access.
 
-Use the ordinary local config, not the CI-only prebuilt config. The adapter uses the standard test selection to prepare `qaRuntime` artifacts inside the container for tests that consume built runtime, including private-QA artifacts when required. Source-only selections do not pay for a runtime build and retain the 8 GiB container memory cap. Runs that prepare built artifacts use a bounded 16 GiB cap to accommodate the compiler heap and native build memory; CPU, network, filesystem, and process limits are unchanged. For the standard Control UI E2E config, it retains the private-QA `ciArtifacts` build before admitting tests; backend readiness alone does not mean the dashboard assets are ready. The host’s live-Gateway artifact admission is unchanged. The isolated source snapshot uses tracked working-tree files, including staged new files; stage a new test before selecting it. Keep source and dependencies unchanged during the invocation, and keep dependency installation separate. The initial interface supports exact tracked test files, a tracked config, and console reporters; it does not export files from the disposable snapshot. This route is not suitable for live-provider tests or tests that must contact services outside their own container.
+Use the ordinary local config, not the CI-only prebuilt config. The adapter uses the standard test selection to prepare `qaRuntime` artifacts inside the container for tests that consume built runtime, including private-QA artifacts when required. Source-only selections do not pay for a runtime build and retain the 8 GiB container memory cap. Runs that prepare built artifacts use a bounded 16 GiB cap to accommodate the compiler heap and native build memory; CPU, network, filesystem, and process limits are unchanged. For the standard Control UI E2E config, it retains the private-QA `ciArtifacts` build before admitting tests; backend readiness alone does not mean the dashboard assets are ready. The host’s live-Gateway artifact admission is unchanged. The isolated source snapshot uses tracked working-tree files, including staged new files; stage a new test before selecting it. Keep source and dependencies unchanged during the invocation, and keep dependency installation separate. The interface supports exact tracked test files, or discovery with the standard Control UI E2E config, plus console reporters; it does not export files from the disposable snapshot. This route is not suitable for live-provider tests or tests that must contact services outside their own container.
 
 ### E2E: native Codex command and gateway OAuth
 

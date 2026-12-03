@@ -16,7 +16,7 @@ import { restorePropertyDescriptor } from "../test-helpers/property-descriptor.t
 import { flush } from "../test-helpers/solid-settle.ts";
 import { createConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
 import type { ApplicationGateway, ApplicationGatewaySnapshot } from "./gateway.ts";
-import { autoPromptNotificationsOnSend } from "./notifications-auto-prompt.ts";
+import { promptOnForegroundSend } from "./notifications-auto-prompt.test-support.ts";
 import { createWebPushCapability } from "./web-push.ts";
 
 const webProps = { connected: true, presentationRetired: () => new Promise<void>(() => {}) };
@@ -195,10 +195,11 @@ describe("web push Gateway reconciliation", () => {
     ]);
     const capability = createWebPushCapability(harness.gateway);
     try {
-      autoPromptNotificationsOnSend(
-        { gateway: harness.gateway, nativeNotifications: null, webPush: capability },
-        { afterReply: true },
-      );
+      promptOnForegroundSend({
+        gateway: harness.gateway,
+        nativeNotifications: null,
+        webPush: capability,
+      });
       expect(requestPermission).not.toHaveBeenCalled();
       await expect(capability.run({ kind: "enable" })).rejects.toThrow("Gateway access");
       expect(requestPermission).not.toHaveBeenCalled();

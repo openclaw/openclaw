@@ -16,7 +16,7 @@ const READERS = new Set([
   "resolveOperatorRoleSelection",
 ]);
 // The one constructor of run authority. A new caller is how a second decision or a revocation
-// signal gets into a started run (#204847).
+// signal gets into a started run.
 const MINTER = "createAdmittedRunOperatorAuthority";
 const MINTER_OWNER = "src/agents/admitted-run-context.ts";
 
@@ -30,7 +30,7 @@ export const ADMISSION_FILES = new Map([
   ["src/flows/doctor-member-roles.store.ts", 2],
   ["src/gateway/agent-turn/agent-session-persist.ts", 2],
   ["src/gateway/assistant-media-policy.ts", 2],
-  ["src/gateway/channel-operator-authority.ts", 6],
+  ["src/gateway/channel-operator-authority.ts", 5],
   ["src/gateway/control-ui-session-pr-read.ts", 4],
   ["src/gateway/factory-github-proof.ts", 2],
   ["src/gateway/github-publication-inspect-reader.ts", 2],

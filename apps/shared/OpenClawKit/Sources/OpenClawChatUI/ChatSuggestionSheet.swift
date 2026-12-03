@@ -69,10 +69,13 @@ struct ChatSuggestionSheet: View {
                 // "From <avatar> <name>", the avatar centered on the line, as over the author's messages.
                 HStack(spacing: 4) {
                     Text("From")
+                    // Drawn as its own layer: the toolbar's vibrancy otherwise lightens the disc in dark
+                    // mode and darkens it in light, away from the color the chat shows.
                     OpenClawChatPersonInitials(
                         name: author.displayName,
                         hue: OpenClawChatParticipantColors.hue(for: author.id),
                         size: self.avatarSize)
+                        .drawingGroup()
                     Text(verbatim: author.displayName)
                         .lineLimit(1)
                         .truncationMode(.tail)

@@ -314,6 +314,7 @@ async function runEmbeddedAttemptOwned(
     const {
       codeModeControlsEnabledForRun,
       toolSearchControlsEnabledForRun,
+      toolSearchConfig,
       toolSearchRuntimeConfig,
       toolsEnabled,
       toolsRaw,
@@ -404,6 +405,7 @@ async function runEmbeddedAttemptOwned(
           toolSearchDirectoryEnabled:
             toolSearchControlsEnabledForRun && toolSearch.catalogRegistered,
           deferredToolsDirectlyCallable: deferredDirectoryToolsCallable,
+          toolSearchConfig,
           toolSearchRuntimeConfig,
         }),
       );

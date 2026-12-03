@@ -443,7 +443,7 @@ export function migrateLegacyOpenAICodexProvider(
       // Canonical openai provider already exists. Merge non-conflicting model
       // entries from the legacy provider so disjoint models (e.g. a chat model
       // on the Codex OAuth path alongside an embeddings-only openai provider)
-      // are preserved instead of silently dropped. (#90047)
+      // are preserved instead of silently dropped.
       const canonicalEntry = getCanonicalOpenAIProviderEntry(providers);
       const canonicalKey = canonicalEntry?.key ?? OPENAI_PROVIDER_ID;
       const canonical = canonicalEntry?.value ?? {};

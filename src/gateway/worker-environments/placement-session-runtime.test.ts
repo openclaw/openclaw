@@ -265,7 +265,7 @@ it.each([
     },
   ],
 ] as const)("resolves CLI placement with runtime override %s", (agentRuntimeOverride, expected) => {
-  // #136611: CLI backends dispatch locally even when no harness claims the model.
+  // CLI backends dispatch locally even when no harness claims the model.
   registerCliBackend();
   const caps = runtimeCapabilities({
     providerOverride: "claude-cli",

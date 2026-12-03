@@ -19,7 +19,7 @@ import {
   saveAuthProfileStore as saveStore,
 } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileStore, ProfileUsageStats } from "./auth-profiles/types.js";
-import { getStoredRateLimitResetAt } from "./auth-profiles/usage-state.js";
+import { getStoredRateLimitReset } from "./auth-profiles/usage-state.js";
 import {
   isProfileInCooldown,
   markAuthProfileFailure as markFailure,
@@ -138,12 +138,12 @@ describe("provider-driven rate-limit cooldowns", () => {
       cooldownReason: "rate_limit",
       lastRateLimitAt: expect.any(Number),
     });
-    expect(getStoredRateLimitResetAt(saved, [profileId], model)).toBeUndefined();
+    expect(getStoredRateLimitReset(saved, [profileId], model).rateLimitResetAt).toBeUndefined();
 
     await recordRetry(10 * 60_000);
-    expect(getStoredRateLimitResetAt(reload(auth.agentDir), [profileId], model)).toBeGreaterThan(
-      timeoutUntil,
-    );
+    expect(
+      getStoredRateLimitReset(reload(auth.agentDir), [profileId], model).rateLimitResetAt,
+    ).toBeGreaterThan(timeoutUntil);
   });
 
   it("cools a rate-limited model down for exactly the provider's retry window", async () => {
@@ -194,8 +194,10 @@ describe("provider-driven rate-limit cooldowns", () => {
     expect(reload(auth.agentDir).usageStats?.[profileId]?.cooldownUntil).toBe(extended);
     await fail(1_000, "sibling");
     const shared = reload(auth.agentDir);
-    expect(getStoredRateLimitResetAt(shared, [profileId], model)).toBe(extended);
-    expect(getStoredRateLimitResetAt(shared, [profileId], "sibling")).toBeUndefined();
+    expect(getStoredRateLimitReset(shared, [profileId], model).rateLimitResetAt).toBe(extended);
+    expect(
+      getStoredRateLimitReset(shared, [profileId], "sibling").rateLimitResetAt,
+    ).toBeUndefined();
   });
 
   it("releases a profile locked by the retired local rate-limit backoff on upgrade", async () => {

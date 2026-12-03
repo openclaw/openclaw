@@ -15418,14 +15418,14 @@ struct ChatHistoryCoalescingTests {
         await gate.waitUntilBlocked()
         let lease = OpenClawChatTransportRouteLease(
             sendTargetedMessage: { _, _, _, _, _, _ in throw NSError(domain: "unused-send", code: 1) },
-            requestTargetedHistory: { _, _ in
+            requestHistoryWithReceipts: { _, _, _ in
                 _ = await confirmations.increment()
                 return historyPayload()
             })
         let confirmation = Task {
             Task { @MainActor in _ = await entered.increment() }
             await model.refreshHistoriesAfterOutboxFlush(
-                targets: [.init(presentationSessionKey: "main", deliverySessionKey: "main", agentID: nil)],
+                targets: [.init(presentationSessionKey: "main", deliverySessionKey: "main", agentID: nil): []],
                 routeLease: lease)
         }
         await entered.wait { $0 == 1 }

@@ -183,11 +183,15 @@ export async function resolveDiscordTextCommandAccess(
         },
       ]
     : [];
-  return await createDiscordIngressResolver(params).command({
+  // A native message on an admitted route uses its member policy. Keep the command
+  // gate for control commands and for member IDs asserted by PluralKit.
+  const useCommandGate = params.hasControlCommand || params.sender.isPluralKit;
+  const resolver = createDiscordIngressResolver(params);
+  return await resolver[useCommandGate ? "command" : "message"]({
     ...createDiscordCommandContext(params, "channel", "discord-command"),
     accessGroupMembership,
     dmPolicy: "allowlist",
-    groupPolicy: "allowlist",
+    groupPolicy: useCommandGate || params.memberAccessConfigured ? "allowlist" : "open",
     allowFrom: ownerAllowFrom,
     groupAllowFrom: commandGroup,
     command: {

@@ -4,6 +4,9 @@ import { resolveCliBackendConfig } from "../../agents/cli-backends.js";
 import { resolveRunEntryCliRuntime } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
+import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
+import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
+import { resolveThinkingSelection } from "../../agents/model-thinking-default.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
 import { resolveCandidateAgentRuntime } from "../../agents/thinking-runtime.js";
 import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
@@ -15,10 +18,11 @@ import {
 import { revokeMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
+import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { CommandLane } from "../../process/lanes.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-transcript-admission.js";
-import { formatThinkingLevelClampNotice } from "../thinking.shared.js";
+import { formatThinkingLevelClampNotice, type ThinkLevel } from "../thinking.shared.js";
 import type { AgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
 import { resolveFallbackCandidateRun, resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
 import { runCliFallbackCandidate } from "./agent-runner-cli-candidate.js";
@@ -55,6 +59,8 @@ import {
 /** Runs the provider/model fallback candidates while preserving cross-candidate delivery state. */
 export async function runAgentFallbackCandidates(params: AgentFallbackCycleParams) {
   const turn = params.turn;
+  let previousModelProfile = turn.followupRun.run.preparedModelProfile;
+  let queuedDefaultLevel: ThinkLevel | undefined;
   const sourceReplyDeliveryRuntimeOptions = turn.opts as
     | SourceReplyDeliveryRuntimeOptions
     | undefined;
@@ -295,17 +301,56 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             executionProvider: runtime.cliExecutionProvider,
           });
         }
-        const candidateThinkLevel = resolveRunThinkingLevelForFallbackCandidate({
-          cfg: params.runtimeConfig,
+        const thinkingModel = findModelInCatalog(
+          turn.followupRun.run.thinkingCatalog ?? [],
+          provider,
+          model,
+        );
+        const preparedModelProfile = prepareCandidateModelProfile({
           provider,
           modelId: model,
-          run: turn.followupRun.run,
-          catalog: turn.followupRun.run.thinkingCatalog,
-          agentId: turn.followupRun.run.agentId,
-          sessionKey: turn.followupRun.run.runtimePolicySessionKey ?? turn.sessionKey,
-          sessionEntry: params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
-          agentRuntime: candidateAgentRuntime,
+          wireModelId: thinkingModel?.id,
+          modelParams: thinkingModel?.params,
+          runtime: candidateAgentRuntime,
+          policy: resolveProviderModelProfilePolicy({ provider }),
+          previous: previousModelProfile,
         });
+        previousModelProfile = preparedModelProfile;
+        const queuedRun = turn.followupRun.run;
+        const thinkingInput = {
+          cfg: params.runtimeConfig,
+          provider,
+          catalog: queuedRun.thinkingCatalog,
+          agentId: queuedRun.agentId,
+          agentRuntime: candidateAgentRuntime,
+        };
+        const profileDefaultLevel =
+          preparedModelProfile.modelProfile.resolved.common?.behavior?.chat?.defaults?.reasoning
+            ?.level;
+        const preparedDefault =
+          queuedRun.thinkLevel === undefined &&
+          queuedRun.thinkingExplicit === false &&
+          queuedDefaultLevel === undefined
+            ? resolveThinkingSelection({
+                ...thinkingInput,
+                model,
+                ...(thinkingModel && profileDefaultLevel !== undefined
+                  ? { catalogResolver: () => thinkingModel }
+                  : {}),
+                preparedModelProfile,
+              })
+            : undefined;
+        queuedDefaultLevel ??= preparedDefault?.requestedLevel;
+        const candidateThinkLevel =
+          preparedDefault?.level ??
+          resolveRunThinkingLevelForFallbackCandidate({
+            ...thinkingInput,
+            modelId: model,
+            run: queuedRun,
+            queuedDefaultLevel,
+            sessionKey: queuedRun.runtimePolicySessionKey ?? turn.sessionKey,
+            sessionEntry: params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
+          });
         const candidateFastMode = resolveRunFastModeForFallbackCandidate({
           run: candidateRun,
           config: params.runtimeConfig,
@@ -349,6 +394,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             turn,
             messageActionTurnCapability,
             candidateRun,
+            preparedModelProfile,
             provider,
             model,
             candidateThinkLevel,

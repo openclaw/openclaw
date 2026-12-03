@@ -138,8 +138,8 @@ it.each(["packages/markdown-core/src/render-aware-chunking.ts"])(
   },
 );
 
-// #170662 moved transcript layout completion to a microtask. PR selection omitted
-// these mocked-Gateway cases, so the resulting renderer freeze first failed on main.
+// Moving transcript layout completion to a microtask can freeze the renderer. PR selection omitted
+// these mocked-Gateway cases, so the regression first surfaced on main.
 it.each([
   {
     name: "the #170662 diff",
@@ -217,7 +217,7 @@ it.each(["node", "bun-all"])("keeps exact UI and core owners with %s timings", (
 });
 
 it("keeps new-plugin, core, and manifest changes within the complete PR matrix cap", () => {
-  // Minimal representatives of the #159879 diff: global, new-plugin, catalog,
+  // Representative changes for the global, new-plugin, catalog,
   // core-source, explicit-test, and generated-tooling routes.
   const changedPaths = [
     "package.json",
@@ -263,8 +263,8 @@ it("keeps new-plugin, core, and manifest changes within the complete PR matrix c
   ).toBe(true);
 });
 
-// #204111 and #204180 changed these owners with green PR CI. Their prompt-cache and compaction
-// behavior tests sit 3-10 imports away and first failed on scheduled main (#204252).
+// Prompt-cache and compaction behavior tests sit 3-10 imports from these owners.
+// Direct-import selection missed their regressions until scheduled main CI.
 it.each([
   "src/agents/embedded-agent-runner/run/request-boundary-compaction.ts",
   "src/agents/embedded-agent-runner/run/attempt-prompt-submit.ts",
@@ -307,8 +307,8 @@ it.each([
   expect(importers.filter((file) => !selected.has(file))).toEqual([]);
 });
 
-// #204265 changed src/sessions/owed.ts with green PR CI; the exec completion tests in src/agents
-// that deliver its rows first failed on scheduled main.
+// Changes to src/sessions/owed.ts must select the exec completion tests in src/agents
+// that deliver its rows.
 it("selects the exec completion tests when the owed-result owner changes", () => {
   const selected = new Set(
     resolveChangedNodeTestTargets(["src/sessions/owed.ts"], {

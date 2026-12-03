@@ -431,8 +431,8 @@ updater-owned restart. Both modes require a clean `doctor --lint --json` report.
 
 Schema snapshots record both published `userVersion` and applied `contentVersion`
 in `schema-before.json` and `schema-after.json`. The lane compares applied content
-with the candidate package's schema constants. Since #141109, shared-state
-publication can lag completed migrations by the legacy updater's five-minute
+with the candidate package's schema constants. Shared-state publication
+can lag completed migrations by the legacy updater's five-minute
 terminal grace period; requiring the published number immediately would reject a
 healthy upgrade. Agent schemas still use their published version. The observer
 opens databases read-only and never triggers migrations or publication. See

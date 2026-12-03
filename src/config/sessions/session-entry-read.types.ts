@@ -14,6 +14,7 @@ import type {
   SessionTranscriptRuntimeTarget,
 } from "./session-accessor.types.js";
 import type { CanonicalSessionReaderContinuation } from "./session-canonical-key.js";
+import type { SessionEntryKeySelection } from "./session-entry-key-selection.js";
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import type { SessionEntrySnapshotField } from "./session-entry-snapshot-values.js";
 import type { SessionMember } from "./session-membership-facts.types.js";
@@ -53,6 +54,7 @@ export type SessionEntryListWorkerInput = {
   database: { agentId: string; path: string };
   scope: SessionEntryListScope & {
     cleanupSession?: string;
+    keySelection?: SessionEntryKeySelection;
     promptCacheSince?: number;
   };
   expectedIdentity?: DatabasePathIdentity;

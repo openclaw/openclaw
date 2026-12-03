@@ -8,13 +8,13 @@ Use live GitHub for current target state.
 For a PR:
 
 ```bash
-gh pr view <number> --json number,title,state,mergedAt,body,closingIssuesReferences,files,comments,reviews,statusCheckRollup
+gh pr view <number> --repo openclaw/openclaw --json number,title,state,mergedAt,body,closingIssuesReferences,files,comments,reviews,statusCheckRollup
 ```
 
 For an issue:
 
 ```bash
-gh issue view <number> --json number,title,state,body,comments,closedAt
+gh issue view <number> --repo openclaw/openclaw --json number,title,state,body,comments,closedAt
 ```
 
 Record:
@@ -55,13 +55,13 @@ gitcrawl cluster-detail openclaw/openclaw --id <cluster-id> --member-limit 20 --
 For PRs, verify likely code overlap with live file data:
 
 ```bash
-gh pr view <candidate-pr> --json number,title,state,mergedAt,files,body,comments,reviews
+gh pr view <candidate-pr> --repo openclaw/openclaw --json number,title,state,mergedAt,files,body,comments,reviews
 ```
 
 For issues, verify likely duplicate issue state and comments live:
 
 ```bash
-gh issue view <candidate-issue> --json number,title,state,body,comments,closedAt
+gh issue view <candidate-issue> --repo openclaw/openclaw --json number,title,state,body,comments,closedAt
 ```
 
 ## Step 3: Use Live GitHub Search For Gaps

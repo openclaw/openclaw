@@ -10,6 +10,7 @@ import {
   catalogSessionKeyFromSearch,
 } from "../lib/sessions/catalog-key.ts";
 import type { CatalogProjectGrouping } from "../lib/sessions/catalog-project-grouping.ts";
+import { createSidebarNarrationLoader } from "./app-sidebar-narration-loader.ts";
 import { SidebarPluginSection } from "./app-sidebar-pages.tsx";
 import { SidebarPanelHeader } from "./app-sidebar-panel-headers.tsx";
 import "./sidebar-attention.tsx";
@@ -24,10 +25,6 @@ import "../styles/sidebar-pinned-agents.css";
 import "../styles/sidebar-agent-roster.css";
 import { renderSessionListToolbar } from "./app-sidebar-session-filter-summary.tsx";
 import { renderSessionList as SessionList } from "./app-sidebar-session-list-render.tsx";
-import type {
-  SidebarNarrationSyncInput,
-  SidebarNarration,
-} from "./app-sidebar-session-narration.ts";
 import { AppSidebarSessionNavigationElement } from "./app-sidebar-session-navigation.ts";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
 import {
@@ -214,21 +211,14 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     return this.activeChipAgent().agent?.workspace;
   }
 
-  // Token suppression and schema validation stay behind the live-activity boundary.
-  narration: SidebarNarration | null = null;
-  private narrationLoad: Promise<SidebarNarration | null> | null = null;
-  loadNarration(): SidebarNarration | Promise<SidebarNarration | null> {
-    return (
-      this.narration ??
-      (this.narrationLoad ??= import("./app-sidebar-session-narration.ts")
-        .then((module) => (this.narration = module.createSidebarNarration()))
-        .catch(() => {
-          // Optional row decoration degrades until the next live-activity activation.
-          this.narrationLoad = null;
-          return null;
-        }))
-    );
+  readonly narrationLoader = createSidebarNarrationLoader(() =>
+    this.isConnected ? this.narrationSyncInput() : null,
+  );
+
+  get narration() {
+    return this.narrationLoader.read();
   }
+
   get nativeGatewaySnapshot(): NativeGatewaysSnapshot | null {
     // SAFETY: The macOS dashboard injects its encoded gateway snapshot at this key; browsers leave it unset.
     const snapshot = (window as Window & { __OPENCLAW_NATIVE_GATEWAYS__?: NativeGatewaysSnapshot })[
@@ -263,7 +253,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     this.sidebarMenus.disconnect();
     this.sessionData.disconnect();
     this.peopleView?.dismiss();
-    this.narration?.disconnect();
+    this.narrationLoader.disconnect();
     super.disconnectedCallback();
     this.snapshot.disconnect();
   }
@@ -299,7 +289,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     );
   }
 
-  narrationSyncInput(): SidebarNarrationSyncInput {
+  narrationSyncInput() {
     const gateway = this.context.gateway.snapshot;
     const enabled = this.narrationEnabled();
     return {

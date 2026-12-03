@@ -27,6 +27,7 @@ import {
   buildStartupLauncherScript,
   buildTaskScript,
   encodeWindowsLauncherScript,
+  findExistingGatewayStartupEntry,
   quoteSchtasksArg,
   readScheduledTaskCommand,
   resolveStartupEntryPath,
@@ -365,8 +366,8 @@ export async function installScheduledTask(
         }
       }
 
-      // Re-apply the full XML so existing tasks inherit both false battery flags (#59299).
-      // The CLI flag form cannot set these and kills the Gateway when a laptop unplugs (#59299).
+      // Re-apply the full XML so existing tasks inherit both false battery flags.
+      // The CLI flag form cannot set these and kills the Gateway when a laptop unplugs.
       const xmlPath = await writeTaskXmlTempFile(expectedXml);
       let create: Awaited<ReturnType<typeof execSchtasks>>;
       try {
@@ -403,6 +404,13 @@ export async function installScheduledTask(
               "UPDATE_NATIVE_AUTHORITY: update-owned native commands require Task Scheduler; startup fallback is unsupported.",
             );
           }
+          if (startupEntryInstalled && shouldUseHiddenWindowsTaskLauncher(activationEnv)) {
+            const existing = await findExistingGatewayStartupEntry(activationEnv, scriptPath);
+            if (existing) {
+              // Direct Gateway activation cannot verify a VBS at the next sign-in.
+              return activateLoginItem(existing);
+            }
+          }
           const startupEntryPath = resolveStartupEntryPath(activationEnv);
           assertGatewayServiceUpdateCurrent();
           await fs.mkdir(path.dirname(startupEntryPath), { recursive: true });
@@ -425,6 +433,10 @@ export async function installScheduledTask(
               content: launcher,
             }),
           });
+          return activateLoginItem(startupEntryPath);
+        }
+
+        async function activateLoginItem(startupEntryPath: string): Promise<"startup-fallback"> {
           // Reinstalling a login item replaces its supervisor, not just its serving child.
           // Match the old command: the launcher on disk already names the new port.
           const previous =
