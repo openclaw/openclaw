@@ -1,8 +1,4 @@
 import type { SidebarSessionSection } from "../lib/sessions/grouping.ts";
-import type {
-  RenderableSessionSection,
-  SidebarSessionListHost,
-} from "./app-sidebar-session-render-types.ts";
 import {
   SIDEBAR_SESSION_PAGE_SIZE,
   type SidebarRecentSession,
@@ -30,8 +26,13 @@ export type SidebarVisibleSections = {
 export type SidebarPagingScope = { pending?: Promise<void>; groups?: SidebarSectionPaging };
 
 export async function showMoreInSection(
-  host: SidebarSessionListHost,
-  section: RenderableSessionSection,
+  host: {
+    readonly sessionProjection: { readonly pages: SidebarPagingScope; revision: number };
+    setVisibleSessionLimit(sectionId: string, limit: number): void;
+    loadMoreSidebarSessions(): Promise<void>;
+    invalidate(): void;
+  },
+  section: SidebarVisibleSections["sections"][number],
 ): Promise<void> {
   const projection = host.sessionProjection;
   const groups = (projection.pages.groups ??= new SidebarSectionPaging(
