@@ -12,6 +12,7 @@ import {
   resolveReplyCompletion,
 } from "../../agents/reply-completion.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
+import type { SilentReplyPromptMode } from "../../agents/system-prompt.types.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { copyChannelParticipantAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
@@ -260,60 +261,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     }
   };
   setReplyCompletion("empty");
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
-=======
-  const groupSystemPrompt = normalizeOptionalString(promptSessionCtx.GroupSystemPrompt) ?? "";
-  const inboundMetaPrompt = buildInboundMetaSystemPrompt(
-    isNewSession ? promptSessionCtx : { ...promptSessionCtx, ThreadStarterBody: undefined },
-    cfg,
-    { includeFormattingHints: !useFastReplyRuntime },
-  );
-  const execOverridePromptHint = buildExecOverridePromptHint({
-    execOverrides,
-    elevatedLevel: resolvedElevatedLevel,
-    fullAccessAvailable: fullAccessState.available,
-    fullAccessBlockedReason: fullAccessState.blockedReason,
-  });
-  const staticSystemPromptParts = [
-    sessionStableConversationContext,
-    groupIntro,
-    groupSystemPrompt,
-    execOverridePromptHint,
-  ].filter(Boolean);
-  // Metadata, conversation guidance and exec state vary per turn; configured policy does not.
-  // CLI binding facts keep the exec hint, so CLI session reuse is unchanged.
-  const turnContextText = [
-    inboundMetaPrompt,
-    sessionStableConversationContext,
-    groupIntro,
-    execOverridePromptHint,
-  ]
-    .filter(Boolean)
-    .join("\n\n");
-  const extraSystemPromptParts = [turnContextText, groupSystemPrompt].filter(Boolean);
-  const extraSystemPromptTurnContext = turnContextText
-    ? { start: 0, text: turnContextText }
-    : undefined;
-  const sourceConversationContextPromptOffset = sessionStableConversationContext
-    ? inboundMetaPrompt
-      ? inboundMetaPrompt.length + 2
-      : 0
-    : undefined;
-  const extraSystemPromptStatic = staticSystemPromptParts.join("\n\n");
-  const cliSessionBindingFacts = {
-    extraSystemPromptStatic,
-    ...(sessionPromptSourceReplyDeliveryMode
-      ? { sourceReplyDeliveryMode: sessionPromptSourceReplyDeliveryMode }
-      : {}),
-  };
-  const silentReplyPromptMode: SilentReplyPromptMode =
-    isInternalPromptChannel ||
-    terminalReplyExpectation === "result-required" ||
-    sessionStableConversationContext ||
-    sourceReplyDeliveryMode === "message_tool_only"
-      ? "none"
-      : "generic";
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
   const baseBody = sessionCtx.agentText ?? "";
   const rawBodyTrimmed = (ctx.commandText ?? "").trim();
   const baseBodyTrimmedRaw = baseBody.trim();
@@ -569,11 +516,17 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     groupSystemPrompt,
     execOverridePromptHint,
   ].filter(Boolean);
-  const extraSystemPromptParts = [inboundMetaPrompt, ...staticSystemPromptParts].filter(Boolean);
-  // Metadata and conversation guidance vary per turn; configured policy and exec hints do not.
-  const turnContextText = [inboundMetaPrompt, sessionStableConversationContext, groupIntro]
+  // Metadata, conversation guidance and exec state vary per turn; configured policy does not.
+  // CLI binding facts keep the exec hint, so CLI session reuse is unchanged.
+  const turnContextText = [
+    inboundMetaPrompt,
+    sessionStableConversationContext,
+    groupIntro,
+    execOverridePromptHint,
+  ]
     .filter(Boolean)
     .join("\n\n");
+  const extraSystemPromptParts = [turnContextText, groupSystemPrompt].filter(Boolean);
   const extraSystemPromptTurnContext = turnContextText
     ? { start: 0, text: turnContextText }
     : undefined;
@@ -589,8 +542,11 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       ? { sourceReplyDeliveryMode: sessionPromptSourceReplyDeliveryMode }
       : {}),
   };
-  const silentReplyPromptMode =
-    sessionStableConversationContext || sourceReplyDeliveryMode === "message_tool_only"
+  const silentReplyPromptMode: SilentReplyPromptMode =
+    isInternalPromptChannel ||
+    terminalReplyExpectation === "result-required" ||
+    sessionStableConversationContext ||
+    sourceReplyDeliveryMode === "message_tool_only"
       ? "none"
       : resolveHumanSilentTurnPromptMode(params, promptSessionCtx, terminalReplyExpectation);
 

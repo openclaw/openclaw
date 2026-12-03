@@ -817,7 +817,6 @@ describe("runPreparedReply media-only handling", () => {
     });
   });
 
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
   it.each([{ page: "workboard", detail: { boardId: "ops", boardKind: "sessions" } }, undefined])(
     "carries Gateway run work context %j into the runner",
     async (workContext) => {
@@ -830,22 +829,7 @@ describe("runPreparedReply media-only handling", () => {
     },
   );
 
-  it("includes current exec overrides in the queued runner prompt", async () => {
-    await runPrepared({
-      execOverrides: { host: "gateway", security: "full", ask: "always", node: "worker-1" },
-      resolvedElevatedLevel: "off",
-    });
-
-    const prompt = requireRunReplyAgentCall().followupRun.run.extraSystemPromptStatic;
-    expect(prompt).toContain(
-      "Current session exec defaults: host=gateway security=full ask=always node=worker-1.",
-    );
-    expect(prompt).toContain("Current elevated level: off.");
-    expect(prompt).toContain("Do not assume a prior denial still applies");
-  });
-=======
   registerExecContextCase({ runPrepared, requireRunReplyAgentCall });
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
 
   it.each(["explicit", "stored"] as const)(
     "validates %s thinking while preserving the stored preference",
