@@ -42,8 +42,8 @@ export function keepProgressPlanDraft(
   const entry: KeptDraft = { draft, revision: 0 };
   kept.set(key, entry);
   const showStored = (card: StoredCard) => {
-    // A card write applied meanwhile is newer than this read.
-    if (kept.get(key) === entry && entry.revision === 0) {
+    // A card write applied meanwhile wins unless this read is newer still.
+    if (kept.get(key) === entry && (card ? card.revision > entry.revision : entry.revision === 0)) {
       showCard(key, entry, card);
     }
   };

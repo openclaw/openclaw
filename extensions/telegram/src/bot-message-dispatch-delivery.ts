@@ -539,6 +539,8 @@ export async function deliverFinalAnswerText(
     if (
       keptStream &&
       deliveryResult.visibleReplySent &&
+      // A newer turn may have taken over while the send's receipt was pending.
+      !turn.isSuperseded() &&
       turn.answerLane.stream === keptStream &&
       keepPlanDraft?.(keptStream)
     ) {

@@ -56,6 +56,17 @@ describe("progress plan keeper", () => {
     showProgressCardOnKeptDraft(owner, null);
   });
 
+  it("applies a stored-card read that is newer than a write applied meanwhile", async () => {
+    const owner = { sessionKey: "agent:main:telegram:direct:5", agentId: "main" };
+    const kept = draft();
+    const read = Promise.withResolvers<ReturnType<typeof card>>();
+    keepProgressPlanDraft(owner, kept, () => read.promise);
+    showProgressCardOnKeptDraft(owner, card(5, ["pending"]));
+    read.resolve(card(6, ["completed"]));
+    await read.promise;
+    expect(kept.retire).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ["every step completes", card(2, ["completed", "completed"])],
     ["the card is cleared", null],
