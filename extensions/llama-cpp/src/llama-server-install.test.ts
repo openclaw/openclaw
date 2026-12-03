@@ -257,7 +257,7 @@ async function archiveFixture(
         )
       : [TEST_ARCHIVE_ROOT];
     // node-tar's async hard-link queue can close gzip twice for tiny fixtures.
-    tar.c({ file: archivePath, cwd: stage, gzip: true, sync: true }, entries);
+    tar.createSync({ file: archivePath, cwd: stage, gzip: true }, entries);
     bytes = await fs.readFile(archivePath);
   }
   const destDir = path.join(root, "dest");
