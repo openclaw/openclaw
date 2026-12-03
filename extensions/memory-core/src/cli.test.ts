@@ -958,6 +958,24 @@ it("warns on stderr when index has vector store but no semantic vectors", async 
   expect(process.exitCode).toBe(0);
 });
 
+it("reports failure and exits non-zero when sync swallowed an embedding error", async () => {
+  const close = vi.fn(async () => {});
+  const sync = vi.fn(async () => {});
+  mockStatus(
+    { lastSyncError: "Local embeddings expected 2048 dimensions, got 768" },
+    { close, sync },
+  );
+  const error = spyRuntimeErrors(defaultRuntime);
+  const log = spyRuntimeLogs(defaultRuntime);
+  await run("index");
+  expect(sync).toHaveBeenCalled();
+  expect(error).toHaveBeenCalledWith(
+    "Memory index failed (main): Local embeddings expected 2048 dimensions, got 768",
+  );
+  expectNotLogged(log, "Memory index updated");
+  expect(process.exitCode).toBe(1);
+});
+
 it("propagates search failure and rebuild notice after closing the manager", async () => {
   const warning = "Memory index rebuilt; embedding provider cost may apply.";
   const notice: { sequence: number; warning?: string } = { sequence: 0 };

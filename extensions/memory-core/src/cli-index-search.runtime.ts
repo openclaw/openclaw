@@ -135,8 +135,21 @@ export async function runMemoryIndex(
           postIndexStatus.vector?.available ??
           postIndexStatus.vector?.storeAvailable;
         const vectorLoadErr = postIndexStatus.vector?.loadError;
-        defaultRuntime.log(terminalText`${outcome}`);
-        if (vectorEnabled && vectorAvailable === false) {
+        // When the sync layer swallows an embedding operation error (local provider
+        // degraded), the sync returns instead of throwing. The failure is recorded in
+        // the sync outcome ledger and surfaces via status.lastSyncError. Without this
+        // check the CLI prints "Memory index updated … 0 files indexed." and exits 0,
+        // hiding the failure from scripts and operators (openclaw#211782).
+        const syncFailureReason = postIndexStatus.lastSyncError;
+        if (syncFailureReason) {
+          defaultRuntime.error(
+            terminalText`Memory index failed (${agentId}): ${syncFailureReason}`,
+          );
+          process.exitCode = 1;
+        } else {
+          defaultRuntime.log(terminalText`${outcome}`);
+        }
+        if (!syncFailureReason && vectorEnabled && vectorAvailable === false) {
           // Indexing still persisted chunks/FTS state; keep the command successful but
           // emit a stderr warning so operators and scripts can detect degraded recall.
           defaultRuntime.error(
