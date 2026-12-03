@@ -105,7 +105,7 @@ suite.define(() => {
         await modelSelect.click();
         await selectChatModelOption(page, id);
         if (label) {
-          await pollText(modelSelect).toContain(label);
+          await pollText(modelSelect.locator(".chat-controls__inline-select-label")).toBe(label);
         }
         await whereTrigger.click();
       };
@@ -117,7 +117,7 @@ suite.define(() => {
       );
       expect(await restrictedDevice.isEnabled()).toBe(true);
       await captureDeviceRuntimeUiProof(suite, page, "01-embedded-device-capacity-gated.png");
-      await selectModel("openai/gpt-5.6-sol", "GPT-5.6 Sol");
+      await selectModel("openai/gpt-5.6-sol", "5.6 Sol");
       await pollEnabled(device).toBe(true);
       await pollDisabled(restrictedDevice).toBe(true);
       await expect
@@ -133,7 +133,7 @@ suite.define(() => {
         page,
         "02-codex-zero-slot-enabled-denied-command-disabled.png",
       );
-      await selectModel("anthropic/claude-opus-4-6", "Claude Opus 4.6");
+      await selectModel("anthropic/claude-opus-4-6", "Opus 4.6");
       await pollDisabled(device).toBe(true);
       expect(await device.locator(".session-menu__description").count()).toBe(0);
       await expect
