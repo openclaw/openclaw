@@ -17,8 +17,8 @@ export default function SessionPagination(params: {
   const canShowLess = createMemo(
     () => section().visibleRowCount > section().collapsedVisibleRowCount,
   );
-  const moreLabel = () =>
-    t(canShowMore() ? "chat.selectors.loadMoreSessions" : "chat.selectors.loadMoreRosterSessions");
+  const busy = () => !canShowMore() && (section().reading ?? host().sessionData.sessionsLoading);
+  const moreLabel = () => t(busy() ? "common.loading" : "chat.selectors.loadMoreSessions");
   const showMore = () => {
     const group = section();
     if (host().sidebarAgentsMode === "chip" && host().effectiveSessionsGrouping() !== "none") {
@@ -58,7 +58,8 @@ export default function SessionPagination(params: {
           type="button"
           class="sidebar-session-pagination__button"
           aria-label={moreLabel()}
-          disabled={!canShowMore() && (section().reading ?? host().sessionData.sessionsLoading)}
+          disabled={busy()}
+          aria-busy={busy() ? "true" : "false"}
           onClick={showMore}
         >
           {moreLabel()}

@@ -647,7 +647,6 @@ export class SidebarSessionProjection {
           input.collapsedSections.has(section.id));
       const canReadRoster =
         more && hasSiblings && totalRowCount > 0 && !section.id.startsWith("catalog:");
-      needsListButton &&= collapsed || !canReadRoster;
       const initialCount = Math.min(totalRowCount, initialLimit);
       if (!collapsed) {
         const sticky = previousWindows.get(section.id);
@@ -665,6 +664,7 @@ export class SidebarSessionProjection {
         );
       }
       const visible = collapsed ? [] : section.rows;
+      needsListButton &&= collapsed || (!canReadRoster && visible.length === totalRowCount);
       visibleRows.push(...visible);
       this.#stickySections.set(section.id, new Set(visible.map((row) => row.key)));
       return Object.assign(section, {

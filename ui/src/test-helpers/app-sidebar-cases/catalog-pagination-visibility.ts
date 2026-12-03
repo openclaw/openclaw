@@ -5,7 +5,11 @@ import { settleLitElement } from "../lit-settle.ts";
 import "../../components/app-sidebar.tsx";
 
 describe("AppSidebar catalog session visibility", () => {
-  const mountCatalog = async (grouping: "project" | "none", sessionCount = 7) => {
+  const mountCatalog = async (
+    grouping: "project" | "none",
+    sessionCount = 7,
+    nextCursor?: string,
+  ) => {
     const gateway = createGateway({} as GatewayBrowserClient);
     const { sidebar } = await mountSidebar(gateway, createSessions("main", ["agent:main:main"]));
     (
@@ -24,6 +28,7 @@ describe("AppSidebar catalog session visibility", () => {
             label: "Local Codex",
             kind: "gateway",
             connected: true,
+            nextCursor,
             sessions: Array.from({ length: sessionCount }, (_, index) => ({
               threadId: `thread-${index + 1}`,
               name: `Session ${index + 1}`,
@@ -83,6 +88,34 @@ describe("AppSidebar catalog session visibility", () => {
     expect(host).not.toBeNull();
     await verifyExpansion(host!, sidebar);
   });
+
+  it.each(["none", "project"] as const)(
+    "shows the catalog cursor after held %s rows",
+    async (grouping) => {
+      const sidebar = await mountCatalog(grouping, 7, "next");
+      const section = sidebar.querySelector<HTMLElement>('[data-session-section="catalog:codex"]')!;
+      const remote = () =>
+        section.querySelector<HTMLButtonElement>("[data-session-catalog-load-more]");
+      const show = () =>
+        section.querySelector<HTMLButtonElement>('button[aria-label="Show more"]')!;
+      expect(remote()).toBeNull();
+      if (grouping === "project") {
+        const heading = section.querySelector<HTMLButtonElement>(
+          ".sidebar-session-catalog-project__head",
+        )!;
+        heading.click();
+        await settleLitElement(sidebar);
+        expect(remote()?.disabled).toBe(false); // A closed project must not block catalog discovery.
+        heading.click();
+        await settleLitElement(sidebar);
+        expect(remote()).toBeNull();
+      }
+      show().click();
+      await settleLitElement(sidebar);
+      expect(section.querySelectorAll("[data-session-key]")).toHaveLength(7);
+      expect(remote()?.textContent?.trim()).toBe("Show more");
+    },
+  );
 
   it("omits the control when a group has five sessions", async () => {
     const sidebar = await mountCatalog("none", 5);

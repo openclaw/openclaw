@@ -10,6 +10,7 @@ import {
   sessionsListResponse,
   controlUiSessionUrl,
 } from "./session-management.test-support.ts";
+import { expandSidebarSessions } from "./sidebar-session-pagination.test-support.ts";
 
 const suite = createSessionManagementE2eSuite();
 suite.define(() => {
@@ -56,7 +57,9 @@ suite.define(() => {
         await heading.click();
       }
       // The load control beneath Other must not reveal rows fetched for Inbox.
-      const more = sidebar.getByRole("button", { name: "Load more sessions", exact: true }).last();
+      const more = sidebar
+        .locator('[data-session-section="ungrouped"]')
+        .getByRole("button", { name: "Show more", exact: true });
       if (retry) {
         // Child lists share these cursors; keep their competing read ahead of the roster request.
         await gateway.deferNext("sessions.list", { offset: limit * 2, includeGlobal: true });
@@ -86,9 +89,10 @@ suite.define(() => {
         await heading.click();
       }
       await design.getByText("Conversation 2", { exact: true }).waitFor();
-      expect(await design.getByRole("button", { name: "Load more sessions" }).count()).toBe(0);
+      expect(await design.getByRole("button", { name: "Show more" }).count()).toBe(0);
       expect(await sidebar.getByText("Older Inbox chat", { exact: true }).count()).toBe(0);
       expect(await more.count()).toBe(0);
+      expect(await sidebar.locator(".sidebar-session-pagination--roster").count()).toBe(0);
       expect(await sidebar.locator(".sidebar-recent-session").count()).toBe(8);
     });
   });
@@ -147,12 +151,12 @@ suite.define(() => {
             list.locator("[aria-setsize]").first().getAttribute("aria-setsize");
           const req = (offset: number) => ({ source: "sidebar", includeGlobal: true, offset });
           await gateway.deferNext("sessions.list", req(first.length));
-          await other.getByRole("button", { name: "Load more sessions", exact: true }).click();
+          await other.getByRole("button", { name: "Show more", exact: true }).click();
           await gateway.waitForRequest("sessions.list", { match: req(first.length) });
           await design.getByRole("button", { name: "Show more", exact: true }).click();
           await expect.poll(() => size(design)).toBe("24");
           if (join) {
-            const load = inbox.getByRole("button", { name: "Load more sessions", exact: true });
+            const load = inbox.getByRole("button", { name: "Show more", exact: true });
             expect(await load.isEnabled()).toBe(true);
             await load.click();
           }
@@ -253,21 +257,32 @@ suite.define(() => {
         await page.setViewportSize({ width: 1280, height: 600 });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, rows[0]!.key));
         const sidebar = page.locator("openclaw-app-sidebar");
-        const more = sidebar.getByRole("button", { name: "Load more sessions", exact: true });
+        const more = sidebar.getByRole("button", { name: "Show more", exact: true });
         await more.waitFor();
+        expect(
+          await sidebar.locator(".sidebar-session-pagination--roster > button:enabled").count(),
+        ).toBe(0);
+        expect(await more.count()).toBe(1);
         const olderPageRequests = () => gateway.getRequests("sessions.list", sidebarOlderPage);
         expect(await olderPageRequests()).toEqual([]);
 
+        // Held rows are the first Show more step, without a second actionable footer.
+        const held = sidebar
+          .locator('[data-session-section="ungrouped"]')
+          .getByRole("button", { name: "Show more", exact: true });
         if (autoLoads) {
-          // Stop at the local page boundary, before the control that fetches older sessions.
-          const showMore = sidebar.getByRole("button", { name: "Show more", exact: true });
-          await showMore.evaluate((button) => button.scrollIntoView({ block: "end" }));
-          await sidebar
-            .locator(`[data-session-section="ungrouped"] [aria-setsize="${pageSize}"]`)
-            .first()
-            .waitFor();
-          expect(await olderPageRequests()).toEqual([]);
+          await held.evaluate((button) => button.scrollIntoView({ block: "end" }));
+        } else {
+          await expandSidebarSessions(
+            sidebar.locator('[data-session-section="ungrouped"]'),
+            pageSize,
+          );
         }
+        await sidebar
+          .locator(`[data-session-section="ungrouped"] [aria-setsize="${pageSize}"]`)
+          .first()
+          .waitFor();
+        expect(await olderPageRequests()).toEqual([]);
         await more.scrollIntoViewIfNeeded();
         if (autoLoads) {
           await gateway.waitForRequest("sessions.list", { match: sidebarOlderPage });
