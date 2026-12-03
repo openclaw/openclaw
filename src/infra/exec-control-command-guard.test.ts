@@ -966,6 +966,34 @@ describe.skipIf(process.platform === "win32")("exec control command guard raw-st
       stateRef: true,
       marker: "channel-login",
     },
+    // The parsed path has to hold the same path-component boundary, not a second matching rule:
+    // the three lookalike siblings and an offline copy stay allowed there too, while the parsed
+    // state target (above) stays unsafe. Two paths with two match terms would be the next crack.
+    {
+      name: "parsed: sibling continuing the state name",
+      fixture: "plain",
+      command: (f) => `sqlite3 ${quoteDouble(`${f.stateDir}-backup/copy.sqlite`)} .tables`,
+      stateRef: false,
+    },
+    {
+      name: "parsed: sibling appending to the state name",
+      fixture: "plain",
+      command: (f) => `sqlite3 ${quoteDouble(`${f.stateDir}XYZ/copy.sqlite`)} .tables`,
+      stateRef: false,
+    },
+    {
+      name: "parsed: sibling embedding the relative state name",
+      fixture: "plain",
+      command: (f) =>
+        `sqlite3 ${quoteDouble(path.join(f.root, `cold${path.basename(f.stateDir)}`, "copy.sqlite"))} .tables`,
+      stateRef: false,
+    },
+    {
+      name: "parsed: offline target",
+      fixture: "plain",
+      command: (f) => `sqlite3 ${quoteDouble(f.offline)} .tables`,
+      stateRef: false,
+    },
   ];
 
   it("holds the ruled verdict on every axis row", async () => {
