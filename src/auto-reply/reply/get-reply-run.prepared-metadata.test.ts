@@ -1,11 +1,12 @@
 import { expect, it, vi } from "vitest";
 import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
+import type { ProviderModelProfilePolicy } from "../../agents/model-profile.types.js";
 import { getPreparedModelRuntimePluginGeneration } from "../../agents/prepared-model-runtime-generation-scope.js";
 import { getCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { setCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata.test-support.js";
 import { resolveInstalledPluginIndexPolicyHash } from "../../plugins/installed-plugin-index-policy.js";
 import { getPluginExecutionFrame } from "../../plugins/plugin-instance-invocation.js";
-import type { ProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { getPluginRuntimeGenerationRegistry } from "../../plugins/runtime/generation-state.js";
 import { runPreparedReply } from "./get-reply-run.js";
 import { baseParams } from "./get-reply-run.test-support.js";
@@ -54,7 +55,7 @@ it("keeps the admitted Gateway generation active through a different reply works
     pluginMetadataSnapshot: metadataSnapshot,
   };
   const release = vi.fn(async () => {});
-  const selectedGeneration = { ...pluginGeneration, pluginRegistry: { selected: true } };
+  const selectedGeneration = { ...pluginGeneration, pluginRegistry: createEmptyPluginRegistry() };
   const previousProfile = prepareCandidateModelProfile({
     provider: "anthropic",
     modelId: "claude-opus-4-1",

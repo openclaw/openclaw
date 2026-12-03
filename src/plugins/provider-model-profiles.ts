@@ -1,11 +1,6 @@
+import type { ProviderModelProfilePolicy } from "../agents/model-profile.types.js";
 import type { ProviderRuntimePluginHandle } from "./provider-hook-runtime.js";
 import { resolveDirectBundledProviderPolicySurface } from "./provider-policy-surface.js";
-import type { ProviderPolicySurface } from "./provider-policy-surface.types.js";
-
-export type ProviderModelProfilePolicy = Pick<
-  ProviderPolicySurface,
-  "resolveModelProfileClasses" | "prepareModelProfileExtraParams"
->;
 
 /** Bind the selected owner's pure policy once; callers carry it through preparation. */
 export function resolveProviderModelProfilePolicy(params: {

@@ -2,6 +2,7 @@ import type { AgentMessage, StreamFn } from "../../packages/agent-core/src/types
 import type { AuthProfileCredential, OAuthCredential } from "../agents/auth-profiles/types.js";
 import type { FailoverReason } from "../agents/failover/signal.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
+import type { ProviderModelProfilePolicy } from "../agents/model-profile.types.js";
 import type { ProviderSystemPromptContribution } from "../agents/system-prompt-contribution.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { ModelProviderConfig } from "../config/types.js";
@@ -11,11 +12,7 @@ import type {
   OAuthCredentials as SessionOAuthCredentials,
   OAuthLoginCallbacks,
 } from "../llm/utils/oauth/types.js";
-import type {
-  ProviderFastModePolicyContext,
-  ProviderModelProfileClassesContext,
-  ProviderModelProfileExtraParamsContext,
-} from "../plugin-sdk/provider-model-types.js";
+import type { ProviderFastModePolicyContext } from "../plugin-sdk/provider-model-types.js";
 import type { PluginTextTransforms } from "./cli-backend.types.js";
 import type {
   ProviderAuthMethod,
@@ -98,16 +95,7 @@ import type {
   ProviderReconcileLocalServiceContext,
 } from "./provider-transport.types.js";
 
-export type ProviderPlugin = {
-  /** Pure selection facts, shared with the provider's lightweight policy artifact. */
-  resolveModelProfileClasses?: (
-    ctx: ProviderModelProfileClassesContext,
-  ) => readonly string[] | undefined;
-  /** Pure portable-default lowering before per-call overrides; never performs I/O. */
-  prepareModelProfileExtraParams?: (
-    ctx: ProviderModelProfileExtraParamsContext,
-  ) => Record<string, unknown>;
-
+export type ProviderPlugin = ProviderModelProfilePolicy & {
   id: string;
   pluginId?: string;
   /** Loader-owned dependency root, shared by lightweight and full registration. */

@@ -4,7 +4,6 @@ import { setCurrentPluginMetadataSnapshot } from "../../../plugins/current-plugi
 import { loadPluginManifest } from "../../../plugins/manifest.js";
 import { clearPluginMetadataLifecycleCaches } from "../../../plugins/plugin-metadata-lifecycle.js";
 import { createPluginMetadataSnapshotFixture } from "../../../plugins/plugin-metadata.test-support.js";
-import type { ProviderModelProfilePolicy } from "../../../plugins/provider-model-profiles.js";
 import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import {
   resetPluginRuntimeStateForTest,
@@ -25,6 +24,7 @@ import {
 import type { ResolvedProviderAuth } from "../../model-auth.js";
 import type { PreparedModelThinkingCapability } from "../../model-catalog-lookup.js";
 import { prepareCandidateModelProfile } from "../../model-profile-selection.js";
+import type { ProviderModelProfilePolicy } from "../../model-profile.types.js";
 import type { PreparedModelRuntimeSnapshot } from "../../prepared-model-runtime.js";
 import { createEmptyPreparedModelRuntimeFixture } from "../model.fixture.test-support.js";
 import { createEmptyAgentDiscoveryStores } from "../model.js";

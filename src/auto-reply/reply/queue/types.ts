@@ -1,5 +1,5 @@
 import type { MediaImageLayout } from "../../../agents/embedded-agent-runner/run/prompt-image-metadata.js";
-import type { PreparedCandidateModelProfile } from "../../../agents/model-profile-selection.js";
+import type { PreparedCandidateModelProfile } from "../../../agents/model-profile.types.js";
 import type {
   FollowupRun,
   ReplyOperationRunState,

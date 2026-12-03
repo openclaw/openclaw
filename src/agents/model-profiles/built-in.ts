@@ -1,10 +1,6 @@
 import { parseAgentProfileV2Yaml } from "agentprofiles";
-import type { ProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
-import {
-  prepareOpenClawModelProfiles,
-  toolSearchDefaultsSchema,
-  type PreparedModelProfile,
-} from "../model-profile.js";
+import { prepareOpenClawModelProfiles, toolSearchDefaultsSchema } from "../model-profile.js";
+import type { ProviderModelProfilePolicy, PreparedModelProfile } from "../model-profile.types.js";
 import {
   GPT5_PROMPT_CLASS,
   resolveModelProfileClasses,
