@@ -106,6 +106,10 @@ export const validateUsersGitHubPublishingPreferenceParams = createProtocolValid
   S.UsersGitHubPublishingPreferenceParamsSchema,
   Checks.isUsersGitHubPublishingPreferenceParams,
 );
+export const validateUsersGitHubConfigureTokenParams = createProtocolValidator(
+  S.UsersGitHubConfigureTokenParamsSchema,
+  Checks.isUsersGitHubConfigureTokenParams,
+);
 export const validateUsersSelfResult = createProtocolValidator(
   S.UsersSelfResultSchema,
   Checks.isUsersSelfResult,

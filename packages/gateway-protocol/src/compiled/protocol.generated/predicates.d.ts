@@ -622,6 +622,11 @@ export function isUsersGitHubPublishingPreferenceParams(
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").UsersGitHubPublishingPreferenceParamsSchema
 >;
+export function isUsersGitHubConfigureTokenParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").UsersGitHubConfigureTokenParamsSchema
+>;
 export function isUsersSelfResult(
   value: unknown,
 ): value is import("typebox").Static<

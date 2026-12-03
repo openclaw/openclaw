@@ -95,8 +95,7 @@ export function createGitHubIdentity(deps: GitHubIdentityDependencies = {}) {
   const readScope = (): GitHubIdentityScope =>
     target?.kind === "personal" ? "personal" : (target?.scope ?? "system");
   const connectionReady = () => connected && client !== null;
-  const readDraft = () =>
-    readScope() === "personal" ? readGitHubIdentityDraft(undefined) : selectedDraft;
+  const readDraft = () => selectedDraft;
 
   const canConfigureSharedIdentity = () =>
     target?.kind === "shared" &&
@@ -142,7 +141,8 @@ export function createGitHubIdentity(deps: GitHubIdentityDependencies = {}) {
     const nextScope =
       params.target?.kind === "personal" ? "personal" : (params.target?.scope ?? "system");
     const scopeChanged = readScope() !== nextScope;
-    const nextConfigurable = params.target?.kind === "shared" && params.configurable;
+    const nextConfigurable =
+      params.target?.kind === "personal" ? params.authorizable : params.configurable;
     const capabilityChanged =
       params.permissionsReady &&
       (statusReadable !== params.statusReadable ||
@@ -241,7 +241,7 @@ export function createGitHubIdentity(deps: GitHubIdentityDependencies = {}) {
   }
 
   function showPatFallback() {
-    if (configurable && readScope() !== "personal" && !deviceAuthorization.active()) {
+    if (configurable && !deviceAuthorization.active()) {
       patVisible = true;
       publish();
     }
@@ -252,17 +252,18 @@ export function createGitHubIdentity(deps: GitHubIdentityDependencies = {}) {
     }
     patVisible = false;
     tokenRevealed = false;
+    selectedDraft = { ...selectedDraft, token: "" };
     publish();
   }
   function toggleTokenVisibility() {
-    if (!configurable || readScope() === "personal") {
+    if (!configurable) {
       return;
     }
     tokenRevealed = !tokenRevealed;
     publish();
   }
   function setDraft(field: keyof GitHubIdentityDraft, value: string) {
-    if (readScope() === "personal") {
+    if (readScope() === "personal" && field !== "token") {
       return;
     }
     selectedDraft = { ...selectedDraft, [field]: value };
@@ -498,7 +499,7 @@ export function createGitHubIdentity(deps: GitHubIdentityDependencies = {}) {
   }
 
   async function configure() {
-    if (!canConfigureSharedIdentity()) {
+    if (!configurable || busy() || deviceAuthorization.active() || confirmationPending) {
       return;
     }
     const draft = { ...readDraft() };
@@ -508,6 +509,24 @@ export function createGitHubIdentity(deps: GitHubIdentityDependencies = {}) {
       return;
     }
     const captured = captureRequest();
+    if (captured?.target.kind === "personal") {
+      await runMutation(captured, async () => {
+        const result = await captured.client.request<PersonalGitHubStatus>(
+          "users.github.configureToken",
+          { token: draft.token },
+        );
+        if (!isCurrent(captured)) {
+          return false;
+        }
+        personal = result;
+        selectedDraft = readGitHubIdentityDraft(undefined);
+        draftDirty = false;
+        tokenRevealed = false;
+        patVisible = false;
+        return true;
+      });
+      return;
+    }
     const runExternalMutation = deps.runExternalMutation;
     if (!captured || captured.target.kind !== "shared" || !runExternalMutation) {
       return;

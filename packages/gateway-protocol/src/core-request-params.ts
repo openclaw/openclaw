@@ -119,6 +119,7 @@ export type GatewayCoreRequestParams = {
     typeof UsersSchema.UsersGitHubAuthorizeCancelParamsSchema
   >;
   "users.github.disconnect": Static<typeof UsersSchema.UsersGitHubDisconnectParamsSchema>;
+  "users.github.configureToken": Static<typeof UsersSchema.UsersGitHubConfigureTokenParamsSchema>;
   "users.github.publishingPreference": Static<
     typeof UsersSchema.UsersGitHubPublishingPreferenceParamsSchema
   >;

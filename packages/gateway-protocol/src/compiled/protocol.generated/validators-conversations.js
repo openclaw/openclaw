@@ -26,6 +26,7 @@ export {
   isUsersGitHubAuthorizeCancelParams,
   isUsersGitHubDisconnectParams,
   isUsersGitHubPublishingPreferenceParams,
+  isUsersGitHubConfigureTokenParams,
   isUsersSelfResult,
   isUsersLinkEmailParams,
   isUsersLinkEmailResult,

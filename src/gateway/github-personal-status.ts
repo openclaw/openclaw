@@ -8,6 +8,7 @@ import {
   type UserGitHubConnection,
   type UserGitHubDevice,
 } from "../state/user-github-connections.js";
+import { isUserGitHubOAuthConnection } from "../state/user-github-connections.types.js";
 
 export type PersonalGitHubAction = { owner: string; assertCurrent: () => void };
 
@@ -55,18 +56,19 @@ function projectPersonalGitHubStatus(
 ): PersonalGitHubStatus {
   const selection = record?.selection;
   const connected = selection?.kind === "connected" ? selection : undefined;
+  const oauth = connected && isUserGitHubOAuthConnection(connected) ? connected : undefined;
   return {
     state: connected ? "connected" : "disconnected",
     allowConversationalPublishing: record?.allowConversationalPublishing === true,
     generation: record?.generation ?? null,
     account: connected ? { accountId: connected.accountId, login: connected.login } : null,
-    accessExpiresAtMs: connected?.accessExpiresAtMs ?? null,
-    refreshState: !connected
+    accessExpiresAtMs: oauth?.accessExpiresAtMs ?? null,
+    refreshState: !oauth
       ? "not_applicable"
-      : connected.refresh
+      : oauth.refresh
         ? "refreshing"
-        : (connected.refreshFailure ??
-          (connected.refreshExpiresAtMs <= Date.now() ? "expired" : "available")),
+        : (oauth.refreshFailure ??
+          (oauth.refreshExpiresAtMs <= Date.now() ? "expired" : "available")),
     pending:
       record?.pending?.kind === "device" && record.pending.expiresAtMs > Date.now()
         ? projectPending(record.pending)

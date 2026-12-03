@@ -748,4 +748,5 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["sessions.groups.create", "sessions-groups", "operator.write", "2026.10"],
   ["sessions.catalog.resolve", "session-catalog", "operator.read", "2026.10"],
   ...CORE_GATEWAY_METHOD_SPECS_APPENDED,
+  ["users.github.configureToken", "users", "operator.read", "2026.11", SIDECAR_CONTROL_PLANE_WRITE],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];

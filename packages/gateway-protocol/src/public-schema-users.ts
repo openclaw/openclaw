@@ -55,6 +55,7 @@ export {
   UsersGitHubAuthorizeCancelResultSchema,
   UsersGitHubDisconnectParamsSchema,
   UsersGitHubPublishingPreferenceParamsSchema,
+  UsersGitHubConfigureTokenParamsSchema,
   UsersGitHubDisconnectResultSchema,
   UsersListParamsSchema,
   UsersListResultSchema,

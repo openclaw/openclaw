@@ -190,9 +190,7 @@ describe("GitHub identity view", () => {
     identity.showPatFallback();
     await identity.configure();
     flush();
-    expect(view.getByRole("alert").textContent).toContain(
-      "Paste a fine-grained personal access token first.",
-    );
+    expect(view.getByRole("alert").textContent).toContain("Paste a GitHub token first.");
     view.getByRole("button", { name: "Verify" }).click();
     await vi.advanceTimersByTimeAsync(0);
     flush();
@@ -370,7 +368,7 @@ describe("GitHub identity view", () => {
     });
     identity.showPatFallback();
     flush();
-    const input = routed.getByLabelText("Fine-grained PAT");
+    const input = routed.getByLabelText("GitHub token");
     if (!(input instanceof HTMLInputElement)) {
       throw new Error("Expected PAT input");
     }
@@ -390,7 +388,7 @@ describe("GitHub identity view", () => {
       destination = routed.getByRole("region", { name: "Destination body" });
       expect(destination.textContent).toBe("The replacement route is ready.");
       expect(outlet.querySelector("openclaw-github-identity")).toBeNull();
-      expect(routed.queryByLabelText("Fine-grained PAT")).toBeNull();
+      expect(routed.queryByLabelText("GitHub token")).toBeNull();
       expect(routed.queryByRole("button", { name: "Saving…" })).toBeNull();
       expect(request.mock.calls.map(([method]) => method)).toEqual(["secrets.store.set"]);
     } finally {
@@ -404,7 +402,7 @@ describe("GitHub identity view", () => {
     expect(identity.read().status).toBeNull();
     expect(routed.getByRole("region", { name: "Destination body" })).toBe(destination);
     expect(outlet.querySelector("openclaw-github-identity")).toBeNull();
-    expect(routed.queryByLabelText("Fine-grained PAT")).toBeNull();
+    expect(routed.queryByLabelText("GitHub token")).toBeNull();
   });
 
   it("retires pending authorization-code copying only when its payload changes", async () => {

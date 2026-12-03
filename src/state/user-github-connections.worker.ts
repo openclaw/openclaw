@@ -19,6 +19,7 @@ import {
 } from "./user-github-connections.kernel.js";
 import {
   requirePendingUserGitHubConnection as requirePending,
+  isUserGitHubOAuthConnection,
   type UserGitHubConnection,
   type UserGitHubConnectionCommit,
   type UserGitHubConnectionMutation,
@@ -85,6 +86,22 @@ function applyMutation(
   mutation: Exclude<UserGitHubConnectionMutation, { kind: "disconnect" | "cancel" }>,
 ): UserGitHubConnection | undefined {
   switch (mutation.kind) {
+    case "connectToken":
+      if ((current?.generation ?? null) !== mutation.generation) {
+        throw new Error("My GitHub selection changed.");
+      }
+      return {
+        ...(current ?? disconnectedUserGitHubConnection()),
+        generation: randomUUID(),
+        pending: undefined,
+        selection: {
+          kind: "connected",
+          credentialKind: "token",
+          profileId: mutation.profileId,
+          accountId: mutation.accountId,
+          login: mutation.login,
+        },
+      };
     case "publishingPreference":
       return {
         ...(current ?? disconnectedUserGitHubConnection()),
@@ -155,6 +172,7 @@ function applyMutation(
       if (
         current?.generation !== mutation.generation ||
         current.selection.kind !== "connected" ||
+        !isUserGitHubOAuthConnection(current.selection) ||
         current.selection.profileId !== mutation.profileId ||
         current.selection.refresh !== undefined
       ) {
@@ -226,6 +244,7 @@ export const userGitHubConnectionOperations = {
       if (
         !current ||
         selection?.kind !== "connected" ||
+        !isUserGitHubOAuthConnection(selection) ||
         selection.profileId !== input.profileId ||
         selection.refresh?.operationId !== input.operationId
       ) {

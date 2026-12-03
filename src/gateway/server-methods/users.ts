@@ -33,6 +33,7 @@ import {
   validateUsersGitHubAuthorizeCancelParams,
   validateUsersGitHubDisconnectParams,
   validateUsersGitHubPublishingPreferenceParams,
+  validateUsersGitHubConfigureTokenParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import {
   GIT_COAUTHOR_ORGANIZATION_PREFERENCE_KEY,
@@ -378,6 +379,14 @@ export const usersHandlers: GatewayRequestHandlers = {
           );
           return service.status(action);
         },
+      ),
+  ),
+  "users.github.configureToken": defineValidatedGatewayMethod(
+    "users.github.configureToken",
+    validateUsersGitHubConfigureTokenParams,
+    (options) =>
+      runPersonalGitHub(options, "My GitHub token could not be connected.", (action, service) =>
+        service.configureToken(action, options.params.token),
       ),
   ),
   ...usersPersonalFileHandlers,
