@@ -62,7 +62,7 @@ Before freezing **Code SHA** on every release track, update
 `extensions/codex/package.json` to the exact latest stable `@openai/codex`
 version (`npm view @openai/codex dist-tags.latest`). Backport the complete main
 update when available, including matching lockfile, protocol, and version pins;
-run the affected Codex checks. See [PR #200784](https://github.com/openclaw/openclaw/pull/200784).
+run the affected Codex checks.
 If already current, record the check. New versions after freeze do not reopen intake.
 
 ## Selected changes and compatibility

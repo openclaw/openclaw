@@ -63,6 +63,29 @@ const FAILED_PHASE_DESCRIPTIONS = new Map<string, string>([
 const UNKNOWN_FAILED_PHASE = "before completion";
 const UPDATE_RUN_DETAILS =
   "For details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.";
+const PLUGIN_RETRY_FACT = "plugin-maintenance-retry";
+
+/** Keep generated advice in its own bounded ledger field, never in plugin output. */
+export function createPluginMaintenanceRetry(action: "update" | "reload", ids: readonly unknown[]) {
+  const prefix = `openclaw plugins ${action}`;
+  const reload = action === "reload";
+  const format = (command: string) => `Run \`${command}\` to retry${reload ? " activation" : ""}.`;
+  const safeIds =
+    ids.length > 0 &&
+    ids.every(
+      (id) =>
+        typeof id === "string" &&
+        /^(?:@[A-Za-z0-9][A-Za-z0-9._-]*\/)?[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(id),
+    );
+  let command = safeIds ? `${prefix} ${ids.join(" ")}` : "";
+  let message = format(command);
+  // The failure fact has its own 200-character cap. Never truncate a command or emit an unsafe ID.
+  if (!command || message.length > 200) {
+    command = `${prefix} ${reload ? "--help" : "--all"}`;
+    message = reload ? `Run \`${command}\` for reload options.` : format(command);
+  }
+  return { command, fact: { check: "plugins", code: PLUGIN_RETRY_FACT, message } };
+}
 
 /** One factual completion summary for the CLI, update views, and final notice. */
 export function renderUpdateRunSummary(
@@ -118,6 +141,9 @@ export function renderUpdateRunSummary(
     ) ?? selected.findLast((step) => step.status === "failed");
   const diagnostics = new Set<string>();
   for (const step of selected) {
+    if (step.step === "plugins") {
+      continue;
+    }
     const observed = updateStepDiagnostics(step);
     for (const value of [
       step.detail,
@@ -137,10 +163,18 @@ export function renderUpdateRunSummary(
   }
   const detail = [...diagnostics].join(" ");
   if (failedStep && (run.status === "succeeded" || run.status === "skipped")) {
+    const pluginRetry =
+      failedStep.step === "plugins"
+        ? failedStep.failureFacts?.find((fact) => fact.code === PLUGIN_RETRY_FACT)?.message
+        : undefined;
     return [
       success ? `⚠️ ${success}.` : headline,
       `Failed step: ${failedStep.step}.${detail ? ` ${detail}` : ""}`,
-      run.origin?.nextAction ? `Next: ${run.origin.nextAction}` : nextStep,
+      run.origin?.nextAction
+        ? `Next: ${run.origin.nextAction}`
+        : pluginRetry && !options.manualCommand
+          ? `Next: ${pluginRetry}`
+          : nextStep,
     ].join("\n");
   }
   if ((run.status === "failed" || run.status === "rolled-back") && run.steps) {

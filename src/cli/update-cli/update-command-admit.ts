@@ -17,6 +17,7 @@ import { compareOpenClawVersions, normalizeOpenClawVersionBase } from "../../con
 import { resolveCronJobsStorePathFromConfig } from "../../cron/store/paths.js";
 import { resolveDatabaseEngineSelection } from "../../infra/database-engine/config.js";
 import { withDatabaseEngineSelection } from "../../infra/database-engine/context.js";
+import { resolveDatabaseFamilyEngines } from "../../infra/database-engine/registry.js";
 import { readDeferredPluginMigrationsAsync } from "../../infra/deferred-plugin-migrations.js";
 import { tryReadJson } from "../../infra/json-files.js";
 import { parseRegistryNpmSpec } from "../../infra/npm-registry-spec.js";
@@ -56,6 +57,7 @@ import { resolveLegacyInstalledPluginIndexStorePath } from "../../plugins/instal
 import { defaultRuntime } from "../../runtime.js";
 import { parsePackageOpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
 import { withArtifactPreservingStateReads } from "../../state/openclaw-state-db-readonly.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { quoteCliArg } from "../quote-cli-arg.js";
 import {
   captureTargetDatabaseSchemaContext,
@@ -64,6 +66,7 @@ import {
   hasSchemaRefusal,
 } from "./schema-preflight.js";
 import { resolveUpdateRoot, UpdatePreMutationError } from "./shared.js";
+import { findMacAppStateReader } from "./update-command-admit-mac-worker.js";
 import { inspectSystemServiceAccountForAdmission } from "./update-command-admit-service-account.js";
 import { preflightConfiguredNpmPluginTargets } from "./update-command-plugin-preflight.js";
 import { withOwnedManagedUpdateEnv } from "./update-command-service-env.js";
@@ -424,6 +427,26 @@ async function inspectUpdateAdmission(
           }
           refuse("config", error.reason, error.message, error.nextAction);
           databaseContext = undefined;
+        }
+      }
+      // Shipped in-place updaters run candidate Doctor under native exclusion.
+      // Keep the previous Gateway serving if an already-running Mac app still holds its reader.
+      if (
+        databaseContext &&
+        schemasAccepted &&
+        resolveDatabaseFamilyEngines(databaseContext.config).state === "sqlite"
+      ) {
+        const pid = await findMacAppStateReader(
+          resolveOpenClawStateSqlitePath(databaseContext.env),
+        );
+        if (pid) {
+          refuse(
+            "database-schema",
+            "database-migration-owner-live",
+            `OpenClaw.app's node worker (PID ${pid}) still has the Gateway's state database open.`,
+            "Quit OpenClaw.app, retry the Gateway update, then reopen the app.",
+          );
+          schemasAccepted = false;
         }
       }
       const nodeEngines =

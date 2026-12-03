@@ -61,7 +61,7 @@ manual qualification can run all four majors. See the
 | Native Windows managed service                    | Supported                               | Install, readiness, turns, graceful stop, restart continuity and data-preserving uninstall; [qualification](#native-windows-qualification).                                                                                    |
 | Native Windows package update with PG state       | Qualification pending                   | 2026.11.5 supports PostgreSQL state and agent stores. A published-package upgrade on Windows still needs qualification. [Evidence](#native-windows-qualification).                                                             |
 | Native Windows database port                      | Not supported yet                       | Use fresh PostgreSQL state on Windows, or run the port on Linux/macOS; [details](#native-windows-qualification).                                                                                                               |
-| macOS app managing a local Gateway                | Interactive setup qualified             | The signed app can host a local Gateway. The 2026.11.13 app update can report a Doctor failure. See [app and node qualification](#app-and-node-qualification).                                                                 |
+| macOS app managing a local Gateway                | Supported for the verified app flows    | Interactive setup and the signed 2026.11.13 to 2026.12.1 app update. See [app and node qualification](#app-and-node-qualification).                                                                                            |
 
 Anchors, client credentials, daemon runtime pins, quarantine, managed-update and
 package-activation journals remain **local by design**, not missing PostgreSQL
@@ -115,8 +115,11 @@ macOS 26.6.2.
   job. Bundled Doctor failed while reading agent credentials. The 2026.12.1 CLI
   includes the [Doctor fix](https://github.com/openclaw/openclaw/pull/208963).
   It repaired the same stopped installation, and its Gateway returned the
-  original job. To update the app's [bundled CLI](/platforms/mac/bundled-gateway#manual-recovery),
-  install a Mac app build that includes the fix.
+  original job. For the app's bundled CLI, see [manual recovery](/platforms/mac/bundled-gateway#manual-recovery).
+- Updating the signed app from 2026.11.13 to 2026.12.1 completed bundled
+  Gateway repair and showed **Welcome back**. The updated Gateway returned the
+  same disabled job and native Mac chat history. The remote Mac node reconnected
+  with its original device ID and answered `system.which`.
 
 ## Server-major qualification
 

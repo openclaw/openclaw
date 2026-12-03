@@ -117,8 +117,7 @@ Every release reviews the entire eligible hotfix ledger, up to the latest
 record at freeze, against its own baseline. There is no cap on how many fixes
 are reviewed or added, and several hundred reviews in one release is normal.
 Split the work across bounded delegates when volume is large instead of
-trimming it. Incident: 2026.11.11 and 2026.11.12 closed out (#208114, #208158)
-with 1,267 eligible fixes undecided after shortlist-only reviews.
+trimming it. Shortlist-only reviews leave eligible fixes undecided.
 
 - **Eligible set:** for stable and extended-stable, every hotfix with
   eligibility `beta_and_stable` or `needs_review`; for beta, also `beta`.

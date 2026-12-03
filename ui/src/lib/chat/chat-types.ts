@@ -127,6 +127,7 @@ export type ChatGoalDraft = { sessionId?: string } & (
 );
 
 export type ChatGoalAction = "pause" | "resume" | "clear";
+export type ChatGoalActionHandler = (goalId: string, action: ChatGoalAction, note?: string) => void;
 
 export type ChatGoalRecovery = {
   pending: boolean;
@@ -586,7 +587,8 @@ export type ToolCardOutcome =
   | "unknown";
 
 export type ChatGoalMutationAction = { goalId: string } & (
-  | { action: ChatGoalAction }
+  | { action: Exclude<ChatGoalAction, "resume"> }
+  | { action: "resume"; note?: string }
   | { action: "edit"; objective: string }
   | { action: "replace"; objective: string; expectedRunId: string; expectedGoalUpdatedAt: number }
 );
