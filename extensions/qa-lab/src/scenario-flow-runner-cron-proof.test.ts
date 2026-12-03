@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nestedToolHistoryFixture } from "../test/nested-tool-activity-fixture.js";
 import { createQaBusState } from "./bus-state.js";
 import { runLoadedScenarioFlow } from "./scenario-flow-runner.test-support.js";
-import { waitForAgentHistory } from "./suite-runtime-agent-process.js";
+import { listCronJobs, waitForAgentHistory } from "./suite-runtime-agent-process.js";
 
 const now = Date.parse("2026-09-28T12:00:00.000Z");
 const suffix = "00000000";
@@ -117,7 +117,7 @@ async function runSchedulingFixture(
     if (kind === "recurring" || index === 0) {
       delete entry.payload.toolsAllow;
     } else {
-      entry.payload.toolsAllow = index === 1 ? ["*"] : index === 2 ? ["read", "exec"] : [];
+      entry.payload.toolsAllow = index === 1 ? ["*"] : index === 2 ? ["group:fs"] : [];
     }
     return { action: "add", job: entry };
   });
@@ -155,7 +155,11 @@ async function runSchedulingFixture(
       };
     }
     if (method === "cron.list") {
-      const visible = structuredClone(jobs);
+      const visible = state
+        .getSnapshot()
+        .messages.some((message) => message.direction === "inbound")
+        ? structuredClone(jobs)
+        : [];
       if (restarted && kind === "recurring") {
         visible.splice(0, 1);
         assert.ok(visible[0]);
@@ -211,6 +215,7 @@ async function runSchedulingFixture(
         });
       },
       api: {
+        listCronJobs,
         waitForAgentHistory,
         buildAgentSessionKey,
         env: {
@@ -285,9 +290,9 @@ describe("scheduling YAML canonical tool proof", () => {
       const { result, restarted, removed } = await runSchedulingFixture(kind, "nested", {
         mutateCalls: (calls) => {
           assert.ok(calls[0]);
-          calls.unshift(structuredClone(calls[0]));
+          calls.unshift({ action: "plan" }, structuredClone(calls[0]));
         },
-        errorCallIndexes: [0],
+        errorCallIndexes: [1],
       });
       expect(result.status).toBe("pass");
       expect(restarted).toBe(true);
@@ -333,7 +338,7 @@ describe("scheduling YAML canonical tool proof", () => {
           calls.push({ action: "run", jobId: "job-0" });
         },
       }),
-    ).rejects.toThrow(/expected exactly two/);
+    ).rejects.toThrow(/unexpected automation action/);
   });
 
   it.each([
@@ -392,19 +397,19 @@ describe("scheduling YAML canonical tool proof", () => {
     ).rejects.toThrow(message);
   });
 
-  it.each(["authority", "recurring"] as const)("rejects extra %s add calls", async (kind) => {
-    await expect(
-      runSchedulingFixture(kind, "nested", {
-        mutateCalls: (calls) => {
-          assert.ok(calls[0]);
-          calls.push(structuredClone(calls[0]));
-          if (kind === "recurring") {
-            calls.unshift({ action: "list", includeDisabled: true });
-          }
-        },
-      }),
-    ).rejects.toThrow(/expected exactly (four|two)/);
-  });
+  it.each(["authority", "recurring"] as const)(
+    "rejects extra or missing stored %s jobs",
+    async (kind) => {
+      for (const mutateJobs of [
+        (jobs: Job[]) => jobs.push(job("unexpected", 98)),
+        (jobs: Job[]) => jobs.pop(),
+      ]) {
+        await expect(runSchedulingFixture(kind, "nested", { mutateJobs })).rejects.toThrow(
+          /expected exactly .* new jobs/,
+        );
+      }
+    },
+  );
 
   it.each(["authority", "recurring"] as const)("rejects a non-add %s action", async (kind) => {
     await expect(
@@ -414,7 +419,7 @@ describe("scheduling YAML canonical tool proof", () => {
           calls[0].action = "run";
         },
       }),
-    ).rejects.toThrow(/(omitted-policy|exactly two)/);
+    ).rejects.toThrow(/(omitted-policy|unexpected automation action)/);
   });
 
   it.each([
