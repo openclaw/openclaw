@@ -370,6 +370,10 @@ The pill carries inline controls:
   Goal when more work is warranted. Resume also starts a continuation
   through normal chat admission. Its internal input stays in model history
   without appearing as a human chat message. The assistant reply remains visible.
+  For a blocked goal, **Resume** opens a confirmation with the last goal note
+  if one is available. Choose **Keep blocked** to leave it there, or choose
+  **Retry goal** to start a new agent turn. You can tell the agent what changed
+  before retrying.
 - **Trash** clears the current Goal.
 - **Chevron** expands the pill to show the full objective, the latest status
   note, token usage, and elapsed time.
