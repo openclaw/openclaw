@@ -10,7 +10,6 @@ import {
   sessionsListResponse,
   controlUiSessionUrl,
 } from "./session-management.test-support.ts";
-import { expandSidebarSessions } from "./sidebar-session-pagination.test-support.ts";
 
 const suite = createSessionManagementE2eSuite();
 suite.define(() => {
@@ -218,11 +217,13 @@ suite.define(() => {
     "auto-loads at the sidebar end only in flat view (%s)",
     async (grouping, autoLoads) => {
       await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
-        const pageSize = 40;
+        const pageSize = 31; // Both flat and grouped views have one held page to reveal.
         // The chat pane follows the mocked cursor too; only sidebar pages count here.
         const sidebarOlderPage = { offset: pageSize, source: "sidebar" };
         const rows = Array.from({ length: pageSize + 1 }, (_, index) =>
-          sessionRow("agent:main:thread-" + index, "Conversation " + index, 1000 - index),
+          sessionRow("agent:main:thread-" + index, "Conversation " + index, 1000 - index, {
+            category: index === pageSize - 1 ? "Research" : "Inbox",
+          }),
         );
         const gateway = await installMockGateway(page, {
           sessions: rows,
@@ -257,32 +258,33 @@ suite.define(() => {
         await page.setViewportSize({ width: 1280, height: 600 });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, rows[0]!.key));
         const sidebar = page.locator("openclaw-app-sidebar");
-        const more = sidebar.getByRole("button", { name: "Show more", exact: true });
-        await more.waitFor();
-        expect(
-          await sidebar.locator(".sidebar-session-pagination--roster > button:enabled").count(),
-        ).toBe(0);
-        expect(await more.count()).toBe(1);
+        const section = sidebar.locator(
+          autoLoads
+            ? '[data-session-section="ungrouped"]'
+            : '[data-session-section="category:Inbox"]',
+        );
+        const held = section.getByRole("button", { name: "Show more", exact: true });
+        const roster = sidebar.locator(".sidebar-session-pagination--roster");
+        await held.waitFor();
+        expect(await held.count()).toBe(1);
+        expect(await roster.locator("button:enabled").count()).toBe(0);
         const olderPageRequests = () => gateway.getRequests("sessions.list", sidebarOlderPage);
         expect(await olderPageRequests()).toEqual([]);
 
         // Held rows are the first Show more step, without a second actionable footer.
-        const held = sidebar
-          .locator('[data-session-section="ungrouped"]')
-          .getByRole("button", { name: "Show more", exact: true });
         if (autoLoads) {
           await held.evaluate((button) => button.scrollIntoView({ block: "end" }));
         } else {
-          await expandSidebarSessions(
-            sidebar.locator('[data-session-section="ungrouped"]'),
-            pageSize,
-          );
+          await held.click();
         }
-        await sidebar
-          .locator(`[data-session-section="ungrouped"] [aria-setsize="${pageSize}"]`)
+        await section
+          .locator(`[aria-setsize="${autoLoads ? pageSize : pageSize - 1}"]`)
           .first()
           .waitFor();
         expect(await olderPageRequests()).toEqual([]);
+        const more = autoLoads
+          ? roster.getByRole("button", { name: "Show more", exact: true })
+          : held;
         await more.scrollIntoViewIfNeeded();
         if (autoLoads) {
           await gateway.waitForRequest("sessions.list", { match: sidebarOlderPage });
