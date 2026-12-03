@@ -110,7 +110,8 @@ suite.define(() => {
             });
           const designs = (n: number, prefix: string) =>
             Array.from({ length: n }, (_, i) => row(prefix + i, "Design"));
-          const first = [row("Other 1"), row("Inbox 1", "Inbox"), ...designs(24, "Design ")];
+          const selected = row("Other 1");
+          const first = [selected, row("Inbox 1", "Inbox"), ...designs(24, "Design ")];
           const next = [
             row("Inbox 2", "Inbox"),
             row("Research note", "Research"),
@@ -120,7 +121,7 @@ suite.define(() => {
           const last = first.length + next.length;
           const gateway = await installMockGateway(page, {
             sessions: rows,
-            sessionKey: rows[0].key,
+            sessionKey: selected.key,
             methodResponses: {
               "sessions.list": {
                 cases: [last, first.length, 0].map((offset) => ({
@@ -135,7 +136,7 @@ suite.define(() => {
             localStorage.setItem("openclaw:sidebar:sessions:sort-mode", "created");
             localStorage.setItem("openclaw:sidebar:sessions:collapsed-sections", "[]");
           }, scope);
-          await page.goto(controlUiSessionUrl(suite.server.baseUrl, rows[0].key));
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, selected.key));
           const sidebar = page.locator("openclaw-app-sidebar");
           const group = (id: string) => sidebar.locator('[data-session-section="' + id + '"]');
           const design = group("category:Design"),
