@@ -81,7 +81,7 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
         runtime: "codex",
       });
       expect(prepared.modelProfile?.toolSearch).toBeUndefined();
-      for (let render = 0; render < 2; render++) {
+      for (let renderIndex = 0; renderIndex < 2; renderIndex++) {
         expect(
           resolveCodexOpenClawBaseInstructions(params, {
             nativeModelProvider: "openai",
