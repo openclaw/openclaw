@@ -371,17 +371,20 @@ describe("openai plugin", () => {
             : {
                 plugins: { entries: { openai: { config: { personality } } } },
               };
+      const providerRuntimeHandle = {
+        provider: "openai",
+        modelId: "gpt-5.4",
+        prepared: true,
+        plugin: provider,
+      } satisfies NonNullable<
+        Parameters<typeof buildAgentRuntimePlan>[0]["providerRuntimeHandle"]
+      > & { plugin: ProviderPlugin };
       const plan = buildAgentRuntimePlan({
         provider: "openai",
         modelId: "gpt-5.4",
         config: configFor(outer),
         preparedAuthPlan: { providerForAuth: "openai", authProfileProviderForAuth: "openai" },
-        providerRuntimeHandle: {
-          provider: "openai",
-          modelId: "gpt-5.4",
-          prepared: true,
-          plugin: provider,
-        },
+        providerRuntimeHandle,
       });
       const contribution = plan.prompt.resolveSystemPromptContribution({
         provider: "openai",
