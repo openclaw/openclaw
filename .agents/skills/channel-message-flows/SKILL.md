@@ -1,6 +1,6 @@
 ---
 name: channel-message-flows
-description: "Use when running QA Lab channel message flow evidence."
+description: "Verify Telegram draft and final delivery sequencing in QA Lab with QA Channel or Crabline Telegram."
 ---
 
 # Channel Message Flows
