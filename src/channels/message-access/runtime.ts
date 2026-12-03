@@ -377,24 +377,30 @@ async function resolveChannelMessageIngressForOwner(
     ownerIsCurrent() &&
     ingress.admission === "dispatch"
   ) {
-    const verifiedPrincipal =
-      subject.identifiers[0]?.authentication === "verified" &&
-      subject.identifiers[0]?.kind === "stable-id" &&
-      subject.identifiers[0]?.value
+    const primary = subject.identifiers[0];
+    const verifiedStable = primary?.authentication === "verified" && primary.kind === "stable-id";
+    const linkedProfileOnly =
+      primary?.authentication === "asserted" &&
+      params.subject.authentication === undefined &&
+      params.identity.linkedProfileAuthentication === "verified";
+    const candidatePrincipal =
+      (verifiedStable || linkedProfileOnly) && primary?.value
         ? {
             channelId,
             accountId: params.accountId ?? DEFAULT_ACCOUNT_ID,
-            senderId: subject.identifiers[0].value,
+            senderId: primary.value,
           }
         : undefined;
     const requester =
-      verifiedPrincipal && participantGatewayContext
-        ? await prepareUserChannelIdentityAuthority(verifiedPrincipal)
+      candidatePrincipal && participantGatewayContext
+        ? await prepareUserChannelIdentityAuthority(candidatePrincipal)
         : undefined;
+    // The narrower attestation cannot initiate self-linking or change command-owner admission.
+    const verifiedPrincipal = !linkedProfileOnly || requester ? candidatePrincipal : undefined;
     // An admitted sender can match an explicit configured owner without
     // upgrading its asserted channel identifier into an attested personal link.
     const commandOwnerPrincipal =
-      verifiedPrincipal ??
+      (verifiedStable ? verifiedPrincipal : undefined) ??
       (subject.identifiers[0]?.authentication === "asserted" &&
       senderId &&
       participantGatewayContext &&
@@ -416,7 +422,7 @@ async function resolveChannelMessageIngressForOwner(
       commandOwnerPrincipal && participantGatewayContext
         ? await prepareCommandOwnerAuthority(participantGatewayContext.getRuntimeConfig(), {
             identity: commandOwnerPrincipal,
-            prepared: requester,
+            prepared: linkedProfileOnly ? undefined : requester,
           })
         : undefined;
     participantInput = {
@@ -440,6 +446,7 @@ async function resolveChannelMessageIngressForOwner(
       // Retained channel callbacks must re-enter their own plugin instance.
       childSessionPublication: wrapCurrentPluginInstance(params.childSessionPublication),
       verifiedPrincipal,
+      linkedProfileOnly,
       requesterProfile: requester
         ? {
             id: requester.linked.profileId,

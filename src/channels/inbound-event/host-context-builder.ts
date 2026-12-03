@@ -225,7 +225,10 @@ export function createHostChannelInboundEventContextBuilder<
           bindCommandOwnerAuthority(built, {
             channelPrincipal: ownerPrincipal,
             recoveryReference: authority.recoveryReference,
-            operatorAuthority,
+            // Linked-only attestation belongs to the requester, not the command-owner grant.
+            operatorAuthority: batch.some((input) => input?.linkedProfileOnly)
+              ? undefined
+              : operatorAuthority,
             isCurrent: () =>
               owner.isLive() &&
               owner.resolveGatewayContext?.() === gateway &&

@@ -41,6 +41,7 @@ export const databaseWorkerCoreTestFiles = [
   "test/discord-live-policy.integration.test.ts",
   "src/commands/startup-config-preflight.fresh-profiles.test.ts",
   "src/channels/message-access/x-requester.test.ts",
+  "test/channel-linked-sender.integration.test.ts",
   "src/channels/message/ingress-drain.handoff.test.ts",
   "src/channels/message/ingress-queue.authority.test.ts",
   "src/agents/mcp-oauth-authorization.test.ts",

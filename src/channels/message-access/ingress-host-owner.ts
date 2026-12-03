@@ -23,6 +23,7 @@ export type ChannelParticipantInput = {
   owner: ChannelIngressHostOwner;
   gatewayContext: ReturnType<GatewayContextResolver>;
   verifiedPrincipal?: UserChannelIdentity;
+  linkedProfileOnly?: boolean;
   requesterProfile?: PreparedRequesterProfile;
   operatorAuthority?: Awaited<ReturnType<typeof prepareChannelOperatorAuthority>>;
   commandOwnerAuthority?: PreparedCommandOwnerAuthority;

@@ -93,6 +93,8 @@ export async function resolveWhatsAppIngressAccess(params: {
     identity: {
       key: "whatsapp-sender-phone",
       kind: "phone",
+      // The linked Baileys session supplies the sender from authenticated stanza metadata.
+      linkedProfileAuthentication: "verified",
       normalize: normalizeWhatsAppIngressPhone,
       sensitivity: "pii",
       entryIdPrefix: "whatsapp-entry",

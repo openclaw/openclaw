@@ -50,7 +50,7 @@ The `commands.*` block: which chat command surfaces are registered, and who may 
 - `channels.<provider>.configWrites` gates config mutations per channel (default: true).
 - For multi-account channels, `channels.<provider>.accounts.<id>.configWrites` also gates writes that target that account (for example `/allowlist --config --account <id>` or `/config set channels.<provider>.accounts.<id>...`).
 - `restart: false` disables `/restart` and external `SIGUSR2` restart requests. Default: `true`.
-- `ownerAllowFrom` is the explicit owner allowlist for owner-only commands and owner-gated channel actions. It is separate from `allowFrom`.
+- `ownerAllowFrom` is the explicit owner allowlist for owner-only commands and owner-gated channel actions. It is separate from `allowFrom`. Signal and WhatsApp messages can resolve an existing linked Gateway profile and use its scoped access; this does not change configured command ownership.
 - `allowFrom` is per-provider. When set, it is the **only** authorization source for commands and directives.
 - When `allowFrom` is unset, command authorization follows channel allowlists and pairing state. Access-group entries in channel allowlists are resolved automatically.
 - Command docs map:

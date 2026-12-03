@@ -49,6 +49,8 @@ export type ChannelIngressIdentityDescriptor = {
   ) => { domain: string; idKind: string; id: string } | undefined;
   /** Primary stable identity field. Prefer immutable sender ids when the platform has one. */
   primary: ChannelIngressIdentityField;
+  /** Owning transport proves the primary sender ID for existing profile links only. */
+  linkedProfileAuthentication?: "verified";
   /** Additional identifiers that can match legacy or platform-specific allowlist entries. */
   aliases?: readonly ChannelIngressIdentityAlias[];
   /** Returns true when a raw allowlist entry should authorize every sender. */
@@ -71,7 +73,11 @@ export type ChannelIngressIdentityDescriptor = {
 export type StableChannelIngressIdentityParams = ChannelIngressIdentityField &
   Pick<
     ChannelIngressIdentityDescriptor,
-    "aliases" | "isWildcardEntry" | "matchEntry" | "resolveParticipant"
+    | "aliases"
+    | "isWildcardEntry"
+    | "matchEntry"
+    | "resolveParticipant"
+    | "linkedProfileAuthentication"
   > & {
     /** Prefix used for generated entry ids when `resolveEntryId` is omitted. */
     entryIdPrefix?: string;

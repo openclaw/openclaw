@@ -30,6 +30,7 @@ export function defineStableChannelIngressIdentity(
     isWildcardEntry,
     matchEntry,
     resolveParticipant,
+    linkedProfileAuthentication,
     ...primary
   } = params;
   return {
@@ -38,6 +39,7 @@ export function defineStableChannelIngressIdentity(
     isWildcardEntry,
     matchEntry,
     resolveParticipant,
+    linkedProfileAuthentication,
     resolveEntryId:
       resolveEntryId ??
       (entryIdPrefix ? ({ entryIndex }) => `${entryIdPrefix}-${entryIndex + 1}` : undefined),
