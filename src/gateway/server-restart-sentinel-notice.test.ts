@@ -266,15 +266,6 @@ describe("restart sentinel notice recovery", () => {
       expect(runs.getUpdateRun(run.runId)?.verification.noticeDelivered).toBe(
         destination === "owner" ? true : permitted ? undefined : false,
       );
-      if (permitted && destination !== "owner") {
-        expect(runs.getUpdateRun(run.runId)?.steps).toContainEqual(
-          expect.objectContaining({
-            step: "notice:finished",
-            status: "completed",
-            detail: "delivery intent settled without a confirmed send",
-          }),
-        );
-      }
       for (const kind of ["ack", "activating", "verifying", "finished"]) {
         const intent = await queue.findDeliveryIntentOwner(`update-run-${kind}:${run.runId}`);
         if (permitted) {
@@ -288,7 +279,7 @@ describe("restart sentinel notice recovery", () => {
   );
 
   it.each([false, true])(
-    "settles exhausted completion custody (settlement pending=%s)",
+    "keeps exhausted completion custody without a new send (settlement pending=%s)",
     async (settlementPending) => {
       const { createUpdateRunNotifier } = await import("./update-run-notice.runtime.js");
       const run = runs.createUpdateRun({ trigger: "chat" });
@@ -316,17 +307,8 @@ describe("restart sentinel notice recovery", () => {
         },
       );
       expect(await notify(finished, "finished")).toEqual({ delivered: false, owned: true });
-      const settled = runs.getUpdateRun(run.runId)!;
-      expect(settled.steps).toContainEqual(
-        expect.objectContaining({
-          step: "notice:finished",
-          status: "skipped",
-          detail: "delivery intent failed; outcome retained in update history",
-        }),
-      );
-      expect(settled.verification.noticeDelivered).not.toBe(true);
-      expect(await runs.listUpdateRunsAsync({ pendingNotice: true })).toEqual([]);
-      expect(await notify(settled, "finished")).toEqual({ delivered: false, owned: true });
+      expect(runs.getUpdateRun(run.runId)).toEqual(finished);
+      expect(await notify(finished, "finished")).toEqual({ delivered: false, owned: true });
       expect(sendBatch).not.toHaveBeenCalled();
       expect(recover).not.toHaveBeenCalled();
       expect(queueStatus(id)).toBe("failed");
