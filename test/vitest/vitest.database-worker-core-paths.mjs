@@ -655,6 +655,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/node-host/worker-runtime.test.ts",
   "src/channels/message-access/discord-native-owner.test.ts",
   "src/channels/message-access/telegram-native-owner.test.ts",
+  "src/channels/message-access/ingress-batch-authority.test.ts",
   "src/auto-reply/reply/commands-acp.owner.test.ts",
   "src/auto-reply/reply/commands-config.owner.test.ts",
   "src/auto-reply/reply/commands-plugin.owner.test.ts",
