@@ -155,6 +155,47 @@ describe("session row transcript backfill", () => {
     },
   );
 
+  it.each(["compaction", "reset"] as const)(
+    "keeps %s markers out of saved-message facts",
+    async (type) => {
+      await withSession(async (params) => {
+        await importSqliteSessionRowsBatch([
+          {
+            ...params,
+            entry: params.sessionEntry,
+            readTranscriptEvents: (append) => {
+              if (type === "compaction") {
+                append({
+                  type: "message",
+                  id: "reply",
+                  message: terminalAssistantMessage("Finished", "fallback"),
+                });
+                append({
+                  type,
+                  id: "marker",
+                  parentId: "reply",
+                  firstKeptEntryId: "reply",
+                  summary: "Earlier work",
+                  tokensBefore: 100,
+                });
+              } else {
+                append({ type, id: "marker", reason: "reset" });
+              }
+            },
+          },
+        ]);
+        expect(backfillInDatabase(params)).toMatchObject(
+          type === "compaction"
+            ? {
+                hasMessages: true,
+                terminalModel: { runId: "terminal-run", model: "fallback" },
+              }
+            : { hasMessages: false, terminalModel: null },
+        );
+      });
+    },
+  );
+
   it("previews the visible failure after a text-only attempt, including after reload", async () => {
     const quoted = "Example: <tool_call>fixture</tool_call>";
     const notice = "No answer was returned.";

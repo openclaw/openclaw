@@ -32,29 +32,28 @@ export function backfillSessionRowTranscriptFieldsInDatabase(
     return withCurrentProjectionSnapshot(
       transcriptScope,
       (projection) => {
-        const readTail = (maxMessages: number, maxBytes: number) => {
-          const options = { maxMessages, maxBytes, offset: 0 };
-          if (projection.state.activeEventCount !== projection.state.activeMessageCount) {
-            // A displayable lifecycle notice has an active position but no message position.
-            return readSessionTranscriptHistoryEventPageFromProjection(projection, options);
-          }
-          const page = readSessionTranscriptBoundedMessageTailPageFromProjection(
-            projection,
-            options,
-          );
-          return {
-            ...page,
-            events: page.newestContiguousEventCount
-              ? page.events.slice(-page.newestContiguousEventCount)
-              : [],
-          };
+        const options = {
+          maxMessages: 20,
+          maxBytes: SESSION_ROW_TRANSCRIPT_PREVIEW_MAX_BYTES,
+          offset: 0,
         };
-        const tail = readTail(20, SESSION_ROW_TRANSCRIPT_PREVIEW_MAX_BYTES);
-        const terminalEvent =
-          tail.events.at(-1)?.event ??
-          (tail.totalMessages
-            ? readTail(1, SESSION_ROW_TRANSCRIPT_TERMINAL_MAX_BYTES).events[0]?.event
-            : undefined);
+        // Saved-message presence and terminal model describe messages, not display markers.
+        const mixed = projection.state.activeEventCount !== projection.state.activeMessageCount;
+        const tail = readSessionTranscriptBoundedMessageTailPageFromProjection(
+          projection,
+          mixed
+            ? { ...options, maxMessages: 1, maxBytes: SESSION_ROW_TRANSCRIPT_TERMINAL_MAX_BYTES }
+            : options,
+        );
+        const terminalEvent = tail.newestContiguousEventCount
+          ? tail.events.at(-1)?.event
+          : !mixed && tail.totalMessages
+            ? readSessionTranscriptBoundedMessageTailPageFromProjection(projection, {
+                maxMessages: 1,
+                maxBytes: SESSION_ROW_TRANSCRIPT_TERMINAL_MAX_BYTES,
+                offset: 0,
+              }).events[0]?.event
+            : undefined;
         const fields: SessionRowTranscriptProjection = {
           ...EMPTY_SESSION_ROW_TRANSCRIPT_PROJECTION,
           hasMessages: tail.totalMessages > 0,
@@ -62,7 +61,12 @@ export function backfillSessionRowTranscriptFieldsInDatabase(
           indexedSeq: projection.state.indexedSeq < 0 ? null : projection.state.indexedSeq,
         };
         // Older text cannot stand in for an oversized message skipped at the newest edge.
-        for (const event of tail.events.toReversed()) {
+        const events = mixed
+          ? readSessionTranscriptHistoryEventPageFromProjection(projection, options).events
+          : tail.newestContiguousEventCount
+            ? tail.events.slice(-tail.newestContiguousEventCount)
+            : [];
+        for (const event of events.toReversed()) {
           const projected = projectSessionDisplayMessage(sessionRowPreviewMessage(event.event), {
             flattenMarkdown: true,
           });
