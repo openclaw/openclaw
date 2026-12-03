@@ -229,38 +229,25 @@ export function validateCandidateChangelogProvenance({
 
 const NOT_CARRIED_LINE = /^Not carried from (?<ref>v\S+) #(?<number>[1-9][0-9]*): \S.*$/gmu;
 
-function previousStableTag(tag: string, rootDir: string) {
-  const candidate = parseReleaseVersion(tag.replace(/^v/u, ""));
-  if (!candidate || classifyReleaseTrain(candidate) !== "stable") {
-    return undefined;
-  }
-  let previous: string | undefined;
-  for (const ref of execFileSync("git", ["tag", "--list", "v*"], { cwd: rootDir, encoding: "utf8" })
-    .split("\n")
-    .filter(Boolean)) {
-    const parsed = parseReleaseVersion(ref.slice(1));
-    if (
-      parsed &&
-      classifyReleaseTrain(parsed) === "stable" &&
-      (compareReleaseVersions(parsed.version, candidate.version) ?? 0) < 0 &&
-      (!previous || (compareReleaseVersions(parsed.version, previous.slice(1)) ?? 0) > 0)
-    ) {
-      previous = ref;
-    }
-  }
-  return previous;
-}
-
 // A stable candidate on a new release branch must carry every shipped-code change the
 // previous stable had, judged by content, or name each missing PR in its record with a reason.
-// The previous stable comes from local tags, so the release checkout must have them.
+// The previous stable is the newest stable tag the record froze as its base or shipped baseline.
 export function findDroppedStableFixes({
   rootDir,
   tag,
   targetSha,
   record,
-}: StringFields<"rootDir" | "tag" | "targetSha" | "record">) {
-  const previous = previousStableTag(tag, rootDir);
+  shippedRefs,
+}: StringFields<"rootDir" | "tag" | "targetSha" | "record"> & { shippedRefs: string[] }) {
+  const stable = (ref: string) => {
+    const parsed = parseReleaseVersion(ref.replace(/^v/u, ""));
+    return ref.startsWith("v") && parsed !== null && classifyReleaseTrain(parsed) === "stable";
+  };
+  const previous = stable(tag)
+    ? shippedRefs
+        .filter(stable)
+        .toSorted((a, b) => compareReleaseVersions(b.slice(1), a.slice(1)) ?? 0)[0]
+    : undefined;
   if (!previous || gitIsAncestor(previous, targetSha, rootDir)) {
     return;
   }
@@ -271,20 +258,30 @@ export function findDroppedStableFixes({
       env: env ? { ...process.env, ...env } : undefined,
       maxBuffer: 512 * 1024 * 1024,
     });
-  const log = (range: string) =>
-    git(["log", "--no-merges", "--name-only", "--format=%x1e%H%x1f%s%x1f%B%x1f", range])
+  const packaged = new Set<string>(
+    JSON.parse(git(["show", `refs/tags/${previous}:package.json`])).files,
+  );
+  const log = (range: string) => {
+    const entries = git([
+      "log",
+      "--no-merges",
+      "--name-only",
+      "--format=%x1e%H%x1f%s%x1f%B%x1f",
+      range,
+    ])
       .split("\x1e")
       .filter((entry) => entry.trim())
       .map((entry) => {
         const [hash = "", subject = "", body = "", names = ""] = entry.split("\x1f");
-        // Tests, docs, CI and release tooling do not change what users run.
+        // Tests, docs, CI and release tooling do not change what users run; packaged scripts do.
         const shipped = names.split("\n").filter((path) => {
           const facts = getChangedPathFacts(path);
           return (
-            path &&
-            !facts.isTestOnly &&
-            !/^qa\/|\/Tests\//u.test(path) &&
-            !["docs", "rootTest", "testFixture", "rootTooling"].includes(facts.surface)
+            packaged.has(path) ||
+            (path &&
+              !facts.isTestOnly &&
+              !/^qa\/|\/Tests\//u.test(path) &&
+              !["docs", "rootTest", "testFixture", "rootTooling"].includes(facts.surface))
           );
         });
         return {
@@ -295,6 +292,15 @@ export function findDroppedStableFixes({
           number: Number(subject.match(/ \(#(\d+)\)$/u)?.[1]),
         };
       });
+    // A reverted commit is in neither line's result. An undo without git's revert
+    // trailer still counts and needs a "Not carried" line.
+    const reverted = new Set(
+      entries.flatMap((entry) =>
+        [...entry.body.matchAll(/^This reverts commit ([0-9a-f]{40})/gmu)].map((match) => match[1]),
+      ),
+    );
+    return entries.filter((entry) => !reverted.has(entry.hash));
+  };
   // Every numbered commit only the previous stable reached shipped there. Its
   // contribution record is not the inventory: picks after the audited target lack rows.
   const carriers = log(`${targetSha}..refs/tags/${previous}`).filter(
@@ -417,27 +423,34 @@ export function validateCandidateChangelog({
   const version = releaseNotesVersionForTag(tag);
   const releaseChangelog = loadReleaseNotesForTag({ rootDir, ref: targetSha, tag, version });
   const changelogPaths = validateCandidateChangelogLints(releaseChangelog);
+  const releaseNotesCheck = validateCandidateReleaseNotes({
+    changelog: releaseChangelog.section,
+    repository,
+    tag,
+    contributionRecordPath: releaseChangelog.recordPath ?? undefined,
+  });
+  const record = releaseChangelog.record ?? releaseChangelog.section;
+  const releaseNotesProvenance = validateCandidateChangelogProvenance({
+    changelog: record,
+    version,
+    tag,
+    targetSha,
+    rootDir,
+  });
   findDroppedStableFixes({
     rootDir,
     tag,
     targetSha,
-    record: releaseChangelog.record ?? releaseChangelog.section,
+    record,
+    shippedRefs: [
+      releaseNotesProvenance.base,
+      ...releaseNotesProvenance.shippedBaselines.map((baseline) => baseline.ref),
+    ],
   });
   return {
     releaseNotesText: releaseChangelog.section,
     changelogPaths,
-    releaseNotesCheck: validateCandidateReleaseNotes({
-      changelog: releaseChangelog.section,
-      repository,
-      tag,
-      contributionRecordPath: releaseChangelog.recordPath ?? undefined,
-    }),
-    releaseNotesProvenance: validateCandidateChangelogProvenance({
-      changelog: releaseChangelog.record ?? releaseChangelog.section,
-      version,
-      tag,
-      targetSha,
-      rootDir,
-    }),
+    releaseNotesCheck,
+    releaseNotesProvenance,
   };
 }

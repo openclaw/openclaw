@@ -178,37 +178,45 @@ describe("fixes the previous stable shipped", () => {
     const root = tempDirs.make("openclaw-dropped-fixes-");
     const git = fixtureGit(root, "Release Fixture", "release-fixture@example.com", true);
     const commit = (file: string, text: string, subject: string) => {
+      mkdirSync(dirname(join(root, file)), { recursive: true });
       writeFileSync(join(root, file), text);
       git("add", file);
       git("commit", "-qm", subject);
       return git("rev-parse", "HEAD");
     };
     git("init", "-q", "--initial-branch=main");
-    commit("seed.txt", "seed\n", "seed history");
+    commit("package.json", '{"files":["scripts/postinstall.mjs"]}\n', "seed history");
     git("checkout", "-qb", "release/2026.8.1");
     commit("carried.txt", "carried\n", "fix: keep replies threaded (#11)");
     commit("dropped.txt", "dropped\n", "fix: keep updates settled (#12)");
-    mkdirSync(join(root, "test"));
     commit("test/flaky.test.ts", "retry\n", "test: stop a flaky retry (#13)");
+    commit("scripts/postinstall.mjs", "install\n", "fix: finish installs (#14)");
+    commit("undone.txt", "undone\n", "fix: try a change (#15)");
+    git("revert", "--no-edit", "HEAD");
     git("tag", "v2026.8.1");
     git("checkout", "-q", "main");
     git("checkout", "-qb", "release/2026.8.2");
-    const target = commit("carried.txt", "carried\n", "fix: thread replies again (#20)");
+    commit("carried.txt", "carried\n", "fix: thread replies again (#20)");
+    commit("dropped.txt", "dropped\n", "fix: keep updates settled (#12)");
+    git("revert", "--no-edit", "HEAD");
+    const target = git("rev-parse", "HEAD");
+    git("tag", "v2026.8.5");
     const check = (tag: string, targetSha: string, record = "") =>
-      findDroppedStableFixes({ rootDir: root, tag, targetSha, record });
+      findDroppedStableFixes({ rootDir: root, tag, targetSha, record, shippedRefs: ["v2026.8.1"] });
     return { git, commit, check, target };
   }
 
   it("blocks a new line until each dropped shipped-code fix is carried by content or named", () => {
     const f = lines();
-    expect(() => f.check("v2026.8.2", f.target)).toThrow(
-      /without 1 shipped-code change that v2026\.8\.1 had[^]*\n- #12 fix: keep updates settled \(#12\)$/u,
+    expect(() => f.check("v2026.8.6", f.target)).toThrow(
+      /without 2 shipped-code changes that v2026\.8\.1 had[^]*\n- #14 fix: finish installs \(#14\)\n- #12 fix: keep updates settled \(#12\)$/u,
     );
-    expect(() =>
-      f.check("v2026.8.2", f.target, "Not carried from v2026.8.1 #12: superseded on main."),
-    ).not.toThrow();
-    const carried = f.commit("dropped.txt", "dropped\n", "fix: settle updates (#21)");
-    expect(() => f.check("v2026.8.2", carried)).not.toThrow();
+    const named =
+      "Not carried from v2026.8.1 #12: superseded.\nNot carried from v2026.8.1 #14: moved.";
+    expect(() => f.check("v2026.8.6", f.target, named)).not.toThrow();
+    f.commit("dropped.txt", "dropped\n", "fix: settle updates (#21)");
+    const carried = f.commit("scripts/postinstall.mjs", "install\n", "fix: install (#22)");
+    expect(() => f.check("v2026.8.6", carried)).not.toThrow();
   });
 
   it("passes a patch release on the previous stable's line", () => {
