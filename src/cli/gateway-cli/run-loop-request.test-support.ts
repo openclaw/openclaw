@@ -153,6 +153,10 @@ export function registerGatewayRequestTests(fixtures: UpdateRespawnFixtures): vo
       .mockReturnValueOnce(second.promise)
       .mockResolvedValueOnce({ reason: "update.run" });
     authorizeRestart.mockReturnValueOnce(true).mockReturnValueOnce(false);
+    consumeSyncIntent.mockReturnValueOnce({
+      reason: "update.run",
+      updateRunId: "a9458928-40de-4a4b-beca-da9949de1cf8",
+    });
     restartProcess.mockReturnValue({ mode: "supervised" });
     await withRunningGateway(async ({ captureSignal, close, runtime, exited }) => {
       close.mockImplementationOnce(closing.wait);
@@ -169,6 +173,7 @@ export function registerGatewayRequestTests(fixtures: UpdateRespawnFixtures): vo
         expectCallCount(0, close, runtime.exit);
         second.resolve(null);
         await closing.entered;
+        expect(close.mock.calls[0]?.[0]).not.toHaveProperty("updateRunId");
         captureSignal("SIGUSR2")();
         expect(consumeIntent).toHaveBeenCalledTimes(2);
       } finally {
@@ -485,10 +490,18 @@ export function registerGatewayRequestTests(fixtures: UpdateRespawnFixtures): vo
     ["failed-handoff", true, { mode: "failed", detail: "handoff unavailable" }, 1],
     ["existing-restart", false, { mode: "disabled", detail: "unmanaged" }, 1],
     ["managed-update", true, { mode: "disabled", detail: "unmanaged" }, 0],
+    ["untracked-managed-update", true, { mode: "disabled", detail: "unmanaged" }, 0],
     ["failed-close", true, { mode: "supervised", exitCode: 131071 }, 131071],
   ] as const)(
     "closes replaced installation before %s handoff",
     async (mode, supervised, restart, exitCode) => {
+      const { updateRunId, ...untrackedOwner } = managedUpdateSuccessorOwner;
+      const owner =
+        mode === "managed-update"
+          ? managedUpdateSuccessorOwner
+          : mode === "untracked-managed-update"
+            ? untrackedOwner
+            : undefined;
       if (supervised) {
         process.env.OPENCLAW_SYSTEMD_UNIT = "openclaw-gateway.service";
       }
@@ -503,13 +516,14 @@ export function registerGatewayRequestTests(fixtures: UpdateRespawnFixtures): vo
       await withReplacement(
         closing.release,
         async ({ signal, start, runtime, exited, boot, replace }) => {
-          if (mode === "managed-update") {
+          if (owner) {
             consumeSyncIntent.mockReturnValueOnce({
               reason: "update.run",
-              successorOwner: managedUpdateSuccessorOwner,
+              updateRunId: "a9458928-40de-4a4b-beca-da9949de1cf8",
+              successorOwner: owner,
             });
           }
-          if (mode === "existing-restart" || mode === "managed-update") {
+          if (mode === "existing-restart" || owner) {
             signal("SIGUSR2")();
             await closing.entered;
           }
@@ -532,11 +546,13 @@ export function registerGatewayRequestTests(fixtures: UpdateRespawnFixtures): vo
               expect.stringContaining("openclaw gateway run"),
             );
           }
-          if (mode === "managed-update") {
-            expect(close).toHaveBeenCalledWith(
-              expect.objectContaining({ updateRunId: managedUpdateSuccessorOwner.updateRunId }),
-            );
-            expect(commitUpdate).toHaveBeenCalledWith(managedUpdateSuccessorOwner, "update");
+          if (owner) {
+            if (mode === "managed-update") {
+              expect(close).toHaveBeenCalledWith(expect.objectContaining({ updateRunId }));
+            } else {
+              expect(close.mock.calls[0]?.[0]).not.toHaveProperty("updateRunId");
+            }
+            expect(commitUpdate).toHaveBeenCalledWith(owner, "update");
             expect(restartProcess).not.toHaveBeenCalled();
           }
         },
