@@ -65,7 +65,7 @@ async function deliverOwedNoticeAfterRestart(params: {
         timestamp: finalAt,
       }),
       __openclaw: { runId: "owed-completion", runTerminal: true },
-    });
+    } as Parameters<typeof transcript.appendMessageAsync>[0]);
   }
   const child = createSubagentRunRecord({
     runId: "owed-completion",
