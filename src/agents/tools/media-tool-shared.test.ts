@@ -3,8 +3,10 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { parseGenerationModelRef } from "../../../packages/media-generation-core/src/model-ref.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import { resolveCapabilityModelCandidatesAsync } from "../../media-generation/runtime-shared.js";
 import { assertLocalMediaAllowed } from "../../media/local-media-access.js";
 import { getMediaDir } from "../../media/store.js";
 import { withEnvAsync } from "../../test-utils/env.js";
@@ -227,6 +229,34 @@ it("orders async provider defaults by canonical aliases without synchronous cred
     primary: "openai/sora-2",
     fallbacks: ["fal/fal-ai/minimax/video-01-live"],
   });
+});
+
+it("gives the tool preflight and the generation runtime the same first provider", async () => {
+  // The chat model is a configured alias, so its provider is only known after alias resolution.
+  const cfg: OpenClawConfig = {
+    agents: {
+      defaults: {
+        model: { primary: "fast" },
+        models: { "fal/fal-chat": { alias: "fast" } },
+      },
+    },
+  };
+  const providers = [
+    asyncProvider("fal", "fal-ai/flux/dev"),
+    asyncProvider("openai", "gpt-image-2"),
+  ];
+  const tool = await resolveCapabilityModelConfigForTool({ cfg, providers });
+  const runtime = await resolveCapabilityModelCandidatesAsync({
+    cfg,
+    modelConfig: undefined,
+    parseModelRef: parseGenerationModelRef,
+    listProviders: () => providers,
+  });
+  expect(tool?.primary).toBe("fal/fal-ai/flux/dev");
+  expect(runtime.map((ref) => `${ref.provider}/${ref.model}`)).toEqual([
+    tool?.primary,
+    ...(tool?.fallbacks ?? []),
+  ]);
 });
 
 describe("hasGenerationToolAvailability", () => {
