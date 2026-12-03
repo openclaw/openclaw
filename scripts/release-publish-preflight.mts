@@ -610,6 +610,7 @@ export async function runReleasePublishPreflight(
             tag: options.tag,
             sourceSha,
             toolingSha,
+            toolingRoot: pinnedNotesRoot,
             retiredLineReason: options.retiredLinePublicationReason,
             // Only successful full-evidence npm admission can report build-only.
             dependencyEvidenceRequired: npmEvidence?.buildOnly !== true,
@@ -686,6 +687,7 @@ export async function runReleasePublishPreflight(
           tag: options.tag,
           sourceSha,
           attempt,
+          toolingRoot: pinnedNotesRoot,
           runId: options.fullReleaseValidationRunId,
           runGh,
         }),
