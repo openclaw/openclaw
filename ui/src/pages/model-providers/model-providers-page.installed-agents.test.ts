@@ -345,6 +345,58 @@ it("keeps pending discovery silent and lets Check again recover failed models", 
   });
 });
 
+it("names the app's own sign-in command when its catalog needs sign-in", async () => {
+  const { context, request } = createAgentsHarness(async () => ({
+    agents: [
+      agent("antigravity", "Google Antigravity", { signInCommand: "/opt/agy/agy acp --login" }),
+      agent("qwen", "Qwen Code"),
+    ],
+  }));
+  handleRequests(request, {
+    "models.list": () => ({
+      models: [],
+      providerOutcomes: [
+        { provider: "acp-antigravity", status: "auth-rejected" },
+        { provider: "acp-qwen", status: "auth-rejected" },
+      ],
+    }),
+  });
+  const page = appendPage(context);
+  await waitForProviders(page);
+  await waitForSolid(() => {
+    expect(agentRow(page, "antigravity")?.textContent).toMatch(/sign-in required/i);
+    expect(agentRow(page, "antigravity")?.textContent).toContain(
+      "Run /opt/agy/agy acp --login in a terminal on the computer running OpenClaw",
+    );
+    expect(agentRow(page, "qwen")?.textContent).toContain("Open Qwen Code");
+  });
+});
+
+it("asks to update an app's own CLI that cannot list models, without a sign-in hint", async () => {
+  const { context, request } = createAgentsHarness(async () => ({
+    agents: [
+      agent("antigravity", "Google Antigravity", {
+        signInCommand: "/opt/agy/agy acp --login",
+        updateCommand: "/opt/agy/agy update",
+      }),
+    ],
+  }));
+  handleRequests(request, {
+    "models.list": () => ({
+      models: [],
+      providerOutcomes: [{ provider: "acp-antigravity", status: "unavailable" }],
+    }),
+  });
+  const page = appendPage(context);
+  await waitForProviders(page);
+  await waitForSolid(() => {
+    expect(agentRow(page, "antigravity")?.textContent).toContain(
+      "Google Antigravity could not list models. Update it with /opt/agy/agy update",
+    );
+    expect(agentRow(page, "antigravity")?.textContent).not.toMatch(/sign.in/i);
+  });
+});
+
 it("saves the enabled flag and keeps it over a list read that started earlier", async () => {
   let enabled = true;
   const staleRead = deferred<unknown>();

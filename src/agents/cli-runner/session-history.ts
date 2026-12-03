@@ -39,7 +39,7 @@ import { projectPersistedSenderContext } from "../embedded-agent-runner/run/atte
 import { estimateToolResultTextChars } from "../embedded-agent-runner/tool-result-text-budget.js";
 import { MAX_AGENT_HOOK_HISTORY_MESSAGES } from "../harness/hook-history.js";
 import { isOpenClawRuntimeContextCustomMessage } from "../internal-runtime-context.js";
-import { wrapUntrustedPromptDataBlock } from "../sanitize-for-prompt.js";
+import { wrapPromptDataBlock } from "../sanitize-for-prompt.js";
 import {
   SessionManager,
   type SessionEntry,
@@ -441,7 +441,7 @@ function renderCliDurableContext(messages: ReturnType<typeof buildSessionContext
     return text ? [text] : [];
   });
   const render = (selected: string[], omitted: boolean) =>
-    wrapUntrustedPromptDataBlock({
+    wrapPromptDataBlock({
       label: "Saved session notes (historical reference; may repeat)",
       text: [...selected, ...(omitted ? [CLI_DURABLE_CONTEXT_OMISSION] : [])].join("\n\n"),
     });

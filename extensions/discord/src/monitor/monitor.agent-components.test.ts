@@ -2,9 +2,15 @@ import { installDiscordIngressTestRuntime } from "../test-support/ingress-runtim
 
 installDiscordIngressTestRuntime();
 import { ComponentType } from "discord-api-types/v10";
+import {
+  consumeChannelAdmissionEvidence,
+  readChannelContextAdmissionEvidence,
+  withRegisteredChannelIngress,
+} from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { stampAgentControls } from "openclaw/plugin-sdk/interactive-runtime";
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { discordPlugin } from "../../channel-plugin-api.js";
 import { clearDiscordComponentEntriesForTest } from "../components-registry.test-support.js";
 import { parseCustomId } from "../internal/components.base.js";
 import type {
@@ -12,6 +18,7 @@ import type {
   BaseMessageInteractiveComponent,
   ComponentData,
 } from "../internal/discord.js";
+import * as discordRuntime from "../runtime.js";
 import { createComponentButtonInteraction } from "../test-support/component-interactions.test-support.js";
 import {
   dispatchPluginInteractiveHandlerMock,
@@ -21,6 +28,7 @@ import {
   resetDiscordComponentRuntimeMocks,
   resolveStorePathMock,
 } from "../test-support/component-runtime.js";
+import type { AgentComponentContext } from "./agent-components.types.js";
 
 type Controls = typeof import("./agent-components.js");
 let controls: Controls;
@@ -95,8 +103,9 @@ async function tap(params: {
   type: number;
   values?: string[];
   allowFrom?: string[];
+  ctx?: AgentComponentContext;
 }) {
-  const ctx = context(params.allowFrom);
+  const ctx = params.ctx ?? context(params.allowFrom);
   const registered: BaseMessageInteractiveComponent[] = [
     ...controls.createAgentComponentControls.map((create) => create(ctx)),
     ...controls.createDiscordComponentControls.map((create) => create(ctx)),
@@ -163,6 +172,37 @@ it.each([
   expect(dispatchPluginInteractiveHandlerMock.mock.calls[0]?.[0]).toMatchObject({
     data: `::${value}`,
   });
+});
+
+it("starts a tapped turn under the sender's ingress decision bound to it", async () => {
+  const base = context();
+  await withRegisteredChannelIngress(
+    {
+      plugin: discordPlugin,
+      config: base.cfg,
+      setRuntime: (runtime) => {
+        vi.spyOn(discordRuntime, "getDiscordRuntime").mockReturnValue(runtime);
+      },
+    },
+    async (runtime) => {
+      const components = sendMarked([{ type: "buttons", buttons: [{ label: "A", value: "a" }] }]);
+      const [customId] = controlIds(components);
+
+      await tap({
+        components,
+        customId: customId!,
+        type: ComponentType.Button,
+        ctx: { ...base, channelRuntime: runtime.channel },
+      });
+
+      const turn = dispatchReplyMock.mock.calls[0]?.[0].ctx;
+      expect(turn).toMatchObject({ ChatType: "direct", ConversationRoutePeerId: "123456789" });
+      // Without it the host never attaches the sender's linked profile or role to the turn.
+      expect(
+        consumeChannelAdmissionEvidence(readChannelContextAdmissionEvidence(turn!)),
+      ).toMatchObject({ ingressState: "present", invoker: { state: "present", kind: "person" } });
+    },
+  );
 });
 
 it("delivers an agent select choice after the component registry is gone", async () => {

@@ -35,7 +35,6 @@ export function createSessionProjectTool(
     sessionId?: string;
     runId?: string;
     onYield?: SessionsYieldCallback;
-    senderIsOwner?: boolean;
   },
   offeredTo?: { config: OpenClawConfig; agentId: string; sessionKey: string },
 ): AnyAgentTool {
@@ -73,10 +72,6 @@ export function createSessionProjectTool(
       const context = getInProcessGatewayToolContext();
       if (!caller?.agentId || !caller.sessionKey || !context) {
         throw new ToolInputError("session_project requires the current Gateway conversation.");
-      }
-      // Channel runs without a signed-in operator keep project source to the owner.
-      if (!options.senderIsOwner && !currentRequester()) {
-        throw new ToolInputError("Only the owner can move this conversation into a project.");
       }
       if (input.action === "list") {
         const { listSessionProjects } =
