@@ -95,8 +95,12 @@ conversations that configuration admits, so group and channel conversations may 
 from it. When no selected agent indexes transcripts, the group does not appear and literal
 search is unchanged.
 
-These matches come from a separate `sessions.search` request with `mode: "semantic"`, so
-literal results never wait for them. The Gateway applies the same session filters and
+These matches come from a separate `sessions.search` request with `mode: "semantic"`. The
+command palette shows literal results first and adds the group when it arrives. The Threads
+page shows both together so the session list does not move; it waits at most 750 ms after the
+literal results, and drops semantic matches that arrive later. After a Gateway reports
+`semantic: "disabled"` or rejects the `mode` parameter, the Control UI stops asking on that
+connection until it reconnects. The Gateway applies the same session filters and
 visibility rules as literal search before it uses any memory hit: it keeps a hit only when it
 belongs to the current transcript of a conversation in the caller's selected scope.
 Transcripts replaced by a reset or deletion, conversations outside that scope, other agents'
@@ -110,8 +114,8 @@ least three characters before it asks for semantic matches.
 
 If an agent's embedding provider or memory index is unavailable or too slow, that agent
 contributes no semantic matches, the Gateway logs a warning, and the response reports
-`semantic: "partial"` or `"unavailable"`; literal results are not affected. Memory search may fall back to keyword matching when embeddings
-are not configured.
+`semantic: "partial"` or `"unavailable"`; literal results are not affected. Memory search may
+fall back to keyword matching when embeddings are not configured.
 
 Search returns a bounded set of the best matches. More matches than the result limit is
 normal, not a search-completeness warning; refine the query to narrow the results. Unconfirmed
