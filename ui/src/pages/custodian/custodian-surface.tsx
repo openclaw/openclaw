@@ -370,9 +370,9 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
       className="custodian__transcript-status"
     />
   );
-  const errorNotice = (message: string, startup = false) => (
+  const errorNotice = (message: () => string, startup = false) => (
     <div class={["custodian__error", { "custodian__startup-error": startup }]} role="alert">
-      <span>{message}</span>
+      <span>{message()}</span>
       <Show when={store().activeClient && store().chatAvailable && store().canRetry()}>
         <button class="btn btn--sm" type="button" onClick={() => actions().session.retry()}>
           {t("common.retry")}
@@ -525,10 +525,10 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
               {transcriptNotice(transcriptStatus())}
             </Errored>
           </Loading>
-          <Show when={!startupError() && store().error}>{(message) => errorNotice(message())}</Show>
+          <Show when={!startupError() && store().error}>{(message) => errorNotice(message)}</Show>
         </div>
         {props.historyContent}
-        <Show when={startupError()}>{(message) => errorNotice(message(), true)}</Show>
+        <Show when={startupError()}>{(message) => errorNotice(message, true)}</Show>
         <Show when={!activeWizardMessage()}>
           <div class="agent-chat__composer-shell">
             <div class="agent-chat__input">

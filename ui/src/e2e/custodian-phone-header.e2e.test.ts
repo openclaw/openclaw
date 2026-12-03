@@ -198,88 +198,111 @@ suite.define(() => {
     });
   });
 
-  it.each([420, 360])(
-    "keeps startup Retry usable with History open at 390 × %i",
-    async (height) => {
-      await suite.withPage({ ...phone, viewport: { width: 390, height } }, async ({ page }) => {
-        const gateway = await install(page, {
-          deferredMethods: ["openclaw.chat"],
-          methodResponses: {
-            "openclaw.changes.list": {
-              entries: Array.from({ length: 12 }, (_, index) => ({
-                id: "config-audit:startup-" + index,
-                at: 1_700_000_000_000 - index,
-                kind: "config-write",
-                source: "config-rpc",
-                summary: "Updated installation setting " + (index + 1),
-              })),
-            },
+  it.each([
+    [390, 420],
+    [390, 360],
+    [320, 360],
+  ])("keeps startup Retry usable with History open at %i × %i", async (width, height) => {
+    await suite.withPage({ ...phone, viewport: { width, height } }, async ({ page }) => {
+      const summary = (index: number) =>
+        "Updated the default model and checked recovery settings for the Studio assistant " + index;
+      const gateway = await install(page, {
+        deferredMethods: ["openclaw.chat"],
+        methodResponses: {
+          "openclaw.changes.list": {
+            entries: Array.from({ length: 12 }, (_, index) => ({
+              id: "config-audit:startup-" + index,
+              at: 1_700_000_000_000 - index,
+              kind: "config-write",
+              source: "config-rpc",
+              summary: summary(index + 1),
+            })),
           },
-        });
-        await page.goto(suite.server.baseUrl + "custodian");
-        await gateway.waitForRequest("openclaw.chat");
-        const history = page.getByRole("button", { name: "History", exact: true });
-        await history.click();
-        const changes = page.getByRole("region", { name: "Recent changes" });
-        await changes.getByText("Updated installation setting 1", { exact: true }).waitFor();
-        const composer = page.locator(".custodian-surface textarea");
-        await composer.fill("Keep this draft");
-        await page.evaluate(() => document.fonts.ready);
-        const before = (await composer.boundingBox())!.y;
-
-        const error =
-          "OpenClaw requires working inference: The AI service is having trouble. Please try again in a moment.";
-        await gateway.rejectDeferred("openclaw.chat", { code: "UNAVAILABLE", message: error });
-        const alert = page.getByRole("alert").filter({ hasText: error });
-        const retry = alert.getByRole("button", { name: "Retry", exact: true });
-        await alert.waitFor();
-        expect(
-          await alert.evaluate((element) => {
-            const { left, right, top, bottom } = element.getBoundingClientRect();
-            return (
-              element.contains(document.elementFromPoint(left + 5, top + 5)) &&
-              element.contains(document.elementFromPoint(right - 5, bottom - 5))
-            );
-          }),
-        ).toBe(true);
-        expect(Math.abs((await composer.boundingBox())!.y - before)).toBeLessThanOrEqual(1);
-        const [alertBox, composerBox] = await Promise.all([
-          alert.boundingBox(),
-          page.locator(".custodian-surface > .agent-chat__composer-shell").boundingBox(),
-        ]);
-        const gap = composerBox!.y - (alertBox!.y + alertBox!.height);
-        expect(gap).toBeGreaterThanOrEqual(0);
-        expect(gap).toBeLessThanOrEqual(32);
-        expect(await composer.evaluate((editor) => editor === document.activeElement)).toBe(true);
-        expect(await history.getAttribute("aria-expanded")).toBe("true");
-        const list = changes.locator(".custodian__change-list");
-        const entry = list.getByText("Updated installation setting 2", { exact: true });
-        await entry.scrollIntoViewIfNeeded();
-        expect(
-          await entry.evaluate((element) => {
-            const { top, bottom } = element.getBoundingClientRect();
-            const window = element.closest(".custodian__change-list")!.getBoundingClientRect();
-            return top >= window.top && bottom <= window.bottom;
-          }),
-        ).toBe(true);
-        await list.hover();
-        await page.mouse.wheel(0, -500);
-        await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBe(0);
-
-        await gateway.deferNext("openclaw.chat");
-        await retry.click();
-        await expect.poll(async () => (await gateway.getRequests("openclaw.chat")).length).toBe(2);
-        await gateway.resolveDeferred("openclaw.chat", {
-          sessionId: "retry-with-history",
-          reply: "Ready again.",
-          action: "none",
-        });
-        await page.getByText("Ready again.", { exact: true }).waitFor();
-        expect(await composer.inputValue()).toBe("Keep this draft");
-        expect(await history.getAttribute("aria-expanded")).toBe("true");
+        },
       });
-    },
-  );
+      await page.goto(suite.server.baseUrl + "custodian");
+      await gateway.waitForRequest("openclaw.chat");
+      const history = page.getByRole("button", { name: "History", exact: true });
+      await history.click();
+      const changes = page.getByRole("region", { name: "Recent changes" });
+      await changes.getByText(summary(1), { exact: true }).waitFor();
+      const composer = page.locator(".custodian-surface textarea");
+      const draft = "Keep this draft.\nRead this second line too.";
+      await composer.fill(draft);
+      await page.evaluate(() => document.fonts.ready);
+      const before = (await composer.boundingBox())!.y;
+
+      const error =
+        "OpenClaw requires working inference: The AI service is having trouble. Please try again in a moment." +
+        (width === 320
+          ? " If the problem continues, check that your default model is available in Settings before trying again."
+          : "");
+      await gateway.rejectDeferred("openclaw.chat", { code: "UNAVAILABLE", message: error });
+      const alert = page.getByRole("alert").filter({ hasText: error });
+      const retry = alert.getByRole("button", { name: "Retry", exact: true });
+      await alert.waitFor();
+      expect(
+        await alert.evaluate((element) => {
+          const { left, right, top, bottom } = element.getBoundingClientRect();
+          return (
+            element.contains(document.elementFromPoint(left + 5, top + 5)) &&
+            element.contains(document.elementFromPoint(right - 5, bottom - 5))
+          );
+        }),
+      ).toBe(true);
+      expect(Math.abs((await composer.boundingBox())!.y - before)).toBeLessThanOrEqual(1);
+      const [alertBox, composerBox] = await Promise.all([
+        alert.boundingBox(),
+        page.locator(".custodian-surface > .agent-chat__composer-shell").boundingBox(),
+      ]);
+      const gap = composerBox!.y - (alertBox!.y + alertBox!.height);
+      expect(gap).toBeGreaterThanOrEqual(0);
+      expect(gap).toBeLessThanOrEqual(32);
+      expect(await composer.evaluate((editor) => editor === document.activeElement)).toBe(true);
+      expect(await history.getAttribute("aria-expanded")).toBe("true");
+      const entry = changes.getByText(summary(2), { exact: true });
+      await entry.scrollIntoViewIfNeeded();
+      expect(
+        await entry.evaluate((element) => {
+          const { top, bottom } = element.getBoundingClientRect();
+          const bounds = element.closest(".custodian__history")!.getBoundingClientRect();
+          return top >= bounds.top && bottom <= bounds.bottom;
+        }),
+      ).toBe(true);
+      await expect.poll(() => changes.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+      await changes.hover();
+      await page.mouse.wheel(0, -500);
+      await expect.poll(() => changes.evaluate((element) => element.scrollTop)).toBe(0);
+
+      if (width === 320) {
+        // On this narrow viewport the full recovery copy can be read by scrolling.
+        expect(await alert.evaluate((element) => element.scrollHeight)).toBeGreaterThan(
+          await alert.evaluate((element) => element.clientHeight),
+        );
+        await alert.hover();
+        await page.mouse.wheel(0, 500);
+        await expect
+          .poll(() =>
+            alert.evaluate(
+              (element) => element.scrollHeight - element.clientHeight - element.scrollTop,
+            ),
+          )
+          .toBeLessThanOrEqual(1);
+      }
+
+      await gateway.deferNext("openclaw.chat");
+      await retry.click();
+      await expect.poll(async () => (await gateway.getRequests("openclaw.chat")).length).toBe(2);
+      await gateway.resolveDeferred("openclaw.chat", {
+        sessionId: "retry-with-history",
+        reply: "Ready again.",
+        action: "none",
+      });
+      await page.getByText("Ready again.", { exact: true }).waitFor();
+      expect(await composer.inputValue()).toBe(draft);
+      expect(await history.getAttribute("aria-expanded")).toBe("true");
+    });
+  });
 
   it("keeps setup mode's exit and History in the page", async () => {
     await suite.withPage(phone, async ({ page }) => {

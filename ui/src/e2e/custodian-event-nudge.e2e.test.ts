@@ -6,6 +6,7 @@ import type { ChannelsStatusSnapshot, WizardStep } from "../api/types.ts";
 import {
   controlUiSessionUrl,
   installMockGateway,
+  reconnectMockGateway,
   type ControlUiMockGatewayScenario,
 } from "../test-helpers/control-ui-e2e.ts";
 import { polledCount } from "./chat-presentation.test-support.ts";
@@ -283,6 +284,29 @@ suite.define(() => {
       );
     },
   );
+
+  it("replaces the visible startup error after a read-only reconnect", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const gateway = await install(page, { deferredMethods: ["openclaw.chat"] });
+      await page.goto(suite.server.baseUrl + "custodian");
+      await gateway.waitForRequest("openclaw.chat");
+      const inference = "The AI service is unavailable. Try again in a moment.";
+      await gateway.rejectDeferred("openclaw.chat", { code: "UNAVAILABLE", message: inference });
+      const surface = page.locator("openclaw-custodian-surface");
+      const oldAlert = surface.getByRole("alert").filter({ hasText: inference });
+      const retry = surface.getByRole("button", { name: "Retry", exact: true });
+      const composer = surface.getByRole("textbox");
+      await oldAlert.waitFor();
+      await retry.waitFor();
+
+      await gateway.setOperatorScopes(["operator.read"]);
+      await reconnectMockGateway(page, gateway);
+      await expect.poll(() => composer.isDisabled()).toBe(true);
+      await retry.waitFor({ state: "hidden" });
+      expect(await surface.getByRole("alert").textContent()).toContain("doesn’t have admin access");
+      expect(await oldAlert.count()).toBe(0);
+    });
+  });
 
   it("keeps event nudges out of sensitive wizard input", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {

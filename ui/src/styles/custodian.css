@@ -648,16 +648,28 @@ openclaw-custodian-page {
     gap: 2px;
   }
 
-  .custodian-surface--empty-error > .custodian__history {
-    gap: 6px;
-    margin-block-end: 8px;
-    padding-block: 6px;
+  .custodian-surface--empty-error:has(> .custodian__history) {
+    /* When space runs out, scroll both regions instead of clipping History or moving the input. */
+    grid-template-rows: minmax(0, 1fr) minmax(4rem, max-content) minmax(4rem, max-content) auto;
   }
 
-  .custodian-surface--empty-error .custodian__history-heading {
-    align-items: baseline;
-    flex-direction: row;
-    gap: 8px;
+  .custodian-surface--empty-error > .custodian__history {
+    overflow-y: auto;
+  }
+
+  .custodian-surface--empty-error .custodian__change-list {
+    flex: none;
+    overflow: visible;
+  }
+
+  .custodian__history + .custodian__startup-error {
+    overflow-y: auto;
+    align-items: safe center;
+  }
+
+  .custodian__history + .custodian__startup-error > .btn {
+    position: sticky;
+    inset-block-start: 0;
   }
 
   .custodian__identity p {
