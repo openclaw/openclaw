@@ -153,7 +153,6 @@ export function resolveInitialThinkLevel(params: {
       {
         provider: params.provider,
         id: params.modelId,
-        name: params.modelId,
         reasoning: params.model.reasoning,
       },
     ],
