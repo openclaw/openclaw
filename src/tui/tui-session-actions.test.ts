@@ -1714,9 +1714,27 @@ describe("tui session actions", () => {
     { persistedRunId: "local-run", pendingRunId: null, pendingUsers: 0, copies: 1 },
     { persistedRunId: "remote-client-run", pendingRunId: "local-run", pendingUsers: 1, copies: 2 },
     { persistedRunId: undefined, pendingRunId: "local-run", pendingUsers: 1, copies: 1 },
+    {
+      input: { runId: "local-run", state: "cancelled" },
+      pendingRunId: null,
+      pendingUsers: 0,
+      copies: 0,
+    },
+    {
+      input: { runId: "local-run", state: "queued" },
+      pendingRunId: "local-run",
+      pendingUsers: 1,
+      copies: 1,
+    },
+    {
+      input: { runId: "other-run", state: "cancelled" },
+      pendingRunId: "local-run",
+      pendingUsers: 1,
+      copies: 1,
+    },
   ])(
-    "reconciles a pending submit against $persistedRunId history",
-    async ({ persistedRunId, pendingRunId, pendingUsers, copies }) => {
+    "reconciles a pending submit against $persistedRunId history and $input",
+    async ({ persistedRunId, input, pendingRunId, pendingUsers, copies }) => {
       const { state, chatLog, loadHistory } = createHarness({
         chatLog: new ChatLog(40),
         state: {
@@ -1728,6 +1746,7 @@ describe("tui session actions", () => {
           loadHistory: vi.fn().mockResolvedValue({
             sessionId: "session-main",
             ...(persistedRunId ? { sessionInfo: mainSession } : {}),
+            ...(input ? { pendingInputs: { items: [input] } } : {}),
             messages: persistedRunId
               ? [
                   {
@@ -1758,7 +1777,7 @@ describe("tui session actions", () => {
         pendingRunId ? { runId: pendingRunId, text: "continue" } : null,
       );
       expect(chatLog.countPendingUsers()).toBe(pendingUsers);
-      expect(renderChat(chatLog).match(/continue/g)).toHaveLength(copies);
+      expect(Array.from(renderChat(chatLog).matchAll(/continue/g))).toHaveLength(copies);
     },
   );
 });
