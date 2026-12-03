@@ -331,3 +331,12 @@ GitHub-backed sign-in through Cloudflare Access or Tailscale Serve automatically
 - [Session tools](/concepts/session-tool)
 - [Presence](/concepts/presence)
 - [Gateway security](/gateway/security)
+
+### Restarted command output without requester custody
+
+A legacy queued command result may predate recorded requester authority. On
+restart, OpenClaw retires that exact input as `restart-unrecoverable` and saves
+its output as a display-only System message in the original conversation. The
+report and retirement commit together. Replaying recovery does not duplicate
+the report, and the output is excluded from model context. It starts no model,
+tool, or automation turn and cannot borrow the session creator's permissions.
