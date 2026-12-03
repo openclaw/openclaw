@@ -1,8 +1,7 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readPersistedMediaFacts } from "../../media/media-facts.js";
-import { readAdmittedRunOperatorAuthority } from "../admitted-run-context.js";
+import { resolveAttemptFsWorkspaceOnly } from "../embedded-agent-runner/run/attempt-prompt-helpers.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
-import { resolveSessionPermissionCoreToolPolicy } from "../session-permission-exec-mode.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
 import { bindHarnessReplyMedia } from "./reply-media.js";
@@ -34,18 +33,13 @@ export function bindHarnessMedia(params: {
     );
     return Object.freeze(media.map((fact) => Object.freeze(fact)));
   };
-  // Full access as the attempt's workspace policy prepares it: no sandbox, no required workspace,
-  // no workspace-only session permission mode and no configured tools.fs.workspaceOnly.
-  const fullFilesystemAccess =
+  const inputPolicyEligible =
     !attempt.sandbox?.enabled &&
     !attempt.requireWorkspaceOnly &&
-    !(
-      attempt.permissionMode &&
-      resolveSessionPermissionCoreToolPolicy({ mode: attempt.permissionMode }).workspaceOnly
-    ) &&
+    !attempt.modelRun &&
+    attempt.promptMode !== "none" &&
+    (!attempt.permissionMode || attempt.permissionMode === "full") &&
     !resolveEffectiveToolFsWorkspaceOnly({ cfg: config, agentId: attempt.agentId });
-  const inputPolicyEligible =
-    fullFilesystemAccess && !attempt.modelRun && attempt.promptMode !== "none";
   // Selection supplies its already-resolved policy before handing the capability to the plugin.
   let inputReadAllowed = false;
   const prepareInputAttachments: AgentHarnessHostCapabilities["prepareInputAttachments"] =
@@ -90,10 +84,12 @@ export function bindHarnessMedia(params: {
       sessionId: attempt.sessionId,
       channelId: attempt.messageChannel ?? attempt.messageProvider,
       accountId: attempt.agentAccountId,
-      // A participation ceiling also confines the prepared policy to the workspace.
-      fullAccess:
-        fullFilesystemAccess &&
-        !readAdmittedRunOperatorAuthority(attempt.admittedRunContext)?.participationCeiling,
+      workspaceOnly: resolveAttemptFsWorkspaceOnly({
+        config,
+        sessionAgentId: attempt.agentId,
+        requireWorkspaceOnly: attempt.requireWorkspaceOnly,
+        admittedRunContext: attempt.admittedRunContext,
+      }),
       ...(attempt.sandbox?.enabled && attempt.sandbox.fsBridge
         ? {
             sandbox: {

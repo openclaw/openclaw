@@ -1,11 +1,10 @@
-import path from "node:path";
 import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import { buildInboundMediaNoteProjection } from "../../auto-reply/media-note.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ImageContent } from "../../llm/types.js";
 import { prepareFileContextFromMedia } from "../../media-understanding/file-context.js";
-import { getAgentScopedMediaLocalRoots } from "../../media/local-roots.js";
 import { isImageMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
+import { sessionMediaLocalRoots } from "../../media/session-media-local-roots.js";
 import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 import { detectAndLoadPromptImages } from "../embedded-agent-runner/run/images.js";
@@ -16,7 +15,6 @@ import {
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import type { AgentMessage } from "../runtime/index.js";
 import type { SandboxFsBridge } from "../sandbox/fs-bridge.js";
-import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
 import { sanitizeImageBlocks } from "../tool-images.js";
 import type { AgentHarnessContextMedia } from "./host-capability-types.js";
 
@@ -33,8 +31,8 @@ export async function prepareHarnessContextMedia(params: {
   sessionId?: string;
   channelId?: string;
   accountId?: string;
-  /** Whether the attempt's prepared filesystem policy is Full access; omitted keeps session roots. */
-  fullAccess?: boolean;
+  /** The attempt's workspace-only file policy (see `resolveAttemptFsWorkspaceOnly`). */
+  workspaceOnly: boolean;
   sandbox?: { root: string; bridge: SandboxFsBridge };
   assertCurrent: () => void;
   signal?: AbortSignal;
@@ -89,12 +87,8 @@ export async function prepareHarnessContextMedia(params: {
     return { text: text.filter(Boolean).join("\n\n"), images: [], hasImageAttachments, imageOnly };
   }
   const limits = { ...resolveImageSanitizationLimits(params.config), maxBytes: MAX_IMAGE_BYTES };
-  const workspaceOnly = resolveEffectiveToolFsWorkspaceOnly({
-    cfg: params.config,
-    agentId: params.agentId,
-  });
+  const { workspaceOnly } = params;
   const inlineFactIndexes = readPersistedImageBlockFactIndexes(message);
-  let localRoots: readonly string[] | undefined;
   const rawImages = await detectAndLoadPromptImages({
     prompt: "",
     workspaceDir: params.workspaceDir,
@@ -107,7 +101,11 @@ export async function prepareHarnessContextMedia(params: {
     workspaceOnly,
     localRoots: workspaceOnly
       ? undefined
-      : () => (localRoots ??= resolveContextMediaLocalRoots(params)),
+      : sessionMediaLocalRoots({
+          cfg: params.config,
+          agentId: params.agentId,
+          sessionWorkspaceDir: params.workspaceDir,
+        }),
     sandbox: params.sandbox,
     ...limits,
   });
@@ -151,24 +149,6 @@ export async function prepareHarnessContextMedia(params: {
       .toSorted((left, right) => left.sourceIndex - right.sourceIndex)
       .map(({ image }) => image),
   };
-}
-
-/**
- * Host roots for a retained-media read. Only a Full-access attempt keeps the agent-scoped roots
- * and adds its own workspace, so a session running in a worktree still reads media retained from
- * the canonical workspace before it moved there. Any other attempt (sandboxed, workspace-confined
- * or unstated) keeps the session-scoped roots: its own workspace, without the shared one.
- */
-function resolveContextMediaLocalRoots(
-  params: Parameters<typeof prepareHarnessContextMedia>[0],
-): readonly string[] {
-  const config = params.config ?? {};
-  if (params.fullAccess !== true) {
-    return getAgentScopedMediaLocalRoots(config, params.agentId, params.workspaceDir);
-  }
-  const roots = getAgentScopedMediaLocalRoots(config, params.agentId);
-  const sessionRoot = path.resolve(params.workspaceDir);
-  return roots.includes(sessionRoot) ? roots : [...roots, sessionRoot];
 }
 
 async function prepareAssistantContextImages(
