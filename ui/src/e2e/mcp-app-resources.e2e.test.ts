@@ -20,10 +20,10 @@ const dispatch = {
 
 async function openResources(page: Page, activate: "click" | "tap" = "click") {
   await page.getByRole("button", { name: "Add attachment", exact: true })[activate]();
-  await page
+  const resources = page
     .getByRole("menuitem", { name: "Add from an app", exact: true })
-    .and(page.locator('[data-value="open-resources"]'))
-    [activate]();
+    .and(page.locator('[data-value="open-resources"]'));
+  await resources[activate]();
   return page.getByRole("menu").filter({ has: page.getByRole("searchbox", { name: "Search" }) });
 }
 
