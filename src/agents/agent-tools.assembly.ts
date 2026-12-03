@@ -67,7 +67,7 @@ import { buildHarnessHostRequester } from "./harness/host-requester.js";
 import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { resolveLocalModelLeanPreserveToolNames } from "./local-model-lean.js";
 import { createMemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
-import { filterToolsByClientCaps } from "./openclaw-tools.client-caps.js";
+import { gateToolsByClientCaps } from "./openclaw-tools.client-caps.js";
 import { filterParticipationTools } from "./participation-ceiling.js";
 import { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
 import { resolveSandboxFileIdentity } from "./sandbox/file-mutation-identity.js";
@@ -143,11 +143,7 @@ export function* assembleOpenClawCodingTools(
     ? [...TOOL_SEARCH_CONTROL_TOOL_NAMES]
     : [];
   // One listing per session: `message` is always offered; a scheduled allowlist gates calls.
-  const fixedListing = listsFixedToolSet(
-    toolSearchConfig,
-    toolSearchControlsEnabled,
-    options?.sessionKey,
-  )
+  const fixedListing = listsFixedToolSet(options?.sessionKey)
     ? { profileAlsoAllow: ["message"], includeRuntimeToolPolicy: false }
     : undefined;
   const runtimeToolAllowlistIncludesMessage = expandToolGroups(
@@ -418,7 +414,7 @@ export function* assembleOpenClawCodingTools(
       options?.swarmCollector || (options?.disableMessageTool === true && !fixedListing),
     requesterAgentIdOverride: executionAgentId,
   };
-  const pluginToolsOnly = filterToolsByClientCaps(
+  const pluginToolsOnly = gateToolsByClientCaps(
     skipOrdinaryToolConstruction || includeOpenClawTools || !includePluginTools
       ? []
       : yield {
@@ -427,8 +423,8 @@ export function* assembleOpenClawCodingTools(
             resolvedConfig: options?.config,
           },
         },
-    listingClientCaps,
     options?.clientCaps,
+    fixedListing ? undefined : (listingClientCaps ?? []),
   );
   // Neither flush arm may regain execution tools outside its persistence projection.
   const ringZeroTools =

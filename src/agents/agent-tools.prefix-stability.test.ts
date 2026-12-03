@@ -16,6 +16,7 @@ import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/c
 import { createSessionConversationTestRegistry } from "../test-utils/session-conversation-registry.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
+import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import {
   applyCodeModeCatalog,
@@ -155,10 +156,13 @@ it.each(["browser", "cli", "acp"] as const)(
     );
     expect(expected.names).toContain("message");
     expect(expected.names).toContain("sessions_create");
-    expect(expected.names.includes("ask_user")).toBe(clientKind !== "acp");
-    expect(createOpenClawCodingTools(operator).some((tool) => tool.name === "screen")).toBe(
-      clientKind === "browser",
-    );
+    // Client-capability tools are listed for every client; the client's capabilities gate calls.
+    const listed = createOpenClawCodingTools(operator);
+    const available = (name: string) =>
+      isAgentToolExecutionAvailable(listed.find((tool) => tool.name === name)!);
+    expect(expected.names).toEqual(expect.arrayContaining(["ask_user", "screen"]));
+    expect(available("ask_user")).toBe(clientKind !== "acp");
+    expect(available("screen")).toBe(clientKind === "browser");
     await update({
       Provider: "webchat",
       GatewayClientCaps: [],
@@ -173,11 +177,13 @@ it.each(["browser", "cli", "acp"] as const)(
     });
     expect(render({ ...wake, inputProvenance: undefined, trigger: "event" })).toEqual(expected);
 
-    // A new operator declaration replaces the old client's capabilities.
+    // A new operator declaration changes which calls work, not the listing.
     await update({ ...callerContext, GatewayClientCaps: [] });
-    const refreshedNames = createOpenClawCodingTools(operator).map((tool) => tool.name);
-    expect(refreshedNames).not.toContain("screen");
-    expect(refreshedNames).toContain("ask_user");
+    const refreshed = createOpenClawCodingTools({ ...operator, clientCaps: [] });
+    expect(refreshed.map((tool) => tool.name)).toEqual(expected.names);
+    expect(isAgentToolExecutionAvailable(refreshed.find((tool) => tool.name === "screen")!)).toBe(
+      false,
+    );
   },
 );
 
@@ -623,3 +629,44 @@ it("sends one tool surface and one system prompt to every source and client of a
   expect(sent.tools.size).toBe(1);
   expect(sent.system.size).toBe(1);
 });
+
+it.each<[string, NonNullable<OpenClawConfig["tools"]>, boolean]>([
+  ["Tool Search off", { toolSearch: false }, true],
+  ["an include list", { toolSearch: { enabled: true, mode: "tools", include: [] } }, true],
+  ["Code Mode", { codeMode: true, toolSearch: true }, false],
+])(
+  "lists one tool set with %s and refuses a tool until the turn allows it",
+  async (_surface, tools, includeToolSearchControls) => {
+    const { sessionConfig, operator } = await webchatSession();
+    const surfaceConfig: OpenClawConfig = {
+      ...sessionConfig,
+      tools: { ...sessionConfig.tools, ...tools },
+    };
+    setRuntimeConfigSnapshot(surfaceConfig);
+    const operatorTurn: ToolOptions = {
+      ...operator,
+      config: surfaceConfig,
+      includeToolSearchControls,
+    };
+    // A wake from a channel: no requesting client and no reply through the message tool.
+    const narrowedTurn: ToolOptions = {
+      ...operatorTurn,
+      clientCaps: undefined,
+      disableMessageTool: true,
+      trigger: "event",
+    };
+    const narrowed = createOpenClawCodingTools(narrowedTurn);
+    const full = createOpenClawCodingTools(operatorTurn);
+    // Listed from the first request, so the series keeps one tools hash.
+    expect(surface(narrowed)).toEqual(surface(full));
+    for (const name of ["message", "screen"]) {
+      const before = narrowed.find((tool) => tool.name === name)!;
+      const after = full.find((tool) => tool.name === name)!;
+      expect(isAgentToolExecutionAvailable(before)).toBe(false);
+      expect(isAgentToolExecutionAvailable(after)).toBe(true);
+    }
+    const refused = await narrowed.find((tool) => tool.name === "screen")!.execute("screen", {});
+    expect(refused.details).toMatchObject({ gated: true });
+    expect(JSON.stringify(refused.content)).toContain("ask again from the open Control UI");
+  },
+);

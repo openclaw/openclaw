@@ -512,7 +512,6 @@ function* resolveOpenClawPluginToolSteps(
           assertRequestCurrent();
         }
       : assertCallerCurrent,
-    clientCaps: params.options?.clientCaps,
     toolAllowlist: params.options?.pluginToolAllowlist,
     toolDenylist: params.options?.pluginToolDenylist,
     allowGatewaySubagentBinding: params.options?.allowGatewaySubagentBinding,

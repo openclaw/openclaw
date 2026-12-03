@@ -19,6 +19,7 @@ import {
   resolveAgentWorkspaceDir,
   resolveSessionAgentIds,
 } from "./agent-scope.js";
+import { gateAgentToolExecution } from "./agent-tool-availability.js";
 import { ensureAuthProfileStoreWithoutExternalProfiles } from "./auth-profiles/store-runtime.js";
 import { readGitHubPublicationConfiguration } from "./github-tool-identity-config.js";
 import { isKnowledgeConversationScribe } from "./knowledge-conversation-scribe.js";
@@ -42,6 +43,7 @@ import type { ListedFactoryOptions, ToolFactoryOptions } from "./openclaw-tools.
 import { prepareOpenClawTools } from "./openclaw-tools.preparation.js";
 import {
   applyNodesToolWorkspaceGuard,
+  resolveAskUserTurnRefusal,
   resolveOptionalToolRegistrationPolicy,
   shouldIncludePrimarySessionToolForOpenClawTools,
   shouldIncludeProgressCardToolForOpenClawTools,
@@ -55,6 +57,7 @@ import {
   type PreparedToolConstruction,
   type ToolConstructionPreparationOptions,
 } from "./tool-construction-preparation.js";
+import { listsFixedToolSet } from "./tool-search-config.js";
 import { createAgentsListTool } from "./tools/agents-list-tool.js";
 import { createAskUserTool } from "./tools/ask-user-tool.js";
 import { createChannelQuestionPromptDelivery } from "./tools/channel-question-prompt-delivery.js";
@@ -619,24 +622,31 @@ function* createOpenClawToolsSteps(
         ["ask_user", createAskUserTool],
         ["secrets", createSecretsTool],
       ] as const
-    ).map(([name, createTool]) =>
-      shouldIncludePrimarySessionToolForOpenClawTools(name, {
+    ).map(([name, createTool]) => {
+      // A session's listing keeps ask_user; the turn decides whether a question can be asked.
+      const refusal = name === "ask_user" ? resolveAskUserTurnRefusal(options ?? {}) : undefined;
+      if (
+        !shouldIncludePrimarySessionToolForOpenClawTools(name, {
+          ...options,
+          agentSessionKey: sessionKey,
+        }) ||
+        (refusal && !listsFixedToolSet(sessionKey))
+      ) {
+        return null;
+      }
+      const tool = createTool({
         ...options,
-        agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
-      })
-        ? createTool({
-            ...options,
-            questionPrompt:
-              options?.questionPrompt ??
-              createChannelQuestionPromptDelivery({
-                cfg: resolvedConfig ?? getRuntimeConfig(),
-                ...deliveryContext,
-              }),
-            agentId: sessionAgentId,
-            sessionKey: options?.runSessionKey ?? options?.agentSessionKey,
-          })
-        : null,
-    ),
+        questionPrompt:
+          options?.questionPrompt ??
+          createChannelQuestionPromptDelivery({
+            cfg: resolvedConfig ?? getRuntimeConfig(),
+            ...deliveryContext,
+          }),
+        agentId: sessionAgentId,
+        sessionKey,
+      });
+      return refusal ? gateAgentToolExecution(tool, refusal) : tool;
+    }),
     createSessionsListTool({
       ...sessionLookupToolOptions,
       requesterAgentIdOverride: sessionAgentId,
