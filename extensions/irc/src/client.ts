@@ -459,8 +459,10 @@ export async function connectIrcClient(options: IrcClientOptions) {
     }
   });
 
-  socket.once("error", (err: unknown) => {
+  socket.on("error", (err: unknown) => {
     fail(err);
+    // The close listener owns disconnect reporting and recovery.
+    socket.destroy();
   });
 
   socket.once("close", () => {

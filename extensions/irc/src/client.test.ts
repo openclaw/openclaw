@@ -803,3 +803,38 @@ describe("irc client inbound CTCP", () => {
     }
   });
 });
+
+it("closes a registered IRC connection on a transport error and handles a repeated error", async () => {
+  const server = await startLoopbackIrcServer();
+  const socket = new net.Socket();
+  const connect = vi
+    .spyOn(net, "connect")
+    .mockImplementationOnce((...args) => socket.connect(...args));
+  syncBuiltinESMExports();
+  const disconnected = createDeferred<void>();
+  const onError = vi.fn();
+  try {
+    const client = await connectIrcClient({
+      host: "127.0.0.1",
+      port: server.port,
+      tls: false,
+      nick: "bot",
+      username: "bot",
+      realname: "Bot",
+      onError,
+      onDisconnect: () => disconnected.resolve(),
+    });
+    expect(client.isReady()).toBe(true);
+    socket.emit("error", new Error("synthetic transport error"));
+    socket.emit("error", new Error("synthetic repeated transport error"));
+    expect(socket.destroyed).toBe(true);
+    await disconnected.promise;
+    expect(client.isReady()).toBe(false);
+    expect(onError).toHaveBeenCalledTimes(2);
+  } finally {
+    connect.mockRestore();
+    syncBuiltinESMExports();
+    socket.destroy();
+    await server.close();
+  }
+});
