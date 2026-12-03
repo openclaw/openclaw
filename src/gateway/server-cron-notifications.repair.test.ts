@@ -89,3 +89,24 @@ it.each([
   expect(budget).toBe(30_000 - elapsed);
   expect(budget).toBeGreaterThan(0);
 });
+
+it("hands the notice back when the owner turn failed before replying", async () => {
+  // The owner's models are out of quota too, so the repair turn starts and fails silently.
+  mocks.enqueueSessionEventForHost.mockReturnValue({
+    accepted: Promise.resolve({ ok: true }),
+    settled: Promise.resolve({ status: "failed", executionStarted: true, delivered: false }),
+    cancel: () => true,
+  });
+  const context = { cron: { getJob: () => ({ id: "job-1" }) } } as unknown as GatewayRequestContext;
+  const repair = createGatewayCronFailureRepair({}, () => context);
+  await expect(
+    repair.runCronFailureRepair({
+      jobId: "job-1",
+      repairId: "repair-1",
+      timeoutMs: 30_000,
+      agentId: "main",
+      sessionKey: "agent:main:owner",
+      message: "repair the failing cron",
+    }),
+  ).rejects.toThrow("Cron failure repair did not run: failed");
+});

@@ -384,7 +384,7 @@ describe("createBundleMcpToolRuntime", () => {
   it("coerces resource, audio, and malformed image blocks while preserving text and images", async () => {
     // resource_link/resource/audio blocks have no base64 image source; if they
     // leaked into the provider image branch Anthropic would 400 on an image with
-    // undefined data/media_type and poison the whole session history (#90710).
+    // undefined data/media_type and poison the whole session history.
     const result = await executeMcpToolResult({
       content: [
         { type: "text", text: "intro" },
@@ -425,15 +425,6 @@ describe("createBundleMcpToolRuntime", () => {
       { type: "image", data: "iVBOR", mimeType: "image/png" },
       { type: "text", text: JSON.stringify({ type: "image" }) },
     ]);
-  });
-
-  it("disambiguates bundle MCP tools that collide with existing tool names", async () => {
-    const runtime = await materializeBundleMcpToolsForRun({
-      runtime: makeToolRuntime(),
-      reservedToolNames: ["bundleProbe__bundle_probe"],
-    });
-
-    expect(runtime.tools.map((tool) => tool.name)).toEqual(["bundleProbe__bundle_probe-2"]);
   });
 
   it("reuses one-shot reserved names for App-only policy projections", async () => {

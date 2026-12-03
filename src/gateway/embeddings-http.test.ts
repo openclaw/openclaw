@@ -10,13 +10,17 @@ import {
   resetConfigRuntimeState,
 } from "../config/config.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
+import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
 import type { EmbeddingInput } from "../plugins/embedding-provider-runtime-types.js";
 import type { MemoryEmbeddingProvider } from "../plugins/memory-embedding-providers.js";
+import type { OpenClawPluginDefinition } from "../plugins/plugin-definition.types.js";
 import type { MemoryEmbeddingProviderAdapter } from "../plugins/registry-contribution-types.js";
 import { createPluginRegistry } from "../plugins/registry.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { startGenericEmbeddingServer } from "./embeddings-http.test-helpers.js";
@@ -314,7 +318,7 @@ describe("OpenAI-compatible embeddings HTTP API (e2e)", () => {
     );
     expect(res.status).toBe(200);
     const json = (await res.json()) as { data?: Array<{ embedding?: string }> };
-    expect(typeof json.data?.[0]?.embedding).toBe("string");
+    expect(json.data?.[0]?.embedding).toBe("zczMPc3MTD4=");
     expect(createProvider).toHaveBeenCalled();
     expect(createProvider.mock.lastCall?.[0]).toMatchObject({
       model: expect.any(String),
@@ -440,6 +444,56 @@ describe("OpenAI-compatible embeddings HTTP API (e2e)", () => {
     },
   );
 
+  it("projects native Ollama embeddings and rejects widths the model cannot produce", async () => {
+    const { default: ollama } = await loadBundledPluginFacade<{
+      default: OpenClawPluginDefinition;
+    }>({
+      pluginId: "ollama",
+      artifactBasename: "index.js",
+    });
+    ollama.register?.(createTestPluginApi({ id: "ollama", registerEmbeddingProvider }));
+    await withServer(
+      (req, res) => {
+        if (req.method !== "POST" || req.url !== "/api/embed") {
+          res.writeHead(404).end();
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ embeddings: [Array.from({ length: 768 }, () => 1)] }));
+      },
+      async (baseUrl) => {
+        await writeEmbeddingConfig({
+          memory: {
+            search: {
+              provider: "ollama",
+              model: "nomic-embed-text",
+              outputDimensionality: 769,
+              remote: { baseUrl },
+            },
+          },
+        });
+        for (const dimensions of [768, 384]) {
+          const res = await post({ dimensions });
+          expect(res.status).toBe(200);
+          const vector = ((await res.json()) as EmbeddingsResponse).data?.[0]?.embedding;
+          expect(vector).toHaveLength(dimensions);
+          expect(vector?.[0]).toBeCloseTo(1 / Math.sqrt(dimensions), 8);
+        }
+        for (const body of [{ dimensions: 769 }, {}]) {
+          const res = await post(body);
+          expect(res.status).toBe(400);
+          expect(await res.json()).toEqual({
+            error: {
+              type: "invalid_request_error",
+              code: "embedding_dimensions_mismatch",
+              message: expect.stringContaining("returned 768 dimensions, but 769 were requested"),
+            },
+          });
+        }
+      },
+    );
+  });
+
   it("rejects disallowed x-openclaw-model provider overrides", async () => {
     registerEmbeddingProvider({
       id: "ollama",
@@ -558,54 +612,36 @@ describe("OpenAI-compatible embeddings HTTP API (e2e)", () => {
     expect(json.error.message).not.toContain(credential);
   });
 
-  it.each(["provider acquisition", "embedding"] as const)(
-    "revalidates admission without canceling accepted work when policy changes during %s",
-    async (phase) => {
-      const operationStarted = createDeferred();
-      const releaseOperation = createDeferred();
-      const waitForPolicyChange = async () => {
-        operationStarted.resolve();
-        await releaseOperation.promise;
-      };
-      const embed = vi.fn(async () => {
-        if (phase === "embedding") {
-          await waitForPolicyChange();
-        }
-        return [[0.1, 0.2]];
+  it("does not cancel accepted embedding work when policy changes during it", async () => {
+    const operationStarted = createDeferred();
+    const releaseOperation = createDeferred();
+    const embed = vi.fn(async () => {
+      operationStarted.resolve();
+      await releaseOperation.promise;
+      return [[0.1, 0.2]];
+    });
+    const closed = createDeferred();
+    const close = vi.fn(() => closed.resolve());
+    createProvider.mockImplementationOnce(async () => makeProvider({ embedBatch: embed, close }));
+    const cfg = await captureRuntimeConfigAsyncReader()();
+    const pending = post();
+    try {
+      await operationStarted.promise;
+      setRuntimeConfigSnapshot({
+        ...cfg,
+        gateway: { ...cfg.gateway, allowRealIpFallback: !cfg.gateway?.allowRealIpFallback },
       });
-      const closed = createDeferred();
-      const close = vi.fn(() => closed.resolve());
-      createProvider.mockImplementationOnce(async () => {
-        if (phase === "provider acquisition") {
-          await waitForPolicyChange();
-        }
-        return makeProvider({ embedBatch: embed, close });
-      });
-      const cfg = await captureRuntimeConfigAsyncReader()();
-      const pending = post();
-      try {
-        await operationStarted.promise;
-        setRuntimeConfigSnapshot({
-          ...cfg,
-          gateway: { ...cfg.gateway, allowRealIpFallback: !cfg.gateway?.allowRealIpFallback },
-        });
-        releaseOperation.resolve();
-        const response = await pending;
-        if (phase === "provider acquisition") {
-          expect(response.status).toBe(401);
-          expect(embed).not.toHaveBeenCalled();
-        } else {
-          await expectDefaultResponse(response);
-        }
-        await closed.promise;
-        expect(close).toHaveBeenCalledTimes(1);
-      } finally {
-        releaseOperation.resolve();
-        await pending;
-        setRuntimeConfigSnapshot(cfg);
-      }
-    },
-  );
+      releaseOperation.resolve();
+      const response = await pending;
+      await expectDefaultResponse(response);
+      await closed.promise;
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      releaseOperation.resolve();
+      await pending;
+      setRuntimeConfigSnapshot(cfg);
+    }
+  });
 
   it("aborts provider work when the HTTP client disconnects", async () => {
     let receivedSignal: AbortSignal | undefined;

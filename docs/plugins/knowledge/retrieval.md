@@ -19,7 +19,8 @@ ranked search never proves that an inventory is complete.
 
 | Operation or input            | Meaning                                                                              |
 | ----------------------------- | ------------------------------------------------------------------------------------ |
-| `knowledge_grep({query})`     | FTS5/BM25 over title, aliases, and body; every word token must match                 |
+| `knowledge_grep({query})`     | FTS5/BM25 over title, aliases, and body; all words first, then any non-stopword      |
+| `mode: "all"`                 | Every word token must match; never falls back                                        |
 | `mode: "any"`                 | Any word token may match                                                             |
 | `mode: "phrase"`              | Word tokens in order and adjacent within one field                                   |
 | `knowledge_lookup({query})`   | Exact ID, full title, or alias; returns `found`, `ambiguous`, or `missing`           |
@@ -28,10 +29,32 @@ ranked search never proves that an inventory is complete.
 | `limit`, `offset`             | 1–50 results (default 20), offset 0–500; follow `nextOffset` with unchanged filters  |
 | `timeField`, `since`, `until` | Date filters applied before ranking; see [Dates and Chronicle](#dates-and-chronicle) |
 
+Without `mode`, a miss on all words retries with any non-stopword. Common English
+words such as `where`, `is`, and `the` alone return no default hits. Explicit modes
+never retry. A match through [superseded wording](#superseded-wording) prevents
+the retry. `knowledge_grep` reports the retry as `queryMode: "any"`; the shared
+Gateway API `memory.search`, which has no `mode` input, reports it in `warning`.
+
 Queries accept 1–64 word tokens within 500 characters. Punctuation separates
 tokens; `OR`, `NOT`, column syntax, and quotes are not executed as FTS syntax.
-Matching is case- and diacritic-insensitive. There is no stemming, prefix search,
-or language-specific segmentation, so unsegmented CJK substrings may not match.
+Matching is case-insensitive. Decomposed diacritics fold away in any script, so
+decomposed `άλφα` and unaccented `αλφα` match alike. Precomposed letters with
+diacritics fold to their base letters across the Latin script, including Latin
+Extended-A (`cafe` matches `café`, and `c` matches `č`): an unaccented query
+does not reach a composed accented word in other scripts. English inflections
+match through the FTS5 Porter stemmer, which the index and the query share:
+`deploying` finds `deployed`, `deploys`, and `deploy`. The stemmer runs on every
+word, so in other languages it can occasionally join unrelated words that end
+in English suffixes. There is no prefix search or language-specific
+segmentation, so unsegmented CJK substrings may not match.
+Canonically equivalent Unicode spellings (composed NFC and decomposed NFD, e.g.
+Greek `άλφα`) retrieve the same records: in `all` and `any` modes each word
+matches its original spelling plus both canonical forms, so a partially
+normalized token still matches verbatim and any word may be stored in a
+different canonical form. Phrase mode matches whole phrases, so each
+alternative spells the phrase one way: a uniformly spelled phrase query can
+miss a record that mixes NFC and NFD spellings across different words. Stored
+text, hashes, revisions, and snippet offsets stay exact.
 
 Exact lookup accepts up to 200 characters. IDs are case-sensitive; names and
 aliases are normalized (NFKC, lowercase, trimmed, whitespace collapsed) but never
@@ -97,7 +120,10 @@ validation, then reconciles per-scope FTS5 projections in the store's
 `state.sqlite`: one for the searched records and one for superseded records
 whose replacement chain reaches a current record. Only records whose content
 hash changed are re-indexed. These tables are not shared with `memory-core` or
-other plugins.
+other plugins. Persistent-index reconciliation commits before filtered search
+builds its connection-local temporary FTS corpus and ranks results. A fresh index
+is read without reserving the database writer; changed records still require an
+index update before results can be returned.
 
 - A complete publication receipt's `indexed: false` (shown by
   `knowledge_mutation` and `knowledge_history`) means indexing is pending until
@@ -115,10 +141,15 @@ There is no background indexing worker.
 
 ### What is rebuildable
 
-The `keyword_fts_v1_*`, `keyword_rows_v1_*`, `keyword_history_fts_v1_*`, and
-`keyword_history_rows_v1_*` tables, `keyword_state_v1`, and the temporal tables are
+The `keyword_fts_v2_*`, `keyword_rows_v2_*`, `keyword_history_fts_v2_*`, and
+`keyword_history_rows_v2_*` tables, `keyword_state_v1`, and the temporal tables are
 projections. Missing tables or changed fingerprints are rebuilt on the next
-query.
+query. Stores indexed before stemming have `v1` keyword tables. The first search
+after upgrading builds the `v2` tables and drops that scope's `v1` tables. If
+you roll back, write or withdraw notes, and then upgrade again, the next search
+refreshes both current and superseded wording. A checkpoint from the older
+tokenizer cannot mark the newer index up to date; stored notes and citations
+are unchanged by re-indexing.
 
 Do not drop `state.sqlite` to rebuild search. It also holds store identity,
 receipts, history, Git checkpoints, session activity, and withdrawal and

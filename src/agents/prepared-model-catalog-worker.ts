@@ -5,15 +5,16 @@ import {
 import { projectConfigOntoRuntimeSourceSnapshot } from "../config/runtime-source-projection.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { WorkerTaskError, WorkerTaskPool } from "../infra/worker-task-pool.js";
+import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import type { Model } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { captureRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
-import { resolveCodexClientVersion } from "../plugin-sdk/codex-client-version-runtime.js";
+import { captureRemoteModelCatalogWorkerTransfer } from "../model-catalog/remote-startup-snapshot.js";
 import { resolveInstalledManifestRegistryIndexFingerprint } from "../plugins/manifest-registry-installed.js";
 import {
   getPluginCacheRetirementSignal,
   getPluginMetadataSnapshotCache,
+  retainPluginCache,
 } from "../plugins/plugin-cache.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { overlayPluginNativeAdmissions } from "../plugins/plugin-native-admission-state.js";
@@ -66,7 +67,40 @@ import {
 import type { AuthStorageData } from "./sessions/auth-storage.js";
 
 const log = createSubsystemLogger("agents/prepared-model-runtime");
-type CatalogPool = WorkerTaskPool<PreparedModelCatalogWorkerTask, PreparedModelWorkerResult>;
+const WATCHDOG_TICK_MS = 1_000;
+const EMPTY_CATALOG_FACTS = {
+  configuredModelRefs: [],
+  configuredRuntimeModels: [],
+} as const satisfies PreparedModelCatalogWorkerInput["catalogFacts"];
+
+/**
+ * Calls `expire` once the catalog budget of running time passes without `refresh`. A tick that
+ * arrives long after it was due means the host slept or the process was stopped. Nothing could
+ * progress while frozen, so that time does not count toward the budget.
+ */
+function startCatalogWatchdog(expire: () => void) {
+  let idleMs = 0;
+  let lastTickAt = performance.now();
+  const tick = () => {
+    const now = performance.now();
+    idleMs += Math.min(now - lastTickAt, 2 * WATCHDOG_TICK_MS);
+    lastTickAt = now;
+    if (idleMs >= PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS) {
+      expire();
+    } else {
+      timer = setTimeout(tick, WATCHDOG_TICK_MS);
+    }
+  };
+  let timer = setTimeout(tick, WATCHDOG_TICK_MS);
+  return {
+    refresh: () => {
+      idleMs = 0;
+      lastTickAt = performance.now();
+    },
+    stop: () => clearTimeout(timer),
+  };
+}
+type CatalogPool = CatalogWorkerTaskPool;
 // Acknowledgements contain no payloads and expire with the physical singleton pool.
 const acknowledgedContexts = new WeakMap<CatalogPool, Map<string | undefined, string>>();
 type CatalogPoolBorrower = {
@@ -81,7 +115,7 @@ type GatewayCatalogPool = {
   envFingerprint: string;
   /** Set before the owner closes the pool; a close without it means the worker failed. */
   closing?: true;
-  close: (error?: Error) => Promise<void>;
+  close: (error?: Error, mode?: "retire" | "terminate") => Promise<void>;
   borrowers: Set<CatalogPoolBorrower>;
   recovery?: Promise<void>;
   recover: (error: Error) => Promise<void>;
@@ -134,7 +168,7 @@ async function getGatewayCatalogPool(
     throw new Error("Gateway catalog source generation changed before its previous owners retired");
   }
   gatewayCatalog.rotating = (async () => {
-    await gatewayCatalog.current?.close();
+    await gatewayCatalog.current?.close(undefined, "retire");
     const signal = getPluginCacheRetirementSignal(cache);
     signal.throwIfAborted();
     let admissionStalled = false;
@@ -167,11 +201,22 @@ async function getGatewayCatalogPool(
                 await import("./prepared-model-runtime.js");
               await recoverPreparedModelRuntimeCatalogWorker(borrowers);
             })()),
-      close: async (error) => {
+      close: async (error, mode) => {
         current.closing = true;
         signal.removeEventListener("abort", retire);
-        await current.pool.close(error);
+        if (mode === "retire") {
+          const reason =
+            error ??
+            new PreparedModelRuntimePublicationSupersededError(
+              "Gateway catalog worker was superseded",
+            );
+          const stopping = [...current.borrowers].map((borrower) => borrower.stop(reason));
+          await Promise.all([current.pool.retire(reason), ...stopping]);
+        } else {
+          await current.pool.close(error);
+        }
         current.validate = undefined;
+        releaseCache();
         release();
       },
       validate: undefined,
@@ -197,17 +242,19 @@ async function getGatewayCatalogPool(
       ),
     };
     const retire = () => {
-      void current.close(signal.reason).catch((error: unknown) => {
+      void current.close(signal.reason, "retire").catch((error: unknown) => {
         process.emitWarning(`Gateway catalog worker failed to retire: ${String(error)}`);
       });
     };
     // Shutdown can refuse registration; do not expose retirement until release exists.
     const release = registerPreparedModelRuntimeClose(async (error) => {
-      await current.close(error);
+      await current.close(error, "retire");
       if (gatewayCatalog.current === current) {
         gatewayCatalog.current = undefined;
       }
     });
+    // Cache retirement signals the pool before waiting for its native worker to finish.
+    const releaseCache = retainPluginCache(cache);
     signal.addEventListener("abort", retire, { once: true });
     gatewayCatalog.current = current;
   })();
@@ -409,7 +456,7 @@ export function createPreparedModelCatalogWorker(
     const controller = new AbortController();
     let progress: NativeReferenceProgress | undefined;
     let expire = () => controller.abort(new WorkerTaskError("worker task timed out", "timeout"));
-    const timeout = setTimeout(() => expire(), PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS);
+    const watchdog = startCatalogWatchdog(() => expire());
     try {
       assertCurrent();
       releaseProcessLifetime ??= registerPreparedModelRuntimeClose(stop);
@@ -427,52 +474,36 @@ export function createPreparedModelCatalogWorker(
       const capture = withPluginRuntimeGenerationScope(
         { metadataSnapshot, pluginRegistry: params.pluginRegistry },
         () =>
-          Promise.all([
-            captureProviderSyntheticAuthFacts({
-              config: input.config,
-              env: input.env,
-              workspaceDir: input.workspaceDir,
-              providerRefs:
-                command.kind === "catalog" && !command.providerIds
-                  ? [
-                      ...manifestRefs,
-                      // Full discovery also runs credential-only providers, whose runtime hooks can
-                      // answer for refs no manifest declares (such as the provider's own id). The
-                      // closed worker cannot probe those refs, so capture them here.
-                      ...listRegistrySyntheticAuthProviderRefs(params.pluginRegistry),
-                      ...workerInput.providerIds,
-                    ]
-                  : [
-                      ...providerScope,
-                      ...scopeSyntheticAuthProviderRefs(manifestRefs, providerScope),
-                    ],
-              signal: controller.signal,
-            }),
-            // Codex turns run in this process, so its binary decision is what discovery reports.
-            command.kind === "catalog" &&
-            (!command.providerIds || command.providerIds.includes("openai"))
-              ? resolveCodexClientVersion({
-                  config: input.config,
-                  env: input.env,
-                  agentDir: input.agentDir,
-                })
-              : undefined,
-          ]),
+          captureProviderSyntheticAuthFacts({
+            config: input.config,
+            env: input.env,
+            workspaceDir: input.workspaceDir,
+            providerRefs:
+              command.kind === "catalog" && !command.providerIds
+                ? [
+                    ...manifestRefs,
+                    // Full discovery also runs credential-only providers, whose runtime hooks can
+                    // answer for refs no manifest declares (such as the provider's own id). The
+                    // closed worker cannot probe those refs, so capture them here.
+                    ...listRegistrySyntheticAuthProviderRefs(params.pluginRegistry),
+                    ...workerInput.providerIds,
+                  ]
+                : [
+                    ...providerScope,
+                    ...scopeSyntheticAuthProviderRefs(manifestRefs, providerScope),
+                  ],
+            signal: controller.signal,
+          }),
       );
       captures.set(controller, capture);
       let syntheticAuth: PreparedSyntheticAuthFacts;
-      let codexClientVersion: string | undefined;
       try {
-        [syntheticAuth, codexClientVersion] = await capture;
+        syntheticAuth = await capture;
       } finally {
         captures.delete(controller);
       }
       controller.signal.throwIfAborted();
-      const value = {
-        ...command,
-        syntheticAuth,
-        ...(codexClientVersion ? { codexClientVersion } : {}),
-      };
+      const value = { ...command, syntheticAuth };
       const shared = gatewayOwned
         ? await getGatewayCatalogPool(workerInput, metadataSnapshot, environmentFingerprint)
         : undefined;
@@ -503,7 +534,7 @@ export function createPreparedModelCatalogWorker(
               .close(failure)
               .catch((error: unknown) => process.emitWarning(String(error)));
           };
-          timeout.refresh();
+          watchdog.refresh();
           task.onRecovery = onRecovery;
           const workerRequest = {
             ...value,
@@ -529,7 +560,26 @@ export function createPreparedModelCatalogWorker(
           if (shared) {
             shared.validate = receiveResult;
           }
-          return { context, value: reuse ? requestInput : workerInput, request: workerRequest };
+          let taskInput: PreparedModelCatalogWorkerTask["value"] = reuse
+            ? requestInput
+            : workerInput;
+          if (!reuse && workerInput.remoteCatalog) {
+            // A queued generation may have retired; share only the publication current at dispatch.
+            const transfer = captureRemoteModelCatalogWorkerTransfer(workerInput.remoteCatalog);
+            if (transfer !== workerInput.remoteCatalog) {
+              taskInput = { ...workerInput, remoteCatalog: transfer };
+            }
+          }
+          // Auth refresh returns before catalog discovery. Keep configured rows in the parent
+          // for the next catalog task, including when both commands reuse one worker.
+          return {
+            context,
+            value:
+              command.kind === "auth-refresh"
+                ? { ...taskInput, catalogFacts: EMPTY_CATALOG_FACTS }
+                : taskInput,
+            request: workerRequest,
+          };
         },
         {
           signal: controller.signal,
@@ -537,12 +587,12 @@ export function createPreparedModelCatalogWorker(
             // SAFETY: The native verifier is the sole producer on this task's private channel.
             const next = notification as NativeReferenceProgress;
             if (!progress || next.completed > progress.completed) {
-              timeout.refresh();
+              watchdog.refresh();
             }
             progress = next;
           },
           onRequest: async () => {
-            clearTimeout(timeout);
+            watchdog.stop();
             return {
               input: !stoppedError && params.isCurrent(),
               timeoutMs: PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS,
@@ -595,7 +645,7 @@ export function createPreparedModelCatalogWorker(
       if (pending) {
         tasks.delete(pending);
       }
-      clearTimeout(timeout);
+      watchdog.stop();
     }
     if (message.status === "failed") {
       throw new Error(message.error);

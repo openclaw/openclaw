@@ -35,6 +35,9 @@ viewer returns to view-only, and the agent receives a fresh screenshot. No
 separate viewer-issued handoff token is required. You can reclaim control at any
 time or release it yourself; ordinary agent input never takes over automatically.
 
+The Desktop picker shows an attached session's name when that session is in the
+current session list. Otherwise, it shows the session ID.
+
 For a web app, the agent starts a server and opens a [portal](/gateway/portals)
 in the side panel. A browser on the attached desktop can test that server with
 CUA, but it has separate browser state and cookies from your portal view.
@@ -102,6 +105,10 @@ The desktop never gains public ingress. The node reads the lease's password file
 An open chat updates its desktop target when committed session placement events arrive, including worker replacement and teardown, without waiting for a sidebar refresh.
 
 Closing the requesting Gateway connection cancels pending viewer setup and unclaimed node streams, freeing their observer slots without waiting for ticket expiry. Other connected viewers retain their streams.
+
+OpenClaw ID desktop observations keep their screen and audio streams on the
+requesting ID device. Reopen the Desktop panel after changing devices or
+connection paths.
 
 If you close or replace a Desktop panel during setup, it releases the unused observation when setup returns. This frees that attempt's node stream and viewer slot without waiting for ticket expiry or interrupting another viewer. A connected viewer retains the existing brief-hide behavior.
 

@@ -308,7 +308,6 @@ export function classifyFailoverClassificationFromHttpStatus(
 // Only cross-provider structured codes classify in core; provider-native
 // mappings belong to provider hooks.
 const FAILOVER_CODE_REASONS = new Map<string, FailoverReason>([
-  ["DEGENERATE_OUTPUT", "server_error"],
   ["UNKNOWN_PARAMETER", "format"],
   ["RESOURCE_EXHAUSTED", "rate_limit"],
   ["RATE_LIMIT", "rate_limit"],
@@ -390,7 +389,7 @@ export function isReplayInvalidErrorMessage(raw: string): boolean {
 // (anthropic, google, vertex, openai-completions, mistral, bedrock, etc.) when a
 // stream ends with stopReason === "aborted" | "error" without specific info. Treat
 // it as a transient transport failure so the configured fallback chain rotates
-// instead of returning the bare string to the user (#71620).
+// instead of returning the bare string to the user.
 export function isGenericUnknownStreamErrorMessage(raw: string): boolean {
   return /^\s*an unknown error occurred\.?\s*$/i.test(raw);
 }
@@ -403,7 +402,7 @@ export function isClaudeCliAuthError(raw: string, provider?: string): boolean {
   if (normalizeOptionalLowercaseString(provider) !== "claude-cli") {
     return false;
   }
-  return /\bnot logged in\b\s*·\s*please run \/login\b|\bfailed to authenticate:\s*oauth session expired and could not be refreshed\b/i.test(
+  return /\bnot logged in\b\s*·\s*please run \/login\b|\bfailed to authenticate:\s*(?:oauth session expired and could not be refreshed|this login reached its time limit and cannot be renewed)\b/i.test(
     raw,
   );
 }

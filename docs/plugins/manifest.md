@@ -250,6 +250,7 @@ credentials, approvals, or external-effect authorization. See
 | `configSchema`                       | Yes      | `object`                     | Inline JSON Schema for this plugin's config.                                                                                                                                                                                                                                                                                                                                                   |
 | `requiresPlugins`                    | No       | `string[]`                   | Plugin ids that must also be installed for this plugin to have an effect. Discovery keeps the plugin loadable but warns when any required plugin is missing.                                                                                                                                                                                                                                   |
 | `generationOverlap`                  | No       | `boolean`                    | Explicit author opt-in for independently owned plugin generations to overlap during replacement. Defaults to serialized replacement; see [Generation overlap](#generation-overlap).                                                                                                                                                                                                            |
+| `memoryBackends`                     | No       | `boolean`                    | Memory slot owner opt-in: while this plugin owns `plugins.slots.memory`, every other enabled memory plugin loads as a passive backend it can open. See [Memory backends](/plugins/sdk-overview/memory-and-context#memory-backends).                                                                                                                                                            |
 | `enabledByDefault`                   | No       | `true`                       | Marks a bundled plugin as enabled by default. Omit it, or set any non-`true` value, to leave the plugin disabled by default.                                                                                                                                                                                                                                                                   |
 | `enabledByDefaultOnPlatforms`        | No       | `string[]`                   | Marks a bundled plugin as enabled by default only on the listed Node.js platforms, for example `["darwin"]`. Explicit config still wins.                                                                                                                                                                                                                                                       |
 | `legacyPluginIds`                    | No       | `string[]`                   | Legacy ids that normalize to this primary plugin id.                                                                                                                                                                                                                                                                                                                                           |
@@ -364,6 +365,13 @@ composer. It never sends automatically. Installation progress and failures stay 
 the plugin page, and existing chat drafts are preserved. A successful installation
 can open the draft even if credentials or configuration still need attention; prompt
 selection does not add a separate authentication-readiness gate.
+
+On supported macOS desktop releases, ClawHub can open the same flow with
+`openclaw://plugins/try?name=<package>&example=<digest>`. The digest is the lowercase
+hex SHA-256 of the UTF-8 bytes of the normalized example as published, not its
+position in the list. If the current catalog no longer contains that example,
+OpenClaw only opens the plugin page. Existing `openclaw://plugins/install` links
+still open the plugin page without selecting an example.
 
 ## Catalog categories
 

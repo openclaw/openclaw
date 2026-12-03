@@ -11,7 +11,7 @@ import {
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
 import {
   buildRealtimeVoiceAgentCancelProviderResult,
-  controlRealtimeVoiceAgentRun,
+  controlTalkAgentRun,
   parseRealtimeVoiceAgentControlToolArgs,
   REALTIME_VOICE_AGENT_CONTROL_TOOL_NAME,
 } from "../../talk/agent-run-control.js";
@@ -41,7 +41,6 @@ import { createTalkRealtimeRunControlOwner, createTalkRunCancel } from "./realti
 import { resolveOwnedActiveTalkRunTarget } from "./run-ownership.js";
 import { registerTalkConnectionCleanup } from "./session-registry.js";
 import type { PreparedTalkSessionTarget } from "./session-target.types.js";
-import { isTalkVoiceSessionReplacing } from "./voice-selection.js";
 
 const owners = new Map<string, GatewayControlOwner>();
 const pendingOwners = new Set<GatewayControlOwner>();
@@ -177,10 +176,10 @@ export function createTalkClientGatewayControlOwner(
     const getToolAuthorityOverlay = params.getToolAuthorityOverlay;
     return async () => {
       assertActive();
-      const result = await (params.controlAgentRun ?? controlRealtimeVoiceAgentRun)({
+      const result = await (params.controlAgentRun ?? controlTalkAgentRun)({
         sessionKey: params.sessionTarget.canonicalKey,
         runTarget,
-        getToolAuthorityOverlay: getToolAuthorityOverlay
+        getToolAuthorityOverlayAsync: getToolAuthorityOverlay
           ? () => getToolAuthorityOverlay(runTarget?.toolAuthoritySource)
           : undefined,
         text: parsed.text,
@@ -557,13 +556,7 @@ export function createTalkClientGatewayControlOwner(
       }
       ready = false;
       retainedExactSpeechTexts = [];
-      const preserveRuns =
-        options?.preserveRuns ??
-        isTalkVoiceSessionReplacing(
-          params.voiceSessionId,
-          params.connId,
-          params.sessionTarget.agentId,
-        );
+      const preserveRuns = options?.preserveRuns ?? true;
       acceptingProviderTranscripts = !options?.skipProvider && closeProvider !== undefined;
       // Disconnect and restart must still join retired transports while teardown drains.
       pendingOwners.add(owner);

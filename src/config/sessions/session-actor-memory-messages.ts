@@ -12,7 +12,11 @@ import type { SessionActorMemoryState } from "./session-actor-memory-state.js";
 import type { SessionActorPhaseBackend } from "./session-actor-phase.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import { SessionPendingInputCustodyError } from "./session-pending-input-custody-error.js";
-import { parseSessionPendingInputMessage } from "./session-pending-input-value.js";
+import {
+  parseSessionPendingInputMessage,
+  pendingInputWithStoredProjection,
+  resolvePendingInputRelocation,
+} from "./session-pending-input-value.js";
 import type {
   SessionPendingInputWorkerFacts,
   SessionPendingInputWorkerReceipt,
@@ -95,6 +99,11 @@ export function createSessionActorMemoryMessages(
       facts.sessionId === entry.sessionId;
     const usesCustody =
       isRecord(input.message) && input.message.role === "user" && (row !== undefined || owns);
+    if (input.custody?.relocation !== undefined && !usesCustody) {
+      throw new SessionPendingInputCustodyError(
+        "Pending input relocation does not match its admitted transcript entry",
+      );
+    }
     if (usesCustody && !owns) {
       throw new SessionPendingInputCustodyError(
         "Pending input cannot be appended outside its admitted turn",
@@ -146,19 +155,22 @@ export function createSessionActorMemoryMessages(
         return undefined;
       }
       const ids: string[] = [];
-      if (!promoted) {
+      if (!promoted || (facts.sources && relocatedId)) {
         for (const [index, source] of sources.entries()) {
           const current = accepted[index];
           if (current) {
             if (facts.sources) {
               state.pendingInputs.set(source.idempotencyKey, {
                 ...current,
-                consumed_event_id: facts.transcriptInputId,
+                consumed_event_id: relocatedId ?? facts.transcriptInputId,
+                origin_source_json: null,
               });
             } else {
               state.pendingInputs.delete(source.idempotencyKey);
             }
-            ids.push(source.inputId);
+            if (!promoted) {
+              ids.push(source.inputId);
+            }
           }
         }
         state.hot.pendingInputs = [...state.pendingInputs.values()].map(
@@ -177,7 +189,12 @@ export function createSessionActorMemoryMessages(
     if (replay && typeof replay.id === "string") {
       if (
         ((!input.preparedMessage || usesCustody) &&
-          !messagesMatchForIdempotentReplay(replay.message, acceptedMessage ?? input.message)) ||
+          !messagesMatchForIdempotentReplay(
+            replay.message,
+            acceptedMessage
+              ? pendingInputWithStoredProjection(acceptedMessage, replay.message)
+              : input.message,
+          )) ||
         (usesCustody && (relocating ? input.eventId : facts?.transcriptInputId) !== replay.id)
       ) {
         throw new Error(
@@ -206,11 +223,18 @@ export function createSessionActorMemoryMessages(
         "Pending input custody ended before transcript promotion",
       );
     }
-    const approvedMessage = usesCustody
-      ? acceptedMessage
-      : input.preparedMessage
-        ? input.preparedMessage.message
-        : input.message;
+    let approvedMessage =
+      acceptedMessage ?? (input.preparedMessage ? input.preparedMessage.message : input.message);
+    if (relocating && acceptedMessage) {
+      const source = state.events.find(
+        ({ event }) => isRecord(event) && event.id === facts?.transcriptInputId,
+      );
+      approvedMessage = resolvePendingInputRelocation(
+        acceptedMessage,
+        isRecord(source?.event) ? source.event.message : undefined,
+        input.message,
+      );
+    }
     if (approvedMessage === undefined) {
       return { result: undefined };
     }
@@ -226,9 +250,11 @@ export function createSessionActorMemoryMessages(
       input.fresh?.();
     }
     const messageJson =
-      usesCustody && facts
+      usesCustody && facts && !relocating
         ? facts.messageJson
-        : (input.messageJson ?? JSON.stringify(approvedMessage));
+        : relocating
+          ? JSON.stringify(approvedMessage)
+          : (input.messageJson ?? JSON.stringify(approvedMessage));
     if (!state.events.length) {
       writeEvent(createSessionTranscriptHeader({ sessionId: entry.sessionId, cwd: input.cwd }));
     }

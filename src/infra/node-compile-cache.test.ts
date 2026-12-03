@@ -100,6 +100,29 @@ it("does not activate native bytecode caching when disabled", async () => {
   await expect(fs.stat(cache)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+it("still scopes an inherited Gateway cache without a real launcher channel", async () => {
+  const root = await fileTree();
+  const { stdout } = await evalModule(
+    `
+    import { resolveOpenClawCompileCacheRespawnEnv } from ${JSON.stringify(helperUrl.href)};
+    const env = resolveOpenClawCompileCacheRespawnEnv({
+      directory: ${JSON.stringify(path.join(root, "candidate-cache"))},
+      foregroundGateway: true,
+    });
+    process.stdout.write(JSON.stringify(env));
+  `,
+    {
+      NODE_COMPILE_CACHE: path.join(root, "inherited-cache"),
+      OPENCLAW_LAUNCHER_IPC: "1",
+    },
+  );
+  expect(JSON.parse(stdout)).toMatchObject({
+    NODE_DISABLE_COMPILE_CACHE: "1",
+    OPENCLAW_PACKAGED_COMPILE_CACHE_RESPAWNED: "gateway",
+    NODE_COMPILE_CACHE: path.join(root, "candidate-cache"),
+  });
+});
+
 async function maintainCompileCache(directory: string) {
   await run(process.execPath, [modulePath, "--maintain", directory], { env: {} });
 }
@@ -203,13 +226,21 @@ it("leaves failed pruning eligible for the next invocation", async () => {
 });
 
 it("makes bounded progress through tiny entries without claiming an incomplete pass", async () => {
-  const { cache, directory } = await cacheFixture();
+  const { root, cache, directory } = await cacheFixture();
+  const inventory = path.join(root, "inventory.json");
+  await fs.writeFile(
+    inventory,
+    JSON.stringify(Array.from({ length: 20_000 }, (_, i) => "bytecode-" + i)),
+  );
   await fs.utimes(cache, new Date(0), new Date(0));
-  const { stdout } = await evalModule(`
+  const results = [];
+  for (let pass = 0; pass < 2; pass++) {
+    const { stdout } = await evalModule(`
     import fs from "node:fs/promises";
     import path from "node:path";
     const cache = ${JSON.stringify(cache)};
-    const files = new Set(Array.from({ length: 20_000 }, (_, i) => "bytecode-" + i));
+    const inventory = ${JSON.stringify(inventory)};
+    const files = new Set(JSON.parse(await fs.readFile(inventory, "utf8")));
     const lstat = fs.lstat;
     fs.lstat = async target => files.has(path.basename(target))
       ? { size: 1, mtimeMs: Date.now() } : lstat(target);
@@ -223,19 +254,17 @@ it("makes bounded progress through tiny entries without claiming an incomplete p
     fs.unlink = async target => { files.delete(path.basename(target)); };
     const rmdir = fs.rmdir;
     let finished;
+    const completion = new Promise(resolve => { finished = resolve; });
     fs.rmdir = async target => { await rmdir(target); finished(); };
     process.argv = [process.execPath, ${JSON.stringify(modulePath)}, "--maintain", ${JSON.stringify(directory)}];
-    const results = [];
-    for (let pass = 0; pass < 2; pass++) {
-      visited = 0;
-      const completion = new Promise(resolve => { finished = resolve; });
-      await import(${JSON.stringify(helperUrl.href)} + "?pass=" + pass);
-      await completion;
-      results.push({ visited, remaining: files.size, mtimeMs: (await fs.stat(cache)).mtimeMs });
-    }
-    process.stdout.write(JSON.stringify(results));
+    await import(${JSON.stringify(helperUrl.href)});
+    await completion;
+    await fs.writeFile(inventory, JSON.stringify([...files]));
+    process.stdout.write(JSON.stringify({ visited, remaining: files.size, mtimeMs: (await fs.stat(cache)).mtimeMs }));
   `);
-  const [partial, completed] = JSON.parse(stdout);
+    results.push(JSON.parse(stdout));
+  }
+  const [partial, completed] = results;
   expect(partial.visited).toBeLessThanOrEqual(16_385);
   expect(partial.remaining).toBeLessThan(20_000);
   expect(partial.remaining).toBeGreaterThan(4096);
