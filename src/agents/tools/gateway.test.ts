@@ -160,6 +160,27 @@ describe("gateway tool defaults", () => {
     expect(resolveGatewayOptions({ gatewayUrl: "wss://gateway.example" }).token).toBeUndefined();
   });
 
+  it("routes a gatewayUrl naming the configured remote through the configured connection", async () => {
+    vi.stubEnv("OPENCLAW_GATEWAY_URL", "wss://env.example");
+    mocks.config = {
+      gateway: {
+        mode: "remote",
+        remote: {
+          url: "wss://gateway.example",
+          token: "remote-token",
+          tlsFingerprint: "AB".repeat(32),
+        },
+      },
+    };
+    await callGatewayTool("health", { gatewayUrl: "wss://gateway.example" }, {});
+    // No URL or borrowed token: callGateway resolves gateway.remote.url with its auth and pin.
+    expect(capturedGatewayCall()).toMatchObject({
+      url: undefined,
+      token: undefined,
+      ignoreEnvUrlOverride: true,
+    });
+  });
+
   it("replays approvals with the persisted device", async () => {
     mocks.deviceIdentityError = new Error("must not create identity during replay");
     await invokeSystemRun(
