@@ -14,13 +14,13 @@ const now = 1_800_000_000_000;
 const session = (
   id: string,
   updatedAt: number | null,
-  fields: Partial<GatewaySessionRow> = {},
+  fields: Partial<GatewaySessionRow>,
 ): GatewaySessionRow => ({ key: `agent:main:${id}`, kind: "direct", updatedAt, ...fields });
 const pinned = (
   id: string,
   updatedAt: number,
   pinnedAt: number,
-  fields: Partial<GatewaySessionRow> = {},
+  fields: Partial<GatewaySessionRow>,
 ) => session(id, updatedAt, { pinned: true, pinnedAt, ...fields });
 const rootOnly = { excludeSubagents: true, excludeCron: true, excludeSystem: true };
 function expectAbsent(value: unknown, fields: string) {

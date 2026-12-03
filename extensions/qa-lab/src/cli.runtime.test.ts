@@ -347,6 +347,10 @@ describe("qa cli", () => {
     priorExitCode = process.exitCode;
     process.exitCode = 0;
     suiteArtifactsDir = await tempDirs.makeTempDir("qa-suite-runtime-");
+    vi.stubEnv(
+      "OPENCLAW_QA_LIVE_PROVIDER_CONFIG_PATH",
+      path.join(suiteArtifactsDir, "provider-config.json"),
+    );
     suiteEvidencePath = path.join(suiteArtifactsDir, "qa-evidence.json");
     suiteReportPath = path.join(suiteArtifactsDir, "qa-suite-report.md");
     suiteSummaryPath = path.join(suiteArtifactsDir, "qa-suite-summary.json");
@@ -682,6 +686,14 @@ describe("qa cli", () => {
   );
 
   it.each([
+    [
+      {
+        tokenEfficiency: true,
+        providerMode: "live-frontier",
+        alternateModel: "anthropic/claude-sonnet-4-6",
+      },
+      /cannot compare anthropic\/claude-sonnet-4-6 across OpenClaw and Codex/,
+    ],
     [{ runtimePair: "openclaw,openclaw" }, /different runtimes/i],
     [{ runtimePair: "openclaw,,codex" }, /exactly two runtimes/i],
     [
@@ -878,9 +890,123 @@ describe("qa cli", () => {
     },
   );
 
-  it("keeps runtime-pair lane selection on flow scenarios and reports exclusions", async () => {
+  it.each([
+    ["openai", { headers: { "X-QA": "fixture" } }],
+    ["openai", { api: "openai-chatgpt-responses" }],
+    ["custom", { auth: "native-command" }],
+  ] as const)("rejects a route that cannot serve both runtimes (%s)", async (provider, route) => {
+    const model = `${provider}/qa-model`;
+    await writeJson(path.join(suiteArtifactsDir, "provider-config.json"), {
+      models: {
+        providers: {
+          [provider]: {
+            baseUrl: "https://api.openai.com/v1",
+            models: [{ id: "qa-model" }],
+            ...route,
+          },
+        },
+      },
+    });
+    await expect(
+      runSuite({
+        tokenEfficiency: true,
+        providerMode: "live-frontier",
+        primaryModel: model,
+        scenarioIds: ["channel-chat-baseline"],
+      }),
+    ).rejects.toThrow(`cannot compare ${model}`);
+    expect(runQaSuite).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "openai/gpt-5.4-mini@openai:qa",
+      { api: "openai-responses" },
+      { headers: { "X-QA": "fixture" } },
+    ],
+    ["openai/gpt-5.4-mini", { api: "openai-completions", auth: "api-key" }, {}],
+  ] as const)(
+    "binds benchmark route facts to the model and explicit credential (%s)",
+    async (model, provider, row) => {
+      await writeJson(path.join(suiteArtifactsDir, "provider-config.json"), {
+        models: {
+          providers: {
+            openai: {
+              ...provider,
+              baseUrl: "https://api.openai.com/v1",
+              models: [{ id: "gpt-5.4-mini", ...row }],
+            },
+          },
+        },
+      });
+      await expect(
+        runSuite({
+          tokenEfficiency: true,
+          providerMode: "live-frontier",
+          primaryModel: model,
+          alternateModel: model,
+          scenarioIds: ["channel-chat-baseline"],
+        }),
+      ).rejects.toThrow(`cannot compare ${model}`);
+      expect(runQaSuite).not.toHaveBeenCalled();
+    },
+  );
+
+  it("checks an environment-only OpenAI endpoint before the benchmark", async () => {
+    vi.stubEnv("OPENAI_BASE_URL", "https://example.test/v1");
+    await expect(
+      runSuite({
+        tokenEfficiency: true,
+        providerMode: "live-frontier",
+        primaryModel: "openai/gpt-5.5",
+        scenarioIds: ["channel-chat-baseline"],
+      }),
+    ).rejects.toThrow("cannot compare openai/gpt-5.5");
+    expect(runQaSuite).not.toHaveBeenCalled();
+  });
+
+  it("checks the provider route for each configured runtime", async () => {
+    const model = "openai/gpt-5.4-mini";
+    await writeJson(path.join(suiteArtifactsDir, "provider-config.json"), {
+      models: {
+        providers: {
+          openai: {
+            api: "openai-completions",
+            baseUrl: "https://api.openai.com/v1",
+            models: [{ id: "gpt-5.4-mini" }],
+          },
+        },
+      },
+    });
     await runSuite({
-      runtimePair: "openclaw,codex",
+      tokenEfficiency: true,
+      providerMode: "live-frontier",
+      primaryModel: model,
+      alternateModel: model,
+      scenarioIds: ["channel-chat-baseline"],
+    });
+    expectFields(mockFirstObjectArg(runQaSuite), {
+      primaryModel: model,
+      runtimeSelection: "configured",
+    });
+  });
+
+  it("keeps a scenario's default mock provider for an efficiency run", async () => {
+    await runSuite({
+      tokenEfficiency: true,
+      primaryModel: "mock-openai/gpt-5.6-luna",
+      scenarioIds: ["agent-progress-evidence"],
+    });
+    expectFields(mockFirstObjectArg(runQaSuite), {
+      providerMode: "mock-openai",
+      runtimeSelection: "configured",
+    });
+  });
+
+  it("keeps benchmark lane selection on paired flow scenarios and reports exclusions", async () => {
+    await runSuite({
+      runtimePair: " ",
+      tokenEfficiency: true,
       runtimePairLane: ["core"],
       parityPack: "agentic",
     });
@@ -894,6 +1020,7 @@ describe("qa cli", () => {
     expect(scenarioIds).not.toContain("hosted-video-generation-providers-live");
     expectFields(mockFirstObjectArg(runQaSuite), {
       runtimePair: ["openclaw", "codex"],
+      runtimeSelection: "configured",
     });
     expectWriteContains(
       stderrWrite,
@@ -984,11 +1111,15 @@ describe("qa cli", () => {
     summary.run.providerMode = "live-frontier";
     const cells = summary.scenarios[0].runtimeParity.cells;
     Object.assign(cells.openclaw, {
+      runtimeSelection: "configured",
+      usageRuntimes: ["openclaw"],
       toolCalls: [{ tool: "fs.read", argsHash: "a", resultHash: "r" }],
       usage: { inputTokens: 72_000, outputTokens: 381, totalTokens: 72_381 },
       wallClockMs: 10,
     });
     Object.assign(cells.codex, {
+      runtimeSelection: "configured",
+      usageRuntimes: ["codex"],
       toolCalls: Array.from({ length: 40 }, (_, index) => ({
         tool: "fs.read",
         argsHash: `a-${index}`,
@@ -1283,4 +1414,3 @@ describe("qa cli", () => {
     );
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

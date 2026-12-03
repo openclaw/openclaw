@@ -346,7 +346,9 @@ export function prepareHostChannelContextAdmissionEvidence(params: {
         : [params.ingress as ResolvedChannelMessageIngress];
   const seen = new Set<object>();
   const validBindings: ChannelIngressResolutionBinding[] = [];
-  let valid = results.length > 0 && results.length <= CHANNEL_ADMISSION_EVIDENCE_MAX_CONTRIBUTIONS;
+  // Batch size never decides the handoff: it carries the requester's authority. Evidence is
+  // bounded separately by combineChannelAdmissionEvidence.
+  let valid = results.length > 0;
   for (const [index, result] of results.entries()) {
     const binding = HostIngressResolution.read(result);
     const firstUse = binding !== undefined && !binding.handoff.consumed && !seen.has(result);

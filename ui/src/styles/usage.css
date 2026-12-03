@@ -839,11 +839,6 @@
   font-size: 12px;
 }
 
-.usage-empty-block--compact {
-  padding: 10px;
-  border-style: solid;
-}
-
 .usage-summary-grid,
 .session-summary-grid,
 .usage-insights-grid,
@@ -921,8 +916,7 @@
 
 .usage-summary-sub,
 .session-summary-meta,
-.usage-list-sub,
-.usage-section-meta {
+.usage-list-sub {
   font-size: 12px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
@@ -1162,8 +1156,8 @@
 }
 
 .context-breakdown-item {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 12px;
   align-items: baseline;
   padding: 8px 0;
@@ -1221,7 +1215,6 @@
 }
 
 .context-breakdown-item .mono {
-  max-width: 80%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2075,8 +2068,7 @@
     width: 16px;
     height: 16px;
     background: var(--text-tertiary);
-    mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='m6 9 6 6 6-6'/></svg>")
-      center / contain no-repeat;
+    mask: var(--select-chevron-mask);
   }
 
   .usage-filter-sheet__facets .usage-filter-trigger[aria-expanded="true"] .settings-count {

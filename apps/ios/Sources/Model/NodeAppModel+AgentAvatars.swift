@@ -197,6 +197,7 @@ extension NodeAppModel {
             }
         }
         guard !Task.isCancelled, request == self.agentAvatarRequest else { return }
+        self.refreshShareRecentAgentLook()
         if request.isConnected, route != nil, !request.entries.isEmpty, let store = self.makeChatOfflineStore(),
            GatewayStableIdentifier.matches(store.gatewayID, gatewayID)
         {
@@ -228,6 +229,7 @@ extension NodeAppModel {
                 ownerID: request.ownerID, agents: identities, images: images)
             await store.storeAgentIdentities(identities)
         }
+        self.updateShareRelayRouteIfConfigured()
         self.chatPresentation.sync(appModel: self)
     }
 }

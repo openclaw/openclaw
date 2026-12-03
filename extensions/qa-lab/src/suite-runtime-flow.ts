@@ -81,6 +81,7 @@ const qaSuiteScenarioIdentityDeps = {
   readQaSessionTranscriptEvents: suiteRuntimeAgentSession.readQaSessionTranscriptEvents,
   readRawQaSessionStore: suiteRuntimeAgentSession.readRawQaSessionStore,
   readSessionToolActivity: suiteRuntimeAgentSession.readSessionToolActivity,
+  waitForRestartCheckpoint: suiteRuntimeAgentSession.waitForRestartCheckpoint,
   readSessionTranscriptSummary: suiteRuntimeAgentSession.readSessionTranscriptSummary,
   readSkillStatus: suiteRuntimeAgentSession.readSkillStatus,
   readSubagentHandoffReply: suiteRuntimeAgentSession.readSubagentHandoffReply,

@@ -54,7 +54,7 @@ const enMemoryImport = {
     backfill: {
       title: "From past sessions",
       subtitle:
-        "Stage trusted memories from earlier agent sessions. Dreaming promotes the useful ones into long-term memory.",
+        "Import messages into short-term memory. Dreaming can keep useful details in long-term memory.",
       dateRange: "Session date range",
       dateRangeHint: "Leave both dates blank to scan the full available range.",
       from: "From",
@@ -69,12 +69,14 @@ const enMemoryImport = {
       previewTruncated:
         "This preview shows the first bounded batch. Apply continues through the remaining candidates.",
       candidateCount: "Candidates: {count}",
+      legacyMatches:
+        "Some earlier messages couldn’t be matched to a past import, so they were left out to avoid duplicates.",
       noCandidates: "No new trusted session candidates were found.",
-      progress: "Processed {days} days · {staged} staged",
+      progress: "Processed {days} days · {staged} added to short-term memory",
       processedCandidates: "{count} session candidates processed",
       processedDayCountOne: "{count} day processed",
       processedDayCount: "{count} days processed",
-      complete: "{count} staged; promotion happens via dreaming",
+      complete: "Added to short-term memory: {count}",
       rollbackConfirmTitle: "Rollback session backfill?",
       rollbackConfirmDescription:
         "Remove diary entries and staged memories created by session backfill for this agent.",

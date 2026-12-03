@@ -1,4 +1,4 @@
-// Real-Gateway proof for #144265: a parent spawns a visible child in one
+// Real-Gateway proof: a parent spawns a visible child in one
 // direct-message turn and sends it a waited message in the next turn.
 import type { ServerResponse } from "node:http";
 import path from "node:path";

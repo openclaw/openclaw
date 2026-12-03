@@ -14,7 +14,9 @@ import {
   resolveSlackReasoningTaskIndex,
   EMPTY_SLACK_NATIVE_STREAM_SNAPSHOT,
   type SlackNativeStreamSnapshot,
+  type SlackProgressFinalStatus,
   type SlackProgressSessionLink,
+  type SlackSummaryActivity,
 } from "../../progress-blocks.js";
 import {
   SLACK_REASONING_CONTINUED_TITLE,
@@ -87,6 +89,8 @@ export function createSlackNativeProgressStream(params: {
   maxLineChars: number;
   /** Quiet card: one summary row instead of a task per tool call. */
   summaryRow: boolean;
+  /** What the quiet card's summary row shows while the turn runs. */
+  resolveSummaryActivity: () => SlackSummaryActivity;
   getSnapshot: () => ChannelProgressDraftCompositorSnapshot;
   resolveTitle: (
     snapshot: ChannelProgressDraftCompositorSnapshot,
@@ -171,7 +175,7 @@ export function createSlackNativeProgressStream(params: {
   const buildCurrentMessageChunks = (build: {
     draft: ChannelProgressDraftCompositorSnapshot;
     completed?: boolean;
-    finalInProgressStatus?: "complete" | "error";
+    finalInProgressStatus?: SlackProgressFinalStatus;
   }): AnyChunk[] | undefined => {
     const { draft } = build;
     const chunks = buildSlackProgressStreamChunks({
@@ -180,6 +184,9 @@ export function createSlackNativeProgressStream(params: {
       plan: draft.plan,
       maxLineChars: params.maxLineChars,
       summaryRow: params.summaryRow,
+      ...(params.summaryRow && !build.completed && !build.finalInProgressStatus
+        ? { summaryActivity: params.resolveSummaryActivity() }
+        : {}),
       ...(build.finalInProgressStatus
         ? {
             finalInProgressStatus: build.finalInProgressStatus,
@@ -239,7 +246,7 @@ export function createSlackNativeProgressStream(params: {
         })
       : 0);
 
-  const buildCompletionChunks = (finalInProgressStatus: "complete" | "error") => {
+  const buildCompletionChunks = (finalInProgressStatus: SlackProgressFinalStatus) => {
     const draft = params.getSnapshot();
     const lines = resolveCurrentMessageLines(draft);
     const narrationUpdate = resolveNarrationUpdate(resolveNativeProgressNarration(draft));
@@ -444,6 +451,16 @@ export function createSlackNativeProgressStream(params: {
       const reconciled = reconcileSlackNativeTaskChunks({ previous, chunks: full });
       const chunks = reconciled.chunks;
       const pending = params.rollover ? params.pendingRows() : 0;
+      if (params.rollover && hadSession && delivery.streamLedger.expiring) {
+        // Slack closes a stream about ten minutes after it started, however
+        // recently it was appended to: finish this message with the rows it
+        // holds and continue on a fresh one, even when nothing else changed.
+        if (!(await rollMessage({ previous, full, reason: "age" })).rolled) {
+          return { sent, settled: false };
+        }
+        sent = true;
+        continue;
+      }
       if (!chunks?.length && !text) {
         // Roll for plan steps the chain owes a message, and for queued cards
         // when this send could release them; otherwise leave the cards to the
@@ -478,15 +495,6 @@ export function createSlackNativeProgressStream(params: {
         if (countOwedRows() === 0 && !opened.deferred) {
           return { sent: true, settled: true };
         }
-        continue;
-      }
-      if (params.rollover && delivery.streamLedger.expiring) {
-        // Slack closes a stream about ten minutes after it started: finish
-        // this message with the rows it holds and continue on a fresh one.
-        if (!(await rollMessage({ previous, full, reason: "age" })).rolled) {
-          return { sent, settled: false };
-        }
-        sent = true;
         continue;
       }
       const update: SlackNativeStreamUpdate = {
@@ -556,6 +564,22 @@ export function createSlackNativeProgressStream(params: {
             discardSlackStreamPendingText(delivery.streamSession);
           }
           if (!(await rollMessage({ previous, full, reason: "msg_too_long" })).rolled) {
+            return { sent, settled: false };
+          }
+          continue;
+        }
+        const lost = delivery.streamSession;
+        if (params.rollover && hadSession && lost?.stopped && !lost.stoppedBySlack) {
+          // Slack ended the stream under us (it expired, or the response was
+          // lost): the message cannot take anything more, so no stop is sent.
+          // Continue on a new message below with what this one did not get.
+          runtime.log?.(
+            warn(
+              `slack-stream: native progress stream ended mid-turn (${formatSlackError(err)}); continuing in a new message`,
+            ),
+          );
+          discardSlackStreamPendingText(lost);
+          if (!(await rollMessage({ previous, full, reason: "stream lost" })).rolled) {
             return { sent, settled: false };
           }
           continue;
