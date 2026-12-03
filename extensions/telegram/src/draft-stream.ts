@@ -23,11 +23,15 @@ import {
 import { escapeTelegramHtml, telegramHtmlToPlainTextFallback } from "./format.js";
 import {
   TelegramRequestNotStartedError,
+  isRecoverableTelegramNetworkError,
   isRetryableTelegramApiError,
   isSafeToRetrySendError,
   isTelegramClientRejection,
+  isTelegramMessageAlreadyDeletedError,
+  isTelegramMessageDeleteNoopError,
   isTelegramMessageNotModifiedError,
   isTelegramRateLimitError,
+  isTelegramServerError,
 } from "./network-errors.js";
 import { TELEGRAM_TEXT_CHUNK_LIMIT } from "./outbound-adapter.js";
 import { normalizeTelegramReplyToMessageId } from "./outbound-params.js";
@@ -50,6 +54,11 @@ const MAX_CONSECUTIVE_PREVIEW_FAILURES = 3;
 // the first verbose commentary). The delete is scheduled DETACHED so the turn is
 // never stalled waiting on the dwell.
 const MIN_PREVIEW_DWELL_MS = 4_000;
+// Retry a failed detached delete once after a short backoff so a transient
+// transport/server hiccup or unconfirmed `false` response after final answer
+// delivery does not strand the progress draft when no later clear() runs.
+const DETACHED_DELETE_MAX_RETRIES = 1;
+const DETACHED_DELETE_RETRY_DELAY_MS = 1_000;
 
 export type TelegramDraftStream = ReturnType<typeof createTelegramDraftStream>;
 
@@ -159,6 +168,7 @@ export function createTelegramDraftStream(params: {
   // Repositioned previews stay visible until a replacement message is accepted;
   // deleting them on a timer alone can leave the chat with no reply at all.
   let supersededPreviews: Array<{ messageId: number; visibleSinceMs?: number }> = [];
+  const pendingDetachedDeletes = new Set<number>();
   // Unfinished previews are superseded by the next update: under flood pressure the
   // account limiter skips them so final replies keep Telegram's budget. Only the
   // Bot API calls are marked; cleanup and observation keep normal priority.
@@ -631,33 +641,81 @@ export function createTelegramDraftStream(params: {
     visibleSince: number | undefined,
     minDelayMs = 0,
   ) => {
-    const runDelete = async () => {
+    if (pendingDetachedDeletes.has(messageId)) {
+      return;
+    }
+    pendingDetachedDeletes.add(messageId);
+    const warnCleanup = (message: string) => {
+      try {
+        params.warn?.(message);
+      } catch {
+        // Diagnostics must not turn detached cleanup into an unhandled rejection.
+      }
+    };
+    const releaseReplyTarget = () => {
+      if (replyTargetState.kind === "retained" && replyTargetState.messageId === messageId) {
+        replyTargetState = { kind: "available" };
+      }
+    };
+    const scheduleAttempt = (delayMs: number, attempt: number) => {
+      if (delayMs <= 0) {
+        void runDelete(attempt);
+        return;
+      }
+      const timer = setTimeout(() => {
+        void runDelete(attempt);
+      }, delayMs);
+      timer.unref?.();
+    };
+    const runDelete = async (attempt: number) => {
+      let retrying = false;
       try {
         const deleted = await params.api.deleteMessage(chatId, messageId);
-        if (!deleted) {
-          params.warn?.(
-            `telegram stream preview cleanup was not confirmed (chat=${chatId}, message=${messageId})`,
-          );
+        if (deleted) {
+          releaseReplyTarget();
           return;
         }
-        if (replyTargetState.kind === "retained" && replyTargetState.messageId === messageId) {
-          replyTargetState = { kind: "available" };
+        if (attempt < DETACHED_DELETE_MAX_RETRIES) {
+          retrying = true;
+          warnCleanup(
+            `telegram stream preview cleanup was not confirmed (retrying) (chat=${chatId}, message=${messageId})`,
+          );
+          scheduleAttempt(DETACHED_DELETE_RETRY_DELAY_MS, attempt + 1);
+          return;
         }
+        warnCleanup(
+          `telegram stream preview cleanup was not confirmed (chat=${chatId}, message=${messageId})`,
+        );
       } catch (err) {
-        params.warn?.(`telegram stream preview cleanup failed: ${formatErrorMessage(err)}`);
+        if (isTelegramMessageAlreadyDeletedError(err)) {
+          releaseReplyTarget();
+          return;
+        }
+        // Account throttling already owns 429 flood waits for non-replaceable calls;
+        // retry only transient network/5xx failures and skip permanent delete errors.
+        const retryable =
+          !isTelegramMessageDeleteNoopError(err) &&
+          (isRecoverableTelegramNetworkError(err) || isTelegramServerError(err));
+        if (retryable && attempt < DETACHED_DELETE_MAX_RETRIES) {
+          retrying = true;
+          warnCleanup(
+            `telegram stream preview cleanup failed (retrying): ${formatErrorMessage(err)}`,
+          );
+          scheduleAttempt(DETACHED_DELETE_RETRY_DELAY_MS, attempt + 1);
+          return;
+        }
+        warnCleanup(`telegram stream preview cleanup failed: ${formatErrorMessage(err)}`);
+      } finally {
+        if (!retrying) {
+          pendingDetachedDeletes.delete(messageId);
+        }
       }
     };
     const elapsedMs =
       typeof visibleSince === "number" ? Date.now() - visibleSince : MIN_PREVIEW_DWELL_MS;
     const remainingDwellMs = Math.max(0, MIN_PREVIEW_DWELL_MS - elapsedMs);
     const delayMs = Math.max(remainingDwellMs, minDelayMs);
-    if (delayMs <= 0) {
-      void runDelete();
-    } else {
-      setTimeout(() => {
-        void runDelete();
-      }, delayMs);
-    }
+    scheduleAttempt(delayMs, 0);
   };
 
   const retireSupersededPreviews = () => {

@@ -119,6 +119,8 @@ export function createTelegramDispatchHttpFixture() {
   type Rejection =
     | { error_code: number; description: string; parameters?: { retry_after?: number } }
     | "no-message-id"
+    | "drop-connection"
+    | "result-false"
     | undefined;
   let respondToCall: ((call: RecordedBotApiCall) => Rejection | Promise<Rejection>) | undefined;
   let rejectNextQuote = false;
@@ -171,6 +173,12 @@ export function createTelegramDispatchHttpFixture() {
         if (rejection) {
           if (rejection === "no-message-id") {
             respondJson(response);
+          } else if (rejection === "result-false") {
+            respondJson(response, false);
+          } else if (rejection === "drop-connection") {
+            completedCalls.add(call);
+            botApiCalls.dispatchEvent(new Event("call"));
+            response.destroy();
           } else {
             rejectJson(response, rejection);
           }

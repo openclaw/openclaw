@@ -932,3 +932,224 @@ describe("Telegram preview send authority", () => {
     expect(api.editMessageText).toHaveBeenCalledOnce();
   });
 });
+
+describe("Telegram detached preview cleanup retry", () => {
+  it.each([
+    {
+      label: "transient network error",
+      failOnce: (api: ReturnType<typeof createMockDraftApi>) =>
+        api.deleteMessage.mockRejectedValueOnce(
+          Object.assign(new Error("Network request for 'deleteMessage' failed!"), {
+            code: "ECONNRESET",
+          }),
+        ),
+    },
+    {
+      label: "HTTP 500 server error",
+      failOnce: (api: ReturnType<typeof createMockDraftApi>) =>
+        api.deleteMessage.mockRejectedValueOnce(
+          Object.assign(new Error("500: Internal Server Error"), { error_code: 500 }),
+        ),
+    },
+    {
+      label: "false deleteMessage result",
+      failOnce: (api: ReturnType<typeof createMockDraftApi>) =>
+        api.deleteMessage.mockResolvedValueOnce(false),
+    },
+  ])(
+    "autonomously retries detached cleanup after one $label without another clear",
+    async ({ failOnce }) => {
+      await withFakeTimers(async () => {
+        vi.setSystemTime(0);
+        const api = createMockDraftApi();
+        failOnce(api);
+        const warn = vi.fn();
+        const stream = createDraftStream(api, {
+          replyToMessageId: 411,
+          replyToMode: "first",
+          warn,
+        });
+
+        await updateAndFlush(stream, "Progress card");
+        expect(stream.hasConsumedReplyTarget()).toBe(true);
+
+        // clear() stays detached and does not wait for the dwell or retry backoff.
+        await stream.clear();
+        expect(api.deleteMessage).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(4_000);
+        expect(api.deleteMessage).toHaveBeenCalledTimes(1);
+        expect(api.deleteMessage).toHaveBeenLastCalledWith(123, 17);
+        expect(stream.hasConsumedReplyTarget()).toBe(true);
+
+        // No second clear(): the detached cleanup owner retries on its own after backoff.
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(api.deleteMessage).toHaveBeenCalledTimes(2);
+        expect(api.deleteMessage).toHaveBeenNthCalledWith(2, 123, 17);
+        expect(stream.hasConsumedReplyTarget()).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(api.deleteMessage).toHaveBeenCalledTimes(2);
+      });
+    },
+  );
+
+  it.each([
+    {
+      label: "message to delete not found",
+      error: Object.assign(new Error("400: Bad Request: message to delete not found"), {
+        error_code: 400,
+      }),
+      releasesReplyTarget: true,
+      warns: false,
+    },
+    {
+      label: "message can't be deleted",
+      error: Object.assign(new Error("400: Bad Request: message can't be deleted"), {
+        error_code: 400,
+      }),
+      releasesReplyTarget: false,
+      warns: true,
+    },
+    {
+      label: "MESSAGE_DELETE_FORBIDDEN",
+      error: Object.assign(new Error("403: Forbidden: MESSAGE_DELETE_FORBIDDEN"), {
+        error_code: 403,
+      }),
+      releasesReplyTarget: false,
+      warns: true,
+    },
+  ])(
+    "does not retry permanent $label delete errors",
+    async ({ error, releasesReplyTarget, warns }) => {
+      await withFakeTimers(async () => {
+        vi.setSystemTime(0);
+        const api = createMockDraftApi();
+        api.deleteMessage.mockRejectedValue(error);
+        const warn = vi.fn();
+        const stream = createDraftStream(api, {
+          replyToMessageId: 411,
+          replyToMode: "first",
+          warn,
+        });
+
+        await updateAndFlush(stream, "Progress card");
+        await stream.clear();
+        await vi.advanceTimersByTimeAsync(4_000);
+        await vi.advanceTimersByTimeAsync(10_000);
+
+        expect(api.deleteMessage).toHaveBeenCalledTimes(1);
+        expect(stream.hasConsumedReplyTarget()).toBe(!releasesReplyTarget);
+        if (warns) {
+          expect(warn).toHaveBeenCalledWith(expect.stringContaining("cleanup failed"));
+        } else {
+          expect(warn).not.toHaveBeenCalled();
+        }
+      });
+    },
+  );
+
+  it.each([
+    {
+      label: "persistent transient errors",
+      setup: (api: ReturnType<typeof createMockDraftApi>) =>
+        api.deleteMessage.mockRejectedValue(
+          Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }),
+        ),
+      finalWarning: "telegram stream preview cleanup failed: read ECONNRESET",
+    },
+    {
+      label: "persistent false responses",
+      setup: (api: ReturnType<typeof createMockDraftApi>) =>
+        api.deleteMessage.mockResolvedValue(false),
+      finalWarning: "telegram stream preview cleanup was not confirmed (chat=123, message=17)",
+    },
+  ])("stops cleanly after the bounded retry on $label", async ({ setup, finalWarning }) => {
+    await withFakeTimers(async () => {
+      vi.setSystemTime(0);
+      const api = createMockDraftApi();
+      setup(api);
+      const warn = vi.fn();
+      const stream = createDraftStream(api, { warn });
+
+      await updateAndFlush(stream, "Progress card");
+      await stream.clear();
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(api.deleteMessage).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(api.deleteMessage).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(api.deleteMessage).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenLastCalledWith(finalWarning);
+    });
+  });
+
+  it("treats message-to-delete-not-found on retry as already deleted after a dropped first response", async () => {
+    await withFakeTimers(async () => {
+      vi.setSystemTime(0);
+      const api = createMockDraftApi();
+      api.deleteMessage
+        .mockRejectedValueOnce(
+          Object.assign(new Error("Network request for 'deleteMessage' failed!"), {
+            code: "ECONNRESET",
+          }),
+        )
+        .mockRejectedValueOnce(
+          Object.assign(new Error("400: Bad Request: message to delete not found"), {
+            error_code: 400,
+          }),
+        );
+      const warn = vi.fn();
+      const stream = createDraftStream(api, {
+        replyToMessageId: 411,
+        replyToMode: "first",
+        warn,
+      });
+
+      await updateAndFlush(stream, "Progress card");
+      await stream.clear();
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(api.deleteMessage).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(api.deleteMessage).toHaveBeenCalledTimes(2);
+      expect(stream.hasConsumedReplyTarget()).toBe(false);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("(retrying)"));
+    });
+  });
+
+  it("preserves a newer preview and avoids double-deleting when clear runs again during retry backoff", async () => {
+    await withFakeTimers(async () => {
+      vi.setSystemTime(0);
+      const api = createMockDraftApi();
+      api.sendMessage
+        .mockResolvedValueOnce({ message_id: 17 })
+        .mockResolvedValueOnce({ message_id: 42 });
+      api.deleteMessage
+        .mockRejectedValueOnce(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }))
+        .mockResolvedValueOnce(true);
+      const stream = createDraftStream(api, { warn: vi.fn() });
+
+      await updateAndFlush(stream, "Old progress");
+      await stream.clear();
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(api.deleteMessage).toHaveBeenCalledTimes(1);
+      expect(api.deleteMessage).toHaveBeenLastCalledWith(123, 17);
+
+      // A redundant clear while the retry is pending must not double-delete 17.
+      await stream.clear();
+      // A newer preview on the same stream must stay untouched by 17's retry.
+      stream.forceNewMessage();
+      await updateAndFlush(stream, "New progress");
+      expect(stream.messageId()).toBe(42);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(api.deleteMessage).toHaveBeenCalledTimes(2);
+      expect(api.deleteMessage).toHaveBeenNthCalledWith(2, 123, 17);
+      expect(stream.messageId()).toBe(42);
+    });
+  });
+});
