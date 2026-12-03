@@ -81,6 +81,10 @@ const log = createSubsystemLogger("agents/model-registry");
 function cloneRegistryModels(models: Model[]): Model[] {
   const targets = models.map((model) => model.compat);
   const sources = captureProfileDefaultSources(targets);
+  // Unmarked catalogs clone directly; only marked rows need bindings and a wrapper.
+  if (sources.length === 0) {
+    return structuredClone(models);
+  }
   const cloned = structuredClone({
     models,
     bindings: captureProfileDefaultBindings(targets, sources),
