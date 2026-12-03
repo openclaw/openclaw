@@ -302,11 +302,6 @@
       "activation": ["input_file.application_pdf", "plugins.entries.document-extract.enabled"],
       "risk": ["wasm", "parser", "untrusted-files"]
     },
-    "qrcode": {
-      "owner": "core:qr-setup",
-      "class": "default-runtime-initially",
-      "risk": ["terminal-rendering", "png-encoding"]
-    },
     "rastermill": {
       "owner": "core:media",
       "class": "core-runtime",
