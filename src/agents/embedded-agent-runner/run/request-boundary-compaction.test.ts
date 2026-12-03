@@ -137,8 +137,14 @@ const isSummaryRequest = (payload: Payload) =>
   textOf(payload.messages.at(-1)!).includes("context checkpoint summary");
 
 async function fixture(
-  options: { boundary?: boolean; history?: SessionManager; runtimeContext?: string } = {},
+  options: {
+    boundary?: boolean;
+    history?: SessionManager;
+    systemPrompt?: string;
+    runtimeContext?: string;
+  } = {},
 ) {
+  const systemPrompt = options.systemPrompt ?? "stable system";
   const sessionManager = options.history ?? SessionManager.inMemory();
   if (!options.history) {
     sessionManager.appendMessage({ role: "user", content: "remember copper", timestamp: 1 });
@@ -149,7 +155,7 @@ async function fixture(
   const { session } = await createTestSession({
     model,
     sessionManager,
-    systemPrompt: "stable system",
+    systemPrompt,
     settingsManager: SettingsManager.inMemory({
       compaction: { enabled: true, reserveTokens: 2_000, keepRecentTokens: 500 },
       retry: { enabled: false },
@@ -235,7 +241,7 @@ async function fixture(
       withTranscriptWrite,
       runtimeOnly: false,
       runtimeContextMessage: buildRuntimeContextCustomMessage(options.runtimeContext),
-      systemPrompt: "stable system",
+      systemPrompt,
       toolResultAggregateMaxChars: 80_000,
       toolResultMaxChars: 80_000,
       toolResultPromptProjectionState: createToolResultPromptProjectionState(),
@@ -299,6 +305,36 @@ describe("warm text compaction at the request boundary", () => {
     } finally {
       clearBoundaryMaintenance("fresh-knowledge");
     }
+  });
+
+  it("replays a text checkpoint without charging the system prompt twice", async () => {
+    const manager = SessionManager.inMemory();
+    const keptId = await manager.appendMessageAsync({
+      role: "user",
+      content: "recall the codeword",
+      timestamp: 1,
+    });
+    if (!keptId) {
+      throw new Error("Could not append the retained checkpoint message");
+    }
+    const checkpointId = await manager.appendCompactionAsync(
+      "Keep the codeword copper.",
+      keptId,
+      7_500,
+    );
+    // Reopen with a measured answer from after the checkpoint, not before it.
+    const systemPrompt = "Follow the instructions and use the saved context. ".repeat(240);
+    await manager.appendMessageAsync({
+      ...createAssistant(model, "copper", "stop", 3_500),
+      timestamp: Date.parse(manager.getEntry(checkpointId)!.timestamp) + 1,
+    });
+    const f = await fixture({ history: manager, systemPrompt });
+    await f.submit("recall it again");
+
+    expect(requests.map(isSummaryRequest)).toEqual([false]);
+    expect(JSON.stringify(requests[0]?.messages)).toContain("Keep the codeword copper.");
+    expect(completedCompactions(f.events)).toHaveLength(0);
+    expect(f.onPrecheck).not.toHaveBeenCalled();
   });
 
   it("sends the cached prefix unchanged plus one unmarked summarize item", async () => {

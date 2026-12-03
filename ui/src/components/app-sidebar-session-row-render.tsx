@@ -17,7 +17,11 @@ import { handleContextMenuEvent } from "../lib/keyboard-shortcuts.ts";
 import { shouldHandleNavigationClick } from "../lib/navigation-click.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { writeSessionDragData } from "../lib/sessions/drag.ts";
-import { canArchiveSessionRow, resolveUiConfiguredMainKey } from "../lib/sessions/session-key.ts";
+import {
+  canArchiveSessionRow,
+  canToggleSessionPin,
+  resolveUiConfiguredMainKey,
+} from "../lib/sessions/session-key.ts";
 import { renderHoverMarquee } from "../lib/solid/hover-marquee.tsx";
 import type {
   CatalogBackingSessionDisplay,
@@ -25,7 +29,7 @@ import type {
 } from "./app-sidebar-session-catalogs.ts";
 import { renderSidebarSessionIndicators } from "./app-sidebar-session-indicators.tsx";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
-import { visibleSessionChildren } from "./app-sidebar-session-types.ts";
+import { canWriteSidebarGroups, visibleSessionChildren } from "./app-sidebar-session-types.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import {
   resolveSidebarSessionSubtitle,
@@ -150,9 +154,11 @@ function renderRecentSessionRow(params: RecentSessionParams) {
       }
     });
   };
-  const pinLabel = createMemo(() => {
-    return t(personallyPinned() ? "sessionsView.unpinSession" : "sessionsView.pinSession");
-  });
+  const pinnedRowDrag = (event: DragEvent) => {
+    if (params.pinReorder) {
+      host().sessionOrganizer.sectionDrag(event, "pinned", undefined, false, session().key);
+    }
+  };
   const archiveLabel = createMemo(() => {
     const sessionValue = session();
     return t(sessionValue.archived ? "sessionsView.restoreSession" : "sessionsView.archiveSession");
@@ -168,14 +174,8 @@ function renderRecentSessionRow(params: RecentSessionParams) {
       ? (row.snapshot?.childCount ?? row.childSessionKeys.length)
       : 0;
   });
-  const groupWriteAccess = createMemo(() =>
-    host().readSessionMutationAccess({
-      method: "sessions.groups.put",
-      requiredScope: "operator.write",
-    }),
-  );
   // Personal pins and rail shortcuts do not mutate shared session groups.
-  const rowDraggable = createMemo(() => pinnable() || groupWriteAccess().allowed);
+  const rowDraggable = createMemo(() => pinnable() || canWriteSidebarGroups(host()));
   const marqueeLabelTemplate = () =>
     renderHoverMarquee(
       <>
@@ -258,21 +258,13 @@ function renderRecentSessionRow(params: RecentSessionParams) {
         }
       }}
       onDragEnd={() => host().sessionOrganizer.finishSessionDrag()}
-      onDragOver={(event: DragEvent) => {
-        if (params.pinReorder) {
-          host().sessionOrganizer.sectionDragOver(event, "pinned", undefined, session().key);
-        }
-      }}
+      onDragOver={pinnedRowDrag}
       onDragLeave={(event: DragEvent) => {
         if (params.pinReorder) {
           host().sessionOrganizer.handleSidebarZoneDragLeave(event);
         }
       }}
-      onDrop={(event: DragEvent) => {
-        if (params.pinReorder) {
-          host().sessionOrganizer.sectionDrop(event, "pinned", undefined, session().key);
-        }
-      }}
+      onDrop={pinnedRowDrag}
       onContextMenu={openMenuFromEvent}
       onKeyDown={openMenuFromEvent}
     >
@@ -389,9 +381,11 @@ function renderRecentSessionRow(params: RecentSessionParams) {
               ref={(element) => (controls.pin = element)}
               data-sidebar-session-pin="true"
               type="button"
-              aria-label={pinLabel()}
-              disabled={!pinnable()}
-              onClick={() => host().toggleSessionPin(actionSession())}
+              aria-label={t(
+                personallyPinned() ? "sessionsView.unpinSession" : "sessionsView.pinSession",
+              )}
+              disabled={!canToggleSessionPin(session())}
+              onClick={() => host().sessionOrganizer.setPersonalSessionPin(actionSession().key)}
             >
               <Icon name="pin" />
             </button>

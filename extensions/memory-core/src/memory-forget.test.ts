@@ -11,6 +11,7 @@ import {
 } from "openclaw/plugin-sdk/sqlite-runtime";
 import { describe, expect, it, vi } from "vitest";
 import { DREAMING_MEMORY_BACKUP_NAMESPACE } from "./dreaming-state.js";
+import { scrubMemoryContent } from "./memory-forget-content.js";
 import {
   memoryForgetHarness,
   memoryOrigin,
@@ -35,6 +36,66 @@ vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => {
       );
     },
   };
+});
+
+describe("memory forget line ending properties", () => {
+  const quotation = "User: remove only this quotation.";
+  const header = "# Notes  ";
+  const survivor = "Keep café 🦊\rlone carriage return  ";
+  const endings = [
+    { name: "LF", bytes: "\n" },
+    { name: "CRLF", bytes: "\r\n" },
+  ];
+  const cases = ["first", "middle"].flatMap((position) =>
+    endings.flatMap((first) =>
+      endings.flatMap((second) =>
+        [{ name: "none", bytes: "" }, ...endings].map((ending) => {
+          const selected = `- Candidate: ${quotation}`;
+          const tail = survivor + ending.bytes;
+          return {
+            position,
+            first: first.name,
+            second: second.name,
+            ending: ending.name,
+            content:
+              position === "first"
+                ? selected + first.bytes + header + second.bytes + tail
+                : header + first.bytes + selected + second.bytes + tail,
+            retained: header + (position === "first" ? second.bytes : first.bytes) + tail,
+          };
+        }),
+      ),
+    ),
+  );
+  const scrub = (content: string, snippet: string) =>
+    scrubMemoryContent({
+      content,
+      entryKeys: new Set(),
+      sessionIds: new Set(),
+      corpusSnippets: new Set([snippet]),
+      agentId: "main",
+    });
+
+  it.each(cases)("keeps unmatched bytes: $position/$first/$second/$ending", ({ content }) => {
+    expect(scrub(content, "not present in these records")).toEqual({
+      content,
+      removedEntries: 0,
+      removedLines: 0,
+    });
+  });
+
+  it.each(cases)(
+    "removes only selected bytes: $position/$first/$second/$ending",
+    ({ content, retained }) => {
+      const result = scrub(content, quotation);
+      expect(result).toEqual({ content: retained, removedEntries: 0, removedLines: 1 });
+      expect(scrub(result.content, quotation)).toEqual({
+        content: retained,
+        removedEntries: 0,
+        removedLines: 0,
+      });
+    },
+  );
 });
 
 describe("memory forget", () => {

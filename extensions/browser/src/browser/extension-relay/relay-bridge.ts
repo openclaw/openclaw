@@ -17,6 +17,11 @@ import {
   toErrorPayload,
 } from "./relay-protocol.js";
 import { RelaySessionOwner, type RelaySessionClient } from "./relay-session-owner.js";
+import {
+  type PageRefusal,
+  classifyPageRefusal,
+  warnOnChangedPageRefusal,
+} from "./target-refusal.js";
 
 const log = createSubsystemLogger("browser").child("extension-relay");
 
@@ -48,6 +53,7 @@ type PendingExtensionCommand = {
 
 type TabState = {
   info: RelayTabInfo;
+  lastWarnedRefusal?: PageRefusal;
   claimants: Set<{ client: CdpClientState }>;
   /** Target identity lasts until access/extension loss; only the session ends on detach. */
   target?: { id: string; sessionId?: string };
@@ -326,6 +332,7 @@ export class ExtensionRelayBridge {
       tab.attaching = undefined;
       tab.retiring = undefined;
       tab.target = undefined;
+      tab.lastWarnedRefusal = undefined;
     }
   }
 
@@ -606,7 +613,7 @@ export class ExtensionRelayBridge {
     // Tabs can arrive while Chrome attaches the previous batch. Visit each tab
     // generation once; only Chrome's permanent page refusal permits an omission.
     const identities = new Map<TabState, string | undefined>();
-    const skipped = new Map<TabState, { url: string; reason: string }>();
+    const skipped = new Map<TabState, PageRefusal | undefined>();
     while (this.extensionConnected) {
       const pending = [...this.tabs].filter(
         ([, tab]) =>
@@ -626,18 +633,7 @@ export class ExtensionRelayBridge {
               identities.set(tab, targetId);
             });
           } catch (error) {
-            // Exact Chromium page restrictions, not attachment conflicts,
-            // permission failures, timeouts, or retired tab generations.
-            if (
-              error instanceof Error &&
-              (error.message === "The extensions gallery cannot be scripted." ||
-                error.message === "Cannot access a chrome:// URL" ||
-                error.message ===
-                  "Cannot access a chrome-extension:// URL of different extension" ||
-                error.message === "Cannot attach to this target.")
-            ) {
-              skipped.set(tab, { url, reason: error.message });
-            }
+            skipped.set(tab, classifyPageRefusal(error, url));
           }
         }),
       );
@@ -652,13 +648,14 @@ export class ExtensionRelayBridge {
       }
       const refusal = skipped.get(tab);
       if (refusal && refusal.url === tab.info.url) {
-        log.warn(`Skipping tab ${tabId} during target enumeration: ${refusal.reason}`);
+        warnOnChangedPageRefusal(tab, refusal, log.warn);
         continue;
       }
       const targetId = identities.get(tab);
       if (!targetId || (!tab.target?.sessionId && this.autoAttachRecipients(tabId).length > 0)) {
         return { error: "Target identities are unavailable" };
       }
+      tab.lastWarnedRefusal = undefined;
       targetInfos.push(this.targetInfoForTab(tab, targetId));
     }
     return { targetInfos };
@@ -1233,4 +1230,3 @@ export class ExtensionRelayBridge {
     this.tabs.clear();
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -57,7 +57,7 @@ export function bindSqliteFullText(store: object, db?: DatabaseSync): FullTextCa
         sql.lit(column),
         start,
         end,
-        sql.lit(" … "),
+        sql.lit(sqliteMatchMarkers?.omission ?? " … "),
         sql.lit(maxTokens),
       ]);
       return /* kysely-allow-raw: Expose the native function through the full-text expression contract. */ sql<string>`${snippet}`;

@@ -290,6 +290,12 @@ async function readSystemdManagerCommand(
       (user === account.username ||
         user === String(account.uid) ||
         (user === "" && account.uid === 0));
+    // Root may inspect any account's unit; only a non-root caller reading another
+    // account's unit must not adopt that unit's endpoint and credentials.
+    const foreignServiceAccount =
+      account && !sameAccount && account.uid !== 0 && typeof user === "string"
+        ? user || "root"
+        : undefined;
 
     await binding?.verify();
     if (locationOnly) {
@@ -347,6 +353,7 @@ async function readSystemdManagerCommand(
       sourcePath,
       definitionPaths: [sourcePath, ...dropInPaths],
       ...(reloadPending ? { reloadPending: true } : {}),
+      ...(foreignServiceAccount !== undefined ? { foreignServiceAccount } : {}),
     };
   } finally {
     await close();

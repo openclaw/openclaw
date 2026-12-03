@@ -28,6 +28,8 @@ public struct OpenClawChatView: View {
     @State private var hasPerformedInitialScroll = false
     @State private var lastTurnStartID: UUID?
     #if os(iOS)
+    @State private var projectedHistory = ChatTranscriptPresentation.History()
+    @State private var listHistory = ChatAssistantListCell.History()
     @State private var readerHistorySnapshot: ChatReaderHistorySnapshot?
     @State private var olderHistory = ChatOlderHistoryReader()
     #endif
@@ -44,6 +46,7 @@ public struct OpenClawChatView: View {
     @State private var fullMessageRequest: ChatFullMessageReaderRequest?
     @State private var reactionPickerMessage: OpenClawChatMessage?
     #if os(iOS)
+    @State private var completedMarkdown = ChatCompletedMarkdownCache()
     @State private var selectTextMessage: OpenClawChatMessage?
     @State private var selectedWork: ChatToolSheetSelection?
     #else
@@ -52,6 +55,7 @@ public struct OpenClawChatView: View {
     @State private var turnRecapSessionKey: String?
     #endif
     private let showsSessionSwitcher: Bool
+    private let loadsOnAppear: Bool
     private let drawsBackground: Bool
     private let style: Style
     private let markdownVariant: ChatMarkdownVariant
@@ -90,6 +94,7 @@ public struct OpenClawChatView: View {
     public init(
         viewModel: OpenClawChatViewModel,
         resolveComposerModel: (@MainActor () -> OpenClawChatViewModel?)? = nil,
+        loadsOnAppear: Bool = true,
         drawsBackground: Bool = true,
         showsSessionSwitcher: Bool = false,
         style: Style = .standard,
@@ -120,6 +125,7 @@ public struct OpenClawChatView: View {
     {
         self.viewModel = viewModel
         self.resolveComposerModel = resolveComposerModel
+        self.loadsOnAppear = loadsOnAppear
         self.drawsBackground = drawsBackground
         self.showsSessionSwitcher = showsSessionSwitcher
         self.style = style
@@ -161,7 +167,8 @@ public struct OpenClawChatView: View {
         .onAppear {
             self.isOnScreen = true
             self.viewModel.refreshSourceContext()
-            self.viewModel.load()
+            // A persistent chat owner loads at creation and reconnect, not on each return from a detail.
+            if self.loadsOnAppear { self.viewModel.load() }
         }
         .onChange(of: ObjectIdentifier(self.viewModel)) { _, _ in
             self.viewModel.refreshSourceContext()
@@ -197,6 +204,7 @@ public struct OpenClawChatView: View {
             ChatSelectableTextSheet(text: ChatMessageVisibleText.copyText(in: $0))
         }
         #endif
+        .environment(self.viewModel)
     }
 }
 
@@ -287,6 +295,11 @@ extension OpenClawChatView {
                 .padding(.top, Layout.stackSpacing)
             if self.showsComposer {
                 ChatActivityDock(self.viewModel, self.composerAccessory, column, self.$dismissedProgressCards)
+                #if os(iOS)
+                ChatTypingRow(viewModel: self.viewModel).chatColumn(column)
+                ChatReplyPill(viewModel: self.viewModel).chatColumn(column)
+                ChatMentionPickerList(viewModel: self.viewModel).chatColumn(column)
+                #endif
                 let inset = OpenClawChatComposer.surfaceInset(style: self.style, chrome: self.composerChrome)
                 self.composer
                     .chatBehaviorProbe(.composer)
@@ -352,6 +365,7 @@ extension OpenClawChatView {
             resolveInputModel: self.resolveComposerModel)
     }
 
+    #if !os(iOS)
     /// The turn has ended, but a helper it started is still running.
     @ViewBuilder
     private var subagentWaitRow: some View {
@@ -379,7 +393,6 @@ extension OpenClawChatView {
         }
     }
 
-    #if !os(iOS)
     @ViewBuilder
     private var turnRecapRow: some View {
         if self.showsTurnRecap, !self.showsWorkingIndicator,
@@ -420,9 +433,9 @@ extension OpenClawChatView {
             List {
                 ChatOlderHistoryBoundaryRow(viewModel: self.viewModel, load: self.loadOlderHistory)
                 Group {
-                    self.transcriptGroups(transcript: transcript)
+                    self.messageListRows(transcript: transcript)
+                        .environment(\.openClawToolRepeats, transcript.repeats)
                     if self.usesInlineProgressCard { self.progressCard }
-                    self.subagentWaitRow
                 }
                 .chatColumn(self.columnLayout)
                 .listRowSeparator(.hidden)
@@ -430,6 +443,7 @@ extension OpenClawChatView {
                 .listRowInsets(EdgeInsets())
                 Color.clear
                     .frame(height: Layout.messageListPaddingBottom + 1)
+                    .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
             }
@@ -438,6 +452,7 @@ extension OpenClawChatView {
             .scrollContentBackground(.hidden)
             .modifier(ChatDraftIdentityPlacement())
             .environment(\.defaultMinListRowHeight, 0)
+            .environment(\.openClawCompletedMarkdownCache, self.completedMarkdown)
             .environment(\.openClawReadingPosition, self.scroll.readingPosition)
             .modifier(ChatWorkingLineExit(self.showsWorkingIndicator, answer: self.hasVisibleStreamingAssistantText))
             .chatOlderHistoryTrigger(
@@ -581,10 +596,17 @@ extension OpenClawChatView {
         .onChange(of: self.showsWorkingIndicator && !self.hasVisibleStreamingAssistantText, initial: true) {
             self.scroll.readingPosition.workingRowOnly = $1
         }
-        #endif
-        .onChange(of: self.viewModel.timelineRevision) { _, _ in
-            self.handleTimelineChange()
+        .onChange(of: self.viewModel.timelineRevision) { [snapshot = self.readerHistorySnapshot] _, revision in
+            // Sending can release pinned history in the same update. Only navigate using the
+            // displayed rows if they still belong to this reader and timeline revision.
+            let stillDisplayed = snapshot == self.readerHistorySnapshot && revision == self.viewModel.timelineRevision
+            self.handleTimelineChange(rows: stillDisplayed ? transcript.rows : self.transcriptPresentation.rows)
         }
+        #else
+        .onChange(of: self.viewModel.timelineRevision) { _, _ in
+            self.handleTimelineChange(rows: self.transcriptPresentation.rows)
+        }
+        #endif
         #if canImport(UIKit) && !os(macOS)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { _ in
             self.scroll.isKeyboardTransitioning = true
@@ -605,6 +627,7 @@ extension OpenClawChatView {
 
     private func resetTranscriptSession() {
         #if os(iOS)
+        self.completedMarkdown = ChatCompletedMarkdownCache()
         self.readerHistorySnapshot = nil
         self.olderHistory.reset()
         self.scroll.isKeyboardTransitioning = false
@@ -647,34 +670,22 @@ extension OpenClawChatView {
             self.scroll.followTarget = nil
         } else if phase == .idle, self.scroll.isUserScrolling {
             self.scroll.isUserScrolling = false
-            if self.scroll.isAtLiveEdge {
-                self.scroll.followTarget = .latest
-                self.scroll.hasNewerContentBelow = false
-                #if os(iOS)
-                self.readerHistorySnapshot = nil
-                #endif
-            } else {
-                self.scroll.hasNewerContentBelow = true
-                #if os(iOS)
-                self.scroll.readingPosition.readerSettled()
-                #endif
-            }
+            #if os(iOS)
+            self.scroll.readingPosition.readerSettled()
+            let follows = self.scroll.followTarget == .latest
+            self.scroll.hasNewerContentBelow = !follows
+            if follows { self.readerHistorySnapshot = nil }
+            #else
+            if self.scroll.isAtLiveEdge { self.scroll.followTarget = .latest }
+            self.scroll.hasNewerContentBelow = !self.scroll.isAtLiveEdge
+            #endif
         }
     }
 
-    /// Keep one grouping owner per platform so new turns do not recreate disclosure state.
-    private func transcriptGroups(transcript: TranscriptPresentation) -> some View {
-        self.messageListRows(transcript: transcript, groups: self.runGroups(transcript)[...])
-            .environment(\.openClawToolRowContext, transcript.tools)
-    }
-
+    #if !os(iOS)
     private func runGroups(_ transcript: TranscriptPresentation) -> [ChatAssistantRunGroup] {
         let liveRunIDs = Set(self.viewModel.liveAdvertisedRunIDs).union(self.viewModel.liveLocalRunIDs)
-        #if os(iOS)
-        let tools: [OpenClawChatPendingToolCall] = [] // Already merged before activity-run grouping.
-        #else
         let tools = self.displayOptions.contains(.toolActivity) ? self.viewModel.toolActivities : []
-        #endif
         return ChatAssistantRunGroup.build(
             transcript.rows,
             tools: tools,
@@ -683,12 +694,14 @@ extension OpenClawChatView {
             searchActive: self.isSearchPresented)
     }
 
+    #endif
+
     @ViewBuilder
     private func messageListRows(
         transcript: TranscriptPresentation,
-        groups shownGroups: ArraySlice<ChatAssistantRunGroup>) -> some View
+        groups shownGroups: ArraySlice<ChatAssistantRunGroup> = []) -> some View
     {
-        let inputs = self.rowPassInputs
+        let inputs = self.rowPassInputs(transcript)
         if let introText = visibleEmptyAssistantIntro {
             ChatAssistantIntroCard(
                 text: introText,
@@ -706,8 +719,16 @@ extension OpenClawChatView {
         }
 
         #if os(iOS)
-        ForEach(ChatAssistantListCell.cells(shownGroups)) { cell in
-            let bottom = cell.joinsBelow ? 0 : Layout.messageSpacing / 2
+        let runs = Set(self.viewModel.liveAdvertisedRunIDs).union(self.viewModel.liveLocalRunIDs)
+        let cells = self.listHistory.project(
+            rows: transcript.rows,
+            model: self.viewModel,
+            liveRunID: runs.count == 1 ? runs.first : nil,
+            hasLive: self.showsWorkingIndicator || self.hasVisibleStreamingAssistantText,
+            search: self.isSearchPresented)
+        let spacing = ChatRowSpacing(cells, peers: inputs.peers)
+        ForEach(cells) { cell in
+            let bottom = spacing.bottom(cell)
             let working = cell.id == .live && self.showsWorkingIndicator
             Group {
                 if cell.group.runID != nil {
@@ -722,10 +743,11 @@ extension OpenClawChatView {
                     self.listCellContent(cell, transcript: transcript, inputs: inputs)
                 }
             }
-            .padding(.top, cell.joinsAbove ? 0 : Layout.messageSpacing / 2)
+            .padding(.top, spacing.top(cell))
             // A List clips hit testing at the cell edge. Give the live control the existing bottom margin.
             .padding(.bottom, bottom - (working ? ChatTypingIndicatorBubble.inspectionPadding : 0))
-            .background(ChatReadingRowMarker(key: ChatReadingRowKey(cell), owner: self.scroll.readingPosition))
+            .background(ChatReadingRowMarker(
+                key: ChatReadingRowKey(cell), owner: self.scroll.readingPosition, isLiveAnswer: cell.id == .live))
             .environment(\.openClawReadingAnswerRun, ChatReadingRowKey(cell).answerRun)
         }
         #else
@@ -738,7 +760,7 @@ extension OpenClawChatView {
         _ groups: ArraySlice<ChatAssistantRunGroup>,
         transcript: TranscriptPresentation) -> some View
     {
-        let inputs = self.rowPassInputs
+        let inputs = self.rowPassInputs(transcript)
         return ForEach(groups) { group in
             let parts = ForEach(group.parts) { part in
                 self.runPart(
@@ -880,7 +902,7 @@ extension OpenClawChatView {
                     transcript.toolItems(for: $0, live: self.viewModel.toolActivities)
                 } ?? [] : []
                 let pending = items.last(where: \.isPending)
-                let name = pending?.addressedSessionKey.flatMap(transcript.tools.names.name(for:))
+                let name = pending?.addressedSessionKey.flatMap(self.viewModel.addressedChatName(for:))
                 ChatTypingIndicatorBubble(
                     showsAssistantAvatar: self.showsAssistantAvatars,
                     status: self.viewModel.runWorkingLabel,
@@ -930,12 +952,14 @@ extension OpenClawChatView {
             })
     }
 
-    private var rowPassInputs: ChatRowPassInputs {
+    private func rowPassInputs(_ transcript: TranscriptPresentation) -> ChatRowPassInputs {
         // Hidden tool activity never draws, so live tool updates must not reach the rows.
         let calls = self.displayOptions.contains(.toolActivity) ? self.viewModel.toolActivities : []
         return ChatRowPassInputs(
             contextWindowTokens: self.viewModel.contextUsage?.contextWindowTokens,
-            liveToolCalls: ChatRowPassInputs.liveToolCallsByRun(calls))
+            liveToolCalls: ChatRowPassInputs.liveToolCallsByRun(calls),
+            peers: ChatPeerAuthorship.placements(in: transcript.rows, model: self.viewModel),
+            replyLines: transcript.replyLines)
     }
 
     @ViewBuilder
@@ -948,6 +972,7 @@ extension OpenClawChatView {
         let actionMessage = msg.presentationBlockIndex == nil ? msg :
             self.viewModel.transcriptMessages.first(where: { $0.id == msg.id }) ?? msg
         let isUser = msg.role.lowercased() == "user"
+        let isOwn = isUser && inputs.peers[msg.presentationID] == nil
         #if os(iOS)
         let isAssistant = msg.role.lowercased() == "assistant"
         #endif
@@ -974,7 +999,12 @@ extension OpenClawChatView {
                 sessionTarget: self.viewModel.currentSessionTarget,
                 sessionGeneration: self.viewModel.sessionGeneration),
             mediaPlaybackAllowed: self.mediaPlaybackAllowed), actionMessage: actionMessage)
-        let row = VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
+        let row = VStack(alignment: isOwn ? .trailing : .leading, spacing: 4) {
+            ChatReplyAttributionLine(
+                line: inputs.replyLines[msg.presentationID],
+                showsAssistantAvatar: self.showsAssistantAvatars,
+                isAssistant: !isUser,
+                open: self.revealReplyOriginal)
             Group {
                 #if os(iOS)
                 // Streaming revisions invalidate the transcript container. Keep completed
@@ -988,7 +1018,7 @@ extension OpenClawChatView {
                 bubble
                 #endif
             }
-            .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
+            .frame(maxWidth: .infinity, alignment: isOwn ? .trailing : .leading)
             #if os(iOS)
             .environment(\.openClawOpenToolSheet) {
                 self.selectedWork = .calls($0, source: msg.id, runID: msg.workRunID)
@@ -996,13 +1026,8 @@ extension OpenClawChatView {
             #endif
             #if os(iOS)
             if msg.presentationOwnsFooter {
-                if isAssistant, !self.viewModel.messageReactions(for: msg).isEmpty {
-                    ChatReactionPill(viewModel: self.viewModel, message: msg) {
-                        self.reactionPickerMessage = actionMessage
-                    }
-                    .padding(.leading, -ChatReactionPillLabel.ring)
-                } else if !isAssistant, !isUser {
-                    ChatReactionPill(viewModel: self.viewModel, message: msg) {
+                if !isUser {
+                    ChatReactionPill(viewModel: self.viewModel, message: msg, alignsWithReply: isAssistant) {
                         self.reactionPickerMessage = actionMessage
                     }
                 }
@@ -1046,7 +1071,7 @@ extension OpenClawChatView {
             }
             #endif
         }
-        .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
+        .frame(maxWidth: .infinity, alignment: isOwn ? .trailing : .leading)
         .onHover { hovering in
             if hovering {
                 self.hoveredMessageID = msg.id
@@ -1058,7 +1083,7 @@ extension OpenClawChatView {
         // A user bubble carries its own menu. A held agent reply opens the same menu over its
         // opening lines; a reply with no text lifts as it is.
         if isUser {
-            row
+            row.modifier(ChatPeerRow(placement: inputs.peers[msg.presentationID]))
         } else if isAssistant {
             row.chatAgentReplyMenu(previewText: ChatMessageVisibleText.visibleText(in: actionMessage)) {
                 ChatDeferredContent { self.messageMenuActions(for: actionMessage) }
@@ -1183,14 +1208,18 @@ extension OpenClawChatView {
         } else {
             base = messages
         }
-        return TranscriptPresentation.project(
+        let inputs = TranscriptPresentation.Inputs(
             base,
             model: self.viewModel,
-            includesTools: self.displayOptions.contains(.toolActivity),
+            displayOptions: self.displayOptions,
             searchActive: self.isSearchPresented,
             collapsesWork: self.collapsesCompletedWork,
-            streamingTextRunID: self.hasVisibleStreamingAssistantText ? self.viewModel.streamingAssistantRunID : nil,
-            isMessageVisible: self.shouldDisplayMessage)
+            streamingTextRunID: self.hasVisibleStreamingAssistantText ? self.viewModel.streamingAssistantRunID : nil)
+        #if os(iOS)
+        return self.projectedHistory.project(inputs)
+        #else
+        return inputs.project()
+        #endif
     }
 
     private var latestVisibleTurnStartID: UUID? {
@@ -1270,7 +1299,7 @@ extension OpenClawChatView {
     }
 
     /// Where an app shows toasts (the iPhone), a failure is a toast and the banner keeps only the
-    /// model's standing sign-in problem, which the composer's Model sign-in row acts on.
+    /// model's standing sign-in problem, which the model chip (or the row standing in for it) acts on.
     private var bannerText: String? {
         guard self.toastPresenter != nil else { return self.activeErrorText }
         let showsContextualSignIn = self.showsComposer && self.isDesktopLayout && self.composerChrome == .clean
@@ -1407,7 +1436,7 @@ extension OpenClawChatView {
         }
     }
 
-    private func handleTimelineChange() {
+    private func handleTimelineChange(rows: @autoclosure () -> [ChatTranscriptRow]) {
         guard self.hasPerformedInitialScroll else {
             // A chat's cached or live rows paint while the rest of its load (sessions, models,
             // health) is still running. Hold them at the initial position instead of the top;
@@ -1435,7 +1464,7 @@ extension OpenClawChatView {
             #endif
             return
         }
-        let transcriptRows = self.transcriptPresentation.rows
+        let transcriptRows = rows()
         let visibleTurnStartIDs = transcriptRows.compactMap { $0.startsTurn ? $0.id : nil }
         switch chatReaderUserTransition(
             previousID: self.lastTurnStartID,
@@ -1457,7 +1486,7 @@ extension OpenClawChatView {
             self.scroll.hasNewerContentBelow = false
             // The anchored-question layout assumes a viewport tall enough to read the turn
             // below the anchor. With the keyboard up that space is gone and the reply streams
-            // straight past the fold (#108692), so follow the live edge instead.
+            // straight past the fold, so follow the live edge instead.
             if self.isKeyboardVisible {
                 self.scroll.followTarget = .latest
                 self.moveScrollPosition(to: self.scrollerBottomID)
@@ -1501,6 +1530,12 @@ extension OpenClawChatView {
             sessionTarget: self.viewModel.currentSessionTarget)
     }
 
+    /// A reply line's original: shown under the header, and the reader stops following the end.
+    private func revealReplyOriginal(_ messageID: UUID) {
+        guard !self.scroll.revealReplyOriginal(messageID) else { return }
+        self.moveScrollPosition(to: messageID, anchor: .top)
+    }
+
     #if !os(iOS)
     private func revealSearchMessage(_ messageID: UUID) {
         self.scroll.followTarget = nil
@@ -1509,34 +1544,6 @@ extension OpenClawChatView {
         self.moveScrollPosition(to: messageID, anchor: .top)
     }
     #endif
-
-    private func shouldDisplayMessage(_ message: OpenClawChatMessage, activeRunIDs: Set<String>) -> Bool {
-        if let shown = self.displayOptions.presetVisibility(of: message, activeRunIDs: activeRunIDs) { return shown }
-        let primaryText = ChatMessageVisibleText.displayText(
-            in: message,
-            includeThinking: self.displayOptions.contains(.reasoning))
-        if message.content.contains(where: \.isInlineAttachment) {
-            return true
-        }
-
-        if message.isToolResult {
-            return self.displayOptions.contains(.toolActivity) && message.hasDisplayableToolActivity
-        }
-
-        if !primaryText.isEmpty {
-            if message.role.lowercased() == "user" {
-                return true
-            }
-            if AssistantTextParser.hasVisibleContent(
-                in: primaryText,
-                includeThinking: self.displayOptions.contains(.reasoning))
-            {
-                return true
-            }
-        }
-
-        return self.displayOptions.contains(.toolActivity) && message.hasDisplayableToolActivity
-    }
 
     private func copyMessageButton(for message: OpenClawChatMessage) -> some View {
         ChatCopyMessageMenuButton(text: ChatMessageVisibleText.copyText(in: message))
@@ -1601,10 +1608,7 @@ extension OpenClawChatView {
         let text = ChatReplyQuote.targetText(ChatMessageVisibleText.visibleText(in: message))
         if self.showsComposer, role == "user" || role == "assistant", !text.isEmpty {
             Button {
-                self.viewModel.setReplyTarget(
-                    messageID: message.id,
-                    text: text,
-                    senderLabel: self.replySenderLabel(forRole: role))
+                self.viewModel.setReplyTarget(message, text: text, fallbackLabel: self.replySenderLabel(forRole: role))
             } label: {
                 chatActionLabel(Text(String(localized: "Reply")), systemImage: "arrowshape.turn.up.left")
             }

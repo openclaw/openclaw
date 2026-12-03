@@ -2,7 +2,6 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 // Claude's native transcript augments display history, never canonical model context.
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { getCliSessionBinding } from "../config/sessions/cli-session-binding.js";
 import type {
   ChatHistoryPage,
   ChatHistoryPageParams,
@@ -16,9 +15,13 @@ import {
   resolveTranscriptPageEnd,
 } from "../sessions/transcript-anchor-page.js";
 import { createTranscriptDisplaySource } from "../sessions/transcript-display-position.js";
+import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
+import { asRoleContentMessage } from "./chat-display-projection.helpers.js";
 import {
   dropPreSessionStartAnnouncePairs,
+  isDisplayHeartbeatAcknowledgement,
+  openclawAssistantModel,
   isPreSessionStartAssistantMessage,
 } from "./chat-display-projection.history.js";
 import { MemoryCliSessionHistoryIndex } from "./cli-session-history-index-memory.js";
@@ -28,6 +31,7 @@ import {
   resolveClaudeCliHistorySource,
   visitClaudeCliSessionMessages,
 } from "./cli-session-history.claude-snapshot.js";
+import { resolveClaudeCliHistoryBinding } from "./cli-session-history.claude.js";
 import {
   readChatHistoryMessageId,
   readChatHistoryMessageSeq,
@@ -36,6 +40,7 @@ import {
 } from "./session-history-tail.js";
 import { filterSessionMessageHistoryVisibility } from "./session-transcript-read-kernel.js";
 import type {
+  ReadRecentSessionMessagesResult,
   ReadSessionMessageByIdResult,
   SessionTranscriptPageOptions,
   SessionTranscriptPageReader,
@@ -83,8 +88,8 @@ export async function prepareCliSessionHistoryReader(
   if (params.ignoreCliSessionImports) {
     return undefined;
   }
-  const binding = getCliSessionBinding(params.entry, "claude-cli");
-  if (!binding?.sessionId || !params.sessionId || !params.storePath) {
+  const binding = resolveClaudeCliHistoryBinding(params.entry);
+  if (!binding || !params.sessionId || !params.storePath) {
     return undefined;
   }
   const readRevision = readers.readHistoryRevision;
@@ -103,7 +108,7 @@ export async function prepareCliSessionHistoryReader(
       readScope: scope,
       readers,
       effectiveMaxChars: params.effectiveMaxChars,
-      max: params.max,
+      max: params.restoreRange?.fallbackLimit ?? params.max,
       maxBytes: params.maxHistoryBytes,
       offset: params.offset,
       readOnly: true,
@@ -116,10 +121,9 @@ export async function prepareCliSessionHistoryReader(
     }
   }
   const native = {
-    cliSessionId: binding.sessionId,
+    ...binding,
     projectsDir: params.cliHistoryProjectsDir,
     localSessionId: params.sessionId,
-    reseedReceipt: binding.reseedReceipt,
   };
   const identity = JSON.stringify([params.storePath, params.sessionAgentId, params.sessionId]);
   const source = await resolveClaudeCliHistorySource(native);
@@ -149,26 +153,28 @@ export async function prepareCliSessionHistoryReader(
       throw new SessionTranscriptProjectionUnavailableError(params.sessionId!, "window-changed");
     }
   };
+  let localSource: ReadRecentSessionMessagesResult["transcriptSource"] = cached
+    ? "active"
+    : undefined;
   if (!cached) {
     const index =
       params.entry?.incognito === true
         ? new MemoryCliSessionHistoryIndex()
         : new CliSessionHistoryIndex();
     try {
-      await visitClaudeCliSessionMessages(
+      const complete = await visitClaudeCliSessionMessages(
         source[0],
         native,
         (message) => index.appendImported(message),
         source[2],
       );
-      if (!index.importedCount) {
+      if (!complete || !index.importedCount) {
         index.close();
         return undefined;
       }
       let beforeSeq: number | undefined;
       let readWindow: TranscriptReadWindow | undefined;
       let displaySource: string | undefined;
-      let activeSource = false;
       let leafEventId = revision?.leafEventId ?? null;
       let boundaryMessage: unknown;
       const localRow = (message: unknown) => {
@@ -197,7 +203,7 @@ export async function prepareCliSessionHistoryReader(
         if (beforeSeq === undefined) {
           readWindow = page.readWindow;
           displaySource = page.displaySource;
-          activeSource = page.transcriptSource === "active";
+          localSource = page.transcriptSource;
           leafEventId = page.activeLeafEntryId ?? null;
         } else if (page.displaySource !== displaySource) {
           throw new SessionTranscriptProjectionUnavailableError(params.sessionId, "window-changed");
@@ -229,7 +235,7 @@ export async function prepareCliSessionHistoryReader(
       const currentSource = await resolveClaudeCliHistorySource(native);
       await assertCurrent();
       index.finish();
-      if (activeSource && revision?.database && currentSource?.[1] === source[1]) {
+      if (localSource === "active" && revision?.database && currentSource?.[1] === source[1]) {
         cached = {
           database: revision?.database,
           key,
@@ -404,6 +410,75 @@ export async function prepareCliSessionHistoryReader(
     },
     readers: {
       ...readers,
+      async verifyRestoreRange({
+        startMessageId,
+        fallbackLimit,
+      }: NonNullable<ChatHistoryPageParams["restoreRange"]>) {
+        const cursor = params.pageCursor;
+        if (
+          localSource !== "active" ||
+          cursor?.source !== indexCursorSource ||
+          params.max <= fallbackLimit
+        ) {
+          return undefined;
+        }
+        const end = index.ordinal(cursor.messageId);
+        const start = index.ordinal(startMessageId);
+        if (
+          start === undefined ||
+          end === undefined ||
+          end - start <= fallbackLimit ||
+          end - start > params.max
+        ) {
+          return undefined;
+        }
+        const position = index.rows(start, start + 1)[0];
+        if (position?.local_seq == null || position.bytes > params.maxHistoryBytes) {
+          return undefined;
+        }
+        // A reused ID can alias any cutoff, including the preceding context row
+        // that the ordinary reader removes by source sequence.
+        if (index.hasAmbiguousIds(Math.max(0, start - 1), end + 1)) {
+          return undefined;
+        }
+        // Only a positioned local row has the sequence needed to resolve run provenance.
+        const point = await readers.readSessionMessageByIdAsync(scope, startMessageId, {
+          currentOnly: true,
+          maxBytes: params.maxHistoryBytes,
+        });
+        const row = asOptionalRecord(point.message);
+        const assistant = row && asRoleContentMessage(row);
+        if (
+          !row ||
+          !point.found ||
+          point.oversized ||
+          point.seq !== position.local_seq ||
+          row.provenance ||
+          isPreSessionStartAssistantMessage(row, params.entry?.sessionStartedAt) ||
+          (row.role !== "user" &&
+            (assistant?.role !== "assistant" ||
+              openclawAssistantModel(row) ||
+              row.openclawTtsSupplement ||
+              row.stopReason === "error" ||
+              isDisplayHeartbeatAcknowledgement(assistant, true))) ||
+          (readSessionTranscriptRunId(row) &&
+            (!readers.subagentCoordination ||
+              readChatHistoryMessageSeq(row) !== position.local_seq))
+        ) {
+          return undefined;
+        }
+        const sessionStartedAt = params.entry?.sessionStartedAt;
+        const visible = await filterSessionMessageHistoryVisibility(
+          point,
+          scope,
+          startMessageId,
+          { sessionStartedAt, requireVisible: true },
+          readers,
+        );
+        return visible.found && readChatHistoryMessageId(visible.message) === startMessageId
+          ? { startSeq: start + 1, endSeq: end + 1 }
+          : undefined;
+      },
       readRecentSessionMessagesWithStatsAsync: async (
         _scope: Parameters<Readers["readSessionMessagesPageWithStatsAsync"]>[0],
         options: Parameters<Readers["readRecentSessionMessagesWithStatsAsync"]>[1],

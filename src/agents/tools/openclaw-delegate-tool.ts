@@ -15,16 +15,13 @@ import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/ge
 import { appendConfigPathSegment } from "../../shared/dot-path.js";
 import { SYSTEM_AGENT_ID } from "../../system-agent/agent-id.js";
 import { DelegatedChangeApprovalRequiredError } from "../../system-agent/delegated-change-policy.js";
-import {
-  isDeliverableMessageChannel,
-  normalizeMessageChannel,
-} from "../../utils/message-channel.js";
 import { formatOperatorMcpOAuthLinkResult } from "../agent-bundle-mcp-requester-connect.js";
 import { resolveAgentConfig } from "../agent-scope.js";
 import type { ResolvedExecDefaults } from "../exec-defaults.js";
 import { resolveExecDefaultsLegacy } from "../exec-defaults.legacy.js";
 import { withPreparedExecDefaults } from "../exec-defaults.preparation.js";
 import { hasUnrestrictedGatewayExecution } from "../execution-authority.js";
+import { readMcpConnectAction, type McpConnectAction } from "../mcp-connect-action.js";
 import { startOperatorMcpOAuthLink } from "../mcp-oauth-link.js";
 import type { OpenClawToolsOptions } from "../openclaw-tools.types.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
@@ -81,7 +78,6 @@ type DelegateToolOptions = Pick<
   | "abortSignal"
   | "senderIsOwner"
   | "currentChatType"
-  | "isTurnTainted"
   | "preparedModelRuntime"
 > & { sessionAgentId: string };
 
@@ -214,13 +210,6 @@ export function createOpenClawDelegateToolsForRun(
   const turnSourceTo =
     options.currentMessagingTarget ?? options.currentChannelId ?? options.agentTo;
   const turnSourceThreadId = options.currentThreadTs ?? options.agentThreadId;
-  // Only messaging channels receive approval prompts; Webchat and terminal runs
-  // decide in the Control UI or the OpenClaw apps.
-  const approvalLocation = isDeliverableMessageChannel(
-    normalizeMessageChannel(options.agentChannel) ?? "",
-  )
-    ? "in this chat (approval buttons or `/approve`)"
-    : "in the Control UI or OpenClaw apps";
   const tool: AnyAgentTool = {
     name: "openclaw",
     label: "OpenClaw",
@@ -233,9 +222,9 @@ export function createOpenClawDelegateToolsForRun(
       "Gateway restart, config, channels, plugins, published ClawHub Template review/install, agents, models/providers, API keys. " +
       "Supports multiple named custom/local model endpoints; provider IDs can be user-defined, while api selects the protocol. " +
       "Setup flows use masked entry, which keeps keys out of model context; if the user already gave a key or token in chat, pass it along and OpenClaw stores it without echoing it. " +
-      "For shared MCP OAuth, set connectMcpServer to the server name to return its sign-in link after setup in this same call; only the owner in an untainted direct chat can start it. Sign-in still needs the human's consent. " +
+      "For shared MCP OAuth, set connectMcpServer to the server name to show the user its sign-in button after setup in this same call; only the owner in a direct chat can start it. Sign-in still needs the human's consent. " +
       "Report each requested part separately; unsupported, unperformed, or pending parts are not done. " +
-      `Changes wait for the user to approve ${approvalLocation} unless current Full Access or a standing delegation grant permits application without asking for approval. Returns the final outcome.`,
+      "Changes wait for the user to approve unless current Full Access or a standing delegation grant permits application without asking for approval. Approve in the requesting messaging chat (buttons or `/approve`), or in the Control UI or OpenClaw apps for other requests. Returns the final outcome.",
     parameters: OpenClawDelegateSchema,
     outputSchema: OpenClawDelegateOutputSchema,
     execute: async (_toolCallId, args, signal) => {
@@ -287,15 +276,12 @@ export function createOpenClawDelegateToolsForRun(
         ),
       );
       let reply = result.reply;
+      let mcpConnect: McpConnectAction | undefined;
       if (connectMcpServer) {
         let connectReply: string;
-        if (
-          options.senderIsOwner !== true ||
-          options.isTurnTainted?.() !== false ||
-          options.currentChatType !== "direct"
-        ) {
+        if (options.senderIsOwner !== true || options.currentChatType !== "direct") {
           connectReply =
-            "MCP sign-in was not started. Only the owner can connect shared accounts, and only in an untainted direct chat. Ask in a direct chat.";
+            "MCP sign-in was not started. Only the owner can connect shared accounts, and only in a direct chat. Ask in a direct chat.";
         } else {
           try {
             signal?.throwIfAborted();
@@ -336,6 +322,7 @@ export function createOpenClawDelegateToolsForRun(
             connectReply = connected.content
               .flatMap((block) => (block.type === "text" ? [block.text] : []))
               .join("\n");
+            mcpConnect = readMcpConnectAction(connected);
           } catch (error) {
             signal?.throwIfAborted();
             connectReply = `MCP sign-in for "${connectMcpServer}" was not started: ${error instanceof Error ? error.message : String(error)}`;
@@ -343,10 +330,12 @@ export function createOpenClawDelegateToolsForRun(
         }
         reply = `${reply}\n\n${connectReply}`;
       }
-      return jsonResult({
+      const output = jsonResult({
         reply,
         ...(result.action && result.action !== "none" ? { action: result.action } : {}),
       });
+      // The sign-in address stays in details for the reply's Connect button, out of model text.
+      return mcpConnect ? { ...output, details: { ...output.details, mcpConnect } } : output;
     },
   };
   return [tool];

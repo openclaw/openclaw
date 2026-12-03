@@ -1,6 +1,6 @@
 import { parseAbsoluteTimeMs } from "../parse.js";
 import { hasCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
-import type { CronJob, CronRunStatus } from "../types.js";
+import type { CronJob } from "../types.js";
 import {
   computeJobPreviousRunAtOrBeforeMs,
   DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
@@ -13,7 +13,7 @@ import {
   resolveJobLastRunStatus,
 } from "./jobs-scheduling.js";
 import {
-  isCronOneShotContinuationJob,
+  pendingOneShotFollowUpAtMs,
   resolveForcePreservedOneShotAtMs,
 } from "./one-shot-schedule.js";
 import { hasPendingCronTriggerInterval } from "./trigger-interval.js";
@@ -67,7 +67,7 @@ export function hasMissedCronSlotSinceLastRun(job: CronJob, nowMs: number): bool
   }
   // Slots computed from freshly edited scheduling inputs never existed before
   // those inputs took effect, so they are not missed runs. lastRunAtMs belongs
-  // to the retired schedule and would otherwise stay stale forever (#91944).
+  // to the retired schedule and would otherwise stay stale forever.
   const activatedAtMs = job.state.scheduleActivatedAtMs;
   if (typeof activatedAtMs !== "number" || !Number.isFinite(activatedAtMs)) {
     return true;
@@ -131,17 +131,12 @@ export function isRunnableJob(params: {
       typeof lastRun === "number" &&
       typeof nextRun === "number" &&
       nextRun > lastRun &&
-      (parseAbsoluteTimeMs(job.schedule.at) === nextRun ||
-        (isCronOneShotContinuationJob(job) && job.state.pacedNextRunAtMs === nextRun))
+      parseAbsoluteTimeMs(job.schedule.at) === nextRun
     ) {
       return nowMs >= nextRun;
     }
-    // Other terminal one-shots stay consumed unless their owner explicitly
-    // scheduled a failed retry (#24355).
-    if (isScheduledTerminalOneShotRetry(job, lastRunStatus, lastRun, nextRun)) {
-      return typeof nextRun === "number" && nowMs >= nextRun;
-    }
-    return false;
+    const followUp = pendingOneShotFollowUpAtMs(job, lastRunStatus);
+    return followUp !== undefined && nowMs >= followUp;
   }
   if (isErrorBackoffPending(job, nowMs, lastRunStatus)) {
     // Error retry windows are anchored at run end; persisted start-based
@@ -177,23 +172,6 @@ export function isRunnableJob(params: {
     return false;
   }
   return hasMissedCronSlotSinceLastRun(job, nowMs);
-}
-
-function isScheduledTerminalOneShotRetry(
-  job: CronJob,
-  lastRunStatus: CronRunStatus,
-  lastRun: unknown,
-  nextRun: unknown,
-): boolean {
-  if (
-    !isJobEnabled(job) ||
-    typeof nextRun !== "number" ||
-    typeof lastRun !== "number" ||
-    nextRun <= lastRun
-  ) {
-    return false;
-  }
-  return lastRunStatus === "error";
 }
 
 function isErrorBackoffPending(

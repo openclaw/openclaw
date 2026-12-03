@@ -103,6 +103,7 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
 
 type ReplyMessageAccess = {
   revision: number;
+  revealedMessageKeys?: ReadonlySet<string>;
   navigationId: string | null;
   read: (messageId: string) => unknown;
   /** How the Gateway answered a lookup without a message. */
@@ -175,6 +176,7 @@ export type ChatThreadProps = Omit<
     queue: ChatQueueItem[];
     initialTurnId?: string;
     pendingInputs?: ChatPendingInputsPage["items"];
+    canResend?: boolean;
     chatBubbleMode?: boolean;
     showThinking: boolean;
     showToolCalls: boolean;

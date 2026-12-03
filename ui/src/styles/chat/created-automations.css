@@ -26,9 +26,13 @@
   list-style: none;
 }
 
+/* The job link's translucent overlay covers its row (or the whole single card): any point
+   opens the job, and its hover tint reads as one surface. */
 .chat-created-automations__row {
+  position: relative;
+  isolation: isolate;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 44px;
+  grid-template-columns: minmax(0, 1fr) 36px;
   align-items: center;
   column-gap: 4px;
   min-height: 56px;
@@ -39,8 +43,17 @@
 }
 
 .chat-created-automations--single {
+  position: relative;
+  isolation: isolate;
+
   .chat-created-automations__row {
-    grid-template-columns: 32px minmax(0, 1fr) 44px;
+    position: static;
+    isolation: auto;
+    grid-template-columns: 32px minmax(0, 1fr) 36px;
+  }
+
+  .chat-created-automations__link::after {
+    border-radius: calc(var(--radius-lg) - 1px);
   }
 }
 
@@ -54,29 +67,47 @@
 }
 
 .chat-created-automations__link {
-  border-radius: var(--radius-sm);
   text-decoration: none;
 
-  &:hover {
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    border-radius: var(--radius-sm);
+    transition: background-color 120ms ease;
+  }
+
+  &:hover::after {
     background: var(--surface-hover);
+  }
+
+  &:focus-visible {
+    outline: none;
+  }
+
+  &:focus-visible::after {
+    outline: var(--control-ui-focus-ring);
+    outline-offset: calc(-1 * var(--control-ui-focus-ring-offset));
   }
 }
 
+/* Above the link overlay, so the menu keeps its own pointer target. */
 .chat-created-automations__action {
+  position: relative;
+  z-index: 2;
   display: grid;
   place-items: center;
   height: 44px;
 
-  .settings-toggle {
-    width: 100%;
-    height: 100%;
-    justify-content: center;
-  }
-
-  svg {
+  > .chat-created-automations__retry svg {
     width: 16px;
     height: 16px;
   }
+}
+
+.chat-created-automations__menu-trigger {
+  color: var(--muted);
 }
 
 .chat-created-automations__error {

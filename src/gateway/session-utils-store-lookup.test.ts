@@ -688,7 +688,7 @@ it.each([
           { sessionId: `${agentId}-parent`, updatedAt: 1 },
         );
       }
-      // #203694 marks every new standalone root "default"; seed an unmarked parent so the
+      // Every new standalone root is marked "default"; seed an unmarked parent so the
       // child still has a physical parent selection to inherit.
       const foreignParent =
         layout === "cross-agent"

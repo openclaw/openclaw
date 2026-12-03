@@ -265,7 +265,11 @@ it("joins update notices before releasing the update-check shutdown owner", asyn
   const notices = createDeferred();
   const stopWatcher = vi.fn(() => notices.promise);
   mocks.startUpdateRunWatcher.mockReturnValue({ stop: stopWatcher });
-  const result = await startUpdateCheck();
+  const waitForNoticeRecovery = vi.fn(() => Promise.resolve());
+  const result = await startUpdateCheck({ waitForNoticeRecovery });
+  expect(mocks.startUpdateRunWatcher).toHaveBeenCalledWith(
+    expect.objectContaining({ waitForNoticeRecovery }),
+  );
   const stopped = vi.fn();
   const stopping = result.stop().then(stopped);
   try {

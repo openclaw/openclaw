@@ -7,7 +7,14 @@ export type SessionActorMemorySearchReads = {
   "session.history.search": {
     input: Pick<
       SessionTranscriptSearchParams,
-      "query" | "limit" | "match" | "role" | "sessionId" | "sessionKeys" | "order"
+      | "query"
+      | "limit"
+      | "match"
+      | "includeMatchLines"
+      | "role"
+      | "sessionId"
+      | "sessionKeys"
+      | "order"
     >;
     output: SessionTranscriptSearchResult;
   };

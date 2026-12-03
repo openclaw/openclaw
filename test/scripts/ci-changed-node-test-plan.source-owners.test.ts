@@ -153,6 +153,20 @@ describe("CI changed Node test plan", () => {
   });
 
   it.each([
+    [
+      "src/agents/agent-bundle-mcp-runtime-modules.ts",
+      "test/scripts/check-deadcode-exports.test.ts",
+    ],
+    ["scripts/e2e/lib/new-helper.sh", "test/scripts/build-and-run-mac.test.ts"],
+  ])("selects the tooling reader when %s changes", (input, reader) => {
+    const cwd = createSourceFixture("changed-tooling-reader-", { [input]: "", [reader]: "" });
+    expect(resolveChangedNodeTestTargets([input], { cwd, selectionMode: "aggressive" })).toEqual([
+      reader,
+    ]);
+    expect(resolvePolicyTestTargets([`${input}.unrelated`], { cwd })).not.toContain(reader);
+  });
+
+  it.each([
     ["extensions/ollama/openclaw.plugin.json", "src/config/defaults.ollama-output-cap.test.ts"],
     ["test/fixtures/hooks-install/tar-evil-id.tar", "src/hooks/install.test.ts"],
     [

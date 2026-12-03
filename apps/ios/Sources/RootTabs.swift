@@ -170,12 +170,13 @@ struct RootTabs: View {
     var body: some View {
         self.rootPresentation(
             self.rootLifecycle(
-                self.rootOverlays(
-                    self.sidebarSplitContent
-                        .tint(OpenClawBrand.accent))))
+                self.rootOverlays(self.sidebarSplitContent)))
             .overlay(alignment: .topLeading) {
                 self.uiTestReadinessMarker
             }
+            #if DEBUG
+            .task { self.presentRootSheetFixtureIfRequested() }
+            #endif
             .task(id: self.appModel.agentAvatarRequest) {
                 await self.appModel.refreshAgentAvatars(self.appModel.agentAvatarRequest)
             }
@@ -255,7 +256,7 @@ struct RootTabs: View {
                 .onChange(of: layoutMode, initial: true) { _, mode in
                     self.updateSidebarLayout(mode)
                 }
-                // Single refresh owner: identity/session changes, scene activation,
+                // Single refresh owner: Gateway or agent changes, scene activation,
                 // and the periodic attention refresh all land here.
                 .task(id: self.sidebarRefreshID) {
                     guard self.scenePhase == .active else { return }
@@ -308,7 +309,6 @@ struct RootTabs: View {
     private var sidebarRefreshID: String {
         [
             self.appModel.chatViewModelIdentityID,
-            self.appModel.chatSessionKey,
             String(self.appModel.operatorAuthorityGeneration),
             self.scenePhase == .active ? "active" : "inactive",
         ].joined(separator: ":")
@@ -357,6 +357,7 @@ struct RootTabs: View {
         case .chat:
             // Agent identity pill owns the chat header (prototype parity).
             ChatProTab(
+                selectLinkedSession: self.selectSidebarSession,
                 headerSidebarAction: self.sidebarHeaderAction,
                 startFirstGatewaySetup: self.hasNeverHadGateway
                     ? { self.evaluateOnboardingPresentation(force: true) }
@@ -373,6 +374,7 @@ struct RootTabs: View {
                     }
                     .navigationDestination(item: self.$subagentChat) { child in
                         ChatProTab(
+                            selectLinkedSession: self.selectSidebarSession,
                             childKey: child.key,
                             childName: child.name,
                             headerSidebarAction: nil,
@@ -400,6 +402,9 @@ struct RootTabs: View {
                 headerSidebarAction: self.sidebarHeaderAction,
                 onApprovalNotificationsRoute: self.openNotificationSettings)
                 .id(path)
+        case .usage:
+            NativeUsageScreen(headerSidebarAction: self.sidebarHeaderAction)
+                .id(self.appModel.operatorAuthorityGeneration)
         case .sessions:
             CommandSessionsScreen(
                 sidebarModel: self.sidebarModel,
@@ -430,9 +435,15 @@ struct RootTabs: View {
                 NavigationStack(path: self.$sidebarNavigationPath) {
                     self.sidebarDetailShell
                         .background(SidebarNavigationMarginAnchor())
+                        // Every page starts on the chat's background, not the system's black or white.
+                        // Lists draw their own; they use `OpenClawPageList` to show this one.
+                        .containerBackground(OpenClawBrand.canvas, for: .navigation)
                 }
             }
         }
+        // Every destination's content fades under its bar instead of meeting an opaque band and a hard line.
+        // Screens that choose their own edge style (Chat, Sessions) keep it; the nearer modifier wins.
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
@@ -786,10 +797,33 @@ struct RootTabs: View {
 }
 
 extension RootTabs {
+    #if DEBUG
+    /// Screenshot mode only: `--openclaw-root-sheet-fixture connection-problem|session-dashboard` opens that sheet;
+    /// `connection-problem-banner` shows the same problem in its banner.
+    private func presentRootSheetFixtureIfRequested() {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard arguments.contains("--openclaw-screenshot-mode"),
+              let index = arguments.firstIndex(of: "--openclaw-root-sheet-fixture"),
+              arguments.indices.contains(index + 1)
+        else { return }
+        switch arguments[index + 1] {
+        case "connection-problem":
+            self.appModel._debug_presentGatewayProblemForScreenshot()
+            self.showGatewayProblemDetails = self.appModel.lastGatewayProblem != nil
+        case "connection-problem-banner":
+            self.appModel._debug_presentGatewayProblemForScreenshot()
+        case "session-dashboard":
+            self.presentedSheet = .sessionDashboard(sessionKey: "main", agentId: nil)
+        default:
+            break
+        }
+    }
+    #endif
+
     private func selectSidebarSession(_ session: OpenClawChatSessionEntry) {
         switch Self.sidebarPresentation(for: session) {
         case .chat:
-            self.appModel.openChat(sessionKey: session.key)
+            self.appModel.openChat(sessionKey: session.key, preview: session)
             self.selectSidebarDestination(.chat)
         case .dashboard:
             self.presentedSheet = .sessionDashboard(

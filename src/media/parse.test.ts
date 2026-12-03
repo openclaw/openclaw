@@ -59,15 +59,39 @@ describe("splitMediaFromOutput", () => {
     expect(result.rejectedMediaCount).toBe(1);
   }
 
+  const mediaPathRoots = [
+    ["posix", "/fixtures/", "/"],
+    ["drive", "C:\\fixtures\\", "\\"],
+    ["UNC", "\\\\server\\share\\", "\\"],
+    ["home", "~/fixtures/", "/"],
+    ["relative", "./fixtures/", "/"],
+  ] as const;
+
+  it.each(
+    mediaPathRoots.flatMap(([rootName], rootIndex) =>
+      [1, 2, 3].flatMap((spaceCount) =>
+        ["png", "pdf", "opus"].flatMap((extension) =>
+          [1, 3].flatMap((count) => {
+            const gap = " ".repeat(spaceCount);
+            const urls = Array.from({ length: count }, (_, index) => {
+              const [, prefix, separator] =
+                mediaPathRoots[(rootIndex + index) % mediaPathRoots.length]!;
+              return `${prefix}project${gap}assets${index}${separator}render${gap}drafts${index}${separator}final${gap}image${index}.${extension}`;
+            });
+            return [false, true].map((quoted) => ({
+              name: `${rootName}, ${spaceCount} spaces, ${extension}, ${count} references, quoted=${quoted}`,
+              urls,
+              input: `MEDIA:${urls.map((url) => (quoted ? `"${url}"` : url)).join(" ")}`,
+            }));
+          }),
+        ),
+      ),
+    ),
+  )("preserves spaced media paths: $name", ({ input, urls }) => {
+    expectOrderedMediaOutputCase(input, urls);
+  });
+
   it.each([
-    [
-      "/Users/pete/My Files/Project Assets/render final.png",
-      "MEDIA:/Users/pete/My Files/Project Assets/render final.png",
-    ],
-    [
-      "/Users/pete/My Files/Project Assets/render final.png",
-      'MEDIA:"/Users/pete/My Files/Project Assets/render final.png"',
-    ],
     ["/tmp/album.v1/photo.png copy.png", "MEDIA:/tmp/album.v1/photo.png copy.png"],
     ["./screenshots/image.png", "MEDIA:./screenshots/image.png"],
     ["media/inbound/image.png", "MEDIA:media/inbound/image.png"],
@@ -75,16 +99,7 @@ describe("splitMediaFromOutput", () => {
     ["./screenshot.png", " MEDIA:./screenshot.png"],
     ["./screenshot.png", "  MEDIA:./screenshot.png"],
     ["./screenshot.png", "   MEDIA:./screenshot.png"],
-    ["~/Pictures/My File.png", "MEDIA:~/Pictures/My File.png"],
     ["C:\\Users\\pete\\Pictures\\snap.png", "MEDIA:C:\\Users\\pete\\Pictures\\snap.png"],
-    [
-      "C:\\Users\\First  Last\\workspace\\shot.png",
-      "MEDIA:C:\\Users\\First  Last\\workspace\\shot.png",
-    ],
-    [
-      "\\\\server\\My Files\\Project Assets\\render final.png",
-      "MEDIA:\\\\server\\My Files\\Project Assets\\render final.png",
-    ],
     ["image.png", "MEDIA:image.png"],
     [
       "/path/to/image.png",
@@ -917,4 +932,51 @@ describe("splitMediaFromOutput", () => {
       expect(performance.now() - startedAt).toBeLessThan(2_000);
     },
   );
+});
+
+describe("explicit Markdown file attachments", () => {
+  it("lifts a linked ZIP into the same attachment path as MEDIA", () => {
+    expect(
+      splitMediaFromOutput("Download:\n\n[**Download ZIP**](file:///workspace/output/final.zip)"),
+    ).toMatchObject({
+      text: "Download:",
+      mediaUrls: ["file:///workspace/output/final.zip"],
+    });
+  });
+
+  it.each([
+    "`[ZIP](file:///workspace/output/final.zip)`",
+    "```md\n[ZIP](file:///workspace/output/final.zip)\n```",
+    "    [ZIP](file:///workspace/output/final.zip)",
+    "\\[ZIP](file:///workspace/output/final.zip)",
+    "![image](file:///workspace/output/final.png)",
+    "[ZIP](https://example.com/final.zip)",
+  ])("preserves non-attachment text: %s", (text) => {
+    expect(splitMediaFromOutput(text)).toMatchObject({ text });
+    expect(splitMediaFromOutput(text).mediaUrls).toBeUndefined();
+  });
+
+  it("removes emphasis belonging only to a linked attachment", () => {
+    const url = "file:///workspace/report.zip";
+    const parsed = splitMediaFromOutput(`See **[Download ZIP](${url})** for the **full report**.`);
+    expect(parsed.segments).toEqual([
+      { type: "text", text: "See" },
+      { type: "media", url },
+      { type: "text", text: "for the **full report**." },
+    ]);
+  });
+
+  it("does not extract links while selecting tool-owned images", () => {
+    const text = "[ZIP](file:///workspace/output/final.zip)";
+    expect(splitMediaFromOutput(text, { extractMediaDirectives: false })).toEqual({ text });
+  });
+});
+
+it("lets a Markdown file link own its nested image without overlapping extraction", () => {
+  const parsed = splitMediaFromOutput(
+    "[![preview](https://example.com/preview.png)](file:///workspace/report.zip)",
+    { extractMarkdownImages: true },
+  );
+  expect(parsed.mediaUrls).toEqual(["file:///workspace/report.zip"]);
+  expect(parsed.text).toBe("");
 });

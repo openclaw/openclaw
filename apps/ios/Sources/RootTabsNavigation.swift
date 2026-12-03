@@ -94,7 +94,7 @@ extension RootTabs {
             case .skillWorkshop: .dashboard(DashboardRouteMap.skillWorkshopPagePath)
             case .instances: .dashboard(DashboardRouteMap.devicesSettingsPath)
             case .dreaming: .dashboard(DashboardRouteMap.dreamingPagePath)
-            case .usage: .dashboard(DashboardRouteMap.usagePagePath)
+            case .usage: .usage
             case .cron: .automations
             case .chat, .settings, .gateway: .chat
             case .sessions: .sessions
@@ -115,7 +115,7 @@ extension RootTabs {
 
     enum SidebarScreen: Equatable {
         case dashboard(String)
-        case chat, sessions, files, desktop, terminal, automations
+        case chat, sessions, files, desktop, terminal, automations, usage
     }
 
     static func notificationSettingsPath(servingEnabled: Bool, disclosureAccepted: Bool) -> String {

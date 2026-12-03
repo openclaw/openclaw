@@ -280,6 +280,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
         key: row.session.key,
         title,
         modelLabel: row.modelLabel,
+        modelProvider: row.modelProvider,
         status,
         statusLabel,
         elapsed: renderElapsed(row),
@@ -542,7 +543,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
               prop:sessionKey={selected()!.key}
               prop:agentId={selected()!.agentId}
               prop:inputRegion={props.inputRegion}
-              prop:mergedChrome={props.mobile === true}
+              prop:viewport={{ mergedChrome: props.mobile === true }}
               prop:compact={true}
               prop:active={false}
               prop:presented={props.presented}

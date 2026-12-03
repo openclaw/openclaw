@@ -57,7 +57,12 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
           stopReason: "stop",
           usage: buildUsageWithNoCost({}),
         }),
-        __openclaw: { runId },
+        __openclaw: {
+          runId,
+          importedFrom: "claude-cli",
+          cliSessionId: "native-session",
+          externalId: runId,
+        },
       });
     const turn = async (index: number, text: string, provenance?: InputProvenance) => {
       await append(index * 2 + 1, {
@@ -96,7 +101,9 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
           stopReason: "stop",
           usage: buildUsageWithNoCost({}),
         }),
-        ...(stopped && { openclawAbort: { aborted: true, origin: "rpc", runId: "stopped" } }),
+        ...(stopped && {
+          openclawAbort: { aborted: true, origin: "rpc", runId: `stopped-${tick}` },
+        }),
       });
     await gatewayRow(8.25, "partial answer", true);
     await gatewayRow(8.5, "Stopped 1 run started by Carol.", false);
@@ -129,5 +136,62 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
     expect(newest).toContain("`\u200b``");
     expect(newest).toContain("…[truncated]");
     expect(newest).not.toContain("x".repeat(2_000));
+
+    const requester = await append(31, {
+      ...makeUserMessage("Delegate the ORCHID-123 lookup", 31_000),
+      idempotencyKey: "channel-message-42",
+    });
+    await append(32, makeUserMessage("A queued request for another turn", 32_000));
+    const forkBinding = {
+      sessionId: "native-session",
+      resumeCheckpointId: "run-4",
+      forkNextResume: true as const,
+    };
+    expect(
+      await preserved({
+        forkRequesterUserEntryId: requester.messageId,
+        cliSessionBinding: forkBinding,
+      }),
+    ).toContain(JSON.stringify([{ role: "user", content: "Delegate the ORCHID-123 lookup" }]));
+    await append(32.25, {
+      ...makeUserMessage("Stopped question", 32_250),
+      idempotencyKey: "stopped-32.5:user",
+    });
+    await gatewayRow(32.5, "Stopped partial", true);
+    const opening = await append(33, {
+      ...makeUserMessage("Use the confirmed guidance", 33_000),
+      idempotencyKey: "channel-user:v1:spawning-input",
+    });
+    const steer = (tick: number, text: string, steerTargetRunId: string) =>
+      append(tick, { ...makeUserMessage(text, tick * 1000), __openclaw: { steerTargetRunId } });
+    const forkContext = (liveForkRequesterRunId?: string, userEntryId = opening.messageId) =>
+      preserved({
+        forkRequesterUserEntryId: userEntryId,
+        cliSessionBinding: forkBinding,
+        liveForkRequesterRunId,
+      });
+    for (let i = 1; i <= 6; i++) {
+      await steer(33 + i, `Use notebook ${i}`, "spawning-run");
+    }
+    const bounded = (await forkContext("spawning-run")) ?? "";
+    expect(bounded.includes("Stopped partial")).toBe(bounded.includes("Stopped question"));
+    await steer(40, "Use notebook 7", "spawning-run");
+    await steer(41, "Use notebook 8", "spawning-run");
+    await steer(42, "Unrelated guidance", "other-run");
+    expect(await forkContext()).not.toContain("Use notebook");
+    const fork = await forkContext("spawning-run");
+    expect(fork).toContain(
+      JSON.stringify([
+        { role: "user", content: "Use the confirmed guidance" },
+        ...[2, 3, 4, 5, 6, 7, 8].map((i) => ({ role: "user", content: `Use notebook ${i}` })),
+      ]),
+    );
+    const hidden = await append(43, {
+      ...makeUserMessage("Background maintenance", 43_000),
+      provenance: { kind: "internal_system" },
+    });
+    await steer(44, "Guidance for background maintenance", "background-run");
+    const hiddenFork = await forkContext("background-run", hidden.messageId);
+    expect(hiddenFork ?? "").not.toContain("Guidance for background maintenance");
   }
 });

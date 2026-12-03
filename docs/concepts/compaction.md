@@ -64,6 +64,10 @@ attempts. If those attempts are exhausted, or required facts cannot fit, OpenCla
 stores the best available generated summary so the session can continue. A failed
 corrective generation can also reuse an earlier summary.
 
+When a checkpoint only needs to copy recent turns, the safeguard skips the model
+call if those turns fit. If the checkpoint budget would cut that copy, it asks
+the model to summarize the source messages instead.
+
 This fallback is deliberately lossy. It keeps generated facts in a structured body
 and tries to retain the latest request context, exact identifiers, split-turn
 progress, and recent turns. If they cannot fit, it drops the longest identifiers
@@ -197,7 +201,9 @@ than a bounded sample. In safeguard mode this summary is the first attempt; the
 quality audit still applies and its corrective attempts use the bounded
 summarizer. The summary is saved with the usual cut point and retained recent
 messages, then the turn continues from the compacted history. A split turn is
-summarized in the same single request.
+summarized in the same single request. On a later turn that restores a text
+checkpoint, the boundary estimates the current request without counting the
+previous turn’s system prompt a second time.
 
 If the reply calls a tool, stops at the output limit, or has no text, nothing is
 saved and the client compactor runs once instead. Sessions whose compaction
@@ -245,10 +251,11 @@ schemas, pending input, and output reserve when choosing the retained tail.
 It may retain fewer recent messages so the summary and conversation fit together.
 Choosing a larger summarization model does not increase the foreground model's
 context window. The reserve is a preferred target, not a provider token limit.
-When the fixed prompt or pending input consumes that target, OpenClaw can still reclaim older
-history while preserving the unprocessed request. Such a replacement must
-strictly reduce history; unchanged or larger results are rejected. Otherwise,
-automatic compaction requires the complete replacement to fit the estimated target.
+If the preferred headroom cannot fit a complete recent message or tool exchange
+beside the summary, recovery can spend the output reserve. It must shrink the history and fit the
+summary, retained messages, and pending input beside the fixed prompt in the
+estimated input window. Recovery preserves the pending user message and keeps
+each tool call with its result.
 Early required preflight runs before those request facts are available and still
 uses history-based sizing; it does not guarantee this preferred headroom.
 

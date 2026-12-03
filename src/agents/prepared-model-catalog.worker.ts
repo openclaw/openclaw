@@ -8,6 +8,7 @@ import {
 import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { installDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { installDirectoryWatchPort } from "../infra/directory-watch-host.js";
+import { closeDefaultRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
 import { serveWorkerTasks } from "../infra/worker-task-server.js";
 import type { Model } from "../llm/types.js";
 import { withRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
@@ -312,18 +313,24 @@ async function runCatalogRequest(
     }
     const { prepareAgentCatalogSource } =
       await import("./prepared-model-runtime.scoped-catalog.js");
+    const { collectPreparedModelRuntimeProviderIds } =
+      await import("./prepared-model-runtime.configured.js");
     const { prepareFullCatalogFacts } = await import("./prepared-model-runtime.full-catalog.js");
     const { AuthStorage } = await import("./sessions/auth-storage.core.js");
     const startupProviderIds = new Set(value.providerIds.map(normalizeProviderId));
+    const credentialIds =
+      request.providerIds || config.models?.mode === "replace"
+        ? Object.keys(credentials)
+        : collectPreparedModelRuntimeProviderIds(config, credentials, true, []);
+    const discoveryIds = [...value.providerIds, ...credentialIds, ...(request.providerIds ?? [])];
+    const selectedIds = new Set(request.providerIds ?? discoveryIds);
     const exactAgentFacts = {
       ...value.catalogFacts,
       input: value.input,
       env: value.input.env,
       templateAuthStorage: AuthStorage.inMemory(credentials),
       credentials,
-      providerIds: [
-        ...new Set(request.providerIds ?? [...value.providerIds, ...Object.keys(credentials)]),
-      ].toSorted((left, right) => left.localeCompare(right)),
+      providerIds: [...selectedIds].toSorted((left, right) => left.localeCompare(right)),
     };
     const { pluginMetadataSnapshot } = prepared.pluginGeneration;
     const discoveryScope = resolveImplicitProviderDiscoveryScope({
@@ -331,13 +338,7 @@ async function runCatalogRequest(
       env: value.input.env,
       workspaceDir: value.input.workspaceDir,
       pluginMetadataSnapshot,
-      providerDiscoveryProviderIds: [
-        ...new Set([
-          ...value.providerIds,
-          ...Object.keys(credentials),
-          ...exactAgentFacts.providerIds,
-        ]),
-      ],
+      providerDiscoveryProviderIds: discoveryIds,
     });
     // Unknown credential providers are not plugin owners. Keep planning coverage bounded
     // by this metadata generation, independently of which owners require runtime loading.
@@ -598,12 +599,16 @@ if (parentPort) {
   let activeRequest: PreparedModelCatalogWorkerInput | undefined;
   serveWorkerTasks(
     async (input, channel) => {
+      if (input === "retire") {
+        // Child exit callbacks must run in this isolate before its host terminates it.
+        await closeDefaultRetainedNativeWorkerSource();
+        return "retired";
+      }
       // SAFETY: The typed catalog host is the sole producer of this private task envelope.
-      const task = input as PreparedModelCatalogWorkerTask;
-      const { request, context } = task;
+      const { request, context, value: requestValue } = input as PreparedModelCatalogWorkerTask;
       let value: PreparedModelCatalogWorkerInput;
-      if ("pluginMetadataSnapshot" in task.value) {
-        const captured = task.value.remoteCatalog;
+      if ("pluginMetadataSnapshot" in requestValue) {
+        const captured = requestValue.remoteCatalog;
         // Reuse only the captured source and content revision, including after the parent rotates.
         const remoteCatalog =
           captured &&
@@ -618,17 +623,14 @@ if (parentPort) {
             ("sharedBytes" in captured
               ? decodeRemoteModelCatalogWorkerBytes(captured.sharedBytes)
               : captured));
-        value = { ...task.value, remoteCatalog };
+        value = { ...requestValue, remoteCatalog };
       } else {
         const retained = contexts.get(context.workspaceDir);
         if (retained?.fingerprint !== context.fingerprint) {
           throw new Error("Prepared model catalog worker context is unavailable");
         }
-        value = {
-          ...task.value,
-          remoteCatalog: retained.prepared.pluginGeneration.remoteCatalog,
-          pluginMetadataSnapshot: retained.prepared.pluginGeneration.pluginMetadataSnapshot,
-        };
+        const { remoteCatalog, pluginMetadataSnapshot } = retained.prepared.pluginGeneration;
+        value = { ...requestValue, remoteCatalog, pluginMetadataSnapshot };
       }
       activeRequest = value;
       let reportAfter = 0;
