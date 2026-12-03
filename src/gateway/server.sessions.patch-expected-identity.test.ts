@@ -177,7 +177,7 @@ test("trusted permission patches refuse a different physical store through real 
     context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
     expectedSessionMutationTarget,
   });
-  expect(accepted).toMatchObject({ ok: true });
+  expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true });
   expect(original.read()?.permissionMode).toBe("full");
   expect(
     loadSessionEntry({ agentId: "main", sessionKey: key, storePath: otherStore })?.permissionMode,
