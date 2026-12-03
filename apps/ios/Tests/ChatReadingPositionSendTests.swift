@@ -72,7 +72,8 @@ struct ChatReadingPositionSendTests {
         while collection.contentOffset.y < bottom - 1, deadline > .now {
             try await Task.sleep(for: .milliseconds(20))
         }
-        #expect(abs(collection.contentOffset.y - bottom) <= 1)
+        let remaining = bottom - collection.contentOffset.y
+        #expect(abs(remaining) <= 1, "Remaining distance: \(remaining) pt")
         #expect(collection.largestForwardStep <= 4.5)
     }
 

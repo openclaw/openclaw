@@ -1139,8 +1139,12 @@ final class ChatReadingPosition {
         // A batch of paragraphs still advances at reading speed, not a viewport per second.
         let viewport = max(1, geometry.viewportHeight - geometry.insetTop - geometry.baseInsetBottom)
         let limit = min(240, viewport * 0.4) * interval
-        let step = min(limit, max(-limit, gap * (1 - exp(-5 * interval))))
-        let settled = abs(gap) <= 1
+        // UICollectionView rounds offsets to physical pixels. A smaller step can round
+        // back to the current offset forever, just short of the live edge.
+        let pixel = 1 / max(1, collection.traitCollection.displayScale)
+        let distance = min(abs(gap), limit, max(pixel, abs(gap) * (1 - exp(-5 * interval))))
+        let step = gap < 0 ? -distance : distance
+        let settled = abs(gap) <= pixel
         self.apply(
             ChatReadingWrite(y: settled ? geometry.bottomOffset : geometry.offsetY + step, reason: .follow),
             to: collection)
