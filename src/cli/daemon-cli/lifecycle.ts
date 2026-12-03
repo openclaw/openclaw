@@ -37,7 +37,6 @@ import {
 import { probePortUsage } from "../../infra/ports-probe.js";
 import type { GatewayRestartIntent } from "../../infra/restart-intent.js";
 import { ignoreNonCleanupCommandError } from "../../process/exec-result.js";
-import { withCommandProcessScope } from "../../process/exec-spawn.js";
 import { defaultRuntime } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { createNullWriter } from "../../shared/null-writer.js";
@@ -80,14 +79,12 @@ import {
   signalGatewayRestart,
 } from "./lifecycle-unmanaged.js";
 import { createDaemonActionContext } from "./response.js";
-import { createGatewayRestartDeadline } from "./restart-health-deadline.js";
 import {
   DEFAULT_RESTART_HEALTH_DELAY_MS,
   formatGatewayRestartFailure,
   renderGatewayPortHealthDiagnostics,
   renderRestartDiagnostics,
   terminateStaleGatewayPids,
-  waitForGatewayHttpReadiness,
   waitForGatewayHealthyListener,
   waitForGatewayHealthyRestart,
 } from "./restart-health.js";
@@ -97,6 +94,7 @@ import {
   renderGatewayServiceStopHints,
   renderGatewayServiceUninstallHints,
 } from "./shared.js";
+import { waitForGatewayStartReadiness } from "./start-readiness.js";
 import { repairLoadedGatewayServiceForStart } from "./start-repair.js";
 import type { DaemonLifecycleOptions } from "./types.js";
 
@@ -299,39 +297,7 @@ export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
     postStartCheck: async ({ fail, warnings }) => {
       const { deadlineMs } = resolveGatewayStartupTiming();
       const port = expectedPort ?? context.port;
-      const deadlineAt = performance.now() + deadlineMs;
-      const attempts = Math.ceil(deadlineMs / DEFAULT_RESTART_HEALTH_DELAY_MS);
-      const healthDeadline = createGatewayRestartDeadline({
-        timeoutMs: deadlineMs,
-        signal: getAsyncWorkSignal(),
-      });
-      const [health, readiness] = await Promise.all([
-        withCommandProcessScope(
-          () =>
-            waitForGatewayHealthyRestart({
-              service: context.probeService,
-              port,
-              attempts,
-              delayMs: DEFAULT_RESTART_HEALTH_DELAY_MS,
-              timeoutMs: deadlineMs,
-              deadline: healthDeadline,
-              deadlineOutcome: "snapshot",
-              env: context.env,
-              config: context.config ?? {},
-              supervisorKeepsAlive: process.platform === "darwin",
-              signal: getAsyncWorkSignal(),
-            }),
-          healthDeadline.signal,
-        ).finally(() => healthDeadline.dispose()),
-        waitForGatewayHttpReadiness({
-          config: context.config,
-          port,
-          attempts,
-          deadlineAt,
-          delayMs: DEFAULT_RESTART_HEALTH_DELAY_MS,
-          signal: getAsyncWorkSignal(),
-        }),
-      ]);
+      const [health, readiness] = await waitForGatewayStartReadiness({ context, port, deadlineMs });
       if (health.healthy && readiness.healthz === 200 && readiness.readyz === 200) {
         if (health.operatorScopeWarning) {
           warnings.push(health.operatorScopeWarning);
