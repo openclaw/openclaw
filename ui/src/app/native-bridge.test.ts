@@ -74,12 +74,6 @@ it("applies native drafts through the real Chat draft owner", () => {
     key: "ArrowUp",
     selectionStart: 0,
     selectionEnd: 0,
-    altKey: false,
-    ctrlKey: false,
-    metaKey: false,
-    shiftKey: false,
-    isComposing: false,
-    keyCode: 38,
   });
   drafts.subscribe((text) => applyDraftChange(state, text));
   dispatch(bridge, { type: "draft-text", payload: { text: "native injection" } });

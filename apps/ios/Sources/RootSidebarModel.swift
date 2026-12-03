@@ -213,8 +213,13 @@ final class RootSidebarModel {
         didSet {
             self.resolvedSessionKeys = [:]
             self.updateSnoozeWakeDeadline()
+            // The share sheet offers this roster's conversations; the app coalesces the writes.
+            self.shareDestinationsOwner?.scheduleShareDestinationsPublish(self.sessions)
         }
     }
+
+    /// The app model that publishes this roster to the share sheet.
+    @ObservationIgnored private weak var shareDestinationsOwner: NodeAppModel?
 
     /// The drawer asks for the selected and main keys once per row, and each answer scans the roster.
     @ObservationIgnored private var resolvedSessionKeys: [[String?]: String] = [:]
@@ -494,6 +499,7 @@ final class RootSidebarModel {
     }
 
     func refreshSessions(appModel: NodeAppModel) async {
+        self.shareDestinationsOwner = appModel
         await appModel.sessionGroups.refresh(appModel: appModel)
         let authority = appModel.operatorAuthorityGeneration
         let owner = appModel.sidebarOwner
@@ -581,6 +587,7 @@ final class RootSidebarModel {
     }
 
     func observeSessionEvents(appModel: NodeAppModel) async {
+        self.shareDestinationsOwner = appModel
         var subscription: GatewayServerEventSubscription?
         defer {
             subscription?.cancel()

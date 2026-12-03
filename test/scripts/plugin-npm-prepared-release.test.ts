@@ -22,6 +22,7 @@ import { writePublishablePluginFixture } from "../helpers/publishable-plugin-fix
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { candidatePublicationFixture } from "./candidate-publication.test-support.js";
 import {
+  createNpmPublicationReadbackFixture,
   packNpmFixture,
   npmRegistryPackument,
   npmWorkflowRun,
@@ -622,10 +623,11 @@ it("consumes the original qualified package in another run without a source inst
   let verificationAttempt = 0;
   let firstPackumentRead: (() => void) | undefined;
   const deferral = { packageName: entry.packageName, version, sourceSha };
+  const deferredAuth: string[] = [];
   const verify = (
     requirePublished: boolean,
     corePluginDeferrals: (typeof deferral)[] = [],
-    deferredAuthExtensionIds: string[] = [],
+    childPublication?: Awaited<ReturnType<typeof createNpmPublicationReadbackFixture>>["options"],
   ) =>
     selectUnpublishedPreparedNpmPackages({
       ...consumeParams,
@@ -634,8 +636,12 @@ it("consumes the original qualified package in another run without a source inst
       packages: [consumeParams.package],
       requirePublished,
       corePluginDeferrals,
-      deferredAuthExtensionIds,
+      deferredAuth,
+      childPublication: childPublication && { ...childPublication, npmDistTag: "beta" },
       fetchImpl: async (url: string) => {
+        if (childPublication && /\/artifacts\/(43|44)(?:\/zip)?$/u.test(url)) {
+          return childPublication.fetchImpl(url);
+        }
         if (!url.startsWith("https://registry.npmjs.org/")) {
           return consumeParams.fetchImpl(url);
         }
@@ -668,8 +674,19 @@ it("consumes the original qualified package in another run without a source inst
       `@openclaw/demo@${version}: exact version is not visible at https://registry.npmjs.org/%40openclaw%2Fdemo; verification pending. Retry readback, not publication.`,
   );
   expect(await verify(true, [deferral])).toEqual([]);
-  // The child's ENEEDAUTH checkpoint defers core-start readback without operator approval.
-  expect(await verify(true, [], [entry.extensionId])).toEqual([]);
+  const child = await createNpmPublicationReadbackFixture(join(root, "child"), "deferred-auth");
+  expect(await verify(true, [], child.options)).toEqual([]);
+  // Only the unpublished ENEEDAUTH package is reported, so the parent finishes red.
+  expect(deferredAuth).toEqual([entry.packageName]);
+  const childWithoutCheckpoint = await createNpmPublicationReadbackFixture(
+    join(root, "no-checkpoint"),
+  );
+  await expect(verify(true, [], childWithoutCheckpoint.options)).rejects.toThrow(
+    "exact version is not visible",
+  );
+  await expect(
+    verify(true, [], { ...child.options, parentRunAttempt: child.options.parentRunAttempt + 1 }),
+  ).rejects.toThrow("checkpoint differs from the approved parent");
   await expect(
     verify(true, [{ ...deferral, packageName: "@openclaw/unselected" }]),
   ).rejects.toThrow("outside the original qualified roster");
@@ -677,6 +694,7 @@ it("consumes the original qualified package in another run without a source inst
   published.dist.integrity = "sha512-conflicting";
   await expect(verify(false)).rejects.toThrow("registry bytes conflict");
   await expect(verify(true, [deferral])).rejects.toThrow("registry bytes conflict");
+  await expect(verify(true, [], child.options)).rejects.toThrow("registry bytes conflict");
 });
 function registryFixture() {
   const bytes = Buffer.from("exact qualified bytes");

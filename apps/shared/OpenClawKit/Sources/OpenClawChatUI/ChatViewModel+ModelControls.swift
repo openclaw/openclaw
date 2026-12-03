@@ -433,6 +433,18 @@ extension OpenClawChatViewModel {
         return Self.shortModelLabel(name: choice.name, provider: choice.provider, modelID: choice.modelID)
     }
 
+    #if os(iOS)
+    /// The chip's visible name. Beside the maker's mark it drops the family word ("6.2 Astra"); VoiceOver
+    /// keeps `composerInlineModelLabel`.
+    public var composerInlineModelChipName: String {
+        let label = self.composerInlineModelLabel
+        guard let ref = self.composerInlineModelRef,
+              let mark = ChatProviderMarks.markProviderID(provider: ref.provider, modelID: ref.modelID)
+        else { return label }
+        return ChatModelCompactName.name(label, modelID: ref.modelID, maker: mark)
+    }
+    #endif
+
     /// Catalog name without a repeated provider, like web `formatModelLabel`
     /// (ui/src/pages/chat/components/chat-model-picker-options.ts:92-110, provider-icon-data.ts:174-180).
     /// Catalog rows without a real name fall back to the bare model id.

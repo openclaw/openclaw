@@ -408,8 +408,8 @@ async function emitPreparedGatewayRestartUnderAdmission(
   // Drain parked emit hooks even when the caller supplies its own. Reload
   // deferral can win the emission race; without this drain the gateway-tool
   // sentinel/continuation is never written and session ownership goes stale.
-  // Keep the pending session key until the slot is fully consumed so
-  // different-session coalesces during preparation still hit the #86742 guard.
+  // Keep the pending session key until the slot is consumed. A request from another
+  // session can coalesce during preparation, but must not replace the owner's continuation.
   // Timing note: with an empty slot this stays await-free; mid-flight intent
   // and deferral consumers observe hookless emission at original latency.
   let nextParked = pendingRestartRequest?.takeEmitHooks();
@@ -1033,4 +1033,3 @@ export function scheduleGatewayRestart(opts?: {
   armPendingRestartTimer(requestedDueAt, nowMs);
   return result(Math.max(0, requestedDueAt - nowMs), false, opts?.emitHooks !== undefined);
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

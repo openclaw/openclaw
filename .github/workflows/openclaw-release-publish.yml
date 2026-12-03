@@ -2232,17 +2232,8 @@ jobs:
             echo "- OpenClaw npm publish: already on npm; resuming postpublish stages" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          # Packages whose npm publish returned ENEEDAUTH carry a child checkpoint.
-          # They never block core; report_deferred_plugin_npm turns the run red.
-          DEFERRED_AUTH_EXTENSIONS="$(gh_read api "repos/${GITHUB_REPOSITORY}/actions/runs/${plugin_npm_run_id}/artifacts?per_page=100" --paginate --jq '.artifacts[].name' |
-            jq -Rsc --arg run "${plugin_npm_run_id}" '[split("\n")[] | capture("^plugin-npm-deferred-auth-(?<id>.+)-" + $run + "-[0-9]+$")?.id] | unique')"
-          export DEFERRED_AUTH_EXTENSIONS
-          if [[ "${DEFERRED_AUTH_EXTENSIONS}" != "[]" ]]; then
-            echo "deferred_auth_plugins=${DEFERRED_AUTH_EXTENSIONS}" >> "$GITHUB_OUTPUT"
-            echo "- Plugin npm ENEEDAUTH deferrals (core continues; run will finish red): \`${DEFERRED_AUTH_EXTENSIONS}\`" >> "$GITHUB_STEP_SUMMARY"
-          fi
           # Verify every original qualified package after the child settles. Only
-          # operator-approved deferrals and ENEEDAUTH checkpoints may remain unpublished.
+          # authenticated ENEEDAUTH checkpoints or operator-approved deferrals may remain unpublished.
           if [[ -n "${PREPARED_NPM_ARTIFACT:-}" ]]; then
             node --input-type=module <<'NODE'
           import { main } from './.release-harness/scripts/plugin-npm-prepared-release.mjs';
@@ -2251,7 +2242,7 @@ jobs:
             '--npm-dist-tag', env.RELEASE_NPM_DIST_TAG === 'extended-stable' ? 'extended-stable' : 'default',
             '--require-published', 'true',
             '--core-deferral-parent', 'true',
-            '--deferred-auth-extensions', env.DEFERRED_AUTH_EXTENSIONS,
+            '--plugin-npm-child-run', env.CHILD_PLUGIN_NPM_RUN_ID,
             '--cache-dir', env.RUNNER_TEMP + '/core-roster-downloads',
             '--output-dir', env.RUNNER_TEMP + '/core-roster-packages',
             '--output', env.RUNNER_TEMP + '/core-roster.json',
@@ -2892,7 +2883,7 @@ jobs:
         env:
           DEFERRED_AUTH_PLUGINS: ${{ needs.publish.outputs.deferred_auth_plugins }}
         run: |
-          echo "::error::npm returned ENEEDAUTH for plugin extensions ${DEFERRED_AUTH_PLUGINS}; they are unpublished. Core publication continued. Repair the npm trusted publisher, then run selected-package recovery (release-openclaw-maintainer/references/publication-recovery.md)."
+          echo "::error::npm returned ENEEDAUTH for ${DEFERRED_AUTH_PLUGINS}; they are unpublished. Core publication continued. Repair the npm trusted publisher, then run selected-package recovery (release-openclaw-maintainer/references/publication-recovery.md)."
           exit 1
 
   dispatch_linux_mirror:

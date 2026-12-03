@@ -2996,10 +2996,6 @@ wait_for_run() {
   return "$result"
 }
 gh() {
-  if [[ "$1" == api && "$2" == *"/artifacts?per_page=100" ]]; then
-    printf '%s\\n' \${MOCK_PLUGIN_NPM_ARTIFACTS:-}
-    return 0
-  fi
   if [[ "$1" == api && "$2" == "repos/$GITHUB_REPOSITORY/actions/runs/"* ]]; then
     if [[ -f "$RUNNER_TEMP/cancelled-\${2##*/}" ]]; then
       printf '%s\\n' '{"status":"completed"}'
@@ -6369,8 +6365,6 @@ gh() {
     printf '%s\\n' 'Initial release notes'
   elif [[ "$1 $2" == "release edit" ]]; then
     record notes
-  elif [[ "$1" == api && "$2" == *"/artifacts?per_page=100" ]]; then
-    :
   else return 99; fi
 }
 npm() { printf '%s\\n' 'https://example.invalid/openclaw.tgz'; }
@@ -6666,24 +6660,22 @@ render_github_release_notes() { cp "$2" "$1"; printf '%s\\n' '{"verificationIncl
     expect(events).toContain("verify:workflow=refs/heads/main");
   });
 
-  it("continues core after a plugin ENEEDAUTH checkpoint and reports it red", () => {
-    const fixture = createReleasePublishFixture();
-    const job = workflowJob(RELEASE_PUBLISH_WORKFLOW, "publish");
-    const start = fixture.run(workflowStep(job, "Start core npm publication"), {
-      MOCK_PLUGIN_NPM_ARTIFACTS:
-        "plugin-npm-plan-101-1 plugin-npm-deferred-auth-gbrain-101-1 plugin-npm-deferred-auth-other-505-1",
-    });
-    expect(start.status, start.stderr).toBe(0);
-    expect(fixture.outputs().deferred_auth_plugins).toBe('["gbrain"]');
-    expect(
-      fixture.events().some((event) => event.startsWith("dispatch:openclaw-npm-release.yml")),
-    ).toBe(true);
-    // Red reporting runs beside, never gating, Docker and GitHub finalization.
+  it("reports ENEEDAUTH deferrals red without gating later publication jobs", () => {
+    const publish = workflowJob(RELEASE_PUBLISH_WORKFLOW, "publish");
+    expect(publish.outputs?.deferred_auth_plugins).toBe(
+      "${{ steps.core_start.outputs.deferred_auth_plugins }}",
+    );
     const report = workflowJob(RELEASE_PUBLISH_WORKFLOW, "report_deferred_plugin_npm");
     expect(report.needs).toEqual(["publish"]);
     expect(report.if).toContain("needs.publish.outputs.deferred_auth_plugins != ''");
-    for (const [name, other] of Object.entries(readWorkflow(RELEASE_PUBLISH_WORKFLOW).jobs ?? {})) {
-      expect([other.needs ?? []].flat(), name).not.toContain("report_deferred_plugin_npm");
+    const result = spawnSync("bash", ["-c", report.steps?.[0]?.run ?? ""], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, DEFERRED_AUTH_PLUGINS: "@openclaw/gbrain" },
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("npm returned ENEEDAUTH for @openclaw/gbrain");
+    for (const [name, job] of Object.entries(readWorkflow(RELEASE_PUBLISH_WORKFLOW).jobs ?? {})) {
+      expect([job.needs ?? []].flat(), name).not.toContain("report_deferred_plugin_npm");
     }
   });
 

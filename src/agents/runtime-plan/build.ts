@@ -20,6 +20,7 @@ import {
   normalizeProviderToolSchemas,
 } from "../embedded-agent-runner/tool-schema-runtime.js";
 import { resolveModelCyberAccessProgramDefault } from "../model-catalog-access-programs.js";
+import { resolveBuiltInModelProfile } from "../model-profiles/built-in.js";
 import type { AgentTool } from "../runtime/index.js";
 import { resolveTranscriptPolicy } from "../transcript-policy.js";
 import { buildAgentRuntimeAuthPlan } from "./auth.js";
@@ -114,6 +115,16 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
   const model = asProviderRuntimeModel(params.model);
   const modelApi = params.modelApi ?? params.model?.api ?? undefined;
   const transport = params.resolvedTransport;
+  const harness = params.harnessRuntime ?? params.harnessId ?? "openclaw";
+  const modelProfile = Object.hasOwn(params, "modelProfile")
+    ? params.modelProfile
+    : resolveBuiltInModelProfile({
+        providerId: params.provider,
+        canonicalModelId: params.modelId,
+        wireModelId: params.model?.id,
+        runtime: harness === "openclaw" ? "embedded" : harness,
+        task: "chat",
+      });
   const toolPlanningMetadataSnapshot = resolvePreparedMetadataSnapshot(params);
   const preparedPlanning = toolPlanningMetadataSnapshot
     ? { metadataSnapshot: toolPlanningMetadataSnapshot }
@@ -231,14 +242,18 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
 
   return {
     resolvedRef,
+    modelProfile,
     providerRuntimeHandle: providerRuntimeHandleForPlugins,
     auth,
     prompt: {
       provider: params.provider,
       modelId: params.modelId,
       textTransforms: providerTextTransforms,
-      resolveSystemPromptContribution(context) {
-        return resolveProviderSystemPromptContribution(systemPromptParams(context));
+      resolveSystemPromptContribution(context, prepared) {
+        return resolveProviderSystemPromptContribution({
+          ...systemPromptParams(context),
+          modelProfile: prepared ? prepared.modelProfile : modelProfile,
+        });
       },
       transformSystemPrompt(context) {
         return transformProviderSystemPrompt(systemPromptParams(context));

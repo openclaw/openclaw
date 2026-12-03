@@ -37,7 +37,7 @@ export function isGitReleaseForwardingPackage(root: string, prefix: string): boo
 
 /**
  * Every Git install updates through releases (on Windows the link is a junction). The layout
- * never refuses an update (#197949 decision 8): something other than a release link at the
+ * never refuses an update: something other than a release link at the
  * package path is moved aside, and the returned warning names where. A Git checkout there (the
  * installer accepts any `--git-dir`) is a live installation that services and wrappers name, so
  * it stays; publication then refuses with the installation unchanged (rare, accepted). A state
@@ -80,9 +80,9 @@ export function gitReleaseSlot(prefix: string): string {
 }
 
 /**
- * The link that serves now. Main builds from #199706 until this fix (which report version
+ * The link that serves now. Older main builds (which report version
  * 2026.11.5) kept the link and its releases at `lib/node_modules/openclaw`, where Node refuses to
- * strip the types of a release's plugin sources (#201874). That link serves until the next update
+ * strip the types of a release's plugin sources. That link serves until the next update
  * rebuilds the serving release outside it.
  */
 export function servingGitReleaseSlot(prefix: string): string {
@@ -130,7 +130,7 @@ export function resolveGitReleaseEntrypointForLauncher(entrypoint: string): stri
 /**
  * The release entry that a converted Git checkout's `openclaw.mjs` or `dist/index.js` forwards
  * to. Git conversions keep a service written for the checkout; the update's forwarding marker
- * (`markForwarding` in `src/update/run.ts`) sends that entry to the launcher, and
+ * (`markForwarding` in `src/update/attach-launcher.ts`) sends that entry to the launcher, and
  * `release-launcher-forward.mjs` follows the marker with the rules read here. Package trees
  * are left to their own service staging.
  */

@@ -22,6 +22,7 @@ import {
 import type { SlackFile, SlackMessageEvent } from "../../types.js";
 import type { SlackMonitorContext } from "../context.js";
 import type { SlackEventScope } from "../event-scope.js";
+import { slackInboundLog } from "../inbound-log.js";
 import { resolveSlackMessageContent } from "./prepare-content.js";
 import { resolveSlackRoutingContext } from "./prepare-routing.js";
 import { prepareSlackMessage } from "./prepare.js";
@@ -1649,7 +1650,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
 
   it("admits the app_mention twin after native mention detection fails", async () => {
     const slackCtx = createUnavailableMentionCtx();
-    const info = vi.spyOn(slackCtx.logger, "info").mockImplementation(() => undefined);
+    const info = vi.spyOn(slackInboundLog, "info").mockImplementation(() => undefined);
     slackCtx.historyLimit = 5;
     const message = createUnavailableMentionMessage("<@B1> trying again");
     expect(await prepareInbound(slackCtx, message)).toBeNull();
@@ -1658,10 +1659,15 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     });
 
     assert(prepared);
-    expect(info).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ reason: "mention-detection-unavailable", source: "message" }),
-      "Slack inbound event rejected during preparation",
-    );
+    expect(info.mock.calls.map(([line]) => line)).toEqual([
+      expect.stringMatching(
+        /^Slack inbound dropped: reason=mention-detection-unavailable source=message channel=C0AGENTS /,
+      ),
+      expect.stringMatching(
+        /^Slack inbound admitted: source=app_mention channel=C0AGENTS .* chat=channel mention=explicit_bot$/,
+      ),
+    ]);
+    info.mockRestore();
     expect(prepared.ctxPayload.MentionSource).toBe("explicit_bot");
     expect(prepared.ctxPayload.InboundHistory).toEqual([]);
   });
@@ -2069,5 +2075,3 @@ it("partitions enterprise main DM sessions by account and workspace", async () =
     route: { mainSessionKey: second.sessionKey },
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

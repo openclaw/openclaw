@@ -16,7 +16,7 @@ const READERS = new Set([
   "resolveOperatorRoleSelection",
 ]);
 // The one constructor of run authority. A new caller is how a second decision or a revocation
-// signal gets into a started run (#204847).
+// signal gets into a started run.
 const MINTER = "createAdmittedRunOperatorAuthority";
 const MINTER_OWNER = "src/agents/admitted-run-context.ts";
 

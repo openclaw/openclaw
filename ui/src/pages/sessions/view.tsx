@@ -227,7 +227,7 @@ function SortHeader(
       <button class="data-table-sort-button" type="button">
         {props.label}
         <span class="data-table-sort-icon" aria-hidden="true">
-          <Icon name="arrowUpDown" />
+          <Icon name={active() ? "arrowUp" : "arrowUpDown"} />
         </span>
       </button>
     </th>
