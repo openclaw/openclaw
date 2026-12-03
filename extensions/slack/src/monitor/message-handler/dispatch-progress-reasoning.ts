@@ -208,6 +208,10 @@ export function createSlackReasoningCardsRuntime(params: {
         return false;
       }
       state.toolCalls += 1;
+      // The detailed card's summary covers tool-only turns too.
+      if (params.toolRows) {
+        startedAt ??= now();
+      }
       const visible = await seal();
       // The tool row follows the reasoning that preceded it. Cards the current
       // message could not take must reach their messages before the row is
@@ -245,8 +249,8 @@ export function createSlackReasoningCardsRuntime(params: {
       queuedLines = queuedLines.filter((line) => !placed.has(line.id));
     },
     /**
-     * Completion headline for the think, once reasoning has streamed. The
-     * quiet card keeps its own headline.
+     * Completion headline for the detailed card once reasoning or a tool call
+     * started. The quiet card keeps its own headline.
      */
     summaryTitle(): string | undefined {
       return enabled && params.toolRows && startedAt !== undefined

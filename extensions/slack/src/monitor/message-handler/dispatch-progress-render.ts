@@ -54,7 +54,9 @@ export function resolveNativeProgressNarration(
 ): string | undefined {
   const paragraphs = resolveStructuredProgressLines(snapshot.lines)
     .filter((line) => line.id?.startsWith("commentary:") === true)
-    .map((line) => line.text.trim())
+    // The lane's italics would make the same commentary delivered as a reply
+    // payload look like new text to the append-only narration.
+    .map((line) => line.text.replace(/^_(.*)_$/su, "$1").trim())
     .filter((text, index, values) => Boolean(text) && values.indexOf(text) === index);
   return paragraphs.length > 0 ? paragraphs.join("\n\n") : undefined;
 }

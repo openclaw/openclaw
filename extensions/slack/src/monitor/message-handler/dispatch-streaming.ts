@@ -458,11 +458,12 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
     appendSeparator?: boolean;
     taskDisplayMode?: "plan" | "timeline";
     /**
-     * Slack answered msg_too_long for this text. True once the caller finished
-     * the full message (opening a continuation, or leaving no session so the
-     * retry starts one in the same thread); the text is then sent once more.
+     * Slack took no more of this message: msg_too_long, or the stream ended
+     * under it mid-turn. True once the caller finished the message (opening a
+     * continuation, or leaving no session so the retry starts one in the same
+     * thread); the text is then sent once more.
      */
-    onMessageTooLong?: (session: SlackStreamSession) => Promise<boolean>;
+    onMessageEnded?: (session: SlackStreamSession) => Promise<boolean>;
   }): Promise<LivePreviewDeliveryResult> => {
     if (state.streamSession?.stoppedBySlack) {
       return { visibleReplySent: false };
@@ -529,13 +530,13 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
       try {
         await sendText();
       } catch (error) {
-        // Slack sized the message, not this text: once the caller finished
-        // that message, send the same text once more on the next one.
-        if (
-          !(error instanceof SlackStreamMessageTooLongError) ||
-          !session ||
-          !(await params.onMessageTooLong?.(session))
-        ) {
+        // Slack sized or ended the message, not this text: once the caller
+        // finished that message, send the same text once more on the next one.
+        const ended =
+          error instanceof SlackStreamMessageTooLongError ||
+          error instanceof SlackStreamNotDeliveredError ||
+          (session?.stopped === true && !session.stoppedBySlack);
+        if (!ended || !session || !(await params.onMessageEnded?.(session))) {
           throw error;
         }
         session = state.streamSession;

@@ -379,25 +379,27 @@ Slack-only:
   when available.
 - `block` uses append-style draft previews.
 - In reply threads, `progress` streams Slack's native agent card by default: one message carries
-  narration, the live plan card (authored milestones, or one work-summary row
-  until `streaming.progress.toolProgress: true` gives each tool call a row),
-  and the final answer. Routine progress updates coalesce at one-second
-  intervals; attention and completion flush immediately. The card appears only
-  for turns that do real work, so plain questions are answered without one.
+  the model's commentary, the live plan card (one task row per tool call beside
+  any authored milestones; later calls on a message share one counter row), and
+  the final answer. `streaming.progress.toolProgress: false` with
+  `style: "card"` keeps one work-summary row instead of tool rows. Routine
+  progress updates coalesce at one-second intervals; attention and completion
+  flush immediately. The card appears only for turns that do real work, so
+  plain questions are answered without one.
   `streaming.progress.nativeTaskCards: false` falls back to the Block Kit
   session card. By default, it shows commentary and text, including italic
-  narration and reasoning, actionable approval requests, and a plain title only
-  when explicitly configured. Finished cards keep the **Open in OpenClaw** or
-  **Open work session** link when available. `streaming.progress.toolProgress: true`
-  adds tool activity, the plan checklist, intermediate error and recovery rows,
-  and tool/file/time totals while working; finished detailed cards retain only
-  file diff totals. Neither mode adds emoji, bold text, or status headings,
-  except a plain Failed line when the turn fails. A card is posted only once it
-  has something to show, so a default turn with only tool activity shows no card;
-  a working or successful card whose last visible row goes away, such as a
-  resolved approval, is deleted. The assistant's final text and error replies
-  use normal delivery; failed turns keep their card marked Failed even without
-  a reply.
+  narration and reasoning, tool activity, the plan checklist, intermediate
+  error and recovery rows, tool/file/time totals while working, actionable
+  approval requests, and a plain title only when explicitly configured.
+  Finished cards retain only file diff totals and keep the **Open in OpenClaw**
+  or **Open work session** link when available. Neither mode adds emoji, bold
+  text, or status headings, except a plain Failed line when the turn fails. A
+  quiet card (`toolProgress: false`) is posted only once it has something to
+  show, so a turn with only tool activity shows no card; a working or
+  successful card whose last visible row goes away, such as a resolved
+  approval, is deleted. The assistant's final text and error replies use
+  normal delivery; failed turns keep their card marked Failed even without a
+  reply.
 - Cards include **Open in OpenClaw** only when the session is actually openable:
   `gateway.publicOrigin` is set and `gateway.controlUi.enabled` is not `false`.
 - Without a reply thread, default `progress` turns leave only the final answer

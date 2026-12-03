@@ -43,8 +43,10 @@ const toolStarts = (count: number, pad = "") =>
 it("drains tool rows the compositor admitted past the budget before an error closeout", async () => {
   // 120 distinct tool rows inside one throttle window: the first message
   // and each continuation take a budget's worth, so a fresh opening still
-  // has to defer rows.
+  // has to defer rows. An explicit maxLines keeps every tool call on its own
+  // row instead of folding later calls into a counter.
   await dispatchCardsScenario({
+    progress: { maxLines: 50 },
     finalPayload: { text: "it broke", isError: true },
     events: toolStarts(120, ` ${"x".repeat(60)}`),
   });
@@ -153,6 +155,7 @@ it("keeps plan progress visible across budgeted continuations and settles it at 
 
 it("delivers a later result for a running row frozen by an overflow roll", async () => {
   await dispatchCardsScenario({
+    progress: { maxLines: 50 },
     events: [
       ...toolStarts(120),
       // The burst rolls through several messages; the running rows of a
@@ -174,11 +177,7 @@ it("delivers a later result for a running row frozen by an overflow roll", async
   // The failure reaches the current message and the completion settles it there.
   expect(tool1(last).map((chunk) => chunk.status)).toContain("error");
   expect(tool1(last).at(-1)).toEqual(
-    taskUpdate(
-      expect.stringMatching(/^tool_1_[a-f0-9]{8}$/u),
-      expect.stringMatching(/^Recovered: /u),
-      "complete",
-    ),
+    taskUpdate(expect.stringMatching(/^tool_1_[a-f0-9]{8}$/u), "Bash", "complete"),
   );
   expect(carriesText(last)).toBe(true);
   expect(deliverRepliesMock).not.toHaveBeenCalled();
@@ -502,6 +501,7 @@ it("titles the finished think with its summary even when a preamble headline was
   const preamble =
     "The full-home scan was too slow — let me grab random files from a shallower sweep instead.";
   await dispatchCardsScenario({
+    progress: { commentary: false },
     events: [
       reasoningSnapshot("The find command got terminated."),
       settle,

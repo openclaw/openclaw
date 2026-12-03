@@ -64,7 +64,7 @@ export const slackChannelConfigUiHints = {
   }),
   "streaming.progress.toolProgress": {
     label: "Slack Progress Tool Lines",
-    help: "Show individual tool activity, including intermediate failures, in progress drafts (default: false). Native cards add a task row per tool call. Block Kit cards add tool activity, the plan checklist, and tool/file/time totals while working; finished cards retain only file diff totals. Default Block Kit cards show commentary and text, approval requests, and available session links. Failed turns show a plain Failed line on the Block Kit card, even without an error reply.",
+    help: 'Show individual tool activity in progress cards (default: true for progress.style="card", false for compact drafts). Native cards add a task row per tool call: each message shows its first eight tool calls as rows and counts later calls on one row, unless progress.maxLines is set. Block Kit cards add tool activity, the plan checklist, and tool/file/time totals while working; finished cards retain only file diff totals. Set false for the quiet card: commentary and text, approval requests, and available session links. Failed turns show a plain Failed line on the Block Kit card, even without an error reply.',
   },
   joinIntro: {
     label: "Slack Channel Join Introduction",
