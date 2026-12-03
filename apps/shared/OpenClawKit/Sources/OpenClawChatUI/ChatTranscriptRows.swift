@@ -154,8 +154,7 @@ enum ChatTranscriptRow: Hashable, Identifiable {
         }
 
         if role == "custom", message.customType == "openclaw.project-move",
-           let project = ChatPayloadDecoding.trimmedNonEmptyString(
-               message.details?.dictionaryValue?["projectName"]?.value as? String)
+           let project = message.details?.dictionaryValue?["projectName"]?.value as? String
         {
             self = .historyDivider(HistoryDivider(
                 id: message.id,

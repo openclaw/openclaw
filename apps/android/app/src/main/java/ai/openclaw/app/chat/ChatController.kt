@@ -8370,7 +8370,7 @@ class ChatController internal constructor(
   ): ChatTranscriptMarker? {
     val obj = message["__openclaw"].asObjectOrNull()
     if (role == "custom" && message["customType"].asStringOrNull() == "openclaw.project-move") {
-      val projectName = message["details"].asObjectOrNull()?.nonBlankString("projectName") ?: return null
+      val projectName = message["details"].asObjectOrNull()?.get("projectName").asStringOrNull() ?: return null
       return ChatTranscriptMarker(kind = "project-move", id = obj?.get("id").asJsonStringOrNull(), projectName = projectName)
     }
     if (obj == null) return null
