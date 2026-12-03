@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.types.js";
 import { MAX_PAYLOAD_BYTES } from "../../gateway/payload-limits.js";
+import { isExecCompletionInputProvenance } from "../../sessions/input-provenance.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import {
   prepareModelPromptProjection,
@@ -50,6 +51,18 @@ export type OwedKind = "exec";
 /** The owed kind of a stored pending-input message, or undefined for ordinary input. */
 export function readOwedKind(messageJson: string): OwedKind | undefined {
   return asOptionalRecord(JSON.parse(messageJson))?.kind === "exec" ? "exec" : undefined;
+}
+
+/** Shipped pre-kind exec wakes can be saved for display, never used as authority. */
+export function isOwedExecOutputForRetirement(message: PersistedUserTurnMessage): boolean {
+  const kind = asOptionalRecord(message)?.kind;
+  return (
+    kind === "exec" ||
+    (kind === undefined &&
+      isExecCompletionInputProvenance(message.provenance) &&
+      typeof message.idempotencyKey === "string" &&
+      message.idempotencyKey.startsWith("exec:"))
+  );
 }
 
 /**

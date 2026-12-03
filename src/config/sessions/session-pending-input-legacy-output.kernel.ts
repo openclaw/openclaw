@@ -8,7 +8,10 @@ import {
 } from "./session-accessor.sqlite-transcript-reports.kernel.js";
 import { SessionPendingInputCustodyError } from "./session-pending-input-custody-error.js";
 import type { PendingInputMutation } from "./session-pending-input-operations.types.js";
-import { parseSessionPendingInputMessage, readOwedKind } from "./session-pending-input-value.js";
+import {
+  isOwedExecOutputForRetirement,
+  parseSessionPendingInputMessage,
+} from "./session-pending-input-value.js";
 import type { SessionPendingInputRow } from "./session-pending-input.types.js";
 
 /** The pending-input owner retires this receipt and appends its display report in one transaction. */
@@ -37,7 +40,7 @@ export function appendLegacyOwedOutputInTransaction(
   }
   const message = parseSessionPendingInputMessage(row.message_json);
   if (
-    readOwedKind(row.message_json) !== "exec" ||
+    !isOwedExecOutputForRetirement(message) ||
     typeof message.content !== "string" ||
     asOptionalRecord(asOptionalRecord(message)?.originFacts)?.operatorSource != null ||
     row.origin_source_json !== null

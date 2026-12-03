@@ -8,6 +8,7 @@ import { readSessionQueuedInputPage } from "../config/sessions/session-pending-i
 import { retireLegacyOwedOutput } from "../config/sessions/session-pending-input-legacy-output.js";
 import { preparePendingInputStore } from "../config/sessions/session-pending-input-store.js";
 import {
+  isOwedExecOutputForRetirement,
   parseSessionPendingInputMessage,
   readOwedKind,
 } from "../config/sessions/session-pending-input-value.js";
@@ -84,7 +85,7 @@ export async function continueSessionQueuedInputs(
     const owedText = message.content;
     const owedSource = asOptionalRecord(asOptionalRecord(message)?.originFacts)?.operatorSource;
     if (
-      owedKind &&
+      isOwedExecOutputForRetirement(message) &&
       typeof owedText === "string" &&
       (owedSource === undefined || owedSource === null) &&
       row.origin_source_json === null &&

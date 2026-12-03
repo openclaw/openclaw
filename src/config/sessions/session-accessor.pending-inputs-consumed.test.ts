@@ -735,10 +735,11 @@ it("atomically retires legacy owed output without model context or duplicate dis
       .filter((event) => event.type === "custom_message");
   await stage("legacy-atomic", {
     message: {
-      ...internalMessage("legacy-atomic", "exec"),
-      kind: "exec",
+      ...message("legacy-atomic"),
+      idempotencyKey: "exec:legacy-atomic",
+      provenance: { kind: "internal_system", sourceTool: "exec" },
       content: hostile,
-    } as PersistedUserTurnMessage,
+    },
   });
   const row = pendingRows("*")[0] as SessionPendingInputRow;
   const target = { ...scope(), storePath: database().path };
