@@ -17,7 +17,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.OutlinedTextField
@@ -76,6 +78,7 @@ internal fun ChatQuestionCard(
   modifier: Modifier = Modifier,
   onOpenDesktop: ((ChatQuestionPrompt) -> Unit)? = null,
   enabled: Boolean = true,
+  scrollBody: Boolean = false,
 ) {
   val draft = prompt.draft
   var nowMs by remember(prompt.record.id) { mutableLongStateOf(System.currentTimeMillis()) }
@@ -102,28 +105,35 @@ internal fun ChatQuestionCard(
       modifier = Modifier.padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-      prompt.record.message?.let { message ->
-        Text(text = remember(message) { questionMessageText(message) }, style = ClawTheme.type.body, color = ClawTheme.colors.text)
-      }
-      if (onOpenDesktop != null && prompt.desktopHandoffQuestion() != null) {
-        TextButton(onClick = { onOpenDesktop(prompt) }, enabled = pending) {
-          Text(nativeString("Open desktop"))
+      Column(
+        // A bounded desktop card reserves its existing actions before measuring the
+        // scrollable question, so long instructions cannot push Submit below the IME.
+        modifier = if (scrollBody) Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()) else Modifier,
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+      ) {
+        prompt.record.message?.let { message ->
+          Text(text = remember(message) { questionMessageText(message) }, style = ClawTheme.type.body, color = ClawTheme.colors.text)
         }
-      }
-      prompt.record.questions.forEach { question ->
-        SecretStoreConsent(
-          prompt = prompt,
-          question = question,
-          enabled = pending,
-          onDraftChanged = { update -> onDraftChanged(prompt, update) },
-        )
-        QuestionSection(
-          question = question,
-          showQuestionText = question.question != prompt.record.message,
-          draft = draft,
-          enabled = pending,
-          onDraftChanged = { update -> onDraftChanged(prompt, update) },
-        )
+        if (onOpenDesktop != null && prompt.desktopHandoffQuestion() != null) {
+          TextButton(onClick = { onOpenDesktop(prompt) }, enabled = pending) {
+            Text(nativeString("Open desktop"))
+          }
+        }
+        prompt.record.questions.forEach { question ->
+          SecretStoreConsent(
+            prompt = prompt,
+            question = question,
+            enabled = pending,
+            onDraftChanged = { update -> onDraftChanged(prompt, update) },
+          )
+          QuestionSection(
+            question = question,
+            showQuestionText = question.question != prompt.record.message,
+            draft = draft,
+            enabled = pending,
+            onDraftChanged = { update -> onDraftChanged(prompt, update) },
+          )
+        }
       }
       QuestionFooter(
         prompt = prompt,

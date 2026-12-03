@@ -19,8 +19,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
@@ -80,13 +78,14 @@ internal fun ChatDesktopHandoff(
                 interactive = foreground,
               )
             }
-            Box(Modifier.verticalScroll(rememberScrollState())) {
+            Box {
               ChatQuestionCard(
                 prompt = prompt,
                 onDraftChanged = onDraftChanged,
                 onSubmit = onSubmit,
                 onSkip = onSkip,
                 enabled = connected && foreground,
+                scrollBody = true,
               )
             }
           },
