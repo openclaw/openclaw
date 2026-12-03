@@ -2,7 +2,6 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isStringArray, isStringRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
@@ -25,9 +24,12 @@ import {
 } from "./launchd-exec.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
 import {
+  type InspectLaunchdCommand,
   LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS,
   decodeLaunchdPlistMetadata,
+  readLaunchAgentCommandFields,
   readLaunchAgentProgramArgumentsFromFile,
+  readLaunchdPlistMetadataSync,
   resolveLaunchAgentProgramArguments,
   resolveGeneratedEnvWrapperLayout,
 } from "./launchd-plist.js";
@@ -67,17 +69,20 @@ export type LoadedLaunchAgentState = GatewayServiceState & {
   };
 };
 
-function parseLoadedLaunchAgentEnvironment(block: string): Record<string, string> {
+function parseLoadedLaunchAgentEnvironment(
+  block: string,
+  entryPattern = /^\t\t([A-Za-z_][A-Za-z0-9_]*) => (.*)\n$/s,
+): Map<string, string> {
   const environment = new Map<string, string>();
   // launchctl prints values verbatim, then writes one newline before the next entry or brace.
   for (const entry of block.split(/(?=^\t\t\S+ => )/m).filter(Boolean)) {
-    const match = /^\t\t([A-Za-z_][A-Za-z0-9_]*) => (.*)\n$/s.exec(entry);
+    const match = entryPattern.exec(entry);
     if (!match || environment.has(match[1]!)) {
       throw new Error("Loaded LaunchAgent environment is unavailable.");
     }
     environment.set(match[1]!, match[2]!);
   }
-  return Object.fromEntries(environment);
+  return environment;
 }
 
 function withLaunchAgentEnvironmentMetadata(
@@ -102,13 +107,24 @@ function launchAgentPrintMatchesEnvironment(
   environment: Record<string, string>,
   label: string,
 ): boolean {
-  const observed = parseLoadedLaunchAgentEnvironment(block);
-  const expected = withLaunchAgentEnvironmentMetadata(environment, observed, label);
-  const remaining = new Set(Object.keys(environment));
+  const keys = Object.keys(environment);
+  // The scanner splits on a non-whitespace key followed by " => ". Only widen
+  // the snapshot grammar when every staged key has a boundary it can recognize.
+  const comparableKeys = keys.every((key) => key.length > 0 && !/[\s=]/.test(key));
+  const observed = parseLoadedLaunchAgentEnvironment(
+    block,
+    comparableKeys ? /^\t\t([^\s=]+) => (.*)\n$/s : undefined,
+  );
+  const expected = withLaunchAgentEnvironmentMetadata(
+    environment,
+    Object.fromEntries(observed),
+    label,
+  );
+  const remaining = new Set(keys);
   let offset = 0;
   // launchctl prints values verbatim. Consume each staged entry whole so a line
   // inside its value cannot introduce another variable at the comparison boundary.
-  for (const key of Object.keys(observed)) {
+  for (const key of observed.keys()) {
     if (!Object.hasOwn(expected, key)) {
       continue;
     }
@@ -121,43 +137,75 @@ function launchAgentPrintMatchesEnvironment(
   return offset === block.length && remaining.size === 0;
 }
 
-/** kickstart retains the loaded arguments and inline environment. */
-export function launchAgentNeedsReloadSync(env: GatewayServiceEnv, timeoutMs = 2_000): boolean {
+const LAUNCHD_INSPECTION_COMMAND_TIMEOUT_MS = 2_000;
+// Job lookup and plist conversion each had one command timeout before sharing a deadline.
+const LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS = 2 * LAUNCHD_INSPECTION_COMMAND_TIMEOUT_MS;
+
+/** kickstart retains the registered executable, arguments, working directory and inline environment. */
+export function launchAgentNeedsReloadSync(
+  env: GatewayServiceEnv,
+  timeoutMs = LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS,
+): boolean {
   const label = resolveLaunchAgentLabel(env);
   const target = `${resolveLaunchAgentGuiDomain()}/${label}`;
-  const options = {
-    env: resolveServiceManagerEnv(),
-    encoding: "utf8" as const,
-    timeout: Math.max(1, Math.min(timeoutMs, 2_000)),
+  const deadline = performance.now() + Math.min(timeoutMs, LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS);
+  const managerEnv = resolveServiceManagerEnv();
+  const inspect: InspectLaunchdCommand = (file, args, input) => {
+    const remaining = Math.ceil(deadline - performance.now());
+    if (remaining <= 0) {
+      return undefined;
+    }
+    const result = spawnSync(file, args, {
+      env: managerEnv,
+      input,
+      encoding: "utf8",
+      timeout: Math.min(remaining, LAUNCHD_INSPECTION_COMMAND_TIMEOUT_MS),
+    });
+    return result.error || result.status !== 0 ? undefined : result.stdout;
   };
-  const loaded = spawnSync("launchctl", ["print", target], options);
-  const plist =
-    loaded.status === 0 && !loaded.error
-      ? spawnSync(
-          "/usr/bin/plutil",
-          ["-convert", "json", "-o", "-", "--", resolveLaunchAgentPlistPath(env)],
-          options,
-        )
-      : undefined;
-  if (!plist || plist.error || plist.status !== 0) {
+  const loaded = inspect("launchctl", ["print", target]);
+  if (loaded === undefined) {
     return false;
   }
   try {
-    const job = parseLaunchctlJob(loaded.stdout, target);
-    const definition = safeParseJsonRecord(plist.stdout);
-    const args = definition?.ProgramArguments;
-    // Only a known difference reloads; otherwise kickstart, which needs no readable plist.
-    if (!isStringArray(args) || !args.length || !job.arguments?.length) {
+    const job = parseLaunchctlJob(loaded, target);
+    const plistPath = resolveLaunchAgentPlistPath(env);
+    // A global and a per-user LaunchAgent can share a GUI-domain label.
+    if (!matchesLaunchAgentPlistPath(job.fields.get("path"), plistPath, inspect)) {
       return false;
     }
-    if (!isDeepStrictEqual(args, job.arguments)) {
+    const definition = readLaunchdPlistMetadataSync(plistPath, inspect);
+    if (definition?.Label !== label) {
+      return false;
+    }
+    const { args, workingDirectory, inlineEnvironment } = readLaunchAgentCommandFields(definition);
+    // Only a known difference reloads; otherwise kickstart, which needs no readable plist.
+    if (
+      !args.length ||
+      !job.arguments?.length ||
+      (definition.Program !== undefined && typeof definition.Program !== "string")
+    ) {
+      return false;
+    }
+    const program = definition?.Program ?? args[0];
+    const loadedProgram = job.fields.get("program") ?? "";
+    if (
+      typeof program === "string" &&
+      path.isAbsolute(program) &&
+      path.isAbsolute(loadedProgram) &&
+      program !== loadedProgram
+    ) {
       return true;
     }
-    const environment = definition?.EnvironmentVariables ?? {};
+    if (
+      !isDeepStrictEqual(args, job.arguments) ||
+      (workingDirectory ?? "/") !== (job.fields.get("working directory") ?? "/")
+    ) {
+      return true;
+    }
     return (
       job.environment !== undefined &&
-      isStringRecord(environment) &&
-      !launchAgentPrintMatchesEnvironment(job.environment, environment, label)
+      !launchAgentPrintMatchesEnvironment(job.environment, inlineEnvironment ?? {}, label)
     );
   } catch {
     return false;
@@ -206,7 +254,7 @@ export async function readLoadedLaunchAgentState(
     args,
     resolveLaunchAgentEnvironmentReadOptions(env, label),
   );
-  const environment = parseLoadedLaunchAgentEnvironment(job.environment ?? "");
+  const environment = Object.fromEntries(parseLoadedLaunchAgentEnvironment(job.environment ?? ""));
   const command: GatewayServiceCommandConfig = {
     programArguments: layout ? args.slice(layout.commandStartIndex) : args,
     ...(job.fields.get("working directory")
@@ -655,4 +703,38 @@ export async function probeLaunchAgentState(
   } catch (error) {
     return { state: "unknown", detail: formatErrorMessage(error) };
   }
+}
+
+function matchesLaunchAgentPlistPath(
+  registered: string | undefined,
+  expected: string,
+  inspect: InspectLaunchdCommand,
+): boolean {
+  if (registered === expected) {
+    return true;
+  }
+  if (!registered || !path.isAbsolute(registered)) {
+    return false;
+  }
+  // A case or symlink alias can name the same user directory and file. Keep the
+  // lookup bounded, including when the home directory lives on a network volume.
+  const stat = inspect("/usr/bin/stat", [
+    "-L",
+    "-f",
+    "%d:%i",
+    path.dirname(registered),
+    path.dirname(expected),
+    registered,
+    expected,
+  ]);
+  if (stat === undefined) {
+    return false;
+  }
+  const [registeredDir, expectedDir, registeredFile, expectedFile] = stat.trimEnd().split("\n");
+  return Boolean(
+    registeredDir &&
+    registeredDir === expectedDir &&
+    registeredFile &&
+    registeredFile === expectedFile,
+  );
 }

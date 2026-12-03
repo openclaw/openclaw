@@ -41,7 +41,6 @@ extensions/crabbox/src/crabbox-worker-provider.test.ts
 extensions/diagnostics-otel/src/service.test.ts
 extensions/discord/src/actions/runtime.test.ts
 extensions/discord/src/monitor/message-handler.preflight.test.ts
-extensions/discord/src/monitor/message-handler.preflight.ts
 extensions/discord/src/monitor/model-picker.test.ts
 extensions/feishu/src/bot.test.ts
 extensions/feishu/src/bot.ts
@@ -286,7 +285,6 @@ src/gateway/server-methods/models.test.ts
 src/gateway/server-methods/nodes.invoke-wake.test.ts
 src/gateway/server-methods/send.test.ts
 src/gateway/server-methods/server-methods.test.ts
-src/gateway/server-node-events.ts
 src/gateway/server-plugins.test.ts
 src/gateway/server-reload-handlers.test.ts
 src/gateway/server-restart-sentinel.test.ts
@@ -329,7 +327,6 @@ src/plugins/commands.test.ts
 src/plugins/contracts/host-hooks.contract.test.ts
 src/plugins/contracts/tts-contract-suites.ts
 src/plugins/discovery.ts
-src/plugins/hook-types.ts
 src/plugins/hooks.ts
 src/plugins/install-security-scan.runtime.ts
 src/plugins/install.npm-spec.test.ts

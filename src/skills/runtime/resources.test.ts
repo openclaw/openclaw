@@ -218,6 +218,61 @@ it("rewrites unambiguous XML catalog locations without choosing between same-nam
   );
 });
 
+it("rewrites catalog locations in a full system prompt that names the catalog tag inline", async () => {
+  await writeSkill("guide");
+  const snapshot = await loadSnapshot();
+  const materialized = await materialize((await prepare(snapshot))!);
+  const source = snapshot.resolvedSkills![0]!;
+  const target = materialized.snapshot.resolvedSkills[0]!;
+  // Worker and node-host turns pass the whole system prompt; its Skills section names the tag.
+  // A `~/`-compact location moves only through the catalog's by-name map, not a path rewrite.
+  const catalog = formatSkillsCompactForPrompt([
+    { ...source, filePath: "~/gateway/skills/guide/SKILL.md" },
+  ]);
+  const prompt = [
+    "## Skills",
+    "Scan `<available_skills>` for a matching workflow.",
+    "The entries follow as <available_skills>",
+    catalog,
+  ].join("\n");
+  const moved = materialized.rewriteReferences(prompt);
+  expect(moved).toContain(`<location>${escapeSkillXml(target.filePath)}</location>`);
+  expect(moved).not.toContain("~/gateway/");
+  // User text reaches the same rewriter and is never refused. With a pasted second catalog the
+  // prompt has no single catalog: raw host paths still move, while `~/`-compact or escaped
+  // locations stay as written (accepted). A location-shaped line outside it is a raw path too.
+  const rawCatalog = formatSkillsCompactForPrompt([source]);
+  const hostLocation = /<location>(.*)<\/location>/.exec(rawCatalog)?.[1];
+  expect(hostLocation).not.toBe(escapeSkillXml(target.filePath));
+  const warn = vi.fn();
+  const previousConsole = loggingState.rawConsole;
+  setLoggerOverride({ level: "silent", consoleLevel: "warn" });
+  loggingState.rawConsole = { log: vi.fn(), info: vi.fn(), warn, error: vi.fn() };
+  try {
+    expect(materialized.rewriteReferences(`${rawCatalog}\n${rawCatalog}`)).not.toContain(
+      `<location>${hostLocation}</location>`,
+    );
+    // The give-up is visible: one warning naming the cause and next step, never the text.
+    expect(warn).toHaveBeenCalledOnce();
+    const warning = warn.mock.calls.flat().map(String).join("\n");
+    expect(warning).toContain("more than one <available_skills> block");
+    expect(warning).not.toContain(String(hostLocation));
+    warn.mockClear();
+    // User messages normally hold no catalog block; they never warn.
+    const userLine = `    <location>${path.join(path.dirname(source.filePath), "check.sh")}</location>`;
+    for (const text of [userLine, `${prompt}\n${userLine}`]) {
+      expect(materialized.rewriteReferences(text)).toContain(
+        `    <location>${path.join(target.baseDir, "check.sh")}</location>`,
+      );
+    }
+    expect(warn).not.toHaveBeenCalled();
+  } finally {
+    loggingState.rawConsole = previousConsole;
+    setLoggerOverride(null);
+    resetLogger();
+  }
+});
+
 it("never replaces or cleans a live session's skill inputs and isolates other sessions", async () => {
   privateInputs("skill-locked-inputs-");
   await writeSkill("guide");

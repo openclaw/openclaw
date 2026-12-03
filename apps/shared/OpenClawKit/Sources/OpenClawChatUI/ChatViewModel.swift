@@ -149,6 +149,7 @@ public final class OpenClawChatViewModel {
     var sessionPullRequests: (key: String, snapshot: OpenClawSessionPullRequestSnapshot)?
     var activityChildren = ChatActivityChildren()
     var goalActivity = ChatGoalActivity()
+    let sessionPresence = ChatSessionPresence()
     @ObservationIgnored var pullRequestWatch = ChatPullRequestWatch()
     var progressCardStoreAvailable: Bool?
     var progressCardRefreshAvailable = false
@@ -710,12 +711,14 @@ public final class OpenClawChatViewModel {
         self.retireQuestionAuthority()
         self.resetSessionReactions()
         self.isTransportDetached = true
+        self.resetSessionPullRequests()
         self.invalidateProgressCardTarget()
         self.historyRefresh?.task.cancel()
         self.historyRefresh = nil
         self.sidebarData?.invalidate(clear: true)
         let transport = self.transport
         Task { await transport.releaseActiveSessionSubscription() }
+        self.retireSessionPresence()
         self.sourcePreviewState.invalidate()
         self.endPendingToolActivities()
         self.eventTask?.cancel()
@@ -1033,11 +1036,9 @@ extension OpenClawChatViewModel {
         Task { [weak self] in await self?.refreshQuestions() }
         Task { [weak self] in await self?.refreshSwarmCapability(sessionSnapshot: context.session) }
 
-        let history = await self.refreshHistory(
+        let history = await self.refreshHistoryOnOpen(
             request: context.historyRequest,
-            policy: HistoryRefreshPolicy(
-                preservingOptimisticLocalMessages: context.preservingHeldHistory,
-                syncThinkingOptions: true))
+            preservingHeldHistory: context.preservingHeldHistory)
         guard self.isCurrentBootstrap(context) else { return }
         guard history.applied else {
             if let errorDescription = history.errorDescription { self.reportChatLoadFailure(errorDescription) }
@@ -1068,12 +1069,12 @@ extension OpenClawChatViewModel {
     }
 
     private func performAbort() async {
-        guard !self.pendingRuns.isEmpty else { return }
+        let runIds = self.abortableRunIDs
+        guard !runIds.isEmpty else { return }
         guard !self.isAborting else { return }
         self.isAborting = true
         defer { self.isAborting = false }
 
-        let runIds = Array(pendingRuns)
         let sessionKey = self.sessionKey
         let transport = self.transport
         for runId in runIds {
@@ -1311,6 +1312,7 @@ extension OpenClawChatViewModel {
 
     /// Clears state owned by the current session/agent before a new identity can consume events.
     func clearSessionOwnedState(preservingTranscriptPresentation: Bool = false) {
+        self.resetSessionPullRequests()
         self.activityChildren = ChatActivityChildren()
         self.goalActivity = ChatGoalActivity()
         let retained = preservingTranscriptPresentation ? self.retainedTranscriptPresentation : []

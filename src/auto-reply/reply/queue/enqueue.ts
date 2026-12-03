@@ -10,6 +10,7 @@ import {
 } from "../../../logging/diagnostic-runtime.js";
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { defaultRuntime } from "../../../runtime.js";
+import type { SessionControllerSourceInjection } from "../../../sessions/session-controller.contracts.js";
 import { settleSessionControllerSourceInjectionOrder } from "../../../sessions/session-controller.mailbox-source.js";
 import {
   beginSessionControllerSourceInjection,
@@ -126,11 +127,13 @@ export function enqueueFollowupRun(
       }
       return false;
     }
-    // Automatic Goal work must not consume the last slot needed by real input.
-    // Capture candidates now, but retire them only after the incoming source is admitted.
-    const supersededGoals = run.goalContinuation
+    // Automatic successors (Goal, plan follow-up) must not consume the last slot needed by real
+    // input, and never displace each other. Capture candidates now, but retire them only after
+    // the incoming source is admitted.
+    const isAutomatic = (item: FollowupRun) => Boolean(item.goalContinuation || item.planFollowup);
+    const supersededGoals = isAutomatic(run)
       ? []
-      : queue.items.filter((item) => item.goalContinuation && !queue.inFlight.has(item));
+      : queue.items.filter((item) => isAutomatic(item) && !queue.inFlight.has(item));
     // Preserve later prompts while an older steer decides between same-turn
     // delivery and fallback; overflow resumes when the gate resolves.
     const deferOverflow = options.steerCandidate || queue.entries.some((item) => item.injection);
@@ -468,7 +471,7 @@ function reapplyDeferredOverflow(queue: ReturnType<typeof getFollowupQueue>): vo
 
 type MailboxSteerReservation = {
   admit: () => Promise<"steer" | "fallback" | "cancelled">;
-  accepted: (accepted: boolean) => void;
+  accepted: SessionControllerSourceInjection["accepted"];
   /** Native outcome settled without consumption, or no native handoff occurred. */
   fallback: () => void;
   /** Native outcome settled; accepted/uncertain input must never be replayed. */
@@ -561,7 +564,7 @@ export function reserveSteerCandidate(
         throw error;
       }
     },
-    accepted: (accepted) => injection.accepted(accepted),
+    accepted: (accepted, steerNow) => injection.accepted(accepted, steerNow),
     fallback: () => finish(false),
     consume: (disposition) => finish(true, disposition),
   };

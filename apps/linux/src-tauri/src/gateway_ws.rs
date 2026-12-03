@@ -255,6 +255,10 @@ enum GatewayRequest {
         run_id: String,
         generation: GatewayGeneration,
     },
+    AgentWait {
+        run_id: String,
+        generation: GatewayGeneration,
+    },
     RefreshCanvasSurface {
         observed_url: String,
         generation: GatewayGeneration,
@@ -283,6 +287,7 @@ impl GatewayRequest {
             Self::AgentsList => "agents.list",
             Self::ChatSend { .. } => "chat.send",
             Self::ChatAbort { .. } => "chat.abort",
+            Self::AgentWait { .. } => "agent.wait",
             Self::RefreshCanvasSurface { .. } => "plugin.surface.refresh",
             Self::ChatHistory { .. } => "chat.history",
             #[cfg(target_os = "linux")]
@@ -863,6 +868,22 @@ impl GatewayClient {
             ack,
             gateway_generation: generation,
         })
+    }
+
+    pub(crate) async fn confirm_silent_reply(
+        &self,
+        run_id: String,
+        generation: GatewayGeneration,
+    ) -> Result<bool, String> {
+        let receipt: Value = self
+            .request(GatewayRequest::AgentWait {
+                run_id: run_id.clone(),
+                generation,
+            })
+            .await?;
+        Ok(receipt["runId"] == run_id
+            && receipt["status"] == "ok"
+            && receipt["terminalReply"]["disposition"] == "silent")
     }
 
     pub(crate) async fn chat_history(
@@ -1849,6 +1870,7 @@ async fn perform_session_request(
         GatewayRequest::AgentsList => GatewayGeneration(connection_generation),
         GatewayRequest::ChatSend { generation, .. }
         | GatewayRequest::ChatAbort { generation, .. }
+        | GatewayRequest::AgentWait { generation, .. }
         | GatewayRequest::ChatHistory { generation, .. }
         | GatewayRequest::RefreshCanvasSurface { generation, .. } => *generation,
         #[cfg(target_os = "linux")]
@@ -1888,6 +1910,8 @@ async fn perform_session_request(
             }
             params
         }
+        // The final can precede the chat settlement receipt. Wait briefly, within the RPC deadline.
+        GatewayRequest::AgentWait { run_id, .. } => json!({ "runId": run_id, "timeoutMs": 5000 }),
         GatewayRequest::ChatHistory { target, offset, .. } => {
             let mut params = json!({
                 "sessionKey": target.session_key,

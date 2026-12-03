@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Keep this file under 20,000 characters, the size OpenClaw loads whole. Put long rules in the owning guide and leave a one-line pointer here. A new rule cites an incident; see [instruction rules](.agents/skills/openclaw-writing/references/agent-instructions.md#instruction-rules).
+Keep this file under 20,000 characters, the size OpenClaw loads whole. Put long rules in their guide; link it here. Cite a new rule’s motivating PR, issue or commit in the PR body, not the rule; see [instruction rules](.agents/skills/openclaw-writing/references/agent-instructions.md#instruction-rules).
 
 ## Decide authority once
 
@@ -8,7 +8,7 @@ Keep this file under 20,000 characters, the size OpenClaw loads whole. Put long 
 
 - Without explicit maintainer buy-in, never add: role, owner, scope, source or policy re-reads after start; `assertCurrent()`-style re-checks; revocation generations; tool-time owner checks (`senderIsOwner`, `ownerAllowFrom`, socket scopes); refusal text outside `src/gateway/operator-refusal.ts`.
 - Allowed after start: data fences (revision, `expectedHead`, `requestId`, CAS) and the run's abort signal. Check authority one time, when work starts. A writer that removes a named person's access stops the work that person started. All other changes apply to the next request.
-- Why: a person got different answers by entry or timing (#203464, #206665).
+- Why: a person got different answers by entry or timing.
 - Details, new permissions, lint: [Gateway admission](src/gateway/AGENTS.md#operator-admission).
 
 ## Choose good compromises
@@ -46,7 +46,7 @@ Edit the owning guide, without competing rules here. [Skill setup](.agents/skill
 
 ## Execution discipline
 
-- Real failing entry point first: reproduce the bug end to end before editing. Bypassed boundary != proof.
+- Reproduce the reported failure through its real entry point before editing.
 - Ask of every proof: could it pass while the original task stays broken? A failed setup is not a product verdict; name the gap.
 - New check needs named unknown, risk, or required gate. Reuse valid proof.
 - Two identical tooling failures without new evidence, or 10 min without progress: switch to an authorized supported alternative with the reviewed head pinned; reconcile uncertain writes first. No blind retries or guard bypasses.
@@ -87,8 +87,8 @@ Edit the owning guide, without competing rules here. [Skill setup](.agents/skill
 - **Updates always work:** best effort everywhere. Update/Doctor/lifecycle/migration/plugin-loading changes state update behavior and follow the [update contract](docs/install/updating.md#update-implementation-contract). [`src/update/`](src/update/AGENTS.md) owns owned-install updates; other update code is a [bridge for shipped updaters](src/cli/update-cli/AGENTS.md), not the place for new behavior.
 - Security = product tradeoff: weigh concrete risk against user effort, lockouts, lost capability. Prefer least restrictive effective safeguard; keep risky paths explicit, operator-controlled within existing trust model and approval boundaries; explain tradeoffs, never invent gates.
 - **Behavior over test count.** Prefer production-path integration proof and independent unit contracts. Before changing provider requests, fallbacks, recovery, defaults, and when writing or reviewing behavioral tests: read [boundary proof](docs/help/testing/writing-tests.md#prove-behavior-at-the-owning-boundary).
-- **Prove user-visible changes end to end.** Run the reproduction again on the fix through the real product: an isolated Gateway with a real agent and model, the channel's e2e skill ([Telegram](.agents/skills/telegram-e2e-userbot/SKILL.md), [Discord](.agents/skills/discord-e2e/SKILL.md), [Slack](.agents/skills/slack-e2e/SKILL.md)) or [Control UI e2e](.agents/skills/control-ui-e2e/SKILL.md), and an upgrade from the latest stable when update, Doctor, config or state changes. Mocks do not replace this proof. Other changes follow PR CI below.
-- **Fixes prove the invariant:** one or two tests of the broken behavior, red on the base, green with the fix, committed with the fix; update and run the tests of every consumer of what changed.
+- **Verify user-visible changes** through the affected product flow; report the result in the PR. Use the real Gateway, channel or [Control UI e2e](.agents/skills/control-ui-e2e/SKILL.md) when that boundary matters. For update, Doctor, config or state changes, verify an upgrade from latest stable.
+- **Committed regression:** keep the cheapest test that fails on the same defect before the fix and passes afterward ([test audit](.agents/skills/test-audit/SKILL.md)).
 - A red test is a question: is the test obsolete, or the change wrong? Decide before you edit. Never mask failures or claim passing replay proves fix ([policy](.agents/skills/openclaw-testing/SKILL.md#test-failure-policy)).
 - **PR CI = broad proof.** Pre-PR: touched tests + targeted typecheck/lint/format. Proof selection, reuse, gaps: [proof policy](.agents/skills/openclaw-testing/SKILL.md#proof-policy); docs-only: docs sanity + `git diff --check`. Test changes obey the [cost budget](docs/help/testing/writing-tests.md#cost-budget).
 - **Visual changes** need inspected, sanitized before/after screenshots in chat and embedded in PR before merge or completion ([gate](.agents/skills/openclaw-pr-maintainer/references/media.md#screenshot-completion-gate)).

@@ -4,7 +4,10 @@ import {
   resolveTranscriptStandInThresholdBytes,
   SOURCE_PAGE_MAX_BYTES,
 } from "../../gateway/session-transcript-source-pages.js";
-import { MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES } from "../../sessions/transcript-display-row.js";
+import {
+  MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES,
+  oversizedTranscriptStandIn,
+} from "../../sessions/transcript-display-row.js";
 import type { SessionActorMemoryWindow } from "./session-actor-memory-state.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import { isVisibleHistoryNonMessageEvent } from "./session-history-visibility.js";
@@ -24,6 +27,26 @@ export type SessionActorMemoryHistoryRow = SessionActorMemoryWindow["events"][nu
   messagePosition: number | null;
   serializedBytes: number;
 };
+
+export function memoryHistoryDisplayRowBytes(row: SessionActorMemoryHistoryRow, threshold: number) {
+  return row.serializedBytes > threshold
+    ? MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES
+    : row.serializedBytes;
+}
+
+export function memoryHistoryDisplayEvent(row: SessionActorMemoryHistoryRow, threshold: number) {
+  if (row.serializedBytes <= threshold) {
+    return row.event;
+  }
+  const record = isRecord(row.event) ? row.event : undefined;
+  const payload = isRecord(record?.message) ? record.message : undefined;
+  return oversizedTranscriptStandIn({
+    id: row.node?.id,
+    parentId: row.node?.parentId,
+    type: record?.type === "message" ? "message" : undefined,
+    role: typeof payload?.role === "string" ? payload.role : undefined,
+  });
+}
 
 /** Derived selections borrow immutable event payloads from the actor's current command. */
 export function createSessionActorMemoryHistoryNavigation(window: SessionActorMemoryWindow) {
@@ -120,10 +143,7 @@ export function resolveSessionActorMemoryHistoryStart(
   const standInAboveBytes = resolveTranscriptStandInThresholdBytes(maxBytes);
   while (selected > start && end - selected < maxMessages) {
     const row = rows[selected - 1]!;
-    const rowBytes =
-      row.serializedBytes > standInAboveBytes
-        ? MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES
-        : row.serializedBytes;
+    const rowBytes = memoryHistoryDisplayRowBytes(row, standInAboveBytes);
     if ((!allowOversized || selected < end) && bytes + rowBytes > maxBytes) {
       break;
     }

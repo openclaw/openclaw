@@ -131,7 +131,7 @@ async function list(options: Parameters<typeof modelsListCommand>[0]) {
   );
 }
 
-function expectModelRows(models: Partial<ModelRow>[], details: Record<string, unknown> = {}) {
+function expectModelRows(models: Partial<ModelRow>[], details: Record<string, unknown>) {
   expect(runtime.writeJson).toHaveBeenCalledWith(
     expect.objectContaining({
       models: models.map((row) => expect.objectContaining(row)),

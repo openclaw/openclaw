@@ -1081,7 +1081,7 @@ async function runCliWithPreparedOutputMode(
     // `openclaw <typo> --help` surfaces the same Unknown command error as
     // `openclaw <typo>` instead of silently showing generic top-level help.
     // Runs after legitimate precomputed help fast paths so known help commands
-    // still dispatch normally. See #81077.
+    // still dispatch normally.
     if (resolveUnownedCliPrimaryCandidate(normalizedArgv)) {
       const config = await readBestEffortCliConfig();
       await assertCliPrimaryOwned({

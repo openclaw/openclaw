@@ -68,6 +68,32 @@ describe("buildWorkspaceSkillStatus", () => {
     expect(requireReportedSkill(report, "hot-reload-probe")).toMatchObject({ disabled: true });
   });
 
+  it("flags a skill whose file mentions a file that is not there", async () => {
+    const workspaceDir = createTempWorkspaceDir();
+    const body = "Run [the renderer](./scripts/render.py).\n";
+    for (const name of ["broken", "complete"]) {
+      await writeSkill({
+        dir: path.join(workspaceDir, "skills", name),
+        name,
+        description: name,
+        body,
+      });
+    }
+    await fs.mkdir(path.join(workspaceDir, "skills", "complete", "scripts"));
+    await fs.writeFile(path.join(workspaceDir, "skills", "complete", "scripts", "render.py"), "");
+
+    const entries = loadWorkspaceSkills(workspaceDir);
+    const status = () => buildWorkspaceSkillStatus(workspaceDir, { entries });
+    const report = status();
+    expect(requireReportedSkill(report, "broken")?.missingFiles).toBe(true);
+    expect(requireReportedSkill(report, "complete")?.missingFiles).toBeUndefined();
+    await fs.unlink(path.join(workspaceDir, "skills", "complete", "SKILL.md"));
+    expect(requireReportedSkill(status(), "broken")).toMatchObject({
+      missingFiles: true,
+      firstMissingFile: { target: "./scripts/render.py", line: 6 },
+    });
+  });
+
   it("requires explicit enablement before exposing bundled coding-agent", async () => {
     const workspaceDir = createTempWorkspaceDir();
     const config = { skills: { allowBundled: ["coding-agent"] } };

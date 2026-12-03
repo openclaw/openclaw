@@ -267,6 +267,26 @@ describe("unstarted scheduled admission", () => {
     expect(run).toHaveBeenCalledOnce();
   });
 
+  it("runs a waiting one-shot before its window closes when idle-only is turned off", async () => {
+    const dueAt = Date.parse("2026-10-20T16:59:50Z");
+    const { cron, run, tick } = await service({ isExecutionIdle: () => false }, dueAt - 1_000);
+    const job = await cron.add(
+      jobInput({
+        schedule: schedule("at", dueAt),
+        activeHours: { start: "16:59", end: "17:00", timezone: "UTC" },
+        idleOnly: true,
+        payload: { kind: "systemEvent", text: "Reminder" },
+      }),
+    );
+    await cron.start();
+    await tick(dueAt);
+    expect(run).not.toHaveBeenCalled();
+
+    await cron.update(job.id, { idleOnly: false });
+    await tick(dueAt + MIN_REFIRE_GAP_MS);
+    expect(run).toHaveBeenCalledOnce();
+  });
+
   it("runs a deferred one-shot in its edited active window", async () => {
     const dueAt = Date.parse("2026-10-20T09:55:00Z");
     const { cron, run, tick } = await service({}, dueAt - 60_000);

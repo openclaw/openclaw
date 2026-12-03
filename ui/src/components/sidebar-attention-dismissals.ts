@@ -10,6 +10,7 @@ import { getSafeLocalStorage } from "../local-storage.ts";
 const SIDEBAR_ATTENTION_DISMISSAL_KINDS = [
   "outbox",
   "modelAuthExpired",
+  "modelAuthDeadline",
   "openClawIdKeys",
   "openClawIdRequest",
   "openClawIdBrowserRequest",
@@ -196,9 +197,9 @@ export function reconcileSidebarAttentionDismissals(params: {
       continue;
     }
     const current = stored.filter((signature) => {
-      // A recovery use is an immutable event, not a nag that can recur. Other inventories
-      // and a pending owner history read cannot re-arm an already dismissed event.
-      if (kind === "openClawIdRecoveryUse") {
+      // Immutable events and grant deadlines cannot recur. Pending lazy inventories
+      // must not erase their saved dismissals before their notices have loaded.
+      if (kind === "openClawIdRecoveryUse" || kind === "modelAuthDeadline") {
         return true;
       }
       // A selected-agent response can only re-arm its own auth warnings.

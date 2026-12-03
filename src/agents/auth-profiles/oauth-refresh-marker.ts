@@ -67,6 +67,7 @@ export function createOAuthRefreshFence(params: {
     refresh,
     expires: _expires,
     idToken: _idToken,
+    dpop: _dpop,
     oauthRef: _oauthRef,
     copyToAgents: _copyToAgents,
     ...rest

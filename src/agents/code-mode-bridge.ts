@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { getInternalToolResultContentSource } from "../../packages/agent-core/src/internal-hooks.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { NODE_FS_LIST_DIR_COMMAND } from "../infra/node-commands.js";
 import { logCodeModeFailure } from "../logging/code-mode-diagnostic.js";
@@ -23,6 +24,7 @@ import {
 } from "./code-mode-session-store.js";
 import { createCodeModeToolApiFile } from "./code-mode-tool-api.js";
 import { consumeMcpCodeModeGuestResult } from "./mcp-content.js";
+import { isErrorFromAgentRunStop } from "./run-termination.js";
 import type { AgentToolUpdateCallback } from "./runtime/index.js";
 import { formatSkillInstructions } from "./skill-instruction-result.js";
 import { isCollectorSpawnTool } from "./subagents/swarm/swarm-collector-capability.js";
@@ -456,6 +458,10 @@ export async function runBridgeRequest(params: {
         signal?.throwIfAborted();
         requireCodeModeSwarmEnabled(params.ctx);
         value = await handlers[params.request.method](params);
+        // agents.run returns a child's answer directly, outside a nested tool call.
+        if (getInternalToolResultContentSource(value) === "network") {
+          params.runtime.observeNetworkContent(params.parentToolCallId);
+        }
         break;
       }
       case "skillsList": {
@@ -562,6 +568,7 @@ export async function runBridgeRequest(params: {
           : (getToolContractFailureCode(classified) ??
             (isTrustedToolInputError(classified) ? "invalid_input" : "tool_error"));
     logCodeModeFailure(error, {
+      stoppedByOwner: isErrorFromAgentRunStop(error, params.signal),
       sessionId: params.ctx.sessionId,
       sessionKey: params.ctx.sessionKey,
       runId: params.ctx.runId,

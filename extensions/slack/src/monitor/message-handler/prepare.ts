@@ -16,7 +16,6 @@ import {
   resolveUnmentionedGroupInboundPolicy,
   toInboundMediaFactsWithMetadata,
 } from "openclaw/plugin-sdk/channel-inbound";
-import { resolveChannelImplicitMentions } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { resolveChannelMessageSourceReplyDeliveryMode } from "openclaw/plugin-sdk/channel-outbound";
 import { hasControlCommand } from "openclaw/plugin-sdk/command-detection";
 import { isAbortRequestText } from "openclaw/plugin-sdk/command-primitives-runtime";
@@ -649,26 +648,24 @@ export async function prepareSlackMessage(params: {
     cfg,
     surface: "slack",
   });
-  const { requireMention: shouldRequireMention, implicitMentionKinds } =
-    await resolveSlackThreadMentionPolicy({
-      ctx,
-      account,
-      message,
-      conversation: { isRoom, isDirectMessage, channelConfig },
-      thread: routing,
-      wasMentioned,
-      teamId: opts.eventScope?.teamId,
-      getThreadStarter,
-    });
+  const {
+    requireMention: shouldRequireMention,
+    implicitMentionKinds,
+    implicitMentions,
+  } = await resolveSlackThreadMentionPolicy({
+    ctx,
+    account,
+    message,
+    conversation: { isRoom, isDirectMessage, channelConfig },
+    thread: routing,
+    wasMentioned,
+    teamId: opts.eventScope?.teamId,
+    getThreadStarter,
+  });
   opts.abortSignal?.throwIfAborted();
   if (opts.isRuntimePolicyCurrent?.() === false) {
     return drop("final-route-denied");
   }
-  const implicitMentions = resolveChannelImplicitMentions({
-    cfg,
-    channel: "slack",
-    accountId: account.accountId,
-  });
   if (message["_ambiguousThreadReply"]) {
     return drop("ambiguous-thread", message.parent_user_id);
   }
@@ -743,18 +740,15 @@ export async function prepareSlackMessage(params: {
     channel: "slack",
     accountId: account.accountId,
   });
-  const preflightChannelTarget = formatSlackTarget({
-    teamId: opts.eventScope?.teamId,
+  const replyTargetScope = { teamId: opts.eventScope?.teamId, explicitKind: true };
+  const sourceChannelTarget = formatSlackTarget({
+    ...replyTargetScope,
     kind: "channel",
     id: message.channel,
-    explicitKind: true,
   });
-  const replyRouteTarget = formatSlackTarget({
-    teamId: opts.eventScope?.teamId,
-    kind: isDirectMessage ? "user" : "channel",
-    id: isDirectMessage ? senderId : message.channel,
-    explicitKind: true,
-  });
+  const replyRouteTarget = isDirectMessage
+    ? formatSlackTarget({ ...replyTargetScope, kind: "user", id: senderId })
+    : sourceChannelTarget;
   const commandAuthorized = messageIngress.commandAccess.authorized;
 
   if (isRoomish && messageIngress.commandAccess.shouldBlockControlCommand) {
@@ -803,7 +797,7 @@ export async function prepareSlackMessage(params: {
           media: preflightMedia,
           cfg,
           accountId: account.accountId,
-          originatingTo: preflightChannelTarget,
+          originatingTo: sourceChannelTarget,
           sessionKey: preflightRouting.sessionKey,
           messageThreadId: preflightRouting.threadContext.messageThreadId,
         })
@@ -1254,6 +1248,7 @@ export async function prepareSlackMessage(params: {
     },
     reply: {
       to: replyRouteTarget,
+      deliveryTarget: isDirectMessage ? sourceChannelTarget : undefined,
       replyToId: threadContext.replyToId,
       messageThreadId: boundMessageThreadId,
       nativeChannelId: message.channel,
@@ -1368,7 +1363,7 @@ export async function prepareSlackMessage(params: {
       transcript: preflightAudioTranscript,
       cfg,
       accountId: account.accountId,
-      originatingTo: preflightChannelTarget,
+      originatingTo: sourceChannelTarget,
       messageThreadId: threadContext.messageThreadId,
     });
   }

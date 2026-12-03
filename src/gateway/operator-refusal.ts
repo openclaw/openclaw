@@ -1,5 +1,17 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { readMissingScopeError } from "../../packages/gateway-protocol/src/missing-scope-error.js";
+import { hasGatewayAdminScope } from "./operator-scopes.js";
+
+/** Explicit input attribution belongs to the producing host or an admin, not a write grant. */
+export function gatewayInputOriginScopeError(
+  client: Parameters<typeof hasGatewayAdminScope>[0],
+  trustedSystemInput: boolean | undefined,
+  fields: "system provenance" | "originating route",
+): string | undefined {
+  return trustedSystemInput || hasGatewayAdminScope(client)
+    ? undefined
+    : `${fields} fields require admin scope`;
+}
 
 const makeNewScriptCopy = "Choose Clone from the menu to run a new copy with your permissions.";
 
@@ -70,6 +82,10 @@ const refusalCauses = {
   "automation-script-source-unsupported": {
     why: "This script runs outside a chat and cannot use the restricted environment your session requires.",
     nextStep: "Use a conversation automation that supports these restrictions instead.",
+  },
+  "automation-channel-settings": {
+    why: "An agent created this automation in a conversation, so it cannot change channel settings.",
+    nextStep: "Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
   },
   "automation-account-unrecorded": {
     why: "It has no recorded inference account, so OpenClaw refused the selected credentials.",
