@@ -308,6 +308,25 @@ export function projectPreparedSessionChild(
     fields.hasActiveSubagentRun ||
     fields.subagentRunState === "paused" ||
     (visibleOnly && rowContext.subagentRuns.retainsChildRun(parentKey, child.key));
+  return projectSessionChildContribution(
+    child,
+    parentKey,
+    now,
+    rowContext,
+    active,
+    directActive || fields.subagentRunState === "paused",
+  );
+}
+
+/** Link membership and propagation are identical for sidebar work and owner counts. */
+export function projectSessionChildContribution(
+  child: SessionChildLink,
+  parentKey: string,
+  now: number,
+  rowContext: Pick<SessionListRowContext, "subagentRuns">,
+  active: boolean,
+  directActive: boolean,
+) {
   const propagates = active && shouldPropagateChildActivity(child.key, child.entry, parentKey);
   return {
     included: resolveSessionChildOwners({
@@ -317,6 +336,6 @@ export function projectPreparedSessionChild(
       hasActiveRun: active,
     }).includes(parentKey),
     active: propagates,
-    directActive: propagates && (directActive || fields.subagentRunState === "paused"),
+    directActive: propagates && directActive,
   };
 }

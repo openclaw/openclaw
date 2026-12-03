@@ -7,6 +7,7 @@ import { resolveProjectedAgentRunModel } from "../infra/agent-run-registry.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { resolveSendPolicy } from "../sessions/send-policy.js";
 import { resolveActiveSessionAgentStatus } from "../sessions/session-agent-status.js";
+import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import { prepareOperatorModelPresentation } from "./operator-model-presentation.js";
 import { serializedJsonArrayBytes } from "./serialized-json.js";
@@ -281,6 +282,41 @@ export function prepareProjectedSessionPresentation(
       storePath,
     );
   };
+  const hasRunningChild = (
+    record: Pick<records.SelectionRow, "key" | "agentId" | "storeTarget">,
+    executingCandidates: ReadonlySet<string> | undefined,
+  ) =>
+    projection.readLinkedSubagentWork(
+      { key: record.key, agentId: record.agentId, storePath: record.storeTarget.storePath },
+      preparedRowContext,
+      now,
+      entryFilter ? canReadLinkedEntry : undefined,
+      undefined,
+      (link, parent) => {
+        // Registration grace and follow-up execution are distinct from a yielded, finished turn.
+        if (preparedRowContext.subagentRuns.retainsChildRun(parent, link.key)) {
+          return true;
+        }
+        if (!projectRun || !isSubagentSessionKey(link.key)) {
+          return false;
+        }
+        if (
+          !executingCandidates?.has(link.key) &&
+          !executingCandidates?.has(link.entry.sessionId)
+        ) {
+          return false;
+        }
+        const execution = projectRun({
+          requestedKey: link.key,
+          canonicalKey: link.key,
+          sessionId: link.entry.sessionId,
+          agentId: link.agentId,
+          storePath: link.storePath,
+          defaultAgentId: tryResolveSessionCompatibilityOwnerAgentId(cfg, link.key),
+        });
+        return execution.active && execution.status !== "queued";
+      },
+    ).active;
   const subagentDescendants = (
     record: Pick<records.SelectionRow, "key" | "agentId" | "storeTarget">,
     hasChildren: boolean,
@@ -666,6 +702,7 @@ export function prepareProjectedSessionPresentation(
   };
   return {
     rowContext: preparedRowContext,
+    hasRunningChild,
     subagentDescendants,
     active,
     sharing,

@@ -14,12 +14,16 @@ import {
 } from "./session-row-projection-record.js";
 import type { SessionChildActivity, SessionListRowContext } from "./session-utils-contracts.js";
 import { sessionChildLinkExpiresAt, type SessionChildLink } from "./session-utils-core.js";
-import { projectPreparedSessionChild } from "./session-utils-display.js";
+import {
+  projectPreparedSessionChild,
+  projectSessionChildContribution,
+} from "./session-utils-display.js";
 import { projectSessionRowChildLinks } from "./session-utils-projection.js";
 
 type Link = NonNullable<MaterializedRow["materialized"]["source"]["childLinks"]>[number];
 type ChildIdentity = Pick<Link, "key" | "agentId" | "storePath">;
 type CanReadChild = Parameters<ReturnType<typeof createSessionRowChildVisibility>["read"]>[2];
+type RunningChild = (link: Link, parentKey: string) => boolean;
 type Contribution = {
   link: Link;
   included: boolean;
@@ -83,6 +87,7 @@ export function createSessionRowChildActivity(
     now: number,
     path: Set<string>,
     canRead?: CanReadChild,
+    runningChild?: RunningChild,
   ): Omit<Contribution, "link"> {
     const id = childId(link);
     if (path.has(id)) {
@@ -102,21 +107,31 @@ export function createSessionRowChildActivity(
     );
     let volatile = context.subagentRuns.hasUnendedRuns(link.key);
     for (const child of readableLinks(readChildren(link), canRead)) {
-      const descendant = projectChild(child, link.key, context, now, path, canRead);
+      const descendant = projectChild(child, link.key, context, now, path, canRead, runningChild);
       activeDescendant ||= descendant.included && descendant.active === true;
       expires = Math.min(expires, descendant.expires);
       volatile ||= descendant.volatile;
     }
     path.delete(id);
+    const executing = runningChild?.(link, parentKey);
     return {
-      ...projectPreparedSessionChild(
-        link,
-        parentKey,
-        now,
-        context,
-        activeDescendant,
-        Boolean(canRead),
-      ),
+      ...(executing === undefined
+        ? projectPreparedSessionChild(
+            link,
+            parentKey,
+            now,
+            context,
+            activeDescendant,
+            Boolean(canRead),
+          )
+        : projectSessionChildContribution(
+            link,
+            parentKey,
+            now,
+            context,
+            activeDescendant || executing,
+            executing,
+          )),
       expires,
       volatile,
     };
@@ -156,16 +171,17 @@ export function createSessionRowChildActivity(
       now: number,
       canRead?: CanReadChild,
       publishedLinks?: readonly Link[],
+      runningChild?: RunningChild,
     ) {
       let active = false;
       let expiresAt = Infinity;
       const path = new Set([childId(parent)]);
       // Publication supplies its already authorized direct links. Selection starts from metadata.
       for (const link of publishedLinks ?? readableLinks(readChildren(parent), canRead)) {
-        const child = projectChild(link, parent.key, context, now, path, canRead);
+        const child = projectChild(link, parent.key, context, now, path, canRead, runningChild);
         active ||= child.included && child.active === true;
         expiresAt = Math.min(expiresAt, child.expires);
-        if (active && publishedLinks) {
+        if (active && (publishedLinks || runningChild)) {
           // Presentation consumes the work flag; only list selection schedules a deadline.
           break;
         }

@@ -117,6 +117,7 @@ export type SessionListFilterParams = {
   visibleDelegatedWork?: (key: string) => boolean;
   subagentViewFor?: (
     key: string,
+    includeDisplayDeadline?: boolean,
   ) => { view: NonNullable<SessionsListParams["subagentView"]>; expiresAt: number } | undefined;
   involvementKeys: (profileId: string, personal: boolean) => ReadonlySet<string>;
 };
@@ -712,23 +713,34 @@ export function projectSessionOwnerRunningCounts(
     const active = params.projectActiveRun?.(key, target.entry, target.agentId);
     if (
       (active?.active === true && active.status !== "queued") ||
-      ((activeRequesters.has(storeKey) || projected?.has(storeKey)) &&
-        params.visibleDelegatedWork?.(key) !== false)
+      activeRequesters.has(storeKey) ||
+      projected?.has(storeKey)
     ) {
       increment(key);
     }
   };
-  if (params.opts.activeOnly) {
+  if (params.visibleDelegatedWork) {
+    const direct = activeRunCandidateKeys?.();
+    for (const key of selection.ownerSessionProfiles.keys()) {
+      const target = params.getTarget(key);
+      if (!target) {
+        continue;
+      }
+      const run =
+        (params.opts.activeOnly || direct?.has(key)) &&
+        params.projectActiveRun?.(key, target.entry, target.agentId);
+      if ((run && run.active && run.status !== "queued") || params.visibleDelegatedWork(key)) {
+        increment(key);
+      }
+    }
+  } else if (params.opts.activeOnly) {
     // Active-only sentinel keys are qualified by agent; the selected rows own that mapping.
     selection.ownerSessionProfiles.forEach((_, key) => project(key));
   } else {
-    // The registry identifies candidates. A scoped reader can only count work
-    // that is also visible through that candidate's child links.
-    const countDelegated = params.visibleDelegatedWork ? project : increment;
-    activeRequesters.forEach(countDelegated);
+    activeRequesters.forEach(increment);
     projected?.forEach((key) => {
       if (!activeRequesters.has(key)) {
-        countDelegated(key);
+        increment(key);
       }
     });
     activeRunCandidateKeys?.()?.forEach((key) => {
