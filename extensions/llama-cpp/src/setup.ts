@@ -26,6 +26,7 @@ import {
   resolveLlamaCppModelCacheDir,
   resolveLlamaCppModelSource,
 } from "./defaults.js";
+import { cleanupLlamaCppSetupDownloads } from "./download-cleanup.js";
 import { detectLlamaCppHardware, formatLlamaCppMemory } from "./hardware.js";
 import {
   resolveManagedLlamaServerPaths,
@@ -279,6 +280,8 @@ export async function runLlamaCppSetup(ctx: LlamaCppSetupContext): Promise<Provi
     );
     return { profiles: [] };
   }
+  // Reclaim interrupted staging before free space constrains the recommendation.
+  await cleanupLlamaCppSetupDownloads(cacheDir);
   const hardware = await detectLlamaCppHardware({ cacheDir, signal: ctx.signal });
   let asset: LlamaServerAsset;
   let runtimeNote: string | undefined;

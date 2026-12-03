@@ -170,6 +170,12 @@ free space separately. Shared storage pools and volumes whose independence canno
 be established use a combined reserve.
 Custom embedding models may need more memory and disk space than these budgets.
 
+Before measuring free space, setup removes managed download and extraction
+leftovers that have not been modified for more than ten minutes. Recent files
+are left alone so another active download can continue. Interrupted downloads
+restart from the beginning; they are not resumed. Cleanup failures produce a
+warning without stopping setup.
+
 ### Execution backends
 
 | Gateway host                                         | Managed backend           |

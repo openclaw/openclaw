@@ -17,6 +17,10 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { resolveLlamaCppDataDir } from "./defaults.js";
 import {
+  cleanupLlamaCppModelDownloads,
+  cleanupLlamaCppRuntimeDownloads,
+} from "./download-cleanup.js";
+import {
   LLAMA_SERVER_BUILD,
   LLAMA_SERVER_COMMIT,
   LLAMA_SERVER_RELEASE,
@@ -263,6 +267,7 @@ export async function downloadVerifiedFile(params: {
 }): Promise<void> {
   const partialPath = `${params.destination}.partial-${randomUUID()}`;
   await fsp.mkdir(path.dirname(params.destination), { recursive: true });
+  await cleanupLlamaCppModelDownloads(path.dirname(params.destination), params.destination);
   // Setup/doctor closure must not cold-load the SSRF barrel (DNS, proxy state,
   // logging); defer it to actual download time per the closure guard contract.
   const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedOrigin } =
@@ -494,6 +499,7 @@ async function installLlamaServer(
   const archivePath = path.join(dataDir, `.download-${randomUUID()}-${asset.name}`);
   const extractDir = path.join(dataDir, `.extract-${randomUUID()}`);
   await fsp.mkdir(dataDir, { recursive: true });
+  await cleanupLlamaCppRuntimeDownloads();
   try {
     await downloadLlamaServerArchive(asset, archivePath, options);
     const serverExtractDir = path.join(extractDir, "server");
