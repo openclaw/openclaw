@@ -81,9 +81,9 @@ it.skipIf(process.platform === "win32").for(cases)(
 
     const failed = createDeferred<never>();
     void failed.promise.catch(() => {});
-    const childAnswered = createDeferred<void>();
-    const releaseChild = createDeferred<void>();
-    const releaseParent = createDeferred<void>();
+    const childAnswered = createDeferred();
+    const releaseChild = createDeferred();
+    const releaseParent = createDeferred();
     let sequence = 0;
     let parentWrote = false;
     let waitedForChild = false;

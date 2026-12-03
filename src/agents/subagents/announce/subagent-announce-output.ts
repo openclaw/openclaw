@@ -409,11 +409,9 @@ export async function readChildCompletionFindings(
     );
   }
   const findings = prepareChildCompletionFindings(
-    results.map(({ child, text, turnTainted }) => ({
-      ...child,
-      announceResult: text,
-      turnTainted,
-    })),
+    results.map(({ child, text, turnTainted }) =>
+      Object.assign({}, child, { announceResult: text, turnTainted }),
+    ),
   );
   return { text: findings?.text, turnTainted: findings?.turnTainted, isCurrent };
 }

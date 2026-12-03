@@ -234,8 +234,9 @@ async function completeCollectorResult(
           .catch(() => undefined)
       : undefined;
   const bounded = answer && capFrozenResultText(answer.text);
+  let completed = result;
   if (terminal && preview.text.endsWith("…")) {
-    result = bounded
+    completed = bounded
       ? {
           ...result,
           result: bounded,
@@ -244,8 +245,8 @@ async function completeCollectorResult(
       : { ...result, result: result.result + UNAVAILABLE_ANSWER_NOTICE, resultTruncated: true };
   }
   return answer?.turnTainted && (terminal || bounded === result.result)
-    ? attachInternalToolResultContentSource(result, "network")
-    : result;
+    ? attachInternalToolResultContentSource(completed, "network")
+    : completed;
 }
 
 /** Park one host bridge until its collector completes; registry writes wake it without polling. */
