@@ -585,9 +585,8 @@ export async function maybeSpawnVisibleSession(
     }
     const runId = response.runId?.trim();
     const lifecycleRevision = response.entry?.lifecycleRevision;
-    const runError = response.runError
-      ? summarizeVisibleSessionSpawnError(response.runError)
-      : "Visible session run failed";
+    const err = response.runError;
+    const runError = err ? summarizeVisibleSessionSpawnError(err) : "Visible session run failed";
     if (!childSessionKey) {
       return { status: "error", error: runError };
     }
@@ -595,7 +594,8 @@ export async function maybeSpawnVisibleSession(
       // Unsupervised: no run registration or completion route, and a failed
       // opening run leaves the created session available for inspection.
       const runStarted = response.runStarted === true;
-      return { status: "created", childSessionKey, sessionId, runStarted, runId, runError };
+      const result = { status: "created" as const, childSessionKey, sessionId, runStarted, runId };
+      return !runStarted && (err || taskMessage) ? { ...result, runError } : result;
     }
     const cleanupCreatedSession = () =>
       cleanupVisibleSpawnSession({
