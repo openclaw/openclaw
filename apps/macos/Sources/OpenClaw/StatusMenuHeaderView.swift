@@ -218,7 +218,8 @@ struct StatusMenuHeaderView: View {
         let token = ControlChannel.protectedTokenFailure(self.controlChannel.state, in: self.state.connectionMode)
         if let token { lines.append((token, nil, .red)) }
         if self.state.connectionMode == .local,
-           let failure = GatewayProcessManager.shared.lastFailureReason, failure != token
+           let failure = GatewayProcessManager.additionalFailure(
+               GatewayProcessManager.shared.lastFailureReason, alongside: token ?? self.healthStore.degradedSummary)
         {
             lines.append((failure, nil, .red))
         }

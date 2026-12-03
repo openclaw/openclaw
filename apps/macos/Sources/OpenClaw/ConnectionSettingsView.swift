@@ -206,11 +206,16 @@ struct ConnectionSettingsView: View {
             .environment(\.openURL, AppActivation.shared.openURLAction)
     }
 
+    private var additionalReadinessFailure: String? {
+        GatewayProcessManager.additionalFailure(
+            self.gatewayManager.lastFailureReason, alongside: self.protectedTokenFailure)
+    }
+
     private var localGatewayFailure: String? {
         guard self.state.connectionMode == .local else { return nil }
-        let readiness = self.gatewayManager.lastFailureReason
+        let readiness = self.additionalReadinessFailure
         guard let token = self.protectedTokenFailure else { return readiness }
-        if let readiness, readiness != token { return "\(readiness)\n\(token)" }
+        if let readiness { return "\(readiness)\n\(token)" }
         return token
     }
 
@@ -263,8 +268,7 @@ struct ConnectionSettingsView: View {
                     self.gatewayInstallerRow
                 case .external:
                     LabeledContent {
-                        Text(self.gatewayManager.status.label)
-                            .foregroundStyle(.secondary)
+                        if let label = self.externalGatewayStatusLabel { Text(label).foregroundStyle(.secondary) }
                     } label: {
                         Text("Independently managed Gateway")
                         Text("This app connects without installing or updating its CLI runtime.")
@@ -286,10 +290,17 @@ struct ConnectionSettingsView: View {
         }
     }
 
+    private var externalGatewayStatusLabel: String? {
+        let status = self.gatewayManager.status
+        if case let .failed(reason) = status,
+           GatewayProcessManager.additionalFailure(reason, alongside: self.protectedTokenFailure) == nil { return nil }
+        return status.label
+    }
+
     private var gatewayInstallerRow: some View {
         GatewayInstallerView(
             status: self.gatewayStatus,
-            failure: self.gatewayManager.lastFailureReason,
+            failure: self.additionalReadinessFailure,
             existingGatewayDetails: {
                 if case let .attachedExisting(details) = self.gatewayManager.status {
                     return details ?? String(localized: "Using existing gateway instance")
