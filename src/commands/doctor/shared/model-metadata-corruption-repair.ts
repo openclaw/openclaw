@@ -67,21 +67,37 @@ function hasAuditProvenance(params: {
 
 /** Repairs audit-proven model metadata written by the historical runtime-materialization bug. */
 export function repairSnapshotModelMetadata(config: OpenClawConfig, snapshot: ConfigFileSnapshot) {
-  const currentHash = hashConfigRaw(snapshot.raw);
+  return repairGeneratedModelMetadataCorruption({
+    config,
+    authoredRoot: snapshot.parsed,
+    configPath: snapshot.path,
+    currentHash: hashConfigRaw(snapshot.raw),
+    loadAuditRecords: () =>
+      readRecentConfigAuditRecords({ env: process.env, homedir, limit: 2048 }),
+  });
+}
+
+function repairGeneratedModelMetadataCorruption(params: {
+  config: OpenClawConfig;
+  authoredRoot: unknown;
+  configPath: string;
+  currentHash: string | null;
+  loadAuditRecords: () => readonly ConfigAuditRecord[];
+}): { config: OpenClawConfig; changes: string[]; warnings: string[] } {
   let next: OpenClawConfig | undefined;
   let auditRecords: readonly ConfigAuditRecord[] | undefined;
   const changes: string[] = [];
   const warnings: string[] = [];
   for (const { providerId, provider, modelIndex, model } of providerModelEntries(
-    config.models?.providers,
+    params.config.models?.providers,
   )) {
     const modelId = typeof model.id === "string" ? model.id : "";
     if (!modelId || !hasGeneratedFallbackFingerprint(model)) {
       continue;
     }
-    const authoredProvider = getRecord(getRecord(getRecord(snapshot.parsed)?.models)?.providers)?.[
-      providerId
-    ];
+    const authoredProvider = getRecord(
+      getRecord(getRecord(params.authoredRoot)?.models)?.providers,
+    )?.[providerId];
     const authoredModels = getRecord(authoredProvider)?.models;
     const authoredCandidate = Array.isArray(authoredModels)
       ? getRecord(authoredModels[modelIndex])
@@ -106,14 +122,11 @@ export function repairSnapshotModelMetadata(config: OpenClawConfig, snapshot: Co
     const auditProven =
       authoredModel &&
       hasGeneratedFallbackFingerprint(authoredModel) &&
+      params.currentHash &&
       hasAuditProvenance({
-        auditRecords: (auditRecords ??= readRecentConfigAuditRecords({
-          env: process.env,
-          homedir,
-          limit: 2048,
-        })),
-        configPath: snapshot.path,
-        currentHash,
+        auditRecords: (auditRecords ??= params.loadAuditRecords()),
+        configPath: params.configPath,
+        currentHash: params.currentHash,
         modelPath,
       });
     if (!auditProven) {
@@ -122,9 +135,8 @@ export function repairSnapshotModelMetadata(config: OpenClawConfig, snapshot: Co
       );
       continue;
     }
-    const repairedModel = (next ??= structuredClone(config)).models!.providers![providerId]!.models[
-      modelIndex
-    ]!;
+    const repairedModel = (next ??= structuredClone(params.config)).models!.providers![providerId]!
+      .models[modelIndex]!;
     for (const field of GENERATED_MODEL_FIELDS) {
       Reflect.deleteProperty(repairedModel, field);
     }
@@ -132,5 +144,5 @@ export function repairSnapshotModelMetadata(config: OpenClawConfig, snapshot: Co
       `Removed audit-proven generated model metadata from ${modelPath}: cost, input, maxTokens, reasoning.`,
     );
   }
-  return { config: next ?? config, changes, warnings };
+  return { config: next ?? params.config, changes, warnings };
 }
