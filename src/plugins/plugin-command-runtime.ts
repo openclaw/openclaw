@@ -104,10 +104,7 @@ export function isActiveRunSafePluginCommand(
     return false;
   }
   const policy = selected.selection.command.activeRunSafe;
-  return (
-    policy === true ||
-    (typeof policy === "function" && policy(selected.selection.args ?? "") === true)
-  );
+  return policy === true || (typeof policy === "function" && policy(selected.selection.args ?? ""));
 }
 
 /** Internal reply-pipeline view after the opaque catalog decision has been validated. */
