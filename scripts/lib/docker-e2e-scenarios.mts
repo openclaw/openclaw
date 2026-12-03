@@ -419,6 +419,12 @@ export const mainLanes: DockerE2eLane[] = [
     timeoutMs: 10 * 60 * 1000,
   }),
   upgradeSurvivorLane("upgrade-survivor", upgradeSurvivorCommand, 20 * 60 * 1000),
+  upgradeSurvivorLane(
+    "release-update-survivor",
+    upgradeSurvivorScriptCommand("OPENCLAW_UPGRADE_SURVIVOR_SCENARIO=release-update"),
+    55 * 60 * 1000,
+    "release-update",
+  ),
   upgradeSurvivorLane("published-upgrade-survivor", publishedUpgradeSurvivorCommand, 2580 * 1000),
   // The published 2026.10.9 updater still uses in-place activation and Doctor.
   npmLane("package-installed-recovery-older-runtime", {
@@ -439,7 +445,7 @@ export const mainLanes: DockerE2eLane[] = [
     timeoutMs: 10 * 60 * 1000,
   }),
   npmLane(
-    "published-driver-update", // Outlives the script's 1125 s envelope; hosted after #162858: p50 521 s, max 659 s.
+    "published-driver-update", // Outlives the script's 1125 s envelope; hosted: p50 521 s, max 659 s.
     { resources: ["service"], stateScenario: "empty", timeoutMs: 20 * 60 * 1000 },
   ),
   // A published updater behind a linked package path: the layout a downgrade would leave under
@@ -458,24 +464,6 @@ export const mainLanes: DockerE2eLane[] = [
     timeoutMs: 35 * 60 * 1000,
   }),
   npmLane("published-driver-release-rollback", {
-    resources: ["service"],
-    stateScenario: "empty",
-    timeoutMs: 35 * 60 * 1000,
-  }),
-  // An added launcher takes the swap and the next update adopts again (owned prefix). A linked
-  // root whose service a published updater bound to a release has that release replaced in place;
-  // the restart rebinds the service (rebind), or with --no-restart it stays bound (in-place).
-  npmLane("published-driver-release-launcher", {
-    resources: ["service"],
-    stateScenario: "empty",
-    timeoutMs: 50 * 60 * 1000,
-  }),
-  npmLane("published-driver-release-rebind", {
-    resources: ["service"],
-    stateScenario: "empty",
-    timeoutMs: 50 * 60 * 1000,
-  }),
-  npmLane("published-driver-release-in-place", {
     resources: ["service"],
     stateScenario: "empty",
     timeoutMs: 35 * 60 * 1000,
@@ -612,13 +600,6 @@ export const tailLanes: DockerE2eLane[] = [
     stateScenario: "empty",
     timeoutMs: 20 * 60 * 1000,
   }),
-  liveLane("gbrain", {
-    command: "OPENCLAW_SKIP_DOCKER_BUILD=1 pnpm test:docker:gbrain",
-    e2eImageKind: false,
-    provider: "openai",
-    resources: ["npm", "service"],
-    timeoutMs: 30 * 60 * 1000,
-  }),
   liveLane("live-plugin-tool", {
     command:
       "OPENCLAW_LIVE_PLUGIN_TOOL_TIMEOUT_SECONDS=300 OPENCLAW_SKIP_DOCKER_BUILD=1 pnpm test:docker:live-plugin-tool",
@@ -746,6 +727,7 @@ const releasePathPackageMigrationLanes = scheduledLaneList(
 );
 const releasePathPackageSelfUpgradeLanes = scheduledLaneList(
   "upgrade-survivor",
+  "release-update-survivor",
   ...updateFirstHopCompatLanes.map((entry) => entry.name),
 );
 const releasePathPackageUpdateCoreLanes = [

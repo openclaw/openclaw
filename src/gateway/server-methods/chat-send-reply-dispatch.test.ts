@@ -16,6 +16,7 @@ import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../../agents/stream-message-shared.js";
 import {
   copyReplyPayloadMetadata,
+  getReplyPayloadMetadata,
   setReplyPayloadMetadata,
 } from "../../auto-reply/reply-payload.js";
 import { createReplyDispatcher } from "../../auto-reply/reply/reply-dispatcher.js";
@@ -443,6 +444,7 @@ describe("createChatSendReplyDispatch", () => {
       isAgentRunStarted: () => agentRunStarted,
       isRunCurrent: () => current,
       onCommandBlock,
+      commandTurn: true,
     });
     const dispatcher = createReplyDispatcher(dispatch.dispatcherOptions);
     dispatcher.sendBlockReply({ text: "[[reply_to_current]] First" });
@@ -472,6 +474,19 @@ describe("createChatSendReplyDispatch", () => {
     dispatcher.markComplete();
     await dispatcher.waitForIdle();
     expect(onCommandBlock).not.toHaveBeenCalled();
+  });
+
+  it("publishes only compaction notices before an ordinary turn's run starts", async () => {
+    const onCommandBlock = vi.fn();
+    const dispatch = createReplyDispatch("run-ordinary", {
+      isAgentRunStarted: () => false,
+      onCommandBlock,
+    });
+    const dispatcher = createReplyDispatcher(dispatch.dispatcherOptions);
+    dispatcher.sendBlockReply({ text: "inline status", isStatusNotice: true });
+    dispatcher.sendBlockReply({ text: "🧹 Compacting context...", isCompactionNotice: true });
+    await dispatcher.waitForIdle();
+    expect(onCommandBlock.mock.calls).toEqual([["🧹 Compacting context..."]]);
   });
 
   it("keeps every capture and media side effect behind beforeDeliver cancellation", async () => {
@@ -701,10 +716,11 @@ describe("createChatSendReplyDispatch", () => {
 it.each([
   { replyCount: 1, streaming: false, silentTail: false },
   { replyCount: 2, streaming: true, silentTail: false },
+  { replyCount: 2, streaming: true, silentTail: false, freshAttempts: true },
   { replyCount: 1, streaming: false, silentTail: true },
 ])(
-  "enriches $replyCount exact document replies after input projection changes (streaming=$streaming, silentTail=$silentTail)",
-  async ({ replyCount, streaming, silentTail }) => {
+  "enriches $replyCount exact document replies (streaming=$streaming, silentTail=$silentTail, freshAttempts=$freshAttempts)",
+  async ({ replyCount, streaming, silentTail, freshAttempts }) => {
     await withReplyTranscript(async ({ dispatch, scope, runId, userTurnRecorder }, state) => {
       const filename = state.statePath("media", "contributor-checklist.md");
       await mkdir(path.dirname(filename), { recursive: true });
@@ -721,15 +737,19 @@ it.each([
           runId,
         });
         const dispatcher = createReplyDispatcher(dispatch.dispatcherOptions);
-        const { emit, subscription } = createSubscribedSessionHarness({
-          runId,
-          blockReplyBreak: "message_end",
-          onBlockReply: streaming
-            ? (payload) => {
-                dispatcher.sendBlockReply(payload);
-              }
-            : undefined,
-        });
+        const streamed = new Array<ReturnType<typeof getReplyPayloadMetadata>>();
+        const subscribe = () =>
+          createSubscribedSessionHarness({
+            runId,
+            blockReplyBreak: "message_end",
+            onBlockReply: streaming
+              ? (payload) => {
+                  streamed.push(getReplyPayloadMetadata(payload));
+                  dispatcher.sendBlockReply(payload);
+                }
+              : undefined,
+          });
+        let { emit, subscription } = subscribe();
         const persist = async (message: ReturnType<typeof answerMessage>) => {
           originals.push(structuredClone(message.content));
           emit({ type: "message_start", message });
@@ -741,6 +761,10 @@ it.each([
         };
         try {
           for (let index = 1; index <= replyCount; index += 1) {
+            if (freshAttempts && index > 1) {
+              subscription.unsubscribe();
+              ({ emit, subscription } = subscribe());
+            }
             const text = `Checklist reply ${index}.\nMEDIA:${filename}`;
             const message = answerMessage([
               { ...textBlock(text), textSignature: `signed-answer-${index}` },
@@ -773,6 +797,14 @@ it.each([
         }
         dispatcher.markComplete();
         await dispatcher.waitForIdle();
+        if (freshAttempts) {
+          expect(streamed.map((reply) => reply?.assistantMessageIndex)).toEqual([1, 1]);
+          const committedIds = streamed.map(
+            (reply) => reply?.assistantTranscriptSource?.committedMessageId,
+          );
+          expect(committedIds).toEqual([expect.any(String), expect.any(String)]);
+          expect(new Set(committedIds).size).toBe(2);
+        }
       });
       const events = loadTranscriptEventsSync(scope).map(asOptionalRecord);
       const assistants = events

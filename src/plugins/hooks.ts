@@ -730,7 +730,7 @@ export function createHookRunner(
     const token = { active: true };
     const assertActive = () => {
       if (!token.active) {
-        throw new Error("prompt tool authority is no longer active");
+        throw new Error("Prompt build ended. Start a new turn to retry.");
       }
       params.assertHostActive();
     };
@@ -1110,4 +1110,3 @@ export type SubagentLifecycleHookRunner = Pick<
   HookRunner,
   "hasHooks" | "runSubagentSpawned" | "runSubagentProgress" | "runSubagentEnded"
 >;
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

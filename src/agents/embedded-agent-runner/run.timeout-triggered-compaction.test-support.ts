@@ -98,11 +98,19 @@ describe("runEmbeddedAgent timeout recovery composition", () => {
         }),
       );
     mockedCompactDirect.mockResolvedValueOnce(compacted(successor));
+    const onAgentEvent = vi.fn();
 
     const result = await runEmbeddedAgent({
       ...session.runParams,
       messageChannel: "slack",
       currentThreadTs: "thread-1",
+      onAgentEvent,
+    });
+
+    // Channel progress shows the retry while the compacted request runs.
+    expect(onAgentEvent).toHaveBeenCalledWith({
+      stream: "run_status",
+      data: expect.objectContaining({ phase: "retrying", reason: "timeout" }),
     });
 
     expect(mockedRunEmbeddedAttempt.mock.calls[1]?.[0]).toMatchObject({
@@ -115,6 +123,7 @@ describe("runEmbeddedAgent timeout recovery composition", () => {
       sessionId: session.runParams.sessionId,
       tokenBudget: 200_000,
       force: true,
+      reason: "timeout",
       compactionTarget: "budget",
       runtimeContext: {
         trigger: "timeout_recovery",

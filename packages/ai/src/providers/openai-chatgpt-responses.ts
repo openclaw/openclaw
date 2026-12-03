@@ -13,7 +13,6 @@ import {
   type AiTransportHost,
 } from "../host.js";
 import { PROVIDER_STATE_SCOPE, registerSessionResourceCleanup } from "../session-resources.js";
-import { buildManagedModelFetch } from "../transports/host-policy.js";
 import {
   claimResponsesCompactRequest,
   copyResponsesCompactRequest,
@@ -24,7 +23,6 @@ import {
   type OpenAIResponsesReplayMode,
 } from "../transports/openai-responses-compaction-replay.js";
 import { createResponsesV2CompactionCollector } from "../transports/openai-responses-compaction-v2.js";
-import { recordResponsesContextUsage } from "../transports/openai-responses-context-usage.js";
 import { responsesPromptObserver } from "../transports/openai-responses-contracts.js";
 import { ResponsesStreamFailure } from "../transports/openai-responses-debug.js";
 import { createResponsesPromptEgressObserver } from "../transports/openai-responses-prompt-observer-internal.js";
@@ -34,6 +32,7 @@ import {
   resolveNextResponsesEncryptedContentAttempt,
   type ResponsesEncryptedContentAttempt,
 } from "../transports/openai-responses-replay-internal.js";
+import { buildManagedResponsesFetch } from "../transports/openai-responses-request-fetch.js";
 import { responsesRequestLifecycle } from "../transports/openai-responses-request-lifecycle.js";
 import { processResponsesStream } from "../transports/openai-responses-stream-internal.js";
 import type { CompletedResponse } from "../transports/openai-responses-stream-types-internal.js";
@@ -315,16 +314,6 @@ export const streamOpenAICodexResponses: StreamFunction<
           });
           compactRequest.resolve({ ...compacted, modelUsage: output.usage });
         }
-        if (!v2Compaction && terminal && attempt.kind === "initial") {
-          recordResponsesContextUsage(
-            output,
-            model,
-            options,
-            attempt.request,
-            terminal.output,
-            "provider",
-          );
-        }
         stream.push({
           type: "done",
           reason: output.stopReason as "stop" | "length" | "toolUse",
@@ -492,7 +481,7 @@ export const streamOpenAICodexResponses: StreamFunction<
 
         let attemptResponse: Response;
         try {
-          const requestFetch = buildManagedModelFetch(model, transportHost) ?? fetch;
+          const requestFetch = buildManagedResponsesFetch(model, transportHost) ?? fetch;
           const lifecycle = responsesRequestLifecycle.get(options);
           if (lifecycle) {
             await lifecycle.beforeDispatch(activeSignal);
@@ -1375,5 +1364,3 @@ function buildSSEHeaders(
 
   return headers;
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

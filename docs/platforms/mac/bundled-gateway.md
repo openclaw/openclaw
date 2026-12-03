@@ -19,21 +19,21 @@ another one. Independently managed Gateways keep their existing lifecycle.
 For first-time setup, start with [Onboarding (macOS app)](/start/onboarding).
 This page covers local hosting, updates, recovery, and runtime details.
 
-## Automatic setup
+## First-run setup
 
-On a fresh local setup with no configuration or saved connections, opening the
-app shows **Setting up OpenClaw on this Mac**. The app prepares its runtime,
-starts the Gateway, and opens automatic setup in the dashboard.
+<a id="automatic-setup" />
 
-- Choose **Set up manually** to use native setup. Its **Getting things ready**
-  page prepares the same runtime when needed.
+On a fresh setup, choose **Use this Mac** on the welcome screen. The app
+prepares its runtime, starts the Gateway, and continues to AI setup.
+
+- **Getting things ready** shows each step. If a step fails, the error stays on
+  that page so you can choose **Try again**.
 - Existing configurations keep their connection.
 - Setup needs no runtime download, Terminal, Homebrew, or administrator access.
   Connecting an AI provider may still need internet access.
-- Setup waits while Gateway startup retries. If startup fails, the relevant
-  native setup step opens. Failure or cancellation leaves onboarding unfinished.
+- Closing setup early leaves it unfinished; reopen it from the app menu.
 
-See [Onboarding (macOS app)](/start/onboarding) for eligibility and fallbacks.
+See [Onboarding (macOS app)](/start/onboarding) for the full flow.
 
 ### Terminal commands
 
@@ -259,6 +259,10 @@ runtime.
 
 ### Startup and crash recovery
 
+Missing launch history alone does not restart a healthy Gateway that already
+uses this app’s bundled runtime. A recorded update or unfinished repair still
+runs even if the Gateway is reachable.
+
 After a child process crashes, the app retries after 1, 2, 4, and 8 seconds.
 The failure count resets after 60 healthy seconds. A fifth rapid failure stops
 restarts and displays the error with the Gateway log tail.
@@ -391,6 +395,17 @@ Keep OpenClaw state on a local, non-synced disk. Avoid iCloud Drive and other
 cloud-synced folders; sync latency and file locks can affect sessions,
 credentials, and Gateway state.
 
+When the app starts its own Gateway, it passes the selected config and state
+directory to the child. To use a separate PostgreSQL config, set
+`OPENCLAW_CONFIG_PATH` when launching the app. Changing only the config keeps
+the profile's state directory, including its `.env` file. Set the Gateway's
+credentials in the selected config or the app environment. If an independent
+LaunchAgent holds the only copy of the client token or password, provide that
+credential when connecting the app with a custom config. Use a separate state
+directory or named profile when you also need separate credentials. To use
+background hosting, select PostgreSQL in that profile's standard
+`openclaw.json`.
+
 Set `OPENCLAW_STATE_DIR` to a local path only when you need an override.
 `openclaw doctor` warns about common cloud-synced state paths and recommends
 moving back to local storage. See
@@ -486,10 +501,20 @@ Credential and local runtime-pin migrations run before the app selects its
 Gateway runtime. Existing private keys and explicit pins are preserved;
 a migration conflict stops startup and shows recovery guidance.
 
-After an in-place app update, the app stops a previous build's app-managed
-Gateway before preparing credentials and installing the updated service.
-Normal migrations complete automatically; unsupported or inconsistent state
-requires Doctor recovery.
+After an in-place app update, the app hands its new runtime to the
+[release launcher](/install/updating) instead of stopping and reinstalling the
+Gateway itself. The new build checks the saved configuration without opening
+state, then the service restarts once into a trial. The new Gateway migrates its
+databases at boot; if it cannot start, the launcher restores the previous build
+and its pre-migration databases and the app reports the failure. Credentials are
+prepared only after the trial settles. Releases run on the stable
+`runtime/service/bun`, which follows the newest app, and keep the SQLite library
+the service was converted with; the app retains that build's library while the
+service uses it.
+If the app’s separate identity directory contains an older OpenClaw shared SQLite
+database, the bundled Doctor verifies and migrates that database before the app
+opens its control socket. Native credential-only databases keep their read-only
+import path. Unsupported or inconsistent state still requires recovery.
 
 For storage, migration, and rollback details, see
 [local client credentials](/reference/database-schemas/versioning#local-client-credentials).

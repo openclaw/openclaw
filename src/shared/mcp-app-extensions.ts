@@ -125,7 +125,7 @@ export type McpAppSettingsParams = McpAppExtensionTarget & {
   arguments?: { set: Record<string, string | number | boolean> };
   toolName?: string;
 };
-export type McpAppResourceLink = {
+type McpAppResourceLink = {
   type: "resource_link";
   uri: string;
   name: string;

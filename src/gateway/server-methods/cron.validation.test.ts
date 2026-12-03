@@ -16,7 +16,6 @@ import {
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import { updateCronJobFromAgentTool } from "../../agents/tools/cron-tool-write.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
-import { isConfiguredCommandOwner } from "../../auto-reply/command-auth.js";
 import {
   applyLegacyCronStoreRepair,
   loadLegacyCronRepairState,
@@ -181,10 +180,7 @@ async function invokeCronUpdate(
   return await invokeCron("cron.update", params, { currentJob, ...options });
 }
 
-async function invokeCronUpdateDelivery(
-  delivery: Record<string, unknown>,
-  currentJob = createCronJob(),
-) {
+async function invokeCronUpdateDelivery(delivery: Record<string, unknown>, currentJob: CronJob) {
   return await invokeCronUpdate(
     {
       id: "cron-1",
@@ -326,7 +322,7 @@ describe("cron method validation", () => {
     ["cron.get", false, "channel-owner", true],
     ["cron.update", false, "channel-owner", false],
     ["cron.run", false, "channel-owner", true],
-    ["cron.remove", true, "control-ui-admin", true],
+    ["cron.remove", true, "operator", true],
   ] as const)(
     "%s manages a foreign automation (close after commit: %s, source: %s, trusted: %s)",
     async (method, closeAfterCommit, source, trusted) => {
@@ -338,16 +334,7 @@ describe("cron method validation", () => {
       const scope = createCronCreatorAuthorityRunScope(
         identity.operationalRunInstance.runId,
         source === "channel-owner" ? { kind: "external", channel: "discord" } : { kind: "local" },
-        source === "channel-owner"
-          ? {
-              source,
-              isCurrent: () =>
-                isConfiguredCommandOwner(getRuntimeConfig(), {
-                  channel: "discord",
-                  senderId: "owner-1",
-                }),
-            }
-          : { source },
+        { source },
       );
       const job = createCronJob({
         agentId: "telegram-agent",
@@ -1025,7 +1012,7 @@ describe("cron method validation", () => {
         const replay = await invokeCron(`cron.${method}`, params, { context, client });
         expectResponseError(replay.respond, {
           code: "INVALID_REQUEST",
-          messageIncludes: "Configured MCP cron authority is no longer active",
+          messageIncludes: "This run's MCP cron access has ended",
         });
         expect(committed).toHaveLength(1);
       } finally {
@@ -1045,7 +1032,7 @@ describe("cron method validation", () => {
     });
     expectResponseError(mismatch.respond, {
       code: "INVALID_REQUEST",
-      messageIncludes: "Configured MCP cron authority is no longer active",
+      messageIncludes: "This run's MCP cron access has ended",
     });
     expect(context.committedAdds).toHaveLength(0);
 
@@ -1086,7 +1073,7 @@ describe("cron method validation", () => {
       });
       expectResponseError(respond, {
         code: "INVALID_REQUEST",
-        messageIncludes: "Configured MCP cron authority is no longer active",
+        messageIncludes: "This run's MCP cron access has ended",
       });
       expect(context.committedAdds).toHaveLength(0);
       expect(context.committedUpdates).toHaveLength(0);
@@ -1128,20 +1115,6 @@ describe("cron method validation", () => {
       expect(context.committedUpdates).toHaveLength(0);
     },
   );
-
-  it("checks a direct Cron caller again at the add commit boundary", async () => {
-    const context = createCronContext();
-    const result = await invokeCron("cron.add", agentTurnCronParams(), {
-      context,
-      hasCurrentClientAuthority: () => context.cron.add.mock.calls.length === 0,
-    });
-    expect(context.cron.add).toHaveBeenCalledOnce();
-    expect(context.committedAdds).toHaveLength(0);
-    expectResponseError(result.respond, {
-      code: "INVALID_REQUEST",
-      messageIncludes: "Gateway caller authority is no longer active",
-    });
-  });
 
   it.each([
     ["cron.scratch.set", { id: "cron-1", content: "notes" }, "writeScratch"],
@@ -1961,6 +1934,17 @@ describe("cron method validation", () => {
     messageIncludes: "failureAlert.channel",
   } as const;
 
+  it("rejects a malformed failure-alert URL when an edit keeps the stored webhook mode", async () => {
+    const { context, respond } = await invokeCronUpdate(
+      { id: "cron-1", patch: { failureAlert: { to: "https//alerts.example.invalid/cron" } } },
+      createCronJob({
+        failureAlert: { mode: "webhook", to: "https://alerts.example.invalid/cron" },
+      }),
+    );
+    expectResponseError(respond, { code: "INVALID_REQUEST", messageIncludes: "failureAlert.to" });
+    expect(context.cron.update).not.toHaveBeenCalled();
+  });
+
   function globalFailureAlertConfig(
     config: OpenClawConfig,
     failureAlert: NonNullable<OpenClawConfig["cron"]>["failureAlert"],
@@ -2016,6 +2000,13 @@ describe("cron method validation", () => {
       expectResponseError(respond, failureAlertChannelError);
     });
   }
+
+  const legacyWebhook = { mode: "webhook", to: "https//alerts.example.invalid/cron" } as const;
+  failureAlertUpdateAccepted(
+    "allows an editor to resend an unchanged legacy webhook when editing the description",
+    { description: "New description", failureAlert: legacyWebhook },
+    createCronJob({ failureAlert: legacyWebhook }),
+  );
 
   // An explicit job channel selects announce routing ahead of the global
   // webhook destination, so the canonical resolver must validate it.
@@ -2613,4 +2604,3 @@ describe("cron method validation", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

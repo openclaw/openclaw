@@ -1,5 +1,6 @@
 import type { ModelThinkingLevel } from "@openclaw/llm-core/types";
 import type { TSchema } from "typebox";
+import type { CyberAccessProgram } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type {
   ModelApi,
   ProviderModelRouteRuntimePolicy,
@@ -8,6 +9,7 @@ import type {
 import type { ReplyPayload as AgentRuntimeReplyPayload } from "../../shared/reply-payload.types.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import type { ModelFallbackResultClassification } from "../model-fallback.types.js";
+import type { PreparedModelProfile } from "../model-profile.js";
 import type { EmbeddedRunTrigger } from "../run-trigger.js";
 import type { AgentTool } from "../runtime/index.js";
 import type { ProviderSystemPromptContribution } from "../system-prompt-contribution.js";
@@ -178,6 +180,8 @@ export type AgentRuntimeDeliveryPlan = {
 
 export type AgentRuntimePlan = {
   resolvedRef: AgentRuntimeResolvedRef;
+  /** Selected once for this attempt; native owners may intentionally leave it unresolved. */
+  readonly modelProfile?: PreparedModelProfile;
   providerRuntimeHandle?: PreparedAgentRuntimeProviderHandle;
   auth: AgentRuntimeAuthPlan;
   prompt: {
@@ -187,8 +191,10 @@ export type AgentRuntimePlan = {
       input?: AgentRuntimeTextReplacement[];
       output?: AgentRuntimeTextReplacement[];
     };
+    /** A supplied profile keeps native model selection separate from this provider hook owner. */
     resolveSystemPromptContribution(
       context: AgentRuntimeSystemPromptContributionContext,
+      prepared?: { modelProfile: PreparedModelProfile | undefined },
     ): ProviderSystemPromptContribution | undefined;
     transformSystemPrompt(
       context: AgentRuntimeSystemPromptContributionContext & {
@@ -250,6 +256,8 @@ export type BuildAgentRuntimeDeliveryPlanParams = {
 };
 
 export type BuildAgentRuntimePlanParams = BuildAgentRuntimeDeliveryPlanParams & {
+  /** An existing selection, or explicit undefined when the native owner has not selected yet. */
+  modelProfile?: PreparedModelProfile;
   /** Current transport/auth config; prompt and tool policy retain the admitted config. */
   transportConfig?: unknown;
   model?: AgentRuntimeModel;
@@ -269,6 +277,8 @@ export type BuildAgentRuntimePlanParams = BuildAgentRuntimeDeliveryPlanParams & 
   agentId?: string;
   thinkingLevel?: AgentRuntimeThinkLevel;
   extraParamsOverride?: Record<string, unknown>;
+  /** Programs the selected account advertises for this model, route, and runtime; omit when unknown. */
+  cyberAccessPrograms?: readonly CyberAccessProgram[];
   resolvedTransport?: AgentRuntimeTransport;
   /** Omit only when a standalone caller intentionally resolves provider hooks lazily. */
   providerRuntimeHandle?: PreparedAgentRuntimeProviderHandle;

@@ -1620,7 +1620,7 @@ it("keeps creation-claimed handles private and closes them when the claim settle
   });
   expect(isAgentDbOpen(dbPath)).toBe(false);
   // Retiring a claim during a real integrity read must precede index repair, not only exposure.
-  invalidateValidation(dbPath);
+  invalidateValidation(dbPath, "a maintenance write");
   revokeAdmissions(dbPath);
   {
     using editor = nodeSqlite.openNodeSqliteDatabase(dbPath);
@@ -2481,5 +2481,3 @@ it("closes cached handles on normal process exit so no stale WAL remains", () =>
   const walBytesAfterExit = fs.existsSync(walPath) ? fs.statSync(walPath).size : 0;
   expect(walBytesAfterExit).toBe(0);
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -4,9 +4,10 @@ import { bindSheetDismissGesture, slideSheetOut } from "../../lib/motion/sheet-d
 import { t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { tabbableElements } from "../focus-navigation.ts";
-import { Icon } from "./icon.tsx";
+import { IconButton } from "./icon-button.tsx";
 import { createPhoneSheetLayout } from "./phone-sheet-layout.ts";
 import { Popover, type PopoverHandle } from "./popover.tsx";
+import "./phone-sheet-surface.css";
 import "./phone-sheet.css";
 
 export { createPhoneSheetLayout };
@@ -145,15 +146,14 @@ export function PhoneSheet(props: {
         <div ref={(element) => (grabber = element)} class="oc-sheet__grabber" aria-hidden="true" />
         <div class="oc-sheet__header">
           <h2 class="oc-sheet__title">{props.label}</h2>
-          <button
+          <IconButton
             ref={(element) => (closeButton = element)}
-            type="button"
+            icon="x"
+            tooltip={false}
             class="oc-sheet__close"
-            aria-label={t("common.close")}
+            label={t("common.close")}
             onClick={slideOutAndDismiss}
-          >
-            <Icon name="x" />
-          </button>
+          />
         </div>
         <div class="oc-sheet__body">{props.children}</div>
       </div>

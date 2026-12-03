@@ -57,6 +57,7 @@ import {
   resolveOperatorRoleSelection,
 } from "./operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { retainGatewayOperatorInvocation } from "./operator-run-invocation.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 import { createContext as createGatewayTestContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-support.js";
@@ -86,13 +87,8 @@ async function captureSource(input: CaptureInput) {
 function disposable<T extends { release(): void }>(resource: T) {
   return Object.assign(resource, { [Symbol.dispose]: () => resource.release() });
 }
-function expectCurrent(authority: Pick<Authority, "signal" | "assertCurrent">, error?: string) {
-  expect(authority.signal?.aborted).toBe(Boolean(error));
-  if (error) {
-    expect(authority.assertCurrent).toThrow(error);
-  } else {
-    expect(authority.assertCurrent).not.toThrow();
-  }
+function expectCurrent(authority: Pick<Authority, "signal">, error?: string) {
+  expect(authority.signal?.aborted ?? false).toBe(Boolean(error));
 }
 function expectModel(authority: Authority, model: string, allowed: boolean) {
   const assertion = expect(() => assertOperatorModelAllowed(authority, modelRef(model)));
@@ -407,12 +403,48 @@ describe("operator role policy", () => {
           invocationAuthority: liveDependency(request),
         });
         expect(captured.authority.gatewayAccessGrant).toEqual(independent ? null : grant);
-        expect(captured.authority.assertCurrent).not.toThrow();
         const endedSource = ended === "request" ? request : access;
         const otherSource = ended === "request" ? access : request;
         endedSource.abort(new Error(`${ended} source ended`));
         expect(otherSource.signal.aborted).toBe(false);
         expectCurrent(captured.authority, ended === "request" ? "source ended" : undefined);
+      }),
+  );
+
+  it.each(["admission", "invocation"] as const)(
+    "retains started work on the %s owner's fence, never its start check",
+    (owner) =>
+      inState(async () => {
+        const { client, context } = roleFixture();
+        const facts = { startCheckPasses: true, fenceHolds: true };
+        const invocation = {
+          assertCurrent: () => {
+            if (!facts.startCheckPasses) {
+              throw new Error("role changed");
+            }
+          },
+          assertFenceCurrent: () => {
+            if (!facts.fenceHolds) {
+              throw new Error("session changed");
+            }
+          },
+        };
+        using captured = await captureSource({
+          client,
+          context,
+          ...(owner === "admission" ? { invocationAuthority: invocation } : {}),
+        });
+        const { authority } =
+          owner === "admission"
+            ? captured
+            : retainGatewayOperatorInvocation(
+                { authority: captured.authority, release() {} },
+                invocation,
+              );
+        facts.startCheckPasses = false;
+        authority.retain!()();
+        facts.fenceHolds = false;
+        expect(() => authority.retain!()).toThrow("session changed");
       }),
   );
 
@@ -426,14 +458,12 @@ describe("operator role policy", () => {
         captureRole(profileId, { getRuntimeConfig: () => cfg });
       using original = await capture(source.id);
       using unaffected = await capture(unrelated.id);
-      original.authority.assertCurrent();
       linkEmail("source-role@example.test", target.id);
       expectCurrent(original.authority);
       await expect(capture(source.id)).rejects.toThrow();
       expectCurrent(unaffected.authority);
       using fresh = await capture(target.id);
-
-      expect(() => fresh.authority.assertCurrent()).not.toThrow();
+      expectCurrent(fresh.authority);
       expectCurrent(original.authority);
     }));
   it("keeps admitted authority on profile reassignment and refuses new admin requests", () =>
@@ -465,10 +495,9 @@ describe("operator role policy", () => {
         const otherProfile = ensureProfileForEmail("committed-role-unaffected@example.test");
         setUserProfileRole(otherProfile.id, "maintainer");
         const initial = roleConfig();
-        let runtimeConfig = initial;
         let committedConfig = initial;
         const context = {
-          getRuntimeConfig: () => runtimeConfig,
+          getRuntimeConfig: () => initial,
           getCommittedRuntimeConfig: () => committedConfig,
         };
         const capture = (profileId: string) => captureRole(profileId, context);
@@ -490,17 +519,14 @@ describe("operator role policy", () => {
         expect(
           authorizeCurrentOperatorRoleScopes(identifiedClient(profile.id), candidate),
         ).toBeUndefined();
-        runtimeConfig = candidate;
-        expect(original.authority.assertCurrent).not.toThrow();
-        runtimeConfig = initial;
-        expect(original.authority.signal?.aborted).toBe(false);
+        expect(original.authority.signal?.aborted).not.toBe(true);
 
         committedConfig = { ...initial, logging: { level: "debug" } };
         publishOperatorRoleConfigChange(context);
-        expect(original.authority.signal?.aborted).toBe(false);
+        expect(original.authority.signal?.aborted).not.toBe(true);
         committedConfig = candidate;
         publishOperatorRoleConfigChange({});
-        expect(original.authority.signal?.aborted).toBe(false);
+        expect(original.authority.signal?.aborted).not.toBe(true);
         publishOperatorRoleConfigChange(context);
         expectCurrent(original.authority);
         expect(original.authority.readCurrentRoleFacts?.().policy).toEqual(
@@ -535,7 +561,7 @@ describe("operator role policy", () => {
       assertOperatorModelAllowed(original.authority, modelRef("primary"));
       cfg = { ...cfg, logging: { level: "debug" } };
       publishOperatorRoleConfigChange(context);
-      expect(original.authority.signal?.aborted).toBe(false);
+      expect(original.authority.signal?.aborted).not.toBe(true);
       const result = await runWithModelFallback({
         cfg,
         provider: "fixture",

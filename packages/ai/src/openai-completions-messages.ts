@@ -25,13 +25,13 @@ import {
   hasRuntimeContextMarker,
   isRuntimeContextMessage,
   runtimeContextContentToText,
+  type PreparedSystemPrompt,
   type ThinkingContent,
   type ToolCall,
 } from "./types.js";
 import { sanitizeSurrogates } from "./utils/sanitize-unicode.js";
 import {
-  splitSystemPromptRelocatableBoundary,
-  stripSystemPromptCacheBoundary,
+  prepareSystemPrompt,
   stripSystemPromptRelocatableBoundary,
 } from "./utils/system-prompt-cache-boundary.js";
 
@@ -39,17 +39,6 @@ type ChatCompletionContentPartVideo = {
   type: "video_url";
   video_url: { url: string };
 };
-
-/** Whether replayed messages require a tools marker for proxy compatibility. */
-export function hasToolCallHistory(messages: ProviderContext["messages"]): boolean {
-  return messages.some(
-    (message) =>
-      message.role === "toolResult" ||
-      (message.role === "assistant" &&
-        Array.isArray(message.content) &&
-        message.content.some((block) => block.type === "toolCall")),
-  );
-}
 
 /** Convert a normalized transcript to OpenAI Chat Completions messages. */
 export function convertMessages(
@@ -65,8 +54,6 @@ export function convertMessages(
 ): ChatCompletionMessageParam[] {
   const params: ChatCompletionMessageParam[] = [];
   const supportsTools = options.supportsTools !== false;
-  const declaredToolNames =
-    options.declaredToolNames ?? new Set(context.tools?.map((tool) => tool.name));
   const nativeToolCalls = new Map<string, boolean>();
 
   const normalizeToolCallId = (id: string): string => {
@@ -91,27 +78,26 @@ export function convertMessages(
 
   // Local chat templates can place tools after system content. Move only the
   // bounded Runtime facts so session identifiers do not split that prefix.
-  let relocatableSplit: { remainingPrompt: string; relocatable: string } | undefined;
-  let systemParamIndex: number | undefined;
+  let prompt: PreparedSystemPrompt | undefined;
+  let systemMessage: { role: "developer" | "system"; content: string } | undefined;
   if (context.systemPrompt) {
     const useDeveloperRole = model.reasoning && compat.supportsDeveloperRole;
     const role = useDeveloperRole ? "developer" : "system";
-    let systemPrompt: string;
-    if (options.preserveSystemPromptCacheBoundary) {
-      // Verified Anthropic routes need the producer's Runtime seam until the
-      // transport places its shared checkpoint, then strips it before egress.
-      systemPrompt = compat.cacheControlSharedSystem
-        ? context.systemPrompt
-        : stripSystemPromptRelocatableBoundary(context.systemPrompt);
-    } else {
-      const split = splitSystemPromptRelocatableBoundary(context.systemPrompt);
-      if (split && split.relocatable.length > 0) {
-        relocatableSplit = split;
-      }
-      systemPrompt = stripSystemPromptCacheBoundary(context.systemPrompt);
-    }
-    systemParamIndex = params.length;
-    params.push({ role, content: sanitizeSurrogates(systemPrompt) });
+    prompt = options.preserveSystemPromptCacheBoundary
+      ? undefined
+      : prepareSystemPrompt(context.systemPrompt, context.preparedSystemPrompt);
+    // Verified Anthropic routes preserve the seam until checkpoint placement.
+    systemMessage = {
+      role,
+      content: prompt
+        ? ""
+        : sanitizeSurrogates(
+            compat.cacheControlSharedSystem
+              ? context.systemPrompt
+              : stripSystemPromptRelocatableBoundary(context.systemPrompt),
+          ),
+    };
+    params.push(systemMessage);
   }
 
   let lastRole: string | null = null;
@@ -167,7 +153,7 @@ export function convertMessages(
         }
         userParam = { role: "user", content } as ChatCompletionMessageParam;
       }
-      if (hasRuntimeContextMarker(msg)) {
+      if (hasRuntimeContextMarker(msg) || msg.cacheCheckpoint === false) {
         options.cacheOptOutIndexes?.add(params.length);
       }
       params.push(userParam);
@@ -187,7 +173,8 @@ export function convertMessages(
           nonEmptyThinkingBlocks.push(block);
         } else if (block.type === "toolCall") {
           const native =
-            declaredToolNames.has(block.name) ||
+            !options.declaredToolNames ||
+            options.declaredToolNames.has(block.name) ||
             Reflect.get(block, NATIVE_HISTORICAL_TOOL_CALL) === true;
           nativeToolCalls.set(block.id, native);
           if (supportsTools && native) {
@@ -367,38 +354,29 @@ export function convertMessages(
     lastRole = msg.role;
   }
 
-  if (relocatableSplit !== undefined && systemParamIndex !== undefined) {
-    const cacheOptOutIndexes = options.cacheOptOutIndexes;
-    // Commit relocation only after finding an emitted carrier.
-    const text = sanitizeSurrogates(stripSystemPromptCacheBoundary(relocatableSplit.relocatable));
-    // A trailing carrier would rewrite the earlier user turn on every follow-up.
-    for (let index = systemParamIndex + 1; index < params.length; index++) {
-      const param = params[index];
-      if (!param || param.role !== "user") {
-        continue;
+  if (prompt && systemMessage) {
+    const relocation = prompt.relocation;
+    const parts =
+      relocation === undefined ? prepareSystemPrompt(prompt.text).relocation : relocation;
+    if (parts) {
+      const { relocatable: text, remainingPrompt } = parts;
+      // A trailing carrier would rewrite the earlier user turn on every follow-up.
+      for (let index = 1; index < params.length; index++) {
+        const param = params[index];
+        if (param?.role !== "user") {
+          continue;
+        }
+        param.content =
+          typeof param.content === "string"
+            ? `${param.content}\n\n${text}`
+            : [...param.content, { type: "text", text }];
+        systemMessage.content = remainingPrompt;
+        // The turn now carries volatile text, so it must not anchor a cache breakpoint.
+        options.cacheOptOutIndexes?.add(index);
+        return params;
       }
-      if (typeof param.content === "string") {
-        param.content = `${param.content}\n\n${text}`;
-      } else if (Array.isArray(param.content)) {
-        param.content = [
-          ...param.content,
-          { type: "text", text } satisfies ChatCompletionContentPartText,
-        ];
-      } else {
-        continue;
-      }
-      // Shrink the system message only once a carrier turn is secured, so a
-      // projected-away user turn leaves the region where it already is.
-      const systemParam = params[systemParamIndex];
-      if (systemParam) {
-        systemParam.content = sanitizeSurrogates(
-          stripSystemPromptCacheBoundary(relocatableSplit.remainingPrompt),
-        );
-      }
-      // The turn now carries volatile text, so it must not anchor a cache breakpoint.
-      cacheOptOutIndexes?.add(index);
-      break;
     }
+    systemMessage.content = prompt.instructions;
   }
 
   return params;

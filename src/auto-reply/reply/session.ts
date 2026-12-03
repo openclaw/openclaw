@@ -77,7 +77,6 @@ import {
 } from "../../sessions/model-overrides.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
-import { acknowledgeReplySessionTransition } from "../../sessions/session-controller.session-reader.js";
 import { recordSessionCreated } from "../../sessions/session-created.js";
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import { prepareChannelParticipantObservation } from "../../sessions/session-participant-input.js";
@@ -122,6 +121,7 @@ import type {
   SessionInitResult,
 } from "./session-init.types.js";
 import {
+  acknowledgeCommittedReplyInitialization,
   assertReplySessionInitializationAllowed,
   loadReplySessionInitializationForAttempt,
   prepareReplySessionInitialization,
@@ -379,9 +379,7 @@ async function initSessionStateAttemptLocked(
   });
   const entry = initializationSnapshot.currentEntry;
   const parentSessionKey = normalizeOptionalString(ctx.ParentSessionKey);
-  assertReplySessionInitializationAllowed(sessionKey, entry, {
-    providerReviewAcknowledgment: params.providerReviewAcknowledgment,
-  });
+  assertReplySessionInitializationAllowed(sessionKey, entry, params, resetTriggered);
   // Locked model selection is coupled to the current native session id. Reject before
   // lifecycle cleanup so a reset cannot detach the durable harness binding.
   const lockedModelSelection = isModelSelectionLocked(entry);
@@ -618,11 +616,11 @@ async function initSessionStateAttemptLocked(
     sessionStartedAt: isNewSession
       ? now
       : (baseEntry?.sessionStartedAt ?? lifecycleTimestamps.sessionStartedAt),
-    lastInteractionAt: isSystemEvent
-      ? baseEntry?.lastInteractionAt
-      : recordedActivity
-        ? Math.max(baseEntry?.lastInteractionAt ?? 0, recordedActivity.at)
-        : now,
+    // An inbound message is visible chat content; internal turns keep both stored values.
+    ...(!isSystemEvent && {
+      lastInteractionAt: Math.max(baseEntry?.lastInteractionAt ?? 0, recordedActivity?.at ?? now),
+      lastActivityAt: Math.max(baseEntry?.lastActivityAt ?? 0, recordedActivity?.at ?? now),
+    }),
     agentStatus: isSystemEvent ? baseEntry?.agentStatus : undefined,
     pinnedAt: entry?.pinnedAt,
     snoozedUntil: isSystemEvent ? entry?.snoozedUntil : undefined,
@@ -645,9 +643,7 @@ async function initSessionStateAttemptLocked(
   if (metaPatch) {
     sessionEntry = { ...sessionEntry, ...metaPatch };
   }
-  if (!sessionEntry.chatType) {
-    sessionEntry.chatType = "direct";
-  }
+  sessionEntry.chatType ||= "direct";
   const threadLabel = normalizeOptionalString(ctx.ThreadLabel);
   // Derived labels initialize titles; channel renames and generated titles own later changes.
   if (threadLabel && !sessionEntry.displayName) {
@@ -820,16 +816,15 @@ async function initSessionStateAttemptLocked(
     // The outer retry owns conflicts; never retry while holding the writer lane.
     throw new ReplySessionInitConflictError(sessionKey);
   }
-  await acknowledgeReplySessionTransition(
-    params.replyOperation,
+  await acknowledgeCommittedReplyInitialization(
+    params,
+    sessionTarget,
     { previous: entry, current: committed.sessionEntry },
-    captureSessionTarget({ storeScope: storePath, sessionKey, agentId }),
+    !isSystemEvent && !isInterSession,
   );
   clearCommittedSessionResetRuntimeState({
+    ...sessionTarget,
     previousSessionEntry,
-    storePath,
-    agentId,
-    sessionKey,
     signal: params.signal,
     onError: (error) =>
       log.warn(`failed to clear reset runtime state for session ${sessionKey}: ${String(error)}`),
@@ -941,7 +936,7 @@ async function initSessionStateAttemptLocked(
     if (sessionId) {
       // Track the new session so the shutdown finalizer fires a typed
       // session_end with reason="shutdown"/"restart" if the gateway stops
-      // while this session is still active (see #57790).
+      // while this session is still active.
       noteActiveSessionForShutdown({
         ...sessionTarget,
         sessionId,
@@ -983,4 +978,3 @@ async function initSessionStateAttemptLocked(
     },
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

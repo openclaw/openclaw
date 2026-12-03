@@ -166,7 +166,10 @@ type WorkerClientOptions = {
   initialSeq?: number;
   initialAckedSeq?: number;
   runId?: string;
+  modelRef?: WorkerLaunchDescriptor["assignment"]["modelRef"];
 };
+
+type TurnSource = Awaited<ReturnType<typeof bindWorkerFixtureTurnSource>>;
 
 export class ComposedGatewayHarness {
   readonly socketPath: string;
@@ -180,6 +183,7 @@ export class ComposedGatewayHarness {
   providerCalls = 0;
   replacementProviderCalls = 0;
   connectionCount = 0;
+  withholdReply?: (method: string) => boolean;
   transcriptGate: TranscriptGate | undefined;
   providerPlan: ProviderPlan = { kind: "immediate", text: "done" };
 
@@ -198,10 +202,7 @@ export class ComposedGatewayHarness {
   private useReplacementExecutor = false;
   private connectionsPaused = false;
   private unsubscribeLive: (() => void) | undefined;
-  private readonly turnSources = new Map<
-    string,
-    Awaited<ReturnType<typeof bindWorkerFixtureTurnSource>>
-  >();
+  private readonly turnSources = new Map<string, TurnSource>();
 
   static async create(
     root: string,
@@ -341,6 +342,7 @@ export class ComposedGatewayHarness {
         claim,
         this.sessionTarget,
         this.executeInference,
+        params.modelRef,
       );
       this.turnSources.set(claim.claimId, source);
     }
@@ -361,7 +363,7 @@ export class ComposedGatewayHarness {
         turnId: "fault-turn",
         prompt: "fault injection",
         workspaceDir: this.root,
-        modelRef: MODEL_REF,
+        modelRef: params.modelRef ?? MODEL_REF,
         transcript: { baseLeafId: params.baseLeafId ?? null, nextSeq: params.initialSeq ?? 1 },
         liveEvents: {
           ackedSeq: params.initialAckedSeq ?? 0,
@@ -698,6 +700,10 @@ export class ComposedGatewayHarness {
         : undefined;
     const method =
       typeof response?.id === "string" ? this.requestMethods.get(response.id) : undefined;
+    // Hold only the selected acknowledgements. Transcript and terminal replies must still pass.
+    if (method && this.withholdReply?.(method)) {
+      return { kind: "sent" } as const;
+    }
     const faultIndex = this.faults.findIndex((fault) => {
       if (fault.kind === "drop-response") {
         return method === fault.method;

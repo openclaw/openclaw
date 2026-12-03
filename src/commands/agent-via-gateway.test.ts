@@ -942,7 +942,7 @@ it("preserves error identity and uncertainty for an accepted timeout", async () 
   expect(hint).toContain("--local");
   expect(hint).toContain("timed out");
   expect(hint).toContain(`accepted run ${runId}`);
-  expect(hint).toContain("--timeout <seconds>");
+  expect(hint).not.toContain("--timeout");
 });
 
 it("does not promote arbitrary thrown object fields into Gateway provenance", async () => {
@@ -1161,4 +1161,3 @@ it("stops dispatch and releases signal listeners when the session module fails t
   expectUncalled(callGateway, agentCommand);
   expect(signals.listenerCount("SIGINT") + signals.listenerCount("SIGTERM")).toBe(0);
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

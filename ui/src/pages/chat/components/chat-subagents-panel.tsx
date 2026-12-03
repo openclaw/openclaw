@@ -29,7 +29,10 @@ import { ChatSubagentsMobileList, type ChatSubagentMobileItem } from "./chat-sub
 import "./chat-session-panels.css";
 import "./chat-subagents-panel.css";
 import { ChatSubagentsNative } from "./chat-subagents-native.tsx";
-import { ChatSubagentsPanelDesktop } from "./chat-subagents-panel-desktop.tsx";
+import {
+  ChatSubagentsPanelDesktop,
+  pausedSubagentStatus,
+} from "./chat-subagents-panel-desktop.tsx";
 import { createSubagentsPresentation } from "./chat-subagents-presentation.ts";
 
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
@@ -267,7 +270,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
           : status === "running"
             ? t("common.running")
             : status === "waiting"
-              ? t("chat.waitingOnSubagents")
+              ? (pausedSubagentStatus(row.session) ?? t("chat.waitingOnSubagents"))
               : status === "failed"
                 ? t("common.failed")
                 : status === "stopped"
@@ -276,6 +279,9 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
       return {
         key: row.session.key,
         title,
+        modelLabel: row.modelLabel,
+        modelCompactLabel: row.modelCompactLabel,
+        modelProvider: row.modelProvider,
         status,
         statusLabel,
         elapsed: renderElapsed(row),
@@ -538,7 +544,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
               prop:sessionKey={selected()!.key}
               prop:agentId={selected()!.agentId}
               prop:inputRegion={props.inputRegion}
-              prop:mergedChrome={props.mobile === true}
+              prop:viewport={{ mergedChrome: props.mobile === true }}
               prop:compact={true}
               prop:active={false}
               prop:presented={props.presented}

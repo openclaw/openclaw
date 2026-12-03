@@ -40,7 +40,11 @@ import {
 } from "../../sessions/session-manager-view-types.js";
 import { createMcpStubTool, createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
-import { createToolSearchTools, applyToolSearchCatalog } from "../../tool-search.js";
+import {
+  createToolSearchTools,
+  applyToolSearchCatalog,
+  resolveToolSearchConfig,
+} from "../../tool-search.js";
 import { createGitHubPublishTool } from "../../tools/github-publish-tool.js";
 import { prepareEmbeddedAttemptClientTools } from "./attempt-client-tools.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
@@ -62,8 +66,8 @@ const mocks = vi.hoisted(() => ({
   >(async () => "/tmp/trajectory.jsonl"),
   prepareTransport: vi.fn(),
   restoreProjections: vi.fn(),
-  readToolUsage: vi.fn<typeof import("../../../config/sessions/tool-usage.js").readAgentToolUsage>(
-    async () => [],
+  readToolUsage: vi.fn(
+    async (): Promise<{ toolId: string; score: number; updatedAt: number }[]> => [],
   ),
 }));
 
@@ -72,7 +76,7 @@ vi.mock("../../anthropic-payload-log.js", () => ({
 }));
 vi.mock("../../../config/sessions/tool-usage.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../config/sessions/tool-usage.js")>()),
-  readAgentToolUsage: mocks.readToolUsage,
+  readAgentToolUsageForRanking: async () => ({ rows: await mocks.readToolUsage(), firstSeen: {} }),
 }));
 vi.mock("../../cache-trace.js", () => ({ createCacheTrace: mocks.createCacheTrace }));
 vi.mock("../session-prompt-state.js", async (importOriginal) => ({
@@ -280,7 +284,10 @@ function createFixture() {
       sessionAgentId: "main",
       effectiveWorkspace: "/tmp/workspace",
     },
-    toolBase: { codeModeControlsEnabledForRun: false },
+    toolBase: {
+      codeModeControlsEnabledForRun: false,
+      toolSearchConfig: resolveToolSearchConfig({ tools: { toolSearch: false } }),
+    },
     toolCatalog: {
       installToolListingPin: vi.fn(async () => false),
       effectiveTools: [],
@@ -1008,7 +1015,7 @@ describe("trajectory preparation through the public runtime", () => {
         }
         return f.trajectoryRecorder;
       });
-      await expect(f.prepare()).rejects.toThrow("admitted run authority is no longer active");
+      await expect(f.prepare()).rejects.toThrow("This agent run is no longer active");
       expect(f.trajectoryRecorder.recordEvent).not.toHaveBeenCalled();
     },
   );

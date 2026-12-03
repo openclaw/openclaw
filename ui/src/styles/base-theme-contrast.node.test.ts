@@ -144,7 +144,7 @@ describe("Control UI theme contrast", () => {
     const rule = readRule(componentsRules, `.hljs-${kind}`);
     return rule;
   });
-  // #160568 retired per-theme confirmation overrides in favor of paired action tokens.
+  // Confirmations use paired action tokens, not per-theme overrides.
   const confirmation = readRule(
     groupedRules.filter((rule) => rule.selector === ".chat-confirm-popover__yes"),
     ".chat-confirm-popover__yes",
@@ -160,7 +160,7 @@ describe("Control UI theme contrast", () => {
       ["var(--selection-bg)", "var(--panel)", 3],
     ],
     "text tokens: AA on every surface, AAA where promised": (_theme, _tokens, floor) =>
-      // #107299: palette edits dimmed --muted to 3.1–3.5:1 on dark surfaces.
+      // Previous palette edits dimmed --muted to 3.1–3.5:1 on dark surfaces.
       "text text-strong chat-text muted muted-strong muted-foreground"
         .split(" ")
         .flatMap((ink) => onSurfaces(`var(--${ink})`, SURFACE_TOKENS, floor)),
@@ -210,6 +210,33 @@ describe("Control UI theme contrast", () => {
           contrastRatio(foreground, background),
           `${themeName}: ${ink} on ${fill}${host ? ` over ${host}` : ""}`,
         ).toBeGreaterThanOrEqual(minimum);
+      }
+    }
+  });
+
+  it("keeps composer placeholders readable and quieter than draft text", () => {
+    const chatSelector = ".agent-chat__composer-placeholder";
+    const chatRules = cssRules(readStyle("chat/composer-surface.css"));
+    const chatPlaceholder = readPaint(
+      readRule(
+        chatRules.filter((rule) => rule.selector === chatSelector),
+        chatSelector,
+      ),
+      "color",
+    );
+    const palettePlaceholder = readPaint(
+      readRule(componentsRules, ".cmd-palette__input::placeholder"),
+      "color",
+    );
+    expect(palettePlaceholder).toBe(chatPlaceholder);
+    for (const [theme, tokens] of themes) {
+      const surface = resolveOpaqueColor("var(--chat-composer-surface)", tokens);
+      const onComposer = (ink: string) => contrastRatio(resolveOpaqueColor(ink, tokens), surface);
+      const placeholderContrast = onComposer(chatPlaceholder);
+      expectFloor(placeholderContrast, contrastFloor(theme), theme);
+      expect(placeholderContrast, theme).toBeLessThan(onComposer("var(--text-strong)"));
+      if (theme === "light" || theme.endsWith("-light")) {
+        expect(placeholderContrast, theme).toBeLessThan(onComposer("var(--muted)"));
       }
     }
   });

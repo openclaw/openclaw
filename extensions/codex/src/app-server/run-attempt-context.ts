@@ -39,6 +39,7 @@ export async function prepareCodexAttemptContext(
   const {
     connection,
     runtimeParams,
+    preparedRuntimePrompt,
     effectiveContextWindowInfo,
     effectiveContextTokenBudget,
     effectiveRuntimeProviderId,
@@ -191,8 +192,8 @@ export async function prepareCodexAttemptContext(
     dynamicTools: toolBridge.availableSpecs,
     remoteWorkspaceRoot: connection.appServer.remoteWorkspaceRoot,
   });
-  // This section uses the existing native thread carrier only when there is no
-  // managed parent-local inference route; it is separate from immutable policy.
+  // Session-stable context on the native thread carrier, inside the cached prefix and
+  // separate from immutable policy. Managed relays add only parent-only text per request.
   const refreshableInstructions =
     joinPresentSections(
       skillsInstructions,
@@ -215,6 +216,7 @@ export async function prepareCodexAttemptContext(
   // early reports. Reports adopt the lifecycle's own render once the thread is ready.
   const startupBinding = connection.mutable.startupBinding;
   const openClawBaseInstructions = resolveCodexOpenClawBaseInstructions(runtimeParams, {
+    preparedRuntimePrompt,
     dynamicTools: toolBridge.specs,
     nativeCodeModeEnabled: runtime.nativeToolSurfaceEnabled,
     nativeModelProvider:

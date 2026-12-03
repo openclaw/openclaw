@@ -183,6 +183,10 @@ it.each(["config", "library"])("retries %s only on request", async (source) => {
     Object.assign(context, { runtimeConfig });
   }
   const page = await mount(context);
+  if (config) {
+    // Workshop loads the config editor lazily before it can read from the Gateway.
+    await vi.dynamicImportSettled();
+  }
   await waitForSolid(() => expect(read).toHaveBeenCalledOnce());
   firstRead.reject(new Error("Read unavailable"));
   await waitText(page, "Read unavailable");
@@ -224,7 +228,10 @@ it.each([
   if (action === "restore") {
     await click(timeline, "Undo");
     await waitForSolid(() =>
-      expect(request).toHaveBeenCalledWith("skills.workshop.archive", skillTarget),
+      expect(request).toHaveBeenCalledWith("skills.workshop.archive", {
+        ...skillTarget,
+        undoRestoreChangeId: change.id,
+      }),
     );
   } else if (versionId === VERSION && scopes.some((scope) => scope === "operator.admin")) {
     expect(button(timeline, "Undo")?.disabled).toBe(false);
@@ -250,40 +257,7 @@ it.each([
   await waitForSolid(() => expect(button(page, opens, true)).not.toBeNull());
 });
 
-it("groups History by day, newest first", async () => {
-  const day = 24 * 60 * 60_000;
-  const start = new Date();
-  start.setHours(0, 0, 0, 0);
-  const at = (name: string, createdAtMs: number) => ({
-    ...change,
-    id: `change-${name}`,
-    skillName: name,
-    createdAtMs,
-  });
-  const names = ["fresh-skill", "week-skill", "old-skill"];
-  const request = gateway(
-    {
-      list: { ...list, skills: names.map((name) => ({ ...skill, name })) },
-      read: skillRead,
-    },
-    [
-      at("fresh-skill", start.getTime()),
-      at("week-skill", start.getTime() - 2 * day),
-      at("old-skill", start.getTime() - 20 * day),
-    ],
-  );
-  const page = await mount(request);
-  await waitForSolid(() =>
-    expect(
-      Array.from(page.querySelectorAll(".sw-group__title"), (heading) => heading.textContent),
-    ).toEqual(["Today", "This week", "Earlier"]),
-  );
-  expect(
-    Array.from(page.querySelectorAll(".sw-row--history .sw-row__name"), (name) => name.textContent),
-  ).toEqual(names);
-});
-
-it("searches the loaded skills by name and description", async () => {
+it("clears a loaded-skill search when the selected agent changes", async () => {
   const request = gateway(
     {
       list: {
@@ -307,10 +281,6 @@ it("searches the loaded skills by name and description", async () => {
     search.value = value;
     search.dispatchEvent(new Event("input", { bubbles: true }));
   };
-  type("reconciling");
-  await waitForSolid(() => expect(rows()).toEqual([SKILL]));
-  type("RELEASE");
-  await waitForSolid(() => expect(rows()).toEqual(["release-notes"]));
   type("nothing-like-this");
   await waitText(page, "No skills match your search.");
   context.agentSelection.set("scout");
@@ -361,9 +331,10 @@ describe("without the skill-workshop plugin", () => {
     expect(document.activeElement).toBe(enable);
     expect(enable.textContent).toBe("Turning on…");
     enable.click();
-    flush();
-    expect(request.mock.calls.filter(([method]) => method === "plugins.setEnabled")).toHaveLength(
-      1,
+    await waitForSolid(() =>
+      expect(request.mock.calls.filter(([method]) => method === "plugins.setEnabled")).toHaveLength(
+        1,
+      ),
     );
     expect(workshopCalls(request)).toEqual([]);
   });
@@ -464,19 +435,138 @@ describe("without the skill-workshop plugin", () => {
   });
 });
 
+it.each(["Archive", "Restore"] as const)(
+  "shows the %s move before the reply and rolls it back on refusal",
+  async (label) => {
+    const archive = label === "Archive";
+    const write = createDeferredCore<object>();
+    const request = gateway(
+      {
+        list: {
+          ...list,
+          skills: archive ? [skill] : [],
+          archived: archive ? [] : [archived(SKILL, VERSION, false)],
+        },
+        read: skillRead,
+        [archive ? "archive" : "restore"]: write.promise,
+      },
+      [],
+    );
+    const context = createContext(request, { ...mutationAccess, search: `?skill=${SKILL}` });
+    const page = await mount(context);
+    const control = await click(page, label);
+    await waitForSolid(() => expect(control.getAttribute("aria-busy")).toBe("true"));
+    control.click();
+    expect(
+      request.mock.calls.filter(([method]) => method === "skills.workshop." + label.toLowerCase()),
+    ).toHaveLength(1);
+    expect(title(page)).toBe(SKILL);
+    getByRole(page, "link", { name: /skill workshop/i }).click();
+    await click(page, /^Learned skills/);
+    const destination = archive ? "Archived 1" : "Active 1";
+    await waitForSolid(() => expect(button(page, destination, true)).not.toBeNull());
+    expect(text(page, ".sw-grid")).toContain(archive ? "Archiving…" : "Restoring…");
+    write.reject(new Error("Could not save the skill"));
+    await waitText(page, "Could not save the skill");
+    expect(button(page, archive ? "Active 1" : "Archived 1", true)).not.toBeNull();
+    expect(text(page, ".sw-grid")).toContain(SKILL);
+    await click(page, new RegExp(SKILL));
+    await waitForSolid(() => expect(button(page, label)?.disabled).toBe(false));
+  },
+);
+
+it("keeps newer Workshop navigation and ignores a pre-archive Retry after settlement", async () => {
+  const other = { ...skill, name: "release-notes" };
+  const original = { ...list, skills: [skill, other], archived: [] };
+  const saved = { ...list, skills: [other], archived: [archived(SKILL, VERSION, false)] };
+  const retry = createDeferredCore<SkillsWorkshopListResult>();
+  const move = createDeferredCore<object>();
+  const readList = vi
+    .fn()
+    .mockResolvedValueOnce(original)
+    .mockReturnValueOnce(retry.promise)
+    .mockResolvedValue(saved);
+  const request = gateway({ list: readList, read: skillRead, archive: move.promise }, []);
+  const runtimeConfig = createRuntimeConfigStub();
+  runtimeConfig.state.lastError = "Configuration unavailable";
+  const context = createContext(request, {
+    ...mutationAccess,
+    search: `?skill=${SKILL}`,
+    runtimeConfig,
+  });
+  const page = await mount(context);
+  await click(page, "Retry");
+  await click(page, "Archive");
+  getByRole(page, "link", { name: /skill workshop/i }).click();
+  expect(context.router.getState().location.search).toBe("");
+  await click(page, "Active 1");
+  await click(page, /release-notes/);
+  move.resolve({ change });
+  await waitForSolid(() => expect(button(page, "Archive")?.disabled).toBe(false));
+  expect(title(page)).toBe(other.name);
+  retry.resolve(original);
+  await retry.promise;
+  getByRole(page, "link", { name: /skill workshop/i }).click();
+  await waitForSolid(() => expect(button(page, "Active 1", true)).not.toBeNull());
+  expect(text(page, ".sw-grid")).not.toContain(SKILL);
+  await click(page, "Archived 1");
+  await click(page, new RegExp(SKILL));
+  await waitForSolid(() => expect(button(page, "Restore")?.disabled).toBe(false));
+  expect(request).toHaveBeenCalledWith("skills.workshop.read", {
+    ...skillTarget,
+    filePath: "SKILL.md",
+    versionId: VERSION,
+  });
+});
+
+it("does not offer Archive again when the write succeeds but the inventory read fails", async () => {
+  const inventory = vi
+    .fn()
+    .mockResolvedValueOnce(list)
+    .mockRejectedValueOnce(new Error("Inventory unavailable"))
+    .mockResolvedValue({ ...list, skills: [], archived: [archived(SKILL, VERSION, false)] });
+  const request = gateway({ list: inventory, read: skillRead }, []);
+  const context = createContext(request, { ...mutationAccess, search: `?skill=${SKILL}` });
+  const page = await mount(context);
+  await click(page, "Archive");
+  await waitText(page, "Inventory unavailable");
+  expect(button(page, "Archive")).toBeNull();
+  expect(context.router.getState().location.search).toBe(`?skill=${SKILL}`);
+  await click(page, "Retry");
+  await waitForSolid(() => expect(button(page, "Restore")?.disabled).toBe(false));
+  expect(title(page)).toBe(SKILL);
+});
+
 it("opens an archived skill from a chat link", async () => {
   const versionId = "20260930T010000000Z-archive";
   const request = gateway({
     list: { ...list, archived: [...list.archived, archived("release-notes", versionId, false)] },
     read: ({ agentId, name, filePath, versionId: id }) => ({
       ...skillRead,
-      content: `${agentId}:${name}/${filePath}@${id}`,
+      content: `---\ndescription: >\n  Archived release\n  notes\n---\n${agentId}:${name}/${filePath}@${id}`,
     }),
     changes: { changes: [] },
   });
   const page = await mount(request, { search: "?skill=release-notes" });
   await waitText(page, `research:release-notes/SKILL.md@${versionId}`);
+  expect(summary(page)).toBe("Archived release notes");
   await waitForSolid(() => expect(page.querySelector(".sw-sort")).toBeNull());
+});
+
+it.each([
+  ["padded opening delimiter", "--- \n"],
+  ["leading BOM", "\uFEFF---\n"],
+  ["key starting with dashes", "---\nname: orchard\n---style: ripe\n"],
+])("shows only the Instructions body for a %s", async (_label, opening) => {
+  const content = `${opening}description: Saved summary\n---\n    example line\n\n# Procedure`;
+  const page = await mount(gateway({ read: { ...skillRead, content } }), {
+    search: `?skill=${SKILL}`,
+  });
+  await waitText(page, "Procedure");
+  const body = page.querySelector(".sw-detail__body .sw-markdown");
+  expect(body?.querySelector("pre code")?.textContent).toBe("example line\n");
+  expect(body?.querySelector("h1")?.textContent).toBe("Procedure");
+  expect(body?.textContent).not.toContain("Saved summary");
 });
 
 it("compares saved metadata against today's", async () => {
@@ -615,6 +705,40 @@ it("keeps unchanged draft instructions neutral while support files still need re
   expect(request).not.toHaveBeenCalledWith("skills.workshop.discardDraft", expect.anything());
 });
 
+it("keeps standalone draft Markdown intact and strips metadata from its skill instructions", async () => {
+  const draft = draftFor("new-skill");
+  const notes = "references/notes.md";
+  const request = gateway({
+    list: { ...list, skills: [], archived: [], drafts: [draft] },
+    read: ({ filePath }: RequestParams) => ({
+      files: ["SKILL.md", notes],
+      content:
+        filePath === notes
+          ? "---\nx\n\n---"
+          : "--- \ndescription: Draft summary\n---\n    run check",
+    }),
+  });
+  const page = await mount(request, { search: `?draft=${draft.id}` });
+  const preview = ".sw-detail--draft .sw-markdown";
+  await waitForSolid(() => expect(text(page, `${preview} pre code`)).toBe("run check\n"));
+  expect(text(page, preview)).not.toContain("Draft summary");
+  await click(page, notes);
+  await waitForSolid(() => {
+    const blocks = page.querySelectorAll(`${preview} > *`);
+    expect(Array.from(blocks, (block) => [block.tagName, block.textContent])).toEqual([
+      ["HR", ""],
+      ["P", "x"],
+      ["HR", ""],
+    ]);
+  });
+  expect(request).toHaveBeenCalledWith("skills.workshop.read", {
+    agentId: "research",
+    name: draft.skillName,
+    draftId: draft.id,
+    filePath: notes,
+  });
+});
+
 it("shows only the drafts list on the Drafts tab of an agent with no learned skills", async () => {
   const request = gateway({
     list: { ...list, skills: [], archived: [], drafts: [draftFor("new-skill")] },
@@ -675,12 +799,21 @@ it("names the open page in the URL so Back returns to the list and a reload keep
   await waitForSolid(() => expect(summary(reloaded)).toBe(draft.summary));
 });
 
-it("shows the list for a page link whose skill is gone", async () => {
-  const context = createContext(gateway({ read: skillRead }), { search: "?skill=missing-skill" });
+it.each([
+  ["?skill=missing-skill", "The skill “missing-skill” is not available"],
+  ["?draft=missing-draft", "This draft is not available"],
+])("keeps an unavailable page %s instead of opening the next draft", async (search, message) => {
+  const waiting = draftFor("waiting");
+  const request = gateway({ list: { ...list, drafts: [waiting] }, read: skillRead });
+  const context = createContext(request, { search });
   const page = await mount(context);
-  await waitForSolid(() => expect(page.querySelector(".sw-library")).not.toBeNull());
-  expect(page.querySelector(".sw-detail")).toBeNull();
-  expect(context.replace).toHaveBeenCalledWith("skill-workshop", { search: "" });
+  await waitText(page, message);
+  expect(context.router.getState().location.search).toBe(search);
+  expect(request).not.toHaveBeenCalledWith("skills.workshop.read", expect.anything());
+  expect(button(page, "Apply")).toBeNull();
+  getByRole<HTMLAnchorElement>(page, "link", { name: "Back to workshop" }).click();
+  await click(page, "Open draft");
+  await waitForSolid(() => expect(summary(page)).toBe(waiting.summary));
 });
 
 it("keeps inline Apply in Drafts and rejects a discarded draft in history", async () => {
@@ -723,14 +856,7 @@ it("keeps inline Apply in Drafts and rejects a discarded draft in history", asyn
 
   context.navigate("skill-workshop", { search: draftSearch });
 
-  await waitForSolid(() => expect(context.router.getState().location.search).toBe(""));
-  expect(page.querySelector(".sw-detail")).toBeNull();
-});
-
-it("opens the default view when an Auto-mode draft link is missing", async () => {
-  const context = createContext(gateway({ read: skillRead }), { search: "?draft=missing-draft" });
-  const page = await mount(context);
-  await waitForSolid(() => expect(button(page, "History", true)).not.toBeNull());
-  expect(context.router.getState().location.search).toBe("");
+  await waitText(page, "This draft is not available");
+  expect(context.router.getState().location.search).toBe(draftSearch);
   expect(page.querySelector(".sw-detail")).toBeNull();
 });

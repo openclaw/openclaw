@@ -111,7 +111,7 @@ describe("buildOpenAIProvider", () => {
     >;
     expect(openaiModels.length).toBeGreaterThan(0);
     // Transport selection is runtime-owned; a manifest row pinning api/baseUrl
-    // would bypass route policy (the original #91710 regression).
+    // would bypass route policy.
     for (const entry of openaiModels) {
       expect(entry.api, `catalog row ${String(entry.id)} must not pin api`).toBeUndefined();
       expect(entry.baseUrl, `catalog row ${String(entry.id)} must not pin baseUrl`).toBeUndefined();
@@ -870,7 +870,7 @@ describe("buildOpenAIProvider", () => {
     });
     expect(result.payload.store).toBe(true);
     expect(result.payload.context_management).toEqual([
-      { type: "compaction", compact_threshold: 140_000 },
+      { type: "compaction", compact_threshold: 170_000 },
     ]);
     expect(result.payload.service_tier).toBe("priority");
     expect(result.payload.text).toEqual({ verbosity: "low" });
@@ -1209,5 +1209,3 @@ describe("OpenAI model materialization", () => {
     });
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

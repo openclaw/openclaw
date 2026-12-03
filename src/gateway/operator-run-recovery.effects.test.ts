@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
@@ -31,6 +31,7 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
 import { invalidateGatewayDeviceRevocation } from "./device-revocation.js";
+import { OperatorRefusalError } from "./operator-refusal.js";
 import { decodeGatewayOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { restoreGatewayOperatorSource } from "./operator-run-recovery.js";
 import { withRecovery } from "./operator-run-recovery.test-support.js";
@@ -220,7 +221,7 @@ it.each(
                 context: fixture.context,
                 assertCurrent() {},
               }),
-            ).rejects.toThrow(/operator|profile/);
+            ).rejects.toThrow(OperatorRefusalError);
           } else {
             await expect(fixture.restore()).rejects.toThrow();
           }
@@ -236,3 +237,58 @@ it.each(
       producer === "native cron" ? { clientInfo: { id: "openclaw-macos", mode: "ui" } } : {},
     ),
 );
+
+it("keeps a started cron turn running when its job is edited", () =>
+  withRecovery(
+    async (fixture, stateDir) => {
+      setRuntimeConfigSnapshot({});
+      const job: CronStoredJob = {
+        ...makeCronJob({ enabled: false }),
+        operatorSource: {
+          executionRevision: "fixture-revision",
+          source: decodeGatewayOperatorRecoverySource({
+            version: 1,
+            agentId: fixture.target.agentId,
+            sessionKey: fixture.target.sessionKey,
+            sessionId: fixture.target.sessionId,
+            sourceRunId: "native-scheduled-source",
+            snapshot: fixture.snapshot,
+          }),
+        },
+      };
+      const storePath = path.join(stateDir, "cron", "jobs.json");
+      await saveCronStore(storePath, { version: 1, jobs: [job] });
+      const cron = new CronService({
+        scheduler: createTestGatewayScheduler(),
+        nowMs: () => Date.now(),
+        storePath,
+        cronEnabled: false,
+        defaultAgentId: "main",
+        log: createNoopLogger(),
+        enqueueSystemEvent: () => {},
+        runIsolatedAgentJob: async () => ({ status: "ok" }),
+      });
+      fixture.context.cron = cron;
+      await cron.list({ includeDisabled: true });
+      const getJob = vi.spyOn(cron, "getJob");
+      const target = await captureCronJobTurnTarget({
+        job,
+        agentId: fixture.target.agentId,
+        sessionKey: fixture.target.sessionKey,
+        context: fixture.context,
+      });
+      const restored = await prepareSessionEventTargetForHost(target);
+      try {
+        // cron.update re-stamps the source; it applies from the next occurrence.
+        getJob.mockReturnValue({
+          ...job,
+          operatorSource: { ...job.operatorSource!, executionRevision: "edited-revision" },
+        });
+        expect(() => restored.assertCurrent()).not.toThrow();
+      } finally {
+        restored.release();
+        getJob.mockRestore();
+      }
+    },
+    { clientInfo: { id: "openclaw-macos", mode: "ui" } },
+  ));

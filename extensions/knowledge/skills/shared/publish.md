@@ -9,7 +9,8 @@
   ID and filename. Edits supply all three from a current read.
 - Collections (`aliases`, `tags`, `dependencies`, `fields`) replace when supplied
   and are preserved when omitted. Empty clears. Supplying `fields` replaces the
-  whole object.
+  whole object. To add or remove only aliases, use `knowledge_annotate`
+  `aliases` instead of a page save.
 - `save_page` cannot set lifecycle, entity IDs, claim kinds, relationships or
   arbitrary frontmatter. Don't smuggle them into `fields`. Unsupported facts go
   in attributed prose.
@@ -49,8 +50,8 @@ Claims have no budget.
   receipt with `state: "rejected"` and `budget.pages`: current and attempted
   size, the budget, the page's link degree and hub status, its largest sections
   with `start` offsets, and connected pages each section links to or names.
-- Edits that keep a body the same size or smaller always succeed, even on a page
-  already over budget. Such a page can only shrink.
+- Edits that keep a body the same size or smaller pass the size check even on
+  an over-budget page. Verify the publication receipt; other checks still apply.
 - On rejection, don't cut text to fit or park it on an unrelated nearby page.
   Work in this order, then reread and retry your edit:
   1. Retire a written `## Timeline` section

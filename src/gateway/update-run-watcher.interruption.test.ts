@@ -12,13 +12,14 @@ import {
   createUpdateRun,
   finishUpdateRun,
   getUpdateRun,
+  listUpdateRunsAsync,
   recordUpdateRunPhase,
   recordUpdateRunRepairAttempt,
   recordUpdateRunStep,
+  recordUpdateRunVerification,
 } from "../infra/update-run-ledger.js";
 import { readInterruptedUpdateCandidate } from "../infra/update-run-read.kernel.js";
 import { reconcileUpdateRunsInNativeKernelForTest } from "../infra/update-run-reconciliation.test-support.js";
-import { renderUpdateRunReport } from "../infra/update-run-report.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { retainCommandProcessCleanup } from "../process/exec-spawn.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -30,7 +31,8 @@ import {
 } from "../state/openclaw-state-db.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
-import { startUpdateRunWatcher } from "./update-run-watcher.js";
+import { notifyUpdateRunPhase } from "./update-run-notice.runtime.js";
+import { startUpdateRunWatcher, wakeUpdateRunWatcher } from "./update-run-watcher.js";
 
 const observation = vi.hoisted(() => ({
   installedBuild: "candidate-build",
@@ -85,8 +87,9 @@ vi.mock("../infra/update-run-reader.js", async (original) => {
     ...actual,
     getUpdateRunAsync: async (...args: Parameters<typeof actual.getUpdateRun>) =>
       actual.getUpdateRun(...args),
-    listUpdateRunsAsync: async (...args: Parameters<typeof actual.listUpdateRuns>) =>
+    listUpdateRunsAsync: vi.fn(async (...args: Parameters<typeof actual.listUpdateRuns>) =>
       actual.listUpdateRuns(...args),
+    ),
   };
 });
 vi.mock("../infra/update-run-driver.js", async (original) => ({
@@ -160,6 +163,71 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+it("does not send an old acknowledged outcome when the Gateway starts again", async () => {
+  openOpenClawStateDatabase();
+  const previous = createUpdateRun({ trigger: "chat", origin: { sessionKey: "agent:main:main" } });
+  recordUpdateRunStep(previous.runId, { step: "notice:ack", status: "completed" });
+  finishUpdateRun(previous.runId, { status: "succeeded" });
+  vi.mocked(notifyUpdateRunPhase).mockReset().mockResolvedValue(undefined);
+  const broadcast = vi.fn();
+  for (let start = 0; start < 2; start++) {
+    vi.mocked(listUpdateRunsAsync).mockClear();
+    watcher = startUpdateRunWatcher({ lifecycle, broadcast, log: { warn: vi.fn() } });
+    await vi.waitFor(() =>
+      expect(listUpdateRunsAsync).toHaveBeenCalledWith({ active: true, limit: 1 }),
+    );
+    await vi.dynamicImportSettled();
+    await watcher.stop();
+  }
+  expect(notifyUpdateRunPhase).not.toHaveBeenCalled();
+  expect(broadcast).not.toHaveBeenCalled();
+});
+
+it("keeps an active completion behind its activation notice", async () => {
+  openOpenClawStateDatabase();
+  const run = createUpdateRun({ trigger: "cli" });
+  recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" });
+  recordUpdateRunPhase(run.runId, "activating");
+  const activation = createDeferredCore();
+  vi.mocked(notifyUpdateRunPhase)
+    .mockReset()
+    .mockImplementation(async (current) => {
+      if (current.phase === "activating") {
+        await activation.promise;
+      } else {
+        recordUpdateRunVerification(current.runId, { noticeDelivered: true });
+      }
+    });
+  const broadcast = vi.fn();
+  watcher = startUpdateRunWatcher({ lifecycle, broadcast, log: { warn: vi.fn() } });
+  try {
+    await vi.waitFor(() =>
+      expect(notifyUpdateRunPhase).toHaveBeenCalledWith(
+        expect.objectContaining({ phase: "activating" }),
+      ),
+    );
+    finishUpdateRun(run.runId, { status: "succeeded" });
+    wakeUpdateRunWatcher(run.runId);
+    await vi.waitFor(() =>
+      expect(broadcast).toHaveBeenCalledWith(
+        "update.run.changed",
+        expect.objectContaining({ status: "succeeded" }),
+      ),
+    );
+    expect(
+      vi.mocked(notifyUpdateRunPhase).mock.calls.some(([current]) => current.phase === "finished"),
+    ).toBe(false);
+    activation.resolve();
+    await vi.waitFor(() =>
+      expect(notifyUpdateRunPhase).toHaveBeenCalledWith(
+        expect.objectContaining({ phase: "finished" }),
+      ),
+    );
+  } finally {
+    activation.resolve();
+  }
+});
+
 function interruptedRun({ receipt = true, managed = true } = {}) {
   const run = createUpdateRun({
     trigger: "cli",
@@ -209,9 +277,12 @@ it("settles a verified abandoned CLI run", async () => {
     "update.run.changed",
     expect.objectContaining({ runId, status: "succeeded" }),
   );
-  const report = renderUpdateRunReport(getUpdateRun(runId)!).markdown;
-  expect(report).toContain("Updater exited before recording completion");
-  expect(report).toContain("settle check: settled");
+  expect(getUpdateRun(runId)?.steps).toContainEqual(
+    expect.objectContaining({
+      step: "reconcile:settle",
+      detail: expect.stringContaining("settle check: settled"),
+    }),
+  );
   expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("settle check: settled"));
 });
 
@@ -400,7 +471,6 @@ it.each(["unverified", "timed-out"])(
       detail: expect.stringContaining(`settle check: ${outcome}`),
     });
     expect(pending.status).toBe("running");
-    expect(renderUpdateRunReport(pending).markdown).toContain(`settle check: ${outcome}`);
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining(diagnostic!.detail!));
     if (outcome === "timed-out") {
       expect(diagnostic?.detail).toContain(
@@ -414,7 +484,6 @@ it.each(["unverified", "timed-out"])(
     expect(recovered.steps.filter((step) => step.step === "reconcile:settle")).toEqual([
       expect.objectContaining({ detail: expect.stringContaining("settle check: settled") }),
     ]);
-    expect(renderUpdateRunReport(recovered).markdown).not.toContain(`settle check: ${outcome}`);
   },
 );
 
@@ -445,7 +514,6 @@ it("records an unmanaged skip when the restart step is skipped", async () => {
     status: "completed",
     detail: expect.stringContaining("skipped-unmanaged after 0 ms during ownership"),
   });
-  expect(renderUpdateRunReport(run).markdown).toContain("skipped-unmanaged");
   expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("skipped-unmanaged"));
   expect(observation.context).not.toHaveBeenCalled();
   expect(observation.settle).not.toHaveBeenCalled();
@@ -462,7 +530,6 @@ it("records cleanup uncertainty instead of settling an interrupted update", asyn
     status: "failed",
     detail: expect.stringContaining("cleanup-unknown"),
   });
-  expect(renderUpdateRunReport(run).markdown).toContain("Command cleanup failed");
   expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("cleanup outcome unknown"));
   observation.settle.mockResolvedValue(health());
   expect(await reconcileInterruptedUpdateRuns()).toEqual([]);
@@ -514,7 +581,6 @@ it.each(["uncertain", "forced"] as const)(
       if (outcome === "uncertain") {
         expect(terminal.status).toBe("failed");
         expect(terminal.detail).toContain("cleanup-unknown");
-        expect(renderUpdateRunReport(recorded).markdown).toContain("Command cleanup failed");
         expect(console.warn).toHaveBeenCalledWith(
           expect.stringContaining("Command cleanup failed"),
         );

@@ -17,7 +17,7 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
   loadSessionEntry,
   replaceSessionEntry,
-  upsertSessionEntryCore,
+  replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
 import { readOperatorToolGatewayAuthority } from "../../gateway/operator-tool-gateway-authority.js";
 import type { GatewayRequestHandler } from "../../gateway/server-methods/types.js";
@@ -100,20 +100,22 @@ it.each([
   ["same-ID unmatched run", ""],
   ["permission denied", "operator.admin"],
   ["personal permission denied", "operator.admin"],
+  ["cron run", "Plugin reload did not start. This automation run ends when this turn ends"],
 ])("ends the turn before reload and resumes once: %s", async (outcome, expectedText) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const sessionKey = "agent:main:reload";
+    const sessionKey = outcome === "cron run" ? "agent:main:cron:j:run:s" : "agent:main:reload";
     const sessionId = "reload-session";
     const runId = "reload-run";
     const withoutRunId = outcome === "same-ID without run ID";
     const refusesHandoff =
+      outcome === "cron run" ||
       outcome === "same-ID unmatched run" ||
       outcome === "same-ID without run ID" ||
       outcome === "permission denied" ||
       outcome === "personal permission denied";
     const config = { agents: { entries: { main: { workspace: state.workspaceDir } } } };
     setRuntimeConfigSnapshot(config);
-    await upsertSessionEntryCore({ agentId: "main", sessionKey }, { sessionId, updatedAt: 1 });
+    replaceSessionEntrySync({ agentId: "main", sessionKey }, { sessionId, updatedAt: 1 });
     const runAbort = new AbortController();
     const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
     const operation = runningOperation(sessionKey, sessionId, storePath);
@@ -204,11 +206,11 @@ it.each([
             : tool.execute("handoff", request);
         };
         if (refusesHandoff) {
-          await expect(execute()).rejects.toThrow(
-            outcome.includes("permission denied") ? "operator.admin" : callerRequired,
-          );
+          await expect(execute()).rejects.toThrow(expectedText || callerRequired);
+          // Refused before anything yields, fences or reloads; the turn keeps running.
           expect(order).toEqual([]);
           expectNoHandoff();
+          expect(runAbort.signal.aborted).toBe(false);
           expect(operation.result).toBeNull();
           if (other) {
             expect(other).toMatchObject({ result: null, abortSignal: { aborted: false } });
@@ -340,7 +342,6 @@ it.for([
   "cancelled",
   "replaced",
   "system",
-  "non-owner",
   "operator-owner",
 ] as const)(
   "preserves authenticated plugin execution across reload handoff: %s",
@@ -445,7 +446,7 @@ it.for([
           scenario === "system"
             ? undefined
             : createOperatorClient(
-                scenario === "non-owner" || scenario === "operator-owner"
+                scenario === "operator-owner"
                   ? { profileName: `reload-${scenario}`, scopes: ["operator.admin"] }
                   : { profileId: GATEWAY_OWNER_PROFILE_ID, scopes: ["operator.admin"] },
               );
@@ -453,7 +454,7 @@ it.for([
           client.internal = {
             authenticatedOperator: true,
             operatorRoleActor:
-              scenario === "non-owner" || scenario === "operator-owner"
+              scenario === "operator-owner"
                 ? { kind: "operator", profileId: client.authenticatedUserProfile!.profileId }
                 : { kind: "system" },
             operatorAccessAuthority: {
@@ -462,7 +463,7 @@ it.for([
             },
           };
         }
-        const isOwner = scenario !== "system" && scenario !== "non-owner";
+        const isOwner = scenario !== "system";
         const invalidated = scenario === "cancelled" || scenario === "replaced";
         runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
           const admittedRunContext = await startEmbeddedTurn(params, "resumed owner admission");
@@ -575,11 +576,11 @@ it.for([
             expect(readOperatorToolGatewayAuthority()?.operatorRunAuthority?.profileId).toBe(
               client?.authenticatedUserProfile?.profileId,
             );
-            // Only the yielding turn's owner decision plus a live operator source grants owner tools.
+            // The live operator source's admitted grant decides owner tools; the flag alone grants none.
             const tool = createPluginsTool({
               sessionId,
               runId: "reload-source",
-              senderIsOwner: isOwner || scenario === "system",
+              senderIsOwner: true,
               onYield: () => {
                 operation.completeWithAfterClearBarrier(cleanup.promise);
               },

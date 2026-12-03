@@ -1,7 +1,10 @@
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
 import { resolveGroupAllowFromSources } from "openclaw/plugin-sdk/allow-from";
 import type { ChannelGroupContext } from "openclaw/plugin-sdk/channel-contract";
-import type { ResolvedChannelMessageIngress } from "openclaw/plugin-sdk/channel-ingress-runtime";
+import type {
+  ResolvedChannelMessageIngress,
+  StableChannelIngressIdentityParams,
+} from "openclaw/plugin-sdk/channel-ingress-runtime";
 import {
   buildChannelGroupsScopeTree,
   resolveChannelGroupToolsPolicy,
@@ -16,7 +19,7 @@ export { resolveOpenProviderRuntimeGroupPolicy as resolveZaloRuntimeGroupPolicy 
 
 const ZALO_ALLOW_FROM_PREFIX_RE = /^(zalo|zl):/i;
 
-export function normalizeZaloAllowEntry(value: string): string {
+function normalizeZaloAllowEntry(value: string): string {
   return value.trim().replace(ZALO_ALLOW_FROM_PREFIX_RE, "").trim().toLowerCase();
 }
 
@@ -152,3 +155,12 @@ export function admitZaloGroupSender(params: {
   }
   return false;
 }
+
+export const zaloIngressIdentity = {
+  key: "zalo-user-id",
+  // Bot API updates come from the secret-token webhook or token-authenticated polling.
+  authentication: "verified",
+  normalize: normalizeZaloAllowEntry,
+  sensitivity: "pii",
+  entryIdPrefix: "zalo-entry",
+} satisfies StableChannelIngressIdentityParams;
