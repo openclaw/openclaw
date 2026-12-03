@@ -27,10 +27,7 @@ import "../styles/sidebar-agent-roster.css";
 import { renderSessionListToolbar } from "./app-sidebar-session-filter-summary.tsx";
 import { renderSessionList as SessionList } from "./app-sidebar-session-list-render.tsx";
 import { AppSidebarSessionNavigationElement } from "./app-sidebar-session-navigation.ts";
-import type {
-  RenderableSessionSection,
-  SessionListHost,
-} from "./app-sidebar-session-render-types.ts";
+import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
 import {
   loadStoredSidebarCatalogGrouping,
   SIDEBAR_SESSION_PAGE_SIZE,
@@ -380,26 +377,12 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     );
   }
 
-  loadMoreSidebarSessions(section?: RenderableSessionSection): Promise<void> {
+  loadMoreSidebarSessions(): Promise<void> {
     const pages = this.sessionProjection.pages;
-    if (section) {
-      if (section.paging === "loading") {
-        pages.set(section.id);
-        this.invalidate();
-        return Promise.resolve();
-      }
-      this.setVisibleSessionLimit(section.id, section.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
-      if (!section.searchable || section.visibleRowCount < section.totalRowCount) {
-        pages.set(section.id, "reveal");
-        return Promise.resolve();
-      }
-      pages.set(section.id, "loading");
-      this.invalidate();
-    }
     return (pages.pending ??= this.readSidebarPages()
       .then(
-        (outcome) => pages.finish(outcome),
-        () => pages.finish("failed"),
+        (outcome) => pages.groups?.finish(outcome),
+        () => pages.groups?.finish("failed"),
       )
       .finally(() => {
         pages.pending = undefined;
@@ -441,26 +424,24 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
         return undefined;
       }
       const result = this.sessionData.sessionsResult;
+      const flat = grouping === "none";
+      const needsRow = flat
+        ? !readRows().some(({ key }) => !known.has(key))
+        : pages.groups?.accept(result?.sessions ?? [], known, () =>
+            this.zonedVisibleSections(readRows()),
+          );
       const stalled = (result?.nextOffset ?? result?.sessions.length) === offset;
-      if (grouping !== "none") {
-        pages.hold((result?.sessions ?? []).flatMap(({ key }) => (known.has(key) ? [] : [key])));
-        // Project the new page before deciding whether any group still needs another.
-        this.zonedVisibleSections(readRows());
-        if (result?.hasMore && stalled) {
-          // Another list read can hold the cursor; only our own stalled read failed.
-          return this.sessionData.sessionsLoading ? undefined : "failed";
-        }
-        if (!result?.hasMore) {
-          return "exhausted";
-        }
-        if (!pages.loading) {
-          return undefined;
-        }
+      if (result?.hasMore && !stalled && needsRow) {
         continue;
       }
-      if (!result?.hasMore || stalled || readRows().some((row) => !known.has(row.key))) {
+      if (flat) {
         break;
       }
+      if (!result?.hasMore) {
+        return "exhausted";
+      }
+      // Another list read can hold the cursor; only our own stalled read failed.
+      return stalled && !this.sessionData.sessionsLoading ? "failed" : undefined;
     }
     // Fresh rows must not land behind the section's local Show more cap.
     for (const section of this.zonedVisibleSections(readRows()).sections) {

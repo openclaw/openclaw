@@ -5,6 +5,7 @@ import type {
   SidebarSessionListHost,
 } from "./app-sidebar-session-render-types.ts";
 import { SidebarScrollContext } from "./sidebar-context-controller.ts";
+import { showMoreInSection } from "./sidebar-section-paging.ts";
 
 /** Show more first reveals rows the roster already holds. A grouped section then
  *  reads older roster pages for itself; the flat list loads pages list-wide. */
@@ -31,7 +32,7 @@ export default function SessionPagination(params: {
           : "chat.selectors.loadMoreSessions",
     ),
   );
-  const showMore = () => host().loadMoreSidebarSessions(section());
+  const showMore = () => showMoreInSection(host(), section());
   let restoreFor: HTMLButtonElement | null = null;
   const activate = async (button: HTMLButtonElement) => {
     restoreFor = document.activeElement === button ? button : null;

@@ -1,5 +1,12 @@
 import type { SidebarSessionSection } from "../lib/sessions/grouping.ts";
-import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
+import type {
+  RenderableSessionSection,
+  SidebarSessionListHost,
+} from "./app-sidebar-session-render-types.ts";
+import {
+  SIDEBAR_SESSION_PAGE_SIZE,
+  type SidebarRecentSession,
+} from "./app-sidebar-session-types.ts";
 
 type PageStatus = "loading" | "failed" | "exhausted";
 
@@ -19,21 +26,52 @@ export type SidebarVisibleSections = {
   visibleRows: SidebarRecentSession[];
 };
 
+/** Flat lists can share a read without allocating section bookkeeping. */
+export type SidebarPagingScope = { pending?: Promise<void>; groups?: SidebarSectionPaging };
+
+export async function showMoreInSection(
+  host: SidebarSessionListHost,
+  section: RenderableSessionSection,
+): Promise<void> {
+  const projection = host.sessionProjection;
+  const groups = (projection.pages.groups ??= new SidebarSectionPaging(
+    () => projection.revision++,
+  ));
+  if (section.paging === "loading") {
+    groups.set(section.id);
+    host.invalidate();
+    return;
+  }
+  host.setVisibleSessionLimit(section.id, section.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
+  if (!section.searchable || section.visibleRowCount < section.totalRowCount) {
+    groups.set(section.id, "reveal");
+    return;
+  }
+  groups.set(section.id, "loading");
+  host.invalidate();
+  return host.loadMoreSidebarSessions();
+}
+
 /** The projection remembers which rows a shared read found for other sections. */
-export class SidebarSectionPaging {
+class SidebarSectionPaging {
   readonly held = new Set<string>();
   readonly #status = new Map<string, PageStatus | "reveal">();
 
   constructor(private readonly changed: () => void) {}
 
-  /** Shared only by requests in this projection's current list scope. */
-  pending?: Promise<void>;
-
-  hold(keys: Iterable<string>): void {
-    for (const key of keys) {
-      this.held.add(key);
+  accept(
+    rows: readonly { key: string }[],
+    known: ReadonlySet<string>,
+    project: () => void,
+  ): boolean {
+    for (const { key } of rows) {
+      if (!known.has(key)) {
+        this.held.add(key);
+      }
     }
     this.changed();
+    project(); // Release matches before deciding whether another section needs a page.
+    return [...this.#status.values()].includes("loading");
   }
 
   project(id: string, rows: readonly { key: string }[]): PageStatus | undefined {
@@ -41,13 +79,11 @@ export class SidebarSectionPaging {
     if (status !== "reveal" && status !== "loading") {
       return status;
     }
-    let found = false;
+    const before = this.held.size;
     for (const { key } of rows) {
-      if (this.held.delete(key)) {
-        found = true;
-      }
+      this.held.delete(key);
     }
-    if (status === "loading" && !found) {
+    if (status === "loading" && before === this.held.size) {
       return status;
     }
     this.#status.delete(id);
@@ -61,10 +97,6 @@ export class SidebarSectionPaging {
       this.#status.delete(id);
     }
     this.changed();
-  }
-
-  get loading(): boolean {
-    return [...this.#status.values()].includes("loading");
   }
 
   finish(outcome?: "failed" | "exhausted"): void {

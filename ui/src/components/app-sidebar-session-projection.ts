@@ -35,7 +35,7 @@ import { areSessionCatalogsSettled, type SessionDataInputs } from "./session-dat
 import type { SessionDataOwner } from "./session-data.ts";
 import { resolveSidebarSessionSubtitle } from "./session-row-subtitle.ts";
 import { SidebarProjectionMemo, sameSidebarPresentation } from "./sidebar-projection-cache.ts";
-import { SidebarSectionPaging, type SidebarVisibleSections } from "./sidebar-section-paging.ts";
+import type { SidebarPagingScope, SidebarVisibleSections } from "./sidebar-section-paging.ts";
 import { summarizeTeamSessionSlots } from "./solid/session-presentation.tsx";
 
 const SIDEBAR_CREATED_ORDER_CAP = 1_000;
@@ -424,7 +424,7 @@ export class SidebarSessionProjection {
   readonly #observedOrder = new Map<string, number>();
   #nextCreatedOrder = 0;
   readonly #stickySections = new Map<string, Set<string>>();
-  pages = new SidebarSectionPaging(() => this.revision++);
+  pages: SidebarPagingScope = {};
   readonly children = new SidebarChildExpansion(() => {
     this.revision += 1;
   });
@@ -616,7 +616,7 @@ export class SidebarSessionProjection {
     const visibleRows: SidebarRecentSession[] = [];
     const limitedSections: SidebarVisibleSections["sections"] = [];
     for (const section of sections) {
-      const paging = this.pages.project(section.id, section.rows);
+      const paging = this.pages.groups?.project(section.id, section.rows);
       // totalRowCount is the pre-pagination size: headers and empty-zone
       // checks must not mistake a page-filtered section for an empty one.
       const totalRowCount = section.rows.length;
@@ -648,7 +648,7 @@ export class SidebarSessionProjection {
           if (row.active || row.containsActiveDescendant || row.pinned) {
             return true;
           }
-          if (this.pages.held.has(row.key)) {
+          if (this.pages.groups?.held.has(row.key)) {
             return false;
           }
           if (optionalSlots > 0) {
@@ -684,10 +684,10 @@ export class SidebarSessionProjection {
   resetMembership(sectionId?: string): void {
     this.revision += 1;
     if (sectionId === undefined) {
-      this.pages = new SidebarSectionPaging(() => this.revision++);
+      this.pages = {};
       this.#stickySections.clear();
     } else {
-      this.pages.set(sectionId);
+      this.pages.groups?.set(sectionId);
       this.#stickySections.delete(sectionId);
     }
   }
