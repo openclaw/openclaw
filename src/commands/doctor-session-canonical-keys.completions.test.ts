@@ -166,10 +166,7 @@ describe("Doctor canonical completion receipt repair", () => {
         const target = f.rows(true);
         const sessionKey = "agent:main:z-healthy";
         const sessionId = "healthy-generation";
-        replaceSessionEntrySync(
-          { ...f.scope(), sessionKey, sessionId },
-          { sessionId, updatedAt: 30 },
-        );
+        replaceSessionEntrySync({ ...f.scope(), sessionKey }, { sessionId, updatedAt: 30 });
         await f.restart();
 
         await expect(f.repair()).rejects.toThrow();

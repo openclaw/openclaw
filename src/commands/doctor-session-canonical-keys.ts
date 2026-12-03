@@ -678,7 +678,8 @@ export async function repairCanonicalSessionKeys(params: {
     }
     if (skipped.size) {
       throw new Error(
-        `Doctor repaired ${repairedGroups} session group(s). It left ${skipped.size} unchanged because a saved input result could not be read.`,
+        `Unreadable saved input result. Session groups repaired: ${repairedGroups}; skipped: ${skipped.size}. ` +
+          'Keep both copies and ask for help before retrying. Learn more: openclaw docs "Get support"',
       );
     }
   }
