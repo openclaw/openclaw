@@ -97,13 +97,11 @@ export function prepareProviderManifestModelDefaults(params: {
           return model;
         }
         const projected = projectModelProfileDefaultValue(model, owned.compat.defaultThinkingLevel);
-        return {
-          ...projected,
-          compat: {
-            ...projected.compat,
-            [profileDefaultOrigin]: owned.compat[profileDefaultOrigin],
-          },
-        };
+        // The projection owns both copies, so attaching provenance cannot mutate the manifest.
+        Object.assign(projected.compat!, {
+          [profileDefaultOrigin]: owned.compat[profileDefaultOrigin],
+        });
+        return projected;
       }),
     };
   }
