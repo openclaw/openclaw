@@ -233,7 +233,7 @@ it("reads unframed fields and results framed as a whole, without inventing page 
   expect(previews([searchTool([otherSource])])[0]?.title).toBe("example.com");
   expect(previews([fetchTool(fetched("# Heading only\n\n[Home](/)"))])[0]?.excerpt).toBeUndefined();
   // A clipped envelope and a spilled fetch's bare notice are not page prose.
-  const clipped = { ...result(), snippet: wrap(description).split("\n<<<END_")[0] };
+  const clipped = { ...result(), snippet: wrap(description).split("\n<<<END_")[0] ?? "" };
   expect(previews([searchTool([clipped])])[0]?.excerpt).toBeUndefined();
   const notice = `[Full output: /tmp/openclaw-web-fetch-${"x".repeat(60)}.txt]`;
   const spilled = { ...fetched(), text: notice, spill: { path: "/tmp/x", chars: 9000 } };
