@@ -144,27 +144,18 @@ it.each([
           await (
             writer === "worker" ? sharingWorker.setSessionMemberAccess : setSessionMemberAccess
           )(scope, { identityId, access: "read", revokedProfileId });
+        } else if (writer === "worker") {
+          await sharingWorker.removeSessionMember(
+            scope,
+            identityId,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            revokedProfileId,
+          );
         } else {
-          if (writer === "worker") {
-            await sharingWorker.removeSessionMember(
-              scope,
-              identityId,
-              undefined,
-              undefined,
-              undefined,
-              undefined,
-              revokedProfileId,
-            );
-          } else {
-            removeSessionMember(
-              scope,
-              identityId,
-              undefined,
-              undefined,
-              undefined,
-              revokedProfileId,
-            );
-          }
+          removeSessionMember(scope, identityId, undefined, undefined, undefined, revokedProfileId);
         }
         if (operation === "downgrade") {
           setSessionMemberAccess(scope, { identityId, access: "send" });
