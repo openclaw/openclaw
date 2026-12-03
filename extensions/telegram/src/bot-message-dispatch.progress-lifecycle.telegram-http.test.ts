@@ -513,7 +513,7 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     expect(retiredAt).toBeGreaterThan(finalAt);
   });
 
-  it("keeps a card with open plan steps after the final and updates it from later card writes", async () => {
+  it("keeps a card with open plan steps after the final and updates it from later card writes, even after an account restart", async () => {
     const plan = (done: number) =>
       ["Collect", "Draft", "Review", "Ship"].map((step, index) => ({
         step,
@@ -548,6 +548,12 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     await vi.advanceTimersByTimeAsync(4_100);
     expect(callsFor("sendMessage").at(-1)?.fields.text).toBe("Collected; more steps later.");
     expect(callsFor("deleteMessage")).toEqual([]);
+
+    // An account restart (config reload, polling recovery) shuts the turn's client down;
+    // the kept message must not depend on it.
+    http.bot.api.config.use(async () => {
+      throw new Error("turn client shut down");
+    });
 
     // A card write with no turn running edits the kept message in place.
     kept.showPlan({ steps: plan(3), explanation: "3/4 complete", explanationFormat: "plain" });

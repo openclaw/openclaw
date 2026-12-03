@@ -469,8 +469,8 @@ export async function deliverFinalAnswerText(
   onPlatformSendDispatch?: () => Promise<void>,
   assertPlatformSendAuthorized?: () => void,
   bindPendingFinalDelivery?: <T extends ReplyPayload>(payload: T) => T,
-  /** Hands the progress card, still showing open plan steps, to the session's plan keeper. */
-  keepPlanDraft?: (stream: TelegramDraftStream) => boolean,
+  /** Hands the progress card's message, still showing open plan steps, to the session's plan keeper. */
+  keepPlanDraft?: (messageId: number) => boolean,
 ): Promise<LaneDeliveryResult> {
   turn.previewLifecycle.beginFinalDelivery();
   const transcriptFinal = await turn.resolveCurrentTurnTranscriptFinal();
@@ -536,17 +536,22 @@ export async function deliverFinalAnswerText(
       assertPlatformSendAuthorized,
       bindPendingFinalDelivery,
     });
+    // A newer turn or a queued follow-up may have taken the card while the send was pending.
+    const keptMessageId = keptStream?.messageId();
     if (
       keptStream &&
+      typeof keptMessageId === "number" &&
       deliveryResult.visibleReplySent &&
-      // A newer turn may have taken over while the send's receipt was pending.
       !turn.isSuperseded() &&
       turn.answerLane.stream === keptStream &&
-      keepPlanDraft?.(keptStream)
+      keepPlanDraft?.(keptMessageId)
     ) {
-      // The keeper owns the card now; final cleanup must not delete it.
+      // The keeper owns the message now; this turn's stream must neither edit nor delete it.
       turn.answerLane.stream = undefined;
       resetLaneState(turn, turn.answerLane);
+      await keptStream.discard().catch((error: unknown) => {
+        logVerbose(`telegram progress discard failed: ${formatErrorMessage(error)}`);
+      });
     }
     result = { kind: deliveryResult.visibleReplySent ? "sent" : "skipped", deliveryResult };
   } else {

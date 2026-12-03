@@ -43,7 +43,11 @@ import {
   normalizePreparedDeliveryPayload,
   formatTelegramGroupThreadReply,
 } from "./bot-message-dispatch-payload.js";
-import { pushToolProgress, retainProgressDraft } from "./bot-message-dispatch-progress.js";
+import {
+  keepProgressPlanMessage,
+  pushToolProgress,
+  retainProgressDraft,
+} from "./bot-message-dispatch-progress.js";
 import { deduplicateBlockSentMedia, trackBlockMedia } from "./bot-message-dispatch.media-dedup.js";
 import type {
   TelegramDispatchTurn as Turn,
@@ -540,12 +544,12 @@ async function deliverReplyWithNormalization(
             info.assertPlatformSendAuthorized,
             info.bindPendingFinalDelivery,
             info.keepProgressPlanDraft &&
-              ((stream) => {
+              ((messageId) => {
                 // Only the plan carries over; this turn's tool lines end with it.
                 const { plan, planExplanation, planExplanationFormat } =
                   turn.progressCompositor.getSnapshot();
                 return info.keepProgressPlanDraft!(
-                  retainProgressDraft(turn, stream, {
+                  keepProgressPlanMessage(turn, messageId, {
                     lines: [],
                     plan,
                     planExplanation,

@@ -23,11 +23,12 @@ import type {
   TelegramDispatchTurnConfig as TurnConfig,
   TelegramProgressStateSlice,
 } from "./bot-message-dispatch.types.js";
+import type { TelegramDraftPreview } from "./draft-stream-message.js";
 import type { TelegramDraftStream } from "./draft-stream.js";
 import type { DraftLaneState } from "./lane-delivery-text-deliverer.js";
 import { hasTelegramNetworkErrorCode, TelegramRequestNotStartedError } from "./network-errors.js";
 import { renderTelegramProgressDraftPreview } from "./progress-draft-preview.js";
-import { editMessageTelegram } from "./send.js";
+import { deleteMessageTelegram, editMessageTelegram } from "./send.js";
 
 type ProgressPlanDraft = Parameters<
   NonNullable<ReplyDispatchRuntimeInfo["keepProgressPlanDraft"]>
@@ -217,24 +218,14 @@ export async function settleTelegramReplyNotice(
   }
 }
 
-/**
- * Keeps a confirmed progress card after its turn for the owner that adopted or
- * kept it. The card keeps Telegram's rendering, throttling and deletion; only
- * that owner's prepared items and plans reach it.
- */
-export function retainProgressDraft(
+type ProgressSnapshot = ReturnType<Turn["progressCompositor"]["getSnapshot"]>;
+
+/** A compositor that renders a card outliving its turn with the turn's Telegram settings. */
+function createRetainedProgressCompositor(
   turn: Turn,
-  stream: TelegramDraftStream,
-  initialSnapshot = turn.progressCompositor.getSnapshot(),
+  initialSnapshot: ProgressSnapshot,
+  show: (preview: TelegramDraftPreview) => void | Promise<boolean>,
 ) {
-  // Retirement revokes the card synchronously: renders still queued here and
-  // edits still waiting for Telegram admission are rejected before network I/O.
-  let retired = false;
-  const assertNotRetired = () => {
-    if (retired) {
-      throw new TelegramRequestNotStartedError("Telegram retained progress retired");
-    }
-  };
   const compositor = createChannelProgressDraftCompositor({
     preparedItems: true,
     showWorkStatus: true,
@@ -247,42 +238,100 @@ export function retainProgressDraft(
     compactToolRuns: true,
     updateOnLineChange: true,
     initialSnapshot,
-    update: (_text, options) => {
-      if (retired) {
-        return;
-      }
-      stream.updatePreview(
+    update: (_text, options) =>
+      show(
         renderTelegramProgressDraftPreview(options.snapshot, {
           toolProgress: compositor.previewToolProgressEnabled,
           richMessages: turn.richMessages,
           maxLines: resolveChannelProgressDraftMaxLines(turn.telegramCfg),
           maxLineChars: resolveChannelProgressDraftMaxLineChars(turn.telegramCfg),
         }),
-        assertNotRetired,
-      );
-    },
+      ),
   });
-  // Nothing renders until adoption hands the card over and the owner pushes;
-  // a plan update starts the card itself.
+  return compositor;
+}
+
+/**
+ * Keeps a confirmed progress card after its turn for the owner that adopted it.
+ * The card keeps Telegram's rendering, throttling and deletion; only the
+ * adopting owner's prepared items reach it.
+ */
+export function retainProgressDraft(turn: Turn, stream: TelegramDraftStream) {
+  // Retirement revokes the card synchronously: renders still queued here and
+  // edits still waiting for Telegram admission are rejected before network I/O.
+  let retired = false;
+  const assertNotRetired = () => {
+    if (retired) {
+      throw new TelegramRequestNotStartedError("Telegram retained progress retired");
+    }
+  };
+  const compositor = createRetainedProgressCompositor(
+    turn,
+    turn.progressCompositor.getSnapshot(),
+    (preview) => {
+      if (!retired) {
+        stream.updatePreview(preview, assertNotRetired);
+      }
+    },
+  );
+  // Nothing renders until adoption hands the card over and the owner pushes.
   let queue: Promise<unknown> | undefined;
-  const enqueue = (work: () => Promise<unknown>, start = false) => {
-    queue = (queue ?? (start ? compositor.start() : Promise.resolve()))
-      .then(work)
-      .catch((error: unknown) => {
-        turn.runtime.error?.(`telegram retained progress failed: ${formatErrorMessage(error)}`);
-      });
+  const enqueue = (work: () => Promise<unknown>) => {
+    queue = (queue ?? compositor.start()).then(work).catch((error: unknown) => {
+      turn.runtime.error?.(`telegram retained progress failed: ${formatErrorMessage(error)}`);
+    });
   };
   return {
     push: (item: Parameters<Turn["progressCompositor"]["pushItemEvent"]>[0]) =>
-      enqueue(() => compositor.pushItemEvent(item), true),
-    showPlan: ({ steps, ...options }: Parameters<ProgressPlanDraft["showPlan"]>[0]) =>
-      enqueue(() => compositor.pushPlanProgress([...steps], options)),
+      enqueue(() => compositor.pushItemEvent(item)),
     retire: () => {
       retired = true;
       enqueue(async () => {
         compositor.cancel();
         await stream.clear();
       });
+    },
+  };
+}
+
+/**
+ * Keeps a step list's message after its turn for the session's plan keeper.
+ * The message outlives the turn's Telegram client, which an account restart
+ * (config reload, polling recovery) shuts down, so each edit and the final
+ * delete resolve the account's current client.
+ */
+export function keepProgressPlanMessage(
+  turn: Turn,
+  messageId: number,
+  initialSnapshot: ProgressSnapshot,
+): ProgressPlanDraft {
+  const target = { cfg: turn.cfg, accountId: turn.context.route.accountId };
+  let retired = false;
+  const compositor = createRetainedProgressCompositor(turn, initialSnapshot, async (preview) => {
+    if (retired) {
+      return false;
+    }
+    await editMessageTelegram(turn.context.chatId, messageId, preview.text, {
+      ...target,
+      linkPreview: false,
+      ...(preview.richMessage ? { richMessage: preview.richMessage } : { textMode: "html" }),
+    });
+    return true;
+  });
+  // Edits run in order; a failed one is logged and never blocks the next.
+  let queue: Promise<unknown> = Promise.resolve();
+  const enqueue = (work: () => Promise<unknown>) => {
+    queue = queue.then(work).catch((error: unknown) => {
+      turn.runtime.error?.(`telegram kept step list failed: ${formatErrorMessage(error)}`);
+    });
+  };
+  return {
+    showPlan: ({ steps, ...options }) =>
+      enqueue(() => compositor.pushPlanProgress([...steps], options)),
+    retire: () => {
+      retired = true;
+      compositor.cancel();
+      enqueue(() => deleteMessageTelegram(turn.context.chatId, messageId, target));
     },
   };
 }
