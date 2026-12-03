@@ -1,4 +1,5 @@
 import * as runtime from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { ProviderPlugin } from "openclaw/plugin-sdk/plugin-entry";
 import { describe, expect, it, vi } from "vitest";
 import {
   CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
@@ -114,17 +115,20 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
 
   it("passes the selected native profile through the retained OpenAI prompt owner", () => {
     const owner = vi.fn(() => ({ stablePrefix: "OpenAI-owned marker" }));
+    const providerRuntimeHandle = {
+      provider: "openai",
+      modelId: "gpt-5.4",
+      prepared: true,
+      plugin: { id: "openai", label: "OpenAI", auth: [], resolveSystemPromptContribution: owner },
+    } satisfies NonNullable<
+      Parameters<typeof runtime.buildAgentRuntimePlan>[0]["providerRuntimeHandle"]
+    > & { plugin: ProviderPlugin };
     const outer = runtime.buildAgentRuntimePlan({
       provider: "openai",
       modelId: "gpt-5.4",
       harnessRuntime: "codex",
       config: {},
-      providerRuntimeHandle: {
-        provider: "openai",
-        modelId: "gpt-5.4",
-        prepared: true,
-        plugin: { id: "openai", label: "OpenAI", auth: [], resolveSystemPromptContribution: owner },
-      },
+      providerRuntimeHandle,
     });
     const params = { config: {}, modelId: "gpt-5.4", runtimePlan: outer };
     const prepared = prepareCodexThreadPrompt(params, {
