@@ -5033,7 +5033,7 @@ jobs:
     runs-on: ${{ (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP || '') != '' && fromJSON(format('{{"group":{0},"labels":"windows-2025"}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP))) || 'windows-2025' }}
     timeout-minutes: 60
     env:
-      # Node 24.20 fixes Windows scheduler shutdown (nodejs/node#61999).
+      # Node 24.20 fixes Windows scheduler shutdown.
       NODE_VERSION: "24.22.1"
       NODE_OPTIONS: --max-old-space-size=8192
       OPENCLAW_TEST_SKIP_FULL_EXTENSIONS_SHARD: 1

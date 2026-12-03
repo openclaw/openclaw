@@ -1,4 +1,6 @@
+import { once } from "node:events";
 import fs from "node:fs/promises";
+import { PassThrough } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { recoverInstalledPluginConfigIds } from "../../commands/doctor/shared/installed-plugin-id-recovery.js";
 import { seedRecoveryOwner } from "../../commands/doctor/shared/installed-plugin-id-recovery.test-support.js";
@@ -31,10 +33,13 @@ import {
   settleUpdatePluginCohort,
 } from "../../plugins/update-cohort-recovery.js";
 import { CommandProcessCleanupError } from "../../process/exec-result.js";
+import { resolveCommandProcessSignal } from "../../process/exec-spawn.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { maintainPlugins } from "../../update/plugins.js";
+import { CliPluginInvocationResources } from "../plugin-invocation-resources.js";
 
 const mocks = vi.hoisted(() => ({ convergence: vi.fn() }));
 vi.mock("../../commands/doctor/shared/post-core-plugin-convergence.js", () => ({
@@ -248,8 +253,9 @@ it.each([
     failure: new CommandProcessCleanupError(),
   },
   { outcome: "fails", shape: "no cohort", cohort: false },
+  { outcome: "commits", shape: "Windows boot EOF", cohort: false },
 ])(
-  "$outcome when convergence throws after replacing a package with $shape",
+  "$outcome after replacing a package with $shape",
   async ({
     outcome,
     rollbackFails = false,
@@ -286,6 +292,8 @@ it.each([
       });
       const installedVersion = async () =>
         JSON.parse(await fs.readFile(`${installPath}/package.json`, "utf8")).version;
+      const input = outcome === "commits" ? new PassThrough() : undefined;
+      const nextRecords = { owed: { ...records.owed, version: "2.0.0" } };
       const replaced: { deferred?: boolean; version?: string } = {};
       mocks.convergence.mockImplementationOnce(async (owner) => {
         const sink = resolvePluginInstallTransactionRequest(owner)?.transactionSink;
@@ -318,8 +326,38 @@ it.each([
               : transaction,
           );
         }
+        if (input) {
+          expect(replaced.version).toBe("2.0.0");
+          expect(await readPersistedInstalledPluginIndexInstallRecordsAsync()).toEqual(records);
+          const eof = once(input, "end");
+          input.end();
+          await eof;
+          expect(resolveCommandProcessSignal()?.aborted).toBe(true);
+          return {
+            ...convergenceResult(owner.cfg),
+            changes: ["Installed owed 2.0.0"],
+            installRecords: nextRecords,
+          };
+        }
         throw failure;
       });
+      if (input) {
+        const invocation = new CliPluginInvocationResources();
+        try {
+          await invocation.run(() =>
+            maintainPlugins(
+              { channel: "stable", timeoutMs: 1_000, acceptCapabilities: false },
+              input,
+            ),
+          );
+          expect(await installedVersion()).toBe("2.0.0");
+          expect(await readPersistedInstalledPluginIndexInstallRecordsAsync()).toEqual(nextRecords);
+        } finally {
+          input.destroy();
+          await invocation.release();
+        }
+        return;
+      }
       const update = updatePluginsAfterCoreUpdate({
         ...prepared,
         configChanged,

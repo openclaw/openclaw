@@ -291,7 +291,7 @@ describe("iMessage plugin payload attachments", () => {
         return;
       }
       expect(dispatch).toHaveBeenCalledOnce();
-      // Destination-history routing resolves chat_id selectors after the confirmed send (#182329).
+      // Destination-history routing resolves chat_id selectors after the confirmed send.
       expect(nativeClient.request.mock.calls).toEqual([
         ["send", expect.objectContaining({ chat_id: 123, text }), expect.any(Object)],
         ["chats.list", { limit: 1000 }, expect.any(Object)],

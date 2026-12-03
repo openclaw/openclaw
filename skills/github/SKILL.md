@@ -73,8 +73,9 @@ gh api -H 'X-Octopool-Require: merge-async-v1' \
 ```
 
 Keep the Octopool guard header first after `api`. Protected older wrappers reject
-it before they can rewrite merge authority; use an Octopool build containing
-[the async guard](https://github.com/openclaw/octopool/pull/231) if it is refused.
+it before rewriting or sending a request. If the header is refused, upgrade the
+Octopool CLI to a build that supports the
+[async merge guard](https://github.com/openclaw/octopool/blob/main/docs/cli.md#outbound-string-rewrite-protection).
 The supported wrapper preserves SHA/method/action/bypass and only rewrites commit
 text. Native `gh` can pass the header through. Do not remove it, disable policy,
 or select a raw binary to work around a rejection.
@@ -131,9 +132,9 @@ gh run rerun <run-id> --repo owner/repo --failed
 
 ### Wait for CI
 
-Run the waiter below as a single background `exec` (`background: true`, `timeoutSeconds` above the expected CI time). If only waiting remains, follow the running result: end the turn for an exit wake, or collect it as directed. Do not start a second waiter for the same checks. Polling loops and one-shot automations cost a model turn per check ([#199122](https://github.com/openclaw/openclaw/pull/199122)).
+Run the waiter below as a single background `exec` (`background: true`, `timeoutSeconds` above the expected CI time). If only waiting remains, follow the running result: end the turn for an exit wake, or collect it as directed. Do not start a second waiter for the same checks. Polling loops and one-shot automations cost a model turn per check.
 
-Pin the commit you pushed. A waiter that reads the PR head live can see the old head as settled right after a push and exit at once; `gh pr checks --watch` has this race ([#199663](https://github.com/openclaw/openclaw/pull/199663)).
+Pin the commit you pushed. A waiter that reads the PR head live can see the old head as settled right after a push and exit at once; `gh pr checks --watch` has this race.
 
 ```bash
 # Exit 0: every check passed. 1: a check failed. 11: the PR head moved. 12: no check ran.

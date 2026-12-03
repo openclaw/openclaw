@@ -73,7 +73,6 @@ import { gitTargetIsCurrent, gitTargetSupportsReleaseUpdates, resolveTarget } fr
 
 /** Preparation budget; an overrun keeps custody until its owner releases or exits. */
 export const PREPARE_DEADLINE_MS = 45 * 60_000;
-const CHECK_RELEASE_TIMEOUT_MS = 3 * 60_000;
 
 export type UpdateRunOutcome =
   | { status: "pending"; target: { version: string }; releaseRoot: string }
@@ -380,7 +379,7 @@ export async function prepareUpdate(params: {
         }
       }
       const checkStartedAtMs = Date.now();
-      const verdict = await runCheckRelease(prepared.releaseRoot, node, env);
+      const verdict = await runCheckRelease(prepared.releaseRoot, node, env, deadline - Date.now());
       if (verdict.candidate) {
         await recordPhase("validating", {
           origin: {
@@ -565,11 +564,17 @@ function npmBesideNode(node: string): string {
   return path.join(path.dirname(node), process.platform === "win32" ? "npm.cmd" : "npm");
 }
 
-/** The new code judges itself, at the path it will serve from. */
-async function runCheckRelease(releaseRoot: string, node: string, env: NodeJS.ProcessEnv) {
+/** The candidate checks its serving path within the time left in the overall update budget. */
+async function runCheckRelease(root: string, node: string, env: NodeJS.ProcessEnv, leftMs: number) {
+  if (leftMs <= 0) {
+    return { ok: false, reason: "timed out", detail: "" };
+  }
   const result = await runReleaseCommand(
-    { root: releaseRoot, node, env, timeoutMs: CHECK_RELEASE_TIMEOUT_MS },
-    ["check-release", "--json"],
+    root,
+    node,
+    env,
+    ["--timeout", String(Math.ceil(leftMs / 1000)), "check-release", "--json"],
+    leftMs,
   );
   // SAFETY: the child is this release's own `update check-release --json`, which writes checkRelease's result.
   const parsed = result.parsed as Awaited<ReturnType<typeof checkRelease>> | undefined;
@@ -589,25 +594,21 @@ async function runCheckRelease(releaseRoot: string, node: string, env: NodeJS.Pr
   };
 }
 
-type ReleaseCommandTarget = {
+/** Reports plugin maintenance separately from core activation. */
+export async function runPluginMaintenance(params: {
   root: string;
   node: string;
   env: NodeJS.ProcessEnv;
+  channel: UpdateChannel;
   timeoutMs: number;
-};
-
-/** Reports plugin maintenance separately from core activation. */
-export async function runPluginMaintenance(
-  params: ReleaseCommandTarget & {
-    channel: UpdateChannel;
-    acceptCapabilities?: boolean;
-    windowsBoot?: boolean;
-  },
-): Promise<{
+  acceptCapabilities?: boolean;
+  windowsBoot?: boolean;
+}): Promise<{
   plugins: PostCorePluginUpdateResult | undefined;
   step: UpdateRunStep;
   nextAction?: string;
 }> {
+  const { root, node, env, timeoutMs } = params;
   const startedAtMs = Date.now();
   const args = [
     params.windowsBoot ? "plugins-on-boot" : "plugins",
@@ -615,11 +616,11 @@ export async function runPluginMaintenance(
     "--channel",
     params.channel,
     "--timeout",
-    String(Math.max(1, Math.ceil(params.timeoutMs / 1000))),
+    String(Math.max(1, Math.ceil(timeoutMs / 1000))),
     ...(params.acceptCapabilities ? ["--accept-capabilities"] : []),
   ];
   // The maintenance CLI must unwind package work and release its lease before the next boot.
-  const result = await runReleaseCommand(params, args, 5_000);
+  const result = await runReleaseCommand(root, node, env, args, timeoutMs, 5_000);
   // SAFETY: the child is this release's own `update plugins --json`, which writes updatePluginsAfterCoreUpdate's result.
   const plugins = result.parsed as PostCorePluginUpdateResult | undefined;
   if (plugins) {
@@ -669,30 +670,28 @@ export async function runPluginMaintenance(
 
 /** Runs one of the release's own `openclaw update` subcommands; its JSON is the last stdout line. */
 async function runReleaseCommand(
-  { root, node, env, timeoutMs }: ReleaseCommandTarget,
+  root: string,
+  node: string,
+  env: NodeJS.ProcessEnv,
   args: string[],
+  timeoutMs: number,
   killGraceMs?: number,
 ) {
   // The child is not a launcher child, whatever this process is.
   const childEnv = { ...env };
   delete childEnv.OPENCLAW_LAUNCHER_IPC;
-  const run =
+  const runReleaseChildCommand =
     args[0] === "plugins-on-boot"
       ? (await import("../gateway/windows-boot-plugin-command.js")).runWindowsBootPluginCommand
       : runCommandWithTimeout;
-  const result = await run([node, path.join(root, "openclaw.mjs"), "update", ...args], {
-    cwd: root,
-    baseEnv: childEnv,
-    timeoutMs,
-    killProcessTree: true,
-    killGraceMs,
-  });
+  const result = await runReleaseChildCommand(
+    [node, path.join(root, "openclaw.mjs"), "update", ...args],
+    { cwd: root, baseEnv: childEnv, timeoutMs, killProcessTree: true, killGraceMs },
+  );
   let parsed: unknown;
   try {
     parsed = JSON.parse(result.stdout.trim().split("\n").at(-1) ?? "");
-  } catch {
-    parsed = undefined;
-  }
+  } catch {}
   return {
     code: result.termination === "exit" ? result.code : null,
     parsed,

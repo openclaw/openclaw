@@ -113,17 +113,14 @@ function registerPluginMaintenanceCommand(update: Command, boot = false) {
       if (!channel) {
         throw new Error(`Unknown update channel: ${opts.channel}`);
       }
-      const run = () =>
-        maintainPlugins({
+      const result = await maintainPlugins(
+        {
           channel,
           timeoutMs: parseUpdateTimeoutMs(opts.timeout)!,
           acceptCapabilities: !boot && opts.acceptCapabilities,
-        });
-      const result = boot
-        ? await (
-            await import("../gateway/windows-boot-plugin-command.js")
-          ).withBootPluginCommandStop(process.stdin, run)
-        : await run();
+        },
+        boot ? process.stdin : undefined,
+      );
       defaultRuntime.writeJson(result, 0);
     });
 }
@@ -276,11 +273,13 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
     .command("check-release")
     .description("Check a staged release without changing configuration or state")
     .option("--json", "Output result as JSON", false)
-    .action(async () => {
+    .action(async (opts: { timeout?: string }, command: Command) => {
+      const { parseUpdateTimeoutMs } = await import("./update-cli/shared.js");
+      const timeoutMs = parseUpdateTimeoutMs(inheritedUpdateTimeout(opts, command)) ?? 3 * 60_000;
       const deadline = setTimeout(() => {
         defaultRuntime.writeJson({ ok: false, reason: "check-release-timeout", surfaces: [] }, 0);
         defaultRuntime.exit(1);
-      }, 3 * 60_000);
+      }, timeoutMs);
       try {
         const { checkRelease } = await import("../update/check-release.js");
         const result = await checkRelease();

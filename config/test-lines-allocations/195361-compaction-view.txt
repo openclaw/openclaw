@@ -1,4 +1,4 @@
-# #195361 / #201304 compaction view: 3243 net test/helper lines against e25ad96f;
+# Compaction view (#201304): 3243 net test/helper lines against e25ad96f;
 # the ordinary allowance covers 400. The user lifted diff-size limits to require
 # an actual measured fix rather than a partial refactor.
 # Existing suites cover shared metadata/array policy parity, exact native projections,

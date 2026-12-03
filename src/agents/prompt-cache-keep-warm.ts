@@ -249,7 +249,7 @@ async function readPlan(
   if (api === "anthropic-messages") {
     ttlMs = readObservedPromptCacheTtlMs(branch, route);
   } else if (isOpenAIResponsesApi(api) && api !== "openai-chatgpt-responses") {
-    // ChatGPT sign-in documents no cache lifetime, so it gets no pings (#204219).
+    // ChatGPT sign-in documents no cache lifetime, so it gets no pings.
     const extraParams = resolveExtraParams({
       cfg,
       provider: route.provider,
