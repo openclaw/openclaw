@@ -83,7 +83,16 @@ export function createPlacementSessionToolOperationKernel(runtime: {
   };
   const exactWorkerClaim = (claim: WorkerSessionTurnClaim): void => {
     if (!currentWorkerClaim(claim)) {
-      throw new Error(`Session ${claim.sessionId} worker turn authority changed`);
+      // Diagnostic only: report the claim identity and owner kind (pure reads). No behavior change.
+      const owner =
+        claim.owner.kind === "worker"
+          ? `${claim.owner.environmentId}@${claim.owner.ownerEpoch}`
+          : "local";
+      throw new Error(
+        `Session ${claim.sessionId} worker turn authority changed ` +
+          `(no current placement turn claim for claim ${claim.claimId} run ${claim.runId} ` +
+          `generation ${claim.placementGeneration} owner ${owner} at ${new Date().toISOString()})`,
+      );
     }
   };
   const hasToolAuthority = (claim: WorkerSessionTurnClaim, toolName: string) => {

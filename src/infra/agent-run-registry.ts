@@ -9,6 +9,7 @@ import {
   type AgentRunApprovalClosureReason,
 } from "./agent-run-approval-leases.js";
 import type { AgentRunDelegatedAuthority } from "./agent-run-authority.types.js";
+import { recordDelegatedAuthoritySourceFailure } from "./agent-run-delegated-authority-source-failure.js";
 import {
   areAgentRunModelsEqual,
   buildAgentRunProjectionIndex,
@@ -431,9 +432,8 @@ function readActiveAgentRunDelegatedAuthority(
     if (isOperatorAuthorityUnavailable(error)) {
       throw error;
     }
-    if (!delegatedAuthorityFailures.has(authority)) {
-      delegatedAuthorityFailures.set(authority, { cause: error });
-    }
+    // Diagnostic only: retain (once) and log the source-throw cause. No behavior change.
+    recordDelegatedAuthoritySourceFailure(delegatedAuthorityFailures, authority, error);
     // A copied approval cannot outlive its source; retire the exact owner at detection.
     releaseAgentRunContext(operationalRunInstance.runId, authority.claimId);
     return undefined;
