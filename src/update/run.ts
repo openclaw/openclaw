@@ -33,6 +33,7 @@ import type {
   UpdateRunStep,
 } from "../infra/update-run-record.js";
 import { assertUpdateRecoveryAdmission } from "../infra/update-run-recovery-admission.js";
+import { settleTrialHistory } from "../infra/update-run-trial.js";
 import {
   finishUpdateRunAsync,
   recordUpdateRunPhaseAsync,
@@ -73,7 +74,6 @@ import { gitTargetIsCurrent, gitTargetSupportsReleaseUpdates, resolveTarget } fr
 
 /** Preparation budget; an overrun keeps custody until its owner releases or exits. */
 export const PREPARE_DEADLINE_MS = 45 * 60_000;
-const CHECK_RELEASE_TIMEOUT_MS = 3 * 60_000;
 
 export type UpdateRunOutcome =
   | { status: "pending"; target: { version: string }; releaseRoot: string }
@@ -182,13 +182,14 @@ export async function prepareUpdate(params: {
           },
         });
       }
-      const handedOverRunId = serving.handedOverRunId;
+      // Settle the recorded outcome before another update can replace its only receipt.
+      await settleTrialHistory(trial, undefined, env);
       for (;;) {
         const unfinished = await listUpdateRunsAsync(
           {
             active: true,
             limit: 100,
-            excludeRunIds: handedOverRunId ? [params.runId, handedOverRunId] : [params.runId],
+            excludeRunIds: [params.runId],
           },
           { env },
           { current: true },
@@ -380,7 +381,7 @@ export async function prepareUpdate(params: {
         }
       }
       const checkStartedAtMs = Date.now();
-      const verdict = await runCheckRelease(prepared.releaseRoot, node, env);
+      const verdict = await runCheckRelease(prepared.releaseRoot, node, env, deadline - Date.now());
       if (verdict.candidate) {
         await recordPhase("validating", {
           origin: {
@@ -565,14 +566,17 @@ function npmBesideNode(node: string): string {
   return path.join(path.dirname(node), process.platform === "win32" ? "npm.cmd" : "npm");
 }
 
-/** The new code judges itself, at the path it will serve from. */
-async function runCheckRelease(releaseRoot: string, node: string, env: NodeJS.ProcessEnv) {
+/** The candidate checks its serving path within the time left in the overall update budget. */
+async function runCheckRelease(root: string, node: string, env: NodeJS.ProcessEnv, leftMs: number) {
+  if (leftMs <= 0) {
+    return { ok: false, reason: "timed out", detail: "" };
+  }
   const result = await runReleaseCommand(
-    releaseRoot,
+    root,
     node,
     env,
-    ["check-release", "--json"],
-    CHECK_RELEASE_TIMEOUT_MS,
+    ["--timeout", String(Math.ceil(leftMs / 1000)), "check-release", "--json"],
+    leftMs,
   );
   // SAFETY: the child is this release's own `update check-release --json`, which writes checkRelease's result.
   const parsed = result.parsed as Awaited<ReturnType<typeof checkRelease>> | undefined;
@@ -691,9 +695,7 @@ async function runReleaseCommand(
   let parsed: unknown;
   try {
     parsed = JSON.parse(result.stdout.trim().split("\n").at(-1) ?? "");
-  } catch {
-    parsed = undefined;
-  }
+  } catch {}
   return {
     code: result.termination === "exit" ? result.code : null,
     parsed,

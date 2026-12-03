@@ -82,9 +82,16 @@ describe("buildWorkspaceSkillStatus", () => {
     await fs.mkdir(path.join(workspaceDir, "skills", "complete", "scripts"));
     await fs.writeFile(path.join(workspaceDir, "skills", "complete", "scripts", "render.py"), "");
 
-    const report = buildWorkspaceSkillStatus(workspaceDir);
+    const entries = loadWorkspaceSkills(workspaceDir);
+    const status = () => buildWorkspaceSkillStatus(workspaceDir, { entries });
+    const report = status();
     expect(requireReportedSkill(report, "broken")?.missingFiles).toBe(true);
     expect(requireReportedSkill(report, "complete")?.missingFiles).toBeUndefined();
+    await fs.unlink(path.join(workspaceDir, "skills", "complete", "SKILL.md"));
+    expect(requireReportedSkill(status(), "broken")).toMatchObject({
+      missingFiles: true,
+      firstMissingFile: { target: "./scripts/render.py", line: 6 },
+    });
   });
 
   it("requires explicit enablement before exposing bundled coding-agent", async () => {

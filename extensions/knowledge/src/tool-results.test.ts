@@ -72,6 +72,41 @@ it("distinguishes redelivery, receipt replay and a fresh save after withdrawal",
   expect(fresh.items[0].id).not.toBe(receipt.id);
 });
 
+it("recovers a hold retirement submitted with the lift's already-published request ID", async () => {
+  const { tool, write } = await registered();
+  const page = await write("knowledge_save_page", {
+    title: "Orchid",
+    type: "project",
+    body: "Packing.",
+  });
+  const save = async (text: string) =>
+    (
+      await tool("knowledge_remember", {
+        attribution: "Packing coordinator",
+        excerpt: text,
+        items: [{ kind: "decision", text, subject: page.id }],
+      })
+    ).receipt;
+  const hold = await save("Pause packing."),
+    lift = await save("Packing can proceed.");
+  const retire = (requestId: string) =>
+    tool("knowledge_supersede", {
+      requestId,
+      by: fence(lift),
+      superseded: [fence(hold)],
+      reason: "The coordinator lifted the packing hold.",
+    });
+  const collision = await retire(lift.requestId).then(
+    () => "",
+    (error: unknown) => (error instanceof Error ? error.message : ""),
+  );
+  const fresh = /new requestId: ([a-f0-9-]{36})/.exec(collision)?.[1];
+  expect(fresh).toBeDefined();
+  const receipt = await retire(fresh!);
+  expect(await retire(fresh!)).toEqual(receipt);
+  expect((await tool("knowledge_record", { id: hold.id })).record.supersededBy).toBe(lift.id);
+});
+
 it.each(["flush replay", "interrupted date save", "first date save"] as const)(
   "returns the conflict receipt without per-item decisions for %s",
   async (scenario) => {

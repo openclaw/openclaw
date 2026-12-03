@@ -877,4 +877,3 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     await this.writeChunkGroup([{ prepared, embeddings, vectorReady }], generation);
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

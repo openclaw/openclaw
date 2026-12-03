@@ -355,7 +355,7 @@ it.each(["authority", "stop", "scope", "git-target", "consent"])(
   "refuses an invalid %s before submitting to OCM",
   async (refusal) => {
     await withManager(async ({ capability, job }) => {
-      // Stop is the one mid-request refusal left after one-time admission (#203488).
+      // Stop is the one mid-request refusal left after one-time admission.
       const stop = new AbortController();
       if (refusal === "stop") {
         exec.mockImplementation(async (_command, args) => {
