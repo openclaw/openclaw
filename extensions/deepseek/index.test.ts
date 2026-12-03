@@ -1,4 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { Context, Model, StreamFunction } from "openclaw/plugin-sdk/llm";
 import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -151,33 +152,42 @@ it("keeps a successful empty account catalog empty", async () => {
 it("keeps catalog cancellation unavailable without substituting static models", async () => {
   const controller = new AbortController();
   const reason = new Error("synthetic catalog cancelled");
-  let observedAbortReason: unknown;
-  let started!: () => void;
-  const fetching = new Promise<void>((resolve) => {
-    started = resolve;
-  });
-  catalogFetch.mockImplementation(async ({ signal }) => {
-    started();
-    return await new Promise<never>((_, reject) => {
-      signal!.addEventListener(
-        "abort",
-        () => {
-          observedAbortReason = signal!.reason;
-          reject(reason);
-        },
-        { once: true },
-      );
-    });
+  const started = createDeferred();
+  const responseReady = createDeferred();
+  const release = vi.fn(async () => {});
+  catalogFetch.mockImplementation(async ({ url }) => {
+    started.resolve();
+    await responseReady.promise;
+    return {
+      response: Response.json({ data: [{ id: "deepseek-v4-flash" }] }),
+      finalUrl: url,
+      release,
+    };
   });
   const provider = await registerSingleProviderPlugin(deepseekPlugin);
   const pending = provider.catalog!.run({ ...catalogContext(), signal: controller.signal });
-  await fetching;
-  controller.abort(reason);
-  expect(await pending).toEqual({
-    providers: {},
-    outcomes: [{ provider: "deepseek", status: "unavailable" }],
+  await started.promise;
+  const follower = provider.catalog!.run(catalogContext());
+  const settled = Promise.allSettled([pending, follower]);
+  try {
+    controller.abort(reason);
+    expect(await pending).toEqual({
+      providers: {},
+      outcomes: [{ provider: "deepseek", status: "unavailable" }],
+    });
+    expect(catalogFetch).toHaveBeenCalledOnce();
+    expect(release).not.toHaveBeenCalled();
+  } finally {
+    // The uncancelled follower joins parsing and cache publication, not just transport release.
+    responseReady.resolve();
+    await settled;
+  }
+  expect(await follower).toMatchObject({
+    provider: { models: [{ id: "deepseek-v4-flash", compat: { defaultThinkingLevel: "low" } }] },
+    outcomes: [{ provider: "deepseek", status: "ready" }],
   });
-  expect(observedAbortReason).toBe(reason);
+  expect(catalogFetch).toHaveBeenCalledOnce();
+  expect(release).toHaveBeenCalledOnce();
 });
 
 it.each([
