@@ -37,6 +37,15 @@ openclaw-custodian-page {
   grid-template-rows: auto minmax(0, 1fr);
 }
 
+.custodian-surface--empty-error {
+  /* Let History give up space before the startup alert or the docked composer. */
+  grid-template-rows: minmax(0, 1fr) minmax(0, max-content) auto auto;
+}
+
+.custodian-surface--empty-error > .agent-chat__composer-shell {
+  grid-row: 4;
+}
+
 .custodian__setup-state {
   display: flex;
   width: min(100%, 420px);
@@ -469,9 +478,13 @@ openclaw-custodian-page {
   color: var(--danger);
 }
 
-.custodian-surface--empty-error .custodian__error {
-  /* Keep recovery near the composer without moving its grid row. */
-  margin-block-start: auto;
+.custodian__startup-error {
+  grid-row: 3;
+  margin: 0 2px 16px;
+}
+
+.custodian__history + .custodian__startup-error {
+  margin-block-end: 0;
 }
 
 .custodian__history {
@@ -633,6 +646,18 @@ openclaw-custodian-page {
     align-items: flex-start;
     flex-direction: column;
     gap: 2px;
+  }
+
+  .custodian-surface--empty-error > .custodian__history {
+    gap: 6px;
+    margin-block-end: 8px;
+    padding-block: 6px;
+  }
+
+  .custodian-surface--empty-error .custodian__history-heading {
+    align-items: baseline;
+    flex-direction: row;
+    gap: 8px;
   }
 
   .custodian__identity p {
