@@ -62,9 +62,6 @@ flow:
             - ref: env
             - 60000
         - resetTransport: true
-        - set: existingIds
-          value:
-            expr: "new Set((await listCronJobs(env)).map((job) => job.id))"
         - set: suffix
           value:
             expr: randomUUID().slice(0, 8)
@@ -253,9 +250,12 @@ flow:
             expr: "cronToolCalls.every((call) => ['add', 'plan', 'list', 'get', 'status', 'runs'].includes(call.arguments?.action))"
             message:
               expr: "`unexpected automation action, saw ${JSON.stringify(cronToolCalls)}`"
+        - set: listAuthorJobs
+          value:
+            expr: "async () => (await env.gateway.call('cron.list', { includeDisabled: true, sessionKey: config.sessionKey }, { timeoutMs: 30000 })).jobs"
         - set: jobs
           value:
-            expr: "(await listCronJobs(env)).filter((job) => !existingIds.has(job.id))"
+            expr: await listAuthorJobs()
         - assert:
             expr: "jobs.length === 4 && [omittedName, wildcardName, overbroadName, emptyName].every((name) => jobs.some((job) => job.name === name))"
             message:
@@ -313,19 +313,13 @@ flow:
           args:
             - ref: env
             - 60000
-        - call: env.gateway.call
-          saveAs: restartedPage
-          args:
-            - cron.list
-            - includeDisabled: true
-            - timeoutMs: 30000
         - set: restartedJobs
           value:
-            expr: "restartedPage.jobs.filter((job) => !existingIds.has(job.id))"
+            expr: await listAuthorJobs()
         - assert:
             expr: "restartedJobs.length === 4"
             message:
-              expr: "`authority jobs missing after restart: ${JSON.stringify(restartedPage.jobs.map((job) => job.name))}`"
+              expr: "`authority jobs missing after restart: ${JSON.stringify(restartedJobs.map((job) => job.name))}`"
         - assert:
             expr: "restartedJobs.every((job) => { const before = jobs.find((candidate) => candidate.id === job.id); return before && JSON.stringify(job.payload.toolsAllow) === JSON.stringify(before.payload.toolsAllow); })"
             message:

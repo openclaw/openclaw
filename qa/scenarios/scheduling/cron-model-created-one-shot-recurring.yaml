@@ -57,9 +57,6 @@ flow:
             - ref: env
             - 60000
         - resetTransport: true
-        - set: existingIds
-          value:
-            expr: "new Set((await listCronJobs(env)).map((job) => job.id))"
         - set: suffix
           value:
             expr: randomUUID().slice(0, 8)
@@ -111,9 +108,12 @@ flow:
             timeoutMs:
               expr: liveTurnTimeoutMs(env, 180000)
           saveAs: authorReply
+        - set: listAuthorJobs
+          value:
+            expr: "async () => (await env.gateway.call('cron.list', { includeDisabled: true, sessionKey: sessionKey }, { timeoutMs: 30000 })).jobs"
         - set: jobs
           value:
-            expr: "(await listCronJobs(env)).filter((job) => !existingIds.has(job.id))"
+            expr: await listAuthorJobs()
         - assert:
             expr: "jobs.length === 2 && [oneShotName, recurringName].every((name) => jobs.some((job) => job.name === name))"
             message:
@@ -254,17 +254,14 @@ flow:
                 expr: "env.gateway.call('cron.runs', { id: recurringJob.id, limit: 20, sortDir: 'desc' }, { timeoutMs: 30000 }).then((page) => page.entries.find((entry) => entry.ts > postRestartBaselineTs && entry.status === 'ok'))"
             - expr: liveTurnTimeoutMs(env, 180000)
             - 1000
-        - call: env.gateway.call
-          saveAs: finalList
-          args:
-            - cron.list
-            - includeDisabled: true
-            - timeoutMs: 30000
+        - set: finalJobs
+          value:
+            expr: await listAuthorJobs()
         - set: finalRecurring
           value:
-            expr: "finalList.jobs.find((job) => job.id === recurringJob.id)"
+            expr: "finalJobs.find((job) => job.id === recurringJob.id)"
         - assert:
-            expr: "!finalList.jobs.some((job) => job.id === oneShotJob.id)"
+            expr: "!finalJobs.some((job) => job.id === oneShotJob.id)"
             message: successful model-created one-off was not deleted
         - assert:
             expr: "Boolean(finalRecurring?.enabled) && finalRecurring.state.nextRunAtMs > Date.now()"
@@ -278,13 +275,10 @@ flow:
             expr: "JSON.stringify(finalRecurring.payload.toolsAllow) === JSON.stringify(recurringJob.payload.toolsAllow)"
             message:
               expr: "`recurring authority changed across restart: before=${JSON.stringify(recurringJob.payload)} after=${JSON.stringify(finalRecurring?.payload)}`"
-        - set: finalOwnedJobs
-          value:
-            expr: "finalList.jobs.filter((job) => !existingIds.has(job.id))"
         - assert:
-            expr: "finalOwnedJobs.length === 1 && finalOwnedJobs[0].id === recurringJob.id"
+            expr: "finalJobs.length === 1 && finalJobs[0].id === recurringJob.id"
             message:
-              expr: "`gateway restart replayed or created unexpected scenario cron jobs: ${JSON.stringify(finalOwnedJobs.map((job) => ({ id: job.id, name: job.name, schedule: job.schedule })))}`"
+              expr: "`gateway restart replayed or created unexpected scenario cron jobs: ${JSON.stringify(finalJobs.map((job) => ({ id: job.id, name: job.name, schedule: job.schedule })))}`"
         - call: env.gateway.call
           saveAs: oneShotRunsPage
           args:
@@ -314,4 +308,4 @@ flow:
             - id:
                 expr: recurringJob.id
             - timeoutMs: 30000
-      detailsExpr: "`one-shot=${oneShotRun.status}; one-shot-runs=${oneShotRuns.length}; one-shot-present=${finalList.jobs.some((job) => job.id === oneShotJob.id)}; recurring-runs=${recurringRuns.length}; recurring-enabled=${finalRecurring.enabled}; recurring-next-before=${recurringJob.state.nextRunAtMs}; recurring-next-after=${finalRecurring.state.nextRunAtMs}; post-restart=${postRestartRecurringRun.status}; post-restart-ts=${postRestartBaselineTs}->${postRestartRecurringRun.ts}; restart-address=${preRestartBaseUrl}->${env.gateway.baseUrl}; final-job-count=${finalList.jobs.length}; delivery-marker-outbound=${cronDeliveryMessages.length}`"
+      detailsExpr: "`one-shot=${oneShotRun.status}; one-shot-runs=${oneShotRuns.length}; one-shot-present=${finalJobs.some((job) => job.id === oneShotJob.id)}; recurring-runs=${recurringRuns.length}; recurring-enabled=${finalRecurring.enabled}; recurring-next-before=${recurringJob.state.nextRunAtMs}; recurring-next-after=${finalRecurring.state.nextRunAtMs}; post-restart=${postRestartRecurringRun.status}; post-restart-ts=${postRestartBaselineTs}->${postRestartRecurringRun.ts}; restart-address=${preRestartBaseUrl}->${env.gateway.baseUrl}; final-job-count=${finalJobs.length}; delivery-marker-outbound=${cronDeliveryMessages.length}`"

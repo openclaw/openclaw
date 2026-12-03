@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nestedToolHistoryFixture } from "../test/nested-tool-activity-fixture.js";
 import { createQaBusState } from "./bus-state.js";
 import { runLoadedScenarioFlow } from "./scenario-flow-runner.test-support.js";
-import { listCronJobs, waitForAgentHistory } from "./suite-runtime-agent-process.js";
+import { waitForAgentHistory } from "./suite-runtime-agent-process.js";
 
 const now = Date.parse("2026-09-28T12:00:00.000Z");
 const suffix = "00000000";
@@ -128,6 +128,10 @@ async function runSchedulingFixture(
   let recurringReads = 0;
   let historyReads = 0;
   const removed: string[] = [];
+  const authorKey =
+    kind === "authority"
+      ? "agent:qa:qa-channel:group:group:qa-cron-authority"
+      : `agent:qa:qa-channel:direct:dm:cron-model-author-${suffix}`;
   const call = vi.fn(async (method: string, params: { id?: string; sessionKey?: string }) => {
     if (method === "chat.history") {
       historyReads += 1;
@@ -135,11 +139,7 @@ async function runSchedulingFixture(
       if (options.historyError && (historyReads === 1 || options.persistentHistoryError)) {
         throw options.historyError;
       }
-      expect(params.sessionKey).toBe(
-        kind === "authority"
-          ? "agent:qa:qa-channel:group:group:qa-cron-authority"
-          : `agent:qa:qa-channel:direct:dm:cron-model-author-${suffix}`,
-      );
+      expect(params.sessionKey).toBe(authorKey);
       return {
         messages:
           historyReads === 1 && options.initialHistoryCallCount !== undefined
@@ -155,11 +155,7 @@ async function runSchedulingFixture(
       };
     }
     if (method === "cron.list") {
-      const visible = state
-        .getSnapshot()
-        .messages.some((message) => message.direction === "inbound")
-        ? structuredClone(jobs)
-        : [];
+      const visible = structuredClone(jobs);
       if (restarted && kind === "recurring") {
         visible.splice(0, 1);
         assert.ok(visible[0]);
@@ -168,7 +164,14 @@ async function runSchedulingFixture(
       if (restarted) {
         options.mutateRestartedJobs?.(visible);
       }
-      return { jobs: [...visible, job("background-maintenance", 99)] };
+      return {
+        jobs:
+          params.sessionKey === authorKey
+            ? visible
+            : params.sessionKey
+              ? []
+              : [...visible, job("background-maintenance", 99)],
+      };
     }
     if (method === "cron.runs") {
       if (params.id === "job-0") {
@@ -215,7 +218,6 @@ async function runSchedulingFixture(
         });
       },
       api: {
-        listCronJobs,
         waitForAgentHistory,
         buildAgentSessionKey,
         env: {
