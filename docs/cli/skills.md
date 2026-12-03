@@ -232,6 +232,11 @@ target. Use `--json` for the skill name and machine-readable report. Findings
 produce exit code 1. Lint reads local files without refreshing the Gateway,
 publishing plugin links or changing the skills.
 
+The Control UI runs the same check when it loads Skills: a skill that points to
+files that don't exist shows **Broken links** instead of **Ready**, the
+Installed shelf counts them, and Settings > Skills can filter for them. Run the
+command to see which files are missing.
+
 Relative Markdown links, `{baseDir}/`, `./` and `../` paths start in the
 folder advertised by the loader. For a symlinked skill, `../review/SKILL.md`
 can name a sibling beside the installed link or beside its physical target.

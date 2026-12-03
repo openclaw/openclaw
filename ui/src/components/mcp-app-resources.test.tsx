@@ -159,7 +159,7 @@ it("attaches the full reference from its supplying app only when the draft accep
   await view.click("Gear/spec");
   const attachment = await waitForSolid(() => {
     const last = view.writeAttachments.mock.calls.at(-1)?.[0]?.[0];
-    expect(last?.fileName).toBe("Gear-spec.txt");
+    expect(last).toMatchObject({ fileName: "Gear-spec.txt", origin: "file" });
     expect(last && getChatAttachmentDataUrl(last)).toBeTruthy();
     return last!;
   });

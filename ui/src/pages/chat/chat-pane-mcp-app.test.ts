@@ -12,7 +12,7 @@ import {
   MCP_APP_MESSAGE_EVENT,
   WIDGET_PROMPT_EVENT,
   type McpAppMessageEventDetail,
-} from "../../components/mcp-app-security.ts";
+} from "../../components/mcp-app-pane-events.ts";
 import { requestMcpAppDisplayMode } from "../../components/mcp-app-sidebar.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { readMcpAppContexts } from "../../lib/mcp-app-context.ts";
