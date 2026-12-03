@@ -77,7 +77,7 @@ suite.define(() => {
       ),
   );
 
-  it.each(["sidebar", "sessions", "header"] as const)(
+  it.each(["sidebar", "sessions", "header", "sidebar inline editor"] as const)(
     "edits a generated dashboard title through the %s",
     async (surface) => {
       const key = "agent:main:dashboard:generated-title";
@@ -102,9 +102,12 @@ suite.define(() => {
             ? page.locator(".sessions-table .session-data-row")
             : page.locator(`.sidebar-recent-session[data-session-key="${key}"]`);
         await row.waitFor({ state: "visible" });
+        const inline = surface === "header" || surface === "sidebar inline editor";
         const openRename = async () => {
           if (surface === "header") {
             await page.locator(".chat-pane__session-title-button").click();
+          } else if (surface === "sidebar inline editor") {
+            await row.locator(".sidebar-recent-session__name").dblclick();
           } else {
             await openRowRename(page, row);
           }
@@ -114,20 +117,26 @@ suite.define(() => {
             .toBe(true);
         };
         const field = page.locator(
-          surface === "header"
+          inline
             ? ".chat-pane__session-title-input"
             : 'openclaw-modal-dialog[label="Rename session"] input',
         );
         await openRename();
         expect(await field.inputValue()).toBe(generatedTitle);
-        await page.keyboard.press("Enter");
+        if (surface === "sidebar inline editor") {
+          await field.fill("");
+          await field.fill(generatedTitle);
+          await field.press("Tab");
+        } else {
+          await field.press("Enter");
+        }
         await field.waitFor({ state: "detached" });
         expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
 
         await openRename();
         await page.keyboard.press("ArrowRight");
         await page.keyboard.type(" updated");
-        if (surface === "header") {
+        if (inline) {
           await page.keyboard.press("Enter");
         } else {
           await ui.button(page.locator("openclaw-modal-dialog"), "Save", false).click();
@@ -146,7 +155,19 @@ suite.define(() => {
         await ui.pollText(row).not.toContain(`${generatedTitle} updated`);
         await openRename();
         await ui.pollValue(field).toBe(generatedTitle);
-        if (surface === "sidebar" || surface === "header") {
+        await field.fill("");
+        await field.fill(generatedTitle);
+        await field.press("Enter");
+        await field.waitFor({ state: "detached" });
+        await expect
+          .poll(async () => (await gateway.getRequests("sessions.patch")).at(-1)?.params)
+          .toMatchObject({ key, label: generatedTitle, expectedSessionId: original.sessionId });
+        await openRename();
+        if (surface === "sidebar inline editor") {
+          await field.fill("");
+          await field.fill(generatedTitle);
+          await field.press("Enter");
+        } else if (surface === "sidebar" || surface === "header") {
           await gateway.setOnline(false);
           await waitForControlUiGatewayReconnecting(page);
           expect(await field.inputValue()).toBe(generatedTitle);
@@ -161,13 +182,13 @@ suite.define(() => {
           }
           await field.waitFor({ state: "detached" });
           await ui.expectText(row, `${generatedTitle} queued`);
-          expect(await gateway.getRequests("sessions.patch")).toHaveLength(2);
+          expect(await gateway.getRequests("sessions.patch")).toHaveLength(3);
           await gateway.setOnline(true);
           await waitForControlUiGatewayReady(page);
           await expect
             .poll(async () => (await gateway.getRequests("sessions.patch")).length)
-            .toBe(3);
-          expect((await gateway.getRequests("sessions.patch"))[2]?.params).toMatchObject({
+            .toBe(4);
+          expect((await gateway.getRequests("sessions.patch"))[3]?.params).toMatchObject({
             key,
             expectedSessionId: original.sessionId,
             label: `${generatedTitle} queued`,
@@ -178,7 +199,7 @@ suite.define(() => {
         }
         await field.waitFor({ state: "detached" });
         expect(await gateway.getRequests("sessions.patch")).toHaveLength(
-          surface === "sessions" ? 2 : 3,
+          surface === "header" || surface === "sidebar" ? 4 : 3,
         );
       });
     },

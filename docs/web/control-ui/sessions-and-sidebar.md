@@ -307,9 +307,10 @@ runs setup.
 If automatic naming fails, no title is saved. The sidebar and chat header show a
 shortened version of the first message. If it has no text, they show the worktree
 checkout or "New session" instead. That fallback stays visible while the next
-message triggers another attempt. Once a title is saved or you set a custom name,
-later messages do not regenerate it. Sending a message updates the **Last
-updated** order; automatic naming does not.
+message triggers another attempt. An [automatic opening title](/web/control-ui#automatic-session-names)
+can change once if the request only becomes clear in an early follow-up. A custom
+name never changes automatically. Sending a message updates the **Last updated**
+order; automatic naming does not.
 
 New worktree branches use the saved session title when available, or a two-word
 crustacean-themed name if naming fails or has not finished. They never use the

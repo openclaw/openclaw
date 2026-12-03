@@ -108,6 +108,10 @@ export function prepareSessionMetaPatch(params: {
   // Only a client declaration records capabilities. A channel turn or outbound route bookkeeping
   // has none, so it keeps the recorded catalog and the session's tool definitions stay cached.
   const caps = params.ctx.GatewayClientCaps;
+  const excerptTitle =
+    params.ctx.ThreadTitleExcerpt && params.ctx.InboundAccessAuthorized
+      ? params.ctx.ThreadLabel || params.ctx.ConversationLabel
+      : undefined;
   return {
     clientCapabilities:
       caps !== undefined &&
@@ -126,6 +130,9 @@ export function prepareSessionMetaPatch(params: {
           ].toSorted()
         : undefined,
     group: prepareGroupSessionPatch(params),
+    threadTitleExcerpt: excerptTitle
+      ? { sessionKey: params.ctx.SessionKey, title: excerptTitle }
+      : undefined,
     privateTelegramTopicName:
       params.ctx.ChatType === "direct" &&
       params.ctx.MessageThreadId != null &&

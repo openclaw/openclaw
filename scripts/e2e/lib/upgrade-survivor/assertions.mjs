@@ -149,6 +149,7 @@ function seedLegacySessionMetadata(stateDir) {
   const sessions = {
     "agent:main:main": {
       ...entry(LEGACY_SESSION_MAIN_ID, 0),
+      displayName: "Compare rail timetables",
       skillsSnapshot: {
         prompt: "legacy prompt survives as metadata",
         resolvedSkills: [
@@ -162,6 +163,7 @@ function seedLegacySessionMetadata(stateDir) {
     "agent:main:+15551234567": entry(LEGACY_SESSION_DIRECT_ID, 100),
     "agent:main:slack:channel:cupgrade": {
       ...entry(LEGACY_SESSION_GROUP_ID, 200),
+      label: "Pinned travel notes",
       lastChannel: "slack",
       lastTo: "CUPGRADE",
       ...(getScenario() === "acpx-openclaw-tools-bridge" ? { acp: LEGACY_ACP_META } : {}),
@@ -1214,6 +1216,10 @@ function assertSessionMetadataMigrated(stateDir, stage) {
   assert(main?.sessionId === LEGACY_SESSION_MAIN_ID, "main legacy session row missing");
   assert(direct?.sessionId === LEGACY_SESSION_DIRECT_ID, "direct legacy session row missing");
   assert(group?.sessionId === LEGACY_SESSION_GROUP_ID, "channel legacy session row missing");
+  assertStrict.equal(main.displayName, "Compare rail timetables");
+  assertStrict.equal(group.label, "Pinned travel notes");
+  assertStrict.equal(Object.hasOwn(main, "openingTitle"), false);
+  assertStrict.equal(Object.hasOwn(group, "openingTitle"), false);
   const child = store[LEGACY_CHILD_KEY];
   assertStrict.equal(child?.sessionId, "upgrade-policy-child");
   assertStrict.deepEqual(child.inheritedToolAllow, ["message"]);

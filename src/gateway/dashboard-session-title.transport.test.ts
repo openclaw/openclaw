@@ -525,6 +525,32 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
     ],
   ] as const;
 
+  it("spends a rejected early proposal without exposing the model's answer or retrying", async () => {
+    let answer = "Getting started";
+    await withTitleProvider(
+      () => answer,
+      async ({ cfg, storePath, requests }) => {
+        const scope = {
+          agentId: "main",
+          sessionKey: "agent:main:dashboard:vague-opening",
+          storePath,
+        };
+        const sessionId = "vague-opening";
+        await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
+        const send = (messageId: string, userMessage: string) =>
+          maybeGenerateDashboardSessionTitle({ ...scope, cfg, sessionId, messageId, userMessage });
+        await send("one", "Hi there");
+        expect(loadSessionEntry(scope)?.displayName).toBe("Getting started");
+        answer = "RENAME: Recommended herbs\n- Basil\n- Thyme";
+        await send("two", "Which herbs can I grow on a balcony?");
+        answer = "RENAME: Balcony herb garden";
+        await send("three", "Write the planting instructions");
+        expect(loadSessionEntry(scope)?.displayName).toBe("Getting started");
+        expect(requests).toHaveLength(2);
+      },
+    );
+  });
+
   it("keeps a saved fallback for native chat clients that do not display derived titles", async () => {
     await withTitleProvider("", async ({ cfg, storePath }) => {
       for (const suffix of ["ios-topic", "node-device"]) {

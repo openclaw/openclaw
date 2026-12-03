@@ -76,6 +76,8 @@ export type ConversationFacts = {
   kind: ChatType;
   id: string;
   label?: string;
+  /** Excerpt of a separate thread starter, not a name set on the platform. */
+  threadTitleExcerpt?: string;
   spaceId?: string;
   parentId?: string;
   threadId?: string;

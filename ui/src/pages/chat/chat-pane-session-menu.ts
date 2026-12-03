@@ -281,7 +281,7 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     this.headerPresentation.renameSession = null;
   }
 
-  protected commitHeaderRename(): void {
+  protected commitHeaderRename(explicitEdit: boolean): void {
     const session = this.headerPresentation.renameSession;
     if (!session) {
       return;
@@ -294,6 +294,7 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
       this.headerPresentation.renameValue,
       this.headerRenameInitialValue,
       session.label,
+      explicitEdit,
     );
     this.headerPresentation.renameSession = null;
     const state = this.state;

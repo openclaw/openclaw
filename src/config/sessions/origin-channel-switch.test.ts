@@ -26,6 +26,39 @@ function applyOrigin(
   return { ...entry, origin: sessionDeliveryOrigin(entry) };
 }
 
+it("keeps a refined thread name on later posts without claiming an existing room", () => {
+  const key = "agent:main:x:group:500";
+  const ctx: MsgContext = {
+    Provider: "x",
+    From: "x:group:500",
+    SessionKey: key,
+    InboundAccessAuthorized: true,
+    ConversationLabel: "@writer: Weekend trains",
+    GroupSubject: "@writer: Weekend trains",
+    ThreadTitleExcerpt: "Weekend trains",
+    ChatType: "group",
+  };
+  const initial = deriveSessionMetaPatch({ ctx, sessionKey: key });
+  expect(initial?.displayName).toBe(ctx.ConversationLabel);
+  const refined = {
+    ...initial,
+    sessionId: "thread",
+    updatedAt: 1,
+    displayName: "Compare Sunday fares",
+  };
+  expect(
+    { ...refined, ...deriveSessionMetaPatch({ ctx, sessionKey: key, existing: refined }) }
+      .displayName,
+  ).toBe("Compare Sunday fares");
+  expect(
+    deriveSessionMetaPatch({
+      ctx,
+      sessionKey: key,
+      existing: { sessionId: "legacy", updatedAt: 1 },
+    }),
+  ).not.toHaveProperty("openingTitle");
+});
+
 it("clears confirmed absent portraits without changing the sender origin or permissions", () => {
   const ctx = {
     Provider: "telegram",

@@ -375,6 +375,10 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
           kind: "group",
           id: post.conversation_id,
           label: thread.label,
+          threadTitleExcerpt:
+            post.id !== post.conversation_id
+              ? thread.posts.find((item) => item.id === post.conversation_id)?.text
+              : undefined,
         },
         route: {
           agentId: route.agentId,

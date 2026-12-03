@@ -30,6 +30,7 @@ export async function appendTalkClientTranscript(
     scheduleChatDashboardSessionTitle({
       ...scope,
       admittedSessionId: entry.sessionId,
+      messageId: `${params.voiceSessionId}:${params.entryId}`,
       cfg: params.config,
       context,
       request: { rawMessage: params.text, normalizedAttachments: [] },

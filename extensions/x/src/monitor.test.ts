@@ -514,6 +514,7 @@ describe("X account monitor", () => {
       MessageSid: "501",
       ReplyToId: "501",
       RawBody: "@roboclawbot please help",
+      ThreadTitleExcerpt: "Original thread",
       To: "x:501",
     });
     expect(turn.ctxPayload.BodyForAgent).toContain("Original thread");

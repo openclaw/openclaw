@@ -17,6 +17,7 @@ type RetiredSessionMetadata = {
 export const SESSION_ENTRY_PRIVATE_CLEAR_PATCH = {
   forkRequesterUserEntryId: undefined,
   titleFallbackReady: undefined,
+  openingTitle: undefined,
   localWorkspaceHandoff: undefined,
   activeWriterRunId: undefined,
   lastRunId: undefined,
@@ -37,6 +38,7 @@ export const SESSION_ENTRY_PRIVATE_CLEAR_PATCH = {
 const PRIVATE_SESSION_ENTRY_KEYS = [
   "forkRequesterUserEntryId",
   "titleFallbackReady",
+  "openingTitle",
   "localWorkspaceHandoff",
   "inheritedGitContributorProfileIds",
   "profileInvolvement",

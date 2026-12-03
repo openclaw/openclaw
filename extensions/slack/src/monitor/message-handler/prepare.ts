@@ -1235,6 +1235,7 @@ export async function prepareSlackMessage(params: {
         }),
       },
       label: envelopeFrom,
+      threadTitleExcerpt: sessionKey !== route.sessionKey ? threadStarterBody : undefined,
       spaceId: opts.eventScope?.teamId || ctx.teamId || undefined,
       threadId: boundMessageThreadId,
       nativeChannelId: message.channel,

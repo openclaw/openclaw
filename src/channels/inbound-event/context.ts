@@ -466,6 +466,7 @@ function buildChannelInboundEventContextValue(
     ChatId: params.conversation.id,
     ConversationRoutePeerId: params.conversation.routePeer?.id,
     ConversationLabel: params.conversation.label,
+    ThreadTitleExcerpt: params.conversation.threadTitleExcerpt,
     GroupSubject: params.conversation.kind !== "direct" ? params.conversation.label : undefined,
     GroupSpace: params.conversation.spaceId,
     SenderName: params.sender.name ?? params.sender.displayLabel,

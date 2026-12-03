@@ -253,7 +253,21 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
   const phase = diagnostics.scope("dispatch");
   // Naming needs only the accepted message, not a ready workspace or reply progress.
   scheduleChatDashboardSessionTitle(
-    { admittedSessionId, agentId, cfg, context, request, sessionKey, storePath },
+    {
+      admittedSessionId,
+      agentId,
+      cfg,
+      context,
+      request,
+      sessionKey,
+      storePath,
+      messageId:
+        request.turnKind === "main" &&
+        (!request.systemInputProvenance || request.systemInputProvenance.kind === "external_user")
+          ? clientRunId
+          : undefined,
+      operatorAuthority: admission.operatorAuthority,
+    },
     titleTurn.promise,
   );
   const dispatch = replyDispatch

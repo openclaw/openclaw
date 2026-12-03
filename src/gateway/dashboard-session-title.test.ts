@@ -155,6 +155,25 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     },
   );
 
+  it("defers only complete social openers, not an already recognizable question or task", async () => {
+    for (const userMessage of ["Hi, can you help me with something?", "Bonjour !", "你好！"]) {
+      await expect(
+        prepareDashboardSessionTitle({ cfg, agentId: "main", userMessage }),
+      ).resolves.toBeNull();
+    }
+    expect(mocks.generate).not.toHaveBeenCalled();
+    for (const userMessage of [
+      "What is your name?",
+      "Is this sentence grammatically correct?",
+      "How can I find things better?",
+      "Hola, compara los horarios de tren",
+    ]) {
+      await expect(
+        prepareDashboardSessionTitle({ cfg, agentId: "main", userMessage }),
+      ).resolves.toBe("Release Planning");
+    }
+  });
+
   it.each(Object.entries(INTERNAL_WAKE_TRANSCRIPT_PROMPTS))(
     "does not generate a title from a %s wake",
     async (_kind, userMessage) => {

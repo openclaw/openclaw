@@ -351,8 +351,13 @@ export async function renameSession(
     canSubmit,
     title: t("sessionsView.renameSessionPrompt"),
     defaultValue: session.renameValue,
-    submit: async (value) => {
-      const patch = resolveSessionRenamePatch(value, session.renameValue, session.userLabel);
+    submit: async (value, edited) => {
+      const patch = resolveSessionRenamePatch(
+        value,
+        session.renameValue,
+        session.userLabel,
+        edited,
+      );
       if (!patch) {
         return null;
       }

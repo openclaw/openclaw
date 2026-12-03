@@ -18,11 +18,15 @@ import {
   isInternalNonDeliveryChannel,
 } from "../../utils/message-channel-constants.js";
 import { buildGroupDisplayName } from "./group-display.js";
-import type { GroupKeyResolution, SessionEntry, SessionOrigin } from "./types.js";
+import type {
+  GroupKeyResolution,
+  InternalSessionEntry as SessionEntry,
+  SessionOrigin,
+} from "./types.js";
 
 type SessionMetaSource = Pick<
   SessionEntry,
-  "delivery" | "subject" | "topicName" | "groupChannel" | "space"
+  "delivery" | "subject" | "topicName" | "groupChannel" | "space" | "openingTitle"
 >;
 
 export type PreparedSessionMetaPatch = {
@@ -39,6 +43,7 @@ export type PreparedSessionMetaPatch = {
   internalTurn: boolean;
   clearAvatar: boolean;
   privateTelegramTopicName?: string;
+  threadTitleExcerpt?: { sessionKey?: string; title: string };
 };
 
 function hasExternalOriginChange(
@@ -154,7 +159,7 @@ function projectGroupSessionPatch(
     id: resolution.id,
     key: sessionKey,
   });
-  if (displayName) {
+  if (displayName && existing?.openingTitle?.kind !== "thread") {
     patch.displayName = displayName;
   }
 
@@ -215,6 +220,11 @@ export function projectSessionMetaPatch(params: {
     ...groupPatch,
     ...clientPatch,
   };
+  const excerpt = params.prepared.threadTitleExcerpt;
+  if (!params.existing && excerpt?.sessionKey === params.sessionKey) {
+    patch.displayName = excerpt.title;
+    patch.openingTitle = { kind: "thread", remaining: 2 };
+  }
   if (params.prepared.privateTelegramTopicName) {
     // Use the same canonical topicName consumed by native group-topic display.
     patch.topicName = params.prepared.privateTelegramTopicName;

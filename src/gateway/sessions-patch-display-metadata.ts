@@ -6,6 +6,7 @@ import {
   SESSION_COLOR_IDS,
   SESSION_ICON_GLYPH_IDS,
 } from "../../packages/gateway-protocol/src/session-agent-status.js";
+import { settledOpeningTitle } from "../config/sessions/opening-title.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { parseSessionLabel, SESSION_LABEL_MAX_LENGTH } from "../sessions/session-label.js";
 
@@ -17,6 +18,9 @@ export function applySessionsPatchDisplayMetadata(params: {
 }): string | undefined {
   const { patch, next } = params;
 
+  if (next.openingTitle && patch.label !== undefined) {
+    next.openingTitle = settledOpeningTitle(next.openingTitle);
+  }
   for (const field of ["autoLabel", "label"] as const) {
     const raw = patch[field];
     if (raw === null) {

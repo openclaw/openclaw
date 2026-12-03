@@ -676,6 +676,7 @@ export type SessionScheduledMemoryParent = {
 export type InternalSessionEntryCore = SessionEntryCore & {
   /** A failed naming attempt released the transcript fallback; retries must not hide it. */
   titleFallbackReady?: true;
+  openingTitle?: import("./opening-title.js").OpeningTitle;
   /** Last human tool definition, bound to this incarnation and carrying no authoring grant. */
   skillLibraryAuthoringPresentation?: SavedSkillPresentation;
   /**

@@ -222,6 +222,7 @@ export function SessionRenameInput(
   > & { class?: string; renameBusy?: boolean },
 ) {
   let input!: HTMLInputElement;
+  let edited = false;
   onSettled(() => {
     input.focus();
     input.select();
@@ -234,7 +235,10 @@ export function SessionRenameInput(
       aria-busy={props.renameBusy ? "true" : undefined}
       aria-label={t("chat.sessionHeader.renameInputAria")}
       placeholder={t("chat.sessionHeader.renameInputPlaceholder")}
-      onInput={(event) => props.onRenameInput(event.currentTarget.value)}
+      onInput={(event) => {
+        edited = true;
+        props.onRenameInput(event.currentTarget.value);
+      }}
       onCompositionEnd={recordCompositionEnd}
       ref={[(element) => (input = element), nativeListener("keyup", clearCompositionEnd)]}
       onKeyDown={(event) => {
@@ -244,7 +248,7 @@ export function SessionRenameInput(
         if (event.key === "Enter") {
           event.preventDefault();
           if (!props.renameDisabledReason) {
-            props.onCommitRename();
+            props.onCommitRename(edited);
           }
         } else if (event.key === "Escape") {
           event.preventDefault();
@@ -254,7 +258,7 @@ export function SessionRenameInput(
       onBlur={(event) => {
         clearCompositionEnd(event);
         if (!props.renameDisabledReason) {
-          props.onCommitRename();
+          props.onCommitRename(false);
         }
       }}
     />

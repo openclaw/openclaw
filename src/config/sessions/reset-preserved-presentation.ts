@@ -1,7 +1,8 @@
-import type { SessionEntry } from "./types.js";
+import { settledOpeningTitle } from "./opening-title.js";
+import type { InternalSessionEntry } from "./types.js";
 
 /** A logical conversation keeps its organization and display choices across reset. */
-export function preserveResetSessionPresentation(entry: SessionEntry | undefined) {
+export function preserveResetSessionPresentation(entry: InternalSessionEntry | undefined) {
   return {
     label: entry?.label,
     autoLabel: entry?.autoLabel,
@@ -12,6 +13,7 @@ export function preserveResetSessionPresentation(entry: SessionEntry | undefined
     boardPresentation: entry?.boardPresentation,
     visibility: entry?.visibility,
     displayName: entry?.displayName,
+    openingTitle: settledOpeningTitle(entry?.openingTitle),
     topicName: entry?.topicName,
     pinnedAt: entry?.pinnedAt,
     sidebarRoot: entry?.sidebarRoot,

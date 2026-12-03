@@ -46,7 +46,7 @@ export default function SidebarSessionRename(props: {
     settled = true;
     props.onClose();
   }
-  async function commit() {
+  async function commit(explicitEdit: boolean) {
     if (settled || pending) {
       return;
     }
@@ -54,7 +54,12 @@ export default function SidebarSessionRename(props: {
     if (!snapshot || (snapshot.phase !== "connected" && !snapshot.hello)) {
       return;
     }
-    const patch = resolveSessionRenamePatch(value(), target.renameValue, target.userLabel);
+    const patch = resolveSessionRenamePatch(
+      value(),
+      target.renameValue,
+      target.userLabel,
+      explicitEdit,
+    );
     if (
       !patch ||
       context !== props.host.sessionDataContext ||
@@ -101,8 +106,8 @@ export default function SidebarSessionRename(props: {
           return current.allowed ? undefined : current.reason;
         })()}
         onRenameInput={(next) => setValue(next)}
-        onCommitRename={() => {
-          void commit();
+        onCommitRename={(explicitEdit) => {
+          void commit(explicitEdit);
         }}
         onCancelRename={close}
       />

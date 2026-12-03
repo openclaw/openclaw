@@ -241,6 +241,7 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   ThreadHistoryBody?: string;
   IsFirstThreadTurn?: boolean;
   ThreadLabel?: string;
+  ThreadTitleExcerpt?: string;
   /** @deprecated Use `media?.[0]?.path`. */
   MediaPath?: string;
   /** @deprecated Use `media?.[0]?.url`. */

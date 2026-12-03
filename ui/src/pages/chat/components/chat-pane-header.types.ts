@@ -88,7 +88,7 @@ export type ChatPaneHeaderProps = ChatPaneLayoutMenuProps & {
   >;
   onBeginRename: () => void;
   onRenameInput: (value: string) => void;
-  onCommitRename: () => void;
+  onCommitRename: (explicitEdit: boolean) => void;
   onCancelRename: () => void;
   onMenuOpenChange: (open: boolean) => void;
   onMenuAction: (action: ChatPaneHeaderAction) => void;

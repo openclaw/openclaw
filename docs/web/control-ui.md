@@ -228,10 +228,11 @@ The sidebar menu’s **Rename…** action still opens its dialog.
 
 ## Automatic session names
 
-New Dashboard conversations receive a title from their opening task. Later messages
-keep that title. Only an explicit rename by you or the agent through `sessions.patch`
-changes it. The open conversation URL updates when its name arrives or changes,
-without reloading the page or adding a browser-history entry.
+A new conversation keeps its opening title when the first message says what you
+want. If it starts with just a greeting, the title can change once when an early
+reply gives the conversation a subject. A name you choose stays yours. The open
+conversation URL follows a name change without reloading the page or adding a
+browser-history entry.
 
 ## Temporary disconnections
 

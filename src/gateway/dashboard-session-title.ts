@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isValidBase64 } from "@openclaw/media-core/base64";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
@@ -8,6 +9,7 @@ import { createCrustaceanSlug } from "../agents/session-slug.js";
 import { resolveUtilityModelSelectionForAgent } from "../agents/utility-model.js";
 import { withWorktreeSourceWait } from "../agents/worktrees/allocation.js";
 import type { WorktreeSourceStage, WorktreeWaitBudget } from "../agents/worktrees/types.js";
+import { settledOpeningTitle } from "../config/sessions/opening-title.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { captureSessionActorStorageOwner } from "../config/sessions/session-actor-storage-binding.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -20,6 +22,15 @@ import type { InternalSessionEntry as SessionEntry } from "../config/sessions/ty
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withTimeout } from "../infra/fs-safe.js";
 import { parseAgentSessionKey } from "../sessions/session-key-utils.js";
+import {
+  CHECK_REFINED_TITLE_PROMPT,
+  DASHBOARD_SESSION_TITLE_MAX_CHARS,
+  DASHBOARD_SESSION_TITLE_PROMPT,
+  normalizeDashboardSessionTitle,
+  normalizeTitleDecision,
+  isUnspecifiedTitleOpening,
+  REFINE_TITLE_PROMPT,
+} from "../sessions/session-title-generation.js";
 import {
   SESSION_TITLE_SOURCE_MAX_CHARS,
   resolveSessionTitleSource,
@@ -49,10 +60,7 @@ type DashboardSessionTitleModelEntry = Pick<
   | "providerOverride"
 >;
 
-const DASHBOARD_SESSION_TITLE_MAX_CHARS = 60;
 const WORKTREE_SESSION_TITLE_WAIT_MS = 30_000;
-const DASHBOARD_SESSION_TITLE_PROMPT =
-  "Generate a concise session title (3-6 words, max 60 characters) from the supplied source message. Use the language the message is written in, not the language of quoted literals, in sentence case: capitalize only the first word and words that language always capitalizes. No emoji. Return only the title.";
 
 function decodeTextAttachmentPrefix(attachment: ChatAttachment, maxChars: number): string | null {
   const mimeType = attachment.mimeType?.trim().toLowerCase();
@@ -113,6 +121,9 @@ type SessionTitleParams = {
   sessionKey: string;
   storePath: string;
   currentUserMessage?: string;
+  messageId?: string;
+  openingContext?: string;
+  refineOnly?: boolean;
   userMessage: string;
   commitGuard?: SessionSourceAssertion;
   withSource?: WorktreeSourceStage;
@@ -141,107 +152,6 @@ export function isDashboardSessionTitleCandidate(params: {
   return Boolean(sourceText && autoTitleSessionKind(params.sessionKey));
 }
 
-// Introductions models put before the requested title, e.g. "Session title:",
-// "Concise title for this session:" or "Sitzungstitel:"; topics such as
-// "Fix button label:" stay part of the title.
-const TITLE_LEAD_IN =
-  /^(?:(?:concise|short|suggested|proposed|final|correct|session|chat|conversation|kurzer|kürzester|passender|richtiger|vorgeschlagener)\s+)?(?:(?:sitzungs|session-?|chat-?)?(?:title|titel)|label|título)(?:\s+(?:for|für)\s[^:]*)?\s*:\s*/iu;
-
-function stripTitleLeadIn(line: string): { text: string; introduced: boolean } {
-  const collapsed = line.replace(/\s+/g, " ").trim();
-  const title = collapsed.replace(TITLE_LEAD_IN, "");
-  // Markdown emphasis around the whole title is formatting, not title text.
-  const text = (/^\*\*([^*]+)\*\*$/u.exec(title)?.[1] ?? title).trim();
-  return { text, introduced: title !== collapsed };
-}
-
-// Opening quote → matching closing quote, shared by title extraction and wrapper removal.
-const TITLE_QUOTE_PAIRS: Record<string, string> = {
-  '"': '"',
-  "'": "'",
-  "`": "`",
-  "„": "“",
-  "“": "”",
-  "«": "»",
-  "»": "«",
-  "‘": "’",
-};
-
-function quotesExactly(line: string, text: string): boolean {
-  return Object.entries(TITLE_QUOTE_PAIRS).some(([open, close]) =>
-    line.includes(`${open}${text}${close}`),
-  );
-}
-
-function normalizeDashboardSessionTitle(raw: string): string | null {
-  const lines = raw
-    .replace(/\r/g, "")
-    .split("\n")
-    .map((line) => stripTitleLeadIn(line))
-    .filter(({ text }) => text && !text.startsWith("```"));
-  // A line ending in ":" introduces the next one instead of naming the session.
-  const candidates = lines.filter(({ text }) => !text.endsWith(":"));
-  const [first] = candidates;
-  // Prefer a line the model introduced as the title ("Titel: …"), then a later line
-  // that an over-long first line quotes exactly, as in "… a fitting title is "X".\n\nX".
-  const chosen = (
-    candidates.find(({ introduced }) => introduced) ??
-    (first && first.text.length > DASHBOARD_SESSION_TITLE_MAX_CHARS
-      ? candidates.slice(1).find(({ text }) => quotesExactly(first.text, text))
-      : undefined) ??
-    first ??
-    lines[0]
-  )?.text;
-  if (!chosen || chosen.endsWith(":")) {
-    return null;
-  }
-  const title = truncateUtf16Safe(chosen, DASHBOARD_SESSION_TITLE_MAX_CHARS);
-  const quotes = /["'`„“”«»‘’]/gu;
-  const pending: Array<{ index: number; close: string }> = [];
-  const removed = new Set<number>();
-  // Pair after truncation so a cut-off span cannot leave a dangling delimiter.
-  for (const match of title.matchAll(quotes)) {
-    const character = match[0];
-    const index = match.index;
-    const opening = pending.at(-1);
-    const before = title.slice(0, index);
-    const after = title.slice(index + 1);
-    if (/['’]/u.test(character) && /[\p{L}\p{M}\p{N}]$/u.test(before)) {
-      if (/^[\p{L}\p{M}\p{N}]/u.test(after)) {
-        continue;
-      }
-      if (after || /s$/iu.test(before)) {
-        // Look past contractions before treating a possessive as a wrapper's closer.
-        const nextDelimiter = /‘|(?<![\p{L}\p{M}\p{N}])['’]|['’](?![\p{L}\p{M}\p{N}])/u.exec(after);
-        if (
-          opening?.close !== character ||
-          (nextDelimiter?.[0] === character &&
-            !/^[\p{L}\p{M}\p{N}]/u.test(after.slice(nextDelimiter.index + 1)))
-        ) {
-          continue;
-        }
-      }
-    }
-    if (opening?.close === character) {
-      pending.pop();
-      removed.delete(opening.index);
-      if (/^[\s"'`„“”«»‘’]*$/u.test(title.slice(0, opening.index) + title.slice(index + 1))) {
-        removed.add(opening.index);
-        removed.add(index);
-      }
-    } else if (TITLE_QUOTE_PAIRS[character]) {
-      pending.push({ index, close: TITLE_QUOTE_PAIRS[character] });
-      removed.add(index);
-    } else if (/[”’]/u.test(character)) {
-      removed.add(index);
-    }
-  }
-  const normalized = title
-    .replace(quotes, (quote, index) => (removed.has(index) ? "" : quote))
-    .trim();
-  return /[^\s"'`„“”«»‘’]/u.test(normalized) ? normalized : null;
-}
-
 async function prepareTitleSkillCommands(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -267,6 +177,7 @@ async function generateDashboardSessionTitle(params: {
   agentId: string;
   entry?: DashboardSessionTitleModelEntry;
   sourceText: string;
+  response?: { prompt: string; normalizeLabel: (raw: string) => string | null; maxLength?: number };
   utilityOnly?: boolean;
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
@@ -275,6 +186,11 @@ async function generateDashboardSessionTitle(params: {
   onFallback?: () => void;
 }): Promise<string | null> {
   const sourceText = params.sourceText;
+  const sourceSignal = params.operatorAuthority?.signal;
+  const abortSignal =
+    params.abortSignal && sourceSignal
+      ? AbortSignal.any([params.abortSignal, sourceSignal])
+      : (params.abortSignal ?? sourceSignal);
   const primary = resolveSessionUtilityPrimary(params.cfg, params.agentId, params.entry);
   if (!primary) {
     // No configured model can write a title; report it like a failed model.
@@ -301,26 +217,32 @@ async function generateDashboardSessionTitle(params: {
       const { generateConversationLabelWithFallback } =
         await import("../auto-reply/reply/conversation-label-generator.js");
       params.assertCurrent?.();
-      params.abortSignal?.throwIfAborted();
+      abortSignal?.throwIfAborted();
       return await generateConversationLabelWithFallback({
         userMessage: sourceText,
-        prompt: DASHBOARD_SESSION_TITLE_PROMPT,
+        prompt: params.response?.prompt ?? DASHBOARD_SESSION_TITLE_PROMPT,
+        ...(params.response
+          ? {
+              outputInstruction:
+                "Return exactly the plain-text output format requested above, without JSON, explanation or code fences.",
+            }
+          : {}),
         cfg: params.cfg,
         agentId: params.agentId,
         ...(agentHarnessRuntimeOverride ? { agentHarnessRuntimeOverride } : {}),
         ...(utilityModelRef ? { utilityModelRef } : {}),
         regularModelRef,
         ...(preferredProfile ? { preferredProfile } : {}),
-        normalizeLabel: normalizeDashboardSessionTitle,
-        maxLength: DASHBOARD_SESSION_TITLE_MAX_CHARS,
-        abortSignal: params.abortSignal,
+        normalizeLabel: params.response?.normalizeLabel ?? normalizeDashboardSessionTitle,
+        maxLength: params.response?.maxLength ?? DASHBOARD_SESSION_TITLE_MAX_CHARS,
+        abortSignal,
         assertCurrent: params.assertCurrent,
         operatorAuthority: params.operatorAuthority,
         ...(params.utilityOnly ? { utilityOnly: true } : {}),
       });
     } catch {
       params.assertCurrent?.();
-      params.abortSignal?.throwIfAborted();
+      abortSignal?.throwIfAborted();
     }
     return null;
   };
@@ -330,7 +252,7 @@ async function generateDashboardSessionTitle(params: {
   if (!title && params.retryAfter) {
     await params.retryAfter;
     params.assertCurrent?.();
-    params.abortSignal?.throwIfAborted();
+    abortSignal?.throwIfAborted();
     title = await generateLabel();
   }
   if (title) {
@@ -362,7 +284,9 @@ export async function prepareDashboardSessionTitle(params: {
           assertCurrent: params.assertCurrent,
         }),
       );
-    return sourceText
+    // Passing a speculative result as displayName makes it indistinguishable from
+    // an explicit name. Leave only a known social opening to the committed writer.
+    return sourceText && !isUnspecifiedTitleOpening(sourceText)
       ? await generateDashboardSessionTitle({ ...params, sourceText, utilityOnly: true })
       : null;
   } catch {
@@ -435,11 +359,28 @@ export async function maybeGenerateDashboardSessionTitle(
   });
 }
 
+/** A channel passes its admitted request, not the quoted thread body. This operation
+ * never opens a window or names a previously unnamed row. */
+export async function maybeRefineSessionTitle(
+  params: SessionTitleParams & { messageId: string },
+): Promise<boolean> {
+  return await maybeGenerateSessionTitle({ ...params, refineOnly: true });
+}
+
 /** Joins existing work; only the caller that persists a title returns true. */
 export async function maybeGenerateSessionTitle(params: SessionTitleParams): Promise<boolean> {
   const sessionKey = resolveStoredSessionKeyForAgentStore(params);
   const scope = { agentId: params.agentId, sessionKey, storePath: params.storePath };
-  const assertCurrent = () => params.commitGuard?.();
+  using holds = new DisposableStack();
+  const release = params.operatorAuthority?.retain?.();
+  if (release) {
+    holds.defer(release);
+  }
+  const signal = params.operatorAuthority?.signal;
+  const assertCurrent = () => {
+    signal?.throwIfAborted();
+    params.commitGuard?.();
+  };
   const memory = captureSessionActorStorageOwner(scope, {
     assertCurrent,
     authorize: assertCurrent,
@@ -461,12 +402,18 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
   if (existing) {
     const persisted = await (params.retryFailedJoin ? existing.catch(() => false) : existing);
     assertMemoryCurrent();
+    if (params.messageId) {
+      // A distinct accepted message arriving during opening inference still owns its
+      // place in the early window. Replays are identified by the persisted message ID.
+      return await maybeGenerateSessionTitle({ ...params, retryFailedJoin: false });
+    }
     // A failed join can retry once with fresh session state and this caller's authority.
     return !persisted && params.retryFailedJoin
       ? await maybeGenerateSessionTitle({ ...params, retryFailedJoin: false })
       : false;
   }
 
+  let provisionalOpening: SessionEntry["openingTitle"];
   const finish = async (generation: Promise<string | null>, fallbackReady: boolean) => {
     // Shipped native clients read saved names, not the dashboard's derived title.
     const displayName =
@@ -479,6 +426,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       const assertCommitAllowed = composeSessionSourceAssertion([
         params.commitGuard,
         assertSourceCurrent,
+        ...(signal ? [() => signal.throwIfAborted()] : []),
         ...(memory ? [assertMemoryCurrent] : []),
       ]);
       if (assertSourceCurrent) {
@@ -496,7 +444,10 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
             return current.titleFallbackReady ? null : { titleFallbackReady: true };
           }
           persisted = true;
-          return { displayName };
+          return {
+            displayName,
+            ...(provisionalOpening ? { openingTitle: provisionalOpening } : {}),
+          };
         },
         {
           // Naming is metadata, not activity that should reorder the sidebar.
@@ -516,7 +467,142 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
     // Own this session's eligibility read too. Otherwise a read of the unnamed
     // row could return after the winning title is committed and its request evicted.
     const entry = await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent);
-    if (entry?.sessionId !== params.sessionId || hasExplicitSessionName(entry)) {
+    if (entry?.sessionId !== params.sessionId) {
+      return false;
+    }
+    if (entry.displayName && entry.openingTitle?.remaining && params.messageId && !entry.label) {
+      const currentTitle = entry.displayName;
+      const window = entry.openingTitle;
+      const messageId = params.messageId;
+      const source = resolveSessionTitleSource(params.userMessage);
+      if (window.lastMessageId === messageId) {
+        return false;
+      }
+      // Worktree preparation can write the opening before its first chat input has an ID.
+      // Match only that first delivery, not every later repetition of the same words.
+      const deliversOpening = source !== null && window.openingSourceHash === sha256Hex(source);
+      const options = {
+        preserveActivity: true,
+        requireWriteSuccess: true,
+        ...sessionEntryCommitGuardOptions(
+          composeSessionSourceAssertion([
+            params.commitGuard,
+            ...(signal ? [() => signal.throwIfAborted()] : []),
+            ...(memory ? [assertMemoryCurrent] : []),
+          ]),
+        ),
+      };
+      const claim = { remaining: 0 as const, kind: window.kind, lastMessageId: messageId };
+      let claimed = false;
+      await patchSessionEntryCore(
+        scope,
+        (current) => {
+          claimed =
+            current.sessionId === entry.sessionId &&
+            current.lifecycleRevision === entry.lifecycleRevision &&
+            !current.label &&
+            current.displayName === currentTitle &&
+            current.openingTitle?.remaining === window.remaining &&
+            current.openingTitle.lastMessageId === window.lastMessageId;
+          return claimed
+            ? {
+                openingTitle: deliversOpening
+                  ? { remaining: window.remaining, kind: window.kind, lastMessageId: messageId }
+                  : claim,
+              }
+            : null;
+        },
+        options,
+      );
+      if (!claimed || deliversOpening) {
+        return false;
+      }
+      // Spend before inference. A crash leaves a closed window rather than inviting a
+      // later unrelated task to rename the session after restart.
+      let decision: string | null = "WAIT";
+      let title: string | undefined;
+      if (source && !isUnspecifiedTitleOpening(source)) {
+        const model = {
+          cfg: params.cfg,
+          agentId: params.agentId,
+          entry,
+          operatorAuthority: params.operatorAuthority,
+          ...(memory ? { assertCurrent: assertMemoryCurrent } : {}),
+        };
+        const task = { currentTitle, latestUser: source };
+        decision = await generateDashboardSessionTitle({
+          ...model,
+          sourceText: JSON.stringify({
+            ...(window.kind === "thread"
+              ? {
+                  sourcePost: truncateUtf16Safe(
+                    params.openingContext ?? currentTitle,
+                    SESSION_TITLE_SOURCE_MAX_CHARS,
+                  ),
+                }
+              : {}),
+            latestUser: source,
+          }),
+          response: {
+            prompt: REFINE_TITLE_PROMPT,
+            normalizeLabel: normalizeTitleDecision,
+            maxLength: DASHBOARD_SESSION_TITLE_MAX_CHARS + "RENAME: ".length,
+          },
+        });
+        const proposal = decision?.startsWith("RENAME: ")
+          ? decision.slice("RENAME: ".length)
+          : undefined;
+        if (
+          proposal &&
+          proposal.localeCompare(currentTitle, undefined, {
+            sensitivity: "base",
+            ignorePunctuation: true,
+          }) !== 0
+        ) {
+          // A short answer can look like a title. Check only a proposed change, not every turn.
+          decision = await generateDashboardSessionTitle({
+            ...model,
+            sourceText: JSON.stringify({ ...task, proposedTitle: proposal }),
+            response: {
+              prompt: CHECK_REFINED_TITLE_PROMPT,
+              normalizeLabel: (raw) => (raw === "ACCEPT" || raw === "WAIT" ? raw : "KEEP"),
+              maxLength: "ACCEPT".length,
+            },
+          });
+          if (decision === "ACCEPT") title = proposal;
+        }
+      }
+      let renamed = false;
+      await patchSessionEntryCore(
+        scope,
+        (current) => {
+          if (
+            current.sessionId !== entry.sessionId ||
+            current.lifecycleRevision !== entry.lifecycleRevision ||
+            current.label ||
+            current.displayName !== currentTitle ||
+            current.openingTitle?.remaining !== 0 ||
+            current.openingTitle.lastMessageId !== messageId
+          ) {
+            return null;
+          }
+          renamed = title !== undefined;
+          return {
+            ...(renamed ? { displayName: title } : {}),
+            openingTitle:
+              decision === "WAIT" && window.remaining === 2
+                ? { remaining: 1, kind: window.kind, lastMessageId: messageId }
+                : settledOpeningTitle(window),
+          };
+        },
+        options,
+      );
+      if (renamed) {
+        params.onTitleStateChanged?.();
+      }
+      return renamed;
+    }
+    if (params.refineOnly || hasExplicitSessionName(entry)) {
       return false;
     }
     markStarted();
@@ -553,6 +639,19 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       return false;
     }
 
+    if (
+      isUnspecifiedTitleOpening(sourceText) &&
+      sourceText.length < SESSION_TITLE_SOURCE_MAX_CHARS &&
+      resolveSessionTitleSource(params.userMessage, skillCommands) === sourceText &&
+      (!transcriptText || currentText === transcriptText)
+    ) {
+      provisionalOpening = {
+        remaining: 2,
+        ...(params.messageId
+          ? { lastMessageId: params.messageId }
+          : { openingSourceHash: sha256Hex(sourceText) }),
+      };
+    }
     const generate = (abortSignal?: AbortSignal) =>
       generateDashboardSessionTitle({
         cfg: params.cfg,

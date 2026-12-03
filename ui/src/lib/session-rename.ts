@@ -18,10 +18,12 @@ export function resolveSessionRenamePatch(
   value: string,
   initialValue: string,
   storedLabel: string | undefined,
+  explicitEdit = false,
 ): { label: string | null } | null {
   const label = normalizeOptionalString(value) ?? null;
-  // Merely accepting a generated title must not freeze it as a manual label.
-  return label === (normalizeOptionalString(initialValue) ?? null) ||
+  // Only an explicit edit can adopt the exact prefilled title as a manual label.
+  const adoptingPrefill = explicitEdit && value === initialValue;
+  return (!adoptingPrefill && label === (normalizeOptionalString(initialValue) ?? null)) ||
     label === (normalizeOptionalString(storedLabel) ?? null)
     ? null
     : { label };

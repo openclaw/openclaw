@@ -63,11 +63,11 @@ export function createSessionsDialog(onError: (error: unknown) => void) {
       signal: scope.signal,
       title: t("sessionsView.renameSessionPrompt"),
       defaultValue: initialValue,
-      submit: async (value) => {
+      submit: async (value, edited) => {
         if (!isCurrent(scope)) {
           return t("sessionsView.actionRequiresConnection");
         }
-        const next = resolveSessionRenamePatch(value, initialValue, row.label);
+        const next = resolveSessionRenamePatch(value, initialValue, row.label, edited);
         if (!next) {
           return null;
         }

@@ -36,6 +36,9 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
   if (explicitLabel !== undefined) {
     return explicitLabel;
   }
+  if (entry?.openingTitle?.kind === "thread" && entry.displayName) {
+    return entry.displayName;
+  }
   const parsed = parseGroupKey(key);
   const isGroupSession = isGroupOrChannelDisplaySession(entry, parsed);
   const groupTitle = isGroupSession ? buildGroupDisplayTitle(entry ?? {}) : undefined;

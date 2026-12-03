@@ -1,3 +1,4 @@
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { runWithGatewayIndependentRootWorkContinuation } from "../../process/gateway-work-admission.js";
@@ -15,6 +16,8 @@ import type { GatewayRequestContext } from "./types.js";
 
 type DashboardSessionTitleRequest = {
   admittedSessionId: string;
+  messageId?: string;
+  operatorAuthority?: AdmittedRunOperatorAuthority;
   agentId: string;
   cfg: OpenClawConfig;
   context: GatewayRequestContext;
@@ -88,6 +91,8 @@ export function scheduleChatDashboardSessionTitle(
       cfg: params.cfg,
       agentId: params.agentId,
       sessionId: params.admittedSessionId,
+      messageId: params.messageId,
+      operatorAuthority: params.operatorAuthority,
       sessionKey: params.sessionKey,
       storePath: params.storePath,
       currentUserMessage: params.request.rawMessage,

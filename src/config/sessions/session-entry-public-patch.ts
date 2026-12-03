@@ -1,3 +1,4 @@
+import { settledOpeningTitle } from "./opening-title.js";
 import type { SessionEntryWithForkRequesterInput } from "./session-entry-lineage.js";
 import { SESSION_ENTRY_PRIVATE_CLEAR_PATCH } from "./session-entry-projection.js";
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
@@ -19,6 +20,7 @@ function generationValidPrivateFieldsForSameSession(
       ? { forkRequesterUserEntryId: existingEntry.forkRequesterUserEntryId }
       : {}),
     ...(existingEntry.titleFallbackReady ? { titleFallbackReady: true } : {}),
+    ...(existingEntry.openingTitle ? { openingTitle: existingEntry.openingTitle } : {}),
     ...(existingEntry.localWorkspaceHandoff
       ? { localWorkspaceHandoff: existingEntry.localWorkspaceHandoff }
       : {}),
@@ -92,6 +94,10 @@ export function preserveGenerationPrivateFields(
           ? { lifecycleRevision: persistedEntry.lifecycleRevision }
           : {}),
         ...privateFields,
+        ...(privateFields.openingTitle &&
+        (Object.hasOwn(publicPatch, "label") || Object.hasOwn(publicPatch, "displayName"))
+          ? { openingTitle: settledOpeningTitle(privateFields.openingTitle) }
+          : {}),
       }
     : clearGenerationPrivateFieldsForRotatedSessionPatch(persistedEntry, publicPatch);
 }

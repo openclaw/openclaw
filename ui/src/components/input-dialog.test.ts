@@ -86,7 +86,7 @@ describe("showInputDialog", () => {
     expect(findButton("Save").disabled).toBe(false);
     submitForm();
     await expect(closed).resolves.toBe("Notes");
-    expect(submit).toHaveBeenCalledExactlyOnceWith("Notes");
+    expect(submit).toHaveBeenCalledExactlyOnceWith("Notes", true);
   });
 
   it("rejects a reentrant input request instead of stacking or replaying it", async () => {
@@ -122,7 +122,7 @@ describe("showInputDialog", () => {
       expect(button.disabled).toBe(false);
       submitForm();
       await expect(closed).resolves.toBe("Client work");
-      expect(submit).toHaveBeenCalledExactlyOnceWith("Client work");
+      expect(submit).toHaveBeenCalledExactlyOnceWith("Client work", true);
       expect(dialog()).toBeNull();
     },
   );
@@ -164,7 +164,7 @@ describe("showInputDialog", () => {
       expect(dialogInput()).toMatchObject({ value: "Still editable", disabled: false });
       expect(alert()).toBeNull();
     });
-    expect(submit).toHaveBeenCalledExactlyOnceWith("Client work");
+    expect(submit).toHaveBeenCalledExactlyOnceWith("Client work", true);
     findButton("Save").click();
     await expect(successor).resolves.toBe("Still editable");
   });

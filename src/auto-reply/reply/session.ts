@@ -79,6 +79,7 @@ import {
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { recordSessionCreated } from "../../sessions/session-created.js";
+import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import { prepareChannelParticipantObservation } from "../../sessions/session-participant-input.js";
 import { registerMainSessionGroupWatch } from "../../sessions/session-state-events.js";
@@ -270,6 +271,50 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
       // complete initialization before and after draining.
       run: async () => preparedOutcome ?? runLockedAttempt(candidate),
     });
+  }
+  const { sessionEntry, sessionKey, sessionId, storePath } = rollover.result;
+  const { ctx } = params;
+  const opening = sessionEntry.openingTitle;
+  const messageId = ctx.MessageSidFull ?? ctx.MessageSid;
+  const userMessage = ctx.RawBody?.trim();
+  if (
+    opening?.kind === "thread" &&
+    opening.remaining &&
+    !sessionEntry.label &&
+    ctx.InboundAccessAuthorized &&
+    ctx.InboundEventKind === "user_request" &&
+    !attemptContext.isSystemEvent &&
+    !attemptContext.retargetedSession &&
+    (!ctx.InputProvenance || ctx.InputProvenance.kind === "external_user") &&
+    !ctx.SenderIsBot &&
+    !ctx.SenderIsSelf &&
+    messageId &&
+    userMessage
+  ) {
+    const { agentId } = attemptContext;
+    void runWithGatewayIndependentRootWorkContinuation(async () => {
+      const { maybeRefineSessionTitle } = await import("../../gateway/dashboard-session-title.js");
+      if (
+        await maybeRefineSessionTitle({
+          cfg: params.cfg,
+          agentId,
+          sessionKey,
+          sessionId,
+          storePath,
+          userMessage,
+          messageId,
+          openingContext: ctx.ThreadTitleExcerpt,
+          operatorAuthority: params.operatorAuthority,
+        })
+      ) {
+        emitSessionLifecycleEvent({
+          agentId,
+          sessionKey,
+          reason: "metadata",
+          scope: "session-entry",
+        });
+      }
+    }, "channel:session-title").catch(() => log.warn("Could not refine the local thread title"));
   }
   return rollover.result;
 }

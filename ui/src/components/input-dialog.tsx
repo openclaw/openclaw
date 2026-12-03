@@ -45,7 +45,7 @@ export type InputDialogOptions = {
    * message keeps it open with the typed value, so a rejected attempt stays
    * visible and retryable instead of discarding what the operator wrote.
    */
-  submit?: (value: string) => Promise<string | null>;
+  submit?: (value: string, edited?: boolean) => Promise<string | null>;
 };
 
 let inputActive = false;
@@ -72,6 +72,7 @@ function renderInputDialog(
   let input!: HTMLInputElement;
   // Admission stays synchronous; Solid only owns the submission's presentation.
   let submitting = false;
+  let edited = false;
   const [saving, setSaving] = createOptimistic(false);
   const [completion, setCompletion] = createSignal<Promise<string | null>>();
   const message = createMemo(() => completion() ?? null, { loadingValue: null });
@@ -128,7 +129,7 @@ function renderInputDialog(
     submitting = true;
     let result: Promise<string | null>;
     try {
-      result = submitValue(value);
+      result = submitValue(value, edited);
     } catch (error) {
       result = Promise.reject(
         error instanceof Error ? error : new UserFacingError(formatUiError(error)),
@@ -190,7 +191,10 @@ function renderInputDialog(
               value={rawValue()}
               disabled={saving()}
               aria-invalid={!saving() && invalid() ? "true" : undefined}
-              onInput={(event) => setRawValue(event.currentTarget.value)}
+              onInput={(event) => {
+                edited = true;
+                setRawValue(event.currentTarget.value);
+              }}
               autofocus
             />
           </label>

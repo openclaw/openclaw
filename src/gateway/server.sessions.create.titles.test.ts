@@ -8,6 +8,7 @@ import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
 import { interruptSessionControllerEffects } from "../sessions/session-controller.lifecycle.js";
+import { CHECK_REFINED_TITLE_PROMPT } from "../sessions/session-title-generation.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { disposeSessionReadContexts } from "./server-methods/sessions-read-cache.test-support.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
@@ -90,6 +91,83 @@ test("keeps an automatic title through seven follow-ups and accepts an explicit 
   expect(titleMocks.generate).toHaveBeenCalledOnce();
   await request("sessions.patch", { key, label: "My release" }, options);
   expect(readEntry(storePath, key)?.label).toBe("My release");
+});
+
+async function openVagueSession() {
+  const { storePath } = await createSessionStoreDir();
+  const context = { dedupe: new Map() };
+  const options = { ...controlUiClient, context };
+  dispatchInboundMessageMock.mockResolvedValue({
+    queuedFinal: false,
+    counts: { block: 0, final: 0, tool: 0 },
+  });
+  titleMocks.generate.mockResolvedValue("Getting started");
+  const { key } = await request<{ key: string }>(
+    "sessions.create",
+    { agentId: "main", message: "Hello there" },
+    options,
+  );
+  await settleWorkspaceRuns(context, storePath, key);
+  await vi.waitFor(() => expect(readEntry(storePath, key)?.displayName).toBe("Getting started"));
+  return { key, storePath, context, options };
+}
+
+test("names a vague opening for its first concrete request, not its next task", async () => {
+  const { key, storePath, context, options } = await openVagueSession();
+  for (const [id, message, answer] of [
+    ["second", "Can you help me?", "WAIT"],
+    ["third", "Compare Sunday rail fares in Northport", "RENAME: Northport Sunday rail fares"],
+    ["fourth", "Now plan a birthday party", "RENAME: Birthday party planning"],
+  ]) {
+    titleMocks.generate.mockImplementation(({ prompt, normalizeLabel }) =>
+      normalizeLabel(prompt === CHECK_REFINED_TITLE_PROMPT ? "ACCEPT" : answer),
+    );
+    await request("chat.send", { sessionKey: key, message, idempotencyKey: id }, options);
+    await settleWorkspaceRuns(context, storePath, key);
+    await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+  }
+  expect(readEntry(storePath, key)?.displayName).toBe("Northport Sunday rail fares");
+  expect(titleMocks.generate).toHaveBeenCalledTimes(3);
+});
+
+test("retyping the opening name wins over an outstanding title and later turns", async ({
+  signal,
+}) => {
+  const { key, storePath, context, options } = await openVagueSession();
+  const started = createDeferredCore();
+  const response = createDeferredCore<string>();
+  titleMocks.generate.mockImplementation(async ({ prompt, normalizeLabel }) => {
+    if (prompt === CHECK_REFINED_TITLE_PROMPT) {
+      started.resolve();
+      return normalizeLabel(await response.promise);
+    }
+    return normalizeLabel("RENAME: Northport rail fares");
+  });
+  try {
+    await request(
+      "chat.send",
+      { sessionKey: key, message: "Compare Northport rail fares", idempotencyKey: "rail" },
+      options,
+    );
+    await racePromiseWithAbortSignal(started.promise, signal);
+    await request("sessions.patch", { key, label: "Getting started" }, options);
+  } finally {
+    response.resolve("ACCEPT");
+  }
+  await settleWorkspaceRuns(context, storePath, key);
+  await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+  // Clearing the custom label reveals whether the outstanding writer silently changed
+  // the saved display name behind the operator's choice. It must not reopen naming.
+  await request("sessions.patch", { key, label: null }, options);
+  await request(
+    "chat.send",
+    { sessionKey: key, message: "Now plan a birthday party", idempotencyKey: "party" },
+    options,
+  );
+  await settleWorkspaceRuns(context, storePath, key);
+  await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+  expect(readEntry(storePath, key)?.displayName).toBe("Getting started");
+  expect(titleMocks.generate).toHaveBeenCalledTimes(3);
 });
 
 async function workspaceFixture(prefix: string) {

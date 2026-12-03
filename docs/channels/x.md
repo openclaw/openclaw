@@ -15,7 +15,10 @@ pairing prompt.
 Each X conversation is a group thread identified by its `conversation_id`.
 The agent receives the triggering mention together with available ancestors,
 conversation posts, and quoted posts. The original mention remains the
-user-visible message. Replies can include native images, GIFs, and MP4 videos.
+user-visible message. If the sidebar initially shows an excerpt of the opening
+post, an early mention can name the session after what you asked instead. This
+changes only the OpenClaw session name, not the post or thread on X.
+Replies can include native images, GIFs, and MP4 videos.
 DMs, original posts, likes, and follows are not supported.
 
 ## Setup

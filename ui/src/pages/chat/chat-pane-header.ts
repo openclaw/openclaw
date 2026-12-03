@@ -660,7 +660,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
       onRenameInput: (value) => {
         headerState.renameValue = value;
       },
-      onCommitRename: () => this.commitHeaderRename(),
+      onCommitRename: (explicitEdit) => this.commitHeaderRename(explicitEdit),
       onCancelRename: () => this.cancelHeaderRename(),
       onMenuOpenChange: (open) => {
         if (open && row) {
