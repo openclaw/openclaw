@@ -3000,4 +3000,3 @@ describe("talk realtime gateway relay", () => {
     expect(terminalTypes).toEqual(["error", "close"]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

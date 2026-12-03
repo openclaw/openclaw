@@ -23,7 +23,7 @@ Design trades correctness against complexity and performance. Choose deliberatel
 
 Task defines scope and authorization; chosen workflow owns execution, review, publication, recovery, and cleanup.
 Explicit user instructions override skill guidelines and workflow defaults; host limits and required authorization boundaries still apply.
-Read scoped `AGENTS.md` and relevant guides in full, including outside callers.
+Read the scoped `AGENTS.md` for each affected path, including callers you change. Follow its guide for the operation at hand.
 Edit the owning guide, without competing rules here. [Skill setup](.agents/skills/AGENTS.md).
 
 ## Design priorities
@@ -58,7 +58,9 @@ Edit the owning guide, without competing rules here. [Skill setup](.agents/skill
 
 ## One owner, complete cutover
 
-1. **Intent:** read complete affected modules, owners, callers, siblings, tests, history, dependency contracts until intended outcome and violated invariant evidenced; a fix that cannot name the line where the bug shows has an unverified premise. Restoring missing path: first check why removed (`git log -p -S <symbol>`); isolation may be intentional, retired alias may mean completed migration.
+For a local change, inspect the affected path and verify the result there. When changing shared state, ownership, or a cross-module contract, trace the full cutover:
+
+1. **Intent:** inspect affected owners, callers, siblings, tests, history, and dependency contracts until you can identify the violated invariant. Restoring missing path: first check why removed (`git log -p -S <symbol>`); isolation may be intentional, retired alias may mean completed migration.
 2. **Owner:** account for decisions and state writers across creation, updates, reads, recovery, cleanup. Choose existing code, plugin, or maintained solution that absorbs change; new owner needs missing responsibility. Fix invalid or leaked state at producer.
 3. **Cutover:** migrate all affected internal/bundled callers together; remove superseded code, duplicate policy/state, wrappers, registrations, exports, tests, docs. Retained paths need cited contract; workers sharing owner agree on one interface and plan.
 4. **Proof:** exercise user flow and relevant siblings; trace references to confirm retired paths unreachable. Done = one owner serves flow, old paths removed or justified, results or gaps recorded in task/PR evidence. Helper tests or wrappers around competing implementations insufficient.

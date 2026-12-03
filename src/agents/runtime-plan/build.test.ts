@@ -10,6 +10,8 @@ import {
   resolveProviderRuntimePluginHandle,
   type ProviderRuntimePluginHandle,
 } from "../../plugins/provider-hook-runtime.js";
+import * as providerRuntime from "../../plugins/provider-runtime.js";
+import * as modelProfiles from "../model-profiles/built-in.js";
 import { buildAgentRuntimePlan } from "./build.js";
 
 const resolveProviderIdForAuth = vi.hoisted(() => vi.fn((provider: string) => provider));
@@ -67,6 +69,84 @@ function preparedHandle(
 
 describe("AgentRuntimePlan", () => {
   afterEach(() => resetConfigRuntimeState());
+
+  it("prepares one immutable model profile per selected attempt", () => {
+    const resolve = vi.spyOn(modelProfiles, "resolveBuiltInModelProfile");
+    try {
+      const first = buildPlan({ harnessRuntime: "openclaw" });
+      void first.transport.extraParams;
+      void first.transcript.policy;
+      expect(resolve).toHaveBeenCalledTimes(1);
+      expect(first.modelProfile?.resolved.context).toMatchObject({
+        providerId: "openai",
+        canonicalModelId: "gpt-5.4",
+        runtime: "embedded",
+        task: "chat",
+      });
+      expect(Object.isFrozen(first.modelProfile)).toBe(true);
+      const next = buildPlan({ modelId: "fallback-model", harnessRuntime: "codex" });
+      expect(resolve).toHaveBeenCalledTimes(2);
+      expect(next.modelProfile?.resolved.context).toMatchObject({
+        canonicalModelId: "fallback-model",
+        runtime: "codex",
+      });
+      expect(next.modelProfile?.toolSearch).toBeUndefined();
+      expect(first.modelProfile?.resolved.context.canonicalModelId).toBe("gpt-5.4");
+    } finally {
+      resolve.mockRestore();
+    }
+  });
+
+  it("preserves an explicitly deferred native profile without selecting a substitute", () => {
+    const resolve = vi.spyOn(modelProfiles, "resolveBuiltInModelProfile");
+    try {
+      const plan = buildPlan({ harnessRuntime: "codex", modelProfile: undefined });
+      expect(plan.modelProfile).toBeUndefined();
+      expect(resolve).not.toHaveBeenCalled();
+    } finally {
+      resolve.mockRestore();
+    }
+  });
+
+  it("binds an explicit profile without changing the prompt provider owner", () => {
+    const owner = vi.fn(() => ({ stablePrefix: "provider-owned prompt" }));
+    const handle = preparedHandle({
+      id: "openai",
+      label: "OpenAI",
+      auth: [],
+      resolveSystemPromptContribution: owner,
+    });
+    const plan = buildPlan({ providerRuntimeHandle: handle });
+    const nativeProfile = modelProfiles.resolveBuiltInModelProfile({
+      providerId: "openclaw_token_sharing",
+      canonicalModelId: "gpt-5.4",
+      runtime: "codex",
+      task: "chat",
+    });
+    const resolve = vi.spyOn(providerRuntime, "resolveProviderSystemPromptContribution");
+    const context = { provider: "openai", modelId: "gpt-5.4", promptMode: "full" as const };
+    try {
+      for (const prepared of [
+        undefined,
+        { modelProfile: nativeProfile },
+        { modelProfile: undefined },
+      ]) {
+        expect(
+          plan.prompt.resolveSystemPromptContribution(context, prepared)?.stablePrefix,
+        ).toContain("provider-owned prompt");
+        expect(resolve).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            provider: "openai",
+            runtimeHandle: handle,
+            modelProfile: prepared ? prepared.modelProfile : plan.modelProfile,
+          }),
+        );
+      }
+      expect(owner).toHaveBeenCalledTimes(3);
+    } finally {
+      resolve.mockRestore();
+    }
+  });
 
   it("defers default transport extra params until they are read", () => {
     const prepareProviderExtraParamsMock = vi.fn(() => undefined);

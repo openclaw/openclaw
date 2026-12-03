@@ -9,8 +9,6 @@ title: "Worker-owned cron"
 
 **Staged redesign.** Put scheduling and reservation decisions in one
 cron worker. Commit a run request, release the writer, then launch the task.
-Target approximately **26,000 production lines**, down from **43,960**: about
-**18,000 lines (41%) removed**, without moving the same machinery elsewhere.
 Keep ordinary reliability; accept a missed occurrence in a narrow crash window
 and an occasional launch racing a disable. Do not build distributed scheduling.
 
@@ -190,11 +188,8 @@ Remove obsolete registrations, private types, mocks and protocol tests together;
 retain behavioral proof at the new owner. Do not delete the general SQLite
 admission mechanism used by other subsystems.
 
-Size budget: reduce `service/` + `store/` from **24,279** to roughly **6,300** lines,
-including replacement worker/launcher code. Retaining the other **19,681** cron
-lines puts the target near **26,000**. This is a redesign budget, not a verified
-patch size. Payload/delivery breadth is the largest risk to that estimate; do not
-hide growth by moving cron coordination to Gateway files.
+Keep cron coordination in the worker; moving the old orchestration into Gateway
+files would preserve the same dependency.
 
 **Keep permission provenance:** `store/runtime-authority-store.ts:57` and `:97`
 maintain scheduled-tool permissions and recovery, unlike receipt custody. Keep
