@@ -5,6 +5,7 @@ import {
   validateChatAbortParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { captureExecRequestCancellation } from "../../agents/bash-process-control.js";
+import { resolveActiveEmbeddedRunOwnerByRunId } from "../../agents/embedded-agent-runner/runs.js";
 import { discardSessionPendingInput } from "../../config/sessions/session-pending-input-withdrawal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
@@ -59,6 +60,7 @@ import {
   descendantAbortError,
 } from "./chat-abort-runtime.js";
 import { prepareChatAbortSessionSnapshot } from "./chat-aborted-partial.js";
+import { matchEmbeddedChatAbortTarget, stopEmbeddedChatRun } from "./embedded-run-stop.js";
 import { respondError } from "./response.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
@@ -264,6 +266,11 @@ export async function handleChatAbortRequestWithLifecycle(
     sessionId: requiredSessionId,
     agentId: abortAgentId,
   });
+  // Snapshot the no-source owner before loading session data, as for RPC owners.
+  const embeddedRun =
+    capturedSources.length === 0 && !reservedCandidate
+      ? resolveActiveEmbeddedRunOwnerByRunId(runId)
+      : undefined;
   const abortSession = await prepareAbortSession();
   const abortSessionEntry = abortSession.ok ? abortSession.value.entry : undefined;
   const runRequester = bindChatAbortManagedSession(requester, abortSession);
@@ -510,6 +517,50 @@ export async function handleChatAbortRequestWithLifecycle(
       const descendantError = descendantAbortError(descendants, "Parent run");
       if (descendantError) {
         respond(false, undefined, descendantError);
+        return;
+      }
+      await respondWithWorkerRuns(aborted ? [runId] : []);
+      return;
+    }
+    // A no-source run (for example, a restart resume or scheduled turn) owns its
+    // execution through the same captured controller attachment as sessions.abort.
+    const embeddedTarget = matchEmbeddedChatAbortTarget({
+      run: embeddedRun,
+      runId,
+      agentId: abortAgentId,
+      sessionKeys: [canonicalAbortSessionKey, rawSessionKey],
+      sessionId: abortSessionEntry?.sessionId,
+      cfg: abortCfg,
+    });
+    if (embeddedTarget) {
+      const { run: embeddedRun, agentId: embeddedAgentId } = embeddedTarget;
+      if (!abortSession.ok) {
+        throw abortSession.error;
+      }
+      if (
+        !authorizeRunTarget({
+          sessionKey: embeddedRun.sessionKey,
+          sessionId: embeddedRun.sessionId,
+          agentId: embeddedAgentId,
+        })
+      ) {
+        return;
+      }
+      const { aborted, descendants } = await stopEmbeddedChatRun({
+        context,
+        embeddedRun,
+        cfg: abortCfg,
+        sessionKey: canonicalAbortSessionKey,
+        agentId: abortAgentId,
+        sessionEntry: abortSessionEntry,
+        assertCurrent,
+        hookContext: stopHookContext,
+        afterParent: cancelWorker,
+        onAborted: lifecycle.onExactRunAborted,
+      });
+      const error = descendantAbortError(descendants, "Parent run");
+      if (error) {
+        respond(false, undefined, error);
         return;
       }
       await respondWithWorkerRuns(aborted ? [runId] : []);
