@@ -183,9 +183,7 @@ export async function dispatchDiscordComponentEvent(params: {
         allowTextCommands: false,
         hasControlCommand: false,
       });
-  const ctxPayload = await (
-    ctx.channelRuntime?.inbound.buildContext ?? buildChannelInboundEventContext
-  )({
+  const ctxPayload = (ctx.channelRuntime?.inbound.buildContext ?? buildChannelInboundEventContext)({
     channel: "discord",
     channelIngress,
     accountId,
