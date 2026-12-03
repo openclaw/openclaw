@@ -5,6 +5,7 @@ import {
   GPT5_PROMPT_CLASS,
   resolveModelProfileClasses,
 } from "../model-selection-profile-classes.js";
+import { ANTHROPIC_OPUS_55_MODEL_PROFILE } from "./anthropic-opus-5-5.generated.js";
 import { BASE_MODEL_PROFILE_YAML } from "./base.generated.js";
 import { GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE } from "./google-gemini-3-5-flash.generated.js";
 import { GPT5_MODEL_PROFILE } from "./gpt-5.generated.js";
@@ -17,6 +18,7 @@ const profiles = [
   GPT5_MODEL_PROFILE,
   OPENAI_GPT5_MODEL_PROFILE,
   GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE,
+  ANTHROPIC_OPUS_55_MODEL_PROFILE,
 ];
 const profilesWithReasoningDefault = profiles.filter(
   (profile) => profile.spec.common?.behavior?.chat?.defaults?.reasoning?.level !== undefined,
@@ -41,6 +43,10 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
         selector: { canonicalModelId: "gemini-3.5-flash" },
         profileId: "openclaw/google-gemini-3-5-flash",
       },
+      {
+        selector: { classId: "openclaw:anthropic-opus-5-5" },
+        profileId: "openclaw/anthropic-opus-5-5",
+      },
     ],
   },
   {
@@ -51,6 +57,7 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
       "openclaw/gpt-5": "openclaw/built-in",
       "openclaw/openai-gpt-5": "openclaw/built-in",
       "openclaw/google-gemini-3-5-flash": "openclaw/built-in",
+      "openclaw/anthropic-opus-5-5": "openclaw/built-in",
     },
   },
 );

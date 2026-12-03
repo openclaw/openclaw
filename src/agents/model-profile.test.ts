@@ -90,6 +90,36 @@ describe("OpenClaw model profiles", () => {
     expect(resolveToolSearchConfig({ tools: { toolSearch: {} } }).enabled).toBe(false);
   });
 
+  it("binds the authored Opus 5.5 default only to embedded Anthropic chat", () => {
+    const profileId = "openclaw/anthropic-opus-5-5";
+    const context = {
+      ...selectedContext,
+      providerId: "anthropic",
+      canonicalModelId: "claude-opus-5-5",
+      wireModelId: "claude-opus-5-5",
+      classes: ["openclaw:anthropic-opus-5-5"],
+    };
+    const { resolved } = resolveBuiltInModelProfile(context);
+    expect(resolved.profileId).toBe(profileId);
+    expect(resolved.selection.source).toBe("class");
+    expect(resolved.ancestry.map(({ profileId: ancestor }) => ancestor)).toEqual([
+      baseProfileId,
+      profileId,
+    ]);
+    expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "medium" });
+    expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+      profileId,
+      packIdentity: "openclaw/built-in",
+      inherited: false,
+    });
+    expect(
+      resolveBuiltInModelProfile({ ...context, runtime: "claude-cli" }).resolved.profileId,
+    ).toBe(baseProfileId);
+    expect(
+      resolveBuiltInModelProfile({ ...context, providerId: "amazon-bedrock" }).resolved.profileId,
+    ).toBe(baseProfileId);
+  });
+
   it("keeps explicit agent precedence and inherits untouched owner defaults with base origin", () => {
     const leaf = fixtureProfile("leaf", toolSearchOwner({ searchDefaultLimit: 3 }), {
       appliesTo: { modelIds: [{ prefix: "scoped/Model-" }] },
