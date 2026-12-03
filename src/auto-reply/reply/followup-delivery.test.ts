@@ -142,9 +142,15 @@ describe("resolveFollowupDeliveryDecision", () => {
     turn.queued.originatingReplyToMode = "batched";
     turn.queued.messageId = "second-message";
     turn.queued.originatingReplyThreading = { implicitCurrentMessage: policy };
-    const decision = await decide(turn, createSettledExecution(text));
-    const targets = decision.kind === "deliver" && decision.payloads.map((p) => p.replyToId);
-    expect(targets).toEqual([expected]);
+    const execution = createSettledExecution(text);
+    const decision = await decide(
+      turn,
+      execution,
+      createAccounting(execution.outcome.result.payloads),
+    );
+    const replies =
+      decision.kind === "deliver" && decision.payloads.map((p) => [p.text, p.replyToId]);
+    expect(replies).toEqual([["Queued answer", expected]]);
   });
 
   it("spends the queued DM's first reply on commentary, not again on its failure fallback", async () => {
