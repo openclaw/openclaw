@@ -670,7 +670,7 @@ describe("Tool Search catalog side-effect budget", () => {
     expect(second).toMatchObject({
       result: {
         details: { status: "blocked", deniedReason: "side_effect_budget" },
-        terminate: true,
+        terminate: false,
       },
     });
     release();
@@ -762,7 +762,7 @@ describe("Tool Search catalog side-effect budget", () => {
     await expect(runtime.call("deliver_mail", { dest: "b" })).resolves.toMatchObject({
       result: {
         details: { status: "blocked", deniedReason: "side_effect_budget" },
-        terminate: true,
+        terminate: false,
       },
     });
     expect(executed).toBe(1);
