@@ -1,5 +1,5 @@
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
-import { operatorRefusalText } from "openclaw/plugin-sdk/gateway-runtime";
+import { operatorRefusalText } from "openclaw/plugin-sdk/gateway-config-runtime";
 import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
 import {
   applyModelOverrideWithAuthProfileCompatibility,

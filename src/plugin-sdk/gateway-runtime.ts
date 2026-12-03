@@ -42,8 +42,6 @@ export { createOperatorApprovalsGatewayClient } from "../gateway/operator-approv
 export { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/schema/error-codes.js";
 
 export { isSessionAccessRefreshingError } from "../gateway/session-mutation-authorization-error.js";
-// Person-facing refusal sentences come from the one Gateway refusal owner.
-export { operatorRefusalText } from "../gateway/operator-refusal.js";
 
 export type { GatewayRequestHandlerOptions } from "../gateway/server-methods/types.js";
 export {
