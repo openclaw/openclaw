@@ -218,7 +218,10 @@ backend. For CLI requests, pass `--openai-moderation low|auto` to either
 | Vydra             | `grok-imagine`                          | No                                 | `VYDRA_API_KEY`                                       |
 | xAI               | `grok-imagine-image`                    | Yes (up to 3 images)               | `XAI_API_KEY`                                         |
 
-Use `action: "list"` to inspect available providers and models at runtime:
+Use `action: "list"` to inspect available providers and models at runtime. The
+models it prints are examples, not the provider's full catalog: any model id the
+provider serves is accepted as `<provider>/<model id>`, and the provider's own
+error is final:
 
 ```text
 /tool image_generate action=list
