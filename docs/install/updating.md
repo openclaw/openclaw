@@ -27,6 +27,9 @@ keeps Bun for release checks and plugin maintenance. Bun is admitted through its
 WAL-reset-safe `node:sqlite` requirement, not the package's Node engine range.
 The new release checks its own configuration and plugin surfaces with
 `update check-release` and maintains plugins with `update plugins`.
+Release checks share the remaining overall update budget set by `--timeout`.
+Standalone `update check-release` uses a three-minute budget unless the parent
+`update --timeout <seconds>` option is supplied before `check-release`.
 Targets that predate the release-update commands and launcher readiness contract
 are refused without changing the serving release. The error gives an exact manual
 install command. Targets supporting older database schemas are refused by the
