@@ -389,7 +389,7 @@ it("omits only requester facts for an older supervisor or bundle", () => {
   const common = {
     operator: createTestOperatorAuthority({ profileId: "person", scopes: ["operator.admin"] }),
     supervisorSupportsRequesterProcessStop: true,
-    permissionMode: "plan" as const,
+    permissionMode: "read-only" as const,
     workspaceDir: "/tmp/workspace",
     session: { agentId: "main", sessionKey: "agent:main:proof", sessionId: "session" },
   };
@@ -408,5 +408,8 @@ it("omits only requester facts for an older supervisor or bundle", () => {
       supervisorSupportsRequesterProcessStop: false,
     }),
   ).toEqual(unchanged);
-  expect(legacy).toMatchObject({ permissionMode: "plan", workerContainmentRoot: "/tmp/workspace" });
+  expect(legacy).toMatchObject({
+    permissionMode: "read-only",
+    workerContainmentRoot: "/tmp/workspace",
+  });
 });
