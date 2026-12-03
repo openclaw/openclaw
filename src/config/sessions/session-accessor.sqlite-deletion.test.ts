@@ -17,6 +17,10 @@ import type {
   AgentHarness,
   AgentHarnessSessionDeletionParams,
 } from "../../agents/harness/types.js";
+import {
+  resolveSpillDir,
+  writePrivateTempFile,
+} from "../../agents/sessions/tools/private-temp-file.js";
 import { acquireGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
@@ -250,6 +254,26 @@ describe("session deletion and native owner state", () => {
         expect(await fs.readFile(ambientArtifact, "utf8")).toBe("ambient checkpoint");
       },
     );
+  });
+
+  // Full tool outputs are chat state: they outlive restarts and leave with their session.
+  it("removes a deleted session's tool output files and keeps another session's", async () => {
+    await seed(sessionKey, null);
+    const write = (id: string) =>
+      writePrivateTempFile("openclaw-tool-result", `output of ${id}`, {
+        owner: { agentId: "main", sessionId: id },
+      });
+    const deletedFile = await write(sessionId);
+    const keptFile = await write("another-session");
+
+    await remove();
+
+    expect(read()).toBeUndefined();
+    await expect(fs.stat(deletedFile)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(
+      fs.stat(path.dirname(resolveSpillDir({ agentId: "main", sessionId }))),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(keptFile, "utf8")).toBe("output of another-session");
   });
 
   it("cleans a logical global owner's repository in a shared physical store and preserves its sibling", async () => {

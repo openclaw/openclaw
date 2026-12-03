@@ -1,4 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { rm } from "node:fs/promises";
+import { dirname } from "node:path";
 import {
   createNativeSessionCommitFinalizer,
   getNativeSessionDeletionParticipant,
@@ -10,8 +12,10 @@ import {
   type PreparedAgentHarnessSessionDeletion,
 } from "../../agents/harness/session-deletion.js";
 import type { AgentHarnessSessionDeletionMutation } from "../../agents/harness/types.js";
+import { resolveSpillDir } from "../../agents/sessions/tools/private-temp-file.js";
 import { createSqliteLifecycleAggregateError } from "../../infra/sqlite-lifecycle-errors.js";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import {
   captureSessionTarget,
@@ -431,6 +435,31 @@ export async function withSqliteSessionDeletions<T>(
               });
             }
             await receipts.settlePresence();
+            // Full tool outputs belong to the conversation: a deleted session's files go with it.
+            // A context reset keeps the session id and its files.
+            if (!options.contextReset) {
+              for (const target of targets) {
+                const current = memory
+                  ? memory.readSession(target.sessionKey, {
+                      assertCurrent: () => memory.assertCurrent(),
+                      authorize() {},
+                    })?.entry
+                  : readSessionEntryRow(
+                      openOpenClawAgentDatabase(toDatabaseOptions(scope)),
+                      target.sessionKey,
+                    )?.entry;
+                if (current?.sessionId !== target.sessionId) {
+                  await rm(dirname(resolveSpillDir(target, scope.env)), {
+                    recursive: true,
+                    force: true,
+                  }).catch((error: unknown) =>
+                    createSubsystemLogger("session-sqlite").warn(
+                      `tool output cleanup failed for a deleted session: ${String(error)}`,
+                    ),
+                  );
+                }
+              }
+            }
           }
         },
       );
