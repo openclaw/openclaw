@@ -755,6 +755,84 @@ describe("sessions transcript search view", () => {
   );
 });
 
+describe("sessions transcript related results", () => {
+  const literal = {
+    results: [
+      {
+        sessionKey: "agent:main:literal",
+        sessionId: "literal",
+        messageId: "message",
+        role: "user" as const,
+        timestamp: 1,
+        score: 1,
+        snippet: "heating starts at six",
+      },
+    ],
+    sessions: [createRow("agent:main:literal", { label: "Heating schedule" })],
+  };
+  const related = [
+    {
+      hit: {
+        sessionKey: "agent:main:boiler",
+        sessionId: "boiler",
+        snippet: "radiator plan for winter",
+        score: 0.8,
+      },
+      row: createRow("agent:main:boiler", { sessionId: "boiler", label: "Boiler service" }),
+    },
+  ];
+  const relatedLink = () =>
+    [...container.querySelectorAll<HTMLAnchorElement>(".sessions-transcript-search__result")].find(
+      (link) => link.textContent?.includes("Boiler service"),
+    );
+
+  it("renders literal matches while related sessions are pending", async () => {
+    render({
+      transcriptSearchQuery: "heating",
+      transcriptSearch: Promise.resolve(literal),
+      transcriptRelatedSearch: createDeferred<never>().promise,
+    });
+    await vi.waitFor(() => expect(container.textContent).toContain("heating starts at six"));
+    expect(container.textContent).not.toContain("Related by meaning");
+  });
+
+  it("opens a related session like its roster row", async () => {
+    const onNavigateToChat = vi.fn();
+    const onNavigateToMessage = vi.fn();
+    render({
+      transcriptSearchQuery: "heating",
+      transcriptSearch: Promise.resolve(literal),
+      transcriptRelatedSearch: Promise.resolve(related),
+      onNavigateToChat,
+      onNavigateToMessage,
+    });
+    await vi.waitFor(() => expect(relatedLink()).toBeDefined());
+    const group = relatedLink()!.closest('[role="group"]');
+    expect(group?.getAttribute("aria-label")).toBe("Related by meaning");
+    expect(relatedLink()!.textContent).toContain("radiator plan for winter");
+    expect(relatedLink()!.getAttribute("href")).not.toContain("message=");
+    // The related group follows the literal matches.
+    const links = [...container.querySelectorAll(".sessions-transcript-search__result")];
+    expect(links.at(-1)).toBe(relatedLink());
+    relatedLink()!.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }),
+    );
+    expect(onNavigateToChat).toHaveBeenCalledExactlyOnceWith("agent:main:boiler");
+    expect(onNavigateToMessage).not.toHaveBeenCalled();
+  });
+
+  it("renders nothing extra without related sessions", async () => {
+    render({
+      transcriptSearchQuery: "heating",
+      transcriptSearch: Promise.resolve(literal),
+      transcriptRelatedSearch: Promise.resolve([]),
+    });
+    await vi.waitFor(() => expect(container.textContent).toContain("heating starts at six"));
+    await Promise.resolve();
+    expect(container.textContent).not.toContain("Related by meaning");
+  });
+});
+
 describe("Sessions query clearing", () => {
   it.each([
     "composing",

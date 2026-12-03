@@ -18,8 +18,14 @@ it("submits the entire trimmed transcript query and keeps an over-limit draft ed
     ],
     sessions: [],
   }));
+  // Meaning-based recall is off here; this scenario covers the literal query.
+  const disabledSemantic = { results: [], semanticResults: [], semantic: "disabled" };
   await mountSessionsRoute((method, params) =>
-    method === "sessions.search" ? search(params) : sessionsResult([]),
+    method !== "sessions.search"
+      ? sessionsResult([])
+      : (params as { mode?: string } | undefined)?.mode === "semantic"
+        ? disabledSemantic
+        : search(params),
   );
 
   const form = page.getByRole("search", { name: "Search chats" });

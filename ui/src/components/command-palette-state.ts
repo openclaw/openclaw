@@ -35,7 +35,7 @@ import {
 } from "./command-palette-contract.ts";
 import { CommandPaletteModes, paletteDraftShape } from "./command-palette-mode.ts";
 import {
-  buildCommandPaletteSessionItems,
+  CommandPaletteSessionResults,
   listCommandPaletteSessions,
   SESSION_SEARCH_SCOPE,
 } from "./command-palette-session-search.ts";
@@ -130,7 +130,7 @@ export class CommandPaletteState {
     },
   });
   private activeId: string | null = null;
-  private sessionItems: readonly CommandPaletteItem[] = [];
+  private readonly sessionResults = new CommandPaletteSessionResults();
   private catalogItems: readonly CommandPaletteItem[] = [];
   private sessionSearchRead: { promise: Promise<void> } | undefined;
   private sessionSearchFailed = false;
@@ -410,7 +410,7 @@ export class CommandPaletteState {
 
   private clearSessionSearch() {
     this.invalidateSessionSearch();
-    this.sessionItems = [];
+    this.sessionResults.clear();
     this.sessionSearchRead = undefined;
     this.sessionSearchFailed = false;
     this.sessionSearchPartial = false;
@@ -565,6 +565,7 @@ export class CommandPaletteState {
       .catch(() => ({ error: true as const, result: null }));
     try {
       const reads = listCommandPaletteSessions(sessions, search);
+      this.sessionResults.searchRelated(client, search, isCurrent);
       const result = await reads.live;
       if (!isCurrent() || !result) {
         return;
@@ -579,13 +580,10 @@ export class CommandPaletteState {
       this.sessionSearchPartial = transcriptOutcome.error;
       this.sessionSearchIndexing = transcriptResult?.indexing === true;
       const matches = { visibleRows, visibleKeys, transcriptResult, search };
-      this.sessionItems = buildCommandPaletteSessionItems(matches);
+      this.sessionResults.setLiteral(matches);
       void reads.archived.then((archived) => {
         if (isCurrent() && archived?.sessions.length) {
-          this.sessionItems = buildCommandPaletteSessionItems({
-            ...matches,
-            archivedRows: archived.sessions,
-          });
+          this.sessionResults.setLiteral({ ...matches, archivedRows: archived.sessions });
           this.changed();
         }
       });
@@ -597,6 +595,7 @@ export class CommandPaletteState {
     } finally {
       if (isCurrent()) {
         this.changed();
+        this.sessionResults.followRelated(isCurrent, this.changed);
       }
     }
   }
@@ -698,7 +697,7 @@ export class CommandPaletteState {
       defaultAgentId:
         this.context?.agentSelection.state.selectedId ??
         resolveUiSelectedGlobalAgentId(gateway ?? {}),
-      sessionItems: this.sessionItems,
+      sessionItems: this.sessionResults.items,
       remoteSearchOffline:
         !this.gateway.connected && Boolean(normalizeOptionalString(this.searchQuery)),
       modelSearchError:

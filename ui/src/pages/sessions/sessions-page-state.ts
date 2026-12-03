@@ -96,6 +96,7 @@ export function createSessionsPage(
     sessionMenuWork: null,
     expandedSessionKey: null,
     transcriptSearch: null,
+    transcriptRelatedSearch: null,
   });
   const state = observation.state;
   const publish = observation.invalidate;

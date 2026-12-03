@@ -27,7 +27,11 @@ describe("CommandPalette pending searches", () => {
   it.each([false, true])(
     "debounces input until the final key or IME commit: %s",
     async (composing) => {
-      const request = vi.fn(async (_method: string) => ({ sessions: [], results: [], models: [] }));
+      const request = vi.fn(async (_method: string, _params?: unknown) => ({
+        sessions: [],
+        results: [],
+        models: [],
+      }));
       const list = vi.fn(async () => null);
       const { palette, query } = await mountSearch({ methods: ["sessions.search"], request }, list);
       await enterQuery(palette, composing ? "plugins" : "");
@@ -57,7 +61,12 @@ describe("CommandPalette pending searches", () => {
       await settlePalette(palette, 1);
       const search = composing ? "plugin" : "plugins";
       expect(list).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ search }));
-      expect(request.mock.calls.filter(([method]) => method === "sessions.search")).toHaveLength(1);
+      // One literal search plus its meaning-based companion.
+      expect(
+        request.mock.calls
+          .filter(([method]) => method === "sessions.search")
+          .map(([, params]) => (params as { mode?: string }).mode),
+      ).toEqual([undefined, "semantic"]);
       expect(request).toHaveBeenCalledWith(
         "sessions.search",
         expect.objectContaining({ query: search }),
@@ -84,7 +93,8 @@ describe("CommandPalette pending searches", () => {
       await enterQuery(palette, "zzfixtureunique");
       await settlePalette(palette, dispatched ? 200 : 199);
       expect(list).toHaveBeenCalledTimes(dispatched ? 1 : 0);
-      expect(request).toHaveBeenCalledTimes(dispatched ? 2 : 0);
+      // Literal and semantic session searches, plus the catalog read.
+      expect(request).toHaveBeenCalledTimes(dispatched ? 3 : 0);
 
       const input = paletteInput(palette);
       setInputValue(input, prompt);
@@ -117,7 +127,7 @@ describe("CommandPalette pending searches", () => {
       expect(palette.querySelector('[role="listbox"]')?.textContent).not.toContain("stale");
       expect(query(".cmd-palette__source-error")).toBeNull();
       expect(list).toHaveBeenCalledTimes(dispatched ? 1 : 0);
-      expect(request).toHaveBeenCalledTimes(dispatched ? 2 : 0);
+      expect(request).toHaveBeenCalledTimes(dispatched ? 3 : 0);
     },
   );
 
