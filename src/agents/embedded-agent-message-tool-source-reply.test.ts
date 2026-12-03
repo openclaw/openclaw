@@ -433,6 +433,7 @@ describe("resolveMessageToolSourceReplyFinal", () => {
       toolCallId: "send-1",
     };
     expect(resolveMessageToolSourceReplyFinal(ack, true, siblings)).toBe(false);
+    expect(resolveMessageToolSourceReplyFinal({ action: "poll" }, true, siblings)).toBe(true);
   });
 
   it("keeps an omitted final terminal when the send is the message's only work", () => {

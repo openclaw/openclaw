@@ -38,7 +38,8 @@ function hasNonMessageSiblingToolCall(scope: ToolCallSiblingScope | undefined): 
     .map((block) => asOptionalRecord(block))
     .filter((call) => call?.type === "toolCall");
   return (
-    calls.some((call) => call?.id === scope.toolCallId) &&
+    // Nested sends inherit their outer exec context; only a direct message call owns this batch.
+    calls.some((call) => call?.name === "message" && call.id === scope.toolCallId) &&
     calls.some(
       (call) =>
         call?.id !== scope.toolCallId &&
@@ -58,11 +59,11 @@ export function resolveMessageToolSourceReplyFinal(
   finalByDefault = true,
   siblings?: ToolCallSiblingScope,
 ): boolean {
-  const final = (asOptionalRecord(args) ?? {}).final;
-  if (final !== undefined) {
-    return final !== false;
+  const request = asOptionalRecord(args);
+  if (request?.final !== undefined) {
+    return request.final !== false;
   }
-  return finalByDefault && !hasNonMessageSiblingToolCall(siblings);
+  return finalByDefault && (request?.action !== "send" || !hasNonMessageSiblingToolCall(siblings));
 }
 
 function resultConfirmsCurrentSourceRoute(value: unknown): boolean {
