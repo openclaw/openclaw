@@ -290,6 +290,7 @@ describe("sidebar session feedback", () => {
       createGateway({} as GatewayBrowserClient),
       harness.sessions,
     );
+    sidebar.setSessionSortMode("people");
     setSessionsGrouping(sidebar.sessionOrganizer, "none");
     await selectFilter(sidebar, "status:all");
     sidebar.activeRouteId = "chat";
