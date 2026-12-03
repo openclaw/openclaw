@@ -2,7 +2,8 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { resolveProviderModelProfilePolicy } from "./provider-model-profiles.js";
 
 const { loadPolicy } = vi.hoisted(() => ({ loadPolicy: vi.fn() }));
-vi.mock(import("./provider-policy-surface.js"), () => ({
+vi.mock(import("./provider-policy-surface.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
   resolveDirectBundledProviderPolicySurface: loadPolicy,
 }));
 beforeEach(() => loadPolicy.mockReset());
