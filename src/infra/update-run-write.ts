@@ -82,15 +82,6 @@ export function applyUpdateRunStep(
   record: UpdateRunRecord,
   { reason, ...step }: UpdateRunStep & { reason?: string },
 ): void {
-  // Completion delivery is a separate durable fact for every terminal outcome.
-  if (
-    record.finishedAtMs !== null &&
-    step.step === "notice:finished" &&
-    (step.status === "completed" || step.status === "skipped")
-  ) {
-    upsertStep(record, step);
-    return;
-  }
   // Post-completion advice may add diagnostics, never change the terminal outcome.
   if (
     record.finishedAtMs !== null &&
