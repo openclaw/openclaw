@@ -4621,6 +4621,7 @@
     "native.apple.e00ba94979473403": "Modifica",
     "native.apple.e018ebb26dbe4fc5": "Gateway online",
     "native.apple.e04d9251a64e2283": "Esito della creazione della chat secondaria sconosciuto",
+    "native.apple.e04e35b94288da2c": "OpenClaw non è riuscito ad aggiornare il proprio Gateway",
     "native.apple.e051fdadf264e938": "OpenClaw non è riuscito a leggere il certificato del gateway per %@.",
     "native.apple.e0521e70c34d32b2": "macOS · questo dispositivo",
     "native.apple.e06933dfffd86644": "Impossibile completare l’aggiornamento del Gateway incluso.",
