@@ -391,10 +391,13 @@ process.exit(result.status ?? 1);
       );
       await fs.writeFile(path.join(packedRoot, "pnpm-workspace.yaml"), "packages:\n  - ui\n");
       const installed = path.join(root, "dependencies-installed");
+      await fs.mkdir(path.join(root, "etc"));
+      await fs.writeFile(path.join(root, "etc", "npmrc"), "registry=https://fixture.invalid/\n");
       await fs.writeFile(
         path.join(packedRoot, "production.mjs"),
         `import fs from 'node:fs'; import runtime from 'fixture-runtime';
          if (process.env.OPENCLAW_UPDATE_IN_PROGRESS) process.exit(7);
+         if (${runtime === "node"} && (!process.noDeprecation || process.env.npm_config_registry !== 'https://fixture.invalid/')) throw Error('Operator settings lost');
          fs.writeFileSync(${JSON.stringify(installed)}, runtime);`,
       );
       const archive = path.join(root, "openclaw.tgz");
@@ -424,7 +427,7 @@ if (args[0] === 'pack') {
       if (source === "override") {
         vi.stubEnv("OPENCLAW_UPDATE_PACKAGE_SPEC", `file:${archive}`);
       }
-      const staging = path.join(root, "staging");
+      const staging = path.join(root, "state,service");
       await fs.mkdir(staging);
       const selected = await resolveTarget({
         kind: "package",
@@ -444,7 +447,6 @@ if (args[0] === 'pack') {
         schemaVersions: undefined,
       });
       expect(path.dirname(selected.archivePath)).toBe(staging);
-      vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
       // The original source can disappear: preparation must consume the metadata's one archive.
       await fs.rm(archive);
       const result = await preparePackage({
@@ -453,7 +455,12 @@ if (args[0] === 'pack') {
         staging,
         npm: [requireNodeTool("npm")],
         env: {
-          ...process.env,
+          HOME: root,
+          PATH: process.env.PATH,
+          SystemRoot: process.env.SystemRoot,
+          OPENCLAW_UPDATE_IN_PROGRESS: "1",
+          NODE_OPTIONS: "--no-deprecation",
+          npm_config_prefix: root,
           npm_config_offline: "true",
           npm_config_cache: path.join(root, "cache"),
         },

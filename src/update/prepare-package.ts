@@ -4,6 +4,7 @@ import { satisfies } from "semver";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { extractArchive, inspectTarArchive, readArchiveEntry } from "../infra/archive.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { withInstallWorkspace } from "../infra/install-source-utils.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { npmInstallScriptsAllowArgs, resolveNpmLifecyclePolicy } from "../infra/update-global.js";
 import {
@@ -43,13 +44,9 @@ export async function preparePackage(params: {
   // The old updater's marker makes Windows postinstall enter its migration path.
   delete env.OPENCLAW_UPDATE_IN_PROGRESS;
   if (!bun) {
-    // Workspace selectors and Node's loaders belong to the invoking project, not the candidate.
+    // Workspace selectors and module search paths belong to the invoking project.
     for (const key of Object.keys(env)) {
-      if (
-        /^(?:node_path|node_options|npm_config_(?:workspace|workspaces|include_workspace_root|node_options))$/i.test(
-          key,
-        )
-      ) {
+      if (/^(?:node_path|npm_config_(?:workspaces?|include_workspace_root))$/i.test(key)) {
         delete env[key];
       }
     }
@@ -181,23 +178,40 @@ export async function preparePackage(params: {
       if (!policy) {
         throw new Error("Unable to determine the npm version for package installation.");
       }
-      const spec = path.resolve(archivePath);
-      await run(
-        [
-          ...params.npm,
-          "install",
-          "--global",
-          "--prefix",
-          prefix,
-          "--omit=dev",
-          "--no-fund",
-          "--no-audit",
-          "--ignore-scripts=false",
-          ...npmInstallScriptsAllowArgs(spec, prefix, policy),
-          spec,
-        ],
-        prefix,
+      // --prefix also redirects npm's default global npmrc. Keep the owning npm's settings.
+      const globalConfig = readPackageManagerProbeValue(
+        await run([...params.npm, "config", "get", "globalconfig", "--global"], prefix),
       );
+      const install = (spec: string) =>
+        run(
+          [
+            ...params.npm,
+            "install",
+            "--global",
+            "--prefix",
+            prefix,
+            "--globalconfig",
+            globalConfig,
+            "--omit=dev",
+            "--no-fund",
+            "--no-audit",
+            "--ignore-scripts=false",
+            ...npmInstallScriptsAllowArgs(spec, prefix, policy),
+            spec,
+          ],
+          prefix,
+        );
+      const spec = path.resolve(archivePath);
+      if (policy !== "unflagged" && spec.includes(",")) {
+        // Commas separate identities in npm's script allowlist. Install the same admitted bytes.
+        await withInstallWorkspace("openclaw-update-", async (workspace) => {
+          const copy = path.join(workspace, "openclaw.tgz");
+          await fs.copyFile(spec, copy);
+          await install(copy);
+        });
+      } else {
+        await install(spec);
+      }
       const { globalRoot } = resolveNpmGlobalPrefixLayoutFromPrefix(prefix);
       await fs.rename(path.join(globalRoot, "openclaw"), releaseRoot);
       await fs.rm(prefix, { recursive: true });
