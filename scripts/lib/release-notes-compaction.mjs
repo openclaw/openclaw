@@ -55,7 +55,7 @@ export function compactReleaseNotes(
   repository,
   tag,
   recordPath = "CHANGELOG.md",
-  recordCommit,
+  recordCommit = undefined,
 ) {
   const recordIndex = headingIndexOutsideFences(section, CONTRIBUTION_RECORD_HEADING);
   if (recordIndex < 0) {
