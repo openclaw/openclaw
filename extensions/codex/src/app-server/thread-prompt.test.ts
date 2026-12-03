@@ -67,6 +67,10 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
     const params = { config: {}, agentId: "main", modelId: "gpt-5.5" };
     const expected = resolveCodexOpenClawBaseInstructions(params, {
       nativeModelProvider: "custom-native",
+      preparedRuntimePrompt: prepareCodexThreadPrompt(params, {
+        provider: "custom-native",
+        modelId: params.modelId,
+      }),
     });
     const build = vi.spyOn(runtime, "buildAgentRuntimePlan");
     try {
@@ -193,13 +197,26 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
     };
     const openai = resolveCodexOpenClawBaseInstructions(supervised, {
       nativeModelProvider: "openai",
+      preparedRuntimePrompt: prepareCodexThreadPrompt(supervised, {
+        provider: "openai",
+        modelId: supervised.modelId,
+      }),
     });
     expect(openai).toContain("<execution_policy>");
     expect(openai).not.toContain("## Interaction Style");
     // Only OpenAI-family threads read the OpenAI plugin's personality, as on the regular engine.
     expect(
-      resolveCodexOpenClawBaseInstructions(supervised, { nativeModelProvider: "custom-native" }),
+      resolveCodexOpenClawBaseInstructions(supervised, {
+        nativeModelProvider: "custom-native",
+        preparedRuntimePrompt: prepareCodexThreadPrompt(supervised, {
+          provider: "custom-native",
+          modelId: supervised.modelId,
+        }),
+      }),
     ).toContain("## Interaction Style");
+    expect(
+      resolveCodexOpenClawBaseInstructions(supervised, { nativeModelProvider: "openai" }),
+    ).not.toContain("<execution_policy>");
     expect(resolveCodexOpenClawBaseInstructions(supervised, {})).not.toContain(
       "<execution_policy>",
     );

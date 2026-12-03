@@ -5,7 +5,12 @@ import {
   loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
-import { createUpdateRun, finishUpdateRun, getUpdateRun } from "../infra/update-run-ledger.js";
+import {
+  createUpdateRun,
+  finishUpdateRun,
+  getUpdateRun,
+  recordUpdateRunStep,
+} from "../infra/update-run-ledger.js";
 import { renderUpdateRunNotice, renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
@@ -814,143 +819,173 @@ describe("scheduleRestartSentinelWake", () => {
     },
   );
 
-  it("appends and broadcasts the durable internal update outcome only once", async () => {
-    const sessionKey = "agent:main:main";
-    const sessionId = "internal-update-session";
-    const storePath = testState.statePath("agents", "main", "sessions", "sessions.json");
-    const entry = { sessionId, updatedAt: 1, lifecycleRevision: "update-lifecycle" };
-    await upsertSessionEntryCore({ agentId: "main", sessionKey, storePath }, entry);
-    const originalMerge = mocks.mergeDeliveryContext.getMockImplementation()!;
-    const delivery = await vi.importActual<typeof import("../utils/delivery-context.shared.js")>(
-      "../utils/delivery-context.shared.js",
-    );
-    const deliveryRead = await vi.importActual<typeof import("../utils/delivery-context.read.js")>(
-      "../utils/delivery-context.read.js",
-    );
-    const sessionWorker = await vi.importActual<typeof import("./session-utils-store-worker.js")>(
-      "./session-utils-store-worker.js",
-    );
-    mocks.loadSessionEntryInWorker.mockImplementation(
-      sessionWorker.loadGatewaySessionEntryReadOnlyInWorker,
-    );
-    mocks.loadSessionEntryAsync.mockImplementation((key, options) =>
-      sessionWorker.loadGatewaySessionEntryReadOnlyInWorker({
-        cfg: mocks.getRuntimeConfig(),
-        key,
-        ...options,
-      }),
-    );
-    mocks.deliveryContextFromSession.mockImplementation(deliveryRead.deliveryContextFromSession);
-    mocks.mergeDeliveryContext.mockImplementation(delivery.mergeDeliveryContext);
-    const updateRun = createUpdateRun({ trigger: "api", origin: { sessionKey } });
-    mocks.readRestartSentinel.mockResolvedValue(
-      sentinelFixture({
-        kind: "update",
-        status: "ok",
-        ts: 123,
-        sessionKey,
-        stats: { mode: "npm", runId: updateRun.runId },
-      }),
-    );
-    const transcript = await vi.importActual<typeof import("../config/sessions/transcript.js")>(
-      "../config/sessions/transcript.js",
-    );
-    mocks.appendAssistantMessageToSessionTranscript.mockImplementation(
-      transcript.appendAssistantMessageToSessionTranscript,
-    );
-    const broadcastToConnIds = vi.fn();
-    const subscribers = new Set(["control-ui-connection"]);
-    const rowProjection = await createSessionRowProjection({
-      cfg: { agents: { entries: { main: {} } }, session: { store: storePath } },
-    });
-    expect(rowProjection.capture({ agentId: "main", key: sessionKey })?.entry).toMatchObject({
-      sessionId,
-      lifecycleRevision: entry.lifecycleRevision,
-    });
-    const publish = createTranscriptUpdateBroadcastHandler({
-      getSessionRowProjection: () => rowProjection,
-      broadcastToConnIds,
-      sessionEventSubscribers: { getAll: () => subscribers },
-      sessionMessageSubscribers: { get: () => subscribers },
-    });
-    const publications: ReturnType<typeof publish>[] = [];
-    const publicationErrors: unknown[] = [];
-    const unsubscribe = onInternalSessionTranscriptUpdate((update) => {
-      if (update.target?.sessionId === sessionId) {
-        publications.push(
-          publish(update).catch((error: unknown) => {
-            publicationErrors.push(error);
+  it.each([false, true])(
+    "appends only to the acknowledged internal session (replaced=%s)",
+    async (replaced) => {
+      const sessionKey = "agent:main:main";
+      const sessionId = "internal-update-session";
+      const storePath = testState.statePath("agents", "main", "sessions", "sessions.json");
+      const entry = { sessionId, updatedAt: 1, lifecycleRevision: "update-lifecycle" };
+      await upsertSessionEntryCore({ agentId: "main", sessionKey, storePath }, entry);
+      const originalMerge = mocks.mergeDeliveryContext.getMockImplementation()!;
+      const delivery = await vi.importActual<typeof import("../utils/delivery-context.shared.js")>(
+        "../utils/delivery-context.shared.js",
+      );
+      const deliveryRead = await vi.importActual<
+        typeof import("../utils/delivery-context.read.js")
+      >("../utils/delivery-context.read.js");
+      const sessionWorker = await vi.importActual<typeof import("./session-utils-store-worker.js")>(
+        "./session-utils-store-worker.js",
+      );
+      mocks.loadSessionEntryInWorker.mockImplementation(
+        sessionWorker.loadGatewaySessionEntryReadOnlyInWorker,
+      );
+      mocks.loadSessionEntryAsync.mockImplementation((key, options) =>
+        sessionWorker.loadGatewaySessionEntryReadOnlyInWorker({
+          cfg: mocks.getRuntimeConfig(),
+          key,
+          ...options,
+        }),
+      );
+      mocks.deliveryContextFromSession.mockImplementation(deliveryRead.deliveryContextFromSession);
+      mocks.mergeDeliveryContext.mockImplementation(delivery.mergeDeliveryContext);
+      const updateRun = createUpdateRun({ trigger: "api", origin: { sessionKey } });
+      mocks.readRestartSentinel.mockResolvedValue(
+        sentinelFixture({
+          kind: "update",
+          status: "ok",
+          ts: 123,
+          sessionKey,
+          stats: { mode: "npm", runId: updateRun.runId },
+        }),
+      );
+      const transcript = await vi.importActual<typeof import("../config/sessions/transcript.js")>(
+        "../config/sessions/transcript.js",
+      );
+      mocks.appendAssistantMessageToSessionTranscript.mockImplementation(
+        transcript.appendAssistantMessageToSessionTranscript,
+      );
+      const broadcastToConnIds = vi.fn();
+      const subscribers = new Set(["control-ui-connection"]);
+      const rowProjection = await createSessionRowProjection({
+        cfg: { agents: { entries: { main: {} } }, session: { store: storePath } },
+      });
+      expect(rowProjection.capture({ agentId: "main", key: sessionKey })?.entry).toMatchObject({
+        sessionId,
+        lifecycleRevision: entry.lifecycleRevision,
+      });
+      const publish = createTranscriptUpdateBroadcastHandler({
+        getSessionRowProjection: () => rowProjection,
+        broadcastToConnIds,
+        sessionEventSubscribers: { getAll: () => subscribers },
+        sessionMessageSubscribers: { get: () => subscribers },
+      });
+      const publications: ReturnType<typeof publish>[] = [];
+      const publicationErrors: unknown[] = [];
+      const unsubscribe = onInternalSessionTranscriptUpdate((update) => {
+        if (update.target?.sessionId === sessionId) {
+          publications.push(
+            publish(update).catch((error: unknown) => {
+              publicationErrors.push(error);
+            }),
+          );
+        }
+      });
+      try {
+        const { createUpdateRunNotifier } = await import("./update-run-notice.runtime.js");
+        const notify = await createUpdateRunNotifier(updateRun, () => ({}), {});
+        expect.soft(await notify(updateRun, "ack")).toEqual({ delivered: true, owned: true });
+        expect
+          .soft(getUpdateRun(updateRun.runId)?.steps)
+          .toContainEqual(expect.objectContaining({ step: "notice:ack", status: "completed" }));
+        const ackEvents = await loadTranscriptEvents({
+          agentId: "main",
+          sessionId,
+          sessionKey,
+          storePath,
+        });
+        expect.soft(ackEvents).toContainEqual(
+          expect.objectContaining({
+            type: "message",
+            message: expect.objectContaining({
+              role: "assistant",
+              idempotencyKey: `update-run-ack:${updateRun.runId}`,
+              content: [{ type: "text", text: renderUpdateRunNotice(updateRun, "ack") }],
+            }),
           }),
         );
-      }
-    });
-    try {
-      const { createUpdateRunNotifier } = await import("./update-run-notice.runtime.js");
-      const notify = await createUpdateRunNotifier(updateRun, () => ({}), {});
-      expect.soft(await notify(updateRun, "ack")).toEqual({ delivered: true, owned: true });
-      expect
-        .soft(getUpdateRun(updateRun.runId)?.steps)
-        .toContainEqual(expect.objectContaining({ step: "notice:ack", status: "completed" }));
-      const ackEvents = await loadTranscriptEvents({
-        agentId: "main",
-        sessionId,
-        sessionKey,
-        storePath,
-      });
-      expect.soft(ackEvents).toContainEqual(
-        expect.objectContaining({
-          type: "message",
-          message: expect.objectContaining({
-            role: "assistant",
-            idempotencyKey: `update-run-ack:${updateRun.runId}`,
-            content: [{ type: "text", text: renderUpdateRunNotice(updateRun, "ack") }],
-          }),
-        }),
-      );
-      finishUpdateRun(updateRun.runId, { status: "succeeded" });
-      await wakeRestartSentinel();
-      await wakeRestartSentinel();
-      await Promise.all(publications);
-      expect(publicationErrors).toEqual([]);
-      const finishedRun = getUpdateRun(updateRun.runId)!;
-      const report = renderUpdateRunSummary(finishedRun);
-      expect.soft(finishedRun?.verification.noticeDelivered).toBe(true);
-      expect.soft(sessionDeliveryPublications).toEqual([]);
-      expect.soft(mocks.enqueueSessionEvent).not.toHaveBeenCalled();
-      expect(mocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledWith(
-        expect.objectContaining({
+        if (replaced) {
+          await upsertSessionEntryCore(
+            { agentId: "main", sessionKey, storePath },
+            {
+              sessionId: "replacement-session",
+              updatedAt: 2,
+              lifecycleRevision: "replacement-lifecycle",
+            },
+          );
+        }
+        finishUpdateRun(updateRun.runId, { status: "succeeded" });
+        await wakeRestartSentinel();
+        await wakeRestartSentinel();
+        await Promise.all(publications);
+        expect(publicationErrors).toEqual([]);
+        const finishedRun = getUpdateRun(updateRun.runId)!;
+        const report = renderUpdateRunSummary(finishedRun);
+        expect.soft(finishedRun?.verification.noticeDelivered).toBe(!replaced);
+        if (replaced) {
+          expect(finishedRun.steps).toContainEqual(
+            expect.objectContaining({ step: "notice:finished", status: "skipped" }),
+          );
+        }
+        expect.soft(sessionDeliveryPublications).toEqual([]);
+        expect.soft(mocks.enqueueSessionEvent).not.toHaveBeenCalled();
+        if (!replaced) {
+          expect(mocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledWith(
+            expect.objectContaining({
+              agentId: "main",
+              sessionKey,
+              expectedSessionId: sessionId,
+              expectedLifecycleRevision: entry.lifecycleRevision,
+              storePath,
+              text: report,
+              idempotencyKey: `update-run-finished:${updateRun.runId}`,
+            }),
+          );
+        } else {
+          expect(mocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalledWith(
+            expect.objectContaining({ idempotencyKey: `update-run-finished:${updateRun.runId}` }),
+          );
+        }
+        const events = await loadTranscriptEvents({
           agentId: "main",
+          sessionId,
           sessionKey,
-          expectedSessionId: sessionId,
-          expectedLifecycleRevision: entry.lifecycleRevision,
           storePath,
-          text: report,
-          idempotencyKey: `update-run-finished:${updateRun.runId}`,
-        }),
-      );
-      const events = await loadTranscriptEvents({
-        agentId: "main",
-        sessionId,
-        sessionKey,
-        storePath,
-      });
-      expect(events.filter((event) => asOptionalRecord(event)?.type === "message")).toHaveLength(2);
-      expect(broadcastToConnIds).toHaveBeenCalledTimes(2);
-      expectRestartSentinelTranscriptBroadcast(broadcastToConnIds, {
-        sessionKey,
-        report,
-        subscribers,
-      });
-      expect(mocks.enqueueDeliveryOnce).not.toHaveBeenCalled();
-      expect(sessionDeliveryPublications).toEqual([]);
-      expect(mocks.logWarn).not.toHaveBeenCalled();
-    } finally {
-      mocks.mergeDeliveryContext.mockImplementation(originalMerge);
-      unsubscribe();
-      await Promise.allSettled(publications);
-      rowProjection.dispose();
-    }
-  });
+        });
+        expect(events.filter((event) => asOptionalRecord(event)?.type === "message")).toHaveLength(
+          replaced ? 1 : 2,
+        );
+        expect(broadcastToConnIds).toHaveBeenCalledTimes(replaced ? 1 : 2);
+        if (!replaced) {
+          expectRestartSentinelTranscriptBroadcast(broadcastToConnIds, {
+            sessionKey,
+            report,
+            subscribers,
+          });
+        }
+        expect(mocks.enqueueDeliveryOnce).not.toHaveBeenCalled();
+        expect(sessionDeliveryPublications).toEqual([]);
+        if (!replaced) {
+          expect(mocks.logWarn).not.toHaveBeenCalled();
+        }
+      } finally {
+        mocks.mergeDeliveryContext.mockImplementation(originalMerge);
+        unsubscribe();
+        await Promise.allSettled(publications);
+        rowProjection.dispose();
+      }
+    },
+  );
 
   it("stops delivery when guarded sentinel consumption fails", async () => {
     mocks.clearSentinel.mockRejectedValueOnce(new Error("database locked"));
@@ -1214,68 +1249,132 @@ describe("scheduleRestartSentinelWake", () => {
     expect(appends[1]).toEqual(appends[0]);
   });
 
-  it("delivers the activation Doctor rollback notice after the previous Gateway starts", async () => {
-    const actualSentinel = await vi.importActual<typeof import("../infra/restart-sentinel.js")>(
-      "../infra/restart-sentinel.js",
-    );
-    const { writeControlPlaneUpdateRestartSentinel } =
-      await import("../infra/update-control-plane-sentinel.js");
-    const sessionKey = "agent:ops:telegram:group:room-77";
-    const run = createUpdateRun({
-      trigger: "cli",
-      origin: {
+  it.each([false, true])(
+    "delivers the rollback notice through its captured owner (acknowledged=%s)",
+    async (acknowledged) => {
+      const actualSentinel = await vi.importActual<typeof import("../infra/restart-sentinel.js")>(
+        "../infra/restart-sentinel.js",
+      );
+      const { writeControlPlaneUpdateRestartSentinel } =
+        await import("../infra/update-control-plane-sentinel.js");
+      const sessionKey = "agent:ops:telegram:group:room-77";
+      const run = createUpdateRun({
+        trigger: "cli",
+        origin: {
+          sessionKey,
+          deliveryContext: {
+            channel: "telegram",
+            to: "room-77",
+            accountId: "bot",
+            threadId: "topic-7",
+          },
+        },
+      });
+      if (acknowledged) {
+        recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" });
+      }
+      finishUpdateRun(run.runId, { status: "rolled-back", reason: "authority-check-failed" });
+      await writeControlPlaneUpdateRestartSentinel({
+        meta: { runId: run.runId, handoffId: "original-helper" },
+        result: {
+          status: "error",
+          mode: "npm",
+          reason: "authority-check-failed",
+          steps: [],
+          durationMs: 1,
+        },
+      });
+      const sentinel = (await actualSentinel.readRestartSentinel()) as RestartSentinel;
+      if (acknowledged) {
+        sentinel.payload.deliveryContext = {
+          channel: "telegram",
+          to: "changed-room",
+          accountId: "changed-account",
+        };
+        sentinel.payload.threadId = "changed-topic";
+      }
+      mocks.readRestartSentinel.mockResolvedValue(sentinel);
+      mocks.resolveOutboundTarget.mockImplementation((params) => ({
+        ok: true,
+        to: params?.to ?? "missing",
+      }));
+      mocks.getRuntimeConfig.mockReturnValue({
+        commands: { ownerAllowFrom: ["telegram:room-77", "telegram:changed-room"] },
+      });
+      await wakeRestartSentinel();
+      expect(mocks.loadSessionEntryAsync).toHaveBeenCalledWith(
         sessionKey,
-        deliveryContext: {
+        expect.objectContaining({
+          env: expect.objectContaining({ OPENCLAW_STATE_DIR: process.env.OPENCLAW_STATE_DIR }),
+        }),
+      );
+      expect(mocks.resolveSystemMainSessionTarget).not.toHaveBeenCalled();
+      expect(mocks.deliverOutboundPayloads).toHaveBeenCalledWith(
+        expect.objectContaining({
           channel: "telegram",
           to: "room-77",
           accountId: "bot",
           threadId: "topic-7",
-        },
-      },
-    });
-    finishUpdateRun(run.runId, { status: "rolled-back", reason: "authority-check-failed" });
-    await writeControlPlaneUpdateRestartSentinel({
-      meta: { runId: run.runId, handoffId: "original-helper" },
-      result: {
-        status: "error",
-        mode: "npm",
+          payloads: [
+            expect.objectContaining({
+              text: expect.stringContaining("returned to the previous version"),
+            }),
+          ],
+        }),
+      );
+      if (acknowledged) {
+        await wakeRestartSentinel();
+        expect(mocks.enqueueDeliveryOnce).toHaveBeenCalledWith(
+          expect.anything(),
+          `update-run-finished:${run.runId}`,
+        );
+        expect(mocks.deliverOutboundPayloads).toHaveBeenCalledTimes(1);
+      }
+      expect(getUpdateRun(run.runId)).toMatchObject({
+        status: "rolled-back",
         reason: "authority-check-failed",
-        steps: [],
-        durationMs: 1,
-      },
-    });
-    mocks.readRestartSentinel.mockResolvedValue(
-      (await actualSentinel.readRestartSentinel()) as RestartSentinel,
-    );
-    mocks.resolveOutboundTarget.mockReturnValue({ ok: true, to: "room-77" });
-    setNoticeOwner("telegram:room-77");
-    await wakeRestartSentinel();
-    expect(mocks.loadSessionEntryAsync).toHaveBeenCalledWith(
-      sessionKey,
-      expect.objectContaining({
-        env: expect.objectContaining({ OPENCLAW_STATE_DIR: process.env.OPENCLAW_STATE_DIR }),
-      }),
-    );
-    expect(mocks.resolveSystemMainSessionTarget).not.toHaveBeenCalled();
-    expect(mocks.deliverOutboundPayloads).toHaveBeenCalledWith(
-      expect.objectContaining({
-        channel: "telegram",
-        to: "room-77",
-        accountId: "bot",
-        threadId: "topic-7",
-        payloads: [
-          expect.objectContaining({
-            text: expect.stringContaining("returned to the previous version"),
-          }),
-        ],
-      }),
-    );
-    expect(getUpdateRun(run.runId)).toMatchObject({
-      status: "rolled-back",
-      reason: "authority-check-failed",
-      verification: { noticeDelivered: true },
-    });
-  });
+        verification: { noticeDelivered: true },
+      });
+    },
+  );
+
+  it.each([false, true])(
+    "consumes a failed completion owner without resending (settlement pending=%s)",
+    async (settlementPending) => {
+      const run = createUpdateRun({
+        trigger: "chat",
+        origin: {
+          sessionKey: "agent:main:main",
+          deliveryContext: { channel: "telegram", to: "room-77", accountId: "bot" },
+        },
+      });
+      recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" });
+      finishUpdateRun(run.runId, { status: "succeeded" });
+      mocks.readRestartSentinel.mockResolvedValue(
+        sentinelFixture({
+          kind: "update",
+          status: "ok",
+          ts: 123,
+          stats: { mode: "npm", runId: run.runId },
+        }),
+      );
+      mocks.findDeliveryIntentOwner.mockResolvedValue({
+        namespace: "prepared",
+        status: "failed",
+        ...(settlementPending ? { settlementPending: true } : {}),
+      });
+      await wakeRestartSentinel();
+      expect(mocks.clearSentinel).toHaveBeenCalledWith(123, queueContext.environment);
+      expect(mocks.enqueueDeliveryOnce).not.toHaveBeenCalled();
+      expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
+      expect(getUpdateRun(run.runId)?.steps).toContainEqual(
+        expect.objectContaining({
+          step: "notice:finished",
+          status: "skipped",
+        }),
+      );
+    },
+  );
 
   it("preserves an explicit targetless CLI note", async () => {
     const sessionKey = "agent:ops:main";

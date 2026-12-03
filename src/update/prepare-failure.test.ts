@@ -431,7 +431,7 @@ it.each(["pending", "trial", "restoring"] as const)(
   },
 );
 
-it("retires all foreign unfinished runs while preserving the serving trial's handoff", async () => {
+it("settles the serving trial before retiring foreign unfinished runs", async () => {
   vi.stubEnv("HOME", root);
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
   const { checkout: repositoryRoot } = await repository();
@@ -485,9 +485,8 @@ it("retires all foreign unfinished runs while preserving the serving trial's han
       ),
     ).toMatchObject({ status: "failed", reason: "no-target" });
     expect(target).toHaveBeenCalledOnce();
-    expect(await listUpdateRunsAsync({ active: true })).toMatchObject([
-      { runId: handedOver.runId, status: "running" },
-    ]);
+    expect(await listUpdateRunsAsync({ active: true })).toEqual([]);
+    expect(await getUpdateRunAsync(handedOver.runId)).toMatchObject({ status: "succeeded" });
     for (const interrupted of [foreign[0]!, foreign.at(-1)!]) {
       expect(await getUpdateRunAsync(interrupted.runId)).toMatchObject({
         status: "failed",
