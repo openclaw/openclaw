@@ -1,6 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import type { ThinkLevel } from "../auto-reply/thinking.shared.js";
 import type { OpenClawConfig } from "../config/types.js";
+import type { Model } from "../llm/types.js";
+import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
 import { loadPluginRegistryHandle } from "../plugins/loader.js";
 import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
@@ -13,6 +15,7 @@ import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { prepareCandidateModelProfile } from "./model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "./model-profile-thinking.test-support.js";
 import { resolveThinkingDefault, resolveThinkingSelection } from "./model-thinking-default.js";
+import type { StreamFn } from "./runtime/index.js";
 
 const metadataSnapshot = createPluginMetadataSnapshotFixture({ plugins: [] });
 type Agents = NonNullable<OpenClawConfig["agents"]>;
@@ -635,7 +638,7 @@ describe("GLM 5.2 profile default", () => {
   );
 });
 
-it("uses the registered Qwen owner for the selected Flash profile default", async () => {
+it("uses the registered Qwen owner for the selected profile defaults", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const cfg: OpenClawConfig = {
       plugins: { enabled: true, allow: ["qwen"], entries: { qwen: { enabled: true } } },
@@ -659,7 +662,6 @@ it("uses the registered Qwen owner for the selected Flash profile default", asyn
         registry.providers.find(({ provider }) => provider.id === "qwen")?.provider
           .resolveThinkingProfile,
       ).toBeTypeOf("function");
-      const modelId = "qwen3.8-flash";
       const cases: Array<{
         name: string;
         provider?: string;
@@ -707,9 +709,17 @@ it("uses the registered Qwen owner for the selected Flash profile default", asyn
           effective: "medium",
         },
         { name: "native runtime", runtime: "codex", requested: "xhigh", effective: "xhigh" },
-        { name: "Token Plan", provider: "qwen-token-plan", requested: "xhigh", effective: "xhigh" },
+        {
+          name: "Token Plan",
+          provider: "qwen-token-plan",
+          requested: "xhigh",
+          effective: "xhigh",
+        },
       ];
-      for (const testCase of cases) {
+      const scenarios = ["qwen3.8-flash", "qwen3.8-max"].flatMap((modelId) =>
+        cases.map((testCase) => ({ modelId, ...testCase })),
+      );
+      for (const { modelId, ...testCase } of scenarios) {
         const provider = testCase.provider ?? "qwen";
         const runtime = testCase.runtime ?? "openclaw";
         const row: ModelCatalogEntry = {
@@ -729,27 +739,61 @@ it("uses the registered Qwen owner for the selected Flash profile default", asyn
               level: testCase.alternate,
             })
           : prepareCandidateModelProfile({ provider, modelId, wireModelId: row.id, runtime });
-        expect(
-          resolveThinkingSelection({
-            cfg:
-              testCase.configured === false
-                ? config({ models: modelThinking(`${provider}/${modelId}`, false) })
-                : cfg,
-            provider,
-            model: modelId,
-            catalog: [row],
-            agentRuntime: runtime,
-            providerPolicySource: registry,
-            preparedModelProfile,
-            level: testCase.explicit,
-          }),
-          testCase.name,
-        ).toEqual({
+        const selection = resolveThinkingSelection({
+          cfg:
+            testCase.configured === false
+              ? config({ models: modelThinking(`${provider}/${modelId}`, false) })
+              : cfg,
+          provider,
+          model: modelId,
+          catalog: [row],
+          agentRuntime: runtime,
+          providerPolicySource: registry,
+          preparedModelProfile,
+          level: testCase.explicit,
+        });
+        expect(selection, testCase.name).toEqual({
           requestedLevel: testCase.requested,
           level: testCase.effective,
           supported: testCase.requested === testCase.effective,
           ...(testCase.accepted ? { requestedProfileDefault: true } : {}),
         });
+        if (runtime === "openclaw" && row.reasoning) {
+          const wrap = registry.providers.find(({ provider: entry }) => entry.id === provider)
+            ?.provider.wrapStreamFn;
+          assert(wrap, "Missing registered Qwen stream wrapper");
+          const model: Model<"openai-completions"> = {
+            provider,
+            id: modelId,
+            name: modelId,
+            api: "openai-completions",
+            baseUrl: "https://example.test/v1",
+            reasoning: true,
+            input: ["text"],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: 1_000_000,
+            maxTokens: 131_072,
+          };
+          const payload: Record<string, unknown> = { messages: [] };
+          const streamFn: StreamFn = async (wireModel, _context, options) => {
+            await options?.onPayload?.(payload, wireModel);
+            return createAssistantMessageEventStream();
+          };
+          const wrapped = wrap({
+            provider,
+            modelId,
+            model,
+            thinkingLevel: selection.level,
+            streamFn,
+          });
+          assert(wrapped, "Qwen wrapper declined its selected model");
+          await wrapped(model, { messages: [] }, {});
+          expect(payload, testCase.name).toEqual({
+            messages: [],
+            enable_thinking: testCase.effective !== "off",
+            ...(testCase.effective !== "off" ? { reasoning_effort: testCase.effective } : {}),
+          });
+        }
       }
     } finally {
       await disposePluginRegistryInstances(registry);
