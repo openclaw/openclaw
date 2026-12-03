@@ -151,6 +151,7 @@ it("keeps a successful empty account catalog empty", async () => {
 it("keeps catalog cancellation unavailable without substituting static models", async () => {
   const controller = new AbortController();
   const reason = new Error("synthetic catalog cancelled");
+  let observedAbortReason: unknown;
   let started!: () => void;
   const fetching = new Promise<void>((resolve) => {
     started = resolve;
@@ -158,7 +159,14 @@ it("keeps catalog cancellation unavailable without substituting static models", 
   catalogFetch.mockImplementation(async ({ signal }) => {
     started();
     return await new Promise<never>((_, reject) => {
-      signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+      signal!.addEventListener(
+        "abort",
+        () => {
+          observedAbortReason = signal!.reason;
+          reject(reason);
+        },
+        { once: true },
+      );
     });
   });
   const provider = await registerSingleProviderPlugin(deepseekPlugin);
@@ -169,6 +177,7 @@ it("keeps catalog cancellation unavailable without substituting static models", 
     providers: {},
     outcomes: [{ provider: "deepseek", status: "unavailable" }],
   });
+  expect(observedAbortReason).toBe(reason);
 });
 
 it.each([

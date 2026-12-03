@@ -174,11 +174,11 @@ if (process.argv.includes("--check")) {
 
 // Standalone plugin builders need the same values without host admission or provenance.
 const pluginDefaults = new Map();
-for (const [index, source] of manifestDefaultSources.entries()) {
-  let output = pluginDefaults.get(source.pluginDefaultsPath);
+for (const [index, associationSource] of manifestDefaultSources.entries()) {
+  let output = pluginDefaults.get(associationSource.pluginDefaultsPath);
   if (!output) {
-    output = { exportName: source.pluginDefaultsExport, models: [] };
-    pluginDefaults.set(source.pluginDefaultsPath, output);
+    output = { exportName: associationSource.pluginDefaultsExport, models: [] };
+    pluginDefaults.set(associationSource.pluginDefaultsPath, output);
   }
   const { model: id, defaultThinkingLevel } = manifestDefaults[index];
   output.models.push({ id, compat: { defaultThinkingLevel } });

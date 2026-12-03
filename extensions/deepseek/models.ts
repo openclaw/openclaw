@@ -11,11 +11,12 @@ export const DEEPSEEK_MODEL_CATALOG: ModelDefinitionConfig[] = buildManifestMode
   catalog: DEEPSEEK_MANIFEST_CATALOG,
 }).models.map((model) => {
   const defaults = DEEPSEEK_MODEL_DEFAULTS.find((entry) => entry.id === model.id);
-  return {
-    ...model,
-    api: "openai-completions" as const,
-    ...(defaults ? { compat: { ...model.compat, ...defaults.compat } } : {}),
-  };
+  return Object.assign(
+    {},
+    model,
+    { api: "openai-completions" as const },
+    defaults ? { compat: { ...model.compat, ...defaults.compat } } : {},
+  );
 });
 
 // Every bundled DeepSeek row is a V4 model; its thinking profile comes from the row.
