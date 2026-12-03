@@ -125,7 +125,16 @@ async function dispatchSlackMessageWithSetup(
     previewLifecycle.previewFinalized ||
     Boolean(draftStream?.messageId());
   const failureNoticeThreadTs = message.thread_ts;
-  const failureNoticeTeamId = prepared.eventScope?.teamId;
+  const teamId = prepared.eventScope?.teamId;
+  const explicitlyAddressed =
+    prepared.ctxPayload.ExplicitlyMentionedBot === true ||
+    prepared.ctxPayload.MentionSource === "explicit_bot" ||
+    prepared.ctxPayload.MentionSource === "subteam" ||
+    prepared.ctxPayload.MentionSource === "mention_pattern" ||
+    prepared.ctxPayload.MentionSource === "command_bypass" ||
+    (prepared.ctxPayload.CommandTurn?.kind !== undefined &&
+      prepared.ctxPayload.CommandTurn.kind !== "normal" &&
+      prepared.ctxPayload.CommandTurn.authorized);
   let sawTerminalFailurePayload = false;
   let pendingFailureNotice:
     | {
@@ -150,15 +159,6 @@ async function dispatchSlackMessageWithSetup(
       return payload;
     }
 
-    const explicitlyAddressed =
-      prepared.ctxPayload.ExplicitlyMentionedBot === true ||
-      prepared.ctxPayload.MentionSource === "explicit_bot" ||
-      prepared.ctxPayload.MentionSource === "subteam" ||
-      prepared.ctxPayload.MentionSource === "mention_pattern" ||
-      prepared.ctxPayload.MentionSource === "command_bypass" ||
-      (prepared.ctxPayload.CommandTurn?.kind !== undefined &&
-        prepared.ctxPayload.CommandTurn.kind !== "normal" &&
-        prepared.ctxPayload.CommandTurn.authorized);
     const noticeThreadTs =
       failureNoticeThreadTs ?? (explicitlyAddressed ? statusThreadTs : undefined);
 
@@ -167,7 +167,7 @@ async function dispatchSlackMessageWithSetup(
       channelId: message.channel,
       ...(noticeThreadTs ? { threadTs: noticeThreadTs } : {}),
       failureText: payload.text ?? "",
-      ...(failureNoticeTeamId ? { teamId: failureNoticeTeamId } : {}),
+      ...(teamId ? { teamId } : {}),
     };
     if (
       failureNoticeThreadTs &&
@@ -177,7 +177,7 @@ async function dispatchSlackMessageWithSetup(
         notice.accountId,
         notice.channelId,
         failureNoticeThreadTs,
-        failureNoticeTeamId,
+        teamId,
       )
     ) {
       logVerbose("slack: suppressed passive failure before thread participation");
@@ -415,6 +415,14 @@ async function dispatchSlackMessageWithSetup(
   };
   let agentRunFailed = false;
   let settledDispatchResult: Parameters<typeof hasVisibleInboundReplyDispatch>[0];
+  // Let plain replies join an addressed run before it sends anything. Passive
+  // turns still join only after a reply lands.
+  if (prepared.ctxPayload.ChatType === "channel" && setup.streamThreadHint && explicitlyAddressed) {
+    recordSlackThreadParticipation(account.accountId, message.channel, setup.streamThreadHint, {
+      agentId: route.agentId,
+      teamId,
+    });
+  }
   try {
     const turnResult = await dispatchChannelInboundTurn({
       cfg,
@@ -553,7 +561,7 @@ async function dispatchSlackMessageWithSetup(
           accountId: account.accountId,
           channelId: message.channel,
           ...(failureNoticeThreadTs ? { threadTs: failureNoticeThreadTs } : {}),
-          ...(failureNoticeTeamId ? { teamId: failureNoticeTeamId } : {}),
+          ...(teamId ? { teamId } : {}),
         });
       }
     }
@@ -614,14 +622,13 @@ async function dispatchSlackMessageWithSetup(
     }
   }
 
-  // Record thread participation only when we actually delivered a reply and
-  // know the thread ts that was used (set by deliverNormally, streaming start,
-  // or draft stream). Falls back to statusThreadTs for edge cases.
+  // Record the thread where a reply landed (which can differ from the early
+  // thread hint). Fall back to the status thread when delivery has no thread ID.
   const participationThreadTs = delivery.usedReplyThreadTs ?? statusThreadTs;
   if (anyReplyDelivered && participationThreadTs) {
     recordSlackThreadParticipation(account.accountId, message.channel, participationThreadTs, {
       agentId: route.agentId,
-      teamId: prepared.eventScope?.teamId,
+      teamId,
     });
   }
   if (dispatchError) {

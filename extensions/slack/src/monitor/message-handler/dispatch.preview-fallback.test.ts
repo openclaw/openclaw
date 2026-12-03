@@ -870,6 +870,38 @@ describe("dispatchPreparedSlackMessage preview fallback", () => {
   afterEach(() => resetPluginRuntimeStateForTest());
 
   it.each([
+    { turn: "addressed failure", mention: "explicit_bot", fails: true, early: true },
+    { turn: "passive failure", mention: "none", fails: true, early: false },
+    { turn: "passive delivery", mention: "none", fails: false, early: false },
+  ])("records scoped thread participation at the right time for $turn", async (testCase) => {
+    const teamId = "T_WORKSPACE";
+    const participation = ["default", "C123", THREAD_TS, { agentId: "agent-1", teamId }];
+    let recordedWhileRunning: unknown[][] = [];
+    mockedReplyOptionEvents = [
+      checkpoint(async () => {
+        recordedWhileRunning = [...recordSlackThreadParticipationMock.mock.calls];
+      }),
+    ];
+    if (testCase.fails) {
+      mockedDispatchError = new Error("agent dispatch failed");
+    }
+    const result = dispatch({
+      ctxPayload: { ChatType: "channel", MentionSource: testCase.mention },
+      eventScope: { teamId, client: { chat: { postMessage: postMessageMock } } },
+    });
+    if (testCase.fails) {
+      await expect(result).rejects.toThrow("agent dispatch failed");
+    } else {
+      await result;
+      expect(deliverRepliesMock).toHaveBeenCalledTimes(1);
+    }
+    expect(recordedWhileRunning).toEqual(testCase.early ? [participation] : []);
+    expect(recordSlackThreadParticipationMock.mock.calls).toEqual(
+      testCase.early || !testCase.fails ? [participation] : [],
+    );
+  });
+
+  it.each([
     { agents: ["alice", "bob"], withMedia: true },
     { agents: ["alice", "bob"], withMedia: false },
   ])(
