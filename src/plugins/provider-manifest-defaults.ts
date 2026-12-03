@@ -4,6 +4,7 @@ import type {
 } from "@openclaw/model-catalog-core/model-catalog-types";
 import { ownsThinkingProfile } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { projectModelProfileDefaultValue } from "./provider-manifest-defaults-values.js";
 import { PROVIDER_MANIFEST_MODEL_DEFAULTS } from "./provider-manifest-defaults.generated.js";
 import type {
   PluginManifestModelDefaults,
@@ -92,9 +93,17 @@ export function prepareProviderManifestModelDefaults(params: {
       ...catalog,
       models: catalog.models.map((model) => {
         const owned = models.find((entry) => entry.id === model.id);
-        return owned
-          ? Object.assign({}, model, { compat: Object.assign({}, model.compat, owned.compat) })
-          : model;
+        if (!owned) {
+          return model;
+        }
+        const projected = projectModelProfileDefaultValue(model, owned.compat.defaultThinkingLevel);
+        return {
+          ...projected,
+          compat: {
+            ...projected.compat,
+            [profileDefaultOrigin]: owned.compat[profileDefaultOrigin],
+          },
+        };
       }),
     };
   }
