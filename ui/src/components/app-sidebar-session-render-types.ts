@@ -6,7 +6,6 @@ import type { NavigationRouteId, SidebarZoneEntry } from "../app-navigation.ts";
 import type { ApplicationContext, ApplicationNavigationOptions } from "../app/context.ts";
 import type { CatalogOpenTarget } from "../app/settings.ts";
 import type { PresenceActivity } from "../lib/presence-users.ts";
-import type { connectedElementRef } from "../lib/reactive/element-ref.ts";
 import type {
   SessionMethodAccess,
   SessionMethodAccessRequest,
@@ -44,8 +43,7 @@ export interface SessionListHost {
     pathname: string,
     profileRelation?: SessionCatalogProfileRelation,
   ): void;
-  loadMoreSidebarSessions(): Promise<void>;
-  readonly sessionFilterButton?: ReturnType<typeof connectedElementRef<HTMLButtonElement>>;
+  loadMoreSidebarSessions(section?: RenderableSessionSection): Promise<void>;
   readonly presencePeople?: Map<string, HTMLElement>;
   readonly sidebarSnapshot?: import("./sidebar-snapshot-model.ts").SidebarSnapshotModel | null;
   readonly sidebarAgentsMode?: "chip" | "roster";
@@ -181,9 +179,6 @@ export type SessionCatalogGroupsParams = {
 
 export type RenderableSessionSection = SidebarVisibleSections["sections"][number];
 export type SidebarSessionListHost = SessionListHost & {
-  invalidate(): void;
-  readonly sessionProjection: SessionListHost["sessionProjection"] &
-    Pick<SidebarSessionProjection, "pages" | "revision">;
   readonly sidebarAgentsMode: "chip" | "roster";
   effectiveSessionsGrouping(): SidebarSessionsGrouping;
   effectiveSessionSortMode(): SidebarSessionSortMode;

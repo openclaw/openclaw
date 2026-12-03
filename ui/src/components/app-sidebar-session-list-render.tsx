@@ -140,14 +140,14 @@ export function renderSessionList(params: {
   catalogs: SessionCatalogRenderSnapshot;
   catalogRenderer: SessionCatalogGroupsRenderer;
 }) {
-  const host = () => params.host;
+  const host = createMemo(() => params.host);
   return renderSessionListFrame(
     host,
     <div class="sidebar-recent-sessions">
       {renderSessionListBody(params)}
       <RosterLoadMore
         host={host()}
-        hasMore={params.nativeSessionsHaveMore && host().effectiveSessionsGrouping() === "none"}
+        hasMore={params.nativeSessionsHaveMore}
         loading={params.nativeSessionsLoading}
       />
       {renderPersonalSessionEmpty(

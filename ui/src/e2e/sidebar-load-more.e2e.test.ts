@@ -1,6 +1,5 @@
 import { expect, it } from "vitest";
 import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../src/shared/session-list-limits.ts";
-import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
 import {
@@ -12,7 +11,7 @@ import {
 
 const suite = createSessionManagementE2eSuite();
 suite.define(() => {
-  it.each([false, true])("keeps sibling rows while paging Other (retry=%s)", async (retry) => {
+  it.each([false, true])("gets past hidden-only pages (retry=%s)", async (retry) => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const limit = SIDEBAR_SESSION_ROSTER_LIMIT;
       const rows = Array.from({ length: limit * 2 + 1 }, (_, index) =>
@@ -24,8 +23,8 @@ suite.define(() => {
           1000 - index,
         ),
       );
-      const design = sessionRow("agent:main:design", "Icon sizes", 1, { category: "Design" });
-      rows[limit] = design;
+      rows[1]!.category = "Inbox";
+      rows.push(sessionRow("agent:main:older-inbox", "Older Inbox chat", 1, { category: "Inbox" }));
       const response = (offset: number) =>
         sessionsListResponse(rows.slice(offset, offset + limit), {
           offset,
@@ -35,7 +34,6 @@ suite.define(() => {
         });
       const gateway = await installMockGateway(page, {
         sessions: rows,
-        sessionGroups: ["Design"],
         sessionKey: rows[0]!.key,
         methodResponses: {
           "sessions.list": {
@@ -49,121 +47,36 @@ suite.define(() => {
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, rows[0]!.key));
       const sidebar = page.locator("openclaw-app-sidebar");
-      const group = sidebar.locator('[data-session-section="ungrouped"]');
-      const more = group.getByRole("button", { name: /^Show more/ });
-      const sibling = sidebar.locator('[data-session-section="category:Design"]');
-      const heading = sibling.getByRole("button", { name: "Design", exact: true });
-      await heading.waitFor();
-      expect(await heading.getAttribute("aria-expanded")).toBe("false");
-      const firstOlderPage = { offset: limit, source: "sidebar" };
-      expect(await gateway.getRequests("sessions.list", firstOlderPage)).toHaveLength(0);
-      const lastPage = { offset: limit * 2, source: "sidebar" };
-      await gateway.deferNext("sessions.list", lastPage);
-      await more.click();
-      await gateway.waitForRequest("sessions.list", { match: lastPage });
-      const heldRow = sibling.getByText(design.label, { exact: true });
-      expect(await heldRow.count()).toBe(0);
-      await heading.click();
-      await expect
-        .poll(() => heldRow.isVisible(), {
-          message: "Opening Design should reveal its held first page",
-        })
-        .toBe(true);
-      expect(await heading.getAttribute("aria-expanded")).toBe("true");
+      // The load control beneath Other must not reveal rows fetched for Inbox.
+      const more = sidebar.getByRole("button", { name: "Load more sessions", exact: true }).last();
       if (retry) {
-        await gateway.rejectDeferred("sessions.list", {
-          code: "UNAVAILABLE",
-          message: "Older sessions temporarily unavailable",
+        // Child lists share these cursors; keep their competing read ahead of the roster request.
+        await gateway.deferNext("sessions.list", { offset: limit * 2, includeGlobal: true });
+        await gateway.waitForRequest("sessions.list", {
+          match: { offset: limit * 2, includeGlobal: false },
         });
-        const retryButton = group.getByRole("button", { name: /^Retry/ });
-        await retryButton.waitFor();
-        expect(await group.locator(".sidebar-recent-session").count()).toBe(7);
-        await retryButton.click();
-      } else {
-        await gateway.resolveDeferred("sessions.list");
+      }
+      await more.click();
+      await gateway.waitForRequest("sessions.list", {
+        match: { offset: limit, includeGlobal: true },
+      });
+      await gateway.waitForRequest("sessions.list", {
+        match: { offset: limit * 2, includeGlobal: true },
+      });
+      if (retry) {
+        await gateway.resolveDeferred("sessions.list", {
+          __mockError: { code: "UNAVAILABLE", message: "Older sessions temporarily unavailable" },
+        });
+        await sidebar
+          .getByText("Older sessions temporarily unavailable", { exact: false })
+          .waitFor();
+        expect(await sidebar.locator(".sidebar-recent-session").count()).toBe(7);
+        await more.click();
       }
       await sidebar.locator('[data-session-key="agent:main:thread-' + limit * 2 + '"]').waitFor();
+      expect(await sidebar.getByText("Older Inbox chat", { exact: true }).count()).toBe(0);
       expect(await more.count()).toBe(0);
-      expect(await group.locator(".sidebar-recent-session").count()).toBe(8);
-      expect(await heldRow.isVisible()).toBe(true);
-      expect(await group.getByRole("button", { name: /Cancel|Retry/ }).count()).toBe(0);
-      expect(await gateway.getRequests("sessions.list", firstOlderPage)).toHaveLength(1);
-      expect(await gateway.getRequests("sessions.list", lastPage)).toHaveLength(retry ? 2 : 1);
-    });
-  });
-
-  it("continues past a hidden flat page when the selected session is outside the roster", async () => {
-    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
-      const selected = sessionRow("agent:main:oldest", "Open conversation", 1);
-      const pages = [
-        sessionRow("agent:main:recent", "Recent conversation", 4),
-        sessionRow("agent:main:cron:hidden", "Scheduled run", 3),
-        sessionRow("agent:main:older", "Older conversation", 2),
-      ];
-      const gateway = await installMockGateway(page, {
-        sessions: [selected, ...pages],
-        sessionKey: selected.key,
-        methodResponses: {
-          "sessions.list": {
-            cases: [
-              ...[2, 1, 0].map((offset) => ({
-                match: { source: "sidebar", archived: "all", ...(offset ? { offset } : {}) },
-                response: sessionsListResponse([pages[offset]!], {
-                  offset,
-                  totalCount: pages.length,
-                  hasMore: offset < 2,
-                  nextOffset: offset < 2 ? offset + 1 : null,
-                }),
-              })),
-              { response: sessionsListResponse([selected]) },
-            ],
-          },
-        },
-      });
-      await page.addInitScript(() => {
-        localStorage.setItem("openclaw:sidebar:sessions:grouping", "none");
-        localStorage.setItem("openclaw:sidebar:sessions:sort-mode", "people");
-        localStorage.setItem("openclaw:sidebar:sessions:status-filter", "all");
-      });
-      await page.goto(controlUiSessionUrl(suite.server.baseUrl, selected.key));
-      const sidebar = page.locator("openclaw-app-sidebar");
-      await sidebar
-        .locator(`[data-session-key="${selected.key}"] [aria-current="page"]`)
-        .getByText(selected.label, { exact: true })
-        .waitFor();
-      await sidebar.getByText(pages[0]!.label, { exact: true }).waitFor();
-      expect(await sidebar.getByText(pages[2]!.label, { exact: true }).count()).toBe(0);
-      const reads = (offset: number) =>
-        gateway.getRequests("sessions.list", { source: "sidebar", archived: "all", offset });
-      const rawKeys = () =>
-        evaluateControlUiContext(
-          page,
-          ({ sessions }, limit) =>
-            sessions
-              .listSnapshot({
-                source: "sidebar",
-                agentId: "main",
-                archivedFilter: "all",
-                rowMode: "sidebar",
-                excludeDock: true,
-                limit,
-                includeDerivedTitles: true,
-                includeLastMessage: true,
-              })
-              .result?.sessions.map(({ key }) => key),
-          SIDEBAR_SESSION_ROSTER_LIMIT,
-        );
-      await expect.poll(rawKeys).toEqual([pages[0]!.key]);
-      expect(await reads(1)).toHaveLength(0);
-      await sidebar.getByRole("button", { name: "Load more sessions", exact: true }).click();
-      await expect.poll(async () => (await reads(1)).length).toBe(1);
-      await expect
-        .poll(async () => (await reads(2)).length, {
-          message: "Missing continuation past the hidden sidebar page",
-        })
-        .toBe(1);
-      await sidebar.getByText(pages[2]!.label, { exact: true }).waitFor();
-      expect(await reads(1)).toHaveLength(1);
+      expect(await sidebar.locator(".sidebar-recent-session").count()).toBe(8);
     });
   });
 
@@ -213,11 +126,7 @@ suite.define(() => {
         await page.setViewportSize({ width: 1280, height: 600 });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, rows[0]!.key));
         const sidebar = page.locator("openclaw-app-sidebar");
-        const more = autoLoads
-          ? sidebar.getByRole("button", { name: "Load more sessions", exact: true })
-          : sidebar
-              .locator('[data-session-section="ungrouped"]')
-              .getByRole("button", { name: /^Show more/ });
+        const more = sidebar.getByRole("button", { name: "Load more sessions", exact: true });
         await more.waitFor();
         const olderPageRequests = () => gateway.getRequests("sessions.list", sidebarOlderPage);
         expect(await olderPageRequests()).toEqual([]);
@@ -246,11 +155,6 @@ suite.define(() => {
               requestAnimationFrame(() => requestAnimationFrame(resolve));
             }),
         );
-        expect(await olderPageRequests()).toEqual([]);
-        // Reveal the rows already held by this section before fetching the next page.
-        for (let revealed = 15; revealed < pageSize; revealed += 15) {
-          await more.click();
-        }
         expect(await olderPageRequests()).toEqual([]);
         await more.click();
         await gateway.waitForRequest("sessions.list", { match: sidebarOlderPage });

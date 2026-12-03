@@ -1,21 +1,15 @@
-import { createMemo, onSettled, Show, useContext } from "solid-js";
+import { createMemo, onSettled, useContext } from "solid-js";
 import { t } from "../lib/reactive/i18n.ts";
 import type {
   RenderableSessionSection,
   SidebarSessionListHost,
 } from "./app-sidebar-session-render-types.ts";
+import { SIDEBAR_SESSION_PAGE_SIZE } from "./app-sidebar-session-types.ts";
 import { SidebarScrollContext } from "./sidebar-context-controller.ts";
-import { showMoreInSection } from "./sidebar-section-paging.ts";
 
-export { showMoreInSection };
-
-/** Show more first reveals rows the roster already holds. A grouped section then
- *  reads older roster pages for itself; the flat list loads pages list-wide. */
 export default function SessionPagination(params: {
   host: SidebarSessionListHost;
   section: RenderableSessionSection;
-  label: string;
-  onActivate: (button: HTMLButtonElement, action: typeof showMoreInSection) => Promise<void>;
 }) {
   const host = createMemo(() => params.host),
     section = createMemo(() => params.section);
@@ -23,18 +17,10 @@ export default function SessionPagination(params: {
   const canShowLess = createMemo(
     () => section().visibleRowCount > section().collapsedVisibleRowCount,
   );
-  const paging = createMemo(() => section().paging);
-  // One button serves Show more, Cancel and Retry, so keyboard focus survives a read.
-  const action = createMemo(() =>
-    t(
-      paging() === "loading"
-        ? "common.cancel"
-        : paging() === "failed"
-          ? "common.retry"
-          : "chat.selectors.loadMoreSessions",
-    ),
-  );
-  const showMore = () => showMoreInSection(host(), section());
+  const moreLabel = () =>
+    t(canShowMore() ? "chat.selectors.loadMoreSessions" : "chat.selectors.loadMoreRosterSessions");
+  const showMore = () =>
+    host().setVisibleSessionLimit(section().id, section().visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
   const scroll = useContext(SidebarScrollContext);
   let end: HTMLDivElement;
   const onScroll = (delta: number) => {
@@ -55,44 +41,30 @@ export default function SessionPagination(params: {
       bounds.top < viewportBottom &&
       bounds.top + delta >= viewportBottom
     ) {
-      void showMore();
+      showMore();
     }
   };
   onSettled(() => scroll?.subscribeScroll(onScroll));
   return (
-    <div
-      ref={(element) => (end = element)}
-      class="sidebar-session-pagination"
-      role={section().renderHeader ? "group" : undefined}
-      aria-label={section().renderHeader ? params.label : undefined}
-    >
-      <Show when={paging() && (paging() !== "exhausted" || !canShowMore())}>
-        <span class="muted" role="status">
-          {t(
-            paging() === "loading"
-              ? "common.loading"
-              : paging() === "failed"
-                ? "chat.selectors.loadMoreSessionsFailed"
-                : "chat.selectors.noMoreSessions",
-          )}
-        </span>
-      </Show>
-      <Show
-        when={
-          paging() === "loading" ||
-          paging() === "failed" ||
-          (section().visibleRowCount > 0 && (canShowMore() || section().searchable))
-        }
-      >
+    <div ref={(element) => (end = element)} class="sidebar-session-pagination">
+      {canShowMore() || section().canReadRoster ? (
         <button
           type="button"
           class="sidebar-session-pagination__button"
-          aria-label={action()}
-          onClick={(event) => void params.onActivate(event.currentTarget, showMoreInSection)}
+          aria-label={moreLabel()}
+          disabled={
+            !canShowMore() &&
+            (host().sessionData.sessionsLoading ||
+              !host().sessionData.sessionsResult?.hasMore ||
+              host().sessionData.sessionsResult?.nextOffset === null)
+          }
+          onClick={() =>
+            canShowMore() ? showMore() : void host().loadMoreSidebarSessions(section())
+          }
         >
-          {action()}
+          {moreLabel()}
         </button>
-      </Show>
+      ) : undefined}
       {canShowLess() ? (
         <button
           type="button"

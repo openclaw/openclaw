@@ -123,7 +123,6 @@ export function renderSessionListToolbar(host: SessionListHost) {
       <SidebarPanelFilter
         menus={host.sidebarMenus}
         menu="sessionSort"
-        bind={host.sessionFilterButton?.bind}
         filtered={countSidebarSessionFilters(host) > 0}
         title={t("chat.sidebar.sortSessions")}
         label={`${t("chat.sidebar.sortSessions")} · ${statusLabel()}`}

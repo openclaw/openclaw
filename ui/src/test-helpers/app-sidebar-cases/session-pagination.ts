@@ -297,6 +297,12 @@ describe("AppSidebar gateway session pagination", () => {
       button.click();
       await sidebar.updateComplete;
     }
+    const loadMore = sidebar.querySelector<HTMLButtonElement>(
+      'button[aria-label="Load more sessions"]',
+    );
+    expect(loadMore).not.toBeNull();
+    loadMore?.click();
+    await sidebar.updateComplete;
 
     await waitForFast(() => {
       expect(sidebar.querySelector('[data-session-key="agent:main:session-50"]')).not.toBeNull();
@@ -311,7 +317,7 @@ describe("AppSidebar gateway session pagination", () => {
         force: true,
       }),
     );
-    expect(sidebar.querySelector('button[aria-label="Show more"]')).toBeNull();
+    expect(sidebar.querySelector('button[aria-label="Load more sessions"]')).toBeNull();
   });
 
   it("derives the active page offset when the Gateway omits its optional cursor", async () => {
@@ -464,6 +470,12 @@ describe("AppSidebar gateway session pagination", () => {
         button.click();
         await sidebar.updateComplete;
       }
+      const loadMore = sidebar.querySelector<HTMLButtonElement>(
+        'button[aria-label="Load more sessions"]',
+      );
+      expect(loadMore).not.toBeNull();
+      loadMore?.click();
+      await sidebar.updateComplete;
 
       await waitForFast(() => {
         expect(sidebar.querySelector('[data-session-key="agent:main:session-60"]')).not.toBeNull();
@@ -478,7 +490,7 @@ describe("AppSidebar gateway session pagination", () => {
       );
       expect(harness.refresh).not.toHaveBeenCalledWith(expect.objectContaining({ offset: 60 }));
       expect(harness.sessions.state.result?.sessions[0]?.key).toBe("agent:main:canonical-active");
-      expect(sidebar.querySelector('button[aria-label="Show more"]')).toBeNull();
+      expect(sidebar.querySelector('button[aria-label="Load more sessions"]')).toBeNull();
     },
   );
 });

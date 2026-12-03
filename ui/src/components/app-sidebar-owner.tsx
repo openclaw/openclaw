@@ -5,7 +5,6 @@ import { isSessionRouteId } from "../app-route-paths.ts";
 import { finishBootFrame } from "../app/boot-composer.ts";
 import type { NativeGatewaysSnapshot } from "../app/native-gateways.runtime.ts";
 import { beginNativeWindowDragFromTopInset } from "../app/native-window-drag.ts";
-import { connectedElementRef } from "../lib/reactive/element-ref.ts";
 import {
   buildCatalogSessionKey,
   catalogSessionKeyFromSearch,
@@ -27,7 +26,10 @@ import "../styles/sidebar-agent-roster.css";
 import { renderSessionListToolbar } from "./app-sidebar-session-filter-summary.tsx";
 import { renderSessionList as SessionList } from "./app-sidebar-session-list-render.tsx";
 import { AppSidebarSessionNavigationElement } from "./app-sidebar-session-navigation.ts";
-import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
+import type {
+  RenderableSessionSection,
+  SessionListHost,
+} from "./app-sidebar-session-render-types.ts";
 import {
   loadStoredSidebarCatalogGrouping,
   SIDEBAR_SESSION_PAGE_SIZE,
@@ -108,7 +110,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       return this.updateComplete;
     },
   });
-  readonly sessionFilterButton = connectedElementRef<HTMLButtonElement>();
   readonly disposeMenus = this.sidebarMenus.dispose;
   readonly people = new SidebarPeoplePreferences(() => this.invalidate());
   peopleView?: ReturnType<typeof createSidebarPeople>;
@@ -377,77 +378,82 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     );
   }
 
-  loadMoreSidebarSessions(): Promise<void> {
-    const pages = this.sessionProjection.pages;
-    return (pages.pending ??= this.readSidebarPages()
-      .then(
-        (outcome) => pages.groups?.finish(outcome),
-        () => pages.groups?.finish("failed"),
-      )
-      .finally(() => {
-        pages.pending = undefined;
-        this.invalidate();
-      }));
-  }
-
-  /** A grouped section reads until it gains a row; the flat list until any row does. */
-  private async readSidebarPages(): Promise<"failed" | "exhausted" | undefined> {
+  async loadMoreSidebarSessions(section?: RenderableSessionSection): Promise<void> {
     if (this.sessionData.sessionsLoading) {
-      return undefined;
+      return;
     }
     const sessions = this.context.sessions;
     const scope = sessions.captureConnectionScope();
     if (!scope) {
-      return undefined;
+      return;
     }
     const query = () => JSON.stringify(this.sessionData.sessionListQuery(this.expandedAgentId()));
     const initialQuery = query();
-    const pages = this.sessionProjection.pages;
     const mode = this.sidebarAgentsMode;
     const grouping = this.effectiveSessionsGrouping();
     const readRows = () => this.selectedAgentSessionRows(this.getSessionNavigationState());
-    const flatKeys = grouping === "none" ? new Set(readRows().map(({ key }) => key)) : undefined;
+    const groups = () => this.zonedVisibleSections(readRows());
+    if (!section && groups().listPage === "deferred") {
+      this.sessionProjection.resetMembership();
+      this.invalidate();
+      return;
+    }
+    const previousKeys = section ? undefined : new Set(readRows().map((row) => row.key));
+    const projection = this.sessionProjection;
+    if (section) {
+      // Freeze at the rendered count, not the nominal cap (e.g. five rows of fifteen).
+      projection.appendedSection = section.id;
+      const limits = new Map(this.sessionData.visibleSessionLimits);
+      for (const group of groups().sections) {
+        if (group.id.startsWith("catalog:")) {
+          continue;
+        }
+        const { key } = sidebarSessionPagination(grouping, group.id);
+        limits.set(
+          key,
+          group.visibleRowCount + (group.id === section.id ? SIDEBAR_SESSION_PAGE_SIZE : 0),
+        );
+      }
+      this.sessionData.visibleSessionLimits = limits;
+    }
     // Server pages include workers and scheduled/system sessions hidden by the
     // sidebar projection. One activation must get past a hidden-only page.
     for (;;) {
       const previous = this.sessionData.sessionsResult;
       const offset = previous?.nextOffset ?? previous?.sessions.length;
-      const known = flatKeys ?? new Set(previous?.sessions.map(({ key }) => key));
       await this.sessionData.loadMoreSidebarSessions();
       if (
-        this.sessionProjection.pages !== pages ||
         this.context.sessions !== sessions ||
         this.sidebarAgentsMode !== mode ||
         this.effectiveSessionsGrouping() !== grouping ||
         !sessions.isConnectionScopeCurrent(scope) ||
-        query() !== initialQuery
+        query() !== initialQuery ||
+        (section &&
+          (projection.appendedSection !== section.id ||
+            (section.renderHeader && this.collapsedSessionSections.has(section.id))))
       ) {
-        return undefined;
+        return;
       }
       const result = this.sessionData.sessionsResult;
-      const needsRow = flatKeys
-        ? !readRows().some(({ key }) => !known.has(key))
-        : pages.groups?.accept(result?.sessions ?? [], known, () =>
-            this.zonedVisibleSections(readRows()),
-          );
-      const stalled = (result?.nextOffset ?? result?.sessions.length) === offset;
-      if (result?.hasMore && !stalled && needsRow) {
-        continue;
-      }
-      if (flatKeys) {
+      if (
+        !result?.hasMore ||
+        (result.nextOffset ?? result.sessions.length) === offset ||
+        (section
+          ? groups().sections.some(
+              (group) => group.id === section.id && group.visibleRowCount > section.visibleRowCount,
+            )
+          : readRows().some((row) => !previousKeys?.has(row.key)))
+      ) {
+        if (section) {
+          return;
+        }
         break;
       }
-      if (!result?.hasMore) {
-        return "exhausted";
-      }
-      // Another list read can hold the cursor; only our own stalled read failed.
-      return stalled && !this.sessionData.sessionsLoading ? "failed" : undefined;
     }
     // Fresh rows must not land behind the section's local Show more cap.
-    for (const section of this.zonedVisibleSections(readRows()).sections) {
-      this.setVisibleSessionLimit(section.id, section.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
+    for (const group of groups().sections) {
+      this.setVisibleSessionLimit(group.id, group.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
     }
-    return undefined;
   }
 
   setCatalogProjectGrouping(next: CatalogProjectGrouping): void {
@@ -460,7 +466,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     const host = () => this;
     const navigationState = createMemo(() => host().getSessionNavigationState());
     const visibleSessions = createMemo(() => host().selectedAgentSessionRows(navigationState()));
-    const sections = createMemo(() => host().zonedVisibleSections(visibleSessions()).sections);
+    const groups = createMemo(() => host().zonedVisibleSections(visibleSessions()));
     const expandedAgentId = createMemo(() => host().expandedAgentId());
     const catalogs = createMemo(() => host().sidebarSessionCatalogs());
     const catalogRouteSessionKey = createMemo(() => {
@@ -494,9 +500,13 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
         <SidebarReady />
         <SessionList
           host={host()}
-          empty={visibleSessions().length === 0}
-          sections={sections()}
-          nativeSessionsHaveMore={host().sessionData.sessionsResult?.hasMore === true}
+          empty={
+            visibleSessions().length === 0 &&
+            (host().sessionsStatusFilter !== "active" ||
+              !host().sessionData.sessionsResult?.hasMore)
+          }
+          sections={groups().sections}
+          nativeSessionsHaveMore={Boolean(groups().listPage)}
           nativeSessionsLoading={host().sessionData.sessionsLoading}
           catalogRenderer={Catalog}
           catalogs={{
@@ -533,7 +543,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
                 host().navigationView === "sessions" &&
                 !host().contextualSidebar
               }
-              sections={sections()}
+              sections={groups().sections}
             />
           </SidebarViewBoundary>
         </Show>
