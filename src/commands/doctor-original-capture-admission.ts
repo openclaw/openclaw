@@ -12,7 +12,7 @@ import type { preserveDoctorOriginalState } from "./doctor-original-capture.js";
 export function createDoctorOriginalCaptureHook(
   params: Pick<
     Parameters<typeof preserveDoctorOriginalState>[0],
-    "root" | "writeAuthority" | "fullIntegrityCheck"
+    "root" | "writeAuthority" | "fullIntegrityCheck" | "recovery"
   > & {
     runtime: RuntimeEnv;
     rehearsalRoot?: string;
@@ -82,6 +82,7 @@ export function createDoctorOriginalCaptureHook(
             assertCurrent: () => scope.assertOwnerCurrent(),
             writeAuthority: params.writeAuthority,
             fullIntegrityCheck: params.fullIntegrityCheck,
+            recovery: params.recovery,
           }),
         ),
       params.json !== true,
