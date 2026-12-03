@@ -30,7 +30,7 @@ const chmodWarnedTargets = createDedupeCache({
 
 // Permission hardening is best-effort only on filesystems that cannot apply
 // it: the database stays usable without the chmod, and crashing at open would
-// take the gateway down on Azure Files/NFS/Docker volumes (#91919). Unexpected
+// take the gateway down on Azure Files/NFS/Docker volumes. Unexpected
 // chmod failures on owned paths still throw so credentials-adjacent hardening stays loud.
 function bestEffortChmodSync(target: string, mode: number): void {
   let result: ReturnType<typeof applyPrivateModeSync>;
@@ -67,8 +67,7 @@ const UPDATE_CAPTURE_ROOT_SUFFIX = ".update-captures";
 
 // Restoration binds every mutation to an open descriptor. Pathname chmod
 // re-resolves each component, so an alias introduced above or at the target
-// after admission would receive the change instead of the verified object
-// (clawsweeper review of #194307).
+// after admission would receive the change instead of the verified object.
 function bestEffortFchmodSync(fd: number, target: string, mode: number): void {
   let result: ReturnType<typeof applyPrivateModeToFdSync>;
   try {
@@ -110,7 +109,7 @@ function openStorePathSync(target: string, directory: boolean): number | undefin
     }
     // Admission needs to read the object, which a foreign owner or a mode
     // without owner-read refuses. Permission hardening stays best-effort and
-    // must not take the gateway down (#91919); the store's own owner still
+    // must not take the gateway down; the store's own owner still
     // decides whether this process may use it.
     if (hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM")) {
       if (!chmodWarnedTargets.check(target)) {
@@ -228,7 +227,7 @@ function restoreStoreDirectorySync(directory: string, files: readonly string[]):
  * of a volume on each mount, and Linux propagates the volume's setgid bit into
  * directories the gateway creates under it. The private-storage owners then
  * refuse to open state this installation already owns, and the Gateway cannot
- * start (#192959). `fsGroupChangePolicy: OnRootMismatch` only narrows when this
+ * start. `fsGroupChangePolicy: OnRootMismatch` only narrows when this
  * will happen; it does not restore permissions already broadened.
  *
  * This repairs an enumerated set of owned paths before those owners run, so
@@ -249,18 +248,22 @@ export function restorePrivateStateStoreModes(env: NodeJS.ProcessEnv): void {
   }
 }
 
+function resolveStatePermissionDirectory(pathname: string, env: NodeJS.ProcessEnv) {
+  const dir = path.dirname(pathname);
+  const defaultPath = resolveOpenClawStateSqlitePath(env);
+  const isDefaultStateDatabase = path.resolve(pathname) === path.resolve(defaultPath);
+  if (isDefaultStateDatabase && dir !== path.dirname(defaultPath)) {
+    throw new Error(`OpenClaw state database path resolved outside its state dir: ${pathname}`);
+  }
+  return { dir, isDefaultStateDatabase };
+}
+
 export function ensureOpenClawStatePermissions(
   pathname: string,
   env: NodeJS.ProcessEnv,
   options: { createDirectory?: boolean } = {},
 ): void {
-  const dir = path.dirname(pathname);
-  const defaultPath = resolveOpenClawStateSqlitePath(env);
-  const defaultDir = path.dirname(defaultPath);
-  const isDefaultStateDatabase = path.resolve(pathname) === path.resolve(defaultPath);
-  if (isDefaultStateDatabase && dir !== defaultDir) {
-    throw new Error(`OpenClaw state database path resolved outside its state dir: ${pathname}`);
-  }
+  const { dir, isDefaultStateDatabase } = resolveStatePermissionDirectory(pathname, env);
   const dirExisted = existsSync(dir);
   if (options.createDirectory) {
     mkdirSync(dir, { recursive: true, mode: OPENCLAW_STATE_DIR_MODE });
@@ -285,4 +288,29 @@ export function ensureOpenClawStatePermissions(
       }
     }
   }
+}
+
+/**
+ * Read-only: whether {@link ensureOpenClawStatePermissions} would chmod an existing
+ * database, sidecar or (default) state directory. A filesystem that ignores chmod
+ * keeps reporting drift, as the repair keeps attempting it.
+ */
+export function hasOpenClawStatePermissionDrift(pathname: string, env: NodeJS.ProcessEnv): boolean {
+  const { dir, isDefaultStateDatabase } = resolveStatePermissionDirectory(pathname, env);
+  const targets: Array<[string, number]> = resolveSqliteDatabaseFilePaths(pathname).map(
+    (candidate) => [candidate, OPENCLAW_STATE_FILE_MODE],
+  );
+  if (isDefaultStateDatabase) {
+    targets.push([dir, OPENCLAW_STATE_DIR_MODE]);
+  }
+  return targets.some(([target, mode]) => {
+    try {
+      return (statSync(target).mode & 0o7777) !== mode;
+    } catch (error) {
+      if (hasErrnoCode(error, "ENOENT")) {
+        return false;
+      }
+      throw error;
+    }
+  });
 }

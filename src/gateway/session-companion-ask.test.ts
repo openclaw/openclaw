@@ -16,6 +16,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { sessionCompanionHandlers } from "./session-companion-rpc.js";
 import { createSessionCompanion } from "./session-companion.js";
+import { sharingPolicyClient } from "./session-sharing.test-utils.js";
 
 const runEmbeddedAgent = vi.hoisted(() =>
   vi.fn<(params: RunEmbeddedAgentInternalParams) => Promise<ReturnType<typeof completion>>>(),
@@ -182,7 +183,6 @@ function operatorFor(cfg: OpenClawConfig, allow: string[], deny?: string[]) {
   return createTestOperatorAuthority({
     profileId: "companion-reader",
     scopes: ["operator.read"],
-    assertCurrent() {},
     modelPolicy: prepareOperatorModelPolicy({
       cfg,
       policy: { sourceAgent: "main", allow, ...(deny ? { deny } : {}) },
@@ -216,7 +216,7 @@ async function invokeAsk(
   const respond = vi.fn();
   await sessionCompanionHandlers["sessions.companion.ask"]!({
     params: { sessionKey: question.sessionKey, ...params },
-    client: { connId },
+    client: { ...sharingPolicyClient({ scopes: [] }), connId },
     context: {
       sessionCompanion: companion,
       getRuntimeConfig: () => cfg,
@@ -461,10 +461,17 @@ describe("session companion embedded invocation", () => {
     expect(resolveModelAsync).not.toHaveBeenCalled();
   });
 
-  it("answers through the primary model's CLI runtime when no provider API key exists", async () => {
+  it("uses the selected session's CLI primary only when direct provider auth is missing", async () => {
+    const entry = {
+      sessionId: "session-1",
+      updatedAt: 0,
+      providerOverride: "anthropic",
+      modelOverride: "claude-opus-4-6",
+      authProfileOverride: "other-viewer",
+    };
     const cfg = config({
       workspace: "/tmp/companion-test",
-      model: "anthropic/claude-opus-4-6",
+      model: "test/agent-primary",
       models: { "anthropic/claude-opus-4-6": { agentRuntime: { id: "claude-cli" } } },
     });
     const metadata = createPluginMetadataSnapshotFixture({
@@ -497,8 +504,15 @@ describe("session companion embedded invocation", () => {
           preparedBackend: {},
         }));
         await expectDirectAnswer(
-          companion.ask({ ...question, operatorAuthority }),
+          companion.ask({
+            ...question,
+            entry,
+            operatorAuthority,
+          }),
           "The session is fixing a bug.",
+        );
+        expect(resolveSelection).toHaveBeenCalledWith(
+          expect.objectContaining({ modelRef: "anthropic/claude-haiku-4-5" }),
         );
         expect(runEmbeddedAgent).not.toHaveBeenCalled();
         expect(appendMessage).not.toHaveBeenCalled();
@@ -522,7 +536,7 @@ describe("session companion embedded invocation", () => {
           modelId: "claude-haiku-4-5",
         });
         await expectDirectAnswer(
-          companion.ask({ ...question, ...imageRequest(question.question) }),
+          companion.ask({ ...question, entry, ...imageRequest(question.question) }),
         );
         expectRun({
           images: [expect.objectContaining({ type: "image" })],

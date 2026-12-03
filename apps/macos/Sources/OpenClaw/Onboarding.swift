@@ -36,9 +36,11 @@ final class OnboardingFinishState {
     var connectionCompletion: ConnectionCompletion?
 }
 
-/// Dashboard surface opened when onboarding finishes with working inference.
+/// Surface opened when onboarding finishes with working inference.
 enum OnboardingDashboardHandoff: Equatable {
-    /// Fresh activation: the custodian flow owns the remaining first-run steps.
+    /// Fresh primary activation: the default agent's conversation, ready for input.
+    case chat
+    /// Utility-only activation cannot run the agent; OpenClaw help adds a primary model.
     case custodianOnboarding
     /// Live-verified pre-existing setup: reopen the normal dashboard.
     case dashboard
@@ -669,7 +671,6 @@ struct OnboardingView: View {
     @State var cliInstalled = false
     @State var cliStatusKnown = false
     @State var onboardingVisible = false
-    @State var cliInstallLocation: String?
     @State var showRemoteChoices = false
     @State var remoteSetupSelected = false
     var savedBrowserGatewayName: String? {
@@ -708,7 +709,7 @@ struct OnboardingView: View {
     static let minimumWindowHeight: CGFloat = 520
 
     let pageWidth: CGFloat = Self.windowWidth
-    let connectionPageIndex = 1
+    let welcomePageIndex = 0
     let cliPageIndex = 2
     let aiPageIndex = 3
     let findPageIndex = 4
@@ -727,18 +728,20 @@ struct OnboardingView: View {
         joinedClaw: Bool = false,
         openClawIDEnabled: Bool = MacOpenClawIDFeature.isEnabled) -> [Int]
     {
+        // The welcome page asks where to run. A verified AI connection finishes
+        // onboarding, so only flows without that handoff end on the ready page.
         // The OpenClaw ID claw owns its AI setup, which needs operator.admin a member key does
         // not hold; there is no Gateway to find either.
-        if mode == .remote, joinedClaw { return [0, 1, 9] }
+        if mode == .remote, joinedClaw { return [0, 9] }
         return switch mode {
         case .local:
-            (requiresCLIInstall ? [0, 1, 2, 3] : [0, 1, 3]) + (openClawIDEnabled ? [5, 9] : [9])
+            (requiresCLIInstall ? [0, 2, 3] : [0, 3]) + (openClawIDEnabled ? [5] : [])
         case .remote:
-            [0, 1, 4, 3, 9]
+            [0, 4, 3]
         case .unconfigured:
             // "Set up later" has no gateway to hand off to; keep the native
             // ready page so the flow still ends with a visible outcome.
-            [0, 1, 9]
+            [0, 9]
         }
     }
 
@@ -755,7 +758,7 @@ struct OnboardingView: View {
     }
 
     var pageOrder: [Int] {
-        if self.finishState.connectionCompletion != nil { return [0, 1, 4, 9] }
+        if self.finishState.connectionCompletion != nil { return [0, 4, 9] }
         return Self.pageOrder(
             for: self.selectedConnectionMode,
             requiresCLIInstall: self.requiresLocalCLI && !self.cliInstalled,
@@ -802,8 +805,13 @@ struct OnboardingView: View {
     }
 
     var buttonTitle: String {
+        if self.activePageIndex == self.welcomePageIndex, self.selectedConnectionMode == .local {
+            return "Use this Mac"
+        }
         if self.activePageIndex == self.reachabilityPageIndex { return "Not now" }
-        return self.currentPage == self.pageCount - 1 ? "Finish" : "Next"
+        // A passing AI test finishes onboarding itself, so AI setup never offers "Finish".
+        let finishes = self.currentPage == self.pageCount - 1 && self.activePageIndex != self.aiPageIndex
+        return finishes ? "Finish" : "Next"
     }
 
     var isCLIBlocking: Bool {
@@ -812,7 +820,7 @@ struct OnboardingView: View {
 
     /// Onboarding must not finish without working inference: the AI page
     /// blocks Next until a candidate passed its live test (config is authored
-    /// server-side on that success). "Configure later" on the connection page
+    /// server-side on that success). "Set up later" on the welcome page
     /// remains the explicit skip path.
     var isAISetupBlocking: Bool {
         Self.shouldBlockAISetup(
@@ -907,8 +915,10 @@ struct OnboardingView: View {
                 self.subtitle = "Port \(port) already in use\(process). Choose a different Gateway port\(profile)."
                 return
             }
-            let base = looksLikeGateway ? "Existing gateway detected" : "Port \(port) already in use"
-            self.subtitle = "\(base)\(process). Will attach."
+            // Name the outcome for an OpenClaw listener, not its process name or PID.
+            self.subtitle = looksLikeGateway
+                ? "OpenClaw is already running here. Setup will use it."
+                : "Port \(port) already in use\(process). Will attach."
         }
     }
 
@@ -917,9 +927,9 @@ struct OnboardingView: View {
         initialError: String? = nil,
         state: AppState = AppStateStore.shared,
         openClawIDService: any OnboardingOpenClawIDService = OnboardingOpenClawIDSignInService(),
+        // Nearby lists other computers; "On this Mac" already covers this Mac's own Gateway.
         discoveryModel: GatewayDiscoveryModel = GatewayDiscoveryModel(
-            localDisplayName: InstanceIdentity.displayName,
-            filterLocalGateways: false),
+            localDisplayName: InstanceIdentity.displayName),
         aiSetupGateway: GatewayConnection = .shared,
         systemAgentDefaults: UserDefaults = AppDefaults.standard,
         aiSetupRouteIdentityProvider: (@MainActor () -> String?)? = nil,
@@ -927,6 +937,7 @@ struct OnboardingView: View {
         gatewaySelectionPersister: (@MainActor () -> Bool)? = nil,
         dashboardHandoffOpener: @escaping @MainActor (OnboardingDashboardHandoff) -> Void = {
             switch $0 {
+            case .chat: AppNavigationActions.openChat(focusComposer: true)
             case .custodianOnboarding: AppNavigationActions.openDashboardOnboarding()
             case .dashboard: AppNavigationActions.openDashboard()
             }

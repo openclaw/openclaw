@@ -1,4 +1,4 @@
-/** Doctor repair for Telegram General-topic conversation identities written before #113063. */
+/** Doctor repair for Telegram General-topic rows that stored `:topic:1` in the peer ID and delivery target. */
 import {
   readExactSessionEntryRow,
   writeSessionEntry,
@@ -85,6 +85,16 @@ function resolveRepairScopes(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
     });
     return { scope, storePath: target.storePath };
   });
+}
+
+/** The existing agent databases the detection reads. */
+export function listTelegramGeneralTopicConversationDatabasePaths(
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  return resolveRepairScopes(cfg, env).map(
+    ({ scope, storePath }) => toDatabaseOptions(scope).path ?? storePath,
+  );
 }
 
 /** Finds stale General-topic rows without creating or migrating agent databases. */

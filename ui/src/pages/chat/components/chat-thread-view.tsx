@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { Loading, Show, lazy, createMemo, createSignal, onSettled, useContext } from "solid-js";
 import { routeIdFromPath } from "../../../app-route-paths.ts";
 import { handleMarkdownCodeBlockClick } from "../../../components/markdown-code-blocks.ts";
@@ -62,6 +63,7 @@ import { resolveTranscriptAvatarPlacement } from "./chat-transcript-identity.ts"
 import { projectChatTranscript } from "./chat-transcript-projection.ts";
 import type { TranscriptHeader } from "./chat-transcript-session.ts";
 import { resolveAssistantDisplayAvatar } from "./chat-welcome.ts";
+import { WIDGET_COMMENT_INTENT, type WidgetCommentIntent } from "./widget-comment-intent.ts";
 import "../../../styles/chat/selection-annotations.css";
 
 registerEnglishCatalog(registerChatSessionEnglish);
@@ -126,6 +128,7 @@ type ChatThreadInput = {
   transcript: ChatTranscript;
   bindViewport?: (element: HTMLDivElement) => () => void;
   historySupplement?: TranscriptHeader;
+  children?: JSX.Element;
 };
 
 export function ChatThread(input: ChatThreadInput) {
@@ -243,19 +246,24 @@ function ChatThreadContent(
   onSettled(() => {
     const element = root();
     const unregister = element && registerTranscriptElement(paneId(), element);
-    const searchState = getTranscriptState(paneId()).search;
-    let query = searchState.snapshot.query.trim();
-    const stopSearch = searchState.subscribe(() => {
-      const nextQuery = searchState.snapshot.query.trim();
-      if (nextQuery && nextQuery !== query) {
-        // A live reply remains below the matches; end-follow must not hide them.
-        input.transcript.scrollToOffset(0);
-      }
-      query = nextQuery;
-    });
+    const stopWidgetComments =
+      element &&
+      listen(element, WIDGET_COMMENT_INTENT, (event) => {
+        if (!(event instanceof CustomEvent) || !input.presented || !input.props.onAddToChat) {
+          return;
+        }
+        const widget: WidgetCommentIntent = event.detail;
+        event.stopPropagation();
+        event.preventDefault();
+        input.props.onAddToChat(
+          { text: widget.text, start: 0, end: widget.text.length },
+          widget.anchor,
+          widget,
+        );
+      });
     return () => {
-      stopSearch();
       unregister?.();
+      stopWidgetComments?.();
     };
   });
   const search = createMemo(() =>
@@ -333,7 +341,7 @@ function ChatThreadContent(
   const showLoadingSkeleton = createMemo(() => current().projection.showLoadingSkeleton);
   const isLoading = createMemo(() => current().projection.isLoading);
   const isEmpty = createMemo(() => current().projection.isEmpty);
-  const searchOpen = createMemo(() => current().projection.searchOpen);
+  const noSearchMatches = createMemo(() => current().projection.noSearchMatches());
   const routeLoading = createMemo(() => input.props.routeLoadingSkeleton && showLoadingSkeleton());
   const commentPins = () =>
     input.props.commentAttachments?.some((attachment) => attachment.selectionAnnotation);
@@ -360,10 +368,6 @@ function ChatThreadContent(
       : input.historySupplement?.height;
     return height === undefined ? null : { content: headerContent, height };
   };
-  const historySentinel = (
-    <div class="chat-history-sentinel" ref={[elementRef(input.props.onHistorySentinelRef)]} />
-  );
-  const sentinel = () => (input.props.historyPagination ? historySentinel : undefined);
   const contents = createMemo(() => {
     if (!renderReady()) {
       return (
@@ -384,7 +388,6 @@ function ChatThreadContent(
     if (isLoading() || isEmpty()) {
       return (
         <div class="chat-thread-inner">
-          {sentinel()}
           {isEmpty() && !showLoadingSkeleton() ? historyHeader()?.content : undefined}
           {showLoadingSkeleton() ? (
             mobile() ? (
@@ -395,16 +398,13 @@ function ChatThreadContent(
               <PanelLoadingSkeleton variant="chat" label={t("chat.thread.loading")} />
             )
           ) : undefined}
-          {isEmpty() && !showLoadingSkeleton() && !searchOpen() ? (
+          {isEmpty() && !showLoadingSkeleton() && !noSearchMatches() ? (
             <div class="agent-chat__empty">{t("chat.thread.noMessages")}</div>
-          ) : undefined}
-          {isEmpty() && searchOpen() ? (
-            <div class="agent-chat__empty">{t("chat.thread.noMatches")}</div>
           ) : undefined}
         </div>
       );
     }
-    return current().projection.renderRows(sentinel(), historyHeader());
+    return current().projection.renderRows(historyHeader());
   });
   const announcement = createMemo(() => {
     // The row owner records the accepted announcement while rendering its rows.
@@ -579,7 +579,13 @@ function ChatThreadContent(
           }}
         />
         <div class="chat-thread-content">
+          <Show when={noSearchMatches()}>
+            <div class="chat-thread-inner agent-chat__empty" role="status">
+              {t("chat.thread.noMatches")}
+            </div>
+          </Show>
           {contents()}
+          {input.children}
           <Show when={input.props.applicationContext}>
             {(context) => (
               <TemplateCreatorReview context={context()} sessionKey={input.props.sessionKey} />

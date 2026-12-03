@@ -167,9 +167,9 @@ enabled plugins require fresh consent when the new artifact declares additional
 capabilities; unchanged or narrower
 surfaces can refresh an existing valid acceptance. Updating a disabled
 plugin preserves disablement and defers any required consent until enablement.
-Reinstalling through `plugins install` also preserves an authored `enabled: false`,
-but requires consent before committing the install when no valid acceptance can
-be reused. Run `openclaw plugins enable <plugin-id>` to activate it afterward.
+Installing again after uninstall enables the removed plugin by default. Installing over an
+existing disabled plugin keeps it disabled; use `openclaw plugins enable <plugin-id>` to
+turn it back on. Both installs require consent when no valid acceptance can be reused.
 
 Already-enabled third-party legacy installations remain usable without an initial review;
 disabling and re-enabling them requires consent. Setup rechecks consent when
@@ -455,6 +455,11 @@ the preview names the package owner and all siblings that will be removed. The
 managed install directory is removed once unless you pass `--keep-files`. With a
 running Gateway, ordinary uninstall waits for the package's runtime owners to
 stop before removing files and returns after the new inventory is applied.
+
+When a provider plugin serves your selected default model, the Control UI warns
+before uninstalling it. Choose **Choose another model** to keep the plugin installed
+and open **Models**, or confirm **Remove** to uninstall it without changing your
+saved model selection. No replacement provider is chosen automatically.
 
 Template Add installs plugins as shared dependencies. Deleting an agent created by
 Add does not uninstall its plugins. Before uninstalling a plugin, check which

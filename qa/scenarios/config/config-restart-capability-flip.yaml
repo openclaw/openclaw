@@ -231,8 +231,7 @@ flow:
                   expr: "Boolean(mediaPath) || (!env.mock && /media failed|image generation failed/.test(imageReplyLower))"
                   message:
                     expr: "`expected restored ${config.deniedTool} to either produce media or, in live mode only, surface a provider-side image failure; got ${imageReplyText}`"
-              # Tool-call assertion (criterion 2 of the parity completion
-              # gate in #64227): the restored `image_generate` capability
+              # Tool-call assertion (parity completion criterion 2): the restored `image_generate` capability
               # must have actually fired as a real tool call. Without this
               # assertion, a prose reply that just mentions a MEDIA path
               # could satisfy the scenario, so strengthen it by requiring

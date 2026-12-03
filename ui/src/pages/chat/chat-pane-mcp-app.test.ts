@@ -6,14 +6,14 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createChatSubmissions } from "../../app/chat-submissions.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { MCP_APP_OPEN_EVENT, type McpAppOpenDetail } from "../../components/mcp-app-launch.ts";
-import { MCP_APP_RESOURCE_MENTION_EVENT } from "../../components/mcp-app-resource-mention.ts";
 import {
   MCP_APP_CONTEXT_EVENT,
   MCP_APP_FILE_OPEN_EVENT,
   MCP_APP_MESSAGE_EVENT,
   WIDGET_PROMPT_EVENT,
   type McpAppMessageEventDetail,
-} from "../../components/mcp-app-security.ts";
+} from "../../components/mcp-app-pane-events.ts";
+import { MCP_APP_RESOURCE_MENTION_EVENT } from "../../components/mcp-app-resource-mention.ts";
 import { requestMcpAppDisplayMode } from "../../components/mcp-app-sidebar.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { readMcpAppContexts } from "../../lib/mcp-app-context.ts";
@@ -22,6 +22,7 @@ import {
   createTestSessionCapability,
   sessionsResult,
 } from "../../lib/sessions/session-capability.test-support.ts";
+import * as toast from "../../lib/toast.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { StartedSessionNavigation } from "../new-session/started-session-navigation.ts";
@@ -233,7 +234,7 @@ describe("MCP app pane actions", () => {
     let attachments: readonly ChatAttachment[] = [];
     f.state.handleSendChat = vi.fn((_text, options) => {
       attachments = options?.attachmentsOverride ?? [];
-      options?.onOutboxAdmitted?.();
+      options?.onOutboxAdmitted?.({ sessionKey: f.state.sessionKey, runId: "submitted" });
       return pending.promise;
     });
     expect(f.claim(MCP_APP_MESSAGE_EVENT, sent.detail)).toBe(true);
@@ -246,6 +247,22 @@ describe("MCP app pane actions", () => {
     expect(await sent.receipt.promise).toBe(true);
     expect(getChatAttachmentDataUrl(attachments[0]!)).not.toBeNull();
     releaseChatAttachmentPayloads(attachments);
+  });
+
+  it("rejects an app’s empty binary attachment without asking the reader to choose a file", async () => {
+    const f = fixture();
+    const notice = vi.spyOn(toast, "showToast").mockReturnValue(false);
+    const sent = message(f.state.sessionKey);
+    sent.detail.content = [
+      { type: "text", text: "Review this part" },
+      { type: "resource", resource: { uri: "cad://parts/bolt.stl", blob: "" } },
+    ];
+    f.dispatch(MCP_APP_MESSAGE_EVENT, sent.detail);
+    expect(await sent.receipt.promise).toBe(false);
+    expect(f.state.handleSendChat).not.toHaveBeenCalled();
+    expect(notice).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: "OpenClaw can’t attach empty files." }),
+    );
   });
 
   it("releases attachment payloads and reports rejection when no outbox takes custody", async () => {

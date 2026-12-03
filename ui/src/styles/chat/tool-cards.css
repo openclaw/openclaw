@@ -565,8 +565,6 @@
   overflow: auto;
   max-height: min(520px, 60vh);
   border: 1px solid color-mix(in srgb, var(--text) 22%, transparent);
-  border-radius: calc(14px * var(--openclaw-corner-radius-scale));
-  corner-shape: superellipse(1.5);
   background: transparent;
 }
 
@@ -852,8 +850,7 @@
 /* Keep outside actions reachable and avoid restoring stale row geometry when
    the active widget's top-layer menu closes. */
 .chat-virtual-row:has(
-  .chat-tool-card__preview:hover,
-  .chat-tool-card__preview:focus-within,
+  .chat-tool-card__preview:is(:hover, :focus-within, [data-widget-inspecting]),
   .chat-tool-card__preview[data-widget-actions-above],
   .chat-tool-card__widget-actions [aria-expanded="true"]
 ) {
@@ -884,7 +881,7 @@
   transition: opacity 120ms ease-out;
 }
 
-.chat-tool-card__preview:is(:hover, :focus-within) [data-widget-actions],
+.chat-tool-card__preview:is(:hover, :focus-within, [data-widget-inspecting]) [data-widget-actions],
 [data-widget-actions]:has(.chat-tool-card__widget-actions [aria-expanded="true"]) {
   opacity: 1;
   pointer-events: auto;
@@ -1002,12 +999,55 @@
   color: var(--warn);
 }
 
+.chat-thread {
+  --chat-activity-row-gap: 4px;
+}
+
+/* An adjacent standalone activity is not part of this run. Keep its neighbor's
+   identity available, without reserving a second row between operations. */
+.chat-virtual-row--compact-activity > .chat-group.assistant {
+  --chat-opening-activity-inset: 0px;
+  grid-template: auto / [avatar] var(--chat-avatar-column) [message] minmax(0, 1fr) fit-content(30%);
+}
+
+.chat-virtual-row--compact-activity > .chat-group.assistant > .chat-avatar,
+.chat-virtual-row--compact-activity > .chat-group.assistant > .chat-avatar-slot {
+  width: 21px;
+  height: 21px;
+  margin-block-end: 0;
+  grid-row: 1;
+  justify-self: center;
+}
+
+.chat-virtual-row--compact-activity > .chat-group.assistant > .chat-group-footer {
+  grid-area: 1 / 3;
+  align-self: center;
+  width: auto;
+  min-height: 0;
+  margin-block-start: 0;
+
+  /* This identity sits beside the activity, not in a separate 24px footer row. */
+  > .chat-group-footer__meta {
+    min-height: 0;
+  }
+}
+
+.chat-group.chat-group--frame-fragment {
+  margin-block-end: calc(var(--chat-run-block-gap) - 2px);
+}
+
+.chat-virtual-row--compact-activity > .chat-group {
+  margin-block-end: var(--chat-activity-row-gap);
+}
+
 /* Expanded operations stay compact inside their own rail. The transcript owns
    list scrolling; individual output blocks retain their existing bounds. */
 .chat-activity-group__body {
+  --chat-run-block-gap: var(--space-2);
+  --chat-prose-inset: initial;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--chat-activity-row-gap, 4px);
   margin: 0;
 }
 
@@ -1024,26 +1064,38 @@
 
 .chat-tool-msg-collapse--lifecycle {
   gap: 4px;
+}
 
-  /* Keep each linked name together when it fits, without clipping the next
-     agent or the remaining count when the conversation narrows. */
-  > .chat-tool-row .chat-tool-row__title {
-    overflow-wrap: anywhere;
-    text-wrap: pretty;
+/* Names share one line and truncate together; the localized separators and
+   remaining count stay whole. */
+.chat-tool-msg-collapse--lifecycle > .chat-tool-row .chat-tool-row__subagent-name,
+.chat-tool-msg-collapse--completion > .chat-tool-row .chat-tool-row__subagent-name {
+  display: flex;
+  align-items: baseline;
+  white-space: pre;
 
-    .chat-tool-row__subagent-link {
-      /* Leave room for the list separator after an unusually long name. */
-      max-width: calc(100% - 1ch);
-      vertical-align: bottom;
-      white-space: normal;
-      text-align: start;
-      outline-offset: -2px;
-    }
+  > :is(button, span) {
+    flex: 1 1 0;
+    max-width: max-content;
+    text-align: start;
+    outline-offset: -2px;
+  }
+}
+
+/* The wait time stays whole beside the names; narrow transcripts give its room
+   to the names instead of clipping it. */
+.chat-tool-msg-collapse--completion .chat-tool-row__detail {
+  flex: none;
+}
+
+@container chat-transcript (max-width: 560px) {
+  .chat-tool-msg-collapse--completion .chat-tool-row__detail {
+    display: none;
   }
 }
 
 /* Transparent card hosts participate in sibling selection; put the gap on
-   the visible card. Milestones stay separate from the compact tool blocks. */
+   the visible card. */
 .chat-group-messages,
 .chat-agent-run-body {
   > :is(
@@ -1058,20 +1110,6 @@
     + openclaw-chat-tool-card > .chat-tool-msg-collapse {
       margin-block-start: calc(var(--chat-run-block-gap) - var(--chat-message-gap));
     }
-  }
-
-  > :is(.chat-activity-group, .chat-bubble--tool-shell, openclaw-chat-tool-card)
-    + .chat-tool-msg-collapse--lifecycle,
-  > :is(.chat-activity-group, .chat-bubble--tool-shell, openclaw-chat-tool-card)
-    + .chat-tool-msg-collapse--completion,
-  > :is(.chat-tool-msg-collapse--lifecycle, .chat-tool-msg-collapse--completion)
-    + .chat-activity-group,
-  > :is(.chat-tool-msg-collapse--lifecycle, .chat-tool-msg-collapse--completion)
-    + .chat-bubble--tool-shell,
-  > :is(.chat-tool-msg-collapse--lifecycle, .chat-tool-msg-collapse--completion)
-    + openclaw-chat-tool-card
-    > .chat-tool-msg-collapse {
-    margin-block-start: calc(2 * var(--chat-run-block-gap) - var(--chat-message-gap));
   }
 }
 
@@ -1229,13 +1267,18 @@
 
 openclaw-chat-tool-output {
   display: block;
+  flex: 1 1 0;
   min-width: 0;
   min-height: 0;
   overflow: auto;
 }
 
 .chat-tool-output {
-  padding: 12px;
+  padding-bottom: 12px;
+}
+
+.chat-tool-output > :not(.sidebar-header) {
+  margin-inline: 16px;
 }
 
 .chat-tool-output__actions,

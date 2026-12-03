@@ -210,7 +210,7 @@ export function createDispatchReplyOperationCoordinator(
   ): Promise<DispatchReplyOperationAcquisition> => {
     const input = readReplySourceInput(params.replyOptions);
     const assertRequestCurrent = () => {
-      input?.sourceAdapter?.authority?.assertCurrent();
+      input?.sourceAdapter?.authority?.assertCurrent?.();
       params.replyOptions?.internalEventExecution?.assertCurrent?.();
     };
     const commandTurn = resolveCommandTurnContext(params.ctx);
@@ -537,7 +537,7 @@ export function createDispatchReplyOperationCoordinator(
       return { status: "busy" };
     }
     // Mark both initial and replacement admissions before a sibling can mistake
-    // this recovery for the terminal predecessor it observed (#86827).
+    // this recovery for the terminal predecessor it observed.
     if (
       replyTurnKind === "visible" &&
       isRecoverableTerminalSessionStatus(params.operationSessionStoreEntry.entry?.status) &&

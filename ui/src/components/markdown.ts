@@ -1,5 +1,6 @@
 import { pruneMapToMaxSize } from "../../../src/infra/map-size.ts";
 import { stripUnsupportedCitationControlMarkers } from "../../../src/shared/text/citation-control-markers.js";
+import { ensureCustomElementDefined } from "../app/lazy-custom-element.ts";
 import { i18n, t } from "../i18n/index.ts";
 import { truncateText } from "../lib/format.ts";
 import { markdownContentHtml, type MarkdownContent } from "../lib/markdown-content.ts";
@@ -131,6 +132,17 @@ function decorateMarkdownAnchor(node: Element): void {
     if (url.origin === window.location.origin && isControlUiRoutePath(url.pathname)) {
       node.removeAttribute("rel");
       node.removeAttribute("target");
+      node.setAttribute("data-app-route", "");
+      if (node.dataset.templatePackage) {
+        // The same decoration runs for settled HTML and the streaming DOM renderer.
+        const art = node.ownerDocument.createElement("openclaw-template-artwork");
+        art.dataset.templatePackage = node.dataset.templatePackage;
+        node.prepend(art);
+        void ensureCustomElementDefined(
+          art.localName,
+          () => import("./template-reference-artwork.tsx"),
+        ).catch(() => undefined);
+      }
       return;
     }
   } catch {
@@ -200,7 +212,7 @@ export function renderSanitizedMarkdown(
       rendered = markdownParser.render(input, renderOptions);
     }
   } catch (err) {
-    // Fall back to escaped plain text when md.render() throws (#36213).
+    // Fall back to escaped plain text when md.render() throws.
     console.warn("[markdown] md.render failed, falling back to plain text:", err);
     rendered = toPlainTextElement(input, renderOptions);
   }
@@ -373,7 +385,7 @@ function prepareSanitizedMarkdown(
 }
 
 export function markdownRenderKey(options: MarkdownRenderEnv): string {
-  return `${i18n.getLocale()}\0${options.assistantTranscriptRoleHeaders}\0${options.codeBlockChrome}\0${options.codeBlockInteraction}\0${options.fileLinks}\0${options.documentFileLinks}\0${options.interactiveImages}\0${options.linkFavicons}\0${options.progressBars}\0${options.relativeLinks}\0${options.mode}\0${options.remoteImages}\0${options.sessionLinks}\0${options.tableInteractions}\0${JSON.stringify(options.humanMentionTokens ?? [])}`;
+  return `${i18n.getLocale()}\0${options.assistantTranscriptRoleHeaders}\0${options.codeBlockChrome}\0${options.codeBlockInteraction}\0${options.fileLinks}\0${options.documentFileLinks}\0${options.interactiveImages}\0${options.linkFavicons}\0${options.progressBars}\0${options.relativeLinks}\0${options.mode}\0${options.remoteImages}\0${options.sessionLinks}\0${options.tableInteractions}\0${JSON.stringify(options.humanMentionTokens ?? [])}\0${JSON.stringify(options.skillReferences)}`;
 }
 
 function toPlainTextElement(value: string, options: MarkdownRenderEnv): HTMLDivElement {

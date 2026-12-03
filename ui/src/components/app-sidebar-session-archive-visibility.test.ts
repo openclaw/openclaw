@@ -5,25 +5,29 @@ import {
   sessionsResult,
 } from "../lib/sessions/session-capability.test-support.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
-import { projectSidebarArchiveVisibility } from "./app-sidebar-session-archive-visibility.ts";
+import { projectSidebarAgentVisibility } from "./app-sidebar-session-archive-visibility.ts";
 import type { SidebarSessionStatusFilter } from "./app-sidebar-session-types.ts";
+import { createSessionDataHost } from "./session-data-controller.test-support.ts";
+import { SessionDataOwner } from "./session-data.ts";
 
 function project(rows: GatewaySessionRow[], statusFilter: SidebarSessionStatusFilter, now = 100) {
-  return projectSidebarArchiveVisibility({
-    sessionData: {
-      childSessionRowsByParent: {},
-      loadedChildSessionKeys: new Set(),
-      loadingChildSessionKeys: new Set(),
-      childSessionErrorsByParent: new Map(),
+  return projectSidebarAgentVisibility(
+    {
+      sessionData: new SessionDataOwner(createSessionDataHost(), () => undefined),
+      sessionDataContext: {
+        sessions: {
+          deletionState: () => undefined,
+          archiveVisibility: (key) =>
+            rows.find((row) => row.key === key)?.archived ? "archived" : undefined,
+        },
+      },
+      sessionsStatusFilter: statusFilter,
+      sessionsShowSystem: false,
+      gatewayTimeForSavedPin: () => now,
     },
-    sourceRows: rows,
-    selectedAgentId: "main",
-    statusFilter,
-    now,
-    deletionState: () => undefined,
-    archiveVisibility: (key) =>
-      rows.find((row) => row.key === key)?.archived ? "archived" : undefined,
-  });
+    "main",
+    rows,
+  );
 }
 
 afterEach(() => vi.useRealTimers());
@@ -104,21 +108,22 @@ describe("sidebar child link visibility", () => {
     error?: boolean;
     showSystem?: boolean;
   }) {
-    const { isChildSessionVisible } = projectSidebarArchiveVisibility({
-      sessionData: {
-        childSessionRowsByParent: params.loaded ? { [parentKey]: [listed] } : {},
-        loadedChildSessionKeys: new Set(params.loaded ? [parentKey] : []),
-        loadingChildSessionKeys: new Set(params.loading ? [parentKey] : []),
-        childSessionErrorsByParent: new Map(params.error ? [[parentKey, "failed"]] : []),
+    const sessionData = new SessionDataOwner(createSessionDataHost(), () => undefined);
+    sessionData.childSessionRowsByParent = params.loaded ? { [parentKey]: [listed] } : {};
+    sessionData.loadedChildSessionKeys = new Set(params.loaded ? [parentKey] : []);
+    sessionData.loadingChildSessionKeys = new Set(params.loading ? [parentKey] : []);
+    sessionData.childSessionErrorsByParent = new Map(params.error ? [[parentKey, "failed"]] : []);
+    const { isChildSessionVisible } = projectSidebarAgentVisibility(
+      {
+        sessionData,
+        sessionDataContext: undefined,
+        sessionsStatusFilter: "active",
+        sessionsShowSystem: params.showSystem ?? false,
+        gatewayTimeForSavedPin: () => 100,
       },
-      sourceRows: [],
-      selectedAgentId: "main",
-      statusFilter: "active",
-      showSystem: params.showSystem,
-      now: 100,
-      deletionState: () => undefined,
-      archiveVisibility: () => undefined,
-    });
+      "main",
+      [],
+    );
     return (key: string) => isChildSessionVisible(parentKey, key);
   }
 

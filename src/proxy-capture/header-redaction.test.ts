@@ -3,7 +3,7 @@ import { Headers as UndiciHeaders } from "undici";
 import { afterEach, describe, expect, it } from "vitest";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
-import { redactedCaptureHeaders } from "./header-redaction.js";
+import { prepareCaptureRequestHeaders, redactedCaptureHeaders } from "./header-redaction.js";
 
 afterEach(() => {
   resetSecretRedactionRegistryForTest();
@@ -34,7 +34,7 @@ describe("redactedCaptureHeaders", () => {
   });
 
   it("redacts caller-declared sensitive header names regardless of case", () => {
-    const redacted = redactedCaptureHeaders(
+    const { headers: redacted } = prepareCaptureRequestHeaders(
       {
         "X-Routing-Target": "staging-private-route",
         Accept: "text/plain",

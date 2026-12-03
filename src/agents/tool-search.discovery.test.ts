@@ -99,7 +99,7 @@ describe("Tool Search schema discovery", () => {
       (await run(TOOL_DESCRIBE_RAW_TOOL_NAME, { id: "world__hostile_lookup" })).details,
     ).toMatchObject({ parameters: { properties: { huge: { enum: values } } } });
 
-    // Integer arguments reach the MCP executor as JSON numbers (#166133).
+    // Integer arguments reach the MCP executor as JSON numbers.
     await run(TOOL_CALL_RAW_TOOL_NAME, {
       id: "world__read_channel",
       args: { channel: "#north", filter: { from: "ana" }, limit: 5 },

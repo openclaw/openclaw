@@ -14,6 +14,7 @@ import {
 import { DEFAULT_TRACE_DIR } from "../paths.js";
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
 import { getPwAiModule } from "../pw-ai-module.js";
+import { noteBrowserPageAccess } from "../request-scope.js";
 import { mintBrowserScreencastToken } from "../screencast/tokens.js";
 import type { BrowserRouteContext, ProfileContext } from "../server-context.js";
 import { getProfileLifecycle, isProfileOperationCurrent } from "../server-context.lifecycle.js";
@@ -69,6 +70,7 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
       res,
       ctx,
       targetId: normalizeOptionalString(body.targetId),
+      preserveWarmup: true,
       enforceCurrentUrlAllowed: true,
       run: async ({ profileCtx, tab, cdpUrl, signal, resolveTabUrl }) => {
         if (getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp) {
@@ -118,6 +120,8 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
         try {
           const { token, expiresAtMs } = mintBrowserScreencastToken({
             profileName,
+            observePasskeys:
+              runtime.running?.headless === false && profileCtx.profile.engine === "chromium",
             targetId: tab.targetId,
             cdpUrl,
             ssrfPolicy: state.resolved.ssrfPolicy,
@@ -198,8 +202,11 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
     (input) => {
       const selector = normalizeOptionalString(input.selector);
       const maxChars = readRoutePositiveInteger(input.maxChars, "maxChars");
-      return (pw, target, signal) =>
-        pw.getPageTextViaPlaywright({ ...target, signal, selector, maxChars });
+      return async (pw, target, signal) => {
+        const result = await pw.getPageTextViaPlaywright({ ...target, signal, selector, maxChars });
+        noteBrowserPageAccess("read");
+        return result;
+      };
     },
     EXISTING_SESSION_LIMITS.text,
   );

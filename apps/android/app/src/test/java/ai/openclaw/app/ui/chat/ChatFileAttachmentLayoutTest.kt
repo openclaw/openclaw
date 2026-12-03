@@ -1,12 +1,14 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.GatewayWireRequest
+import ai.openclaw.app.GatewayWireTestServer
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.bindNodeRuntimeTestFixture
 import ai.openclaw.app.closeNodeRuntimeTestFixture
-import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import ai.openclaw.app.ui.design.ClawTheme
 import android.app.Activity
@@ -40,6 +42,7 @@ import androidx.compose.ui.test.performClick
 import androidx.core.content.FileProvider
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -48,13 +51,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import okhttp3.mockwebserver.Dispatcher
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
-import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -72,7 +68,6 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowContentResolver
 import java.io.File
-import java.net.InetAddress
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
@@ -324,27 +319,13 @@ class ChatFileAttachmentLayoutTest {
 }
 
 private class FileAttachmentGateway : AutoCloseable {
-  private val server = MockWebServer()
   private val heldDownload = AtomicReference<(() -> Unit)?>(null)
   val holdNext = AtomicBoolean(false)
   val failNext = AtomicBoolean(false)
   val downloads = CopyOnWriteArrayList<JsonObject>()
   val pdfBytes = syntheticPdf()
-  val endpoint: GatewayEndpoint
-
-  init {
-    server.dispatcher =
-      object : Dispatcher() {
-        override fun dispatch(request: RecordedRequest): MockResponse =
-          if (request.getHeader("Upgrade").equals("websocket", ignoreCase = true)) {
-            MockResponse().withWebSocketUpgrade(listener())
-          } else {
-            MockResponse().setResponseCode(404)
-          }
-      }
-    server.start(InetAddress.getByName("127.0.0.1"), 0)
-    endpoint = GatewayEndpoint.manual("127.0.0.1", server.port)
-  }
+  private val server = GatewayWireTestServer(prepareResponse = ::response)
+  val endpoint get() = server.endpoint
 
   fun hasHeldDownload(): Boolean = heldDownload.get() != null
 
@@ -352,131 +333,103 @@ private class FileAttachmentGateway : AutoCloseable {
 
   fun downloadIds(): List<String> = downloads.map { it.getValue("artifactId").jsonPrimitive.content }
 
-  private fun listener() =
-    object : WebSocketListener() {
-      override fun onOpen(
-        webSocket: WebSocket,
-        response: Response,
-      ) {
-        webSocket.send("""{"type":"event","event":"connect.challenge","payload":{"nonce":"file-proof","ts":1700000000123}}""")
-      }
+  private fun response(request: GatewayWireRequest): suspend () -> Unit {
+    val method = request.method
+    val params = request.params
 
-      override fun onMessage(
-        webSocket: WebSocket,
-        text: String,
-      ) {
-        val frame = Json.parseToJsonElement(text).jsonObject
-        if (frame["type"]?.jsonPrimitive?.content != "req") return
-        val id = frame.getValue("id")
-        val method = frame["method"]?.jsonPrimitive?.content
-        val params = frame["params"] as? JsonObject ?: JsonObject(emptyMap())
-
-        fun respond(payload: JsonElement?) {
-          webSocket.send(
-            buildJsonObject {
-              put("type", JsonPrimitive("res"))
-              put("id", id)
-              put("ok", JsonPrimitive(payload != null))
-              if (payload != null) {
-                put("payload", payload)
-              } else {
-                put(
-                  "error",
-                  buildJsonObject {
-                    put("code", JsonPrimitive("UNAVAILABLE"))
-                    put("message", JsonPrimitive("Synthetic file download failure"))
-                  },
-                )
-              }
-            }.toString(),
-          )
-        }
-        if (method == "artifacts.download") {
-          downloads += params
-          val artifact = params.getValue("artifactId").jsonPrimitive.content
-          val reply = {
-            if (failNext.getAndSet(false)) {
-              respond(null)
-            } else {
-              val pdf = artifact == "report"
-              respond(
-                buildJsonObject {
-                  put(
-                    "artifact",
-                    buildJsonObject {
-                      put("id", JsonPrimitive(artifact))
-                      put("type", JsonPrimitive("file"))
-                      put("mimeType", JsonPrimitive(if (pdf) "application/pdf" else "text/csv"))
-                    },
-                  )
-                  put("data", JsonPrimitive(Base64.getEncoder().encodeToString(if (pdf) pdfBytes else CSV_BYTES)))
-                },
-              )
-            }
-          }
-          if (holdNext.getAndSet(false)) {
-            check(heldDownload.compareAndSet(null, reply))
-          } else {
-            reply()
-          }
-          return
-        }
-        respond(
-          when (method) {
-            "connect" -> {
-              val role = params.getValue("role").jsonPrimitive.content
-              Json.parseToJsonElement("""{"type":"hello-ok","protocol":3,"server":{"host":"file-proof","version":"proof"},"features":{"methods":["agents.list","artifacts.download","chat.history","chat.metadata","models.list","health","sessions.list"],"events":[],"capabilities":["session-scoped-model-catalog"]},"auth":{"role":"$role","scopes":${if (role == "operator") "[\"operator.read\",\"operator.write\"]" else "[]"}},"snapshot":{"sessionDefaults":{"mainSessionKey":"agent:main:main"}}}""")
-            }
-
-            "agents.list" -> {
-              Json.parseToJsonElement("""{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}""")
-            }
-
-            "chat.history" -> {
-              buildJsonObject {
-                put("sessionId", JsonPrimitive("file-proof-transcript"))
-                put(
-                  "messages",
-                  Json.parseToJsonElement(
-                    """[
-            {"role":"user","content":"Please prepare the release report and metrics.","__openclaw":{"id":"file-question"}},
-            {"role":"assistant","content":[
-              {"type":"text","text":"Here are the release files."},
-              {"type":"file","artifactId":"report","fileName":"$PDF_NAME","mimeType":"application/pdf"},
-              {"type":"file","artifactId":"metrics","fileName":"$CSV_NAME","mimeType":"text/csv"},
-              {"type":"text","text":"The PDF summarizes the checks; the CSV contains the results."}
-            ],"__openclaw":{"id":"file-answer"}}
-          ]""",
-                  ) as JsonArray,
-                )
-              }
-            }
-
-            "chat.metadata" -> {
-              Json.parseToJsonElement("""{"commands":[]}""")
-            }
-
-            "models.list" -> {
-              Json.parseToJsonElement("""{"models":[]}""")
-            }
-
-            "sessions.list" -> {
-              Json.parseToJsonElement("""{"sessions":[]}""")
-            }
-
-            "health", "sessions.subscribe", "sessions.messages.subscribe" -> {
-              JsonObject(emptyMap())
-            }
-
-            else -> {
-              null
-            }
-          },
-        )
+    fun respond(payload: JsonElement?) {
+      if (payload != null) {
+        request.reply(payload.toString())
+      } else {
+        request.reject(ErrorShape("UNAVAILABLE", "Synthetic file download failure"))
       }
     }
+    if (method == "artifacts.download") {
+      downloads += params
+      val artifact = params.getValue("artifactId").jsonPrimitive.content
+      val reply = {
+        if (failNext.getAndSet(false)) {
+          respond(null)
+        } else {
+          val pdf = artifact == "report"
+          respond(
+            buildJsonObject {
+              put(
+                "artifact",
+                buildJsonObject {
+                  put("id", JsonPrimitive(artifact))
+                  put("type", JsonPrimitive("file"))
+                  put("mimeType", JsonPrimitive(if (pdf) "application/pdf" else "text/csv"))
+                },
+              )
+              put("data", JsonPrimitive(Base64.getEncoder().encodeToString(if (pdf) pdfBytes else CSV_BYTES)))
+            },
+          )
+        }
+      }
+      if (holdNext.getAndSet(false)) {
+        check(heldDownload.compareAndSet(null, reply))
+      } else {
+        reply()
+      }
+      return {}
+    }
+    respond(
+      when (method) {
+        "connect" -> {
+          val role = params.getValue("role").jsonPrimitive.content
+          Json.parseToJsonElement("""{"type":"hello-ok","protocol":3,"server":{"host":"file-proof","version":"proof"},"features":{"methods":["agents.list","artifacts.download","chat.history","chat.metadata","models.list","health","sessions.list"],"events":[],"capabilities":["session-scoped-model-catalog"]},"auth":{"role":"$role","scopes":${if (role == "operator") "[\"operator.read\",\"operator.write\"]" else "[]"}},"snapshot":{"sessionDefaults":{"mainSessionKey":"agent:main:main"}}}""")
+        }
 
-  override fun close() = server.shutdown()
+        "agents.list" -> {
+          Json.parseToJsonElement("""{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}""")
+        }
+
+        "chat.history" -> {
+          buildJsonObject {
+            put("sessionId", JsonPrimitive("file-proof-transcript"))
+            put(
+              "messages",
+              Json.parseToJsonElement(
+                """[
+        {"role":"user","content":"Please prepare the release report and metrics.","__openclaw":{"id":"file-question"}},
+        {"role":"assistant","content":[
+          {"type":"text","text":"Here are the release files."},
+          {"type":"file","artifactId":"report","fileName":"$PDF_NAME","mimeType":"application/pdf"},
+          {"type":"file","artifactId":"metrics","fileName":"$CSV_NAME","mimeType":"text/csv"},
+          {"type":"text","text":"The PDF summarizes the checks; the CSV contains the results."}
+        ],"__openclaw":{"id":"file-answer"}}
+      ]""",
+              ) as JsonArray,
+            )
+          }
+        }
+
+        "chat.metadata" -> {
+          Json.parseToJsonElement("""{"commands":[]}""")
+        }
+
+        "models.list" -> {
+          Json.parseToJsonElement("""{"models":[]}""")
+        }
+
+        "sessions.list" -> {
+          Json.parseToJsonElement("""{"sessions":[]}""")
+        }
+
+        "health", "sessions.subscribe", "sessions.messages.subscribe" -> {
+          JsonObject(emptyMap())
+        }
+
+        else -> {
+          null
+        }
+      },
+    )
+    return {}
+  }
+
+  override fun close() = runBlocking { server.close() }
 }
 
 private fun syntheticPdf(): ByteArray {

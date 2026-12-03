@@ -525,8 +525,9 @@ describeControlUiE2e("Plugin overview", () => {
     const skills = page.locator(".plugin-skills-section");
     expect(await skills.textContent()).toContain("Calendar planning");
     expect(await skills.textContent()).not.toMatch(/ClawHub|Version/);
-    await page.getByRole("button", { name: /calendar_search/ }).click();
-    await page.getByRole("dialog", { name: "calendar_search" }).waitFor();
+    await page.getByRole("button", { name: /Calendar search/ }).click();
+    const dialog = page.getByRole("dialog", { name: "Calendar search", exact: true });
+    await dialog.getByText("calendar_search", { exact: true }).waitFor();
     const preview = page.locator(".plugin-tool-preview");
     const inputs = page.locator(".plugin-tool-preview__parameters");
     expect(await preview.locator("p").textContent()).toBe(description);

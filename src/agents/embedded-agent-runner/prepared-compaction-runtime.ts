@@ -27,6 +27,7 @@ import {
 } from "../bootstrap-files.js";
 import { prepareConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import { resolveOpenClawReferencePaths } from "../docs-path.js";
+import { resolveExecConfigState } from "../exec-defaults.js";
 import { prepareAgentMemoryPrompt } from "../memory-prompt-prepare.js";
 import { applyAuthHeaderOverride, applyLocalNoAuthHeaderOverride } from "../model-auth.js";
 import { supportsModelTools } from "../model-tool-support.js";
@@ -41,8 +42,9 @@ import {
   resolveSessionPermissionExecMode,
   SESSION_PERMISSION_BY_EXEC_MODE,
 } from "../session-permission-exec-mode.js";
+import { prepareRunSessionPermissionPolicy } from "../session-permission-policy.js";
 import { isSessionProjectMoveEligible } from "../session-project-guidance.js";
-import { detectRuntimeShell } from "../shell-utils.js";
+import { resolveRuntimeShell } from "../shell-utils.js";
 import { buildConfiguredAgentSystemPrompt } from "../system-prompt-config.js";
 import { resolveRuntimeAgentName } from "../system-prompt-params.js";
 import { toolPolicyRestrictsTools } from "../tool-policy.js";
@@ -95,13 +97,24 @@ export async function buildPreparedCompactionRuntime(
     effectiveCwd,
     sessionAgentId,
   } = prepared;
+  const participationCeiling = params.pluginExecutionAuthority?.participationCeiling;
   const mode = params.execOverrides?.mode
     ? SESSION_PERMISSION_BY_EXEC_MODE[params.execOverrides.mode]
     : (params.permissionMode ?? params.sessionEntry?.permissionMode);
-  const root = params.sessionRoot ?? params.sessionEntry?.sessionRoot;
-  const sessionPermissionPolicy = mode
-    ? { mode, root: root ?? (await fs.realpath(resolvedWorkspace)) }
-    : undefined;
+  const root =
+    participationCeiling?.source?.root ?? params.sessionRoot ?? params.sessionEntry?.sessionRoot;
+  const sessionPermissionPolicy =
+    mode || participationCeiling
+      ? await prepareRunSessionPermissionPolicy({
+          mode,
+          root: root ?? (await fs.realpath(resolvedWorkspace)),
+          pluginExecutionAuthority: params.pluginExecutionAuthority,
+          config: params.config,
+          agentId: sessionAgentId,
+          sandboxAvailable: sandbox?.enabled === true,
+          execOverrides: params.execOverrides,
+        })
+      : undefined;
   const execOverrides = sessionPermissionPolicy
     ? { ...params.execOverrides, mode: resolveSessionPermissionExecMode(sessionPermissionPolicy) }
     : params.execOverrides;
@@ -252,6 +265,7 @@ export async function buildPreparedCompactionRuntime(
       chatType: params.chatType,
       requesterOrigin: params.requesterOrigin,
       operatorProfileId: params.operatorProfileId,
+      pluginExecutionAuthority: params.pluginExecutionAuthority,
       conversationId: params.conversationId,
       messageThreadId: params.messageThreadId,
       memberRoleIds: params.memberRoleIds,
@@ -311,6 +325,7 @@ export async function buildPreparedCompactionRuntime(
               params.config,
               sessionAgentId,
               params.sessionEntry,
+              params.cwd?.trim() || resolvedWorkspace,
             ),
             webSearchEnabled: params.toolOverrides?.webSearch !== false,
             sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
@@ -419,7 +434,16 @@ export async function buildPreparedCompactionRuntime(
       arch: os.arch(),
       node: process.version,
       model: `${provider}/${modelId}`,
-      shell: detectRuntimeShell(),
+      shell: await resolveRuntimeShell({
+        execHost: resolveExecConfigState({
+          cfg: params.config,
+          agentId: sessionAgentId,
+          sessionKey: params.sessionKey,
+          sessionEntry: params.sessionEntry,
+          execOverrides,
+        }).host,
+        sandboxed: sandbox?.enabled,
+      }),
       channel: runtimeChannel,
       chatType: params.chatType,
       capabilities: runtimeCapabilities,

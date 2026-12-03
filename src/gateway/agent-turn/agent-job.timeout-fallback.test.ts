@@ -1,4 +1,4 @@
-// Focused wait-layer coverage for the outer-timer race behind #89095.
+// Focused wait-layer coverage for the outer-timer race.
 // Parent announce delivery is a separate contract and remains outside this test.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AGENT_RUN_RESTART_ABORT_STOP_REASON } from "../../agents/run-termination.js";
@@ -71,25 +71,25 @@ describe("waitForAgentJob timeout fallback", () => {
     vi.useRealTimers();
   });
 
-  for (const phase of HARD_TIMEOUT_PHASES) {
-    it("includes a slow restored-completion read in the wait deadline", async () => {
-      const seen = vi.fn();
-      const wait = waitForAgentJob({
-        runId: "slow-restored-completion",
-        timeoutMs: 10,
-        canRestoreCompletion: () => true,
-        readRestoredCompletion: () =>
-          new Promise((resolve) => {
-            setTimeout(() => resolve({ status: "ok" }), 80);
-          }),
-      }).then(seen);
-      await vi.advanceTimersByTimeAsync(10);
-      expect(seen).toHaveBeenCalledWith(null);
-      await vi.advanceTimersByTimeAsync(70);
-      await wait;
-      expect(seen).toHaveBeenCalledTimes(1);
-    });
+  it("includes a slow restored-completion read in the wait deadline", async () => {
+    const seen = vi.fn();
+    const wait = waitForAgentJob({
+      runId: "slow-restored-completion",
+      timeoutMs: 10,
+      canRestoreCompletion: () => true,
+      readRestoredCompletion: () =>
+        new Promise((resolve) => {
+          setTimeout(() => resolve({ status: "ok" }), 80);
+        }),
+    }).then(seen);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(seen).toHaveBeenCalledWith(null);
+    await vi.advanceTimersByTimeAsync(70);
+    await wait;
+    expect(seen).toHaveBeenCalledTimes(1);
+  });
 
+  for (const phase of HARD_TIMEOUT_PHASES) {
     it(`forwards a pending ${phase} hard timeout`, async () => {
       await expect(resolveOuterTimeoutRace({ timeoutPhase: phase })).resolves.toMatchObject({
         status: "timeout",

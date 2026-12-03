@@ -19,6 +19,7 @@ import {
   type BrowserWaitPredicateState,
 } from "./page-function-runtime.js";
 import { resolveStrictExistingUploadPaths } from "./paths.js";
+import { isPanelSelectOpen } from "./pw-panel-select.js";
 import {
   ensurePageState,
   getPageForTargetId,
@@ -46,6 +47,7 @@ import {
   type RawAnnotationInput,
   scaleAnnotations,
 } from "./screenshot-annotate.js";
+import type { ScreenshotCapture } from "./screenshot.js";
 
 const DEFAULT_UPLOAD_MIME_TYPE = "application/octet-stream";
 const PLAYWRIGHT_FILE_PAYLOAD_SIZE_LIMIT_BYTES = 50 * 1024 * 1024;
@@ -267,7 +269,7 @@ async function capturePageScreenshot(
   }
   // Background tabs never produce a frame, so the native capture would never settle
   // and keep this page's transition queue busy. Headless Chrome activates the tab, as
-  // the raw CDP path does; headed Chrome keeps the user's tab (#134400), see below.
+  // the raw CDP path does; headed Chrome uses renderHiddenTab below without changing focus.
   if (opts.headless !== false) {
     await page.bringToFront().catch(() => {});
   }
@@ -356,8 +358,9 @@ async function capturePageScreenshot(
 }
 
 export async function takeScreenshotViaPlaywright(
-  opts: InteractionTargetOptions & ScreenshotOptions & { ref?: string; element?: string },
-): Promise<{ buffer: Buffer }> {
+  opts: InteractionTargetOptions &
+    ScreenshotOptions & { ref?: string; element?: string; selectMenuId?: string },
+): Promise<Pick<ScreenshotCapture, "buffer" | "closedSelectMenuId">> {
   const page = await getPageForTargetId(opts);
   return await runScreenshotOperation(page, opts, async (signal) => {
     restoreRoleRefsForTarget({ cdpUrl: opts.cdpUrl, targetId: opts.targetId, page });
@@ -366,7 +369,12 @@ export async function takeScreenshotViaPlaywright(
       { ...opts, signal },
       screenshotLocator(page, opts.ref, opts.element),
     );
-    return { buffer };
+    return {
+      buffer,
+      ...(opts.selectMenuId && !(await isPanelSelectOpen(page, opts.selectMenuId))
+        ? { closedSelectMenuId: opts.selectMenuId }
+        : {}),
+    };
   });
 }
 
