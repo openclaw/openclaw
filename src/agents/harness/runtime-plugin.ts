@@ -1,4 +1,5 @@
 /** Resolves the selected native harness from a run-owned plugin registry. */
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ProviderRouteOverridePresence } from "../../plugin-sdk/provider-model-types.js";
 import {
@@ -46,6 +47,13 @@ function describeMissingHarnessRegistration(
   pluginRegistry: PluginRegistry | undefined,
   config: OpenClawConfig | undefined,
 ): string {
+  const cliBackend = pluginRegistry?.cliBackends.find(
+    ({ backend }) => normalizeProviderId(backend.id) === runtime,
+  );
+  if (cliBackend && !cliBackend.backend.modelProvider?.trim()) {
+    return `(reason=cli-backend-missing-model-provider, ownerPluginId=${cliBackend.pluginId}). CLI backend "${runtime}" is registered without modelProvider. Set modelProvider to the canonical model provider id in the plugin's registerCliBackend(...) call to enable the provider-to-runtime binding.`;
+  }
+
   const context = getPluginRuntimeLoadContext(pluginRegistry);
   const activationSourceConfig = context?.activationSourceConfig ?? config;
   const manifestOwnerPluginIds =
