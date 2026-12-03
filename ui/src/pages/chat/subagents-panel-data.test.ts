@@ -414,7 +414,9 @@ describe("Subagents panel data ownership", () => {
         ),
       () => history(first),
       (params) => {
-        if (params.key !== first.key) return { session: null };
+        if (params.key !== first.key) {
+          return { session: null };
+        }
         requested.resolve();
         return descriptor.promise;
       },
