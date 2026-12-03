@@ -257,6 +257,10 @@ export function inspectCandidateChangelogRange({
   const latestChangeOutsideChangelog = commitCount
     ? revList("--full-history", "--max-count=1", range, "--", ".", ...excludedPaths) || null
     : null;
+  // The notes commit may also stamp versions; any other commit ships without audited notes.
+  const unauditedCommitCount = commitCount
+    ? commitCount - Number(revList("--count", "--full-history", range, "--", ...changelogPaths))
+    : 0;
   const compareUrl = `https://github.com/${repository}/compare/${recordedTarget}...${targetSha}`;
   const count = `${commitCount} commit${commitCount === 1 ? "" : "s"} after the audited record`;
   const summary =
@@ -265,7 +269,27 @@ export function inspectCandidateChangelogRange({
       : latestChangeOutsideChangelog
         ? `${count}. Review changes outside the selected changelog: ${compareUrl}`
         : `${count} (selected changelog paths only).`;
-  return { candidate: targetSha, commitCount, latestChangeOutsideChangelog, compareUrl, summary };
+  return {
+    candidate: targetSha,
+    commitCount,
+    unauditedCommitCount,
+    latestChangeOutsideChangelog,
+    compareUrl,
+    summary,
+  };
+}
+
+// Beta notes may trail the candidate; a stable tag publishes them as the record of what shipped.
+export function assertStableCandidateChangelogRange(
+  tag: string,
+  range: ReturnType<typeof inspectCandidateChangelogRange>,
+) {
+  if (tag.includes("-beta.") || range.unauditedCommitCount === 0) {
+    return;
+  }
+  throw new Error(
+    `${range.unauditedCommitCount} of the ${range.commitCount} commits after the audited contribution record do not touch the selected release notes: ${range.compareUrl}\nNext: regenerate the notes and contribution record at the final code SHA with $openclaw-changelog-update, commit them, and rerun this checklist at that commit.`,
+  );
 }
 
 export function validateCandidateChangelog({

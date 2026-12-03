@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  assertStableCandidateChangelogRange,
   inspectCandidateChangelogRange,
   validateCandidateChangelog,
 } from "../../scripts/lib/release-candidate-changelog.mts";
@@ -64,7 +65,7 @@ function createFixture(selectedVersion = version, split = true) {
 }
 
 describe("candidate publication changelog scope", () => {
-  it("describes the exact history after the recorded target without blocking release preparation", () => {
+  it("describes the exact history after the recorded target and blocks stable on commits without notes", () => {
     const f = createFixture();
     const snapshot = (recordedTarget: string, targetSha: string) =>
       inspectCandidateChangelogRange({
@@ -88,12 +89,19 @@ describe("candidate publication changelog scope", () => {
     f.write("package.json", '{"version":"2026.8.1"}');
     f.write("docs/reference/database-schemas/state-schema-history.md", "2026.8.1");
     const prepared = f.commit();
-    expect(snapshot(f.targetSha, prepared)).toMatchObject({
+    const stamped = snapshot(f.targetSha, prepared);
+    expect(stamped).toMatchObject({
       candidate: prepared,
       commitCount: 2,
       latestChangeOutsideChangelog: prepared,
       compareUrl: `https://github.com/example/project/compare/${f.targetSha}...${prepared}`,
     });
+    // A stable tag publishes these notes; only a commit that carries them may follow the record.
+    expect(() => assertStableCandidateChangelogRange("v2026.8.1", stamped)).toThrow(
+      "1 of the 2 commits after the audited contribution record do not touch the selected release notes",
+    );
+    assertStableCandidateChangelogRange("v2026.8.1-beta.1", stamped);
+    assertStableCandidateChangelogRange("v2026.8.1", snapshot(f.targetSha, notes));
     f.write("src/product.ts", "export const enabled = true;");
     f.commit();
     f.git("revert", "--no-edit", "HEAD");

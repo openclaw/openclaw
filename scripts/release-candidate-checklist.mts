@@ -34,6 +34,7 @@ import { readBoundedResponseText } from "./lib/bounded-response.mjs";
 import { resolveNpmJsonEntries } from "./lib/npm-json-output.mts";
 import { parsePluginReleaseSelection } from "./lib/plugin-npm-release.ts";
 import {
+  assertStableCandidateChangelogRange,
   gitIsAncestor,
   inspectCandidateChangelogRange,
   validateCandidateChangelog,
@@ -2137,6 +2138,14 @@ async function main() {
       tag: options.tag,
       targetSha,
     });
+  const candidateRange = inspectCandidateChangelogRange({
+    rootDir: targetRoot,
+    repository: options.repo,
+    recordedTarget: releaseNotesProvenance.target,
+    targetSha,
+    changelogPaths,
+  });
+  assertStableCandidateChangelogRange(options.tag, candidateRange);
   const windowsNodeSourceRelease = options.windowsNodeTag
     ? await validateWindowsSourceRelease(options.windowsNodeTag)
     : undefined;
@@ -2514,13 +2523,6 @@ async function main() {
   if (prepareCommand) {
     publishPreflight.command = prepareCommand;
   }
-  const candidateRange = inspectCandidateChangelogRange({
-    rootDir: targetRoot,
-    repository: options.repo,
-    recordedTarget: releaseNotesProvenance.target,
-    targetSha,
-    changelogPaths,
-  });
   const evidence = {
     version: 1,
     tag: options.tag,

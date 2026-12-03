@@ -24,6 +24,7 @@ import { normalizePublicationIntent } from "../../scripts/full-release-publicati
 import { stripLeadingPackageManagerSeparator } from "../../scripts/lib/arg-utils.mts";
 import { parsePluginReleaseSelection } from "../../scripts/lib/plugin-npm-release.ts";
 import {
+  assertStableCandidateChangelogRange,
   inspectCandidateChangelogRange,
   validateCandidateChangelogProvenance,
   validateCandidateReleaseNotes,
@@ -644,6 +645,7 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
     sdkReport?: boolean;
     generatedFailure?: boolean;
     changelogFailure?: boolean;
+    staleNotes?: boolean;
     mismatchedRun?: boolean;
     defaultOutput?: boolean;
     unpinnedTooling?: boolean;
@@ -659,6 +661,7 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
     })),
     { launch: "fresh", generatedFailure: true },
     { launch: "fresh", changelogFailure: true },
+    { launch: "fresh", staleNotes: true },
     { mismatchedRun: true },
     { defaultOutput: true, tagPublished: true },
     { unpinnedTooling: true },
@@ -731,6 +734,7 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
       sdkReport,
       generatedFailure,
       changelogFailure,
+      staleNotes,
       mismatchedRun,
       defaultOutput,
       unpinnedTooling,
@@ -750,9 +754,12 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
         "CHANGELOG.md": "# Fixture changelog\n\n## 2026.9.1\n\nFixture notes.\n",
       });
       const recordedTarget = git("rev-parse", "HEAD");
-      if (tagPublished) {
+      if (tagPublished || staleNotes) {
         writeFileSync(join(targetRoot, "product.ts"), "export const enabled = true;");
-        git("add", "product.ts");
+        if (tagPublished) {
+          writeFileSync(join(targetRoot, "CHANGELOG.md"), "# Fixture changelog\n\nRefreshed.\n");
+        }
+        git("add", ".");
         git("commit", "-m", "fix: ship a product change after notes freeze");
       }
       const targetSha = git("rev-parse", "HEAD");
@@ -978,6 +985,7 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
           isRecord,
           requireString: (value: string) => value,
           inspectCandidateChangelogRange,
+          assertStableCandidateChangelogRange,
           validateCandidateChangelog: () => {
             if (changelogFailure) {
               throw new Error("candidate changelog rejected");
@@ -1164,6 +1172,14 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
         expect(generatedChecks).not.toHaveBeenCalled();
         expect(preflight).not.toHaveBeenCalled();
         expect(publishCommand).not.toHaveBeenCalled();
+        return;
+      }
+      if (staleNotes) {
+        // A stable candidate with a commit the notes never saw stops before validation is dispatched.
+        await expect(completion).rejects.toThrow(
+          "1 of the 1 commits after the audited contribution record do not touch the selected release notes",
+        );
+        expect(dispatches).toEqual([]);
         return;
       }
       const badTooling = Boolean(workflowSha && workflowSha !== toolingSha);
