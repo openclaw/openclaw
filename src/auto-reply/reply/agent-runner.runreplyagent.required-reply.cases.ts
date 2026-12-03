@@ -1,5 +1,6 @@
 import { expect, it, vi, type Mock } from "vitest";
 import type { RunEmbeddedAgentInternalParams as AgentRunParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
+import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
 import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -32,6 +33,36 @@ export function registerRequiredReplyCompletionCases({
   createMinimalRun,
   state,
 }: RequiredReplyFixture): void {
+  it.each(["empty", "silent"] as const)(
+    "delivers a missing-answer card for a steered primary internal run ending %s",
+    async (ending) => {
+      state.runEmbeddedAgentMock.mockImplementationOnce(async (params: AgentRunParams) => {
+        // The person's message joins this automatic run before it ends.
+        if (params.replyOperation) {
+          markReplyOperationUserReplyAccepted(params.replyOperation, "result-required");
+        }
+        return {
+          payloads: [],
+          meta: {
+            terminalReplyExpectation: "result-required",
+            terminalReply: { disposition: ending },
+          },
+        };
+      });
+      const { run } = createMinimalRun({
+        runOverrides: {
+          inputProvenance: { kind: "internal_system", sourceTool: "session_goal_resume" },
+          terminalReplyExpectation: "optional",
+        },
+      });
+      expect(await run()).toMatchObject({
+        text: "No answer was returned. Ask again if you still need one.",
+        isError: true,
+        isStatusNotice: true,
+      });
+    },
+  );
+
   it("reports missing output after filtering silentExpected narration", async () => {
     const onPartialReply = vi.fn();
     const onBlockReply = vi.fn();

@@ -36,6 +36,9 @@ export function buildGatewaySessionSnapshot(params: {
     })
       ? deriveGatewaySessionLifecycleProjectionPatch({ entry: lifecycleRow, event })
       : {};
+  if (event?.preserveSessionActivity) {
+    delete patch.updatedAt;
+  }
   const sessionRow = { ...storedRow, ...patch };
   if (Object.hasOwn(patch, "lastActivityAt")) {
     sessionRow.unread = deriveSessionUnread(sessionRow);

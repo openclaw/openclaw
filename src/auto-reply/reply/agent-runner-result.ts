@@ -223,6 +223,7 @@ export async function finalizeReplyAgentRun(
             ? { kind: "none" as const }
             : resolveStrandedReplyRecovery({
                 base: followupRun,
+                replyOperation: current.replyOperation,
                 payloads: finalPayloads,
                 finalText: assistantFinalText,
                 terminalReply: runResult.meta?.terminalReply,

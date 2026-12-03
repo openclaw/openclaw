@@ -12,6 +12,7 @@ import { closeDiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import { getModelProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { projectNestedToolActivityForHooks } from "../../../sessions/nested-tool-activity.js";
+import { markReplyOperationUserReplyAccepted } from "../../../sessions/reply-operation-accepted-reply.js";
 import type { ReplyToolAuthorityPreparation } from "../../../sessions/session-controller.contracts.js";
 import { emitSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
 import { prepareAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
@@ -476,17 +477,19 @@ function prepareStream(
     if (!options || !isUserReply || options.terminalReplyExpectation === "optional") {
       return;
     }
-    if (!supportsUserReplyPromotion || getAgentRunContext(attempt.runId) !== runContext) {
+    const current = getAgentRunContext(attempt.runId);
+    if (!supportsUserReplyPromotion || !attempt.replyOperation || current !== runContext) {
       throw new Error("Accepted user input lost its reply owner");
     }
-    runContext.acceptedUserReply = {
-      operationalRunInstance: instance,
-      expectation:
-        options.terminalReplyExpectation === "result-required" ||
-        runContext.acceptedUserReply?.expectation === "result-required"
-          ? "result-required"
-          : "required",
-    };
+    // The operation outlives this run, so delivery and failure handling still see the person.
+    // A person who joins an automatic run is owed a result: an authored NO_REPLY is no answer.
+    markReplyOperationUserReplyAccepted(
+      attempt.replyOperation,
+      options.terminalReplyExpectation === "result-required" ||
+        attempt.inputProvenance?.kind === "internal_system"
+        ? "result-required"
+        : "required",
+    );
   };
   type InputAuthority = NonNullable<
     Parameters<typeof cancelPendingAgentQuestionForSession>[0]["authority"]

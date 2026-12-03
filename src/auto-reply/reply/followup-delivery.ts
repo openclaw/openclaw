@@ -93,54 +93,51 @@ export async function resolveFollowupDeliveryDecision(params: {
   opts?: InternalGetReplyOptions;
 }) {
   const { turn, execution, accounting, opts } = params;
+  const { queued, operation } = turn;
+  const { run } = queued;
   if (turn.sendPolicy === "deny") {
     return { kind: "suppress" as const, reason: "send-policy" as const };
   }
   if (
-    turn.queued.currentInboundEventKind === "room_event" &&
-    !isInternalMessageChannel(turn.queued.originatingChannel)
+    queued.currentInboundEventKind === "room_event" &&
+    !isInternalMessageChannel(queued.originatingChannel)
   ) {
     return { kind: "suppress" as const, reason: "room-event" as const };
   }
   const sourcePolicy = resolveSourceReplyVisibilityPolicy({
     cfg: turn.config,
-    scheduledAutomation: turn.queued.run.scheduledAutomation !== undefined,
+    scheduledAutomation: run.scheduledAutomation !== undefined,
     ctx: {
-      ChatType: turn.queued.originatingChatType ?? turn.queued.run.chatType,
-      InboundEventKind: turn.queued.currentInboundEventKind,
-      Provider: turn.queued.originatingChannel ?? turn.queued.run.messageProvider,
-      Surface: turn.queued.originatingChannel ?? turn.queued.run.messageProvider,
+      ChatType: queued.originatingChatType ?? run.chatType,
+      InboundEventKind: queued.currentInboundEventKind,
+      Provider: queued.originatingChannel ?? run.messageProvider,
+      Surface: queued.originatingChannel ?? run.messageProvider,
     },
-    requested: turn.queued.run.sourceReplyDeliveryMode ?? opts?.sourceReplyDeliveryMode,
+    requested: run.sourceReplyDeliveryMode ?? opts?.sourceReplyDeliveryMode,
     sendPolicy: turn.sendPolicy,
   });
-  const terminalReplyExpectation = resolveFollowupReplyExpectation(turn.queued, turn.config);
+  const terminalReplyExpectation = resolveFollowupReplyExpectation(turn);
   const isInteractive =
     isRequiredReplyExpectation(terminalReplyExpectation) ||
     (!isSyntheticSourceReplyTurn({
-      inputProvenance: turn.queued.run.inputProvenance,
-      scheduledAutomation: turn.queued.run.scheduledAutomation !== undefined,
+      inputProvenance: run.inputProvenance,
+      scheduledAutomation: run.scheduledAutomation !== undefined,
     }) &&
-      !isInternalMessageChannel(
-        turn.queued.originatingChannel ?? turn.queued.run.messageProvider,
-      ) &&
+      !isInternalMessageChannel(queued.originatingChannel ?? run.messageProvider) &&
       Boolean(
-        turn.queued.originatingTo?.trim() ||
+        queued.originatingTo?.trim() ||
         opts?.onBlockReply ||
-        turn.queued.queuedFollowupReplyDisposition?.kind === "deliver",
+        queued.queuedFollowupReplyDisposition?.kind === "deliver",
       ));
   const deliveryContext = resolveFollowupPayloadContext(turn);
   const preparePayloads = createFollowupPayloadPreparer(deliveryContext);
   if (execution.outcome.kind === "aborted") {
     // The one recovery run for a stalled turn stalled too: the notice is the last resort.
     // Like the dispatch-owned notice it replaces, it bypasses message-tool-only suppression.
-    if (
-      turn.queued.stalledTurnRecovery === true &&
-      isReplyOperationStalledBeforeOutput(turn.operation)
-    ) {
+    if (queued.stalledTurnRecovery === true && isReplyOperationStalledBeforeOutput(operation)) {
       const payloads = preparePayloads([
         markReplyPayloadForSourceSuppressionDelivery({
-          text: resolveStalledTurnNoticeText(turn.operation),
+          text: resolveStalledTurnNoticeText(operation),
           isError: true,
         }),
       ]);
@@ -185,18 +182,16 @@ export async function resolveFollowupDeliveryDecision(params: {
   if (!accounting) {
     return { kind: "suppress" as const, reason: "silent" as const };
   }
-  const runtimeResolved = {
-    provider: accounting.providerUsed,
-    model: accounting.modelUsed,
-  };
+  const runtimeResolved = { provider: accounting.providerUsed, model: accounting.modelUsed };
   const result = execution.outcome.result;
   const terminalRunFailed = execution.outcome.status === "failed";
   const missingReplyNoticeAllowed = shouldDeliverMissingReplyNotice({
-    ...turn.queued.run,
-    scheduledAutomation: turn.queued.run.scheduledAutomation !== undefined,
+    ...run,
+    replyOperation: operation,
+    scheduledAutomation: run.scheduledAutomation !== undefined,
     terminalReplyExpectation,
-    trigger: turn.queued.run.internalEventExecution ? "event" : "user",
-    currentInboundEventKind: turn.queued.currentInboundEventKind,
+    trigger: run.internalEventExecution ? "event" : "user",
+    currentInboundEventKind: queued.currentInboundEventKind,
   });
   const {
     successfulTerminal,
@@ -231,13 +226,14 @@ export async function resolveFollowupDeliveryDecision(params: {
               ? "pending"
               : "empty",
   );
-  const explicitSilence = completion.outcome === "silent";
+  const quietFinal =
+    (completion.outcome === "silent" || automationNoChange) && completion.outcome !== "missing";
   const sourcePayloads = selectAutomationReplyPayloads(
     accounting.payloadArray,
     automationNoChange,
     authoredSilence,
   );
-  if ((explicitSilence || automationNoChange) && sourcePayloads.length === 0) {
+  if (quietFinal && sourcePayloads.length === 0) {
     return { kind: "suppress" as const, reason: "silent" as const };
   }
   const completedSourceDelivery = hasCompletedSourceReplyDeliveryEvidence(result);
@@ -270,13 +266,11 @@ export async function resolveFollowupDeliveryDecision(params: {
     await opts?.onObservedReplyDelivery?.();
   }
   const recovery =
-    explicitSilence ||
-    terminalRunFailed ||
-    !missingReplyNoticeAllowed ||
-    completion.outcome !== "missing"
+    terminalRunFailed || !missingReplyNoticeAllowed || completion.outcome !== "missing"
       ? ({ kind: "none" } as const)
       : resolveStrandedReplyRecovery({
-          base: turn.queued,
+          base: queued,
+          replyOperation: operation,
           payloads,
           finalText: assistantFinalText,
           terminalReply: result.meta?.terminalReply,
@@ -311,8 +305,8 @@ export async function resolveFollowupDeliveryDecision(params: {
         sourcePolicy.sourceReplyDeliveryMode !== "message_tool_only" ||
         getReplyPayloadMetadata(payload)?.deliverDespiteSourceReplySuppression === true),
   );
-  if (!hasTerminalPayload && completion.outcome === "missing" && !turn.operation.result) {
-    turn.operation.fail("run_failed", new Error(MISSING_REPLY_NOTICE_TEXT));
+  if (!hasTerminalPayload && completion.outcome === "missing" && !operation.result) {
+    operation.fail("run_failed", new Error(MISSING_REPLY_NOTICE_TEXT));
     opts?.onAgentRunTerminalOutcome?.("failed");
   }
   const waitingStatusParams = {
@@ -361,8 +355,8 @@ export async function resolveFollowupDeliveryDecision(params: {
     config: turn.config,
     sessionRaw: turn.session.current()?.responseUsage,
     channel: resolveOriginMessageProvider({
-      originatingChannel: turn.queued.originatingChannel,
-      provider: turn.queued.run.messageProvider,
+      originatingChannel: queued.originatingChannel,
+      provider: run.messageProvider,
     }),
     usage: accounting.usage,
     provider: accounting.providerUsed,

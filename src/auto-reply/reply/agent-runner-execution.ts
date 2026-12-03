@@ -145,10 +145,9 @@ async function executeAgentTurnInternalLoop(
   const agentTurnTiming = createAgentTurnTimingTracker({
     profilerEnabled: isReplyProfilerEnabled({ config: runtimeConfig }),
   });
+  const { run: followup } = params.followupRun;
   const messageProvider =
-    params.followupRun.run.messageProvider ??
-    params.sessionCtx.Surface ??
-    params.sessionCtx.Provider;
+    followup.messageProvider ?? params.sessionCtx.Surface ?? params.sessionCtx.Provider;
   const shouldSurfaceToControlUi = isInternalMessageChannel(messageProvider);
   const lifecycleGeneration = captureAgentRunLifecycleGeneration(runId);
   if (params.sessionKey) {
@@ -160,10 +159,8 @@ async function executeAgentTurnInternalLoop(
       verboseLevel: params.resolvedVerboseLevel,
       isControlUiVisible: shouldSurfaceToControlUi,
       ...progressCardRefreshRunProjection(params.followupRun.run.inputProvenance),
-      // Scheduled checks must not replace foreground status; their authored results still publish.
-      ...(isCronExecutionInputProvenance(params.followupRun.run.inputProvenance)
-        ? { projectSessionActive: false, projectSessionLifecycle: false }
-        : {}),
+      preserveSessionActivity:
+        isCronExecutionInputProvenance(followup.inputProvenance) || undefined,
       completionSource: params.completionSource,
       ...(params.opts?.onRestartResumeSaved &&
       params.opts.sourceReplyDeliveryMode !== "message_tool_only"
@@ -535,6 +532,7 @@ async function executeAgentTurnInternalLoop(
         result: runResult,
         run: {
           ...params.followupRun.run,
+          replyOperation: params.replyOperation,
           scheduledAutomation: params.followupRun.run.scheduledAutomation !== undefined,
           trigger: resolveReplyRunTrigger(params),
           currentInboundEventKind: params.followupRun.currentInboundEventKind,

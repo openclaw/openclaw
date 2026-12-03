@@ -54,31 +54,34 @@ export async function recordGatewaySessionRunFailure(
     (sanitized === PROVIDER_CYBER_POLICY_NOTICE ? sanitized : undefined);
   const error = truncateSessionRunError(sanitized, 512);
   const cause = readRunFailureCause(params.errorObservation);
+  const content =
+    params.errorKind === "state_contention"
+      ? STATE_CONTENTION_SUMMARY
+      : (params.notice ??
+        renderAssistantRequestFailureCopy({ storageFailure }) ??
+        cyberPolicyNotice ??
+        // A host-created update error's message is the instruction the user needs.
+        (cause?.code === HARNESS_UPDATE_REQUIRED_CODE ? sanitized : undefined) ??
+        renderCodexAppServerFailureCopy(sanitized) ??
+        (isProviderRefusalNoticeText(sanitized)
+          ? `Your request couldn't be completed: ${sanitized}`
+          : undefined) ??
+        (isHostMissingReplyNoticeText(sanitized) ? sanitized : undefined) ??
+        renderRecordedAssistantFailureCopy(
+          { errorMessage: sanitized },
+          { includeRawFormatDetails: false },
+        ) ??
+        "Your request couldn't be completed.");
   const report: CustomMessageReportAppend = {
     customType: RUN_FAILED_BEFORE_REPLY_TRANSCRIPT_TYPE,
-    content:
-      params.errorKind === "state_contention"
-        ? STATE_CONTENTION_SUMMARY
-        : (params.notice ??
-          renderAssistantRequestFailureCopy({ storageFailure }) ??
-          cyberPolicyNotice ??
-          // A host-created update error's message is the instruction the user needs.
-          (cause?.code === HARNESS_UPDATE_REQUIRED_CODE ? sanitized : undefined) ??
-          renderCodexAppServerFailureCopy(sanitized) ??
-          (isProviderRefusalNoticeText(sanitized)
-            ? `Your request couldn't be completed: ${sanitized}`
-            : undefined) ??
-          (isHostMissingReplyNoticeText(sanitized) ? sanitized : undefined) ??
-          renderRecordedAssistantFailureCopy(
-            { errorMessage: sanitized },
-            { includeRawFormatDetails: false },
-          ) ??
-          "Your request couldn't be completed."),
+    content,
     display: params.suppressErrorNotice !== true,
     excludeFromContext: true,
     details: {
       runId,
       error,
+      // Missing-answer copy is the meaningful title, not a second report of a run error.
+      ...(isHostMissingReplyNoticeText(content) ? { summaryAsTitle: true } : {}),
       ...(params.desktopNotice ? { desktopNotice: params.desktopNotice } : {}),
       ...(params.errorKind ? { errorKind: params.errorKind } : {}),
       ...(cause ? { cause } : {}),

@@ -37,11 +37,6 @@ export type AgentRunContext = {
   eventState?: AgentRunEventState;
   /** Model request numbering survives provider fallback within this registered run. */
   modelCallSequence?: { value: number };
-  /** Accepted human input owns a reply even when the run began as an optional wake. */
-  acceptedUserReply?: {
-    operationalRunInstance: AgentRunDelegatedAuthority["operationalRunInstance"];
-    expectation: "required" | "result-required";
-  };
   /** Active provider-owned local wait; cleared on first response or call settlement. */
   localModelWait?: { requestId: string };
   activeModel?: AgentRunModel;
@@ -56,6 +51,8 @@ export type AgentRunContext = {
   projectSessionMessages?: boolean;
   /** Whether lifecycle events may update the shared session row. */
   projectSessionLifecycle?: boolean;
+  /** Publish the run lifecycle without counting it as new conversation activity. */
+  preserveSessionActivity?: true;
   /** Sticky diagnostic provenance only; never authorization for recovery work. */
   mainSessionRestartRecovery?: true;
   /** Active invocation state by job; admission permits one invocation per job. */
