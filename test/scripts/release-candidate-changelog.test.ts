@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  findDroppedStableFixes,
   inspectCandidateChangelogRange,
   validateCandidateChangelog,
 } from "../../scripts/lib/release-candidate-changelog.mts";
@@ -169,5 +170,52 @@ describe("candidate publication changelog scope", () => {
     expect(() => f.validate(undefined, badTarget)).toThrow(
       `CHANGELOG/${version}.md:3 uses Thanks @codex`,
     );
+  });
+});
+
+describe("fixes the previous stable shipped", () => {
+  function lines() {
+    const root = tempDirs.make("openclaw-dropped-fixes-");
+    const git = fixtureGit(root, "Release Fixture", "release-fixture@example.com", true);
+    const commit = (file: string, text: string, subject: string) => {
+      writeFileSync(join(root, file), text);
+      git("add", file);
+      git("commit", "-qm", subject);
+      return git("rev-parse", "HEAD");
+    };
+    git("init", "-q", "--initial-branch=main");
+    commit("seed.txt", "seed\n", "seed history");
+    git("checkout", "-qb", "release/2026.8.1");
+    commit("carried.txt", "carried\n", "fix: keep replies threaded (#11)");
+    commit("dropped.txt", "dropped\n", "fix: keep updates settled (#12)");
+    mkdirSync(join(root, "test"));
+    commit("test/flaky.test.ts", "retry\n", "test: stop a flaky retry (#13)");
+    git("tag", "v2026.8.1");
+    git("checkout", "-q", "main");
+    git("checkout", "-qb", "release/2026.8.2");
+    const target = commit("carried.txt", "carried\n", "fix: thread replies again (#20)");
+    const check = (tag: string, targetSha: string, record = "") =>
+      findDroppedStableFixes({ rootDir: root, tag, targetSha, record });
+    return { git, commit, check, target };
+  }
+
+  it("blocks a new line until each dropped shipped-code fix is carried by content or named", () => {
+    const f = lines();
+    expect(() => f.check("v2026.8.2", f.target)).toThrow(
+      /without 1 shipped-code change that v2026\.8\.1 had[^]*\n- #12 fix: keep updates settled \(#12\)$/u,
+    );
+    expect(() =>
+      f.check("v2026.8.2", f.target, "Not carried from v2026.8.1 #12: superseded on main."),
+    ).not.toThrow();
+    const carried = f.commit("dropped.txt", "dropped\n", "fix: settle updates (#21)");
+    expect(() => f.check("v2026.8.2", carried)).not.toThrow();
+  });
+
+  it("passes a patch release on the previous stable's line", () => {
+    const f = lines();
+    f.git("checkout", "-q", "v2026.8.1");
+    expect(() =>
+      f.check("v2026.8.2", f.commit("patch.txt", "patch\n", "fix: patch (#30)")),
+    ).not.toThrow();
   });
 });

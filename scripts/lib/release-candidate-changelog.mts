@@ -3,6 +3,9 @@
 // Validation dispatch helper both run them; the helper runs under native Node,
 // so this module must stay resolvable without workspace package aliases.
 import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   CHANGELOG_ATTRIBUTION_NEXT_STEP,
   findChangelogAttributionViolations,
@@ -17,11 +20,19 @@ import {
   releaseNotesVersionForTag,
   renderGithubReleaseNotes,
 } from "../render-github-release-notes.mts";
+import { getChangedPathFacts } from "./changed-path-facts.mjs";
 import {
+  backportPullRequestOrigins,
   canonicalMainHistoryFor,
+  cherryPickOrigins,
   loadChangelogShippedBaseline,
   loadShippedBaselineEvidencePullRequests,
 } from "./release-changelog-baseline.mts";
+import {
+  classifyReleaseTrain,
+  compareReleaseVersions,
+  parseReleaseVersion,
+} from "./release-version.mjs";
 
 type StringFields<K extends string> = Record<K, string>;
 
@@ -216,6 +227,135 @@ export function validateCandidateChangelogProvenance({
   };
 }
 
+const NOT_CARRIED_LINE = /^Not carried from (?<ref>v\S+) #(?<number>[1-9][0-9]*): \S.*$/gmu;
+
+function previousStableTag(tag: string, rootDir: string) {
+  const candidate = parseReleaseVersion(tag.replace(/^v/u, ""));
+  if (!candidate || classifyReleaseTrain(candidate) !== "stable") {
+    return undefined;
+  }
+  let previous: string | undefined;
+  for (const ref of execFileSync("git", ["tag", "--list", "v*"], { cwd: rootDir, encoding: "utf8" })
+    .split("\n")
+    .filter(Boolean)) {
+    const parsed = parseReleaseVersion(ref.slice(1));
+    if (
+      parsed &&
+      classifyReleaseTrain(parsed) === "stable" &&
+      (compareReleaseVersions(parsed.version, candidate.version) ?? 0) < 0 &&
+      (!previous || (compareReleaseVersions(parsed.version, previous.slice(1)) ?? 0) > 0)
+    ) {
+      previous = ref;
+    }
+  }
+  return previous;
+}
+
+// A stable candidate on a new release branch must carry every shipped-code change the
+// previous stable had, judged by content, or name each missing PR in its record with a reason.
+// The previous stable comes from local tags, so the release checkout must have them.
+export function findDroppedStableFixes({
+  rootDir,
+  tag,
+  targetSha,
+  record,
+}: StringFields<"rootDir" | "tag" | "targetSha" | "record">) {
+  const previous = previousStableTag(tag, rootDir);
+  if (!previous || gitIsAncestor(previous, targetSha, rootDir)) {
+    return;
+  }
+  const git = (args: string[], env?: NodeJS.ProcessEnv) =>
+    execFileSync("git", args, {
+      cwd: rootDir,
+      encoding: "utf8",
+      env: env ? { ...process.env, ...env } : undefined,
+      maxBuffer: 512 * 1024 * 1024,
+    });
+  const log = (range: string) =>
+    git(["log", "--no-merges", "--name-only", "--format=%x1e%H%x1f%s%x1f%B%x1f", range])
+      .split("\x1e")
+      .filter((entry) => entry.trim())
+      .map((entry) => {
+        const [hash = "", subject = "", body = "", names = ""] = entry.split("\x1f");
+        // Tests, docs, CI and release tooling do not change what users run.
+        const shipped = names.split("\n").filter((path) => {
+          const facts = getChangedPathFacts(path);
+          return (
+            path &&
+            !facts.isTestOnly &&
+            !/^qa\/|\/Tests\//u.test(path) &&
+            !["docs", "rootTest", "testFixture", "rootTooling"].includes(facts.surface)
+          );
+        });
+        return {
+          hash,
+          subject,
+          body,
+          shipped,
+          number: Number(subject.match(/ \(#(\d+)\)$/u)?.[1]),
+        };
+      });
+  // Every numbered commit only the previous stable reached shipped there. Its
+  // contribution record is not the inventory: picks after the audited target lack rows.
+  const carriers = log(`${targetSha}..refs/tags/${previous}`).filter(
+    (entry) => entry.number && entry.shipped.length > 0,
+  );
+  const targetNumbers = new Set<number>();
+  const targetOrigins = new Set<string>();
+  for (const entry of log(`refs/tags/${previous}..${targetSha}`)) {
+    targetNumbers.add(entry.number);
+    targetOrigins.add(entry.hash);
+    backportPullRequestOrigins(entry.body).forEach((number) => targetNumbers.add(number));
+    cherryPickOrigins(entry.body).forEach((origin) => targetOrigins.add(origin));
+  }
+  const indexDir = mkdtempSync(join(tmpdir(), "openclaw-dropped-fixes-"));
+  const index = { GIT_INDEX_FILE: join(indexDir, "index") };
+  const dropped = new Map<number, string>();
+  try {
+    git(["read-tree", targetSha], index);
+    for (const carrier of carriers) {
+      if (
+        dropped.has(carrier.number) ||
+        targetNumbers.has(carrier.number) ||
+        cherryPickOrigins(carrier.body).some((origin) => targetOrigins.has(origin))
+      ) {
+        continue;
+      }
+      // The change is already in the candidate when its patch reverses cleanly there.
+      const reversed = spawnSync("git", ["apply", "--cached", "--check", "--reverse"], {
+        cwd: rootDir,
+        env: { ...process.env, ...index },
+        input: git([
+          "diff",
+          "--binary",
+          `${carrier.hash}^`,
+          carrier.hash,
+          "--",
+          ...carrier.shipped,
+        ]),
+      });
+      if (reversed.status !== 0) {
+        dropped.set(carrier.number, carrier.subject);
+      }
+    }
+  } finally {
+    rmSync(indexDir, { recursive: true, force: true });
+  }
+  const named = new Set(
+    [...record.matchAll(NOT_CARRIED_LINE)]
+      .filter((match) => match.groups?.ref === previous)
+      .map((match) => Number(match.groups?.number)),
+  );
+  const missing = [...dropped].filter(([number]) => !named.has(number));
+  if (missing.length > 0) {
+    throw new Error(
+      `${tag} starts a new release line without ${missing.length} shipped-code change${missing.length === 1 ? "" : "s"} that ${previous} had. Carry each one onto the release branch, or add "Not carried from ${previous} #<number>: <reason>" to the contribution record:\n${missing
+        .map(([number, subject]) => `- #${number} ${subject}`)
+        .join("\n")}`,
+    );
+  }
+}
+
 // Apply the shared attribution policy only to the selected publication inputs.
 // The standalone repository checker still owns linting the complete archive.
 function validateCandidateChangelogLints(
@@ -277,6 +417,12 @@ export function validateCandidateChangelog({
   const version = releaseNotesVersionForTag(tag);
   const releaseChangelog = loadReleaseNotesForTag({ rootDir, ref: targetSha, tag, version });
   const changelogPaths = validateCandidateChangelogLints(releaseChangelog);
+  findDroppedStableFixes({
+    rootDir,
+    tag,
+    targetSha,
+    record: releaseChangelog.record ?? releaseChangelog.section,
+  });
   return {
     releaseNotesText: releaseChangelog.section,
     changelogPaths,
