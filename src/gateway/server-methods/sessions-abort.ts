@@ -44,11 +44,12 @@ import {
 import { withGatewaySessionEntry } from "../session-utils-store.js";
 import { getWorkerInferenceSessionControl } from "../worker-environments/inference-control-internal.js";
 import { resolveChatAbortRequester } from "./chat-abort-authorization.js";
-import { abortControlledSubagents, descendantAbortError } from "./chat-abort-descendants.js";
+import { descendantAbortError } from "./chat-abort-descendants.js";
 import { handleChatAbortRequestWithLifecycle } from "./chat-abort-handler.js";
 import { abortQueuedCollectorSession } from "./chat-abort-runtime.js";
 import type { ChatSessionEmbeddedAbortOutcome } from "./chat-abort-runtime.types.js";
 import { abortedPartialPersistenceError } from "./chat-aborted-partial.js";
+import { stopEmbeddedSessionRun } from "./embedded-run-stop.js";
 import { createSessionAbortPersistence } from "./session-abort-persistence.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import {
@@ -390,26 +391,17 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
     });
     // Controller-backed runs must keep the requester checks and lifecycle cleanup below.
     if (embeddedRun && !activeRun) {
-      let aborted = false;
-      const descendants = await abortControlledSubagents({
+      const { aborted, descendants } = await stopEmbeddedSessionRun({
+        owner: embeddedRun,
         cfg,
-        sessionKey: embeddedRun.sessionKey ?? canonicalKey,
+        sessionKey: canonicalKey,
         agentId: targetAgentId,
-        requesterTurnRunId: embeddedRun.runId,
-        sessionId: embeddedRun.sessionId,
         lifecycleRevision:
           sessionEntry?.sessionId === embeddedRun.sessionId ? lifecycleRevision : undefined,
         assertCurrent: assertAbortCurrent,
-        // A captured handle may decline Stop. Hold its children before signaling,
-        // but authorize their cancellation only when this exact parent accepts.
-        beforeKill: () => {
-          assertAbortCurrent();
-          return (aborted = embeddedRun.abort());
-        },
+        persist: persistSessionAbort,
+        hasChatController: () => context.chatAbortControllers.has(embeddedRun.runId),
       });
-      if (aborted) {
-        await persistSessionAbort(embeddedRun);
-      }
       const error = descendantAbortError(descendants, "Parent run");
       if (error) {
         respond(false, undefined, error);

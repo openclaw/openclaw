@@ -147,7 +147,7 @@ async function seedEmbeddedSession(runId: string, profileId?: string) {
   return target;
 }
 
-it.each(["chat.abort", "sessions.abort", "controller-backed"] as const)(
+it.each(["chat.abort", "exact-chat", "sessions.abort", "controller-backed"] as const)(
   "%s stops a live embedded turn and persists cancellation before responding",
   async (mode) => {
     const runId = "http-embedded-run";
@@ -174,27 +174,30 @@ it.each(["chat.abort", "sessions.abort", "controller-backed"] as const)(
       responseEntry = sessions.loadSessionEntry(target);
     });
     const method = mode === "sessions.abort" ? mode : "chat.abort";
+    const stop = (id: string) =>
+      handleGatewayRequest({
+        req: {
+          type: "req",
+          id,
+          method,
+          params:
+            method === "chat.abort"
+              ? { sessionKey: parentKey, ...(mode === "exact-chat" ? { runId } : {}) }
+              : { key: parentKey },
+        },
+        client: roleClient("write", "http-stop-operator"),
+        context,
+        respond,
+        isWebchatConnect: () => false,
+        extraHandlers: {
+          "chat.abort": handleChatAbortRequest,
+          "sessions.abort": sessionAbortHandlers["sessions.abort"]!,
+        },
+      });
     try {
       await withExecRequestTurn(
         { identity: { runId, sessionId: parentId, sessionKey: parentKey, agentId: "main" } },
-        async () => {
-          await handleGatewayRequest({
-            req: {
-              type: "req",
-              id: "http-stop",
-              method,
-              params: method === "chat.abort" ? { sessionKey: parentKey } : { key: parentKey },
-            },
-            client: roleClient("write", "http-stop-operator"),
-            context,
-            respond,
-            isWebchatConnect: () => false,
-            extraHandlers: {
-              "chat.abort": handleChatAbortRequest,
-              "sessions.abort": sessionAbortHandlers["sessions.abort"]!,
-            },
-          });
-        },
+        () => stop("http-stop"),
       );
       expect(abort).toHaveBeenCalledTimes(1);
       expect(respond.mock.calls[0]?.slice(0, 2)).toEqual([
@@ -212,6 +215,15 @@ it.each(["chat.abort", "sessions.abort", "controller-backed"] as const)(
         expect(responseEntry?.lifecycleRunId).toBeUndefined();
         expect(context.dedupe.has(`chat:${runId}`)).toBe(false);
         expect(context.dedupe.has(`agent:${runId}`)).toBe(false);
+      }
+      if (mode === "exact-chat") {
+        clearActiveEmbeddedRun(parentId, handle, parentKey);
+        await stop("http-stop-again");
+        expect(abort).toHaveBeenCalledTimes(1);
+        expect(respond.mock.calls[1]?.slice(0, 2)).toEqual([
+          true,
+          { ok: true, aborted: false, runIds: [] },
+        ]);
       }
     } finally {
       registration?.cleanup();
@@ -303,9 +315,14 @@ it("worker placement cancellation preserves controller-less embedded work", asyn
   }
 });
 
-it.each(["forbidden", "allowed"] as const)(
-  "chat.abort enforces session access before embedded Stop effects (%s)",
-  async (access) => {
+it.each([
+  ["forbidden", false],
+  ["allowed", false],
+  ["forbidden", true],
+  ["allowed", true],
+] as const)(
+  "chat.abort enforces session access before embedded Stop effects (%s, exact=%s)",
+  async (access, exact) => {
     const owner = roleClient("none", "embedded-session-owner");
     const client = access === "allowed" ? owner : roleClient("none", "embedded-session-outsider");
     client.connect.scopes = ["operator.sessions.write"];
@@ -326,7 +343,7 @@ it.each(["forbidden", "allowed"] as const)(
           type: "req",
           id: "shared-embedded-stop",
           method: "chat.abort",
-          params: { sessionKey: parentKey },
+          params: { sessionKey: parentKey, ...(exact ? { runId } : {}) },
         },
         client,
         context: createDirectChatContext({ getRuntimeConfig: () => cfg }),

@@ -189,7 +189,7 @@ it.each([
       expect(stopped.mock.calls[0]?.slice(0, 2)).toEqual([
         true,
         method === "chat.abort"
-          ? { ok: true, aborted: true, runIds: [] }
+          ? { ok: true, aborted: true, runIds: [runId] }
           : { ok: true, abortedRunId: null, status: "aborted" },
       ]);
       expect(command).toMatchObject({ exited: true, exitReason: "manual-cancel" });
