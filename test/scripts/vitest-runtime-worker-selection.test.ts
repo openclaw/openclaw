@@ -89,6 +89,10 @@ const toolingDiscovery = [
   "test/scripts/test-projects-routing.test.ts",
   "test/scripts/native-glob-coordinates.test.ts",
 ];
+const manifestFixtures = [
+  "test/scripts/ci-workflow-complete.test.ts",
+  "test/scripts/ci-test-runtime-trial.test.ts",
+];
 
 it.each([
   { name: "Google Meet startup", config: extensions, files: [googleMeetStartup], runtime: true },
@@ -406,6 +410,12 @@ it.each([
     preset: "tooling",
   },
   {
+    name: "CI manifest fixtures",
+    targets: manifestFixtures,
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
+  {
     name: "worker lifecycle source checker",
     targets: [lifecycleCheck],
     config: "test/vitest/vitest.tooling.config.ts",
@@ -473,6 +483,9 @@ it.each([
   { targets: toolingDiscovery, extraArgs: false, preset: "tooling" },
   { targets: [...toolingDiscovery, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: toolingDiscovery, extraArgs: true, preset: "full" },
+  { targets: manifestFixtures, extraArgs: false, preset: "tooling" },
+  { targets: [...manifestFixtures, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: manifestFixtures, extraArgs: true, preset: "full" },
   { targets: [lifecycleCheck], extraArgs: false, preset: "tooling" },
   { targets: [lifecycleCheck, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [lifecycleCheck], extraArgs: true, preset: "full" },

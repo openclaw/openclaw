@@ -147,6 +147,7 @@ internal fun OpenClawWearScreens(
   initialPage: WearHomePage = WearHomePage.Chat,
   navigationRequest: WearNavigationRequest? = null,
   draftText: String? = null,
+  recoveryActions: (@Composable () -> Unit)? = null,
   onDraftChange: (String) -> Unit = {},
   onSendDraft: () -> Unit = {},
   voiceSwipeHintEnabled: Boolean = true,
@@ -324,6 +325,7 @@ internal fun OpenClawWearScreens(
               inputEnabled = inputEnabled,
               canAbort = canAbort,
               draftText = draftText,
+              recoveryActions = recoveryActions,
               onDraftChange = onDraftChange,
               onSendDraft = onSendDraft,
               onTalk = onTalk,
@@ -424,6 +426,7 @@ private fun ChatPage(
   inputEnabled: Boolean,
   canAbort: Boolean,
   draftText: String?,
+  recoveryActions: (@Composable () -> Unit)?,
   onDraftChange: (String) -> Unit,
   onSendDraft: () -> Unit,
   onTalk: () -> Unit,
@@ -544,6 +547,10 @@ private fun ChatPage(
       }
       if (draftText != null) {
         item(key = snapshot.draftTarget) {
+          if (recoveryActions != null) {
+            Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) { recoveryActions() }
+            return@item
+          }
           val colors = OpenClawWearTheme.colors
           val label = stringResource(R.string.draft)
           Column(
@@ -2198,7 +2205,7 @@ private fun SelectionButton(
 }
 
 @Composable
-private fun WearButton(
+internal fun WearButton(
   label: String,
   enabled: Boolean,
   onClick: () -> Unit,

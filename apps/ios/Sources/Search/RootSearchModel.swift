@@ -207,8 +207,14 @@ final class RootSearchModel {
     }
 
     func retryMessages() {
+        guard self.messagePhase == .failed else { return }
+        self.messagePhase = .loading
         self.retryNonce += 1
+    }
+
+    func serverScopeChanged() {
         self.resetServerResults()
+        self.retryNonce += 1
     }
 
     private func resetServerResults() {
@@ -219,26 +225,39 @@ final class RootSearchModel {
         self.messagePhase = phase
     }
 
+    typealias Request = @Sendable (OpenClawChatGatewayRequest) async throws -> Data
+
     func runServerSearch(appModel: NodeAppModel, titleMatches: @escaping () -> Set<String>) async {
         guard self.asksServer else { return }
+        let agentID = appModel.chatDeliveryAgentId
+        let session = appModel.operatorSession
+        let route = await session.currentRoute()
+        await self.runServerSearch(agentID: agentID, titleMatches: titleMatches) { request in
+            guard let route else { throw CancellationError() }
+            return try await session.request(request, ifCurrentRoute: route)
+        }
+    }
+
+    func runServerSearch(agentID: String?, titleMatches: () -> Set<String>, request: Request) async {
+        guard self.asksServer else { return }
         let query = self.normalizedQuery
+        let searchID = self.serverSearchID
         // Typing pauses before the server is asked; each keystroke cancels the previous wait.
         do {
             try await Task.sleep(for: .milliseconds(250))
         } catch {
             return
         }
-        let agentID = appModel.chatDeliveryAgentId
-        let session = appModel.operatorSession
-        async let archivedRows = Self.loadArchived(query: query, agentID: agentID, session: session)
-        async let transcript = Self.searchTranscripts(query: query, agentID: agentID, session: session)
-        let archived = await archivedRows
-        guard !Task.isCancelled, query == self.normalizedQuery else { return }
-        // Archived rows match by title only and stay few, so they never crowd out live results.
-        self.archived = RootSearchRanking.sessions(archived ?? [], query: query, limit: RootSearchRanking.archivedLimit)
-        self.archivedPhase = archived == nil ? .failed : .done
+        async let transcript = Self.searchTranscripts(query: query, agentID: agentID, send: request)
+        if self.archivedPhase == .loading {
+            let archived = await Self.loadArchived(query: query, agentID: agentID, send: request)
+            guard !Task.isCancelled, searchID == self.serverSearchID else { return }
+            self.archived = RootSearchRanking.sessions(
+                archived ?? [], query: query, limit: RootSearchRanking.archivedLimit)
+            self.archivedPhase = archived == nil ? .failed : .done
+        }
         let result = await transcript
-        guard !Task.isCancelled, query == self.normalizedQuery else { return }
+        guard !Task.isCancelled, searchID == self.serverSearchID else { return }
         switch result {
         case let .success(found):
             self.messages = RootSearchRanking.messages(
@@ -307,7 +326,7 @@ final class RootSearchModel {
     private static func loadArchived(
         query: String,
         agentID: String?,
-        session: GatewayNodeSession) async -> [OpenClawChatSessionEntry]?
+        send: Request) async -> [OpenClawChatSessionEntry]?
     {
         let request = OpenClawChatGatewayRequests.sessionsList(
             limit: RootSearchRanking.sessionLimit,
@@ -318,8 +337,7 @@ final class RootSearchModel {
         var params = request.params
         params["excludeSubagents"] = AnyCodable(true)
         do {
-            let data = try await session.request(
-                method: request.method, params: params, timeoutMs: request.timeoutMs)
+            let data = try await send(.init(method: request.method, params: params, timeoutMs: request.timeoutMs))
             let rows = try await GatewayPayloadDecoding.decode(OpenClawChatSessionsListResponse.self, from: data)
                 .sessions
             return CommandCenterTab.listedSessions(rows)
@@ -331,7 +349,7 @@ final class RootSearchModel {
     private static func searchTranscripts(
         query: String,
         agentID: String?,
-        session: GatewayNodeSession) async -> Result<TranscriptResult, Error>
+        send: Request) async -> Result<TranscriptResult, Error>
     {
         let request = OpenClawChatGatewayRequests.sidebarTranscriptSearch(
             query: OpenClawChatSidebarQuery(agentID: agentID, search: query))
@@ -341,8 +359,7 @@ final class RootSearchModel {
             params["scope"] = AnyCodable(scope)
         }
         do {
-            let data = try await session.request(
-                method: request.method, params: params, timeoutMs: request.timeoutMs)
+            let data = try await send(.init(method: request.method, params: params, timeoutMs: request.timeoutMs))
             return try .success(JSONDecoder().decode(TranscriptResult.self, from: data))
         } catch {
             return .failure(error)

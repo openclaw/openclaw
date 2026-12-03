@@ -59,11 +59,6 @@ struct ChatReadingGeometry: Equatable {
         self.offsetY >= self.bottomOffset - 0.5
     }
 
-    /// The bottom offset without the reply's room.
-    var naturalBottomOffset: CGFloat {
-        max(self.topOffset, self.contentHeight - self.viewportHeight + self.baseInsetBottom)
-    }
-
     /// The composer, keyboard and safe area: the bottom inset the reader cannot see through.
     var baseInsetBottom: CGFloat {
         self.insetBottom - self.floorInset
@@ -206,9 +201,8 @@ struct ChatReadingPolicy {
         var rest: ChatSentTurnRest
         /// The last room computed; kept while the turn's row is not laid out.
         var floor: CGFloat = 0
-        /// Content under the turn when its row first laid out (the list's end padding), before any
-        /// reply row: the reply's room is measured past it.
-        var tail: CGFloat?
+        /// A keyboard-up send places unused viewport space above a short transcript, not below it.
+        var alignsAtBottom: Bool
         /// Passes without the turn's row: sent while reading far up, it is not in the list yet.
         var missingPasses = 0
     }
@@ -258,7 +252,7 @@ struct ChatReadingPolicy {
     mutating func turnSent(_ id: UUID, rest: ChatSentTurnRest, follows: Bool, glides: Bool) {
         self.setMode(follows ? .latest : .turn(id))
         self.jump = nil
-        self.sentTurn = SentTurn(key: .cell(.row(id)), rest: rest)
+        self.sentTurn = SentTurn(key: .cell(.row(id)), rest: rest, alignsAtBottom: follows)
         self.glide = glides ? Glide() : nil
     }
 
@@ -267,10 +261,9 @@ struct ChatReadingPolicy {
     mutating func floor(_ geometry: ChatReadingGeometry, row: (ChatReadingRowKey) -> ChatReadingRow?) -> CGFloat {
         guard var sent = self.sentTurn else { return 0 }
         guard let turn = row(sent.key) else { return sent.floor }
-        let tail = sent.tail ?? max(0, geometry.contentHeight - turn.frame.maxY)
-        sent.tail = tail
-        let rest = Self.restOffset(sent.rest, turn: turn.frame, tail: tail, geometry: geometry)
-        sent.floor = max(0, (rest - geometry.naturalBottomOffset).rounded(.up))
+        let rest = Self.restOffset(sent.rest, turn: turn.frame, geometry: geometry)
+        let end = geometry.contentHeight - geometry.viewportHeight + geometry.baseInsetBottom
+        sent.floor = max(0, (rest - end).rounded(.up))
         self.sentTurn = sent
         return sent.floor
     }
@@ -292,12 +285,10 @@ struct ChatReadingPolicy {
         return live.frame.height
     }
 
-    /// The offset that puts a sent turn at its rest. `tail`: content under the turn that is not
-    /// reply (the list's end padding).
+    /// The offset that puts a sent turn at its rest. Rows already below it count toward the reserve.
     static func restOffset(
         _ rest: ChatSentTurnRest,
         turn: CGRect,
-        tail: CGFloat = 0,
         geometry: ChatReadingGeometry) -> CGFloat
     {
         switch rest {
@@ -305,7 +296,7 @@ struct ChatReadingPolicy {
             let visible = geometry.viewportHeight - geometry.insetTop - geometry.baseInsetBottom
             return turn.minY - (visible - turn.height) * Self.turnAnchor - geometry.insetTop
         case let .aboveComposer(reserve):
-            return turn.maxY + tail + reserve - geometry.viewportHeight + geometry.baseInsetBottom
+            return turn.maxY + reserve - geometry.viewportHeight + geometry.baseInsetBottom
         }
     }
 
@@ -550,10 +541,9 @@ final class ChatReadingPosition {
     private var reconciling = false
     private var jumpClock: JumpClock?
     private var prependSignpost = ChatScrollSignpostInterval("OlderPagePrepend")
-    /// The sent turn's room, as added to the scroller's bottom inset, and the inset value written
-    /// with it. Another writer of the inset (SwiftUI) drops it; the next pass adds it again.
-    private var floorApplied: CGFloat = 0
-    private var floorWritten: CGFloat?
+    /// Space owned by the sent turn. SwiftUI owns the rest of each inset (header, keyboard and dock).
+    private var room = UIEdgeInsets.zero
+    private var writtenInsets: UIEdgeInsets?
     private var entrance: Entrance?
     private var sendClock: JumpClock?
     /// The run's live cell shows only the working row, no words.
@@ -626,6 +616,23 @@ final class ChatReadingPosition {
         self.jumpClock = JumpClock { [weak self] elapsed in self?.jumpFrame(elapsed) ?? false }
     }
 
+    /// Shows a loaded message just under the top inset, for a reply line's original. False when
+    /// its cell is not realized; the list then scrolls to it by identity.
+    func reveal(_ id: UUID) -> Bool {
+        guard let collection = self.scroller, let geometry = self.geometry(collection),
+              let row = self.row(.cell(.row(id)), in: collection) else { return false }
+        self.jumpClock?.stop()
+        self.jumpClock = nil
+        self.policy.setMode(nil)
+        let top = -geometry.insetTop
+        let bottom = max(top, geometry.contentHeight + geometry.insetBottom - geometry.viewportHeight)
+        let y = min(max(row.frame.minY - geometry.insetTop - 8, top), bottom)
+        collection.setContentOffset(
+            CGPoint(x: collection.contentOffset.x, y: y),
+            animated: !UIAccessibility.isReduceMotionEnabled)
+        return true
+    }
+
     /// Returns false once the glide has landed or the reader took the scroll back.
     private func jumpFrame(_ elapsed: TimeInterval) -> Bool {
         guard let collection = self.scroller, let geometry = self.geometry(collection),
@@ -651,7 +658,7 @@ final class ChatReadingPosition {
         self.jumpClock = nil
         self.finishEntrance()
         self.policy = ChatReadingPolicy()
-        self.removeFloor()
+        self.setRoom(.zero)
         self.prependSignpost.end()
         self.sentinel?.setNeedsLayout()
     }
@@ -884,13 +891,14 @@ final class ChatReadingPosition {
         return cell
     }
 
-    private func removeFloor() {
-        if let collection = self.scroller, self.floorApplied != 0 {
-            self.floorWritten = nil
-            collection.contentInset.bottom -= self.floorApplied
-        }
-        self.floorApplied = 0
-        self.floorWritten = nil
+    private func setRoom(_ room: UIEdgeInsets) {
+        guard let collection = self.scroller, room != self.room else { return }
+        var insets = collection.contentInset
+        insets.top += room.top - self.room.top
+        insets.bottom += room.bottom - self.room.bottom
+        self.room = room
+        self.writtenInsets = insets
+        collection.contentInset = insets
     }
 
     // MARK: Rows
@@ -1012,6 +1020,7 @@ final class ChatReadingPosition {
             parent = current.superview
         }
         guard let collection = parent as? UICollectionView, collection !== self.scroller else { return }
+        self.setRoom(.zero)
         ChatScrollWriter.watch(collection)
         self.scroller = collection
         // A horizontal-dominant swipe (drawer, back-swipe, sideways) must not scroll the transcript vertically.
@@ -1031,9 +1040,9 @@ final class ChatReadingPosition {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     // Another writer replaced the inset, and the reply's room with it.
-                    if let written = self.floorWritten, change.newValue?.bottom != written {
-                        self.floorApplied = 0
-                        self.floorWritten = nil
+                    if let written = self.writtenInsets, let next = change.newValue {
+                        if next.top != written.top { self.room.top = 0 }
+                        if next.bottom != written.bottom { self.room.bottom = 0 }
                     }
                     self.sentinel?.setNeedsLayout()
                 }
@@ -1050,7 +1059,7 @@ final class ChatReadingPosition {
             viewportHeight: scroll.bounds.height,
             insetTop: scroll.adjustedContentInset.top,
             insetBottom: scroll.adjustedContentInset.bottom,
-            floorInset: self.floorApplied)
+            floorInset: self.room.bottom)
     }
 
     /// Runs after the collection view's own layout pass, in the same commit.
@@ -1073,11 +1082,12 @@ final class ChatReadingPosition {
             geometry.contentHeight -= self.settlingTail(in: collection)
             // The sent turn's room first: it moves the end the writes below are measured from.
             let floor = self.policy.floor(geometry, row: { self.row($0, in: collection) })
-            if abs(floor - self.floorApplied) > 0.5 {
-                let base = collection.contentInset.bottom - self.floorApplied
-                self.floorApplied = floor
-                self.floorWritten = base + floor
-                collection.contentInset.bottom = base + floor
+            let baseTop = geometry.insetTop - self.room.top
+            let available = geometry.viewportHeight - baseTop - geometry.baseInsetBottom
+            let headroom = self.policy.sentTurn?.alignsAtBottom == true
+                ? max(0, available - geometry.contentHeight - floor) : 0
+            if abs(floor - self.room.bottom) > 0.5 || abs(headroom - self.room.top) > 0.5 {
+                self.setRoom(UIEdgeInsets(top: headroom, left: 0, bottom: floor, right: 0))
                 collection.layoutIfNeeded()
                 continue
             }
