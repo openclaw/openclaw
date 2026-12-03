@@ -559,6 +559,37 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     expect(texts()).toEqual(["Collected; more steps later."]);
   });
 
+  it("still sends the final when the card with open plan steps fails to flush", async () => {
+    // Telegram files the card outside the requested topic, which fails its flush.
+    const context = http.createContext();
+    context.threadSpec = { scope: "direct-messages", id: 77 };
+    let kept = false;
+    const finalReply = setReplyPayloadMetadata(
+      { text: "Collected; more steps later." },
+      { keepProgressPlanDraft: () => (kept = true) },
+    );
+    await dispatch(async () => undefined, {
+      context,
+      allowErrors: true,
+      producer: async ({ dispatcher, replyOptions: options }) => {
+        await options?.onReplyStart?.();
+        await options?.onAssistantMessageStart?.();
+        await startTool(options, "collect");
+        await options?.onPlanUpdate?.({
+          phase: "update",
+          steps: [{ step: "Ship", status: "pending" }],
+        });
+        dispatcher.sendFinalReply(finalReply);
+        const counts = dispatcher.getQueuedCounts();
+        return { queuedFinal: counts.final > 0, counts };
+      },
+    });
+    expect(callsFor("sendMessage").map((call) => call.fields.text)).toContain(
+      "Collected; more steps later.",
+    );
+    expect(kept).toBe(false);
+  });
+
   it("suppresses typed reasoning while preserving literal answer text when reasoning is off", async () => {
     await dispatch(
       async (options) => {

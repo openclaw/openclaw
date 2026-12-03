@@ -503,19 +503,26 @@ export async function deliverFinalAnswerText(
   let result: LaneDeliveryResult;
   if (!isFollowUp && turn.streamMode === "progress") {
     const stream = turn.answerLane.stream;
-    const keptStream =
+    let keptStream: TelegramDraftStream | undefined;
+    if (
       keepPlanDraft &&
       stream &&
-      !stream.isStopped() &&
-      typeof stream.messageId() === "number" &&
+      !finalPayload.isError &&
+      !turn.isSuperseded() &&
       turn.progressCompositor.getSnapshot().plan?.some((step) => step.status !== "completed")
-        ? stream
-        : undefined;
-    if (keptStream) {
+    ) {
       // Land the card's last plan before the final; the keeper edits it afterwards.
+      // The final never waits on the card: a failed flush only skips the keep.
       turn.progressCompositor.cancel();
-      await keptStream.flush();
-    } else {
+      keptStream = await stream.flush().then(
+        () => (typeof stream.messageId() === "number" && !stream.isStopped() ? stream : undefined),
+        (error: unknown) => {
+          logVerbose(`telegram progress flush failed: ${formatErrorMessage(error)}`);
+          return undefined;
+        },
+      );
+    }
+    if (!keptStream) {
       // A temporary progress card does not consume the final answer's reply target.
       // Freeze writes, but keep the only visible progress until replacement is accepted.
       await stream?.discard().catch((error: unknown) => {

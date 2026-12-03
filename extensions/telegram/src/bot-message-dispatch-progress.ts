@@ -262,16 +262,19 @@ export function retainProgressDraft(
       );
     },
   });
-  // Nothing renders until adoption hands the card over and the owner pushes.
+  // Nothing renders until adoption hands the card over and the owner pushes;
+  // a plan update starts the card itself.
   let queue: Promise<unknown> | undefined;
-  const enqueue = (work: () => Promise<unknown>) => {
-    queue = (queue ?? compositor.start()).then(work).catch((error: unknown) => {
-      turn.runtime.error?.(`telegram retained progress failed: ${formatErrorMessage(error)}`);
-    });
+  const enqueue = (work: () => Promise<unknown>, start = false) => {
+    queue = (queue ?? (start ? compositor.start() : Promise.resolve()))
+      .then(work)
+      .catch((error: unknown) => {
+        turn.runtime.error?.(`telegram retained progress failed: ${formatErrorMessage(error)}`);
+      });
   };
   return {
     push: (item: Parameters<Turn["progressCompositor"]["pushItemEvent"]>[0]) =>
-      enqueue(() => compositor.pushItemEvent(item)),
+      enqueue(() => compositor.pushItemEvent(item), true),
     showPlan: ({ steps, ...options }: Parameters<ProgressPlanDraft["showPlan"]>[0]) =>
       enqueue(() => compositor.pushPlanProgress([...steps], options)),
     retire: () => {

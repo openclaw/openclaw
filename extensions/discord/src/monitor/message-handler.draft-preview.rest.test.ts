@@ -483,20 +483,18 @@ describe("Discord draft preview REST lifecycle", () => {
         return true;
       },
     };
+    const payload = { text: "Collected; more steps later." };
     controller.freezeProgress();
-    await controller.deliverKeepingProgressPlan(info, async () => {
-      let visibleReplySent = false;
-      await controller.lifecycle.deliver({
-        kind: "final",
-        payload: { text: "Collected; more steps later." },
-        deliverNormally: async (payload) => {
-          await rest.post(Routes.channelMessages("c1"), { body: { content: payload.text } });
-          visibleReplySent = true;
-          return { visibleReplySent };
-        },
-      });
-      return { visibleReplySent };
+    const settle = await controller.detachProgressPlan(info, payload);
+    const delivered = await controller.lifecycle.deliver({
+      kind: "final",
+      payload,
+      deliverNormally: async (final) => {
+        await rest.post(Routes.channelMessages("c1"), { body: { content: final.text } });
+        return { visibleReplySent: true };
+      },
     });
+    settle?.(delivered.deliveryResult?.visibleReplySent === true);
     await controller.cleanup();
     expect([...visible.values()]).toEqual([
       expect.stringContaining("Draft"),

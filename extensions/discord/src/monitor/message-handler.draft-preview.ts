@@ -228,6 +228,11 @@ export function createDiscordDraftPreviewController(params: {
     return beganNewTurn;
   };
 
+  const assertFinalSendCurrent = (info: ReplyDispatchRuntimeInfo) => () => {
+    params.abortSignal?.throwIfAborted();
+    info.assertPlatformSendAuthorized?.();
+  };
+
   /** A card kept after its turn for the owner that adopted or kept it; retiring deletes it. */
   const retainDraft = (
     stream: NonNullable<typeof draftStream>,
@@ -272,28 +277,24 @@ export function createDiscordDraftPreviewController(params: {
       );
     };
     let started = false;
-    const startOnce = async () => {
-      if (!started) {
-        started = true;
-        await retainedCompositor.start();
-      }
-    };
     return {
       push: (item: Parameters<typeof progressDraft.pushItemEvent>[0]) =>
         enqueue(async () => {
           if (retired) {
             return;
           }
-          await startOnce();
+          if (!started) {
+            started = true;
+            await retainedCompositor.start();
+          }
           await retainedCompositor.pushItemEvent(item);
         }),
+      // A plan update starts the card itself.
       showPlan: ({ steps, ...options }: ProgressPlanUpdate) =>
         enqueue(async () => {
-          if (retired) {
-            return;
+          if (!retired) {
+            await retainedCompositor.pushPlanProgress([...steps], options);
           }
-          await startOnce();
-          await retainedCompositor.pushPlanProgress([...steps], options);
         }),
       retire: () => {
         if (retired) {
@@ -363,10 +364,7 @@ export function createDiscordDraftPreviewController(params: {
       ) {
         return false;
       }
-      const assertCurrent = () => {
-        params.abortSignal?.throwIfAborted();
-        info.assertPlatformSendAuthorized?.();
-      };
+      const assertCurrent = assertFinalSendCurrent(info);
       // beforeDeliver freezes the producer. Publish its existing state without
       // reopening callbacks, then transfer only confirmed transport custody.
       freezeProgress();
@@ -395,51 +393,54 @@ export function createDiscordDraftPreviewController(params: {
       return true;
     },
     /**
-     * Runs a final's delivery with its progress card detached when the card shows
-     * open plan steps, so delivery leaves it alone. Once the final is visible the
-     * card goes to the session's plan keeper; otherwise it retires.
+     * Detaches a final's progress card that shows open plan steps, so delivery
+     * leaves it alone. Settle it after delivery: once the final is visible it
+     * goes to the session's plan keeper, else it retires. A failed delivery
+     * leaves it, as the turn's cleanup would.
      */
-    async deliverKeepingProgressPlan<T extends { visibleReplySent: boolean }>(
-      info: ReplyDispatchRuntimeInfo,
-      deliver: () => Promise<T>,
-    ): Promise<T> {
+    async detachProgressPlan(info: ReplyDispatchRuntimeInfo, payload: ReplyPayload) {
       const stream = draftStream;
+      const keep = info.keepProgressPlanDraft;
       const { plan, planExplanation, planExplanationFormat } = progressDraft.getSnapshot();
-      let planDraft: ReturnType<typeof retainDraft> | undefined;
       if (
-        stream &&
-        discordStreamMode === "progress" &&
-        info.keepProgressPlanDraft &&
-        info.kind === "final" &&
-        !lifecycle.previewFinalized &&
-        plan?.some((step) => step.status !== "completed")
+        !stream ||
+        discordStreamMode !== "progress" ||
+        !keep ||
+        info.kind !== "final" ||
+        payload.isError ||
+        lifecycle.previewFinalized ||
+        !plan?.some((step) => step.status !== "completed")
       ) {
-        await stream.flush();
-        if (stream.messageId() && !stream.isStopped() && draftStream === stream) {
-          lifecycle.retainPreview();
-          draftStream = undefined;
-          resetProgressState();
-          // Only the plan carries over; this turn's tool lines end with it.
-          planDraft = retainDraft(stream, {
-            lines: [],
-            plan,
-            planExplanation,
-            planExplanationFormat,
-          });
-        }
+        return undefined;
       }
-      let kept = false;
-      try {
-        const result = await deliver();
-        kept = Boolean(
-          planDraft && result.visibleReplySent && info.keepProgressPlanDraft?.(planDraft),
-        );
-        return result;
-      } finally {
-        if (planDraft && !kept) {
+      // The final never waits on the card: a failed flush only skips the keep.
+      const flushed = await withDiscordRequestAuthority(assertFinalSendCurrent(info), () =>
+        stream.flush(),
+      ).then(
+        () => true,
+        (error: unknown) => {
+          params.log(`discord: progress flush failed (${String(error)})`);
+          return false;
+        },
+      );
+      if (!flushed || !stream.messageId() || stream.isStopped() || draftStream !== stream) {
+        return undefined;
+      }
+      lifecycle.retainPreview();
+      draftStream = undefined;
+      resetProgressState();
+      // Only the plan carries over; this turn's tool lines end with it.
+      const planDraft = retainDraft(stream, {
+        lines: [],
+        plan,
+        planExplanation,
+        planExplanationFormat,
+      });
+      return (visibleReplySent: boolean) => {
+        if (!(visibleReplySent && keep(planDraft))) {
           planDraft.retire();
         }
-      }
+      };
     },
     async retarget(channelId: string) {
       await draftStream?.retarget(channelId);

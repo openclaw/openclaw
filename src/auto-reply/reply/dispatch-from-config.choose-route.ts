@@ -552,7 +552,14 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
                 transcriptMirrorSessionKey,
                 sessionAgentId,
               );
-              return owner.ok && keepProgressPlanDraft(owner.value, draft);
+              return (
+                owner.ok &&
+                keepProgressPlanDraft(owner.value, draft, async () => {
+                  const { progressCardStore } =
+                    await import("../../gateway/progress-card-store.js");
+                  return progressCardStore.get(owner.value.sessionKey, owner.value.agentId);
+                })
+              );
             },
           });
         }

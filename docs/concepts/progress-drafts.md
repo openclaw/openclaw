@@ -486,12 +486,16 @@ When the final answer is ready, OpenClaw tries to keep the chat clean:
 
 - In `progress` mode on Telegram and Discord, a draft whose checklist still has
   open steps stays after the final answer, which is sent as a fresh message.
-  Later [progress card](/tools/progress-card) writes in the session, including
-  ones from automation or wake turns without a draft of their own, edit that
-  message to show the current steps. It is deleted once no step is open or the
-  card is cleared, and a newer kept draft in the same session replaces it. It
-  shows only the checklist; the turn's tool lines end with the turn. The Gateway
-  holds it in memory, so after a restart it stays as last shown.
+  The session's saved [progress card](/tools/progress-card) decides what it
+  shows: it switches to the card's steps only, and later card writes, including
+  ones from automation or wake turns without a draft of their own, edit it. It
+  is deleted once no step is open, when the card is cleared, or at once when the
+  session has no saved card. A newer kept draft in the same session replaces
+  it. Automation and wake turns only update a kept draft; the next inbound turn
+  with open steps creates one. Error finals keep their usual handling, and
+  Telegram's media-only finals and finals sent after buffered reasoning or as
+  queued followups delete the draft as before. The Gateway holds the kept draft
+  in memory, so after a restart it stays as last shown.
 - Otherwise, in `progress` mode on Discord, the final answer is sent as a fresh
   message and the status draft is deleted once that answer is delivered. Busy
   channels keep no orphaned tool log above the reply; error finals keep the draft
