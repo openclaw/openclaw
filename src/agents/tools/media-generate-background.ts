@@ -12,6 +12,7 @@ import type { ExecPolicyOverrides } from "../exec-defaults.js";
 import { updateMediaGenerationOperation } from "../media-generation-activity.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.types.js";
 import { resolveSandboxConfigForAgent } from "../sandbox/config.js";
+import { resolveManagedWorkspaceAdmission } from "../sandbox/managed-workspace-admission.js";
 import type { ToolFsPolicy } from "../tool-fs-policy.js";
 import { captureAgentWorkspaceReadiness } from "../workspace-readiness.js";
 import { ToolInputError, readToolStringParam } from "./common.js";
@@ -103,6 +104,16 @@ export function resolveMediaGenerateToolContext<K extends keyof typeof GENERATIO
   });
   const outputSandbox = options?.sandbox;
   const sandboxSessionKey = options?.sandboxSessionKey ?? options?.agentSessionKey;
+  // Detached image completion must reacquire the workspace using its admitted canonical cwd.
+  const admittedImageWorkspace =
+    providerKey === "imageGenerationProviders" && outputSandbox
+      ? resolveManagedWorkspaceAdmission(
+          outputSandbox.bridge,
+          sandboxSessionKey,
+          outputSandbox.root,
+          options?.workspaceDir,
+        )
+      : undefined;
   const readOutputPolicy = (config: OpenClawConfig) => ({
     sandbox: resolveSandboxConfigForAgent(config, options?.sandboxAgentId),
     workspaces: [options?.sandboxAgentId, options?.requesterAgentId].map((agentId) =>
@@ -130,7 +141,7 @@ export function resolveMediaGenerateToolContext<K extends keyof typeof GENERATIO
           config: getRuntimeConfig(),
           sessionKey: sandboxSessionKey,
           agentId: options?.sandboxAgentId,
-          workspaceDir: options?.spawnWorkspaceDir ?? options?.workspaceDir,
+          workspaceDir: options?.spawnWorkspaceDir ?? admittedImageWorkspace ?? options?.workspaceDir,
           skillsSnapshot: options?.skillsSnapshot,
           execOverrides: options?.execOverrides,
           assertCurrent: assertSandboxCurrent,

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -6,11 +7,23 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { localWorkspaceProjectionPath } from "../../gateway/worker-environments/local-workspace-checkout.js";
+import * as workspaceProjection from "../../gateway/worker-environments/local-workspace-projection.js";
 import { STAGED_INPUT_GITIGNORE } from "../../media/staged-inputs.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { resolveSessionAgentIds } from "../agent-scope.js";
+import { resolveAttemptSpawnWorkspaceDir } from "../embedded-agent-runner/run/attempt-thread-helpers.js";
+import { resolveSandboxConfigForAgent } from "../sandbox/config.js";
+import type { ResolveSandboxContextParams } from "../sandbox/context.js";
+import {
+  bindLocalSandboxWorkspace,
+  prepareLocalSandboxWorkspace,
+} from "../sandbox/local-workspace.js";
 import { createSandboxTestContext } from "../sandbox/test-fixtures.js";
 import { createHostSandboxFsBridge } from "../test-helpers/host-sandbox-fs-bridge.js";
+import { insertRegistryWorktree } from "../worktrees/registry.js";
 import { resolveMediaGenerateToolContext } from "./media-generate-background.js";
 import { buildMediaGenerateToolExecutionResult } from "./media-generate-result-shared.js";
 import { loadMediaToolReferences } from "./media-tool-shared.js";
@@ -158,6 +171,120 @@ it.each(["size limit", "read-only workspace"])(
     expectDelivery(result);
     expectUnavailable(result, "Sandbox copy unavailable:");
     await expect(fs.readdir(workspace)).resolves.toEqual([]);
+  },
+);
+
+it.each([".", "chapters/one"])(
+  "reacquires the canonical rw worktree cwd %s after detached image generation",
+  async (subdir) => {
+    await withOpenClawTestState({ label: "detached-image-worktree" }, async (state) => {
+      const { build, context, expectDelivery } = await fixture();
+      const agentId = "main";
+      const sessionKey = `agent:main:subagent:${randomUUID()}`;
+      const config: OpenClawConfig = {
+        agents: { defaults: { sandbox: { mode: "all", workspaceAccess: "rw" } } },
+      };
+      const worktree = {
+        id: randomUUID(),
+        name: "image",
+        repoFingerprint: "media-test",
+        repoRoot: state.path("repo"),
+        path: state.path("worktree"),
+        branch: "openclaw/image",
+        baseRef: "main",
+        ownerKind: "session" as const,
+        ownerId: sessionKey,
+        createdAt: 1,
+        lastActiveAt: 1,
+      };
+      const canonicalCwd = path.join(worktree.path, subdir);
+      const projectedRoot = await localWorkspaceProjectionPath({ worktree, env: state.env });
+      const projectedCwd = path.join(projectedRoot, subdir);
+      await fs.mkdir(canonicalCwd, { recursive: true });
+      await fs.mkdir(projectedCwd, { recursive: true });
+      await insertRegistryWorktree(state.env, worktree);
+      await upsertSessionEntryCore(
+        { agentId, sessionKey, env: state.env },
+        {
+          sessionId: randomUUID(),
+          worktree: { id: worktree.id, branch: worktree.branch, repoRoot: worktree.repoRoot },
+        },
+      );
+      // Only checkout reuse, checkpoint I/O and the container are substituted. Both
+      // acquisitions run the registered session/worktree ownership and containment checks.
+      vi.spyOn(workspaceProjection, "reuseLocalWorkspaceProjection").mockResolvedValue(
+        projectedRoot,
+      );
+      vi.spyOn(workspaceProjection, "checkpointLocalWorkspace").mockResolvedValue(undefined);
+      const acquire = async (selection: ResolveSandboxContextParams) => {
+        if (!selection.agentId || !selection.sessionKey) {
+          throw new Error("Expected an agent-scoped sandbox request");
+        }
+        const cfg = selection.config ?? {};
+        const prepared = await prepareLocalSandboxWorkspace({
+          cfg,
+          agentId: selection.agentId,
+          sessionKey: selection.sessionKey,
+          workspaceDir: selection.workspaceDir,
+          sandbox: resolveSandboxConfigForAgent(cfg, selection.agentId),
+          assertCurrent: selection.assertCurrent,
+        });
+        if (!prepared) {
+          throw new Error("Expected the registered managed worktree");
+        }
+        const fsBridge = createHostSandboxFsBridge(prepared.workspaceDir);
+        const sandbox = createSandboxTestContext({
+          overrides: {
+            sessionKey: selection.sessionKey,
+            workspaceDir: prepared.workspaceDir,
+            workspaceCwd: prepared.workspaceCwd,
+            workspaceSource: "managed-worktree",
+            fsBridge,
+            backend: {
+              id: "docker",
+              runtimeId: "image-test",
+              runtimeLabel: "image-test",
+              workdir: "/workspace",
+              buildExecSpec: vi.fn(),
+              runShellCommand: vi.fn(),
+            },
+          },
+        });
+        bindLocalSandboxWorkspace(sandbox, prepared);
+        return {
+          ...sandbox,
+          fsBridge,
+          workspaceCwd: prepared.workspaceCwd,
+          [Symbol.dispose]: prepared[Symbol.dispose],
+        };
+      };
+      resolveSandboxContext.mockImplementation(acquire);
+      const media = await (async () => {
+        using origin = await acquire({ config, agentId, sessionKey, workspaceDir: canonicalCwd });
+        expect(origin.workspaceCwd).toBe(projectedCwd);
+        expect(origin.workspaceAccess).toBe("rw");
+        const spawnWorkspaceDir = resolveAttemptSpawnWorkspaceDir({
+          sandbox: origin,
+          resolvedWorkspace: canonicalCwd,
+        });
+        expect(spawnWorkspaceDir).toBeUndefined();
+        return context({
+          config,
+          agentSessionKey: sessionKey,
+          sandboxAgentId: agentId,
+          workspaceDir: origin.workspaceCwd,
+          cwd: origin.workspaceCwd,
+          spawnWorkspaceDir,
+          sandbox: { root: origin.workspaceDir, bridge: origin.fsBridge },
+        });
+      })();
+      const result = await build({ sandbox: media.acquireOutputSandbox });
+      expect(resolveSandboxContext).toHaveBeenLastCalledWith(
+        expect.objectContaining({ agentId, sessionKey, workspaceDir: canonicalCwd }),
+      );
+      expectDelivery(result);
+      await expectStaged(result, projectedRoot);
+    });
   },
 );
 
