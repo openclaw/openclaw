@@ -13,12 +13,10 @@ import {
   getGatewayRestartDrainSignal,
   isGatewayRestartDrainError,
 } from "../../process/gateway-work-admission.js";
-import { observeSessionControllerProtectionReleases } from "../../sessions/session-controller.lifecycle.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { AgentDatabaseExecutionAdmissionClosedError } from "../../state/agent-database-admission-error.js";
 import { captureAgentDatabaseAdmission } from "../../state/agent-database-admission.js";
-import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import {
   isIncognitoOpenClawAgentSqlitePath,
   resolveOpenClawAgentSqlitePath,
@@ -28,10 +26,6 @@ import {
   captureOpenClawAgentDatabaseExecutionAsync,
   supportsOpenClawAgentDatabaseExecution,
 } from "../../state/openclaw-agent-execution.js";
-import {
-  captureOpenClawDatabaseMaintenanceResource,
-  getOpenClawDatabaseMaintenanceScope,
-} from "../../state/openclaw-state-db-async-lifecycle.js";
 import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
 import { resolveStateDir } from "../state-dir.js";
 import { readPreparedSessionEntryPublicationSource } from "./session-accessor.sqlite-entry-cache-publication-state.js";
@@ -48,6 +42,7 @@ import {
   updateSessionEntryMaintenanceAgeFact,
   type SessionEntryMaintenanceAgeFact,
 } from "./session-accessor.sqlite-maintenance-age.js";
+import { createSessionEntryMaintenanceRegistrations } from "./session-accessor.sqlite-maintenance-registrations.js";
 import {
   finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort,
   readSessionEntryMaintenanceAgeAfterWriterRelease,
@@ -81,7 +76,12 @@ type SessionEntryMaintenanceRequest = {
   source?: AgentDatabaseExecutionFileIdentity;
   storePath: string;
 };
-type SessionEntryMaintenanceOwner = SessionEntryMaintenanceRequest & SessionEntryMaintenanceState;
+type SessionEntryMaintenanceOwner = SessionEntryMaintenanceRequest &
+  SessionEntryMaintenanceState & {
+    key: string;
+    storePaths: Set<string>;
+    registerPaths(databasePath: string, storePath: string): void;
+  };
 
 const maintenanceByStore = new Map<string, SessionEntryMaintenanceOwner>();
 const MAINTENANCE_WRITE_QUIET_MS = 1_000;
@@ -93,7 +93,10 @@ export function kickSessionEntryMaintenanceAfterWrite(
   params: SessionEntryMaintenanceRequest,
 ): void {
   const databasePath = resolveOpenClawAgentSqlitePath(toDatabaseOptions(params.scope));
-  const owner = maintenanceByStore.get(databasePath);
+  const key = params.source
+    ? `file:${params.source.physicalIdentity}:${params.source.birthtime ?? ""}`
+    : databasePath;
+  const owner = maintenanceByStore.get(key);
   if (getGatewayRestartDrainSignal().aborted) {
     if (owner) {
       retireMaintenanceOwner(databasePath, owner);
@@ -105,7 +108,9 @@ export function kickSessionEntryMaintenanceAfterWrite(
   }
   if (owner) {
     owner.activeSessionKeys.add(params.activeSessionKey);
-    Object.assign(owner, params, { scope: owner.scope, generation: owner.generation + 1 });
+    owner.registerPaths(databasePath, params.storePath);
+    owner.maintenanceConfig = params.maintenanceConfig;
+    owner.generation += 1;
     const maintenance = resolveOwnerMaintenance(owner);
     const fact = owner.ageFact;
     if (
@@ -147,8 +152,23 @@ export function kickSessionEntryMaintenanceAfterWrite(
   if (!identity && !isIncognitoOpenClawAgentSqlitePath(databasePath, options)) {
     return;
   }
+  const registrations = createSessionEntryMaintenanceRegistrations({
+    agentId: options.agentId,
+    retire: () => retireMaintenanceOwner(databasePath, created),
+    close: async () => {
+      retireMaintenanceOwner(databasePath, created);
+      await created.retirement;
+    },
+    onProtectionReleased,
+  });
   const created: SessionEntryMaintenanceOwner = {
     ...params,
+    key,
+    storePaths: registrations.storePaths,
+    registerPaths: registrations.registerPaths,
+    get maintenanceResource() {
+      return registrations.maintenanceResource;
+    },
     scope,
     activeSessionKeys: new Set([params.activeSessionKey]),
     ageChanges: new Map(),
@@ -183,45 +203,43 @@ export function kickSessionEntryMaintenanceAfterWrite(
     running: false,
     rejections: 0,
   };
-  maintenanceByStore.set(databasePath, created);
-  const maintenanceScope = getOpenClawDatabaseMaintenanceScope();
-  const unregister: Array<() => void> = [];
-  created.unregisterClose = () => unregister.forEach((release) => release());
+  maintenanceByStore.set(key, created);
+  function onProtectionReleased() {
+    if (
+      created.noCandidates ||
+      (!created.running &&
+        created.ageFact?.entryCount !== undefined &&
+        !shouldRunSessionEntryMaintenance({
+          entryCount: created.ageFact.entryCount,
+          maxEntries: resolveOwnerMaintenance(created).maxEntries,
+        }))
+    ) {
+      return;
+    }
+    if (!isMaintenanceOwnerCurrent(created)) {
+      return;
+    }
+    created.generation += 1;
+    created.rejections = 0;
+    if (!created.running) {
+      // Replace an age deadline, but keep an already coalesced quiet-window retry.
+      if (created.retryDelayMs === undefined) {
+        clearTimeout(created.timer);
+        created.timer = undefined;
+      }
+      scheduleMaintenanceAfterWriteQuiet(databasePath, created);
+    }
+  }
+  created.unregisterClose = registrations.close;
   try {
     const drainListener = addAbortListener(getGatewayRestartDrainSignal(), () =>
       retireMaintenanceOwner(databasePath, created),
     );
-    unregister.push(() => drainListener[Symbol.dispose]());
-    unregister.push(
-      observeSessionControllerProtectionReleases(created.storePath, () => {
-        if (
-          created.noCandidates ||
-          (!created.running &&
-            created.ageFact?.entryCount !== undefined &&
-            !shouldRunSessionEntryMaintenance({
-              entryCount: created.ageFact.entryCount,
-              maxEntries: resolveOwnerMaintenance(created).maxEntries,
-            }))
-        ) {
-          return;
-        }
-        if (!isMaintenanceOwnerCurrent(databasePath, created)) {
-          return;
-        }
-        created.generation += 1;
-        created.rejections = 0;
-        if (!created.running) {
-          // Replace an age deadline, but keep an already coalesced quiet-window retry.
-          if (created.retryDelayMs === undefined) {
-            clearTimeout(created.timer);
-            created.timer = undefined;
-          }
-          scheduleMaintenanceAfterWriteQuiet(databasePath, created);
-        }
-      }),
-    );
+    registrations.add(() => drainListener[Symbol.dispose]());
+    created.registerPaths(databasePath, params.storePath);
     if (identity) {
-      unregister.push(
+      registrations.registerDatabasePath(identity.canonicalPath);
+      registrations.add(
         observeSessionEntryMaintenanceAgeChanges(identity.key.slice(5), (change) => {
           const previousFact = created.ageFact;
           created.ageFact = updateSessionEntryMaintenanceAgeFact(created.ageFact, change);
@@ -272,7 +290,7 @@ export function kickSessionEntryMaintenanceAfterWrite(
           }
         }),
       );
-      unregister.push(
+      registrations.add(
         sessionChanges.subscribeFacts((change) => {
           if (
             change.factsInvalidated !== true &&
@@ -287,7 +305,10 @@ export function kickSessionEntryMaintenanceAfterWrite(
                 ? change.scope.storePath
                 : undefined
               : change.storePath;
-          if (source.identity !== identity.key.slice(5) && storePath !== databasePath) {
+          if (
+            source.identity !== identity.key.slice(5) &&
+            (!storePath || !registrations.hasDatabasePath(storePath))
+          ) {
             return;
           }
           created.ageFact = undefined;
@@ -298,24 +319,6 @@ export function kickSessionEntryMaintenanceAfterWrite(
           }
         }),
       );
-    }
-    for (const resourcePath of new Set([databasePath, identity?.canonicalPath ?? databasePath])) {
-      const unregisterResource = registerOpenClawAgentDatabaseAsyncResource({
-        agentId: options.agentId,
-        path: resourcePath,
-        revoke: () => retireMaintenanceOwner(databasePath, created),
-        close: async () => {
-          retireMaintenanceOwner(databasePath, created);
-          await created.retirement;
-        },
-      });
-      unregister.push(unregisterResource);
-      if (maintenanceScope) {
-        created.maintenanceResource ??= captureOpenClawDatabaseMaintenanceResource(
-          unregisterResource,
-          maintenanceScope,
-        );
-      }
     }
   } catch (error) {
     retireMaintenanceOwner(databasePath, created);
@@ -330,11 +333,8 @@ function resolveOwnerMaintenance(owner: SessionEntryMaintenanceOwner) {
     : resolveMaintenanceConfig();
 }
 
-function isMaintenanceOwnerCurrent(
-  databasePath: string,
-  owner: SessionEntryMaintenanceOwner,
-): boolean {
-  if (getGatewayRestartDrainSignal().aborted || maintenanceByStore.get(databasePath) !== owner) {
+function isMaintenanceOwnerCurrent(owner: SessionEntryMaintenanceOwner): boolean {
+  if (getGatewayRestartDrainSignal().aborted || maintenanceByStore.get(owner.key) !== owner) {
     return false;
   }
   try {
@@ -353,8 +353,8 @@ function retireMaintenanceOwner(databasePath: string, owner: SessionEntryMainten
   }
   clearImmediate(owner.immediate);
   clearTimeout(owner.timer);
-  if (maintenanceByStore.get(databasePath) === owner) {
-    maintenanceByStore.delete(databasePath);
+  if (maintenanceByStore.get(owner.key) === owner) {
+    maintenanceByStore.delete(owner.key);
   }
   releaseSessionEntryMaintenanceExecution(databasePath, owner);
   // Keep close custody through finalization, including gaps between Worker requests.
@@ -430,7 +430,7 @@ function startPendingMaintenance(databasePath: string, owner: SessionEntryMainte
   owner.timerDeadlineMonotonicMs = undefined;
   // Publish the join before a pass can synchronously retire itself.
   owner.active = Promise.resolve().then(async () => {
-    if (!isMaintenanceOwnerCurrent(databasePath, owner)) {
+    if (!isMaintenanceOwnerCurrent(owner)) {
       return retireMaintenanceOwner(databasePath, owner);
     }
     // Keep command cleanup custody while automatic work uses the runtime worker path.
@@ -444,7 +444,7 @@ async function runPendingMaintenance(
   databasePath: string,
   owner: SessionEntryMaintenanceOwner,
 ): Promise<void> {
-  const isCurrent = () => isMaintenanceOwnerCurrent(databasePath, owner);
+  const isCurrent = () => isMaintenanceOwnerCurrent(owner);
   const hasCurrentNoCandidates = () =>
     owner.noCandidates === true &&
     owner.ageFact?.entryCount !== undefined &&
@@ -481,7 +481,11 @@ async function runPendingMaintenance(
         throw new SqliteReclamationInputsChangedError("SQLite automatic maintenance owner retired");
       }
     };
-    const prepared = await prepareSessionMaintenancePreservation(owner.storePath, owner.scope);
+    const prepared = await prepareSessionMaintenancePreservation(
+      owner.storePath,
+      owner.scope,
+      owner.storePaths,
+    );
     preservation = prepared;
     assertInputsCurrent();
     const capturePreservation: typeof prepared.capture = (operation) => {
