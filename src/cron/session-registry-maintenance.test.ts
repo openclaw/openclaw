@@ -311,4 +311,57 @@ describe("runSessionRegistryMaintenance", () => {
     expect(loadSessionEntry(healthy)).toBeDefined();
     expect(loadSessionEntry(closing)).toBeDefined();
   });
+
+  it("preserves a parent with a live child in a path-only closing store even during another agent's named deletion", async () => {
+    await configure({
+      agents: { ownership: "explicit", entries: { main: {}, detaching: {}, closing: {} } },
+    });
+    const healthy = await writeStaleCronSession("main");
+    const detaching = await writeStaleCronSession("detaching");
+    const closing = await writeStaleCronSession("closing");
+    await replaceSessionEntry(
+      { storePath: closing.storePath, sessionKey: "agent:closing:dashboard:child" },
+      {
+        sessionId: "live-child-in-closing-store",
+        updatedAt: Date.now(),
+        spawnedBy: healthy.sessionKey,
+      },
+    );
+    const detachingDbPath = resolveSqliteTargetFromSessionStorePath(detaching.storePath).path;
+    const closingDbPath = resolveSqliteTargetFromSessionStorePath(closing.storePath).path;
+    beginAgentDeletionJournal({
+      agentId: "detaching",
+      operationId: "detach-op-overlap",
+      agentDir: state.agentDir("detaching"),
+      workspaceDir: state.path("detaching-workspace"),
+      sessionsDir: state.sessionsDir("detaching"),
+      deleteFiles: false,
+    });
+
+    const summary = await withAgentDatabaseCloseFence(
+      { agentId: "detaching", path: detachingDbPath },
+      () => withAgentDatabaseCloseFence({ path: closingDbPath }, () => maintain()),
+    );
+
+    expect(summary).toMatchObject({
+      pruned: 0,
+      skippedReason: "session child inventory incomplete",
+    });
+    expect(loadSessionEntry(healthy)).toBeDefined();
+  });
+
+  it("defers pruning when an unconstrained global database close fence is active", async () => {
+    await configure({
+      agents: { ownership: "explicit", entries: { main: {} } },
+    });
+    const healthy = await writeStaleCronSession("main");
+
+    const summary = await withAgentDatabaseCloseFence({}, () => maintain());
+
+    expect(summary).toMatchObject({
+      pruned: 0,
+      skippedReason: "agent database closing",
+    });
+    expect(loadSessionEntry(healthy)).toBeDefined();
+  });
 });

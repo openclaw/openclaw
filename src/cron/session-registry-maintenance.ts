@@ -148,7 +148,7 @@ export async function runSessionRegistryMaintenance(params: {
         snapshot?.deletedAgents.map(({ agentId, status }) => [agentId, status]),
       );
       const closing = listClosingAgentDatabaseTargets();
-      if (closing.rootPaths.size > 0) {
+      if (closing.hasGlobalFence || closing.rootPaths.size > 0) {
         return {
           nextSweepAtMs: Date.now() + 60_000,
           skippedReason: "agent database closing",
@@ -223,7 +223,7 @@ export async function runSessionRegistryMaintenance(params: {
       }
       // Unavailable stores can still own live children of otherwise eligible parents.
       const incompleteInventory =
-        (closing.paths.size > 0 && closing.agentIds.size === 0) ||
+        closing.pathOnlyPaths.size > 0 ||
         stores.some(
           (store) =>
             "skippedReason" in store &&
