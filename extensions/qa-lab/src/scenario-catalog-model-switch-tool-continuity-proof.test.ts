@@ -1,7 +1,7 @@
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { describe, expect, it } from "vitest";
 import { createQaBusState } from "./bus-state.js";
-import { hasModelSwitchContinuitySignal } from "./model-switch-eval.js";
+import { hasModelSwitchContinuitySignal, hasModelSwitchRead } from "./model-switch-eval.js";
 import { normalizeModelRef, splitModelRef } from "./model-switch.test-support.js";
 import { runLoadedScenarioFlow } from "./scenario-flow-runner.test-support.js";
 
@@ -72,6 +72,7 @@ async function runToolContinuity(
       normalizeLowercaseStringOrEmpty,
       resolveQaLiveTurnTimeoutMs: (_env: unknown, timeoutMs: number) => timeoutMs,
       hasModelSwitchContinuitySignal,
+      hasModelSwitchRead,
       runAgentPrompt,
     },
   });

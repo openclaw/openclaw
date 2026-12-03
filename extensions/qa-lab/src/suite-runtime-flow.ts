@@ -102,6 +102,7 @@ const qaSuiteScenarioIdentityDeps = {
   reportsDiscoveryScopeLeak: discoveryEval.reportsDiscoveryScopeLeak,
   reportsMissingDiscoveryFiles: discoveryEval.reportsMissingDiscoveryFiles,
   hasModelSwitchContinuitySignal: modelSwitchEval.hasModelSwitchContinuitySignal,
+  hasModelSwitchRead: modelSwitchEval.hasModelSwitchRead,
   formatMemoryDreamingDay,
   resolveSessionTranscriptsDirForAgent,
   buildAgentSessionKey,
