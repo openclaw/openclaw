@@ -132,10 +132,10 @@ export function createTelegramCallbackRouter({
       // (bot-handlers.inbound-pipeline.ts treats channel posts as supergroup messages).
       const callbackMessage =
         callback.message?.chat.type === "channel"
-          ? ({
+          ? {
               ...callback.message,
               chat: { ...callback.message.chat, type: "supergroup" as const },
-            } as typeof callback.message)
+            }
           : callback.message;
       if (!data || !callbackMessage) {
         return;
