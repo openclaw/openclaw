@@ -62,7 +62,7 @@ Worker prompt must include:
 - `SOURCE_REPO`, `PUSH_REPO`, `BASE_BRANCH`, `PUSH_REMOTE`, fork mode.
 - target branch `fix/issue-<n>`.
 - required proof and PR body.
-- how to return results to the parent workflow.
+- the result-delivery instructions for the selected mode from `SKILL.md`, including the requested destination for cron notifications.
 
 Worker instructions:
 
@@ -76,7 +76,7 @@ Push to PUSH_REMOTE.
 Open PR against SOURCE_REPO BASE_BRANCH.
 PR body: What Problem This Solves + Why This Change Was Made + User Impact + Evidence + visible Fixes SOURCE_REPO#<n>.
 Report PR URL or failure reason.
-Return that result to the parent for its final summary.
+Deliver that terminal result as specified in the worker prompt.
 ```
 
 ## Phase 6: collect
@@ -87,4 +87,4 @@ Poll workers with `process` or task registry. Report:
 - status: PR opened, skipped, failed, timed out.
 - PR URL or reason.
 
-Notify channel only with final compact summary.
+This collection step is for interactive mode. Cron workers own their requested completion notifications.

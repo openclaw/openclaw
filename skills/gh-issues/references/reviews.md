@@ -15,7 +15,7 @@ gh api "repos/$SOURCE_REPO/pulls/<n>/comments"
 gh api "repos/$SOURCE_REPO/issues/<n>/comments"
 ```
 
-Only process `fix/issue-*` PRs created by this workflow unless the user explicitly named PR numbers. Group actionable comments by PR. Ignore praise, status, duplicates, and already-addressed comments. Spawn one worker per selected/scoped PR, under the shared launch rules.
+Only process `fix/issue-*` PRs created by this workflow unless the user explicitly named PR numbers. Group actionable comments by PR. Ignore praise, status, duplicates, and already-addressed comments. Spawn one worker per selected/scoped PR, passing the shared launch and result-delivery instructions from `SKILL.md`, including the requested destination for cron notifications.
 
 Review worker instructions:
 

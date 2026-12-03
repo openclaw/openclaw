@@ -84,4 +84,4 @@ git ls-remote --exit-code origin HEAD
 - `--reviews-only`: follow [address PR review feedback](references/reviews.md). With `--dry-run`, list matching PRs and stop before starting workers.
 - `--watch`: repeat the selected workflow every `--interval` until stopped. In issue-fix mode also process reviews each cycle. Keep the cumulative summary small.
 
-For either workflow, launch up to eight background workers using `coding-agent` launch rules when available. With `--cron`, spawn and exit. Notify the requested channel only with a final compact summary.
+For either workflow, launch up to eight background workers using `coding-agent` launch rules when available. In interactive mode, the parent collects results and sends the requested final summary. With `--cron`, the parent exits after spawning: if `--notify-channel` is set, pass that exact destination to each worker and have it send its own terminal result there once (issue or PR, outcome, and link or failure reason). Do not also send a parent notification for the same result.
