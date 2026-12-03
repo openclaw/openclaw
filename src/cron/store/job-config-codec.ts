@@ -19,6 +19,7 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
     streamOperatorSource: rawStreamOperatorSource,
     runtimeAuthority: _runtimeAuthority,
     runtimeAuthorityRecoveryRequired: _runtimeAuthorityRecoveryRequired,
+    clearDeclarationKey: _clearDeclarationKey,
     state: _state,
     updatedAtMs: _updatedAtMs,
     ...rest

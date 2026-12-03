@@ -506,6 +506,8 @@ export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource
   runtimeAuthority?: CronRuntimeAuthority;
   /** Authority was explicitly cleared and must be reauthorized before app reuse. */
   runtimeAuthorityRecoveryRequired?: true;
+  /** Store-only: explicitly clear a persisted declarationKey. Absent never clears. */
+  clearDeclarationKey?: true;
 };
 
 /** Versioned cron store file shape. */

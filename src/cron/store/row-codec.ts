@@ -385,6 +385,50 @@ export function replaceCronRows(
   return { existingJobIds, jobs: normalizedJobs, legacyAuthorityJobIds };
 }
 
+function loadStoredDeclarationKey(
+  db: EngineConnection,
+  storeKey: string,
+  jobId: string,
+): string | undefined {
+  const row = executeSqliteQuerySync(
+    db,
+    getCronStoreKysely(db)
+      .selectFrom("cron_jobs")
+      .select(["declaration_key", "job_json"])
+      .where("store_key", "=", storeKey)
+      .where("job_id", "=", jobId),
+  ).rows[0];
+  if (!row) {
+    return undefined;
+  }
+  if (row.declaration_key) {
+    return row.declaration_key;
+  }
+  const jobJson = safeParseJsonRecord(row.job_json);
+  const fromJson = typeof jobJson?.declarationKey === "string" ? jobJson.declarationKey.trim() : "";
+  return fromJson || undefined;
+}
+
+function resolveDeclarationKeyForWrite(
+  db: EngineConnection,
+  storeKey: string,
+  job: CronStoredJob,
+  normalized: CronStoredJob,
+): CronStoredJob {
+  const { clearDeclarationKey: _clearDeclarationKey, ...withoutClearFlag } = normalized;
+  if (normalized.declarationKey) {
+    return withoutClearFlag;
+  }
+  if (job.clearDeclarationKey === true) {
+    return withoutClearFlag;
+  }
+  const storedKey = loadStoredDeclarationKey(db, storeKey, normalized.id);
+  if (!storedKey) {
+    return withoutClearFlag;
+  }
+  return { ...withoutClearFlag, declarationKey: storedKey };
+}
+
 /** Upserts one persisted cron row without rewriting unrelated jobs in its store partition. */
 export function upsertCronJobRow(
   db: EngineConnection,
@@ -397,7 +441,8 @@ export function upsertCronJobRow(
   if (!normalized) {
     throw new Error(`Cannot persist invalid cron job ${job.id}`);
   }
-  const unsupportedDelivery = !hasCanonicalCronDeliveryMode(normalized.delivery);
+  const persisted = resolveDeclarationKeyForWrite(db, storeKey, job, normalized);
+  const unsupportedDelivery = !hasCanonicalCronDeliveryMode(persisted.delivery);
   const existingRow =
     unsupportedDelivery || opts?.knownExistingRow === undefined
       ? executeSqliteQueryTakeFirstSync(
@@ -406,7 +451,7 @@ export function upsertCronJobRow(
             .selectFrom("cron_jobs")
             .selectAll()
             .where("store_key", "=", storeKey)
-            .where("job_id", "=", normalized.id),
+            .where("job_id", "=", persisted.id),
         )
       : (opts.knownExistingRow ?? undefined);
   const existingJobJson = existingRow ? safeParseJsonRecord(existingRow.job_json) : null;
@@ -416,7 +461,7 @@ export function upsertCronJobRow(
     const currentDefinition = existingJob
       ? stripJobRuntimeFields(projectCronJobThroughStorageCodec(existingJob))
       : undefined;
-    const proposedDefinition = stripJobRuntimeFields(projectCronJobThroughStorageCodec(normalized));
+    const proposedDefinition = stripJobRuntimeFields(projectCronJobThroughStorageCodec(persisted));
     if (currentDefinition && existingJobJson && !Object.hasOwn(existingJobJson, "createdAtMs")) {
       // A read-time default is not an authored timestamp and cannot authorize a rewrite.
       delete currentDefinition.createdAtMs;
@@ -434,14 +479,14 @@ export function upsertCronJobRow(
         .updateTable("cron_jobs")
         .set({ sort_order: sortOrder })
         .where("store_key", "=", storeKey)
-        .where("job_id", "=", normalized.id)
+        .where("job_id", "=", persisted.id)
         .where("sort_order", "!=", sortOrder),
     );
     return existingJob;
   }
-  const retainedGrantGeneration = readMaximumRetainedGrantDefinitionGeneration(db, normalized.id);
+  const retainedGrantGeneration = readMaximumRetainedGrantDefinitionGeneration(db, persisted.id);
   const values = {
-    ...bindCronJobRow(storeKey, normalized, sortOrder),
+    ...bindCronJobRow(storeKey, persisted, sortOrder),
     grant_definition_generation: retainedGrantGeneration + 1,
   };
   const existingDefinitionRevision = existingJob
@@ -501,7 +546,7 @@ export function upsertCronJobRow(
               1,
             ).as("next_generation"),
           )
-          .where("operator_approval_standing_grants.cron_job_id", "=", normalized.id),
+          .where("operator_approval_standing_grants.cron_job_id", "=", persisted.id),
       }))
     : insert.values(values);
   executeSqliteQuerySync(
@@ -548,7 +593,7 @@ export function upsertCronJobRow(
       }),
     ),
   );
-  return normalized;
+  return persisted;
 }
 
 function hasStandingGrantGenerationCompanion(db: EngineConnection): boolean {
