@@ -98,11 +98,11 @@ search is unchanged.
 These matches come from a separate `sessions.search` request with `mode: "semantic"`. The
 command palette shows literal results first and adds the group when it arrives. The Threads
 page shows both together so the session list does not move; it waits at most 750 ms after the
-literal results, and drops semantic matches that arrive later. After a Gateway reports
-`semantic: "disabled"` or rejects the `mode` parameter, the Control UI stops asking on that
-connection until it reconnects. The Gateway applies the same session filters and
-visibility rules as literal search before it uses any memory hit: it keeps a hit only when it
-belongs to the current transcript of a conversation in the caller's selected scope.
+literal results, and drops semantic matches that arrive later. A `semantic: "disabled"` answer
+costs no embedding and applies only to the agents in that request's scope. The Gateway applies
+the same session filters and visibility rules as literal search before it uses any memory hit:
+it keeps a hit only when it belongs to the current transcript of a conversation in the
+caller's selected scope.
 Transcripts replaced by a reset or deletion, conversations outside that scope, other agents'
 transcripts and memory notes are dropped. Each conversation appears once, with its
 best-matching passage. Opening a match opens the conversation; semantic matches do not
