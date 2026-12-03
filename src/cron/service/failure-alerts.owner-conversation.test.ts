@@ -153,6 +153,7 @@ it.each([
 
 type FailureAlert = Parameters<typeof sendGatewayCronFailureAlert>[0];
 const otherKey = "agent:main:dashboard:another";
+const notDelivered = expect.objectContaining({ status: "not-delivered" });
 
 function sendAlert(
   cfg: OpenClawConfig,
@@ -184,9 +185,7 @@ it.each([undefined, { agentId: "main", sessionKey: otherKey }])(
         owner,
       });
       await expect(sent).rejects.toThrow();
-      expect(onDeliverySettled).toHaveBeenCalledWith(
-        expect.objectContaining({ status: "not-delivered" }),
-      );
+      expect(onDeliverySettled).toHaveBeenCalledWith(notDelivered);
       expect(await transcript()).not.toContain("Automation failed");
     });
   },
@@ -215,9 +214,7 @@ it.each(["sent", "refused"] as const)(
         });
         if (outcome === "refused") {
           await expect(sent).rejects.toThrow();
-          expect(onDeliverySettled).toHaveBeenCalledWith(
-            expect.objectContaining({ status: "not-delivered" }),
-          );
+          expect(onDeliverySettled).toHaveBeenCalledWith(notDelivered);
           expect(await transcript()).not.toContain("Automation failed");
         } else {
           await sent;
@@ -244,9 +241,7 @@ it("keeps a missing captured conversation owed without using the owner's transcr
       sourceConversation: { sessionKey: otherKey, sessionId: "removed" },
     });
     await expect(sent).rejects.toThrow("Creating conversation unavailable");
-    expect(onDeliverySettled).toHaveBeenCalledWith(
-      expect.objectContaining({ status: "not-delivered" }),
-    );
+    expect(onDeliverySettled).toHaveBeenCalledWith(notDelivered);
     expect(await transcript()).not.toContain("Automation failed");
   });
 });
@@ -354,9 +349,7 @@ it.each([
               : "does not identify the alert conversation",
           );
           expect(sendText).not.toHaveBeenCalled();
-          expect(onDeliverySettled).toHaveBeenCalledWith(
-            expect.objectContaining({ status: "not-delivered" }),
-          );
+          expect(onDeliverySettled).toHaveBeenCalledWith(notDelivered);
           return;
         }
         await sent;
@@ -398,9 +391,7 @@ it("keeps an explicit failure recipient owed when no channel can be selected", a
       { channel: "last", to: "12345" },
     );
     await expect(sent).rejects.toThrow("Channel is required");
-    expect(onDeliverySettled).toHaveBeenCalledWith(
-      expect.objectContaining({ status: "not-delivered" }),
-    );
+    expect(onDeliverySettled).toHaveBeenCalledWith(notDelivered);
     expect(await transcript()).not.toContain("Automation");
   });
 });

@@ -230,6 +230,24 @@ export function createGatewayCronTargetResolver(
     }
     const { jobId, requireExactSessionKey, ...eventOpts } = opts ?? {};
     if (requireExactSessionKey && sessionKey !== eventOpts.sessionKey) {
+      const recordedKey = eventOpts.sessionKey;
+      if (
+        jobId &&
+        eventOpts.deliver === false &&
+        recordedKey &&
+        parseAgentSessionKey(recordedKey)?.agentId === agentId
+      ) {
+        // A private transcript post can fence the recorded generation directly.
+        // Session-event execution still requires the current canonical target.
+        return postCronNotice({ text, agentId, sessionKey: recordedKey, deliver: false }).then(
+          (posted) => ({
+            ok: false as const,
+            error: posted
+              ? "Private notice posted; its repair turn was not queued because the conversation route changed."
+              : "The recorded conversation is unavailable; its repair turn was not queued.",
+          }),
+        );
+      }
       throw new Error("Cron notice's recorded conversation now resolves to a different session.");
     }
     // A job notice is fixed runtime text: post it to the conversation directly, so it shows even

@@ -210,7 +210,7 @@ export type CronServiceDeps = {
       sessionKey?: string;
       contextKey?: string;
       deliver?: false;
-      /** Refuse a job notice if routing now aliases its captured conversation to another store key. */
+      /** Keep the private notice at its recorded address and refuse a repair turn at a rebound address. */
       requireExactSessionKey?: true;
       deliveryContext?: DeliveryContext;
       expectedTarget?: SessionEventTarget;

@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
 import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.js";
 import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { peekSystemEvents } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
@@ -26,15 +27,15 @@ installRequesterCronAuthorityTestHooks();
 
 const NOTICE = '⚠️ Automation "Health check" was auto-disabled: proof notice.';
 
-async function shownNoticeRoles(): Promise<unknown[]> {
+async function shownNoticeRoles(sessionKey: string = SESSION): Promise<unknown[]> {
   const generation = await captureSessionGeneration({
     config: getRuntimeConfigSnapshot()!,
     agentId: "main",
-    sessionKey: SESSION,
+    sessionKey,
   });
   const entries = await readVisibleSessionTranscriptMessageEntries({
     agentId: "main",
-    sessionKey: SESSION,
+    sessionKey,
     sessionId: generation?.sessionId ?? SESSION_ID,
     ...(generation ? { storePath: generation.storePath } : {}),
   });
@@ -84,26 +85,32 @@ it("shows a cron system notice once when the owner conversation's model cannot r
     handoff.mockRestore();
   }
 });
-it("declines a captured failure notice before posting when its session resolves to another key", () => {
+it("posts a private notice only to the recorded transcript and declines its rebound repair turn", async () => {
   const config: OpenClawConfig = { session: { scope: "global" } };
   setRuntimeConfigSnapshot(config);
-  const { context } = createCronFixture(undefined, config);
-  const enqueue = createGatewayCronTargetResolver(
-    process.env,
-    { warn: vi.fn() },
-    () => context,
-  ).enqueueSessionEvent;
+  const sessionKey = "agent:main:main";
+  for (const key of [sessionKey, "global"]) {
+    replaceSessionEntrySync(
+      { agentId: "main", sessionKey: key },
+      { sessionId: key === sessionKey ? "recorded" : "rebound", updatedAt: 1 },
+    );
+  }
+  const enqueue = createGatewayCronTargetResolver(process.env, {
+    warn: vi.fn(),
+  }).enqueueSessionEvent;
   const handoff = vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost");
   try {
-    expect(() =>
-      enqueue("Automation failed", {
+    expect(
+      await enqueue(NOTICE, {
         jobId: "watcher",
         agentId: "main",
-        sessionKey: "agent:main:main",
+        sessionKey,
         deliver: false,
         requireExactSessionKey: true,
       }),
-    ).toThrow("recorded conversation now resolves to a different session");
+    ).toMatchObject({ ok: false });
+    expect(await shownNoticeRoles(sessionKey)).toEqual(["assistant"]);
+    expect(await shownNoticeRoles("global")).toEqual([]);
     expect(handoff).not.toHaveBeenCalled();
   } finally {
     handoff.mockRestore();
