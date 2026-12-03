@@ -697,6 +697,8 @@ const CronJobPatchSchema = closedObject({
     Type.Union([Type.Literal(false), CronFailureAlertPatchSchema, Type.Null()]),
   ),
   state: Type.Optional(CronJobStatePatchSchema),
+  /** Resolves the retained blocked or needs_attention result recorded at this time. */
+  resolveAttentionAtMs: Type.Optional(Type.Integer({ minimum: 0 })),
 });
 
 /** Updates a cron job by id or legacy jobId alias. */

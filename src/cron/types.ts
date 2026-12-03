@@ -587,4 +587,9 @@ export type CronJobPatch = Partial<
   delivery?: CronDeliveryPatch;
   failureAlert?: CronFailureAlertPatch | false | null;
   state?: CronJobStateInput;
+  /**
+   * Operator resolve for a retained blocked or needs_attention result: clears it when its atMs
+   * still matches, so a newer result keeps surfacing.
+   */
+  resolveAttentionAtMs?: number;
 };

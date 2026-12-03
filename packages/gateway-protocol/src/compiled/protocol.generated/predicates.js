@@ -1180,7 +1180,7 @@ var External = [
     /(^mode$|^channel$|^threadId$|^accountId$|^bestEffort$|^failureDestination$|^to$)/u,
     /(^threadId$|^after$|^channel$|^to$|^cooldownMs$|^includeSkipped$|^mode$|^accountId$)/u,
     /(^id$|^patch$|^expectedConfigRevision$)/u,
-    /(^ownerProfileId$|^name$|^displayName$|^agentId$|^sessionKey$|^description$|^enabled$|^deleteAfterRun$|^schedule$|^pacing$|^activeHours$|^idleOnly$|^cyberAccessProgram$|^trigger$|^sessionTarget$|^wakeMode$|^payload$|^delivery$|^failureAlert$|^state$)/u,
+    /(^ownerProfileId$|^name$|^displayName$|^agentId$|^sessionKey$|^description$|^enabled$|^deleteAfterRun$|^schedule$|^pacing$|^activeHours$|^idleOnly$|^cyberAccessProgram$|^trigger$|^sessionTarget$|^wakeMode$|^payload$|^delivery$|^failureAlert$|^state$|^resolveAttentionAtMs$)/u,
     /\S/u,
     /(^min$|^max$)/u,
     /(^start$|^end$|^timezone$)/u,
@@ -11356,7 +11356,10 @@ var External = [
     (value.failureAlert === void 0 ||
       !("failureAlert" in value) ||
       check_1729(value.failureAlert)) &&
-    (value.state === void 0 || !("state" in value) || check_1732(value.state)),
+    (value.state === void 0 || !("state" in value) || check_1732(value.state)) &&
+    (value.resolveAttentionAtMs === void 0 ||
+      !("resolveAttentionAtMs" in value) ||
+      check_431(value.resolveAttentionAtMs)),
   check_1692 = (value) => check_1693(value) || check_14(value),
   check_1693 = (value) =>
     typeof value == "string" &&

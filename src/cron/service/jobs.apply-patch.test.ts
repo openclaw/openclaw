@@ -243,3 +243,40 @@ describe("applyJobPatch failure alert merge", () => {
     expect(projectCronJobThroughStorageCodec(job).failureAlert).toBeUndefined();
   });
 });
+
+describe("applyJobPatch resolveAttentionAtMs", () => {
+  const retained = (outcome: "blocked" | "needs_attention" | "done", atMs = 1_000) =>
+    makeJob({
+      state: {
+        lastRunStatus: "ok",
+        lastMeaningfulResult: { outcome, summary: "API returned 500", atMs },
+      },
+    });
+
+  it.each(["blocked", "needs_attention"] as const)(
+    "clears a retained %s result when the operator resolves that exact result",
+    (outcome) => {
+      const job = retained(outcome);
+      applyJobPatch(job, { resolveAttentionAtMs: 1_000 });
+      expect(job.state.lastMeaningfulResult).toBeUndefined();
+    },
+  );
+
+  it("keeps a newer blocker than the one the operator saw", () => {
+    const job = retained("blocked", 2_000);
+    applyJobPatch(job, { resolveAttentionAtMs: 1_000 });
+    expect(job.state.lastMeaningfulResult?.atMs).toBe(2_000);
+  });
+
+  it("keeps a non-attention result", () => {
+    const job = retained("done");
+    applyJobPatch(job, { resolveAttentionAtMs: 1_000 });
+    expect(job.state.lastMeaningfulResult?.outcome).toBe("done");
+  });
+
+  it("never stores the resolve request on the job", () => {
+    const job = retained("blocked");
+    applyJobPatch(job, { resolveAttentionAtMs: 1_000 });
+    expect(job).not.toHaveProperty("resolveAttentionAtMs");
+  });
+});

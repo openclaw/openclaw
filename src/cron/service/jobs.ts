@@ -499,6 +499,15 @@ export function applyJobPatch(
   if (patch.enabled === true) {
     resetJobFailureState(job);
   }
+  // Runs alone record results; an operator may only resolve the exact retained blocker they saw.
+  const retained = job.state.lastMeaningfulResult;
+  if (
+    patch.resolveAttentionAtMs !== undefined &&
+    (retained?.outcome === "blocked" || retained?.outcome === "needs_attention") &&
+    retained.atMs === patch.resolveAttentionAtMs
+  ) {
+    delete job.state.lastMeaningfulResult;
+  }
   if ("agentId" in patch) {
     job.agentId = normalizeOptionalAgentId(patch.agentId);
   }
