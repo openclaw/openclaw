@@ -21,6 +21,7 @@ import type { SessionEntry } from "./types.js";
 export type SqliteSessionEntryReplacement = SessionEntryReplacement & {
   previousSessionKeys?: readonly string[];
   archiveUndo?: import("./session-archive-undo.js").SessionArchiveUndoIntent;
+  antigravityFullAccessOptIn?: string;
 };
 
 export type SessionEntryReplacementCommit = {

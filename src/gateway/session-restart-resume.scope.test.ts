@@ -4,6 +4,7 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   appendTranscriptMessage,
   loadExactSessionEntry,
+  patchSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { stageSessionPendingInput } from "../config/sessions/session-accessor.pending-inputs.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
@@ -48,13 +49,18 @@ it("retains the interrupted source across shutdown only within the same pending 
 /** A session whose process was lost (no graceful marker) with a message queued behind its work. */
 async function crashSession(
   name: string,
-  run: "chat" | "requester-settle" | "ended" | "none",
+  run: "chat" | "requester-settle" | "ended" | "writer" | "none",
   written: string | undefined,
+  agentHarnessId?: string,
 ) {
   const target = { agentId: "main", sessionKey: `agent:main:${name}`, sessionId: name };
   // Database workers copy the environment when they start: set the scope before the first write.
   setScope(written);
-  replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: 100 });
+  replaceSessionEntrySync(target, {
+    sessionId: target.sessionId,
+    updatedAt: 100,
+    agentHarnessId,
+  });
   const runId =
     run === "requester-settle"
       ? `announce:requester-settle:main:${target.sessionKey}:child-run`
@@ -72,7 +78,7 @@ async function crashSession(
     });
   }
   const events =
-    run === "none"
+    run === "none" || run === "writer"
       ? []
       : [
           { ts: 110, data: { phase: "start", startedAt: 110 } },
@@ -83,9 +89,23 @@ async function crashSession(
       sessionKey: target.sessionKey,
       event: { ...event, runId, sessionId: target.sessionId },
     });
+    if (event.data.phase === "start" && agentHarnessId === "antigravity-native") {
+      await patchSessionEntryCore(target, () => ({
+        nativeRestartRecovery: { runId, state: "running" },
+      }));
+    }
+  }
+  if (run === "writer") {
+    // The process died after claiming the writer, before its lifecycle start was persisted.
+    await patchSessionEntryCore(target, () => ({
+      activeWriterRunId: runId,
+      ...(agentHarnessId === "antigravity-native"
+        ? { nativeRestartRecovery: { runId, state: "running" as const } }
+        : {}),
+    }));
   }
   expect(loadExactSessionEntry(target)?.entry.lifecycleRestartScope).toBe(
-    run === "none" ? undefined : written,
+    run === "none" || run === "writer" ? undefined : written,
   );
   const queued = await stageSessionPendingInput(target, {
     runId: `${name}-queued`,
@@ -120,6 +140,60 @@ function observeAdmission() {
   return { admission, dispatch };
 }
 
+const nativeRuns = ["chat", "ended", "writer"] as const;
+it.for(nativeRuns)("recovers the Antigravity queue after a $0 run", (run) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot(cfg);
+    const scope = "native-unknown-outcome";
+    const { target, inputId } = await crashSession(
+      "native-unknown",
+      run,
+      scope,
+      "antigravity-native",
+    );
+    const { admission, dispatch } = observeAdmission();
+    try {
+      setScope(scope);
+      const context = createContext([], () => cfg);
+      context.restartResumeWindows = { main: [{ startedAt: 100, endedAt: 200 }] };
+      await resumeMarkedSessions({
+        context,
+        signal: new AbortController().signal,
+        log: { warn() {} },
+      });
+      expect(admission).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
+      if (run === "ended") {
+        const entry = loadExactSessionEntry(target)?.entry;
+        expect(entry?.status).toBe("done");
+        expect(entry?.nativeRestartRecovery).toBeUndefined();
+        expect((await readSessionPendingInput(target, inputId))?.state).toBe("cancelled");
+        return;
+      }
+      expect((await readSessionPendingInput(target, inputId))?.state).toBe("queued");
+      expect(loadExactSessionEntry(target)?.entry).toMatchObject({
+        sessionId: target.sessionId,
+        nativeRestartRecovery: { state: "held", runId: "native-unknown-run" },
+      });
+      const nextBoot = createContext([], () => cfg);
+      nextBoot.restartResumeWindows = { main: [] };
+      setScope("next-deployment");
+      await resumeMarkedSessions({
+        context: nextBoot,
+        signal: new AbortController().signal,
+        log: { warn() {} },
+      });
+      expect(admission).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(await readSessionPendingInput(target, inputId)).toMatchObject({ state: "queued" });
+    } finally {
+      dispatch.mockRestore();
+      admission.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  }),
+);
+
 // Crash recovery (no graceful marker) compares the scope the interrupted run started under.
 // Queued input of a session whose work is out of scope, or that has no scope evidence while a
 // token is set, ends without a replay attempt. No token on either side behaves as before.
@@ -135,6 +209,8 @@ it.for([
   { run: "ended", written: "token-a", startup: "token-b", resumes: false },
   { run: "none", written: undefined, startup: "token-b", resumes: false },
   { run: "none", written: undefined, startup: undefined, resumes: true },
+  // Without a native receipt, an unstarted writer keeps the ordinary queued-input recovery.
+  { run: "writer", written: undefined, startup: undefined, resumes: true },
 ] as const)(
   "recovers a $run crash interrupted under scope $written only at startup scope $startup",
   ({ run, written, startup, resumes }) =>

@@ -244,6 +244,21 @@ describe("session-entry compaction budgeting", () => {
     expect(JSON.stringify(entries)).toContain("private output");
   });
 
+  it("retains the latest complete turn when one checkpoint must carry the older history", () => {
+    const entries: SessionTreeEntry[] = [
+      userEntry("older request", 0),
+      assistantEntry("older response", 1),
+      userEntry("recent request", 2),
+      assistantEntry("recent response", 3),
+    ];
+
+    expect(findCutPoint(entries, 0, entries.length, 1, { wholeTurnsOnly: true })).toEqual({
+      firstKeptEntryIndex: 2,
+      turnStartIndex: -1,
+      isSplitTurn: false,
+    });
+  });
+
   it("uses CJK-aware token estimates when choosing the retained tail", () => {
     const entries: SessionTreeEntry[] = [
       userEntry("start", 0),

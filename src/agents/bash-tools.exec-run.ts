@@ -4,14 +4,6 @@ import { resolveStateDir } from "../config/paths.js";
 import type { ShellCallReceipt } from "../config/sessions/transcript-shell-receipt.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import { captureDiagnosticToolExecutionAwaiting } from "../infra/diagnostic-tool-execution-liveness.js";
-import {
-  loadExecApprovalsReadOnlyAsync,
-  maxAsk,
-  minSecurity,
-  normalizeExecAsk,
-  resolveExecApprovalsFromFile,
-  resolveExecModePolicy,
-} from "../infra/exec-approvals.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import {
   rejectUnsafeExecControlShellCommand,
@@ -31,6 +23,7 @@ import { markBackgrounded } from "./bash-process-registry.js";
 import { describeExecTool } from "./bash-tools.descriptions.js";
 import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
 import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
+import { resolveExecRunApprovalPolicy } from "./bash-tools.exec-host-shared.js";
 import { ExecProcessPreflightError } from "./bash-tools.exec-launch.js";
 import { buildExecRuntimeErrorOutcome, MAX_EXEC_YIELD_MS } from "./bash-tools.exec-output.js";
 import {
@@ -71,6 +64,10 @@ import {
   resolveExecLifetime,
   resolveExecTimeoutDefaults,
 } from "./exec-tool-timeout.js";
+import {
+  assertIsolatedLocalExecArgs,
+  ISOLATED_LOCAL_EXEC_ENV,
+} from "./isolated-local-tool-runner.js";
 import { bindShellProcess, markShellCallResult } from "./shell-call-receipt.js";
 import { resolveStoredSubagentCapabilities } from "./subagents/spawn/subagent-capabilities.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
@@ -81,7 +78,9 @@ import { withoutGatewayToolCallerIdentity } from "./tools/gateway-caller-context
 type GatewayApprovalResult = Awaited<ReturnType<typeof processGatewayAllowlist>>;
 
 export function createExecTool(defaults?: ExecToolDefaults) {
-  const secretEgressEnabled = isSecretEgressProxyActive();
+  const isolatedLocalRunner = defaults?.isolatedLocalRunner;
+  const isolatedProfile = isolatedLocalRunner && (isolatedLocalRunner.profile ?? "guarded");
+  const secretEgressEnabled = !isolatedLocalRunner && isSecretEgressProxyActive();
   const cleanupMs = defaults?.cleanupMs;
   const requestOwners =
     (defaults && readExecRequestOwners(defaults)) ??
@@ -126,7 +125,8 @@ export function createExecTool(defaults?: ExecToolDefaults) {
   );
   // An owner that has no later turn to collect a handle turns continuation off for good.
   const processToolAvailable = defaults?.processToolAvailabilityRef?.value ?? true;
-  const backgroundAvailable = defaults?.allowBackground !== false && processToolAvailable;
+  const backgroundAvailable =
+    !isolatedLocalRunner && defaults?.allowBackground !== false && processToolAvailable;
   const [defaultTimeoutSec, serviceTimeoutSec] = resolveExecTimeoutDefaults(defaults);
   const defaultPathPrepend = normalizePathPrepend(defaults?.pathPrepend);
   let safeBinPolicy: ReturnType<typeof resolveExecSafeBinRuntimePolicy> | undefined;
@@ -211,6 +211,9 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         return reviewCommand(transcript ? { ...input, transcript } : input);
       };
       let params = requestPreparation.normalizeParams(args);
+      if (isolatedLocalRunner) {
+        assertIsolatedLocalExecArgs(params);
+      }
       const host = resolveExecHost(params, defaults);
       // A required command remains an owned tool call until its terminal result is collected.
       // Continuation (yield, approval and timeout guidance) follows this owner: one with no
@@ -219,7 +222,10 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       // poll or stop it. host=node stays synchronous.
       const allowBackground = backgroundAvailable && params.awaitResults !== true;
       const explicitDetachedBackground =
-        params.background === true && host !== "node" && processToolAvailable;
+        !isolatedLocalRunner &&
+        params.background === true &&
+        host !== "node" &&
+        processToolAvailable;
       const launchesBackground = allowBackground || explicitDetachedBackground;
       const resolveExecEnvPrepared = requestPreparation.isResolveExecEnvPrepared(
         args as ExecToolArgs,
@@ -279,6 +285,16 @@ export function createExecTool(defaults?: ExecToolDefaults) {
             .join("\n"),
         );
       }
+      if (
+        isolatedLocalRunner &&
+        (host !== "gateway" ||
+          defaults?.sandbox ||
+          elevatedRequested ||
+          approvalTransport ||
+          defaults?.bypassHostApprovalFloors)
+      ) {
+        throw new Error("Isolated exec requires local, non-elevated Gateway approval.");
+      }
       assertDurableExecAvailable(params, host, allowBackground);
       // host=node ignores background and runs synchronously: it keeps ordinary timeouts.
       const startsService = launchesBackground && params.background === true && host !== "node";
@@ -292,52 +308,14 @@ export function createExecTool(defaults?: ExecToolDefaults) {
             : "Warning: continuation options are unavailable; running synchronously."
           : undefined;
 
-      const explicitSecurity = defaults?.security;
-      const configuredSecurity = explicitSecurity ?? (host === "sandbox" ? "deny" : "full");
-      const modePolicy = resolveExecModePolicy({
-        mode: defaults?.mode,
-        security: configuredSecurity,
-        ask: defaults?.ask ?? "off",
+      const { security, ask, autoReview, bypassApprovals } = await resolveExecRunApprovalPolicy({
+        defaults,
+        host,
+        agentId,
+        isolatedProfile,
+        elevatedFull: elevatedMode === "full",
+        requestedAsk: params.ask,
       });
-      const approvalPolicy =
-        host === "sandbox" || defaults?.bypassHostApprovalFloors === true
-          ? undefined
-          : resolveExecApprovalsFromFile({
-              file: await loadExecApprovalsReadOnlyAsync(),
-              agentId,
-              overrides: {
-                security: "full",
-                ask: "off",
-              },
-            }).agent;
-      const security = minSecurity(
-        modePolicy.security,
-        approvalPolicy?.security ?? modePolicy.security,
-      );
-      if (
-        security === "deny" &&
-        (host !== "sandbox" || defaults?.mode === "deny" || explicitSecurity === "deny")
-      ) {
-        throw new Error(`exec denied: host=${host} security=deny`);
-      }
-      const hostPolicyAllowsFullBypass =
-        (approvalPolicy?.security ?? "full") === "full" && (approvalPolicy?.ask ?? "off") === "off";
-      const modePolicyAllowsFullBypass = modePolicy.security === "full" && modePolicy.ask === "off";
-      // Explicit full-session authority is the sole exception to host approval floors.
-      const requestedAsk = normalizeExecAsk(params.ask);
-      const hostAsk = maxAsk(modePolicy.ask, approvalPolicy?.ask ?? modePolicy.ask);
-      const trustedAsk = defaults?.messageProvider && hostAsk === "off" ? undefined : requestedAsk;
-      let ask = maxAsk(hostAsk, trustedAsk ?? hostAsk);
-      const bypassApprovals =
-        (defaults?.bypassHostApprovalFloors === true && modePolicy.ask === "off") ||
-        (elevatedRequested &&
-          elevatedMode === "full" &&
-          modePolicyAllowsFullBypass &&
-          hostPolicyAllowsFullBypass);
-      if (bypassApprovals) {
-        ask = "off";
-      }
-      const autoReview = modePolicy.autoReview && ask === modePolicy.ask && !bypassApprovals;
 
       const sandbox = host === "sandbox" ? defaults?.sandbox : undefined;
       if (host === "sandbox" && !sandbox) {
@@ -419,17 +397,17 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         if (elevatedRequested) {
           logInfo("exec: elevated command");
         }
-        if (!resolveExecEnvPrepared) {
+        if (!isolatedLocalRunner && !resolveExecEnvPrepared) {
           params = await requestPreparation.prepareParamsWithResolvedExecEnv(params, {
             hookContext,
           });
         }
 
         const resolvedExecEnvState = requestPreparation.getResolvedExecEnvPreparedState(params);
-        const storeEnv = await resolveStoreEnv();
-        const subagentExecution = await resolveSubagentExecution();
+        const storeEnv = isolatedLocalRunner ? undefined : await resolveStoreEnv();
+        const subagentExecution = !isolatedLocalRunner && (await resolveSubagentExecution());
         signal?.throwIfAborted();
-        const storeBindings = storeEnv.secretEgressBindings ?? [];
+        const storeBindings = storeEnv?.secretEgressBindings ?? [];
         const useSecretEgress = secretEgressEnabled && host === "gateway" && !params.durable;
         const secretEgressBindings = useSecretEgress ? storeBindings : undefined;
         if (secretEgressEnabled && params.durable && storeBindings.length) {
@@ -441,20 +419,27 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           throw new Error("Secret egress proxy requires an admitted agent run instance");
         }
         const { env, requestedEnv, legacyScratchRequestedEnv, executionContext } =
-          resolvePreparedExecEnvironment({
-            execParams: params,
-            host,
-            sandbox,
-            channelContext: defaults?.channelContext,
-            subagentExecution,
-            defaultPathPrepend,
-            pluginEnv: resolvedExecEnvState?.pluginEnv,
-            storeEnv: host === "gateway" ? storeEnv.env : undefined,
-            storeSecretEnv: useSecretEgress ? storeEnv.secretSentinels : undefined,
-            ...preparedRunEnvironment,
-            scratchEnv: await requestPreparation.prepareScratchEnv(host),
-            warnings,
-          });
+          isolatedLocalRunner
+            ? {
+                env: { ...ISOLATED_LOCAL_EXEC_ENV },
+                requestedEnv: undefined,
+                legacyScratchRequestedEnv: undefined,
+                executionContext: undefined,
+              }
+            : resolvePreparedExecEnvironment({
+                execParams: params,
+                host,
+                sandbox,
+                channelContext: defaults?.channelContext,
+                subagentExecution,
+                defaultPathPrepend,
+                pluginEnv: resolvedExecEnvState?.pluginEnv,
+                storeEnv: host === "gateway" ? storeEnv?.env : undefined,
+                storeSecretEnv: useSecretEgress ? storeEnv?.secretSentinels : undefined,
+                ...preparedRunEnvironment,
+                scratchEnv: await requestPreparation.prepareScratchEnv(host),
+                warnings,
+              });
 
         const hostApprovalParams = () => ({
           admitShellDispatch,
@@ -482,7 +467,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           ask,
           bypassHostApprovalFloors: defaults?.bypassHostApprovalFloors,
           participationDenyMisses: defaults?.participationDenyMisses,
-          autoReview,
+          autoReview: !isolatedLocalRunner && autoReview,
           autoReviewer,
           signal,
           strictInlineEval: defaults?.strictInlineEval,
@@ -517,7 +502,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         }
 
         const githubProfileDir =
-          host === "gateway" && preparedRunEnvironment.managedLocalIdentity
+          !isolatedLocalRunner && host === "gateway" && preparedRunEnvironment.managedLocalIdentity
             ? preparedRunEnvironment.localIdentityEnv.GH_CONFIG_DIR
             : undefined;
 
@@ -547,6 +532,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           gatewayApproval = await processGatewayAllowlist({
             ...hostApprovalParams(),
             legacyScratchRequestedEnv,
+            isolatedProfile,
             workdir,
             secretEgressBindings,
             durable: params.durable ? durableNotifications : undefined,
@@ -594,6 +580,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           execCommand: execCommandOverride,
           workdir,
           env,
+          isolatedLocalRunner,
           secretEgressBindings,
           durable: params.durable ? durableNotifications : undefined,
           sessionId: defaults?.sessionId,

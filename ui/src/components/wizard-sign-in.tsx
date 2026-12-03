@@ -210,7 +210,10 @@ export function ModelSetupSignIn(props: {
       <h2 class="wizard-sign-in__title">
         {t(code() ? "modelSetup.wizard.deviceCodeTitle" : "modelSetup.wizard.signInTitle")}
       </h2>
-      <p class="wizard-sign-in__lead">{lead()}</p>
+      {/* The masked input already labels the code; it has Submit, not Continue. */}
+      <Show when={props.step.type !== "text" || !props.step.sensitive}>
+        <p class="wizard-sign-in__lead">{lead()}</p>
+      </Show>
       <span class="sr-only" role="status" aria-live="polite">
         {status()}
       </span>

@@ -101,6 +101,7 @@ import {
   selectAgentHarness,
   selectAgentHarnessForPreparedModelProviders,
 } from "./selection.js";
+import { registerNativeTranscriptHandoffCases } from "./selection.native-transcript.test-support.js";
 import { registerSelectionQueueInputCases } from "./selection.queue-input.cases.js";
 import {
   createHarnessAttemptParams,
@@ -480,6 +481,11 @@ function registerTestCompactor(
 }
 
 describe("runAgentHarnessAttempt", () => {
+  registerNativeTranscriptHandoffCases({
+    createAttemptParams,
+    registerHarness,
+    createTranscriptRecorder,
+  });
   registerSelectionContextCases({
     createAttemptParams,
     registerHarness,

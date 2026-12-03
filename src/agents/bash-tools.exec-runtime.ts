@@ -221,6 +221,7 @@ export async function runExecProcess({
   /** Host-selected managed profile; never inferred from the requested environment. */
   githubProfileDir?: string;
   pathPrepend?: string[];
+  isolatedLocalRunner?: import("./isolated-local-tool-runner.js").IsolatedLocalToolRunner;
   sandbox?: BashSandboxConfig;
   workerMemoryBoundary?: "sandbox";
   containerWorkdir?: string | null;
@@ -260,6 +261,20 @@ export async function runExecProcess({
   initiateSpawn?: SpawnInitiation;
   releaseSpawn?: (reason?: "retry") => void;
 }): Promise<ExecProcessHandle> {
+  if (
+    opts.isolatedLocalRunner &&
+    (!initialAssertCurrent ||
+      opts.sandbox ||
+      opts.usePty ||
+      opts.durable ||
+      opts.secretEgressBindings?.length ||
+      opts.githubProfileDir ||
+      opts.approvalTransport ||
+      opts.independentService ||
+      opts.processContinuationAvailable)
+  ) {
+    throw new Error("Isolated exec requires a current local foreground Gateway authorization.");
+  }
   const requestSignal = execRequestAbortSignal(opts.requestOwners);
   const startupSignal =
     requestSignal && initialStartupSignal
@@ -638,7 +653,8 @@ export async function runExecProcess({
       executionIntent: "agent-tool" as const,
       executionScopeKey: opts.sessionKey ?? opts.scopeKey,
       runId: sessionId,
-      ...(opts.sandbox ? { cleanupOwnership: "external" as const, exactEnv: true as const } : {}),
+      ...(opts.sandbox ? { cleanupOwnership: "external" as const } : {}),
+      ...(opts.sandbox || opts.isolatedLocalRunner ? { exactEnv: true as const } : {}),
       scopeKey: opts.scopeKey,
       cwd: spawnSpec.cwd ?? opts.workdir,
       env: spawnSpec.env,
@@ -680,7 +696,7 @@ export async function runExecProcess({
         argv: spawnSpec.argv,
         stdinMode: spawnSpec.stdinMode,
         // Host commands own only their foreground; sandbox lifetimes stay with the backend.
-        ...(opts.sandbox ? {} : { releaseOnRootExit: true as const }),
+        ...(opts.sandbox || opts.isolatedLocalRunner ? {} : { releaseOnRootExit: true as const }),
       });
     }
     if (opts.durable && requestSignal?.aborted) {

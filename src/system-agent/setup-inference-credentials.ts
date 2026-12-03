@@ -20,7 +20,6 @@ import {
   resolveManifestProviderAuthChoice,
   resolveManifestProviderAuthChoices,
 } from "../plugins/provider-auth-choices.js";
-import { runProviderPluginAuthMethodUnpersisted } from "../plugins/provider-auth-method.js";
 import { persistProviderAuthProfilesAfterLogin } from "../plugins/provider-auth-persistence.js";
 import { resolveProviderInstallCatalogEntry } from "../plugins/provider-install-catalog.js";
 import type { ProviderAuthResult, ProviderPlugin } from "../plugins/types.js";
@@ -43,6 +42,7 @@ import {
   waitForProviderAuth,
 } from "./setup-inference-core.js";
 import { prepareCustomSetupCredentials } from "./setup-inference-custom.js";
+import { runGuidedSetupProviderAuth } from "./setup-inference-enrollment.js";
 import {
   mergeSavedSetupInferenceConfig,
   prepareSetupModelRuntime,
@@ -602,8 +602,9 @@ export async function stageProviderAuthCandidate(
         const store = interactive
           ? await loadAuthProfileStoreWithoutExternalProfilesAsync(ctx.agentDir)
           : undefined;
-        let result = await waitForProviderAuth(
-          runProviderPluginAuthMethodUnpersisted({
+        const enrollment = interactive && choice.appGuidedAuth ? ctx.nativeEnrollment : undefined;
+        let result = await runGuidedSetupProviderAuth(
+          {
             config: loaded.config,
             existingProfiles: store
               ? Object.entries(store.profiles)
@@ -612,6 +613,8 @@ export async function stageProviderAuthCandidate(
               : undefined,
             runtime: params.runtime,
             method,
+            ...(interactive ? { agentId: ctx.routeAgentId } : {}),
+            openNativeSetupViewer: enrollment ? params.openNativeSetupViewer : undefined,
             agentDir: ctx.agentDir,
             workspaceDir: ctx.workspace,
             prompter: params.prompter ?? createQuickstartNotePrompter(params.runtime),
@@ -633,8 +636,12 @@ export async function stageProviderAuthCandidate(
                   },
                 }
               : {}),
-          }),
-          params.signal,
+          },
+          enrollment && {
+            owner: { pluginId: choice.pluginId, agentId: ctx.routeAgentId, agentDir: ctx.agentDir },
+            lifecycle: enrollment,
+            allowStage: choice.appGuidedDiscovery !== true,
+          },
         );
         throwIfSetupInferenceCancelled(params);
         let config = applyProviderPluginAuthMethodResultConfig({ config: loaded.config, result });

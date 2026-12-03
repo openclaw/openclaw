@@ -22,6 +22,7 @@ import type { HostFileMutationPreparer } from "./host-file-write.js";
 import type { ModelAuthMode } from "./model-auth.js";
 import type { ModelAwareToolContext } from "./openclaw-tools.model-context.js";
 import type { OpenClawToolsOptions, OpenClawSharedToolsOptions } from "./openclaw-tools.types.js";
+import type { SandboxFsBridge } from "./sandbox/fs-bridge.types.js";
 import type { SandboxContext } from "./sandbox/types.js";
 import type { SpawnedToolContext } from "./spawned-context.js";
 import type { TrustedSubagentCompletionHandoff } from "./subagents/announce/subagent-announce-handoff.js";
@@ -139,8 +140,12 @@ export type OpenClawCodingToolsOptions = {
   AgentRunChannelContext;
 
 export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
+  /** Core-only binding for an isolated foreground exec surface. */
+  isolatedLocalRunner?: ExecToolDefaults["isolatedLocalRunner"];
   /** Embedded bundle projection binds generation cancellation to the complete surface. */
   deferToolAbortWrapping?: true;
+  /** Host-bound file transport, not a sandbox or a model-supplied tool option. */
+  isolatedFileWorkspace?: { root: string; bridge: SandboxFsBridge };
   readDelegationConfig?: OpenClawToolsOptions["readDelegationConfig"];
   /** Internal listing owner pins discovery changes or renders a read-only inventory. */
   githubPublicationConfigurationAware?: true;

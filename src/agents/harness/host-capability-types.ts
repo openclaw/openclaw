@@ -65,6 +65,14 @@ export type AgentHarnessHostCapabilities = Readonly<{
   version: 1;
   /** Fails closed unless this exact admitted run capability remains active. */
   assertActive: () => void;
+  /** Captures continuity facts for the host-admitted input and no other transcript. */
+  readTranscriptCheckpoint?: () => Promise<
+    Awaited<
+      ReturnType<
+        typeof import("../../config/sessions/session-native-restart-recovery.js").readNativeHarnessTranscriptCheckpoint
+      >
+    >
+  >;
   /** Prepare history only when a native thread must be freshly seeded, under this run's authority. */
   prepareBoundedSeed?: (
     request: Readonly<{

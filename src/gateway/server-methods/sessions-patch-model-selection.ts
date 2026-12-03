@@ -14,7 +14,10 @@ import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import { resolveAgentHarnessSessionExecutionRestriction } from "../../agents/harness/execution-environment.js";
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
-import type { AgentHarness } from "../../agents/harness/types.js";
+import {
+  harnessUsesNativeRuntimePermissions,
+  type AgentHarness,
+} from "../../agents/harness/types.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import {
@@ -38,6 +41,11 @@ import { hasRememberedNativeRuntimeConsent } from "../../config/native-runtime-c
 import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import {
+  resolveAntigravityFullAccessWrite,
+  resolvePinnedAntigravityModel,
+} from "../../config/sessions/session-antigravity-full-access-write.js";
+import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isSessionStatusModelPatchOrigin } from "../session-model-patch-origin.js";
@@ -80,6 +88,8 @@ export function persistSessionPatchModelSelection(params: {
     isSessionStatusModelPatchOrigin() ||
     typeof params.patch.model !== "string" ||
     params.patch.sandboxMode !== undefined ||
+    (params.patch.permissionMode === "full" &&
+      params.patch.agentRuntime === "antigravity-native") ||
     params.patch.nativeRuntimeConsent !== undefined ||
     params.entry.nativeRuntimeConsent !== undefined
   ) {
@@ -296,7 +306,11 @@ export function resolveSessionNativeRuntimeRestriction(params: {
   if (params.operation === "selection" && !persisted && optional) {
     return undefined;
   }
-  const canRecover = params.callerCanConsent && optional && persisted;
+  const canRecover =
+    params.callerCanConsent &&
+    optional &&
+    persisted &&
+    harnessUsesNativeRuntimePermissions(harness);
   const details: AgentRuntimeRestrictionErrorDetails = {
     code: "AGENT_RUNTIME_RESTRICTED",
     runtimeId: harness.id,
@@ -329,6 +343,7 @@ export async function prepareSessionPatchRuntimeSelection(params: {
   placement?: { context: SessionWorkerPlacementContext; sessionKey: string };
   catalog?: readonly ModelCatalogEntry[];
   callerCanConsent?: boolean;
+  attendedFullAccessOptIn?: boolean;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   /** Creation admits inherited defaults even when no selection fields were supplied. */
   validateInheritedRuntime?: boolean;
@@ -337,7 +352,12 @@ export async function prepareSessionPatchRuntimeSelection(params: {
   prepareNativeCatalog?: <T>(operation: () => Promise<T>) => Promise<T>;
   validateModelSelection?: () => ErrorShape | undefined;
 }): Promise<
-  | { ok: true; validate?: () => ErrorShape | undefined; release?: () => void }
+  | {
+      ok: true;
+      validate?: () => ErrorShape | undefined;
+      release?: () => void;
+      antigravityFullAccessOptIn?: string;
+    }
   | { ok: false; error: ErrorShape }
 > {
   const invalid = (message: string) => ({
@@ -436,7 +456,10 @@ export async function prepareSessionPatchRuntimeSelection(params: {
         choice.runtime.kind === "set" &&
         choice.runtime.runtime !== "openclaw" &&
         params.callerCanConsent === true &&
-        hasRememberedNativeRuntimeConsent(params.cfg, params.agentId, choice.runtime.runtime)
+        hasRememberedNativeRuntimeConsent(params.cfg, params.agentId, choice.runtime.runtime) &&
+        harnessUsesNativeRuntimePermissions(
+          harness ?? getRegisteredAgentHarness(choice.runtime.runtime)?.harness,
+        )
       ) {
         params.entry.permissionMode = "full";
         params.entry.sandboxMode = "off";
@@ -444,7 +467,7 @@ export async function prepareSessionPatchRuntimeSelection(params: {
       if (grantingConsent) {
         if (
           !harness ||
-          harness.executionEnvironment !== "host-only" ||
+          !harnessUsesNativeRuntimePermissions(harness) ||
           harness.id !== params.patch.nativeRuntimeConsent
         ) {
           return invalid("Native runtime consent does not match the selected external runtime.");
@@ -516,8 +539,40 @@ export async function prepareSessionPatchRuntimeSelection(params: {
       release();
       return { ok: false, error };
     }
+    const entry: InternalSessionEntry = params.entry;
+    const pinnedAntigravityModel = resolvePinnedAntigravityModel(entry);
+    const explicitAntigravityModel =
+      params.attendedFullAccessOptIn &&
+      pinnedAntigravityModel &&
+      model?.provider === "antigravity-native" &&
+      model.model === pinnedAntigravityModel
+        ? pinnedAntigravityModel
+        : undefined;
+    const antigravityFullAccessModel = resolveAntigravityFullAccessWrite(
+      entry,
+      params.expectedEntry,
+      explicitAntigravityModel,
+    );
+    if (antigravityFullAccessModel) {
+      entry.antigravityFullAccessModel = antigravityFullAccessModel;
+    } else {
+      delete entry.antigravityFullAccessModel;
+      if (
+        model?.provider === "antigravity-native" &&
+        entry.permissionMode === "full" &&
+        (params.validateInheritedRuntime ||
+          params.patch.model !== undefined ||
+          params.patch.agentRuntime !== undefined ||
+          params.patch.permissionMode !== undefined)
+      ) {
+        entry.permissionMode = "guarded";
+      }
+    }
     return {
       ok: true,
+      ...(explicitAntigravityModel && antigravityFullAccessModel
+        ? { antigravityFullAccessOptIn: explicitAntigravityModel }
+        : {}),
       ...(params.validateModelSelection ||
       params.validateInheritedRuntime ||
       params.patch.agentRuntime !== undefined ||

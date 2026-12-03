@@ -259,30 +259,75 @@ describe("setup activation credentials and configuration", () => {
     },
   );
 
-  it("does not activate a native sign-in revoked before commit", async () => {
-    const setup = await fixture({ codex: true, homeScope: "user" });
-    const verifySetup = vi.fn(async () => {
-      if (verifySetup.mock.calls.length > 1) {
-        throw new Error("Native account no longer has model access");
-      }
-    });
-    setup.pluginRegistry.agentHarnesses[0] = {
-      pluginId: "codex",
-      source: "test",
-      harness: {
-        id: "codex",
-        label: "Native setup fixture",
-        authBootstrap: "harness",
-        supports: () => ({ supported: true }),
-        verifySetup,
-        runAttempt: async () => {
-          throw new Error("Setup must not start a turn");
+  it.each(["revoked", "replaced"])(
+    "does not activate a native sign-in %s before commit",
+    async (change) => {
+      const setup = await fixture({ codex: true, homeScope: "user" });
+      const verifySetup = vi.fn(
+        async (context: { bindEnrollmentGeneration: (generation: string) => void }) => {
+          const replaced = verifySetup.mock.calls.length > 1;
+          if (replaced && change === "revoked") {
+            throw new Error("Native account no longer has model access");
+          }
+          context.bindEnrollmentGeneration(replaced ? "replacement" : "verified");
         },
+      );
+      setup.pluginRegistry.agentHarnesses[0] = {
+        pluginId: "codex",
+        source: "test",
+        harness: {
+          id: "codex",
+          label: "Native setup fixture",
+          authBootstrap: "harness",
+          supports: () => ({ supported: true }),
+          verifySetup,
+          runAttempt: async () => {
+            throw new Error("Setup must not start a turn");
+          },
+        },
+      };
+      expect((await setup.activate("codex-cli")).ok).toBe(false);
+      expect(verifySetup).toHaveBeenCalledTimes(2);
+      for (const [owner] of verifySetup.mock.calls) {
+        expect(owner).toMatchObject({ agentId: "main", agentDir: setup.agentDir });
+      }
+      expect(setup.run).not.toHaveBeenCalled();
+      expect(await fs.readFile(setup.configPath, "utf8")).toBe(setup.before);
+    },
+  );
+
+  it("passes the exact selected agent to profileless sign-in", async () => {
+    const setup = await fixture({ profiles: [] });
+    const config = {
+      ...setup.config,
+      agents: {
+        ...setup.config.agents,
+        ownership: "explicit" as const,
+        entries: { main: {}, second: {} },
       },
     };
-    expect((await setup.activate("codex-cli")).ok).toBe(false);
-    expect(verifySetup).toHaveBeenCalledTimes(2);
-    expect(setup.run).not.toHaveBeenCalled();
+    await writeConfig(setup, config);
+    const method = setup.provider.auth[0];
+    assert(method);
+    const signIn = vi.spyOn(method, "run").mockRejectedValue(new Error("stop after auth ingress"));
+    for (const agentId of ["main", "second"]) {
+      await setup.activate("provider-auth", undefined, { agentId });
+      expect(signIn).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          agentDir: resolveAgentDir(config, agentId),
+          agentId,
+        }),
+      );
+    }
+    expect(signIn).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses unknown or invalid agent IDs before provider sign-in", async () => {
+    const setup = await fixture();
+    for (const agentId of ["unknown-agent", "!!!"]) {
+      expect((await setup.activate("provider-auth", undefined, { agentId })).ok).toBe(false);
+    }
+    expectCalls(setup, 0, 0);
     expect(await fs.readFile(setup.configPath, "utf8")).toBe(setup.before);
   });
 

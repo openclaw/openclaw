@@ -2,9 +2,14 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import * as modelCatalogRuntime from "../agents/model-catalog.runtime.js";
-import { loadSessionEntry } from "../config/sessions/session-accessor.js";
+import * as modelRuntimeChoice from "../agents/model-runtime-choice.js";
+import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { closeOpenClawAgentDatabaseByPathAsync } from "../state/openclaw-agent-db.js";
 import * as profileAuthority from "../state/user-channel-identity-operations.js";
 import { connectUserModelAccount, listUserProfileAuthLinks } from "../state/user-model-accounts.js";
 import { linkEmail } from "../state/user-profile-writes.worker.js";
@@ -233,7 +238,19 @@ async function createFixture(
   const request = sessionCreation(client, context, key, storePath, "create-account-authority");
   const create = (selection?: string, idempotent = true) =>
     request.create(selection, idempotent ? "create-once" : undefined);
-  return { authProfileId, client, clients, context, key, owner, role, roles, ...request, create };
+  return {
+    authProfileId,
+    client,
+    clients,
+    context,
+    key,
+    owner,
+    role,
+    roles,
+    storePath,
+    ...request,
+    create,
+  };
 }
 
 test.each([
@@ -526,19 +543,43 @@ test.each([
   { configured: "full", explicit: undefined, origin: "human", expected: "workspace" },
   { configured: "full", explicit: "full", origin: "human", expected: "forbidden" },
   { configured: "full", explicit: undefined, origin: "agent", expected: undefined },
-] as const)("attended permission default $configured ($origin, explicit=$explicit)", (row) =>
-  withFixture(["operator.write", false, row.origin], async (fixture) => {
-    const cfg = fixture.context.getRuntimeConfig();
-    cfg.agents = { ...cfg.agents, entries: { main: { newSessionPermissionMode: row.configured } } };
-    await fixture.send(row.explicit ? { permissionMode: row.explicit } : {});
-    if (row.expected === "forbidden") {
-      fixture.expectRejected("FORBIDDEN", { message: "missing scope: operator.admin" });
-    } else {
-      expect(fixture.respond.mock.calls[0]?.[0]).toBe(true);
-      expect(fixture.entry()).toBeDefined();
-      expect(fixture.entry()?.permissionMode).toBe(row.expected);
-    }
-  }),
+  {
+    configured: undefined,
+    explicit: undefined,
+    origin: "human",
+    native: true,
+    expected: "guarded",
+  },
+  {
+    configured: "read-only",
+    explicit: undefined,
+    origin: "human",
+    native: true,
+    expected: "read-only",
+  },
+] as const)(
+  "attended permission default $configured ($origin, explicit=$explicit, native=$native)",
+  (row) =>
+    withFixture(["operator.write", false, row.origin], async (fixture) => {
+      const cfg = fixture.context.getRuntimeConfig();
+      cfg.agents = {
+        ...cfg.agents,
+        entries: {
+          main: {
+            newSessionPermissionMode: row.configured,
+            ...("native" in row ? { model: "antigravity-native/selected" } : {}),
+          },
+        },
+      };
+      await fixture.send(row.explicit ? { permissionMode: row.explicit } : {}, "native" in row);
+      if (row.expected === "forbidden") {
+        fixture.expectRejected("FORBIDDEN", { message: "missing scope: operator.admin" });
+      } else {
+        expect(fixture.respond.mock.calls[0]?.[0]).toBe(true);
+        expect(fixture.entry()).toBeDefined();
+        expect(fixture.entry()?.permissionMode).toBe(row.expected);
+      }
+    }),
 );
 
 test("configured Full does not grant Workspace to a nonwriter or persist a session", () =>
@@ -548,6 +589,237 @@ test("configured Full does not grant Workspace to a nonwriter or persist a sessi
     await fixture.send({});
     fixture.expectRejected("FORBIDDEN", { message: "missing scope: operator.admin" });
   }));
+
+test.each([
+  { configured: undefined, scope: "operator.admin", explicit: undefined, expected: "guarded" },
+  {
+    configured: undefined,
+    scope: "operator.admin",
+    explicit: undefined,
+    modelOnly: true,
+    expected: "guarded",
+  },
+  { configured: "full", scope: "operator.admin", explicit: undefined, expected: "guarded" },
+  { configured: "full", scope: "operator.write", explicit: undefined, expected: "guarded" },
+  { configured: "workspace", scope: "operator.write", explicit: undefined, expected: "guarded" },
+  { configured: "read-only", scope: "operator.admin", explicit: undefined, expected: "read-only" },
+  { configured: "full", scope: "operator.write", explicit: "workspace", expected: "workspace" },
+  { configured: "full", scope: "operator.write", explicit: "full", expected: "forbidden" },
+  {
+    configured: "full",
+    scope: "operator.admin",
+    explicit: "full",
+    authenticated: false,
+    expected: "guarded",
+  },
+  { configured: "full", scope: "operator.admin", explicit: "full", expected: "full" },
+  {
+    configured: undefined,
+    scope: "operator.admin",
+    explicit: "full",
+    defaultModel: true,
+    expected: "full",
+  },
+] as const)(
+  "direct Antigravity create: $configured default, $scope, explicit=$explicit, auth=$authenticated, modelOnly=$modelOnly, defaultModel=$defaultModel",
+  (row) => {
+    const { configured, scope, explicit, expected } = row;
+    return withFixture([scope, false], async (fixture) => {
+      const provider = "antigravity-native";
+      if (!("authenticated" in row)) {
+        fixture.client.internal = { ...fixture.client.internal, authenticatedOperator: true };
+      }
+      const cfg = fixture.context.getRuntimeConfig();
+      cfg.agents = {
+        ...cfg.agents,
+        entries: {
+          main: {
+            newSessionPermissionMode: configured,
+            ...("defaultModel" in row ? { model: provider + "/selected" } : {}),
+          },
+        },
+      };
+      cfg.plugins = {
+        enabled: true,
+        allow: [provider],
+        entries: { [provider]: { enabled: true } },
+      };
+      const entries = [
+        { provider, id: "selected", name: "Selected", nativeRuntime: provider },
+        ...catalogEntries(),
+      ];
+      const snapshot = await fixture.context.loadGatewayModelCatalogSnapshot();
+      vi.mocked(fixture.context.loadGatewayModelCatalogSnapshot).mockResolvedValue({
+        ...snapshot,
+        entries,
+        routeVariants: entries,
+      });
+      // Supply published native account readiness without a real Google sign-in.
+      using choice = vi
+        .spyOn(modelRuntimeChoice, "preparePublishedModelRuntimeChoice")
+        .mockImplementation(async ({ runtimeId }) => ({
+          kind: "ready",
+          runtimeId: runtimeId ?? provider,
+          validate: () => undefined,
+        }));
+      await withPluginRuntimeGenerationScope(
+        {
+          metadataSnapshot: createPluginMetadataSnapshotFixture({
+            plugins: [
+              { id: provider, providers: [provider], activation: { onAgentHarnesses: [provider] } },
+            ],
+          }),
+        },
+        () =>
+          fixture.send({
+            model: `${provider}/selected`,
+            ...("modelOnly" in row ? {} : { agentRuntime: provider }),
+            ...(explicit ? { permissionMode: explicit } : {}),
+          }),
+      );
+      if (expected === "forbidden") {
+        fixture.expectRejected("FORBIDDEN", { message: "missing scope: operator.admin" });
+        return;
+      }
+      expect(
+        fixture.respond.mock.calls[0]?.[0],
+        JSON.stringify(fixture.respond.mock.calls[0]?.[2]),
+      ).toBe(true);
+      expect(choice).toHaveBeenCalledWith(
+        expect.objectContaining({ provider, runtimeId: "modelOnly" in row ? undefined : provider }),
+      );
+      expect(fixture.entry()).toMatchObject({
+        providerOverride: provider,
+        modelOverride: "selected",
+        agentRuntimeOverride: provider,
+        permissionMode: expected,
+      });
+      expect(fixture.entry()?.antigravityFullAccessModel).toBe(
+        expected === "full" ? "selected" : undefined,
+      );
+      expect(fixture.respond.mock.calls[0]?.[1]?.entry).not.toHaveProperty(
+        "antigravityFullAccessModel",
+      );
+      if (expected === "full") {
+        const initial = expectDefined(fixture.entry(), "explicit Full entry");
+        const patch = async (settings: Record<string, unknown>) => {
+          const result = await directSessionReq<{ entry: object }>(
+            "sessions.patch",
+            { key: fixture.key, ...settings },
+            { client: fixture.client, context: fixture.context },
+          );
+          expect(result.ok, JSON.stringify(result.error)).toBe(true);
+          expect(result.payload?.entry).not.toHaveProperty("antigravityFullAccessModel");
+        };
+        await withPluginRuntimeGenerationScope(
+          {
+            metadataSnapshot: createPluginMetadataSnapshotFixture({
+              plugins: [
+                {
+                  id: provider,
+                  providers: [provider],
+                  activation: { onAgentHarnesses: [provider] },
+                },
+              ],
+            }),
+          },
+          async () => {
+            await patch({ model, agentRuntime: "openclaw" });
+            expect(fixture.entry()).toMatchObject({
+              agentRuntimeOverride: "openclaw",
+              permissionMode: "full",
+            });
+            expect(fixture.entry()).not.toHaveProperty("antigravityFullAccessModel");
+            await patch({ model: provider + "/selected", agentRuntime: provider });
+            expect(fixture.entry()).toMatchObject({
+              sessionId: initial.sessionId,
+              providerOverride: provider,
+              modelOverride: "selected",
+              agentRuntimeOverride: provider,
+              permissionMode: "guarded",
+            });
+            const entryScope = { sessionKey: fixture.key, storePath: fixture.storePath };
+            await upsertSessionEntryCore(entryScope, {
+              permissionMode: "full",
+              antigravityFullAccessModel: "selected",
+            });
+            expect(fixture.entry()).not.toHaveProperty("antigravityFullAccessModel");
+            fixture.client.connect.scopes = ["operator.write"];
+            const denied = await directSessionReq(
+              "sessions.patch",
+              { key: fixture.key, permissionMode: "full" },
+              { client: fixture.client, context: fixture.context },
+            );
+            expect(denied).toMatchObject(forbidden);
+            expect(fixture.entry()).not.toHaveProperty("antigravityFullAccessModel");
+            fixture.client.connect.scopes = ["operator.admin"];
+            await patch({ permissionMode: "full" });
+            expect(fixture.entry()?.antigravityFullAccessModel).toBe("selected");
+            // A route writer outside the Gateway settings path also retires the receipt.
+            await upsertSessionEntryCore(entryScope, { modelOverride: "elsewhere" });
+            await upsertSessionEntryCore(entryScope, {
+              modelOverride: "selected",
+              permissionMode: "full",
+              antigravityFullAccessModel: "selected",
+            });
+            expect(fixture.entry()?.permissionMode).toBe("guarded");
+            expect(fixture.entry()).not.toHaveProperty("antigravityFullAccessModel");
+            await patch({ permissionMode: "full" });
+            await patch({ permissionMode: "guarded" });
+            expect(fixture.entry()).not.toHaveProperty("antigravityFullAccessModel");
+            await patch({ permissionMode: "full" });
+            if ("defaultModel" in row) {
+              const inheritedKey = fixture.key + "-inherited";
+              const inherited = await directSessionReq(
+                "sessions.create",
+                { key: inheritedKey, permissionMode: "full" },
+                { client: fixture.client, context: fixture.context },
+              );
+              expect(inherited.ok, JSON.stringify(inherited.error)).toBe(true);
+              const unpinned = loadSessionEntry({ ...entryScope, sessionKey: inheritedKey });
+              expect(unpinned?.permissionMode).toBe("guarded");
+              expect(unpinned).not.toHaveProperty("antigravityFullAccessModel");
+            }
+            const forkKey = fixture.key + "-fork";
+            const fork = await directSessionReq(
+              "sessions.create",
+              {
+                key: forkKey,
+                parentSessionKey: fixture.key,
+                fork: true,
+                ...("defaultModel" in row ? {} : { permissionMode: "full" }),
+              },
+              { client: fixture.client, context: fixture.context },
+            );
+            expect(fork.ok, JSON.stringify(fork.error)).toBe(true);
+            const child = loadSessionEntry({ ...entryScope, sessionKey: forkKey });
+            expect(child).toMatchObject({ modelOverride: "selected", permissionMode: "guarded" });
+            expect(child).not.toHaveProperty("antigravityFullAccessModel");
+            const reset = await directSessionReq(
+              "sessions.reset",
+              { key: fixture.key },
+              { client: fixture.client, context: fixture.context },
+            );
+            expect(reset.ok, JSON.stringify(reset.error)).toBe(true);
+            const successor = expectDefined(fixture.entry(), "reset entry");
+            // Reset rotates the execution lifecycle without changing the logical chat ID.
+            expect(successor.sessionId).toBe(initial.sessionId);
+            expect(successor.lifecycleRevision).not.toBe(initial.lifecycleRevision);
+            expect(successor.permissionMode).toBe("guarded");
+            expect(successor).not.toHaveProperty("antigravityFullAccessModel");
+            await patch({ permissionMode: "full" });
+            await closeOpenClawAgentDatabaseByPathAsync(fixture.storePath);
+            expect(await readSessionEntryReadOnlyInWorker(entryScope)).toMatchObject({
+              sessionId: successor.sessionId,
+              permissionMode: "full",
+              antigravityFullAccessModel: "selected",
+            });
+          },
+        );
+      }
+    });
+  },
+);
 
 test.each([
   ["operator.admin", "authorized"],

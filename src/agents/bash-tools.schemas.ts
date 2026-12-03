@@ -92,6 +92,12 @@ export const execSchema = Type.Object({
   ),
 });
 
+export const isolatedLocalExecSchema = Type.Pick(execSchema, [
+  "title",
+  "command",
+  "timeoutSeconds",
+]);
+
 /** Capture host capabilities once; direct tools and catalog hints share this schema. */
 export function createExecSchema(
   defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">,

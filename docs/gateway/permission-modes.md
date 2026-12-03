@@ -65,6 +65,24 @@ The New Session picker displays this caller-specific mode in its **Default** lab
 leaving Default selected lets the Gateway apply it with current authorization.
 Existing sessions keep their tool-policy-based Default label and clearing behavior.
 
+For an attended creation on the Antigravity native account route, the Gateway
+defaults to **Ask me** (`guarded`) instead of inheriting `workspace` or `full`.
+This also applies when a new chat inherits Antigravity as the agent's model. A
+configured `read-only` default stays in effect. To enable **Full Access**, a direct
+administrator must select a specific Antigravity model and runtime for the chat,
+not follow **Agent default**. The opt-in
+survives a Gateway restart for the same chat and route, but is not copied to a
+fork or reused after a route change. An old `full` mode from another runtime
+is not Antigravity consent. Full tool calls still require the separate,
+operator-provisioned Linux runner and honor stricter Gateway tool and exec
+policies. The standard Full runner is offline.
+
+Antigravity's **Ask me** and **Read only** file tools run in the isolated tool
+worker for the selected workspace, not with the Gateway's filesystem access.
+**Read only** omits edits and command execution. **Ask me** supports workspace
+edits and requires one-time Gateway approval for foreground commands. Both modes
+require operator provisioning of the isolated worker.
+
 Creating a worktree pins the working directory without selecting a permission mode. Explicit modes and modes already saved on existing sessions remain unchanged.
 
 When a session uses **Agent default**, the Control UI permission picker shows the agent's resolved posture when it matches a session mode, for example **Ask me** for `tools.exec.mode: "ask"` without a stricter host approval policy, and marks that mode's menu row **Default**. Resolution includes global settings, agent overrides, and host approval floors. **Default (Full Access)** also requires unrestricted Gateway-host execution to be available under effective tool policy and filesystem boundaries. Settings for a disabled tool grant no authority: `tools.exec.mode: "full"` cannot establish Full Access when `exec` is denied. Allowlist-only policy and non-equivalent `security`/`ask` pairs, including `ask: "always"`, keep the plain **Default** label. Agents whose sandbox configuration could apply to their sessions also keep plain **Default**, because effective policy cannot be stated at agent scope. The label is display metadata; execution checks the current run's authority. Selecting **Agent default** clears the session override; it does not save the displayed mode into the session.

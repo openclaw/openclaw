@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { listAgentIds, resolveAgentDir } from "../agents/agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { raceWithAbortSignal } from "../agents/agent-tools.abort.js";
 import { resolveCliRuntimeCanonicalProvider } from "../agents/cli-backends.js";
@@ -16,6 +17,7 @@ import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import type { SystemAgentConfiguredRoute } from "./inference-route.js";
 import {
+  type SetupNativeEnrollment,
   type StageContext,
   type StagedCandidate,
   parseInferenceRef,
@@ -23,6 +25,7 @@ import {
   SETUP_INFERENCE_TEST_TIMEOUT_MS,
   SetupInferenceOwnerDriftError,
 } from "./setup-inference-core.js";
+import type { SetupCredentialActivationReceipt } from "./setup-inference-credential-access.js";
 import { loadSetupInferencePluginGeneration } from "./setup-inference-turn.js";
 import type { SetupInferencePluginGeneration } from "./setup-inference-turn.js";
 import {
@@ -33,7 +36,14 @@ import {
 export type SetupHarnessVerification = {
   ok: true;
   latencyMs: number;
-  binding: SystemAgentOwnerPluginArtifactSnapshot;
+  binding: {
+    artifacts: SystemAgentOwnerPluginArtifactSnapshot;
+    agentId: string;
+    agentDir: string;
+    enrollmentGeneration: string | undefined;
+    verification?: "inference";
+  };
+  activation?: SetupCredentialActivationReceipt;
 };
 
 /** Use the prepared runtime's declaration before verification or activation can run it. */
@@ -147,6 +157,8 @@ export async function verifySetupHarness(params: {
   generation?: SetupInferencePluginGeneration;
   signal?: AbortSignal;
   assertCurrent: () => void;
+  enrollment?: SetupNativeEnrollment;
+  activateAfterVerifying?: SetupHarnessVerification["binding"];
 }): Promise<SetupHarnessVerification | undefined> {
   const { route } = params;
   const runtime = route.runner === "embedded" ? route.agentHarnessRuntimeOverride : undefined;
@@ -154,6 +166,22 @@ export async function verifySetupHarness(params: {
     return undefined;
   }
   params.assertCurrent();
+  const agentId = route.agentId;
+  if (!listAgentIds(route.runConfig).includes(agentId)) {
+    throw new SetupInferenceOwnerDriftError("The configured agent for this connection changed.");
+  }
+  const agentDir = resolveAgentDir(route.runConfig, agentId);
+  const enrollment = params.enrollment;
+  if (
+    enrollment &&
+    (enrollment.runtimeId !== runtime ||
+      enrollment.agentId !== agentId ||
+      enrollment.agentDir !== agentDir)
+  ) {
+    throw new SetupInferenceOwnerDriftError(
+      "The pending enrollment belongs to a different agent or runtime.",
+    );
+  }
   const workspaceDir = resolveAgentWorkspaceDir(route.runConfig, route.agentId, process.env);
   const generation =
     params.generation ??
@@ -190,6 +218,11 @@ export async function verifySetupHarness(params: {
     if (!ownerPluginId) {
       throw new Error("The setup verification harness has no plugin owner.");
     }
+    if (enrollment && (ownerPluginId !== enrollment.pluginId || !harness.activateSetupEnrollment)) {
+      throw new SetupInferenceOwnerDriftError(
+        "The runtime does not own this pending native enrollment.",
+      );
+    }
     const capture = () =>
       captureSystemAgentOwnerPluginArtifacts({
         config: route.runConfig,
@@ -213,16 +246,38 @@ export async function verifySetupHarness(params: {
       }
     };
     const started = Date.now();
+    let enrollmentGeneration: string | undefined;
+    let verification: "inference" | undefined;
+    const context = {
+      config: route.runConfig,
+      agentId,
+      agentDir,
+      provider: route.provider,
+      modelId: route.model,
+      workspaceDir,
+      signal,
+      assertCurrent,
+    };
     try {
       assertCurrent();
       await raceWithAbortSignal(
         verify({
-          config: route.runConfig,
-          provider: route.provider,
-          modelId: route.model,
-          workspaceDir,
-          signal,
-          assertCurrent,
+          ...context,
+          ...(enrollment ? { pendingEnrollmentGeneration: enrollment.generation } : {}),
+          bindEnrollmentGeneration: (enrollmentId, evidence) => {
+            assertCurrent();
+            if (
+              enrollmentGeneration !== undefined ||
+              (evidence !== undefined && (!enrollment || evidence.verification !== "inference")) ||
+              !/^[a-zA-Z0-9_-]{1,128}$/u.test(enrollmentId)
+            ) {
+              throw new Error(
+                "The native setup verification did not bind one valid enrollment generation.",
+              );
+            }
+            enrollmentGeneration = enrollmentId;
+            verification = evidence?.verification;
+          },
         }),
         signal,
       );
@@ -232,10 +287,46 @@ export async function verifySetupHarness(params: {
           "The setup verification plugin changed during its check.",
         );
       }
+      enrollment?.assertVerifiedEnrollment(enrollmentGeneration);
+      const binding = {
+        artifacts,
+        agentId,
+        agentDir,
+        enrollmentGeneration,
+        ...(verification ? { verification } : {}),
+      };
+      let activation: SetupCredentialActivationReceipt | undefined;
+      if (params.activateAfterVerifying) {
+        if (
+          !enrollment ||
+          !harness.activateSetupEnrollment ||
+          !isDeepStrictEqual(binding, params.activateAfterVerifying)
+        ) {
+          throw new SetupInferenceOwnerDriftError(
+            "Restart native setup to verify the current account before activation.",
+          );
+        }
+        // Await the write receipt even if cancellation arrives during the write so the transaction can roll it back.
+        // Never discard a generation after an uncertain write; only a successful rollback
+        // or refusal before this boundary proves that it is not the active account.
+        enrollment.mayBeCommitted = true;
+        const receipt = await harness.activateSetupEnrollment({
+          ...context,
+          enrollmentGeneration: enrollment.generation,
+        });
+        activation = {
+          assertCurrent: receipt.assertCurrent,
+          rollback: async () => {
+            await receipt.rollback();
+            enrollment.mayBeCommitted = false;
+          },
+        };
+      }
       return {
         ok: true,
         latencyMs: Date.now() - started,
-        binding: artifacts,
+        binding,
+        activation,
       } satisfies SetupHarnessVerification;
     } finally {
       open = false;

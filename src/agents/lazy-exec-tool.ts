@@ -19,6 +19,7 @@ import {
   createExecCompletionSchema,
   createExecSchema,
   execSchema as execExecutionSchema,
+  isolatedLocalExecSchema,
 } from "./bash-tools.schemas.js";
 import { createExecToolExecutionTimeoutResolver } from "./exec-tool-timeout.js";
 import { resolveProviderToolPolicy } from "./provider-tool-policy.js";
@@ -79,16 +80,19 @@ export function createLazyExecTool(
       get description() {
         return (
           presentation?.description ??
-          describeExecTool({
-            hasCronTool: defaults?.hasCronTool === true,
-            hasProcessTool: processToolOffered,
-            autoReview: defaults?.mode === "auto",
-          })
+          (defaults?.isolatedLocalRunner
+            ? "Run a foreground shell command in the session workspace as the isolated tool user, after Gateway approval."
+            : describeExecTool({
+                hasCronTool: defaults?.hasCronTool === true,
+                hasProcessTool: processToolOffered,
+                autoReview: defaults?.mode === "auto",
+              }))
         );
       },
       get parameters() {
         return (
           presentation?.parameters ??
+          (defaults?.isolatedLocalRunner ? isolatedLocalExecSchema : undefined) ??
           (processToolOffered === false ? execCompletionSchema : execSchema)
         );
       },
@@ -112,7 +116,9 @@ export function createLazyExecTool(
         processToolAvailabilityRef.value = callableTools.has("process");
         sessionsYieldAvailabilityRef.value = callableTools.has("sessions_yield");
       },
-      executionSchema: presentation?.parameters ? undefined : () => execExecutionSchema,
+      executionSchema: presentation?.parameters
+        ? undefined
+        : () => (defaults?.isolatedLocalRunner ? isolatedLocalExecSchema : execExecutionSchema),
     },
   );
 }

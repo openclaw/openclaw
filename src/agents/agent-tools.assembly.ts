@@ -187,20 +187,23 @@ export function* assembleOpenClawCodingTools(
     preparedSurface?.policy ?? prepareCoreToolPolicy({ ...options, agentId }, execConfig);
   const sandboxRoot = sandbox?.workspaceDir;
   const sandboxFsBridge = sandbox?.fsBridge;
+  const isolatedFiles = options?.isolatedFileWorkspace;
+  const fileBridge = isolatedFiles?.bridge ?? sandboxFsBridge;
+  const fileRoot = isolatedFiles?.root ?? sandboxRoot;
   const allowWorkspaceWrites = sandbox?.workspaceAccess !== "ro";
   const { workspaceRoot, runtimeRoot } = capabilityProfile.workspace;
   const codingRoot = sandboxRoot ?? runtimeRoot;
   const permissionRoot = participationCeiling?.source?.root ?? sessionPermissionPolicy?.root;
   const containmentRoot = sandboxRoot ?? permissionRoot ?? codingRoot;
   const memoryWriteProvenance = createMemoryWriteProvenanceObserver({
-    mutationRoot: sandboxRoot ?? workspaceRoot,
-    workspaceDir: sandboxRoot ?? workspaceRoot,
-    resolvePath: sandboxFsBridge
+    mutationRoot: fileRoot ?? workspaceRoot,
+    workspaceDir: fileRoot ?? workspaceRoot,
+    resolvePath: fileBridge
       ? (filePath) =>
           resolveSandboxFileIdentity({
-            bridge: sandboxFsBridge,
+            bridge: fileBridge,
             filePath,
-            cwd: sandboxRoot,
+            cwd: fileRoot,
             signal: options?.abortSignal,
           })
       : undefined,
@@ -261,7 +264,11 @@ export function* assembleOpenClawCodingTools(
             includeBaseCodingTools,
             shellTools: includeShellTools ? "full" : "disabled",
             ...coreToolPolicy,
+            applyPatchWorkspaceOnly:
+              coreToolPolicy.applyPatchWorkspaceOnly ||
+              (isolatedFiles !== undefined && execConfig.applyPatch?.workspaceOnly === true),
             sandbox,
+            isolatedFileWorkspace: isolatedFiles,
             skillsSnapshot: options?.skillsSnapshot,
             skillReadResources,
             skillInstructionPaths: options?.skillUsagePaths?.map((entry) => entry.readPath),
@@ -271,6 +278,7 @@ export function* assembleOpenClawCodingTools(
               ...options?.exec,
               ...effectiveExecPolicy,
               spillOwner: options?.spillOwner,
+              isolatedLocalRunner: options?.isolatedLocalRunner,
               config: options?.exec?.config ?? options?.config,
               preparedRunEnvironment: options?.exec?.preparedRunEnvironment,
               reviewer: options?.exec?.reviewer ?? execConfig.reviewer,

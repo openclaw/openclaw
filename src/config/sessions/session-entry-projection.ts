@@ -15,6 +15,7 @@ type RetiredSessionMetadata = {
 };
 
 export const SESSION_ENTRY_PRIVATE_CLEAR_PATCH = {
+  antigravityFullAccessModel: undefined,
   forkRequesterUserEntryId: undefined,
   titleFallbackReady: undefined,
   localWorkspaceHandoff: undefined,
@@ -24,6 +25,7 @@ export const SESSION_ENTRY_PRIVATE_CLEAR_PATCH = {
   lifecycleRestartScope: undefined,
   resumeAfterRestart: undefined,
   pendingShellCalls: undefined,
+  nativeRestartRecovery: undefined,
   mainRestartRecovery: undefined,
   pendingProjectGitUrl: undefined,
   pendingWorktree: undefined,
@@ -35,6 +37,7 @@ export const SESSION_ENTRY_PRIVATE_CLEAR_PATCH = {
 } satisfies Partial<SessionEntryWithForkRequesterInput>;
 
 const PRIVATE_SESSION_ENTRY_KEYS = [
+  "antigravityFullAccessModel",
   "forkRequesterUserEntryId",
   "titleFallbackReady",
   "localWorkspaceHandoff",
@@ -48,6 +51,7 @@ const PRIVATE_SESSION_ENTRY_KEYS = [
   "lifecycleRestartScope",
   "resumeAfterRestart",
   "pendingShellCalls",
+  "nativeRestartRecovery",
   "operatorSources",
   "mainRestartRecovery",
   "pendingProjectGitUrl",

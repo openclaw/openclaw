@@ -1,4 +1,4 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, test, vi } from "vitest";
 import { WebSocket } from "ws";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
@@ -209,6 +209,31 @@ describe("gateway server chat", () => {
       });
     },
   );
+
+  test("maps the current request reply target to its committed user message", () =>
+    withMainSessionStore(async () => {
+      const requestId = "idem-webchat-reply-attribution";
+      mockDispatchedReplies("final", [{ text: "Attribution test reply", replyToId: requestId }]);
+      const terminal = waitForChatEvent(requestId);
+      await sendChat(requestId, "Attribution test prompt");
+      await terminal;
+      await vi.waitFor(async () => {
+        const rows = (await readHistory()).filter(isRecord);
+        const user = rows.find(
+          (row) => row.role === "user" && extractFirstTextBlock(row) === "Attribution test prompt",
+        );
+        const reply = rows.find(
+          (row) =>
+            row.role === "assistant" && extractFirstTextBlock(row) === "Attribution test reply",
+        );
+        const id = asOptionalRecord(user?.["__openclaw"])?.id;
+        expect(id).toEqual(expect.any(String));
+        expect(id).not.toBe(requestId);
+        expect(reply).toMatchObject({
+          __openclaw: { replyToMessage: { ok: true, message: { __openclaw: { id } } } },
+        });
+      });
+    }));
 
   test("routes slash commands without agent runs", () =>
     withMainSessionStore(async () => {

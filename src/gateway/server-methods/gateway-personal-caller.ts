@@ -1,5 +1,7 @@
+import type { SessionsCreateParams } from "../../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { ADMIN_SCOPE } from "../operator-scopes.js";
 import type { GatewayClient } from "./client-types.js";
 import type { GatewayRequestContext } from "./types.js";
 
@@ -24,6 +26,30 @@ export function isAttendedSessionCreator(client: GatewayClient | null): boolean 
     !client.internal?.sessionCreation?.requesterSessionKey &&
     !isSyntheticGatewayCaller(client),
   );
+}
+
+/** A direct, handshake-authenticated operator may explicitly select Full Access. */
+export function isAttendedSessionAdmin(client: GatewayClient | null): boolean {
+  return (
+    client?.internal?.authenticatedOperator === true &&
+    client.connect.scopes?.includes(ADMIN_SCOPE) === true &&
+    !client.internal.pluginRuntimeOwnerId &&
+    isAttendedSessionCreator(client)
+  );
+}
+
+export function resolveAttendedSessionCreateMode(
+  client: GatewayClient | null,
+  request: Pick<SessionsCreateParams, "permissionMode" | "agentRuntime">,
+) {
+  return {
+    applyAgentPermissionDefault:
+      request.permissionMode === undefined && isAttendedSessionCreator(client),
+    attendedFullAccessOptIn:
+      request.permissionMode === "full" &&
+      request.agentRuntime === "antigravity-native" &&
+      isAttendedSessionAdmin(client),
+  };
 }
 
 /** Handshake-attested person identity; callers still own current request and target authority. */

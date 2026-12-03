@@ -105,11 +105,18 @@ export function setupLoginSession(
 export function setupMuseProvider(
   setup: Awaited<ReturnType<typeof fixture>>,
   model: string,
-  options: Partial<Pick<AgentHarness, "supports" | "verifySetup" | "executionEnvironment">> & {
+  options: Partial<
+    Pick<
+      AgentHarness,
+      "supports" | "verifySetup" | "executionEnvironment" | "activateSetupEnrollment"
+    >
+  > & {
     methodId?: string;
+    run?: ProviderPlugin["auth"][number]["run"];
+    ownerPluginId?: string;
   } = {},
 ) {
-  const { methodId = "muse-code", ...harnessOptions } = options;
+  const { methodId = "muse-code", run, ownerPluginId = "muse", ...harnessOptions } = options;
   const choice = {
     pluginId: "meta",
     providerId: "meta",
@@ -127,7 +134,7 @@ export function setupMuseProvider(
         id: methodId,
         label: "Muse Code",
         kind: "device_code",
-        run: async () => ({ profiles: [], defaultModel: model, agentRuntimeId: "muse" }),
+        run: run ?? (async () => ({ profiles: [], defaultModel: model, agentRuntimeId: "muse" })),
       },
     ],
   };
@@ -135,7 +142,7 @@ export function setupMuseProvider(
   vi.spyOn(providerRuntime, "resolvePluginProvidersCore").mockReturnValue([provider]);
   mockPluginRegistry(["meta", "muse", "codex", "openai"].map((id) => pluginRecord(id)));
   setup.pluginRegistry.agentHarnesses.push({
-    pluginId: "muse",
+    pluginId: ownerPluginId,
     source: "test",
     harness: {
       id: "muse",

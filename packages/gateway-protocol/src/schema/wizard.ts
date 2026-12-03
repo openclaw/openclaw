@@ -76,6 +76,25 @@ export const WizardStatusParamsSchema = closedObject({
   sessionId: NonEmptyString,
 });
 
+const PrivateSetupViewerSessionId = Type.String({ minLength: 1, maxLength: 128 });
+export const WizardPrivateSetupViewerParamsSchema = Type.Union([
+  closedObject({
+    sessionId: PrivateSetupViewerSessionId,
+    operation: Type.Union([Type.Literal("open"), Type.Literal("read"), Type.Literal("close")]),
+  }),
+  closedObject({
+    sessionId: PrivateSetupViewerSessionId,
+    operation: Type.Literal("write"),
+    // noVNC flushes at most 10 KiB at a time; no free-form input or locations.
+    data: Type.String({
+      minLength: 4,
+      maxLength: 16_384,
+      pattern: "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+    }),
+  }),
+]);
+export type WizardPrivateSetupViewerParams = Static<typeof WizardPrivateSetupViewerParamsSchema>;
+
 const WizardStepOptionSchema = closedObject({
   value: Type.Unknown(),
   label: NonEmptyString,
@@ -113,6 +132,8 @@ export const WizardStepSchema = closedObject({
   executor: Type.Optional(Type.Union([Type.Literal("gateway"), Type.Literal("client")])),
   externalUrl: Type.Optional(Type.String()),
   deviceCode: Type.Optional(WizardDeviceCodeSchema),
+  /** An interactive RFB view on this wizard's issuing Control UI connection. */
+  privateSetupViewer: Type.Optional(PrivateSetupViewerSessionId),
 });
 
 /** Channel/account pair the channels flow actually configured. */
@@ -138,12 +159,13 @@ const WizardResultFields = {
   // Exact model prepared by provider-owned setup. Clients must still run the
   // live activation step before presenting the route as ready.
   preparedModelRef: Type.Optional(NonEmptyString),
-  // Successful terminal auth flows report the exact live-verified activation;
-  // provider sign-in or model preparation alone does not establish readiness.
+  // Report the exact model activation and distinguish catalog-only verification
+  // from an activation proven by a turn.
   modelActivation: Type.Optional(
     closedObject({
       modelRef: NonEmptyString,
       modelName: Type.Optional(NonEmptyString),
+      verification: Type.Optional(Type.Literal("catalog")),
       modelTarget: Type.Optional(Type.Literal("utility")),
       gatewayRestartRequired: Type.Optional(Type.Literal(true)),
     }),

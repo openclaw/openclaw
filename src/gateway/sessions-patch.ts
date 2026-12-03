@@ -585,6 +585,15 @@ function* projectSessionPatchSteps(
         return invalid("Use a full agentRuntime ID, or null to follow configured routing");
       }
       applyModelRuntimeDirective(next, runtime);
+      // An exact native Antigravity selection is a chat-local route, even if the
+      // IDs match the agent default. Full Access consent can bind only to that pin.
+      if (
+        selection.isDefault &&
+        selection.provider === "antigravity-native" &&
+        patch.agentRuntime === "antigravity-native"
+      ) {
+        selection = { ...selection, isDefault: false };
+      }
       if (selection.profile && isUserModelAuthProfileId(selection.profile)) {
         if (params.personalModelSelection?.authProfileId !== selection.profile) {
           return {

@@ -120,7 +120,7 @@ export function createInternalHookEvent(
     sessionKey,
     context:
       "sessionEntry" in context || "previousSessionEntry" in context
-        ? omitHookContextOperatorSources(context)
+        ? omitHookContextSessionAuthority(context)
         : context,
     timestamp: new Date(),
     messages: [],
@@ -128,20 +128,27 @@ export function createInternalHookEvent(
 }
 
 /** Hook listeners receive session entries, never their recorded authentication sources. */
-export function omitHookSessionOperatorSources<T>(entry: T): T {
-  if (!isRecord(entry) || !Object.hasOwn(entry, "operatorSources")) {
+export function omitHookSessionPrivateAuthority<T>(entry: T): T {
+  if (
+    !isRecord(entry) ||
+    (!Object.hasOwn(entry, "operatorSources") &&
+      !Object.hasOwn(entry, "antigravityFullAccessModel"))
+  ) {
     return entry;
   }
-  const { operatorSources: _private, ...rest } = entry;
-  // SAFETY: removing one private key keeps every other field of the caller's entry shape.
-  return rest as T;
+  const projected = { ...entry };
+  Reflect.deleteProperty(projected, "operatorSources");
+  Reflect.deleteProperty(projected, "antigravityFullAccessModel");
+  return projected;
 }
 
-function omitHookContextOperatorSources(context: Record<string, unknown>): Record<string, unknown> {
+function omitHookContextSessionAuthority(
+  context: Record<string, unknown>,
+): Record<string, unknown> {
   const next = { ...context };
   for (const key of ["sessionEntry", "previousSessionEntry"]) {
     if (key in next) {
-      next[key] = omitHookSessionOperatorSources(next[key]);
+      next[key] = omitHookSessionPrivateAuthority(next[key]);
     }
   }
   return next;

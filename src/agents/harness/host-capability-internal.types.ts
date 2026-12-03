@@ -6,6 +6,8 @@ export type AgentHarnessHostAttempt = Partial<EmbeddedRunAttemptInternalParams> 
 export type AgentHarnessHostCapabilityParams = {
   attempt: AgentHarnessHostAttempt;
   pluginId: string;
+  /** Core-owned receipt result from the exact Antigravity session, not plugin input. */
+  antigravityFullAccess?: boolean;
   requiredNodeCommands?: readonly string[];
   nativeModelPolicySupport?: "exact";
   toolCalls?: "deny";

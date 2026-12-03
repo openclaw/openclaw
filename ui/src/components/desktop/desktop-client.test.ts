@@ -3,7 +3,7 @@
 import { createRoot, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { DesktopClient } from "./desktop-client.ts";
+import { DesktopClient, type DesktopRfbChannel } from "./desktop-client.ts";
 import { createDesktopMobileKeyboard } from "./desktop-mobile-keyboard.ts";
 
 class FakeSocket extends EventTarget {
@@ -32,7 +32,7 @@ function createFakeRfb() {
 
     constructor(
       readonly target: HTMLElement,
-      readonly channel: string | WebSocket,
+      readonly channel: string | WebSocket | DesktopRfbChannel,
       readonly options?: { credentials?: { username?: string; password?: string } },
     ) {
       super();
@@ -63,7 +63,9 @@ function setupClient() {
   const target = document.createElement("div");
   const canvas = document.createElement("canvas");
   target.append(canvas);
-  const connect = (options: Partial<Parameters<DesktopClient["connect"]>[0]> = {}) =>
+  const connect = (
+    options: Partial<Extract<Parameters<DesktopClient["connect"]>[0], { wsUrl: string }>> = {},
+  ) =>
     client.connect({
       target,
       wsUrl: "ws://control.example.test/desktop/observe",
@@ -390,7 +392,16 @@ describe("DesktopClient", () => {
     const { Rfb, instances } = createFakeRfb();
     const socket = new FakeSocket("ws://control.example.test/desktop/observe");
     const onDisconnect = vi.fn();
-    const client = mockDesktopClient(Rfb, () => socket);
+    const emitDisconnect = (rfb: InstanceType<typeof Rfb>) =>
+      rfb.dispatchEvent(new CustomEvent("disconnect", { detail: { clean } }));
+    class CloseDrivenRfb extends Rfb {
+      constructor(...args: ConstructorParameters<typeof Rfb>) {
+        super(...args);
+        // Like noVNC, bind during construction and emit disconnect in the close dispatch.
+        socket.addEventListener("close", () => emitDisconnect(this), { once: true });
+      }
+    }
+    const client = mockDesktopClient(CloseDrivenRfb, () => socket);
 
     const handle = await client.connect({
       wsUrl: "ws://control.example.test/desktop/observe",
@@ -402,8 +413,9 @@ describe("DesktopClient", () => {
     onDisconnect.mockImplementation(() => handle.disconnect());
     if (close) {
       socket.dispatchEvent(new CloseEvent("close", close));
+    } else {
+      emitDisconnect(instances[0]!);
     }
-    instances[0]?.dispatchEvent(new CustomEvent("disconnect", { detail: { clean } }));
 
     expect(onDisconnect).toHaveBeenCalledExactlyOnceWith({ ...close, clean });
     handle.disconnect();

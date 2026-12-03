@@ -818,7 +818,12 @@ export type SessionEntryCreateWithTranscriptResult<TError = string> =
   | { ok: false; error: string; phase: "transcript" };
 
 export type SessionEntryCreateWithTranscriptPrepareResult<TError = string> =
-  | { ok: true; entry: SessionEntry; transcriptEvents?: readonly TranscriptEvent[] }
+  | {
+      ok: true;
+      entry: SessionEntry;
+      transcriptEvents?: readonly TranscriptEvent[];
+      antigravityFullAccessOptIn?: string;
+    }
   | { ok: false; error: TError };
 
 export type { SessionEntryCommitContext } from "./session-entry-commit-context.js";

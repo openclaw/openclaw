@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { For, Show, createMemo } from "solid-js";
+import { For, Show, createMemo, createSignal } from "solid-js";
 import type {
   SessionPlacementDiskSpace,
   SessionPlacementWorkerRuntimeInstall,
@@ -18,6 +18,7 @@ import { CopyButton } from "../../components/solid/copy-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatSessionOptionalEnglish } from "../../i18n/locales/en-chat-session-optional.ts";
+import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { registerNewSessionRuntimeEnglish } from "../../i18n/locales/en-new-session-runtime.ts";
 import { formatBytes } from "../../lib/agents/display.ts";
 import { findChatSubmissionMessage } from "../../lib/chat/history-message-identity.ts";
@@ -27,6 +28,8 @@ import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { ToastNotice } from "../../lib/toast-notice.tsx";
 import { openModelProviderSettings } from "../model-providers/navigation.ts";
 import { EXPECTED_CHAT_REFUSAL } from "./chat-error-state.ts";
+import { resumeNativeRecovery } from "./chat-native-recovery.ts";
+import type { ChatNativeRecoveryResume } from "./chat-native-recovery.types.ts";
 import { isChatSendReconnecting } from "./chat-send-presentation.ts";
 import type { ChatComposerNoticesProps, ChatViewNoticesProps } from "./chat-view-notices.tsx";
 import { ChatGPTUsageLimit } from "./chatgpt-usage-limit.tsx";
@@ -45,6 +48,49 @@ registerEnglishCatalog(registerChatSessionOptionalEnglish);
 registerEnglishCatalog(registerChatComposerEnglish);
 
 registerNewSessionRuntimeEnglish();
+registerChatSessionEnglish();
+
+function NativeRecoveryNotice(props: { resume?: ChatNativeRecoveryResume }) {
+  const [pending, setPending] = createSignal(false);
+  let resuming = false;
+  const resume = async () => {
+    if (resuming || !props.resume) {
+      return;
+    }
+    resuming = true;
+    setPending(true);
+    try {
+      await resumeNativeRecovery(props.resume);
+    } finally {
+      resuming = false;
+      setPending(false);
+    }
+  };
+  return (
+    <div
+      class="chat-composer-neighbor-card chat-composer-neighbor-card--warn chat-native-recovery"
+      role="status"
+    >
+      <span class="chat-composer-neighbor-card__icon" aria-hidden="true">
+        <Icon name="alertTriangle" />
+      </span>
+      <div class="chat-composer-neighbor-card__copy">
+        <strong>{t("chat.nativeRecovery.title")}</strong>
+        <span>{t("chat.nativeRecovery.body")}</span>
+      </div>
+      <Show when={props.resume}>
+        <button
+          type="button"
+          class="btn btn--sm"
+          disabled={pending()}
+          onClick={() => void resume()}
+        >
+          {t(pending() ? "chat.nativeRecovery.resuming" : "chat.nativeRecovery.resume")}
+        </button>
+      </Show>
+    </div>
+  );
+}
 
 function workspaceConflictGitCommands(
   conflict: WorkspaceResultConflict,
@@ -486,6 +532,9 @@ export function ChatComposerNoticesContent(props: ChatComposerNoticesProps) {
   );
   return (
     <>
+      <Show when={props.nativeRecovery?.key} keyed>
+        <NativeRecoveryNotice resume={props.nativeRecovery?.resume} />
+      </Show>
       <Show when={props.providerPolicyNotice}>
         {(notice) => <ProviderPolicyNoticeView notice={notice()} />}
       </Show>

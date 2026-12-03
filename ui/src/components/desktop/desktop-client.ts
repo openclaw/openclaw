@@ -120,9 +120,22 @@ type RfbClient = EventTarget & {
   viewOnly: boolean;
 };
 
+/** noVNC's raw channel contract, also used for its RTCDataChannel transport. */
+export type DesktopRfbChannel = {
+  readyState: number;
+  binaryType: string;
+  protocol: string;
+  onopen: (() => void) | null;
+  onmessage: ((event: MessageEvent<ArrayBuffer>) => void) | null;
+  onclose: ((event: CloseEvent) => void) | null;
+  onerror: ((event: Event) => void) | null;
+  send(data: Uint8Array): void;
+  close(): void;
+};
+
 type RfbConstructor = new (
   target: HTMLElement,
-  channel: string | WebSocket,
+  channel: string | WebSocket | DesktopRfbChannel,
   options?: { credentials?: { username?: string; password?: string } },
 ) => RfbClient;
 
@@ -135,32 +148,49 @@ const loadDefaultRfb = async () => {
 
 /** Thin owner for one noVNC RFB lifecycle. */
 export class DesktopClient {
-  async connect(options: {
-    background?: string;
-    credentials?: { username?: string; password?: string };
-    gatewayUrl?: string;
-    isCurrent: () => boolean;
-    onConnect?: () => void;
-    onDisconnect?: (detail: DesktopDisconnectDetail) => void;
-    onSecurityFailure?: (detail: DesktopSecurityFailureDetail) => void;
-    canResize?: boolean;
-    sizingMode?: DesktopSizingMode;
-    target: HTMLElement;
-    viewOnly: boolean;
-    wsUrl: string;
-  }): Promise<DesktopConnectionHandle> {
+  async connect(
+    options: {
+      background?: string;
+      credentials?: { username?: string; password?: string };
+      gatewayUrl?: string;
+      isCurrent: () => boolean;
+      onConnect?: () => void;
+      onDisconnect?: (detail: DesktopDisconnectDetail) => void;
+      onSecurityFailure?: (detail: DesktopSecurityFailureDetail) => void;
+      canResize?: boolean;
+      sizingMode?: DesktopSizingMode;
+      target: HTMLElement;
+      viewOnly: boolean;
+    } & (
+      | { wsUrl: string; createChannel?: never }
+      | { wsUrl?: never; createChannel: () => DesktopRfbChannel }
+    ),
+  ): Promise<DesktopConnectionHandle> {
     const Rfb = await loadDefaultRfb();
-    const wsUrl = resolveGatewayWebSocketUrl(options.wsUrl, options.gatewayUrl);
     // The socket claims control before RFB authentication; canceled lazy loads must not open it.
     if (!options.isCurrent()) {
       throw new DOMException("Desktop connection is no longer current", "AbortError");
     }
-    const socket = new WebSocket(wsUrl);
     let closeDetail: Pick<CloseEvent, "code" | "reason"> | undefined;
-    const trackSocketClose = (event: CloseEvent) => {
-      closeDetail = { code: event.code, reason: event.reason };
-    };
-    const stopSocketClose = listen(socket, "close", trackSocketClose, { once: true });
+    let stopSocketClose: (() => void) | undefined;
+    let socket: WebSocket | DesktopRfbChannel;
+    if (options.wsUrl !== undefined) {
+      const webSocket = new WebSocket(
+        resolveGatewayWebSocketUrl(options.wsUrl, options.gatewayUrl),
+      );
+      // Capture the wire close before noVNC binds its handler and emits disconnect.
+      stopSocketClose = listen(
+        webSocket,
+        "close",
+        (event) => {
+          closeDetail = { code: event.code, reason: event.reason };
+        },
+        { once: true },
+      );
+      socket = webSocket;
+    } else {
+      socket = options.createChannel();
+    }
     const viewport = createDesktopViewport(options.target);
     let rfb: RfbClient;
     try {
@@ -170,6 +200,8 @@ export class DesktopClient {
         options.credentials ? { credentials: options.credentials } : undefined,
       );
     } catch (error) {
+      stopSocketClose?.();
+      socket.close();
       viewport.dispose();
       throw error;
     }
@@ -277,7 +309,7 @@ export class DesktopClient {
         retired = true;
         disableInput();
         stopInputTracking();
-        stopSocketClose();
+        stopSocketClose?.();
         stopRfb.forEach((stop) => stop());
         viewport.dispose();
         // SAFETY: noVNC's public disconnect event carries clean, even before the socket closes.

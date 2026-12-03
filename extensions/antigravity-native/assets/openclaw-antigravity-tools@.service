@@ -1,0 +1,53 @@
+[Unit]
+Description=OpenClaw Antigravity isolated tool invocation %I
+
+[Service]
+Type=exec
+User=openclaw-agy-tool
+Group=openclaw-agy-tool
+# systemd initgroups includes the account's primary GID. Only the fixed, non-root
+# setpriv bootstrap can clear the list; it drops both capabilities before Python.
+AmbientCapabilities=CAP_SETGID CAP_SETPCAP
+CapabilityBoundingSet=CAP_SETGID CAP_SETPCAP
+ExecStart=/usr/bin/setpriv --clear-groups --ambient-caps=-all --inh-caps=-all --bounding-set=-all /usr/bin/env -i /usr/bin/python3 -ISB /usr/local/libexec/openclaw-antigravity-tools/tool-runner.py --serve
+WorkingDirectory=/
+StandardInput=socket
+StandardOutput=null
+StandardError=null
+NoNewPrivileges=yes
+UMask=0077
+
+# The connected socket is fd 0; no fresh sockets, including local broker IPC.
+PrivateNetwork=yes
+PrivateIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=~socket socketcall io_uring_setup io_uring_enter io_uring_register
+SystemCallErrorNumber=EPERM
+RestrictNamespaces=yes
+LockPersonality=yes
+PrivateDevices=yes
+PrivateTmp=disconnected
+# Add only approved workspace roots as ReadWritePaths= in a site drop-in.
+# If under a hidden home, also BindPaths= each exact root to its original path.
+ProtectHome=tmpfs
+ProtectSystem=strict
+InaccessiblePaths=-/var/lib/openclaw-antigravity
+TemporaryFileSystem=/run:ro
+ProtectProc=invisible
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+
+# No service delegation: when the broker exits, systemd kills the complete cgroup.
+KillMode=control-group
+KillSignal=SIGKILL
+RuntimeMaxSec=120s
+TasksMax=32
+MemoryMax=256M
+CPUQuota=100%
+LimitCORE=0
+LimitFSIZE=256M

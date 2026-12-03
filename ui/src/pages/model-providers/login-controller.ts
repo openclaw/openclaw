@@ -15,7 +15,7 @@ import type { ModelSetupWizardCompletion } from "../model-setup/wizard-runner.ts
 import type { ModelProviderRowMessage } from "./config-mutation.ts";
 import type { ModelProviderCard } from "./data.ts";
 import { createProviderModelSelection, verifiedStarterModel } from "./login-completion-models.ts";
-import { createLoginSavingPresentation } from "./login-presentation.ts";
+import { createLoginSavingPresentation, loginCompletionCopy } from "./login-presentation.ts";
 import {
   buildLoginProviders,
   directEntry,
@@ -70,7 +70,7 @@ export function createModelProviderLogin(options: {
   let refreshWarning: string | null = null;
   let message: ModelProviderRowMessage | undefined;
   let completionModel: ModelCatalogEntry | undefined;
-  let verifiedModelRef: string | undefined;
+  let activation: ModelSetupWizardCompletion["modelActivation"];
 
   const wizard = createWizardLogin({
     getClient: () => options.getScope().context.gateway.snapshot.client,
@@ -111,7 +111,7 @@ export function createModelProviderLogin(options: {
         catalog.models,
         signIn.authProviderId,
         signIn.mode === "activate",
-        verifiedModelRef,
+        activation?.modelRef,
       ),
   });
   const view = projectSource(null, {
@@ -319,7 +319,7 @@ export function createModelProviderLogin(options: {
     message = undefined;
     modelSelection.clear();
     completionModel = undefined;
-    verifiedModelRef = undefined;
+    activation = undefined;
     completionCatalog.clear();
     // Cleanup addresses the original connection and wizard only. Late replies
     // cannot publish credentials or errors into another agent's view.
@@ -485,12 +485,12 @@ export function createModelProviderLogin(options: {
   }
 
   function showVerifiedStarter(completion: ModelSetupWizardCompletion): void {
-    const modelRef = completion.modelActivation?.modelRef;
+    activation = completion.modelActivation;
+    const modelRef = activation?.modelRef;
     if (!modelRef) {
       return;
     }
     const { context, agentId } = options.getScope();
-    verifiedModelRef = modelRef;
     completionModel = verifiedStarterModel(
       readAgentModelCatalog(context.gateway.snapshot.client, agentId),
       modelRef,
@@ -510,7 +510,6 @@ export function createModelProviderLogin(options: {
       runner.fail(t("modelSetup.errors.activationFailed"));
       return;
     }
-    verifiedModelRef = completion.modelActivation?.modelRef;
     const label = runner.state.authLabel;
     if (activating && !signIn.authProviderId) {
       runner.close();
@@ -546,10 +545,13 @@ export function createModelProviderLogin(options: {
         notify();
       }
     }
-    if (currentGeneration !== generation || context.gateway.snapshot.client !== client) {
-      return;
-    }
-    if (client && agentId && providerId) {
+    if (
+      currentGeneration === generation &&
+      context.gateway.snapshot.client === client &&
+      client &&
+      agentId &&
+      providerId
+    ) {
       completionCatalog.bind(context.gateway, { agentId });
       void completionCatalog.read();
     }
@@ -682,14 +684,12 @@ export function createModelProviderLogin(options: {
         mode: signIn.mode === "access" ? "auth" : signIn.mode,
         busy: mutationActive,
         refreshWarning,
-        doneMessage: connectedLabel
-          ? t("modelSetup.providerConnected", { provider: connectedLabel })
-          : t("modelSetup.wizard.connected"),
-        doneDescription: `${signIn.signedInEmail ?? ""}\n${
-          completionModel && !modelSelection.choosing
-            ? t("modelProviders.login.modelReady", { model: completionModel.name })
-            : ""
-        }`.trim(),
+        ...loginCompletionCopy(
+          connectedLabel,
+          activation?.verification === "catalog",
+          modelSelection.choosing ? undefined : completionModel?.name,
+          signIn.signedInEmail,
+        ),
       });
       return {
         ...current,

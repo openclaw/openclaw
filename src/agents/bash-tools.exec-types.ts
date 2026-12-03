@@ -20,6 +20,7 @@ import type { EmbeddedFullAccessBlockedReason } from "./embedded-agent-runner/ty
 import type { ExecApprovalTransport } from "./exec-approval-transport.js";
 import type { ExecReviewerConfig } from "./exec-auto-reviewer.js";
 import type { PreparedGitHubToolEnvironment } from "./github-tool-identity.types.js";
+import type { IsolatedLocalToolRunner } from "./isolated-local-tool-runner.js";
 import type { SpillOwner } from "./sessions/tools/private-temp-file.js";
 
 /** Restart notification policy captured only for a durable launch. */
@@ -57,6 +58,8 @@ export type ExecToolDefaults = ExecToolRoutingDefaults & {
   preparedStoreEnvironment?: Readonly<SecretStoreExecEnvironment>;
   /** Host-prepared routing hint; remote workers have no Gateway session database. */
   preparedSubagentExecution?: boolean;
+  /** Host-selected local runner, never an exec argument or configuration override. */
+  isolatedLocalRunner?: IsolatedLocalToolRunner;
   /** Internal provider-attested worker fact; not an exec argument or environment override. */
   workerMemoryBoundary?: "sandbox";
   autoReviewer?: ExecAutoReviewer;

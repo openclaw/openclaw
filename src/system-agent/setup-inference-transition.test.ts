@@ -92,3 +92,53 @@ it("keeps config safety diagnostics out of the recovery error shown to users", a
   });
   expect(error.message).not.toMatch(/\/private\/fixture\/openclaw\.json|size-drop:/);
 });
+
+it("settles access-only activation without rewriting config and rolls back failed settlement", async () => {
+  const config: OpenClawConfig = {};
+  const write = vi.fn(async () => config);
+  const rollback = vi.fn();
+  let active = "previous";
+  let fail = false;
+  let complete: (() => Promise<boolean>) | undefined;
+  const activate = async () =>
+    commitSetupInferenceActivation({
+      config,
+      configChanged: false,
+      configTarget: { read: async () => ({ config, write }), write },
+      assertCurrent: () => {},
+      requireApplied: true,
+      activate: async () => {
+        const previous = active;
+        active = "verified";
+        return {
+          assertCurrent: () => {
+            if (fail) {
+              throw new Error("fixture enrollment changed");
+            }
+          },
+          rollback: async () => {
+            rollback();
+            active = previous;
+          },
+        };
+      },
+      deferCompletion: (run) => {
+        complete = run;
+      },
+    });
+
+  await activate();
+  expect(active).toBe("previous");
+  assert(complete);
+  expect(await complete()).toBe(false);
+  expect(active).toBe("verified");
+  expect(rollback).not.toHaveBeenCalled();
+
+  active = "previous";
+  fail = true;
+  await activate();
+  await expect(complete()).rejects.toThrow("fixture enrollment changed");
+  expect(active).toBe("previous");
+  expect(rollback).toHaveBeenCalledOnce();
+  expect(write).not.toHaveBeenCalled();
+});

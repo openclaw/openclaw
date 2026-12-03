@@ -1,5 +1,6 @@
 import { getEventListeners } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { captureSessionDiffBaseline, loadCheckoutDiff } from "../sessions/session-diff.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
@@ -797,15 +798,18 @@ describe("typed Git read ownership", () => {
   });
 
   it("shares baseline fingerprints while binding each captured session independently", async () => {
+    const dirs = createTempDirTracker();
+    onTestFinished(dirs.cleanup);
+    const cwd = dirs.make("openclaw-baseline-sharing-");
     const held = holdRead("checkout.baseline", undefined);
-    const first = captureSessionDiffBaseline({ cwd: "/baseline-sharing", sessionId: "a" });
-    const second = captureSessionDiffBaseline({ cwd: "/baseline-sharing", sessionId: "b" });
-    await Promise.resolve();
-    expect(gitRead).toHaveBeenCalledOnce();
-    const captured = { version: 1 as const, root: "/baseline-sharing", files: [] };
+    const first = captureSessionDiffBaseline({ cwd, sessionId: "a" });
+    const second = captureSessionDiffBaseline({ cwd, sessionId: "b" });
+    await vi.waitFor(() => expect(gitRead).toHaveBeenCalledOnce());
+    const captured = { version: 1 as const, root: cwd, files: [] };
     held.resolve(captured);
     await expect(first).resolves.toEqual({ ...captured, sessionId: "a" });
     await expect(second).resolves.toEqual({ ...captured, sessionId: "b" });
+    expect(gitRead).toHaveBeenCalledOnce();
   });
 
   it("observes an unversioned refresh without an older completion replacing it", async () => {

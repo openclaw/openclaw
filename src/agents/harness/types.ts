@@ -368,7 +368,12 @@ export type AgentHarnessCompactParams<Version extends 1 | 2 = 1> = Version exten
   ? LegacyAgentHarnessCompactParams & {
       hostCapabilities: Readonly<
         Pick<AgentHarnessHostCapabilities, "kind" | "version" | "assertActive"> &
-          Required<Pick<AgentHarnessHostCapabilities, "retainSourceAuthority">>
+          Required<Pick<AgentHarnessHostCapabilities, "retainSourceAuthority">> & {
+            /** Summarize an exact host-selected chat window without owning transcript writes. */
+            compactTranscript?: (
+              summarize: import("./transcript-checkpoint.js").SummarizeHarnessCheckpoint,
+            ) => Promise<AgentHarnessCompactResult>;
+          }
       >;
     }
   : LegacyAgentHarnessCompactParams;
@@ -543,12 +548,22 @@ export type AgentHarnessDescendantCancellationResult = {
 /** Activation-only native readiness check; it does not authorize a model turn. */
 type AgentHarnessSetupVerificationContext = {
   config: OpenClawConfig;
+  /** Canonical configured agent selected by the authenticated setup owner. */
+  agentId: string;
+  agentDir: string;
   provider: string;
   modelId: string;
   workspaceDir: string;
   signal: AbortSignal;
   /** Revalidate the setup owner after awaits and before native I/O. */
   assertCurrent: () => void;
+  /**
+   * Bind the exact pending generation once. "inference" reports a successful
+   * model test previously authorized in this setup flow, not permission to run one here.
+   */
+  bindEnrollmentGeneration: (generation: string, evidence?: { verification: "inference" }) => void;
+  /** Pending enrollment to check; never select a previous account instead. */
+  pendingEnrollmentGeneration?: string;
 };
 
 type AgentHarnessContract<
@@ -585,6 +600,14 @@ type AgentHarnessContract<
   deliveryDefaults?: AgentHarnessDeliveryDefaults;
   /** Core must reject containment this runtime cannot implement before invoking it. */
   executionEnvironment?: "host-only";
+  /**
+   * A host-only V2 harness uses only the attempt's host-authorized tools, with no
+   * ambient native tool path, even on resume. Requires exact conversation tool
+   * policy. This does not change placement or grant native permission consent.
+   */
+  hostToolAuthority?: "exclusive";
+  /** Ask the host to hold automatic recovery if a durable native attempt did not settle. */
+  interruptedRestartRecovery?: "explicit-resume";
   /** Certifies exact runAttempt enforcement; direct-policy-restricted channel side questions fail in core. */
   conversationToolPolicySupport?: "exact";
   /** Certifies binding the actual native model through the host before every inference dispatch. */
@@ -611,6 +634,16 @@ type AgentHarnessContract<
    * before activation. Other inference checks still execute a bounded turn.
    */
   verifySetup?(ctx: AgentHarnessSetupVerificationContext): Promise<void>;
+  /** Activate only the pending generation just verified by the exact setup owner. */
+  activateSetupEnrollment?(
+    ctx: Omit<
+      AgentHarnessSetupVerificationContext,
+      "bindEnrollmentGeneration" | "pendingEnrollmentGeneration"
+    > & { enrollmentGeneration: string },
+  ): Promise<{
+    rollback: () => Promise<void>;
+    assertCurrent: () => void;
+  }>;
   /**
    * Synchronous private ownership read; no discovery, auth loading, or native connection setup.
    * @deprecated Implement resolveSessionRuntimeOwnershipAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release.
@@ -813,6 +846,13 @@ export type RegisteredAgentHarness = {
   harness: AgentHarness;
   ownerPluginId?: string;
 };
+
+/** Whether this harness can ask for, or redeem, an own-permissions exception. */
+export function harnessUsesNativeRuntimePermissions(
+  harness?: Pick<AgentHarness, "executionEnvironment" | "hostToolAuthority">,
+): boolean {
+  return harness?.executionEnvironment === "host-only" && harness.hostToolAuthority !== "exclusive";
+}
 
 /**
  * Checks whether an agent harness explicitly declares support for turn-scoped

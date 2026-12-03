@@ -609,6 +609,7 @@ export async function applySessionEntryCreationReplacement(
   params: ReplacementProjectionOptions &
     CreationProjection & {
       entry: SessionEntryReplacement["entry"];
+      antigravityFullAccessOptIn?: string;
       previousSessionKeys: readonly string[];
       afterCommitted?: (context: SessionEntryCommitContext) => Promise<void>;
     },
@@ -626,6 +627,7 @@ export async function applySessionEntryCreationReplacement(
           {
             sessionKey: params.sessionKey,
             entry: params.entry,
+            antigravityFullAccessOptIn: params.antigravityFullAccessOptIn,
             ...(params.previousSessionKeys.length
               ? { previousSessionKeys: params.previousSessionKeys }
               : {}),
@@ -679,6 +681,7 @@ export async function applySessionEntryCanonicalReplacements<T>(
       [...(replacements ?? [])].map((replacement) => {
         const normalized: SessionEntryCanonicalReplacement = {
           entry: replacement.entry,
+          antigravityFullAccessOptIn: replacement.antigravityFullAccessOptIn,
           previousSessionKeys: uniqueStrings(
             replacement.previousSessionKeys.map((key) => key.trim()).filter(Boolean),
           ),

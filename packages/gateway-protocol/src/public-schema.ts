@@ -232,6 +232,7 @@ export {
   McpAuthStatusParamsSchema,
   McpAuthStatusResultSchema,
   WizardNextParamsSchema,
+  WizardPrivateSetupViewerParamsSchema,
   WizardCancelParamsSchema,
   WizardStatusParamsSchema,
   WizardStepSchema,

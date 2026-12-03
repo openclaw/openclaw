@@ -16,11 +16,16 @@ import {
   resolveExecApprovalInitiatingSurfaceStateAsync,
 } from "../infra/exec-approval-surface.js";
 import {
+  loadExecApprovalsReadOnlyAsync,
   minSecurity,
   maxAsk,
+  normalizeExecAsk,
+  resolveExecApprovalsFromFile,
+  resolveExecModePolicy,
   resolveExecApprovalAllowedDecisions,
   resolveExecApprovalsLocked,
   type ExecAsk,
+  type ExecHost,
   type ExecApprovalDecision,
   type ExecApprovalsResolved,
   type ExecSecurity,
@@ -37,9 +42,10 @@ import {
   buildApprovalPendingMessage,
   DEFAULT_APPROVAL_TIMEOUT_MS,
 } from "./bash-tools.exec-runtime.js";
-import type { ExecElevatedDefaults } from "./bash-tools.exec-types.js";
+import type { ExecElevatedDefaults, ExecToolDefaults } from "./bash-tools.exec-types.js";
 import { isExecDeniedResultText } from "./exec-approval-result.js";
 import type { ExecApprovalRegistration, ExecApprovalTransport } from "./exec-approval-transport.js";
+import type { IsolatedLocalToolRunner } from "./isolated-local-tool-runner.js";
 import type { AgentToolResult } from "./runtime/index.js";
 
 const MAX_EXEC_APPROVAL_FOLLOWUP_FAILURE_LOG_KEYS = 256;
@@ -128,11 +134,14 @@ export async function resolveExecHostApprovalContext(params: {
   ask: ExecAsk;
   host: "gateway" | "node";
   bypassHostApprovalFloors?: boolean;
+  separateApprovalFilePolicy?: boolean;
 }): Promise<ExecHostApprovalContext> {
-  const approvals = await resolveExecApprovalsLocked(params.agentId, {
-    security: params.security,
-    ask: params.ask,
-  });
+  const approvals = await resolveExecApprovalsLocked(
+    params.agentId,
+    params.separateApprovalFilePolicy
+      ? { security: "full", ask: "off" }
+      : { security: params.security, ask: params.ask },
+  );
   // Session/config tool policy is the caller's requested contract. The host file
   // may tighten that contract, but it must not silently broaden it.
   const hostSecurity = params.bypassHostApprovalFloors
@@ -148,6 +157,75 @@ export async function resolveExecHostApprovalContext(params: {
     throw new Error(`exec denied: host=${params.host} security=deny`);
   }
   return { approvals, hostSecurity, hostAsk, askFallback };
+}
+
+/** Resolve the tool's configured and invocation policy before host dispatch. */
+export async function resolveExecRunApprovalPolicy(params: {
+  defaults?: Pick<
+    ExecToolDefaults,
+    "mode" | "security" | "ask" | "bypassHostApprovalFloors" | "messageProvider"
+  >;
+  host: ExecHost;
+  agentId?: string;
+  isolatedProfile?: IsolatedLocalToolRunner["profile"];
+  elevatedFull: boolean;
+  requestedAsk?: string;
+}) {
+  const { defaults, host, agentId, isolatedProfile } = params;
+  const isolatedFull = isolatedProfile === "full";
+  const explicitSecurity = defaults?.security;
+  const configuredSecurity = explicitSecurity ?? (host === "sandbox" ? "deny" : "full");
+  const modePolicy = resolveExecModePolicy({
+    mode: defaults?.mode,
+    security: configuredSecurity,
+    ask: defaults?.ask ?? "off",
+  });
+  const approvalPolicy =
+    // Isolated Full uses the Gateway approval owner's locked read and
+    // keeps the caller policy separate so a strict allowlist cannot widen.
+    host === "sandbox" || isolatedFull || defaults?.bypassHostApprovalFloors === true
+      ? undefined
+      : resolveExecApprovalsFromFile({
+          file: await loadExecApprovalsReadOnlyAsync(),
+          agentId,
+          overrides: {
+            security: "full",
+            ask: "off",
+          },
+        }).agent;
+  const security = minSecurity(
+    modePolicy.security,
+    approvalPolicy?.security ?? modePolicy.security,
+  );
+  if (
+    security === "deny" &&
+    (host !== "sandbox" || defaults?.mode === "deny" || explicitSecurity === "deny")
+  ) {
+    throw new Error(`exec denied: host=${host} security=deny`);
+  }
+  const hostPolicyAllowsFullBypass =
+    (approvalPolicy?.security ?? "full") === "full" && (approvalPolicy?.ask ?? "off") === "off";
+  const modePolicyAllowsFullBypass = modePolicy.security === "full" && modePolicy.ask === "off";
+  // Explicit full-session authority is the sole exception to host approval floors.
+  const requestedAsk = isolatedFull ? undefined : normalizeExecAsk(params.requestedAsk);
+  const hostAsk = maxAsk(modePolicy.ask, approvalPolicy?.ask ?? modePolicy.ask);
+  const trustedAsk = defaults?.messageProvider && hostAsk === "off" ? undefined : requestedAsk;
+  let ask = maxAsk(hostAsk, trustedAsk ?? hostAsk);
+  const bypassApprovals =
+    (defaults?.bypassHostApprovalFloors === true && modePolicy.ask === "off") ||
+    (params.elevatedFull && modePolicyAllowsFullBypass && hostPolicyAllowsFullBypass);
+  if (bypassApprovals) {
+    ask = "off";
+  }
+  const autoReview = modePolicy.autoReview && ask === modePolicy.ask && !bypassApprovals;
+  if (isolatedProfile === "guarded") {
+    // Never turn an allowlist-only denial into permission to ask for an exception.
+    if (modePolicy.security !== "full" && modePolicy.ask === "off") {
+      throw new Error("Isolated exec requires a policy that permits one-time Gateway approval.");
+    }
+    ask = "always";
+  }
+  return { security, ask, autoReview, bypassApprovals };
 }
 
 /** Resolves approval delivery availability for the initiating channel/account. */

@@ -72,6 +72,20 @@ export type ProviderAuthResult = {
   replaceDefaultModels?: boolean;
 };
 
+/** An inactive native enrollment. No credential, filesystem path, or browser URL crosses setup. */
+export type ProviderNativeEnrollmentStage = Readonly<{
+  runtimeId: string;
+  generation: string;
+  /** Release staging resources without relying on the retired sign-in generation. */
+  release: (disposition: "discard" | "retain") => Promise<void>;
+}>;
+
+export type NativeSetupViewerOpener = (source: {
+  openStream: (signal: AbortSignal) => Promise<import("node:stream").Duplex>;
+  /** An explicit handoff back to the wizard, not an assertion of provider success. */
+  confirm?: { message: string; label: string };
+}) => { signal: AbortSignal; close: () => void; confirmed?: Promise<boolean> };
+
 /** Interactive auth context passed to provider login/setup methods. */
 export type ProviderAuthContext = {
   config: OpenClawConfig;
@@ -80,6 +94,12 @@ export type ProviderAuthContext = {
   /** Save connection credentials without discovering or selecting a starter model. */
   credentialOnly?: boolean;
   env?: NodeJS.ProcessEnv;
+  /** Canonical configured agent, when supplied by app-guided setup. Not an authority grant. */
+  agentId?: string;
+  /** Hand a pending native enrollment to its authenticated setup owner, once. */
+  stageNativeEnrollment?: (stage: ProviderNativeEnrollmentStage) => void;
+  /** Operator-only sign-in display for this exact live wizard; no ordinary desktop access. */
+  openNativeSetupViewer?: NativeSetupViewerOpener;
   agentDir?: string;
   workspaceDir?: string;
   prompter: WizardPrompter;

@@ -7,7 +7,7 @@ import {
 } from "../../packages/gateway-protocol/src/index.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { normalizeOptionalAgentRuntimeId } from "../agents/agent-runtime-id.js";
-import { resolveAgentDir } from "../agents/agent-scope.js";
+import { resolveAgentConfig, resolveAgentDir } from "../agents/agent-scope.js";
 import { resolveContextTokensForModel } from "../agents/context.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { captureDelegatedToolPolicyAssertion } from "../agents/delegated-tool-policy.js";
@@ -62,6 +62,12 @@ export async function prepareSessionCreateRuntimeSelection(params: {
     | "model"
     | "agentRuntime"
     | "requestingOperatorScopes"
+    | "attendedFullAccessOptIn"
+    | "creation"
+    | "fork"
+    | "initialEntry"
+    | "catalogTarget"
+    | "authorizedPluginId"
     | "requestingOperatorProfileId"
     | "operatorRoleActor"
     | "waitForModelCatalog"
@@ -72,13 +78,32 @@ export async function prepareSessionCreateRuntimeSelection(params: {
   storePath: string;
   entry: SessionEntry;
   existingEntry: SessionEntry | undefined;
+  parentEntry?: SessionEntry;
   catalog: ModelCatalogSnapshot | undefined;
   validateModelSelection: (() => ErrorShape | undefined) | undefined;
 }): Promise<
-  | { ok: true; validate?: () => ErrorShape | undefined; release?: () => void }
+  | {
+      ok: true;
+      validate?: () => ErrorShape | undefined;
+      release?: () => void;
+      antigravityFullAccessOptIn?: string;
+    }
   | { ok: false; error: ErrorShape }
 > {
   const { request, entry, existingEntry, sessionKey } = params;
+  // A native fork needs a usable mode without inheriting the parent's Full opt-in.
+  if (
+    request.fork === true &&
+    !existingEntry &&
+    entry.permissionMode === undefined &&
+    resolveSessionModelRef(request.cfg, entry, params.agentId)?.provider === "antigravity-native"
+  ) {
+    entry.permissionMode =
+      params.parentEntry?.permissionMode === "read-only" ||
+      resolveAgentConfig(request.cfg, params.agentId)?.newSessionPermissionMode === "read-only"
+        ? "read-only"
+        : "guarded";
+  }
   const context =
     request.agentRuntime !== undefined || request.model !== undefined
       ? resolveSessionWorkerPlacementContext()
@@ -88,6 +113,16 @@ export async function prepareSessionCreateRuntimeSelection(params: {
     agentId: params.agentId,
     operatorAuthority: params.operatorAuthority,
     validateInheritedRuntime: true,
+    expectedEntry: existingEntry,
+    attendedFullAccessOptIn:
+      request.attendedFullAccessOptIn === true &&
+      request.model !== undefined &&
+      request.agentRuntime !== undefined &&
+      request.creation?.via === "operator" &&
+      request.fork !== true &&
+      !request.initialEntry &&
+      !request.catalogTarget &&
+      !request.authorizedPluginId,
     callerCanConsent: request.requestingOperatorScopes?.includes(ADMIN_SCOPE) === true,
     patch: { key: sessionKey, agentRuntime: request.agentRuntime, model: request.model },
     entry,

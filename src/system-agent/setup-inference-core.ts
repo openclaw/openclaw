@@ -15,7 +15,12 @@ import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.opencla
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import type { PluginCache } from "../plugins/plugin-cache.js";
 import type { ProviderAuthChoiceMetadata } from "../plugins/provider-auth-choices.js";
+import type {
+  NativeSetupViewerOpener,
+  ProviderNativeEnrollmentStage,
+} from "../plugins/provider-authentication.types.js";
 import type { SetupRecommendedInstall } from "../plugins/recommended-tool-installs.js";
 import type { ProviderAuthResult } from "../plugins/types.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -148,6 +153,7 @@ export type ActivateSetupInferenceResult =
       /** The summary first; later lines are notices (audit or context-window warnings). */
       lines: string[];
       modelName?: string;
+      verification?: "catalog";
       gatewayRestartRequired?: true;
     })
   | (Extract<VerifySetupInferenceResult, { ok: false }> & {
@@ -234,6 +240,10 @@ export type ActivateSetupInferenceParams = {
   prompter?: WizardPrompter;
   /** Cancels provider-owned browser callbacks and device-code polling. */
   signal?: AbortSignal;
+  /** Retained from the authenticated Control UI setup wizard only. */
+  openNativeSetupViewer?: NativeSetupViewerOpener;
+  /** Bind the wizard to its initiating connection before showing native sign-in secrets. */
+  onNativeEnrollmentStaged?: () => void;
   /** Session cancellation gate; interactive credentials must never persist after cancel. */
   isCancelled?: () => boolean;
   /** Revalidate the caller's live authority before provider I/O or persistent effects. */
@@ -249,6 +259,32 @@ export type ActivateSetupInferenceParams = {
   /** Finish application or recovery only after releasing the Gateway setup queue. */
   onActivationCompletion?: (complete: () => Promise<boolean>) => void;
 };
+
+// Show meaningful progress without mistaking a slow provider for a stalled wizard.
+export function startSetupVerificationProgress(
+  prompter: WizardPrompter | undefined,
+  catalogOnly: boolean,
+): () => void {
+  const label = catalogOnly ? "Checking model catalog…" : "Testing your AI connection…";
+  const progress = prompter?.progress(label);
+  if (!progress) {
+    return () => {};
+  }
+  const started = Date.now();
+  const timer = setInterval(() => {
+    const seconds = Math.round((Date.now() - started) / 1000);
+    if (seconds >= 3) {
+      progress.update(
+        `${label} ${seconds}s. You can cancel; nothing changes until the check passes.`,
+      );
+    }
+  }, 1000);
+  timer.unref();
+  return () => {
+    clearInterval(timer);
+    progress.stop();
+  };
+}
 
 export class SetupInferenceCancelledError extends Error {
   constructor() {
@@ -550,8 +586,31 @@ export function validateSetupModelTarget(
             : "The requested setup model role does not match this provider choice. Refresh setup and choose again.",
       };
 }
+export type SetupNativeEnrollment = ProviderNativeEnrollmentStage & {
+  pluginId: string;
+  agentId: string;
+  agentDir: string;
+  assertOriginCurrent: () => void;
+  assertVerifiedEnrollment: (enrollmentId: string | undefined) => void;
+  mayBeCommitted: boolean;
+  activationCache?: PluginCache;
+};
+
+export interface SetupNativeEnrollmentLifecycle extends AsyncDisposable {
+  readonly stage: SetupNativeEnrollment | undefined;
+  adopt(
+    owner: Pick<SetupNativeEnrollment, "pluginId" | "agentId" | "agentDir">,
+    stage: ProviderNativeEnrollmentStage,
+  ): void;
+  defer(
+    register: NonNullable<ActivateSetupInferenceParams["onActivationCompletion"]>,
+    complete: () => Promise<boolean>,
+  ): void;
+}
+
 export type StageContext = {
   params: ActivateSetupInferenceParams;
+  nativeEnrollment?: SetupNativeEnrollmentLifecycle;
   snapshot: ConfigFileSnapshot;
   cfg: OpenClawConfig;
   routeAgentId: string;

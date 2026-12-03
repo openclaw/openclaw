@@ -1519,6 +1519,11 @@ export function isWizardNextParams(
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").WizardNextParamsSchema
 >;
+export function isWizardPrivateSetupViewerParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").WizardPrivateSetupViewerParamsSchema
+>;
 export function isWizardCancelParams(
   value: unknown,
 ): value is import("typebox").Static<
@@ -2107,6 +2112,11 @@ export function isSessionsProviderReviewContinueParams(
   value: unknown,
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").SessionsProviderReviewContinueParamsSchema
+>;
+export function isSessionsNativeRecoveryResumeParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").SessionsNativeRecoveryResumeParamsSchema
 >;
 export function isSessionsPatchManyParams(
   value: unknown,

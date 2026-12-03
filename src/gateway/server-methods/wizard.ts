@@ -5,6 +5,7 @@ import {
   GatewayErrorDetailCodes,
   validateWizardCancelParams,
   validateWizardNextParams,
+  validateWizardPrivateSetupViewerParams,
   validateWizardStartParams,
   validateWizardStatusParams,
 } from "../../../packages/gateway-protocol/src/index.js";
@@ -21,6 +22,7 @@ import {
   WizardSession,
   type WizardStep,
 } from "../../wizard/session.js";
+import { resolveSetupViewer } from "../desktop/setup-viewer.js";
 import { resolveGatewayOperatorRoleActor } from "../operator-role-policy.js";
 import {
   canAccessWizardSession,
@@ -144,6 +146,31 @@ function wizardSessionHandler<T extends { sessionId: string }>(
 }
 
 export const wizardHandlers: GatewayRequestHandlers = {
+  "openclaw.setup.viewer": defineValidatedGatewayHandler(
+    "openclaw.setup.viewer",
+    validateWizardPrivateSetupViewerParams,
+    async ({ params, client, respond }) => {
+      const viewer = resolveSetupViewer(params.sessionId, client);
+      if (!viewer) {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.INVALID_REQUEST, "Private setup viewer not found."),
+        );
+        return;
+      }
+      try {
+        respond(true, await viewer.perform(params), undefined);
+      } catch {
+        // Do not expose stream errors, locations, or private sign-in input.
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.UNAVAILABLE, "Private setup viewer is unavailable."),
+        );
+      }
+    },
+  ),
   "wizard.start": async (request) => {
     const { params, respond, context } = request;
     if (!assertValidParams(params, validateWizardStartParams, "wizard.start", respond)) {

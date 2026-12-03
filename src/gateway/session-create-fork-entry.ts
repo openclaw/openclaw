@@ -2,6 +2,7 @@ import { cliBackendSupportsSessionFork } from "../agents/cli-backends.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions.js";
 import { forkCliHistoryBoundary } from "../config/sessions/cli-history-boundary.js";
 import { forkCliSessionBindings } from "../config/sessions/cli-session-binding.js";
+import { resolvePinnedAntigravityModel } from "../config/sessions/session-antigravity-full-access-write.js";
 
 export function buildForkedGatewaySessionEntry(
   entry: SessionEntry,
@@ -11,6 +12,10 @@ export function buildForkedGatewaySessionEntry(
 ): SessionEntry {
   return {
     ...entry,
+    antigravityFullAccessModel: undefined,
+    ...(entry.permissionMode === "full" && resolvePinnedAntigravityModel(entry)
+      ? { permissionMode: "guarded" }
+      : {}),
     resumeAfterRestart: undefined,
     sessionId: fork.sessionId,
     lifecycleRunId: undefined,

@@ -1,4 +1,7 @@
-import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
+import {
+  findNormalizedProviderValue,
+  normalizeProviderId,
+} from "@openclaw/model-catalog-core/provider-id";
 import {
   asFiniteNumber,
   floorPositiveFiniteNumber,
@@ -6,6 +9,7 @@ import {
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { ThinkLevel, ThinkingCatalogEntry } from "../../auto-reply/thinking.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { PluginMetadataSnapshotOwnerMaps } from "../../plugins/plugin-metadata-snapshot.types.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { isDefaultAgentRuntimeId, normalizeOptionalAgentRuntimeId } from "../agent-runtime-id.js";
 import {
@@ -22,6 +26,7 @@ import {
   listModelAliasCandidates,
 } from "../model-selection-shared.js";
 import { readModelServingContextWindow } from "../model-serving-context.js";
+import { resolveManifestProviderRequest } from "../provider-attribution.js";
 import { agentRuntimeAuthPlanMatchesTarget } from "../runtime-plan/prepare-auth.js";
 import type { AgentRuntimePlan } from "../runtime-plan/types.js";
 import { resolveCandidateThinkingLevel } from "../thinking-runtime.js";
@@ -57,6 +62,7 @@ type EmbeddedCompactionRuntimeContextParams = Omit<
   modelId?: string | null;
   harnessRuntime?: string | null;
   activeProcessSessions?: ActiveProcessSessionReference[];
+  providerMetadataOwners?: PluginMetadataSnapshotOwnerMaps;
 };
 
 /** Resolve the configured compaction override against the actual model/runtime candidate. */
@@ -102,19 +108,25 @@ export function resolveEmbeddedCompactionTarget(params: {
   defaultModel?: string;
   allowPluginNormalization?: boolean;
   manifestPlugins?: ModelManifestNormalizationContext["manifestPlugins"];
+  providerMetadataOwners?: PluginMetadataSnapshotOwnerMaps;
 }): {
   provider: string | undefined;
   nativeHarnessCompaction?: boolean;
+  nativeOnlyCompaction?: true;
   model: string | undefined;
   authProfileId: string | undefined;
 } {
   const provider = params.provider?.trim() || params.defaultProvider;
   const model = params.modelId?.trim() || params.defaultModel;
-  // A locked session's creating model owns every transcript read, including
-  // summaries. Compaction-specific model overrides would cross that boundary.
-  const override = params.modelSelectionLocked
-    ? undefined
-    : params.config?.agents?.defaults?.compaction?.model?.trim();
+  const isNativeOnly = (id: string | undefined) =>
+    resolveManifestProviderRequest(id && normalizeProviderId(id), params.providerMetadataOwners)
+      ?.transcriptCompaction === "native-only";
+  const nativeOnly = isNativeOnly(provider);
+  // The creating model owns summaries for a locked session or a native-only route.
+  const override =
+    params.modelSelectionLocked || nativeOnly
+      ? undefined
+      : params.config?.agents?.defaults?.compaction?.model?.trim();
   const assembleTarget = (targetProvider: string | undefined, targetModel: string | undefined) => {
     // A provider switch cannot inherit credentials selected for the session's
     // original provider; all target paths share that boundary.
@@ -123,6 +135,9 @@ export function resolveEmbeddedCompactionTarget(params: {
     return {
       provider: targetProvider,
       ...resolveCompactionTargetRuntime(targetProvider, params.harnessRuntime),
+      ...((targetProvider === provider ? nativeOnly : isNativeOnly(targetProvider))
+        ? { nativeOnlyCompaction: true as const }
+        : {}),
       model: targetModel,
       authProfileId,
     };

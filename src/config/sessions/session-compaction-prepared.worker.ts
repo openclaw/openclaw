@@ -97,6 +97,14 @@ export async function readPreparedSessionCompaction(
       operation.summary,
       operation.summary.summary,
     );
+    if (
+      operation.maxRetainedContextBytes !== undefined &&
+      Buffer.byteLength(JSON.stringify(replacement)) > operation.maxRetainedContextBytes
+    ) {
+      throw new Error(
+        "Recent messages are too large to restore after compaction. Start a new chat to continue.",
+      );
+    }
     const budget = operation.work.requestBudget;
     if (
       budget &&

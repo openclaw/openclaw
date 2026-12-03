@@ -1,0 +1,119 @@
+{
+  "name": "@openclaw/antigravity-native",
+  "version": "2026.11.7",
+  "description": "Bundled Google Antigravity native agent harness",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/openclaw/openclaw"
+  },
+  "devDependencies": {
+    "@openclaw/plugin-sdk": "workspace:*"
+  },
+  "openclaw": {
+    "extensions": [
+      "./index.ts"
+    ],
+    "compat": {
+      "pluginApi": ">=2026.11.7"
+    },
+    "build": {
+      "bundledDist": true,
+      "openclawVersion": "2026.11.7",
+      "staticAssets": [
+        {
+          "source": "assets/SETUP.md",
+          "output": "assets/SETUP.md"
+        },
+        {
+          "source": "assets/local-service.mjs",
+          "output": "assets/local-service.mjs"
+        },
+        {
+          "source": "assets/local-service-owner.py",
+          "output": "assets/local-service-owner.py"
+        },
+        {
+          "source": "assets/local-service-policy.mjs",
+          "output": "assets/local-service-policy.mjs"
+        },
+        {
+          "source": "assets/local-service-process.mjs",
+          "output": "assets/local-service-process.mjs"
+        },
+        {
+          "source": "assets/local-service-wire.mjs",
+          "output": "assets/local-service-wire.mjs"
+        },
+        {
+          "source": "assets/local-service-turn.mjs",
+          "output": "assets/local-service-turn.mjs"
+        },
+        {
+          "source": "assets/local-service-browser.mjs",
+          "output": "assets/local-service-browser.mjs"
+        },
+        {
+          "source": "assets/local-service-verification.mjs",
+          "output": "assets/local-service-verification.mjs"
+        },
+        {
+          "source": "assets/verification-guard/manifest.json",
+          "output": "assets/verification-guard/manifest.json"
+        },
+        {
+          "source": "assets/verification-guard/handoff.mjs",
+          "output": "assets/verification-guard/handoff.mjs"
+        },
+        {
+          "source": "assets/verification-guard/bridge.html",
+          "output": "assets/verification-guard/bridge.html"
+        },
+        {
+          "source": "assets/verification-guard/bridge.mjs",
+          "output": "assets/verification-guard/bridge.mjs"
+        },
+        {
+          "source": "assets/openclaw-antigravity.service",
+          "output": "assets/openclaw-antigravity.service"
+        },
+        {
+          "source": "assets/tool-runner.py",
+          "output": "assets/tool-runner.py"
+        },
+        {
+          "source": "assets/openclaw-antigravity-tools.socket",
+          "output": "assets/openclaw-antigravity-tools.socket"
+        },
+        {
+          "source": "assets/openclaw-antigravity-tools@.service",
+          "output": "assets/openclaw-antigravity-tools@.service"
+        },
+        {
+          "source": "assets/full-tool-runner.py",
+          "output": "assets/full-tool-runner.py"
+        },
+        {
+          "source": "assets/full_runner.py",
+          "output": "assets/full_runner.py"
+        },
+        {
+          "source": "assets/full_fs.py",
+          "output": "assets/full_fs.py"
+        },
+        {
+          "source": "assets/openclaw-agy-full.socket",
+          "output": "assets/openclaw-agy-full.socket"
+        },
+        {
+          "source": "assets/openclaw-agy-full@.service",
+          "output": "assets/openclaw-agy-full@.service"
+        }
+      ]
+    },
+    "release": {
+      "publishToClawHub": false,
+      "publishToNpm": false
+    }
+  }
+}

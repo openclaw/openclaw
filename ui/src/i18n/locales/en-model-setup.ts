@@ -147,6 +147,9 @@ const enModelSetup = {
       finishSignIn: "Finish sign-in",
       browserInstructions: "Complete sign-in in your browser, then return here.",
       waiting: "Waiting for sign-in…",
+      privateViewer: "Private sign-in viewer",
+      privateViewerOpening: "Opening the private sign-in viewer…",
+      privateViewerClosed: "The private sign-in viewer closed.",
       signInTitle: "Continue in your browser",
       deviceCodeTitle: "Enter this code in your browser",
       signInPage: "The sign-in page",
@@ -187,6 +190,8 @@ const enModelSetup = {
       notComplete: "You’re signed in, but model setup isn’t complete yet.",
     },
     providerConnected: "{provider} connected",
+    catalogOnlyDescription:
+      "Sign-in was saved and models were found. A first turn has not been verified.",
   },
 } satisfies TranslationMap;
 

@@ -75,6 +75,7 @@ export {
   isMcpAuthLogoutParams,
   isMcpAuthStatusParams,
   isWizardNextParams,
+  isWizardPrivateSetupViewerParams,
   isWizardCancelParams,
   isWizardStatusParams,
   isTtsSpeakParams,

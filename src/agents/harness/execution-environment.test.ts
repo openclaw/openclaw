@@ -181,3 +181,86 @@ it.each([
     expect(restriction).toBeUndefined();
   });
 });
+
+it.each(["guarded", "read-only"] as const)("admits host-governed %s", async (permissionMode) => {
+  await withOpenClawTestState({ label: "host-governed-restricted" }, async () => {
+    const harness = {
+      id: "fixture",
+      label: "Fixture",
+      executionEnvironment: "host-only",
+      hostToolAuthority: "exclusive",
+      conversationToolPolicySupport: "exact",
+      supports: () => ({ supported: true }),
+      runAttempt: async () => {
+        throw new Error("unused");
+      },
+    } as const satisfies AgentHarness;
+    const agentId = "main";
+    const sessionKey = "agent:main:dashboard:guarded";
+    const sessionId = "guarded-chat";
+    const cfg: OpenClawConfig = {
+      agents: { entries: { main: { nativeRuntimeConsent: [harness.id] } } },
+      tools: { deny: ["exec"] },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const entry = { sessionId, updatedAt: 1, permissionMode } as const;
+    await replaceSessionEntry({ agentId, sessionKey }, entry);
+    const session = { cfg, agentId, sessionKey, entry, callerCanConsent: true };
+    const run = { config: cfg, agentId, sessionKey, sessionId, senderIsOwner: true };
+    expect(resolveAgentHarnessSessionExecutionRestriction({ ...session, harness })).toBeUndefined();
+    await expect(
+      assertAgentHarnessExecutionEnvironment(harness, { ...run, permissionMode }),
+    ).resolves.toBe(false);
+
+    // Exact policy alone can still leave ambient native tools when policy permits them.
+    const incumbent = { ...harness, hostToolAuthority: undefined };
+    const inexact = { ...harness, conversationToolPolicySupport: undefined };
+    for (const [other, reason] of [
+      [incumbent, "permission-mode"],
+      [inexact, "tool-policy"],
+    ] as const) {
+      expect(
+        resolveAgentHarnessSessionExecutionRestriction({ ...session, harness: other })?.reason,
+      ).toBe(reason);
+    }
+
+    for (const [changes, reason] of [
+      [{ entry: { ...entry, permissionMode: "workspace" } }, "permission-mode"],
+      [{ entry: { ...entry, sandbox: "required" } }, "sandbox-required"],
+      [{ cfg: { agents: { defaults: { sandbox: { mode: "all" } } } } }, "sandbox"],
+      [{ cfg: { tools: { fs: { workspaceOnly: true } } } }, "workspace-only"],
+      [{ cfg: { tools: { exec: { host: "node" } } } }, "remote-execution"],
+      [{ cfg: { tools: { exec: { host: "sandbox" } } } }, "sandbox-required"],
+    ] as const) {
+      expect(
+        resolveAgentHarnessSessionExecutionRestriction({ ...session, ...changes, harness })?.reason,
+      ).toBe(reason);
+    }
+    await expect(
+      assertAgentHarnessExecutionEnvironment(harness, {
+        ...run,
+        permissionMode,
+        requireWorkspaceOnly: true,
+      }),
+    ).rejects.toThrow("required workspace boundary");
+
+    // Direct runs do not pass through chat.send's check of a durable exec host.
+    await replaceSessionEntry({ agentId, sessionKey }, { ...entry, execHost: "node" });
+    await expect(
+      assertAgentHarnessExecutionEnvironment(harness, { ...run, permissionMode }),
+    ).rejects.toThrow("cannot use this chat's remote execution environment");
+
+    // A stale remembered and per-chat entry cannot enable the native-consent branch.
+    await replaceSessionEntry(
+      { agentId, sessionKey },
+      {
+        ...entry,
+        permissionMode: "full",
+        sandboxMode: "off",
+        agentRuntimeOverride: harness.id,
+        nativeRuntimeConsent: harness.id,
+      },
+    );
+    await expect(assertAgentHarnessExecutionEnvironment(harness, run)).resolves.toBe(false);
+  });
+});

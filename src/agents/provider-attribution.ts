@@ -182,7 +182,7 @@ function resolveProviderMetadataOwners(
   };
 }
 
-function resolveManifestProviderRequest(
+export function resolveManifestProviderRequest(
   provider: string | undefined,
   providerMetadataOwners?: PluginMetadataSnapshotOwnerMaps,
 ): PluginManifestProviderRequestProvider | undefined {

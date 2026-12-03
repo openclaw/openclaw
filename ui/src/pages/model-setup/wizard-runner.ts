@@ -562,6 +562,7 @@ export class ModelSetupWizardRunner {
       next.phase === "step" &&
       (session.authKind === "oauth" || session.authKind === "device-code") &&
       next.step.type === "text" &&
+      !next.step.sensitive &&
       next.step.externalUrl
     ) {
       next = { ...next, externalAuthInput: true };
@@ -584,10 +585,10 @@ export class ModelSetupWizardRunner {
     }
     this.setState(next);
     if (next.phase === "step") {
-      this.openSignInUrl(session, next.step.externalUrl);
+      this.openSignInUrl(session, next.step.privateSetupViewer ? undefined : next.step.externalUrl);
       if (next.externalAuthInput) {
         this.watchExternalInput(session, next);
-      } else if (next.step.executor !== "gateway") {
+      } else if (next.step.privateSetupViewer || next.step.executor !== "gateway") {
         session.reservedWindow?.close();
         session.reservedWindow = null;
       }

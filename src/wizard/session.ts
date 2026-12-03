@@ -467,7 +467,7 @@ export class WizardSession {
 
   pushProgress(
     message: string,
-    presentation?: Pick<WizardStep, "title" | "deviceCode">,
+    presentation?: Pick<WizardStep, "title" | "deviceCode" | "privateSetupViewer">,
     progressMessage?: string,
     reason?: ProviderAuthFailureReason,
   ) {
@@ -481,7 +481,11 @@ export class WizardSession {
     }
     clearImmediate(this.externalUrlImmediate);
     this.externalUrlImmediate = undefined;
-    if (presentation) {
+    const privateSetupViewer = presentation?.privateSetupViewer;
+    if (privateSetupViewer) {
+      this.consumeExternalUrl();
+      this.progressSteps = [];
+    } else if (presentation) {
       this.devicePresentation = { ...presentation, message };
       // Keep the code as the first unread event, ahead of later polling updates.
       this.progressSteps = [];
@@ -498,7 +502,10 @@ export class WizardSession {
       executor: "gateway",
       ...(progressMessage !== undefined ? { progressMessage } : {}),
       ...(reason ? { reason } : {}),
-      ...(this.pendingExternalUrl ? { externalUrl: this.pendingExternalUrl } : {}),
+      ...(privateSetupViewer ? { privateSetupViewer } : {}),
+      ...(!privateSetupViewer && this.pendingExternalUrl
+        ? { externalUrl: this.pendingExternalUrl }
+        : {}),
     };
     if (this.stepDeferred) {
       this.rememberDeliveredProgressStep(step.id);

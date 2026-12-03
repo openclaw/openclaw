@@ -64,6 +64,7 @@ export async function recordRestartResumeFailure(params: {
   entry: InternalSessionEntry;
   runId?: string;
   admissionStage: string;
+  nextStep?: string;
   error: unknown;
   signal: AbortSignal;
   log: { warn: (message: string) => void };
@@ -102,7 +103,7 @@ export async function recordRestartResumeFailure(params: {
       },
       runId: `restart-resume:${runId ?? `${entry.sessionId}:${entry.updatedAt}`}`,
       error: diagnostic,
-      notice: `Before retrying, check whether earlier actions took effect or any workers are still running. ${reason}`,
+      notice: `Before retrying, check whether earlier actions took effect or any workers are still running. ${params.nextStep ?? reason}`,
       assertCommitAllowed: () => signal.throwIfAborted(),
     });
   } catch (noticeError) {

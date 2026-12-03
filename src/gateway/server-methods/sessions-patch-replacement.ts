@@ -30,6 +30,7 @@ import type { SessionMutationAuthorization } from "./types.js";
 export function prepareSessionPatchReplacement(params: {
   existingEntry: SessionEntry | undefined;
   projectedEntry: SessionEntry;
+  antigravityFullAccessOptIn?: string;
   primaryKey: string;
   canonicalKey: string;
   candidateKeys: string[];
@@ -65,6 +66,7 @@ export function prepareSessionPatchReplacement(params: {
   return {
     replacement: {
       entry: params.projectedEntry,
+      antigravityFullAccessOptIn: params.antigravityFullAccessOptIn,
       previousSessionKeys,
       sessionKey: params.primaryKey,
     },

@@ -7,9 +7,12 @@ import type {
   ExecHostCommandParams,
   ExecApprovalFollowupFactory,
 } from "./bash-tools.exec-types.js";
+import type { IsolatedLocalToolRunner } from "./isolated-local-tool-runner.js";
 import type { AgentToolResult } from "./runtime/index.js";
 
 export type ProcessGatewayAllowlistParams = ExecHostCommandParams & {
+  /** Both isolated placements keep any required approval foreground and one-shot. */
+  isolatedProfile?: IsolatedLocalToolRunner["profile"];
   workdir: string;
   /** Released scratch-bound grants only; never sent to approval creation. */
   legacyScratchRequestedEnv?: Record<string, string>;

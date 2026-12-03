@@ -36,6 +36,7 @@ import type { BashSandboxConfig } from "./bash-tools.shared.js";
 import { EXEC_NODE_PATH_PREPEND_WARNING } from "./exec-node-path-prepend.js";
 import { prepareAgentExecScratch } from "./exec-scratch.js";
 import { prepareGitHubToolEnvironment } from "./github-tool-identity.js";
+import { assertIsolatedLocalExecArgs } from "./isolated-local-tool-runner.js";
 import { sanitizeEnvVars } from "./sandbox/sanitize-env-vars.js";
 import {
   isSubagentEnvelopeSession,
@@ -340,6 +341,10 @@ export function createExecRequestPreparation(params: {
     context: { hookContext?: unknown },
   ): Promise<ExecToolArgs> => {
     assertSupportedExecParams(args);
+    if (params.defaults?.isolatedLocalRunner) {
+      assertIsolatedLocalExecArgs(normalizeParams(args));
+      return prepareParamsWithResolvedExecWorkdir(args);
+    }
     const execParams = await prepareParamsWithResolvedExecWorkdir(args);
     if (!isExecToolArgsObject(execParams)) {
       return execParams;

@@ -357,6 +357,7 @@ async function compactEmbeddedAgentSessionImpl(
               ...requestedSelection,
               config,
               manifestPlugins: metadataSnapshot,
+              providerMetadataOwners: metadataSnapshot.owners,
               allowPluginNormalization: false,
             });
             return [
@@ -418,10 +419,11 @@ async function compactEmbeddedAgentSessionImpl(
         boundHarnessRuntime: params.agentHarnessId,
         preparedRuntimePlan: params.runtimePlan,
         selectedHarnessRuntime: lockedHarnessRuntime,
+        providerMetadataOwners: preparedModelRuntime.metadataSnapshot?.owners,
       });
-      const lockedNativeHarness = Boolean(
-        lockedHarnessRuntime && lockedHarnessRuntime !== "openclaw",
-      );
+      const lockedNativeHarness =
+        Boolean(lockedHarnessRuntime && lockedHarnessRuntime !== "openclaw") ||
+        resolvedCompactionTarget.nativeOnlyCompaction === true;
       // Ensure the policy-selected harness plugin so selection can pick implicit codex.
       await ensureSelectedAgentHarnessPlugin({
         config: params.config,
@@ -550,6 +552,7 @@ async function compactEmbeddedAgentSessionImpl(
           agentDir,
           modelId: preparedParams.model,
           harnessRuntime: preparedHarnessRuntime,
+          providerMetadataOwners: preparedModelRuntime.metadataSnapshot?.owners,
         }),
         ...resolveContextEngineCapabilities({
           config: preparedParams.config,
@@ -579,7 +582,7 @@ async function compactEmbeddedAgentSessionImpl(
               preparedParams,
               expectedEntry,
               host,
-              async () => {
+              async (currentEntry) => {
                 if (params.abortSignal?.aborted) {
                   return createQueuedCompactionAbortedResult();
                 }
@@ -594,6 +597,23 @@ async function compactEmbeddedAgentSessionImpl(
                   {
                     preparedModelRuntime,
                     sourceAuthority: host.sourceAuthority,
+                    ...(preparedParams.trigger === "manual" &&
+                    !preparedParams.preflightRequired &&
+                    !preparedParams.sandbox?.enabled
+                      ? {
+                          compactTranscript: async (compactParams, assertHostActive, summarize) => {
+                            const { compactHarnessTranscript } =
+                              await import("../harness/transcript-checkpoint.js");
+                            return await compactHarnessTranscript(
+                              { ...compactParams, sessionTarget: preparedParams.sessionTarget },
+                              currentEntry,
+                              host,
+                              assertHostActive,
+                              summarize,
+                            );
+                          },
+                        }
+                      : {}),
                     ...(preparedParams.preflightRequired === true
                       ? {
                           nativeCompactionRequest: "required_preflight",
@@ -621,7 +641,10 @@ async function compactEmbeddedAgentSessionImpl(
       }
       if (harnessResult) {
         if (!isRecoverableNativeHarnessBindingFailure(harnessResult)) {
-          return { ...harnessResult, compactionKind: "native-harness" };
+          return {
+            ...harnessResult,
+            compactionKind: harnessResult.compactionKind ?? "native-harness",
+          };
         }
         log.warn(
           `native harness compaction could not use its session binding; falling back to context engine: ${harnessResult.reason ?? "unknown"}`,

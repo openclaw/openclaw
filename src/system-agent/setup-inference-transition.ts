@@ -10,6 +10,7 @@ import {
 } from "../config/runtime-write-application.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { stripPendingPluginInstallRecords } from "../plugins/install-record-commit.js";
 import { captureGatewayRootWorkAdmissionContinuationScope } from "../process/gateway-work-admission.js";
 import { SetupInferenceOwnerDriftError } from "./setup-inference-core.js";
 import type { SetupCredentialActivationReceipt } from "./setup-inference-credential-access.js";
@@ -105,12 +106,52 @@ export function captureSetupInferenceFileUndo(
   };
 }
 
+/** Config writer shares the existing inverse-patch recovery and install transaction. */
+export function createSetupInferenceConfigTarget(params: {
+  readSnapshot: () => Promise<ConfigFileSnapshot>;
+  buildCandidate: (current: OpenClawConfig) => OpenClawConfig;
+  beforeCommit: (current: OpenClawConfig, snapshot: ConfigFileSnapshot) => Promise<void>;
+  onWritten: () => void;
+}): SetupInferenceConfigTarget {
+  const target: SetupInferenceConfigTarget = {
+    read: async () => ({ config: (await params.readSnapshot()).sourceConfig, write: target.write }),
+    write: async (_candidate, { writeOptions, captureUndo }) => {
+      const { transformConfigWithPendingPluginInstalls: transform } =
+        await import("../plugins/install-record-commit.js");
+      const capture = (base: ConfigFileSnapshot, written: OpenClawConfig) =>
+        captureUndo(
+          captureSetupInferenceFileUndo(
+            { ...base, sourceConfig: stripPendingPluginInstallRecords(base.sourceConfig) },
+            stripPendingPluginInstallRecords(written),
+          ),
+        );
+      const committed = await transform({
+        base: "source",
+        writeOptions,
+        transform: async (current, context) => {
+          await params.beforeCommit(current, context.snapshot);
+          const nextConfig = params.buildCandidate(current);
+          // A write can throw after persisting. Record the proposed effects first.
+          capture(context.snapshot, nextConfig);
+          return { nextConfig };
+        },
+      });
+      capture(committed.snapshot, committed.persistedSourceConfig ?? committed.nextConfig);
+      params.onWritten();
+      return committed.nextConfig;
+    },
+  };
+  return target;
+}
+
 /** Setup coordinates effects; the selected config and auth owners retain their own undo. */
 export async function commitSetupInferenceActivation(params: {
   preserveWorkingConnection?: boolean;
   /** First-run clients cannot complete a restart handshake, but may load a new plugin. */
   requireApplied?: true;
   configTarget: SetupInferenceConfigTarget;
+  /** An access-only activation settles without writing or reloading config. */
+  configChanged?: boolean;
   config: OpenClawConfig;
   activate: (
     assertCurrent: () => void,
@@ -135,17 +176,23 @@ export async function commitSetupInferenceActivation(params: {
       activated = true;
     }
   };
-  const application = params.deferCompletion
-    ? createRuntimeConfigWriteApplication(continuation, {
-        prepare: activate,
-        requireImmediateApplication: params.preserveWorkingConnection,
-      })
-    : undefined;
+  const writeConfig = params.configChanged !== false;
+  const application =
+    params.deferCompletion && writeConfig
+      ? createRuntimeConfigWriteApplication(continuation, {
+          prepare: activate,
+          requireImmediateApplication: params.preserveWorkingConnection,
+        })
+      : undefined;
   const restore = async () => {
     const rollbackCredential = async () => {
       await credential?.rollback();
       credential = undefined;
     };
+    if (!writeConfig) {
+      await rollbackCredential();
+      return;
+    }
     const restoredApplication = application
       ? createRuntimeConfigWriteApplication(continuation, {
           prepare: async (assertCurrent) => {
@@ -182,23 +229,25 @@ export async function commitSetupInferenceActivation(params: {
     throw error;
   };
   try {
-    config = await params.configTarget.write(params.config, {
-      captureUndo: (undo) => {
-        undoConfig = undo;
-      },
-      writeOptions: attachRuntimeConfigWriteApplication(
-        {
-          assertCurrent: params.assertCurrent,
-          ...(application && params.preserveWorkingConnection
-            ? {
-                runtimeRefresh: { requireImmediateApplication: true },
-              }
-            : {}),
+    if (writeConfig) {
+      config = await params.configTarget.write(params.config, {
+        captureUndo: (undo) => {
+          undoConfig = undo;
         },
-        application,
-      ),
-    });
-    configCommitted = true;
+        writeOptions: attachRuntimeConfigWriteApplication(
+          {
+            assertCurrent: params.assertCurrent,
+            ...(application && params.preserveWorkingConnection
+              ? {
+                  runtimeRefresh: { requireImmediateApplication: true },
+                }
+              : {}),
+          },
+          application,
+        ),
+      });
+      configCommitted = true;
+    }
   } catch (error) {
     if (!credential) {
       throw error;

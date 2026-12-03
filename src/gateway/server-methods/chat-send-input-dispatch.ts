@@ -695,6 +695,10 @@ export async function handleChatSendWithStorage(
         ackPayload,
         respond,
       });
+    } else if (queuedInputAdmission?.joinTurn) {
+      // Preserve the usual early ACK while the restart owner joins the actual
+      // reply and source cleanup before admitting another original input.
+      await dispatched;
     }
   } catch (err) {
     setupFailure = err;

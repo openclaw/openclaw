@@ -2,6 +2,14 @@ import type { InternalSessionEntry } from "./types.js";
 
 type RestartResumeMarker = NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
 
+/** A shutdown notice may name a chat without a transcript, but cannot mark another transcript. */
+export function restartResumeOwnsSession(
+  entry: Pick<InternalSessionEntry, "sessionId">,
+  live: { sessionId?: string },
+): boolean {
+  return !live.sessionId || live.sessionId === entry.sessionId;
+}
+
 export function restartResumeMarkerMatchesRun(
   marker: RestartResumeMarker,
   runId: string | undefined,

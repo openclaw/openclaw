@@ -1,6 +1,12 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { getReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
+import {
+  copyReplyPayloadMetadata,
+  getReplyPayloadMetadata,
+  type ReplyPayload,
+} from "../../auto-reply/reply-payload.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
+import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
+import { buildRunUserTurnIdempotencyKey } from "../../sessions/user-turn-transcript.metadata.js";
 import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import { combineNonStreamingReplyParts } from "../../shared/text/trim-code-text.js";
 import { appendChatCanvasBlocksToMessage } from "../chat-display-projection.canvas.js";
@@ -23,6 +29,7 @@ import { prepareWebchatReplyMediaForDisplay } from "./chat-reply-media.js";
 import {
   buildTranscriptReplyTextFromInputs,
   readChatSendReplyPayload,
+  replaceChatSendReplyPayload,
   selectChatSendFinalReplyInputs,
   type DeliveredChatSendReply,
 } from "./chat-send-command-replies.js";
@@ -258,6 +265,31 @@ export async function finalizeChatSendDispatchedReplies(
         : sourceSession;
     const { storePath: latestStorePath, entry: latestEntry } = resolvedTranscriptSession;
     const sessionId = latestEntry?.sessionId ?? backingSessionId ?? clientRunId;
+    const persistedUser = await persistUserTurnTranscript(
+      contextFreeCommand ? { contextFreeCommand: true } : undefined,
+    );
+    const prompt = persistedUser?.admission;
+    // Resolve the dispatch target through the committed user receipt, not the
+    // current run: the history reader needs a user entry in this exact transcript.
+    const inputs =
+      prompt?.idempotencyKey &&
+      sameSessionTranscriptTargetBinding(prompt, {
+        sessionId,
+        agentId: transcriptAgentId,
+        sessionKey: resolvedTranscriptSession.canonicalKey,
+        storePath: resolvedTranscriptSession.readSource?.path ?? latestStorePath,
+      })
+        ? selectedInputs.flatMap((input) => {
+            const payload = readChatSendReplyPayload(input);
+            return payload.replyToId &&
+              buildRunUserTurnIdempotencyKey(payload.replyToId) === prompt.idempotencyKey
+              ? replaceChatSendReplyPayload(
+                  input,
+                  copyReplyPayloadMetadata(payload, { ...payload, replyToId: prompt.entryId }),
+                )
+              : [input];
+          })
+        : selectedInputs;
     const {
       payloads: finalPayloads,
       inputs: finalInputs,
@@ -270,7 +302,7 @@ export async function finalizeChatSendDispatchedReplies(
       scope: mediaScope,
       storePath: sourceSession.storePath,
       transcriptTarget: { sessionKey: transcriptSessionKey, agentId: transcriptAgentId },
-      inputs: selectedInputs,
+      inputs,
       abortSignal: params.abortSignal,
       includeSensitiveMedia: false,
       includeSensitiveDisplay: true,
@@ -302,11 +334,6 @@ export async function finalizeChatSendDispatchedReplies(
       canAppendAssistantTranscript &&
       (transcriptReply || persistedContentForAppend?.length),
     );
-    if (contextFreeCommand) {
-      await persistUserTurnTranscript({ contextFreeCommand: true });
-    } else {
-      await persistUserTurnTranscript();
-    }
     if (!authorizeDelivery("transcript append")) {
       return;
     }

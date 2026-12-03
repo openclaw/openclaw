@@ -66,6 +66,11 @@ type InternalAgentHarnessCompactionOptions = {
   sourceAuthority: AgentHarnessCompactionSourceAuthority;
   nativeCompactionRequest?: AgentHarnessNativeCompactionRequest;
   onNativeCompactionCapabilityUsed?: () => void;
+  compactTranscript?: (
+    params: CompactEmbeddedAgentSessionParams,
+    assertActive: () => void,
+    summarize: import("./transcript-checkpoint.js").SummarizeHarnessCheckpoint,
+  ) => Promise<EmbeddedAgentCompactResult>;
 };
 type HarnessCompactionResolvedAuth = { apiKey?: string };
 
@@ -639,6 +644,19 @@ async function maybeCompactAgentHarnessSessionInGeneration(
         version: host.capabilities.version,
         assertActive: host.capabilities.assertActive,
         retainSourceAuthority,
+        ...(options.compactTranscript &&
+        resolveAgentHarnessOwnerPluginId(harness) === "antigravity-native"
+          ? {
+              compactTranscript: (
+                summarize: import("./transcript-checkpoint.js").SummarizeHarnessCheckpoint,
+              ) =>
+                options.compactTranscript!(
+                  { ...compactParams, runtimeModel: resolved.runtimeModel ?? params.runtimeModel },
+                  host.capabilities.assertActive,
+                  summarize,
+                ),
+            }
+          : {}),
       }),
     };
     if (sourceAuthority.prepareDispatch) {

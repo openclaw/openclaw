@@ -215,7 +215,12 @@ function prepareAgentCompactionSource<
     const preflight = preflightManualCompactionPreparation(
       options.settings,
       pathEntries.at(-1)?.type,
-      (settings) => source.prepare(settings),
+      (settings) =>
+        source.prepare(
+          settings,
+          undefined,
+          options.wholeTurnsOnly ? { wholeTurnsOnly: true } : undefined,
+        ),
     );
     if (!preflight.compactable) {
       throw new Error(preflight.reason);
@@ -226,7 +231,7 @@ function prepareAgentCompactionSource<
       options.settings,
       // Unrecorded queued input belongs to the prompt owner, not older history.
       pendingUserIdempotencyKey && pendingEntryIndex < 0 ? undefined : options.requestState,
-      requestBudget || requestBoundaryEntryId
+      requestBudget || requestBoundaryEntryId || options.wholeTurnsOnly
         ? {
             ...(requestBoundaryEntryId
               ? {
@@ -237,6 +242,7 @@ function prepareAgentCompactionSource<
                 }
               : {}),
             ...(retention ? { budget: retention } : {}),
+            ...(options.wholeTurnsOnly ? { wholeTurnsOnly: true } : {}),
           }
         : undefined,
       requestBudget,
