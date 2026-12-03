@@ -56,7 +56,7 @@ const EndpointSchema = z.union([
         (value) =>
           value.length <= WORKER_PROTOCOL_MAX_IDENTIFIER_LENGTH &&
           path.isAbsolute(value) &&
-          !value.includes("\0"),
+          !value.includes(":"),
       ),
   }),
   workerProtocolObject({

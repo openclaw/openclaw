@@ -2,7 +2,17 @@ import { connect } from "node:net";
 import path from "node:path";
 
 export function formatUnixGatewayUrl(socketPath: string, requestPath = "/"): string {
-  return `ws+unix:${encodeURIComponent(socketPath)}:${requestPath}`;
+  const hasHash = socketPath.includes("#");
+  if (
+    socketPath.includes(":") ||
+    (hasHash &&
+      (process.platform === "win32" ||
+        !socketPath.startsWith("/") ||
+        /[\r\n\0?]/u.test(socketPath)))
+  ) {
+    throw new Error("invalid Unix Gateway URL");
+  }
+  return `ws+unix:${hasHash ? encodeURIComponent(socketPath) : socketPath}:${requestPath}`;
 }
 
 export function unixWebSocketOptions(socketPath: string) {
@@ -17,14 +27,18 @@ export function parseUnixGatewayUrl(url: string): { socketPath: string; path: st
   }
   const separator = url.indexOf(":", "ws+unix:".length);
   const socketPart = url.slice("ws+unix:".length, separator);
-  const socketPath = socketPart.startsWith("/") ? socketPart : decodeURIComponent(socketPart);
+  // Only the encoded Unix form escapes the leading slash. A literal %23 stays literal.
+  const socketPath =
+    process.platform !== "win32" && socketPart.startsWith("%2F")
+      ? decodeURIComponent(socketPart)
+      : socketPart;
   const requestPath = url.slice(separator + 1);
   if (
     separator < 0 ||
     !path.isAbsolute(socketPath) ||
     !requestPath.startsWith("/") ||
-    socketPath.includes("\0") ||
-    /[\r\n?#]/u.test(socketPart)
+    /[\r\n\0?:]/u.test(socketPath) ||
+    socketPart.includes("#")
   ) {
     throw new Error("invalid Unix Gateway URL");
   }
