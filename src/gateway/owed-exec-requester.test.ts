@@ -10,7 +10,7 @@ import * as sessionEventBatch from "../auto-reply/reply/session-event-batch.js";
 import { buildSessionEventContext } from "../auto-reply/reply/session-event-context.js";
 import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { loadTranscriptEvents, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
@@ -232,8 +232,8 @@ describe("configured channel owner's saved work after a restart", () => {
   }
 
   // (c) The owner's result keeps the owner grant; (e) a member's result in the same guild
-  // session never borrows it: nothing is recorded on the session.
-  it("wakes the owner's result as the owner and withholds a result without requester custody", () =>
+  // session never borrows it: missing custody can publish only display output.
+  it("wakes the owner's result as the owner and saves missing-custody output without a turn", () =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const { exec, source, oweExec, replay } = await ownerFixture(stateDir);
       await oweExec("exec:owner-job", source);
@@ -241,6 +241,25 @@ describe("configured channel owner's saved work after a restart", () => {
       expect(await replay()).toEqual([
         ["exec:owner-job", { profileId: GATEWAY_OWNER_PROFILE_ID, owner: true }],
       ]);
+      expect((await listSessionPendingInputs(exec.target)).items).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            idempotencyKey: "exec:member-job",
+            state: "cancelled",
+            endCause: "restart-unrecoverable",
+          }),
+        ]),
+      );
+      expect(await loadTranscriptEvents(exec.target)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            type: "custom_message",
+            content: expect.stringContaining("Exec completed (exec:member-job, code 0)"),
+            display: true,
+            excludeFromContext: true,
+          }),
+        ]),
+      );
       const restarted = await exitAfterRestart(exec, source);
       expect(restarted).toEqual([{ profileId: GATEWAY_OWNER_PROFILE_ID, owner: true }]);
     }));
