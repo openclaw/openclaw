@@ -378,7 +378,9 @@ const RAW_PATH_COMPONENT_PATTERN = "[A-Za-z0-9._~-]";
 // canonical form, and its workdir-relative form (a relative open resolves against the
 // workdir). Every reading is anchored on both sides at a path component boundary; the
 // relative reading additionally needs a separator or database ending after it, so a bare
-// directory word does not count.
+// directory word does not count. The match is case-sensitive: a POSIX file system resolves
+// `STATE` and `state` to different directories, so a mention of a case-variant path is not a
+// mention of the state directory (the command words below stay case-insensitive).
 function rawStateDirNeedles(context: ExecControlShellCommandContext): RegExp[] {
   const stateDir = context.stateDir?.trim();
   if (!stateDir) {
@@ -394,14 +396,14 @@ function rawStateDirNeedles(context: ExecControlShellCommandContext): RegExp[] {
     (form) =>
       new RegExp(
         `(?<!${RAW_PATH_COMPONENT_PATTERN})${escapeRegExp(form)}(?!${RAW_PATH_COMPONENT_PATTERN})`,
-        "iu",
+        "u",
       ),
   );
   if (relative && !relative.startsWith("..")) {
     needles.push(
       new RegExp(
         `(?<!${RAW_PATH_COMPONENT_PATTERN})${escapeRegExp(relative)}(?=$|[\\\\/]|${RAW_DB_ENDING_PATTERN})`,
-        "iu",
+        "u",
       ),
     );
   }

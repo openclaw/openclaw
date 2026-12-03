@@ -936,6 +936,45 @@ describe.skipIf(process.platform === "win32")("exec control command guard raw-st
         brokenQuote(`sqlite3 ${quoteDouble(`${f.stateDir}-backup/copy.sqlite`)} .tables`),
       stateRef: false,
     },
+    // Case axis: a POSIX file system keeps `STATE` and `state` apart, so a case-variant path is
+    // a different directory, not a state reference. Only the command words (`sqlite3`, the
+    // markers) stay case-insensitive; the path reading does not.
+    {
+      name: "lookalike: upper-case sibling of the state name",
+      fixture: "plain",
+      command: (f) =>
+        brokenQuote(
+          `sqlite3 ${quoteDouble(path.join(path.dirname(f.stateDir), path.basename(f.stateDir).toUpperCase(), "openclaw.sqlite"))} .tables`,
+        ),
+      stateRef: false,
+    },
+    {
+      name: "lookalike: upper-case sibling of a spaced state name",
+      fixture: "spaced",
+      command: (f) =>
+        brokenQuote(
+          `sqlite3 ${quoteDouble(path.join(path.dirname(f.stateDir), path.basename(f.stateDir).toUpperCase(), "openclaw.sqlite"))} .tables`,
+        ),
+      stateRef: false,
+    },
+    // Counter-directions of the same boundary: the state directory itself and a database one
+    // directory below it stay unsafe, on the raw and the parsed stage alike.
+    {
+      name: "path: subdirectory of the state dir, raw",
+      fixture: "plain",
+      command: (f) =>
+        brokenQuote(
+          `sqlite3 ${quoteDouble(path.join(f.stateDir, "agents", "openclaw.sqlite"))} .tables`,
+        ),
+      stateRef: true,
+    },
+    {
+      name: "path: subdirectory of the state dir, parsed",
+      fixture: "plain",
+      command: (f) =>
+        `sqlite3 ${quoteDouble(path.join(f.stateDir, "agents", "openclaw.sqlite"))} .tables`,
+      stateRef: true,
+    },
     // Marker axis crossed with the quoting axis: the two markers the general guard rejects on
     // its own must survive broken quoting, alone and beside a state path.
     {
@@ -986,6 +1025,13 @@ describe.skipIf(process.platform === "win32")("exec control command guard raw-st
       fixture: "plain",
       command: (f) =>
         `sqlite3 ${quoteDouble(path.join(f.root, `cold${path.basename(f.stateDir)}`, "copy.sqlite"))} .tables`,
+      stateRef: false,
+    },
+    {
+      name: "parsed: upper-case sibling of the state name",
+      fixture: "plain",
+      command: (f) =>
+        `sqlite3 ${quoteDouble(path.join(path.dirname(f.stateDir), path.basename(f.stateDir).toUpperCase(), "openclaw.sqlite"))} .tables`,
       stateRef: false,
     },
     {
