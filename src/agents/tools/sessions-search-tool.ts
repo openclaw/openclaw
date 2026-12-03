@@ -47,6 +47,8 @@ const SESSIONS_SEARCH_MAX_LIMIT = 25;
 const SESSIONS_SEARCH_MAX_QUERY_CHARS = 4096;
 const SESSIONS_SEARCH_MAX_BYTES = 32 * 1024;
 const SESSIONS_SEARCH_SNIPPET_MAX_CHARS = 300;
+export const SESSIONS_SEARCH_NO_MATCH_WARNING =
+  "No match in searchable chats. Deleted-session history is outside sessions_search, so an empty result does not prove a conversation never happened.";
 const SESSIONS_SEARCH_INDEXING_WARNING =
   "Search completeness could not be confirmed; results may be incomplete. Retry sessions_search shortly.";
 
@@ -437,6 +439,7 @@ export function createSessionsSearchTool(opts?: {
         const capped = capSearchHits(limited);
         const warnings = [
           indexing ? SESSIONS_SEARCH_INDEXING_WARNING : undefined,
+          visibleHits.length === 0 ? SESSIONS_SEARCH_NO_MATCH_WARNING : undefined,
           archivedTranscriptsExcluded > 0
             ? `Search excludes ${archivedTranscriptsExcluded} archived chats. Restore a chat to include it in search.`
             : undefined,
