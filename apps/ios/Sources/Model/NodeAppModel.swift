@@ -510,6 +510,11 @@ final class NodeAppModel {
     static let execApprovalUnreachableMessage = "OpenClaw couldn't connect to the gateway operator session."
 
     private var mainSessionBaseKey: String = "main"
+    /// The sidebar roster the share sheet's destinations come from, and the pending coalesced write.
+    var shareDestinationRows: [OpenClawChatSessionEntry] = []
+    var shareDestinationsPublishTask: Task<Void, Never>?
+    var lastPublishedShareDestinations: ShareRecentDestinations?
+    var shareDestinationStore: ShareDestinationStore? = ShareDestinationStore.shared
     private var gatewaySessionScope: String?
     var gatewayAccentColorHex: String?
     private var focusedChatSessionKey: String?
@@ -1014,6 +1019,7 @@ final class NodeAppModel {
 
     func clearLocalChatCache() async throws -> OpenClawClientDatabases.GatewayCacheUsage {
         let usage = try await self.requireChatCacheDatabases().clearGatewayCache()
+        self.clearShareDestinations()
         self.settingsAccountDiskMemo = nil
         self.liveSettingsAccount = nil
         return usage
@@ -5341,9 +5347,6 @@ extension NodeAppModel {
         struct SessionsListResult: Decodable {
             var sessions: [SessionRow]
         }
-        struct SessionEntriesResult: Decodable {
-            var sessions: [OpenClawChatSessionEntry]
-        }
 
         do {
             guard let sourceGatewayID = self.chatTranscriptCacheGatewayID,
@@ -5359,7 +5362,6 @@ extension NodeAppModel {
                 timeoutMs: 10000)
             let response = try await operatorGateway.request(request, ifCurrentRoute: sourceRoute)
             let decoded = try JSONDecoder().decode(SessionsListResult.self, from: response)
-            let entries = (try? JSONDecoder().decode(SessionEntriesResult.self, from: response))?.sessions ?? []
             let sorted = decoded.sessions.sorted { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) }
             let selected = sorted.first { row in
                 row.key == sourceMainSessionKey &&
@@ -5376,36 +5378,56 @@ extension NodeAppModel {
             self.shareDeliveryChannel = channel
             self.shareDeliveryTo = to
             self.updateShareRelayRouteIfConfigured()
-            self.saveShareRecentDestinations(
-                entries,
-                gatewayID: sourceGatewayID,
-                agentID: sourceAgentID,
-                mainSessionKey: sourceMainSessionKey)
         } catch {
             // Best-effort only.
         }
     }
 
-    /// The share sheet cannot list sessions itself; it offers what the app saw for this agent.
-    private func saveShareRecentDestinations(
-        _ entries: [OpenClawChatSessionEntry],
-        gatewayID: String,
-        agentID: String?,
-        mainSessionKey: String)
-    {
+    /// The sidebar roster changed: publish the share sheet's destinations once it settles, so a burst
+    /// of roster updates (a reply streaming in, a reload) costs one small write.
+    func scheduleShareDestinationsPublish(_ rows: [OpenClawChatSessionEntry]? = nil) {
+        if let rows { self.shareDestinationRows = rows }
+        self.shareDestinationsPublishTask?.cancel()
+        self.shareDestinationsPublishTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(750))
+            guard !Task.isCancelled else { return }
+            self?.publishShareDestinations()
+        }
+    }
+
+    /// The share sheet cannot list sessions itself; it offers what the app's roster shows for this agent.
+    func publishShareDestinations() {
         guard let relay = ShareGatewayRelaySettings.loadConfig(),
+              let gatewayID = self.chatTranscriptCacheGatewayID,
               GatewayStableIdentifier.matches(relay.gatewayStableID, gatewayID)
         else { return }
-        let agentID = Self.trimmedOrNil(agentID)
+        let agentID = Self.trimmedOrNil(self.chatDeliveryAgentId)
+        let mainSessionKey = self.mainSessionKey
         let look = agentID.map { self.shareAgentLook(for: $0) }
-        ShareGatewayRelaySettings.saveRecentDestinations(ShareRecentDestinations(
+        let destinations = ShareRecentDestinations(
             gatewayStableID: relay.gatewayStableID,
             homeSessionKey: mainSessionKey,
             agentID: agentID,
             agentName: agentID.map { self.chatAgentDisplayName(for: $0) },
             agentAvatar: look?.avatar,
             agentBadge: look?.badge,
-            sessions: Self.shareRecentSessions(from: entries, mainSessionKey: mainSessionKey, agentID: agentID)))
+            sessions: Self.shareRecentSessions(
+                from: self.shareDestinationRows,
+                mainSessionKey: mainSessionKey,
+                agentID: agentID))
+        // Ordering by activity reshuffles timestamps on every reply; only a change the sheet shows is written.
+        guard !Self.shareDestinationsLookAlike(destinations, self.lastPublishedShareDestinations) else { return }
+        self.lastPublishedShareDestinations = destinations
+        ShareGatewayRelaySettings.saveRecentDestinations(destinations, store: self.shareDestinationStore)
+    }
+
+    static func shareDestinationsLookAlike(_ lhs: ShareRecentDestinations?, _ rhs: ShareRecentDestinations?) -> Bool {
+        guard let lhs, let rhs else { return lhs == nil && rhs == nil }
+        return lhs.gatewayStableID == rhs.gatewayStableID && lhs.homeSessionKey == rhs.homeSessionKey &&
+            lhs.agentID == rhs.agentID && lhs.agentName == rhs.agentName && lhs.agentAvatar == rhs.agentAvatar &&
+            lhs.agentBadge == rhs.agentBadge &&
+            lhs.sessions.map(\.sessionKey) == rhs.sessions.map(\.sessionKey) &&
+            lhs.sessions.map(\.title) == rhs.sessions.map(\.title)
     }
 
     /// The share sheet draws the agent as the app does: its avatar image, or the emoji or initials
@@ -5422,22 +5444,16 @@ extension NodeAppModel {
         return (nil, badge)
     }
 
-    /// Avatars resolve after the session list; refresh the agent in the saved list when they do.
+    /// Avatars resolve after the roster; publish again so the sheet's title picks them up.
     func refreshShareRecentAgentLook() {
-        guard let relay = ShareGatewayRelaySettings.loadConfig(),
-              let saved = ShareGatewayRelaySettings.loadRecentDestinations(gatewayStableID: relay.gatewayStableID),
-              let agentID = saved.agentID
-        else { return }
-        let look = self.shareAgentLook(for: agentID)
-        guard look.avatar != saved.agentAvatar || look.badge != saved.agentBadge else { return }
-        ShareGatewayRelaySettings.saveRecentDestinations(ShareRecentDestinations(
-            gatewayStableID: saved.gatewayStableID,
-            homeSessionKey: saved.homeSessionKey,
-            agentID: agentID,
-            agentName: self.chatAgentDisplayName(for: agentID),
-            agentAvatar: look.avatar,
-            agentBadge: look.badge,
-            sessions: saved.sessions))
+        self.scheduleShareDestinationsPublish()
+    }
+
+    /// Clearing the local chat cache also clears what the share sheet can read from it.
+    func clearShareDestinations() {
+        self.shareDestinationsPublishTask?.cancel()
+        self.lastPublishedShareDestinations = nil
+        ShareGatewayRelaySettings.saveRecentDestinations(nil, store: self.shareDestinationStore)
     }
 
     static func shareRecentSessions(
@@ -5452,6 +5468,12 @@ extension NodeAppModel {
         // Only the agent's top-level conversations: child sessions (with a parent or a spawner),
         // subagents and scheduled (cron) sessions are not share destinations.
         let candidates = entries
+            .filter { !$0.isArchived }
+            .filter { entry in
+                // The roster belongs to one agent; a row naming another agent is not reachable from its main chat.
+                guard let agentID, let rowAgent = OpenClawChatSessionKey.agentID(from: entry.key) else { return true }
+                return rowAgent.lowercased() == agentID.lowercased()
+            }
             .filter { $0.parentSessionKey?.trimmedNonEmpty == nil && $0.spawnedBy?.trimmedNonEmpty == nil }
             .filter { !$0.key.contains(":subagent:") && !$0.key.contains(":cron:") }
             .sorted { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) }
