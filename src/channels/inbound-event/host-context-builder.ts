@@ -5,6 +5,7 @@ import {
   bindUnlinkedChannelRequester,
 } from "../../auto-reply/requester-profile.js";
 import type { MsgContext } from "../../auto-reply/templating.js";
+import type { ChannelOperatorDenial } from "../../gateway/channel-operator-authority.js";
 import { captureChannelOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
 import { DEFAULT_ACCOUNT_ID } from "../../routing/account-id.js";
 import { prepareSessionParticipantInput } from "../../sessions/session-participant-input.js";
@@ -137,7 +138,6 @@ export function createHostChannelInboundEventContextBuilder<
             batch.length === 1 &&
             principal &&
             !requester &&
-            !batch[0]?.operatorAuthority &&
             binding.inboundEventKind === "user_request" &&
             built.SenderId === principal.senderId &&
             (built.AccountId ?? DEFAULT_ACCOUNT_ID) === principal.accountId &&
@@ -148,20 +148,21 @@ export function createHostChannelInboundEventContextBuilder<
               () => owner.isLive() && owner.resolveGatewayContext?.() === gateway,
             );
           }
-          let operatorAuthority: ReturnType<typeof captureChannelOperatorRunAuthority> | undefined;
-          if (
+          const sender =
             principal &&
-            requester &&
             built.SenderId === principal.senderId &&
             (built.AccountId ?? DEFAULT_ACCOUNT_ID) === principal.accountId &&
             built.OriginatingChannel === principal.channelId &&
-            batch.every(
-              (input) =>
-                JSON.stringify(input?.verifiedPrincipal) === principalKey &&
-                input?.requesterProfile?.id === requester.id &&
-                input.requesterProfile.isCurrent(),
-            )
-          ) {
+            batch.every((input) => JSON.stringify(input?.verifiedPrincipal) === principalKey)
+              ? principal
+              : undefined;
+          const sameRequester =
+            sender &&
+            requester &&
+            batch.every((input) => input?.requesterProfile?.id === requester.id);
+          const linked =
+            sameRequester && batch.every((input) => input?.requesterProfile?.isCurrent());
+          if (linked && requester) {
             // Retain the remote provenance and record the attested human contribution too.
             for (const input of batch) {
               if (input) {
@@ -172,25 +173,34 @@ export function createHostChannelInboundEventContextBuilder<
                 );
               }
             }
-            const prepared = batch.at(-1)?.operatorAuthority;
-            // The operator decision is fixed here, when the message is admitted.
-            if (
-              prepared &&
-              owner.isLive() &&
-              owner.resolveGatewayContext?.() === gateway &&
-              batch.every((input) =>
-                input?.operatorAuthority?.isCurrent(gateway.getRuntimeConfig()),
-              )
-            ) {
-              operatorAuthority = captureChannelOperatorRunAuthority({
-                ...prepared.operatorProfile,
-                recoveryReference: prepared.recoveryReference,
-                getRuntimeConfig: () => gateway.getRuntimeConfig(),
-              });
-            }
+          }
+          const links = batch.map((input) => input?.operatorAuthority);
+          const prepared = links.at(-1);
+          const config = gateway.getRuntimeConfig();
+          // Fix the linked operator decision here; the stable command-owner binding stays below.
+          const operatorAuthority =
+            linked &&
+            owner.isLive() &&
+            owner.resolveGatewayContext?.() === gateway &&
+            prepared?.state === "linked" &&
+            links.every((link) => link?.state === "linked" && link.isCurrent(config))
+              ? captureChannelOperatorRunAuthority({
+                  ...prepared.operatorProfile,
+                  recoveryReference: prepared.recoveryReference,
+                  getRuntimeConfig: () => gateway.getRuntimeConfig(),
+                })
+              : undefined;
+          // A linked sender runs under its role or not at all; it never falls back to unlinked.
+          const operator =
+            operatorAuthority ??
+            links.find((link): link is ChannelOperatorDenial => link?.state === "denied") ??
+            (links.some((link) => link?.state === "linked")
+              ? ({ state: "denied", refusal: "access-ended" } as const)
+              : undefined);
+          if (requester && (linked || (sameRequester && operator && "refusal" in operator))) {
             bindRequesterProfile(built, {
               ...requester,
-              operatorAuthority,
+              operatorAuthority: operator,
               isCurrent: () =>
                 owner.isLive() &&
                 owner.resolveGatewayContext?.() === gateway &&

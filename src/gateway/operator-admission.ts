@@ -179,13 +179,14 @@ export async function prepareOperatorAdmission(
           })
         : undefined;
     const channelIdentity = native?.linked.identity;
-    const channel =
+    const link =
       native && channelIdentity
         ? await prepareChannelOperatorAuthority(readConfig(), {
             identity: channelIdentity,
             prepared: native,
           })
         : undefined;
+    const channel = link?.state === "linked" ? link : undefined;
     if (facts.kind !== "live" || facts.authority.canonicalIdentity) {
       if (readResidentUserProfileRevision(snapshot.profileId, profileCatalogPath({}))) {
         captureResidentUserProfileAccess(snapshot.profileId).assertCurrent();
