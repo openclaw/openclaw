@@ -885,7 +885,7 @@ export async function sendMessageSlack(
       const postPart = async (
         part: Pick<
           Parameters<typeof postSlackMessageBestEffort>[0],
-          "text" | "blocks" | "metadata" | "replyBroadcast" | "mrkdwn"
+          "text" | "blocks" | "metadata" | "replyBroadcast" | "mrkdwn" | "sourceMarkdown"
         >,
       ) => {
         const posted = await postSlackMessageBestEffort({
@@ -902,7 +902,6 @@ export async function sendMessageSlack(
         lastMessageId = response.ts;
         const confirmedChannelId = normalizeOptionalString(response.channel);
         deliveredChannelId = confirmedChannelId ?? deliveredChannelId;
-        const acceptedText = blocks || opts.mediaUrl ? "" : posted.acceptedText;
         const responseThreadTs = resolvePostedMessageThreadTs(response);
         canonicalDeliveredThreadTs ??= responseThreadTs;
         return await reportDelivery(
@@ -913,7 +912,7 @@ export async function sendMessageSlack(
             responseThreadTs ?? normalizeSlackThreadTsCandidate(opts.threadTs),
           ),
           part.blocks,
-          confirmedChannelId ? acceptedText : undefined,
+          confirmedChannelId ? (blocks || opts.mediaUrl ? "" : posted.comparisonText) : undefined,
         );
       };
       if (blocks && opts.mediaUrl) {
@@ -1059,6 +1058,7 @@ export async function sendMessageSlack(
         const partDelivery = await postPart({
           ...part,
           replyBroadcast: carriesPrimaryMessageOptions ? opts.replyBroadcast : undefined,
+          sourceMarkdown: messages.length === 1 ? trimmedMessage : undefined,
           metadata,
         });
         if (pendingBlockFallback && partDelivery.meta?.slackQuestionActionIds.length) {

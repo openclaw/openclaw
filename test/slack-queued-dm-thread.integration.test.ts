@@ -320,19 +320,21 @@ it("uses the edited thread broadcast, not the original post, as automatic final 
       const pending = extractMessagingToolSend("message", args);
       assert(pending);
       const sentTarget = { ...extractMessagingToolSendResult(pending, receipt) };
+      const remainingFinal = (text: string) =>
+        filterMessagingToolReplyPayload({
+          payload: { text },
+          messageProvider: "slack",
+          originatingTo: target,
+          originatingThreadId: thread,
+          accountId: "default",
+          messagingToolSentTargets: [sentTarget],
+        });
+      expect(remainingFinal(original)).toEqual([]);
+      expect(remainingFinal(edited)).toEqual([{ text: edited }]);
       await tool.execute("edit", { ...route, action: "edit", messageId, message: edited });
-      for (const text of ["*Still checking.*", edited]) {
-        expect(
-          filterMessagingToolReplyPayload({
-            payload: { text },
-            messageProvider: "slack",
-            originatingTo: target,
-            originatingThreadId: thread,
-            accountId: "default",
-            messagingToolSentTargets: [sentTarget],
-          }),
-        ).toEqual(text === edited ? [] : [{ text }]);
-      }
+      expect(remainingFinal(original)).toEqual([{ text: original }]);
+      expect(remainingFinal("*Still checking.*")).toEqual([{ text: "*Still checking.*" }]);
+      expect(remainingFinal(edited)).toEqual([]);
       expect(readSourceReplyProgress(operation)?.map((post) => post.text)).toEqual([edited]);
     } finally {
       revokeMessageActionTurnCapability(token);
