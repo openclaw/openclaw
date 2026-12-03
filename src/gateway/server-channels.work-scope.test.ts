@@ -12,6 +12,7 @@ import {
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import { restartRunningChannelAccounts } from "./channel-thaw-restart.js";
+import { createChannelAccountLifetime } from "./server-channel-account-lifetime.js";
 import { createChannelManager } from "./server-channels.js";
 import { createTestPlugin } from "./server-channels.test-support.js";
 
@@ -96,5 +97,32 @@ it("keeps thaw-restarted channel work alive after the maintenance tick finishes"
     await manager.stopChannel("discord", DEFAULT_ACCOUNT_ID);
     await scheduler.stop();
     setActivePluginRegistry(previousRegistry ?? createEmptyPluginRegistry());
+  }
+});
+
+it("keeps channel work from an account-scheduled reconnect alive after its job settles", async () => {
+  const clock = createGatewaySchedulerClock();
+  const scheduler = createTestGatewayScheduler(clock.clock);
+  const plugin = createTestPlugin({});
+  const registry = createTestRegistry([{ pluginId: plugin.id, source: "test", plugin }]);
+  const lifetime = createChannelAccountLifetime(plugin, registry, scheduler);
+  const inbound = createDeferred();
+  const reply = createDeferred<string>();
+  try {
+    const job = lifetime.scheduler.schedule({
+      id: "reconnect",
+      delayMs: 0,
+      run: () => {
+        void inbound.promise.then(() => reply.resolve(trackAsyncWork(async () => "reply")));
+      },
+    });
+    await clock.wake();
+    await job.stop();
+    inbound.resolve();
+    await expect(reply.promise).resolves.toBe("reply");
+  } finally {
+    inbound.resolve();
+    await lifetime.scheduler.stop();
+    await scheduler.stop();
   }
 });
