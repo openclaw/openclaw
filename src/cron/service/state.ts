@@ -229,6 +229,12 @@ export type CronServiceDeps = {
     },
     createIfMissing?: true,
   ) => void | Promise<void>;
+  /**
+   * Requeues this job's saved notices that are due, retaining their records until a run starts
+   * with them. Settlement waits for cleanup without changing the started run's outcome.
+   */
+  restoreDeferredSessionEvents?: (job: CronStoredJob) => Promise<(() => Promise<void>) | undefined>;
+  discardDeferredSessionEvents?: (jobId: string) => Promise<void>;
   captureSessionEventTarget?: (job: CronJob) => Promise<SessionEventTarget | undefined>;
   resolveSessionEventTarget?: (opts?: { agentId?: string; sessionKey?: string }) => {
     agentId?: string;
@@ -546,8 +552,23 @@ export function prepareCronServiceStore(state: CronServiceState): Promise<void> 
   return promise;
 }
 
+/** Cleanup cannot undo a committed disable or removal. */
+export async function discardCommittedJobNotices(state: CronServiceState, jobId: string) {
+  try {
+    await state.deps.discardDeferredSessionEvents?.(jobId);
+  } catch (error) {
+    state.deps.log.warn(
+      { jobId, error: String(error) },
+      "cron: saved deferred notices were not removed",
+    );
+  }
+}
+
 /** Dispatches a cron event without letting subscriber errors escape scheduler work. */
 export function emit(state: CronServiceState, evt: CronEvent, context?: CronEventContext) {
+  if (evt.action === "removed") {
+    void discardCommittedJobNotices(state, evt.jobId);
+  }
   try {
     const publicEvent = evt.job ? { ...evt, job: toPublicCronJob(evt.job) } : evt;
     if (context) {
