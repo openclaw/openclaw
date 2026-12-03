@@ -565,3 +565,62 @@ it("keeps pruning while a busy reader briefly pins each cleanup commit", async (
     reader.close();
   }
 });
+
+it("still defers when a reader keeps pinning the WAL after the bounded retry", async () => {
+  const { options, database, sessions, storePath } = await fixture("minimal", "wal-budget-held-");
+  const files = Array.from({ length: 12 }, (_, index) => {
+    const name = `held-${index}.jsonl.deleted.2020-01-01T00-00-00.000Z`;
+    insertArchive(database, index, name);
+    fs.writeFileSync(path.join(sessions, name), Buffer.alloc(256 * 1024, 65 + index));
+    return name;
+  });
+  expect(database.walMaintenance.checkpoint()).toBe(true);
+  const initial = await measureSessionPhysicalDiskUsage(storePath);
+  const maintenance = limit(initial.totalBytes - 1, initial.totalBytes - files.length * 256 * 1024);
+  const { enforce, measure } = budget(storePath, maintenance, options);
+  // Once the pass has made progress, a reader takes a snapshot and never lets go.
+  const reader = openNodeSqliteDatabase(database.path, { readOnly: true });
+  const databasePathKey = sqliteReaderDatabasePathKey(database.path);
+  let completed = 0;
+  const stopObserving = onSqliteWalCheckpoint(({ databasePath, health }) => {
+    if (databasePath !== databasePathKey || health.state !== "complete") {
+      return;
+    }
+    if (++completed === 2 && !reader.isTransaction) {
+      reader.exec("BEGIN");
+      reader.prepare("SELECT count(*) FROM session_transcript_archives").get();
+    }
+  });
+  const diagnostics = observePruning();
+  warn.mockClear();
+  try {
+    const startedAt = performance.now();
+    const result = await enforce();
+    const elapsedMs = performance.now() - startedAt;
+    expect(reader.isTransaction).toBe(true);
+    expect(result).toMatchObject({ deferredReason: "checkpoint-incomplete", overBudget: true });
+    const removed = result?.removedFiles ?? 0;
+    expect(removed).toBeGreaterThan(0);
+    expect(removed).toBeLessThan(files.length);
+    // Nothing is deleted behind the incomplete checkpoint.
+    expect(files.filter((name) => fs.existsSync(path.join(sessions, name)))).toHaveLength(
+      files.length - removed,
+    );
+    expect((await measure()).totalBytes).toBeGreaterThan(maintenance.highWaterBytes!);
+    // The retry is bounded: the pass gives up after its window instead of spinning.
+    expect(elapsedMs).toBeGreaterThan(1_000);
+    expect(elapsedMs).toBeLessThan(5_000);
+    expect(diagnostics.at(-1)).toMatchObject({ completed: false, checkpointIncomplete: 1 });
+    expect(diagnostics.at(-1)?.checkpointCalls).toBeLessThan(40);
+    expect(warn).toHaveBeenCalledWith(
+      "session history disk budget deferred until a completed WAL checkpoint is observed",
+      expect.objectContaining({ reason: "checkpoint-incomplete" }),
+    );
+  } finally {
+    stopObserving();
+    if (reader.isTransaction) {
+      reader.exec("ROLLBACK");
+    }
+    reader.close();
+  }
+});
