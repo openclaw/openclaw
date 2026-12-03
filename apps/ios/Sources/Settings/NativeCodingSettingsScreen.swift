@@ -20,9 +20,7 @@ struct NativeCodingSettingsScreen: View {
                 }
                 .settingsMenuPicker()
                 .accessibilityIdentifier("coding-pull-request-pills")
-            }
 
-            Section {
                 Picker(selection: self.$openPullRequestsIn) {
                     Text("OpenClaw").font(OpenClawType.body).tag(OpenClawPullRequestOpenTarget.openClaw)
                     Text("GitHub").font(OpenClawType.body).tag(OpenClawPullRequestOpenTarget.gitHub)
