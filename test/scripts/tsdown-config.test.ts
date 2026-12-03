@@ -1394,9 +1394,14 @@ console.log("relocated session card renders with bundled fonts");
     }
     for (const config of [receiverConfig, launcherConfig, relayConfig, anchorConfig]) {
       expect(config?.alias).toBeUndefined();
-      expect(config?.plugins).toBeUndefined();
       expect(config?.outputOptions).toEqual({ codeSplitting: false });
     }
+    for (const config of [receiverConfig, relayConfig, anchorConfig]) {
+      expect(config?.plugins).toBeUndefined();
+    }
+    expect(launcherConfig?.plugins).toEqual([
+      expect.objectContaining({ name: "openclaw:fs-safe-windows-helper" }),
+    ]);
 
     const context = {
       format: "es",
