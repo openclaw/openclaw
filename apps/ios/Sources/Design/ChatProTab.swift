@@ -161,7 +161,7 @@ struct ChatProTab: View {
         self.isCurrentRoute && self.isChatVisible && !self.isChatObscured &&
             self.scenePhase == .active && self.gatewayConnected && !self.isGatewayTransitionPending &&
             self.infoVisit == nil && self.linkedAutomation == nil && self.linkedSession == nil &&
-            !self.showsNewSessionOptions
+            !self.showsNewSessionOptions && !self.showsPeople && !self.showsShare
     }
 
     private func presentPendingDesktopIfNeeded() {
