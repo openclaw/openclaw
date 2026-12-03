@@ -245,11 +245,9 @@ async function settleRunFromTrial(
   trial: Trial | null,
   prefix = resolvePrefix(),
 ): Promise<GatewayReadyTrial | undefined> {
-  if (
-    trial?.outcome &&
-    trial.runId &&
-    (!trial.reported || (await getUpdateRunAsync(trial.runId))?.status === "running")
-  ) {
+  // App-published trials use a run ID for rollback, but the app reports their outcome.
+  const run = trial?.outcome && trial.runId ? await getUpdateRunAsync(trial.runId) : undefined;
+  if (trial?.outcome && trial.runId && run && (!trial.reported || run.status === "running")) {
     const outcome = trial.outcome;
     const buildId = resolveRuntimeServiceBuildId();
     // Only the release that actually booted may claim successful activation.
