@@ -789,7 +789,7 @@ it.each([
   [{ errorCode: "misalignment_policy_violation" }, legacyGuidance],
   [
     { diagnostics: [{ type: "provider_refusal", details: { category: "misalignment" } }] },
-    "Chat stopped as a precaution. Review the findings in chat before continuing.",
+    "Chat stopped as a precaution. Review the findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).",
   ],
 ] as const)("preserves guidance with empty and partial replies (%j)", (error, expected) => {
   for (const content of [[], [text("Partial reply")]]) {
