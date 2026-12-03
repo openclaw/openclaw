@@ -21,7 +21,10 @@ import {
 import { recoveryFixture } from "./operator-run-recovery.test-support.js";
 import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
 import { handleUsersSetRole } from "./server-methods/users-role.js";
-import { createContext, createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
+import {
+  createContext,
+  createOperatorClient,
+} from "./server-plugin-in-process-dispatch.test-support.js";
 
 const device: OpenClawIdTunnelPrincipal = {
   kind: "owner",
