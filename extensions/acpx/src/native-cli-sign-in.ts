@@ -123,26 +123,28 @@ export async function runNativeCliSignIn(params: {
   ctx.signal.addEventListener("abort", kill, { once: true });
   let output = "";
   let lastLine = "";
-  const urlFound = Promise.withResolvers<string>();
-  const onOutput = (chunk: Buffer) => {
-    output = (output + chunk.toString("utf8")).slice(-OUTPUT_LIMIT);
-    const url = SIGN_IN_URL.exec(output)?.[0];
-    if (url) {
-      urlFound.resolve(url);
-    }
-    // Error text names the CLI's last message, never a line that carries the sign-in link.
-    const line = output.trim().split("\n").at(-1)?.trim();
-    if (line && !line.includes("://")) {
-      lastLine = line;
-    }
-  };
-  child.stdout.on("data", onOutput);
-  child.stderr.on("data", onOutput);
-  const exited = Promise.withResolvers<number | null>();
-  child.once("error", exited.reject);
-  child.once("close", (code) => exited.resolve(code));
+  const urlFound = new Promise<string>((resolve) => {
+    const onOutput = (chunk: Buffer) => {
+      output = (output + chunk.toString("utf8")).slice(-OUTPUT_LIMIT);
+      const url = SIGN_IN_URL.exec(output)?.[0];
+      if (url) {
+        resolve(url);
+      }
+      // Error text names the CLI's last message, never a line that carries the sign-in link.
+      const line = output.trim().split("\n").at(-1)?.trim();
+      if (line && !line.includes("://")) {
+        lastLine = line;
+      }
+    };
+    child.stdout.on("data", onOutput);
+    child.stderr.on("data", onOutput);
+  });
+  const exited = new Promise<number | null>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", resolve);
+  });
   try {
-    const first = await Promise.race([urlFound.promise, exited.promise.then(() => undefined)]);
+    const first = await Promise.race([urlFound, exited.then(() => undefined)]);
     if (first === undefined) {
       throw new Error(`${params.label} did not start its sign-in. ${lastLine}`.trim());
     }
@@ -150,7 +152,7 @@ export async function runNativeCliSignIn(params: {
     await ctx.openUrl(first);
     // A login that exits while the person is in the browser retires the question at once.
     const loginEnded = new AbortController();
-    void exited.promise.then(
+    void exited.then(
       () => loginEnded.abort(),
       () => loginEnded.abort(),
     );
@@ -172,7 +174,7 @@ export async function runNativeCliSignIn(params: {
     }
     ctx.assertCurrent();
     child.stdin.end(`${answer.trim()}\n`);
-    const code = await exited.promise;
+    const code = await exited;
     ctx.signal.throwIfAborted();
     if (code !== 0) {
       throw new Error(
