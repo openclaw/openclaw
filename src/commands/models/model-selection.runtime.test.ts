@@ -128,7 +128,16 @@ describe("model command provider preparation", () => {
         ollama: {
           api: "ollama",
           baseUrl: "http://localhost:11434",
-          models: [{ id: plain, name: plain }],
+          models: [
+            {
+              id: plain,
+              name: plain,
+              reasoning: false,
+              input: ["text"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              maxTokens: 1024,
+            },
+          ],
         },
       },
     };
