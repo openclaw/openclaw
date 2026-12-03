@@ -547,6 +547,18 @@ describe("provider local service", () => {
 
       const starts = (await fs.readFile(startsPath, "utf8")).trim().split("\n");
       expect(starts).toHaveLength(2);
+
+      // Pending acquisitions must share recovery, not count as responses using the server.
+      await fs.writeFile(statusPath, "down", "utf8");
+      const concurrentLeases = await Promise.all([
+        ensureModelProviderLocalService(model),
+        ensureModelProviderLocalService(model),
+      ]);
+      expect((await fetch(healthUrl)).ok).toBe(true);
+      expect((await fs.readFile(startsPath, "utf8")).trim().split("\n")).toHaveLength(3);
+      for (const lease of concurrentLeases) {
+        expectDefined(lease, "Expected shared restart lease").release();
+      }
     } finally {
       killPidIfAlive(firstForkedPid);
     }
@@ -604,15 +616,22 @@ describe("provider local service", () => {
     expect((await reader.read()).done).toBe(true);
 
     firstLease.release();
-    secondLease.release();
+    firstLease.release();
     const thirdLease = expectDefined(
+      await ensureModelProviderLocalService(model),
+      "Expected the second lease to keep protecting the busy service",
+    );
+    expect((await fs.readFile(startsPath, "utf8")).trim().split("\n")).toEqual([String(firstPid)]);
+    secondLease.release();
+    thirdLease.release();
+    const restartedLease = expectDefined(
       await withSpawnReadyHealthProbe(() => ensureModelProviderLocalService(model)),
       "Expected restarted lease",
     );
     expect(isPidAlive(firstPid)).toBe(false);
     expect((await fs.readFile(startsPath, "utf8")).trim().split("\n")).toHaveLength(2);
     expect((await fetch(healthUrl, { signal })).ok).toBe(true);
-    thirdLease.release();
+    restartedLease.release();
   });
 
   it.each([
