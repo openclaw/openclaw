@@ -43,8 +43,12 @@ const revisionProjector = {
   hashResponseSessionBearer: () => "unused-test-scope",
 };
 
-function readResponse(params: Omit<Parameters<typeof readResponseImpl>[0], "revisionProjector">) {
-  return readResponseImpl({ ...params, revisionProjector });
+function readResponse(
+  params: Omit<Parameters<typeof readResponseImpl>[0], "revisionProjector" | "disclosure"> & {
+    disclosure?: "admin" | "read";
+  },
+) {
+  return readResponseImpl({ disclosure: "admin", ...params, revisionProjector });
 }
 
 const withToken = (kind: string) => ({
@@ -76,6 +80,72 @@ afterEach(() => {
   vi.restoreAllMocks();
   clearCurrentPluginMetadataSnapshot();
   invalidateGatewayRuntimeConfigSchema();
+});
+
+it("serves read-scope callers the public projection without source text", async () => {
+  const config: OpenClawConfig = {
+    ui: { seamColor: "#ff8800", prefs: { locale: "de" } },
+    gateway: { publicOrigin: "https://gateway.example.test/synthetic-origin-path" },
+    mcp: { servers: { crawler: { url: "https://mcp.example.test/synthetic-mcp-path-key/v2" } } },
+    models: {
+      providers: {
+        relay: {
+          baseUrl: "https://relay.example.test/synthetic-base-url-key/v1",
+          apiKey: "synthetic-provider-key",
+          models: [],
+        },
+      },
+    },
+    plugins: {
+      entries: {
+        courier: { enabled: true, config: { carriers: [{ credential: "synthetic-list-secret" }] } },
+      },
+    },
+  };
+  const raw = [
+    "{",
+    '  // gateway: { auth: { token: "synthetic-commented-token" } },',
+    '  models: { providers: { relay: { apiKey: "synthetic-repeated-key", apiKey: "synthetic-provider-key" } } },',
+    "}",
+  ].join("\n");
+  mocks.snapshot.mockResolvedValue(makeSnapshot(config, raw));
+
+  const response = await readResponse({ disclosure: "read" });
+
+  expect(response).toMatchObject({
+    raw: null,
+    parsed: null,
+    valid: true,
+    hash: "raw-token:abc123",
+    config: {
+      ui: { seamColor: "#ff8800", prefs: { locale: "de" } },
+      gateway: { publicOrigin: "https://gateway.example.test" },
+      mcp: { servers: { crawler: { url: "https://mcp.example.test" } } },
+      plugins: { entries: { courier: { enabled: true } } },
+    },
+  });
+  expect(response.runtimeConfig).toEqual(response.config);
+  expect(JSON.stringify(response)).not.toMatch(
+    /synthetic-(origin-path|mcp-path-key|base-url-key|provider-key|list-secret|commented-token|repeated-key)/,
+  );
+});
+
+it("caches each disclosure tier separately when admin and read callers interleave", async () => {
+  mocks.snapshot.mockResolvedValue(makeSnapshot(withToken("tier")));
+
+  const [admin, read, adminAgain, readAgain] = await Promise.all([
+    readWatched(),
+    readResponse({ getHotReloadStatus: activeWatcher, disclosure: "read" }),
+    readWatched(),
+    readResponse({ getHotReloadStatus: activeWatcher, disclosure: "read" }),
+  ]);
+
+  expect(mocks.snapshot).toHaveBeenCalledTimes(2);
+  expect(adminAgain).toBe(admin);
+  expect(readAgain).toBe(read);
+  expect(admin.raw).toContain(REDACTED_SENTINEL);
+  expect(read.raw).toBeNull();
+  expect(JSON.stringify(read)).not.toContain("synthetic-tier-token-canary");
 });
 
 it("redacts cold config reads without building the form schema", async () => {
