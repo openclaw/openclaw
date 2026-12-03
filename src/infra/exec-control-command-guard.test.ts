@@ -143,7 +143,8 @@ describe("exec control command guard", () => {
         await expect(
           detectUnsafeExecControlShellCommand(wrap(direct), { stateDir, workdir: root }),
         ).resolves.toBe("live-state-sqlite");
-        // Negation control: the same command without the wrapper keeps its verdict.
+        // Positive control: the unwrapped command is unsafe on its own; the wrapper adds
+        // no raw-string shortcut, so the wrapped verdict can only come from unwrapping.
         await expect(
           detectUnsafeExecControlShellCommand(direct, { stateDir, workdir: root }),
         ).resolves.toBe("live-state-sqlite");
@@ -196,6 +197,78 @@ describe("exec control command guard", () => {
             context,
           ),
         ).rejects.toThrow(/external sqlite3 cannot open databases/);
+      });
+
+      it("analyzes an eval payload, including a shell chain", async () => {
+        const { root, stateDir, databasePath } = databaseFixture();
+        const context = { stateDir, workdir: root };
+        const direct = `sqlite3 ${JSON.stringify(databasePath)} .tables`;
+
+        await expect(
+          detectUnsafeExecControlShellCommand(`eval '${direct}'`, context),
+        ).resolves.toBe("live-state-sqlite");
+        await expect(
+          detectUnsafeExecControlShellCommand(`eval 'echo hi; ${direct}'`, context),
+        ).resolves.toBe("live-state-sqlite");
+        await expect(
+          detectUnsafeExecControlShellCommand(`eval 'time ${direct}'`, context),
+        ).resolves.toBe("live-state-sqlite");
+        await expect(
+          detectUnsafeExecControlShellCommand(`eval 'echo hi'`, context),
+        ).resolves.toBeNull();
+      });
+
+      it("fails closed when the wrapper depth limit is reached", async () => {
+        const { root, stateDir, databasePath } = databaseFixture();
+        const context = { stateDir, workdir: root };
+        const direct = `sqlite3 ${JSON.stringify(databasePath)} .tables`;
+
+        for (const depth of [33, 40, 100]) {
+          await expect(
+            detectUnsafeExecControlShellCommand(`${"nice ".repeat(depth)}${direct}`, context),
+          ).resolves.toBe("live-state-sqlite");
+        }
+        await expect(
+          detectUnsafeExecControlShellCommand(`${"nice ".repeat(40)}echo hi`, context),
+        ).resolves.toBeNull();
+      });
+
+      it("unwraps the flock -c shell string form", async () => {
+        const { root, stateDir, databasePath } = databaseFixture();
+        const context = { stateDir, workdir: root };
+        const direct = `sqlite3 ${JSON.stringify(databasePath)} .tables`;
+
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `flock -c '${direct}' /tmp/exec-guard.lock`,
+            context,
+          ),
+        ).resolves.toBe("live-state-sqlite");
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `flock --command '${direct}' /tmp/exec-guard.lock`,
+            context,
+          ),
+        ).resolves.toBe("live-state-sqlite");
+        await expect(
+          detectUnsafeExecControlShellCommand(`flock /tmp/exec-guard.lock ${direct}`, context),
+        ).resolves.toBe("live-state-sqlite");
+      });
+
+      it("proves the wrapped verdict comes from unwrapping, not a raw string hit", async () => {
+        const { root, stateDir, databasePath } = databaseFixture();
+        const context = { stateDir, workdir: root };
+        const direct = `sqlite3 ${JSON.stringify(databasePath)} .tables`;
+
+        // A command that parses completely never reaches the raw-string rule, so the
+        // wrapped verdict below can only come from unwrapping the wrapper payload.
+        await expect(detectUnsafeExecControlShellCommand(`time ${direct}`, context)).resolves.toBe(
+          "live-state-sqlite",
+        );
+        // Positive control: the plain, unwrapped form is unsafe on its own.
+        await expect(detectUnsafeExecControlShellCommand(direct, context)).resolves.toBe(
+          "live-state-sqlite",
+        );
       });
     },
   );

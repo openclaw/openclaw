@@ -197,59 +197,104 @@ function resolveWrapperPayloadCommandArgv(argv: string[]): string[] | null {
   return grammar ? scanWrapperPayloadCommandArgv(argv, grammar) : null;
 }
 
-/** Shell payloads that `eval` carries as a string, split back into argv. */
-function resolveEvalPayloadArgvs(argv: string[]): string[][] {
-  if (normalizeExecutableToken(argv[0] ?? "") !== "eval") {
-    return [];
+const FLOCK_SHORT_VALUE_OPTIONS = new Set(["E", "w"]);
+const FLOCK_LONG_VALUE_OPTIONS = new Set(["--conflict-exit-code", "--timeout", "--wait"]);
+
+// Shell syntax that makes a carried string a whole command line instead of an argv the
+// guard can split. `$` alone is not syntax: `$VAR` is a plain token for the wrapper.
+const SHELL_SYNTAX_PAYLOAD_PATTERN = /[;&|<>()`\n]/u;
+
+/**
+ * The shell string a carrier holds instead of an argv. `eval` runs its whole argument
+ * string; `flock -c/--command` runs the string it is given. Both need line analysis
+ * (the payload may be a chain), never a flat argv split.
+ */
+function resolveShellStringCarrierPayload(argv: string[]): string | null {
+  const executable = normalizeExecutableToken(argv[0] ?? "");
+  if (executable === "eval") {
+    const payload = argv.slice(1).join(" ").trim();
+    return payload.length > 0 ? payload : null;
   }
-  const payload = argv.slice(1).join(" ").trim();
-  if (!payload) {
-    return [];
+  if (executable !== "flock") {
+    return null;
   }
-  const split = splitShellArgs(payload);
-  if (split && split.length > 0) {
-    return [split];
+  for (let index = 1; index < argv.length; index += 1) {
+    const token = argv[index]?.trim() ?? "";
+    if (!token || token === "-") {
+      continue;
+    }
+    if (token === "--") {
+      return null;
+    }
+    if (token === "-c" || token === "--command") {
+      return argv[index + 1]?.trim() || null;
+    }
+    if (token.startsWith("--command=")) {
+      return token.slice("--command=".length).trim() || null;
+    }
+    if (token.startsWith("-c") && !token.startsWith("--") && token.length > 2) {
+      return token.slice(2).trim() || null;
+    }
+    if (token.startsWith("--")) {
+      const name = token.split("=", 1)[0] ?? token;
+      if (FLOCK_LONG_VALUE_OPTIONS.has(name) && !token.includes("=")) {
+        index += 1;
+      }
+      continue;
+    }
+    if (token.startsWith("-")) {
+      const cluster = token.slice(1);
+      for (let cursor = 0; cursor < cluster.length; cursor += 1) {
+        if (!FLOCK_SHORT_VALUE_OPTIONS.has(cluster[cursor] ?? "")) {
+          continue;
+        }
+        if (cursor === cluster.length - 1) {
+          index += 1;
+        }
+        break;
+      }
+      continue;
+    }
+    // First non-option token is the lock file (or the command); no `-c` form follows.
+    break;
   }
-  // Unbalanced quoting still names the payload's command tokens; keep the
-  // fail-closed direction instead of dropping the payload.
-  const fallback = payload.split(/\s+/u).filter((token) => token.length > 0);
-  return fallback.length > 0 ? [fallback] : [];
+  return null;
 }
 
+/**
+ * Payload argvs behind carriers and shell wrappers. This is the shape approval policy
+ * binds its opaque-interpreter fact to, so it keeps the wrapper-free semantics the
+ * policy has always seen. The guard-scoped wrappers (`nice`, `eval`, `flock -c`, ...)
+ * live in `buildGuardedPayloadCandidates` instead, so this set never drifts with them.
+ */
 export function buildCommandPayloadArgvCandidates(
   argv: string[],
   seenArgv = new Set<string>(),
-  depth = 0,
 ): string[][] {
   const key = commandArgvKey(argv);
   if (seenArgv.has(key)) {
     return argv.length > 0 ? [argv] : [];
   }
   seenArgv.add(key);
-  const nested = (inner: string[]): string[][] =>
-    depth >= MAX_WRAPPER_PAYLOAD_DEPTH
-      ? [inner]
-      : buildCommandPayloadArgvCandidates(inner, seenArgv, depth + 1);
   const assignmentStrippedArgv = stripLeadingEnvAssignments(argv);
   const carriedArgv = resolveCarrierCommandArgv(assignmentStrippedArgv);
   const executableArgv = carriedArgv ?? assignmentStrippedArgv;
-  const carriedCandidates = carriedArgv ? nested(carriedArgv) : [];
-  const wrapperPayloadArgv = resolveWrapperPayloadCommandArgv(executableArgv);
-  const wrapperPayloadCandidates = wrapperPayloadArgv ? nested(wrapperPayloadArgv) : [];
-  const evalCandidates = resolveEvalPayloadArgvs(executableArgv).flatMap(nested);
+  const carriedCandidates = carriedArgv
+    ? buildCommandPayloadArgvCandidates(carriedArgv, seenArgv)
+    : [];
   const shellWrapperPayload = extractShellWrapperInlineCommand(executableArgv);
   const shellWrapperCandidates = shellWrapperPayload
     ? (() => {
         const innerArgv = splitShellArgs(shellWrapperPayload);
-        return innerArgv ? nested(innerArgv) : [[shellWrapperPayload]];
+        return innerArgv
+          ? buildCommandPayloadArgvCandidates(innerArgv, seenArgv)
+          : [[shellWrapperPayload]];
       })()
     : [];
   const seenCandidates = new Set<string>();
   return [
     ...(executableArgv.length > 0 ? [executableArgv] : []),
     ...carriedCandidates,
-    ...wrapperPayloadCandidates,
-    ...evalCandidates,
     ...shellWrapperCandidates,
   ].filter((candidate) => {
     if (candidate.length === 0) {
@@ -262,6 +307,99 @@ export function buildCommandPayloadArgvCandidates(
     seenCandidates.add(candidateKey);
     return true;
   });
+}
+
+/** Guard-scoped payload walk: candidates plus the shell lines it must analyze recursively. */
+export type GuardedPayloadCandidates = {
+  candidates: string[][];
+  shellLines: string[];
+  incomplete: boolean;
+};
+
+/**
+ * The guard's own payload walk. Beyond the carrier/shell-wrapper set it sees through the
+ * transparent wrappers the guard-scoped grammar tables, and it treats an `eval`/`flock -c`
+ * shell string as a line (returned in `shellLines` for `explainShellCommand`) rather than
+ * flattening it with `splitShellArgs`. Reaching `MAX_WRAPPER_PAYLOAD_DEPTH` is reported as
+ * `incomplete`, never as a complete candidate set.
+ */
+export function buildGuardedPayloadCandidates(
+  argv: string[],
+  seenArgv = new Set<string>(),
+  depth = 0,
+  maxDepth = MAX_WRAPPER_PAYLOAD_DEPTH,
+): GuardedPayloadCandidates {
+  const key = commandArgvKey(argv);
+  if (seenArgv.has(key)) {
+    return { candidates: argv.length > 0 ? [argv] : [], shellLines: [], incomplete: false };
+  }
+  seenArgv.add(key);
+  const candidates: string[][] = [];
+  const shellLines: string[] = [];
+  const seenCandidates = new Set<string>();
+  let incomplete = false;
+  const addCandidate = (candidate: string[]): void => {
+    if (candidate.length === 0) {
+      return;
+    }
+    const candidateKey = commandArgvKey(candidate);
+    if (seenCandidates.has(candidateKey)) {
+      return;
+    }
+    seenCandidates.add(candidateKey);
+    candidates.push(candidate);
+  };
+  const merge = (nested: GuardedPayloadCandidates): void => {
+    for (const candidate of nested.candidates) {
+      addCandidate(candidate);
+    }
+    for (const line of nested.shellLines) {
+      shellLines.push(line);
+    }
+    incomplete = incomplete || nested.incomplete;
+  };
+  const descend = (inner: string[]): void => {
+    if (depth >= maxDepth) {
+      incomplete = true;
+      return;
+    }
+    merge(buildGuardedPayloadCandidates(inner, seenArgv, depth + 1, maxDepth));
+  };
+
+  const assignmentStrippedArgv = stripLeadingEnvAssignments(argv);
+  const carriedArgv = resolveCarrierCommandArgv(assignmentStrippedArgv);
+  const executableArgv = carriedArgv ?? assignmentStrippedArgv;
+  addCandidate(executableArgv);
+  if (carriedArgv) {
+    descend(carriedArgv);
+  }
+  const wrapperPayloadArgv = resolveWrapperPayloadCommandArgv(executableArgv);
+  if (wrapperPayloadArgv) {
+    descend(wrapperPayloadArgv);
+  }
+  const shellStringPayload = resolveShellStringCarrierPayload(executableArgv);
+  if (shellStringPayload !== null) {
+    if (SHELL_SYNTAX_PAYLOAD_PATTERN.test(shellStringPayload)) {
+      shellLines.push(shellStringPayload);
+    } else {
+      const innerArgv = splitShellArgs(shellStringPayload);
+      if (innerArgv && innerArgv.length > 0) {
+        descend(innerArgv);
+      } else {
+        incomplete = true;
+      }
+    }
+  }
+  const shellWrapperPayload = extractShellWrapperInlineCommand(executableArgv);
+  if (shellWrapperPayload) {
+    const innerArgv = splitShellArgs(shellWrapperPayload);
+    if (innerArgv) {
+      descend(innerArgv);
+    } else {
+      addCandidate([shellWrapperPayload]);
+    }
+  }
+  return { candidates, shellLines, incomplete };
 }
 
 function stripLeadingEnvAssignments(argv: string[]): string[] {

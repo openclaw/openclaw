@@ -3,13 +3,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import {
-  normalizeStringEntries,
-  uniqueStrings,
-} from "@openclaw/normalization-core/string-normalization";
+import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
-import { buildCommandPayloadArgvCandidates } from "./command-analysis/risks.js";
+import { buildGuardedPayloadCandidates } from "./command-analysis/risks.js";
 import {
   CommandExplanationWorkLimitError,
   explainShellCommand,
@@ -58,15 +55,17 @@ function isExecApprovalShellCommand(raw: string): boolean {
 }
 
 // A command whose syntax the explainer could not verify still names a guarded command in
-// its raw text. Fail closed on that name instead of answering "unknown".
+// its raw text. Fail closed on that name instead of answering "unknown". The work-limit
+// path keeps the broad keyword scan; the partial-parse path narrows it below.
+const RAW_APPROVE_INVOCATION_PATTERN =
+  /\/approve(?:@[^\s]+)?\s+[A-Za-z0-9][A-Za-z0-9._:-]*\s+(?:allow-once|allow-always|always|deny)\b/iu;
+const RAW_CHANNEL_LOGIN_PATTERN = /\bopenclaw\s+(?:channels|channel)\s+login\b/iu;
+
 const RAW_CONTROL_COMMAND_PATTERNS: ReadonlyArray<
   readonly [UnsafeExecControlShellCommandKind, RegExp]
 > = [
-  [
-    "approve",
-    /\/approve(?:@[^\s]+)?\s+[A-Za-z0-9][A-Za-z0-9._:-]*\s+(?:allow-once|allow-always|always|deny)\b/iu,
-  ],
-  ["channel-login", /\bopenclaw\s+(?:channels|channel)\s+login\b/iu],
+  ["approve", RAW_APPROVE_INVOCATION_PATTERN],
+  ["channel-login", RAW_CHANNEL_LOGIN_PATTERN],
   ["live-state-sqlite", /\bsqlite3(?:\.exe|\.cmd)?\b/iu],
 ];
 
@@ -291,12 +290,77 @@ function targetsLiveStateSqliteDatabase(
   });
 }
 
+const MAX_GUARD_SHELL_LINE_DEPTH = 32;
+const MAX_GUARD_PAYLOAD_DEPTH = 512;
+
+type GuardCandidateSink = {
+  candidates: string[][];
+  keys: Set<string>;
+  markIncomplete: () => void;
+};
+
+function pushGuardCandidate(sink: GuardCandidateSink, candidate: string[]): void {
+  if (candidate.length === 0) {
+    return;
+  }
+  const key = candidate.join("\u0000");
+  if (sink.keys.has(key)) {
+    return;
+  }
+  sink.keys.add(key);
+  sink.candidates.push(candidate);
+}
+
+// Payload walk for one argv: collect the candidates it can name, and analyze each shell
+// string it carries (an `eval`/`flock -c` payload) as a line of its own.
+async function collectGuardedCandidates(
+  argv: string[],
+  sink: GuardCandidateSink,
+  shellDepth: number,
+): Promise<void> {
+  const result = buildGuardedPayloadCandidates(argv, new Set<string>(), 0, MAX_GUARD_PAYLOAD_DEPTH);
+  for (const candidate of result.candidates) {
+    pushGuardCandidate(sink, candidate);
+  }
+  if (result.incomplete) {
+    sink.markIncomplete();
+  }
+  for (const line of result.shellLines) {
+    await collectGuardShellLine(line, sink, shellDepth + 1);
+  }
+}
+
+async function collectGuardShellLine(
+  line: string,
+  sink: GuardCandidateSink,
+  shellDepth: number,
+): Promise<void> {
+  if (shellDepth > MAX_GUARD_SHELL_LINE_DEPTH) {
+    sink.markIncomplete();
+    return;
+  }
+  let explanation: CommandExplanation | null;
+  try {
+    explanation = await explainShellCommand(line);
+  } catch {
+    explanation = null;
+  }
+  if (explanation?.ok) {
+    for (const step of [...explanation.topLevelCommands, ...explanation.nestedCommands]) {
+      await collectGuardedCandidates(step.argv, sink, shellDepth);
+    }
+    return;
+  }
+  // A payload that will not parse still decides nothing on its own; the raw rule does.
+  sink.markIncomplete();
+}
+
 export async function detectUnsafeExecControlShellCommand(
   command: string,
   context: ExecControlShellCommandContext = {},
 ): Promise<UnsafeExecControlShellCommandKind | null> {
   const rawCommand = command.trim();
-  let explanation: CommandExplanation | null = null;
+  let explanation: CommandExplanation | null;
   let analysisIncomplete = false;
   try {
     explanation = await explainShellCommand(rawCommand);
@@ -305,28 +369,26 @@ export async function detectUnsafeExecControlShellCommand(
       // The work limit is an analysis failure; a raw control keyword still decides the verdict.
       return detectUnanalyzedExecControlShellCommand(rawCommand) ?? "incomplete-analysis";
     }
-    // Fall back to line-local shell splitting below.
+    explanation = null;
     analysisIncomplete = true;
   }
   if (!explanation?.ok) {
     // Partial or failed syntax analysis cannot prove the command is safe.
     analysisIncomplete = true;
   }
-  const argvCandidates = (() => {
-    if (explanation?.ok) {
-      const commands = [...explanation.topLevelCommands, ...explanation.nestedCommands];
-      return commands.flatMap((step) => buildCommandPayloadArgvCandidates(step.argv));
+  const sink: GuardCandidateSink = {
+    candidates: [],
+    keys: new Set<string>(),
+    markIncomplete: () => {
+      analysisIncomplete = true;
+    },
+  };
+  if (explanation?.ok) {
+    for (const step of [...explanation.topLevelCommands, ...explanation.nestedCommands]) {
+      await collectGuardedCandidates(step.argv, sink, 0);
     }
-    return normalizeStringEntries(rawCommand.split(/\r?\n/)).flatMap((line) => {
-      const argv = splitShellArgs(line);
-      if (!argv) {
-        analysisIncomplete = true;
-        return [[line]];
-      }
-      return buildCommandPayloadArgvCandidates(argv);
-    });
-  })();
-  const controlCandidates = uniqueStrings(argvCandidates.map((argv) => argv.join(" ")));
+  }
+  const controlCandidates = uniqueStrings(sink.candidates.map((argv) => argv.join(" ")));
   for (const candidate of controlCandidates) {
     if (isExecApprovalShellCommand(candidate)) {
       return "approve";
@@ -335,12 +397,15 @@ export async function detectUnsafeExecControlShellCommand(
       return "channel-login";
     }
   }
-  for (const candidateArgv of argvCandidates) {
+  for (const candidateArgv of sink.candidates) {
     if (targetsLiveStateSqliteDatabase(candidateArgv, context)) {
       return "live-state-sqlite";
     }
   }
-  return analysisIncomplete ? detectUnanalyzedExecControlShellCommand(rawCommand) : null;
+  if (analysisIncomplete) {
+    return detectUnanalyzedExecControlShellCommand(rawCommand);
+  }
+  return null;
 }
 
 function rejectIncompleteCommandAnalysis(

@@ -1,6 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   buildCommandPayloadArgvCandidates,
+  buildGuardedPayloadCandidates,
   detectCarriedShellBuiltinArgv,
   detectCommandCarrierArgv,
   detectInlineEvalArgv,
@@ -21,6 +22,21 @@ function expectNoInlineEval(argv: string[]) {
 
 function expectPayloads(argv: string[], expected: string[][]) {
   expect(buildCommandPayloadArgvCandidates(argv)).toEqual(expected);
+}
+
+function expectGuardCandidates(argv: string[], expectedPayloadArgv: string[]): void {
+  expect(buildGuardedPayloadCandidates(argv).candidates).toContainEqual(expectedPayloadArgv);
+}
+
+function expectGuarded(
+  argv: string[],
+  expectedCandidates: string[][],
+  options: { shellLines?: string[] } = {},
+): void {
+  const result = buildGuardedPayloadCandidates(argv);
+  expect(result.candidates).toEqual(expectedCandidates);
+  expect(result.shellLines).toEqual(options.shellLines ?? []);
+  expect(result.incomplete).toBe(false);
 }
 
 function expectShellCarrier(argv: string[], expected: string | null) {
@@ -141,76 +157,72 @@ describe("command-analysis risks", () => {
     );
   });
 
-  it("unwraps transparent wrapper payloads and eval strings into candidates", () => {
+  it("keeps the approval-policy builder free of guard-scoped wrappers", () => {
+    // detectOpaqueInterpreterProgram binds to this function; transparent wrappers stay
+    // out of it so approval policy keeps the verdict it had before the guard work.
+    expectPayloads(["time", "sqlite3", "db"], [["time", "sqlite3", "db"]]);
+    expectPayloads(["nice", "-n", "10", "sqlite3", "db"], [["nice", "-n", "10", "sqlite3", "db"]]);
+    expectPayloads(["eval", "echo hi"], [["eval", "echo hi"]]);
+    expectPayloads(
+      ["env", "FOO=1", "time", "sqlite3", "db"],
+      [["time", "sqlite3", "db"]],
+    );
+  });
+
+  it("unwraps transparent wrapper payloads and eval strings into guard candidates", () => {
     const sqlite = ["sqlite3", "db"];
-    expectPayloads(["time", "sqlite3", "db"], [["time", "sqlite3", "db"], sqlite]);
-    expectPayloads(["time", "-p", "sqlite3", "db"], [["time", "-p", "sqlite3", "db"], sqlite]);
-    expectPayloads(
-      ["nice", "-n", "10", "sqlite3", "db"],
-      [["nice", "-n", "10", "sqlite3", "db"], sqlite],
+    expectGuardCandidates(["time", "sqlite3", "db"], sqlite);
+    expectGuardCandidates(["time", "-p", "sqlite3", "db"], sqlite);
+    expectGuardCandidates(["nice", "-n", "10", "sqlite3", "db"], sqlite);
+    expectGuardCandidates(["ionice", "-c2", "-n7", "sqlite3", "db"], sqlite);
+    expectGuardCandidates(["timeout", "5s", "sqlite3", "db"], sqlite);
+    expectGuardCandidates(["nohup", "sqlite3", "db"], sqlite);
+    expectGuardCandidates(["stdbuf", "-oL", "sqlite3", "db"], sqlite);
+    expectGuardCandidates(["stdbuf", "-o", "L", "sqlite3", "db"], sqlite);
+    expectGuardCandidates(["setsid", "-f", "sqlite3", "db"], sqlite);
+    expectGuardCandidates(["flock", "-x", "/tmp/l", "sqlite3", "db"], sqlite);
+    expectGuardCandidates(["xargs", "-I{}", "sqlite3", "db"], sqlite);
+    expectGuardCandidates(["heavy-run", "sqlite3", "db"], sqlite);
+    expectGuardCandidates(["time", "nice", "-n", "5", "sqlite3", "db"], sqlite);
+    expectGuardCandidates(["env", "FOO=1", "time", "sqlite3", "db"], sqlite);
+    // A wrapper that hides no guarded command adds only its payload.
+    expectGuardCandidates(["time", "echo", "hi"], ["echo", "hi"]);
+    expectGuardCandidates(["nice", "-n", "5", "cat", "file"], ["cat", "file"]);
+    // The plain `ionice -p` form targets a process, never a command.
+    expectGuarded(["ionice", "-p", "1234"], [["ionice", "-p", "1234"]]);
+  });
+
+  it("routes eval and flock -c shell strings to line analysis instead of flattening", () => {
+    // `eval '<sqlite3 …>'`: no shell syntax, so the payload splits back into argv.
+    expectGuardCandidates(["eval", "sqlite3 db .tables"], ["sqlite3", "db", ".tables"]);
+    // `eval '<chain>'`: a chain must be analyzed as a line, never flattened into one argv.
+    expectGuarded(
+      ["eval", "echo hi; sqlite3 db .tables"],
+      [["eval", "echo hi; sqlite3 db .tables"]],
+      { shellLines: ["echo hi; sqlite3 db .tables"] },
     );
-    expectPayloads(
-      ["ionice", "-c2", "-n7", "sqlite3", "db"],
-      [["ionice", "-c2", "-n7", "sqlite3", "db"], sqlite],
+    // `eval 'echo hi'` stays a plain payload.
+    expectGuardCandidates(["eval", "echo hi"], ["echo", "hi"]);
+    // The `flock -c` / `--command` string form carries a command, not a lock-file argv.
+    expectGuardCandidates(
+      ["flock", "-c", "sqlite3 db .tables", "/tmp/l.lock"],
+      ["sqlite3", "db", ".tables"],
     );
-    expectPayloads(
-      ["timeout", "5s", "sqlite3", "db"],
-      [["timeout", "5s", "sqlite3", "db"], sqlite],
+    expectGuardCandidates(
+      ["flock", "--command", "sqlite3 db .tables", "/tmp/l.lock"],
+      ["sqlite3", "db", ".tables"],
     );
-    expectPayloads(["nohup", "sqlite3", "db"], [["nohup", "sqlite3", "db"], sqlite]);
-    expectPayloads(
-      ["stdbuf", "-oL", "sqlite3", "db"],
-      [["stdbuf", "-oL", "sqlite3", "db"], sqlite],
+    expectGuardCandidates(
+      ["flock", "-csqlite3 db .tables", "/tmp/l.lock"],
+      ["sqlite3", "db", ".tables"],
     );
-    expectPayloads(
-      ["stdbuf", "-o", "L", "sqlite3", "db"],
-      [["stdbuf", "-o", "L", "sqlite3", "db"], sqlite],
-    );
-    expectPayloads(["setsid", "-f", "sqlite3", "db"], [["setsid", "-f", "sqlite3", "db"], sqlite]);
-    expectPayloads(
-      ["flock", "-x", "/tmp/l", "sqlite3", "db"],
-      [["flock", "-x", "/tmp/l", "sqlite3", "db"], sqlite],
-    );
-    expectPayloads(
-      ["xargs", "-I{}", "sqlite3", "db"],
-      [["xargs", "-I{}", "sqlite3", "db"], sqlite],
-    );
-    expectPayloads(["heavy-run", "sqlite3", "db"], [["heavy-run", "sqlite3", "db"], sqlite]);
-    expectPayloads(
-      ["eval", "sqlite3 db .tables"],
-      [
-        ["eval", "sqlite3 db .tables"],
-        ["sqlite3", "db", ".tables"],
-      ],
-    );
-    expectPayloads(
-      ["time", "nice", "-n", "5", "sqlite3", "db"],
-      [["time", "nice", "-n", "5", "sqlite3", "db"], ["nice", "-n", "5", "sqlite3", "db"], sqlite],
-    );
-    expectPayloads(["env", "FOO=1", "time", "sqlite3", "db"], [["time", "sqlite3", "db"], sqlite]);
-    // Negation control: a wrapper that hides no guarded command adds only its payload.
-    expectPayloads(
-      ["time", "echo", "hi"],
-      [
-        ["time", "echo", "hi"],
-        ["echo", "hi"],
-      ],
-    );
-    expectPayloads(
-      ["eval", "echo hi"],
-      [
-        ["eval", "echo hi"],
-        ["echo", "hi"],
-      ],
-    );
-    expectPayloads(["ionice", "-p", "1234"], [["ionice", "-p", "1234"]]);
-    expectPayloads(
-      ["nice", "-n", "5", "cat", "file"],
-      [
-        ["nice", "-n", "5", "cat", "file"],
-        ["cat", "file"],
-      ],
-    );
+  });
+
+  it("reports the guard walk as incomplete once the wrapper depth limit is reached", () => {
+    const deep = [...Array<string>(40).fill("nice"), "sqlite3", "db", ".tables"];
+    const shallow = [...Array<string>(4).fill("nice"), "sqlite3", "db", ".tables"];
+    expect(buildGuardedPayloadCandidates(deep).incomplete).toBe(true);
+    expect(buildGuardedPayloadCandidates(shallow).incomplete).toBe(false);
   });
 
   it("checks both effective and original argv for segment inline eval", () => {
@@ -253,6 +265,27 @@ describe("opaque interpreter programs", () => {
 
   it("returns a fact with no refusal member", () => {
     expectTypeOf(detectOpaqueInterpreterProgram).returns.toEqualTypeOf<{ opaque: boolean }>();
+  });
+
+  it("leaves the approval-policy verdict unchanged behind transparent wrappers", () => {
+    // Round-2 regression: unwrapping transparent wrappers is a guard-scoped concern, so
+    // these keep the pre-fix verdict (visible, i.e. not opaque) even though a wrapper
+    // carries the interpreter program.
+    const wrappedOpaque = (command: string, raws: readonly string[]) =>
+      detectOpaqueInterpreterProgram(
+        command,
+        raws.map((raw) => segment(raw)),
+      ).opaque;
+    expect(
+      wrappedOpaque("echo hi; nice node ./node-sqlite-capabilities.mjs", [
+        "echo hi",
+        "nice node ./node-sqlite-capabilities.mjs",
+      ]),
+    ).toBe(false);
+    expect(wrappedOpaque("echo hi; time python3 x.py", ["echo hi", "time python3 x.py"])).toBe(
+      false,
+    );
+    expect(wrappedOpaque("nice node ./x.mjs", ["nice node ./x.mjs"])).toBe(false);
   });
 
   it.each([
