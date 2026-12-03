@@ -8,6 +8,7 @@ import { toolRepeatDiagnostics } from "../../../logging/diagnostic-tool-loop.js"
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
 import {
+  isProgressCardRefreshInputProvenance,
   normalizeInputProvenance,
   shouldPreserveUserFacingSessionStateForInputProvenance,
 } from "../../../sessions/input-provenance.js";
@@ -211,6 +212,9 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
   };
   installMessageToolTerminalHook({
     agent: activeSession.agent,
+    progressCardRefreshOperation: isProgressCardRefreshInputProvenance(attempt.inputProvenance)
+      ? attempt.replyOperation
+      : undefined,
     sourceReplyDeliveryMode: attempt.sourceReplyDeliveryMode,
     messageToolFinalByDefault: attempt.messageToolFinalByDefault,
     onDeliveredSourceReply: markSourceReplyDelivered,
@@ -595,7 +599,9 @@ export async function prepareEmbeddedAttemptSessionManager(
     runId: attempt.runId,
     sessionKey: attempt.sessionKey,
     config: attempt.config,
-    contextWindowTokens: attempt.contextTokenBudget,
+    // Same window as the context guard, so a bounded result is its fixed point.
+    contextWindowTokens:
+      attempt.contextTokenBudget ?? attempt.model.contextWindow ?? attempt.model.maxTokens,
     inputProvenance: attempt.inputProvenance,
     privateCompletion: attempt.privateCompletion,
     preparedUserTurnMessage,

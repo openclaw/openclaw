@@ -8,11 +8,9 @@ user-invocable: true
 
 ## While the person waits
 
-[PR #202077](https://github.com/openclaw/openclaw/pull/202077) records the silent creation run that prompted the separate progress messages and single proposal write.
-
 Stay with this agent in this conversation. A request to create a Template means prepare a private copy for review, not publish it.
 
-The person may ask to share this agent, or describe a new Template to make: a role, the plugins it uses, the automations it runs. Both are drafted here in the same way, with the same inventory command, progress messages, single proposal write and review card. A described Template takes its content from the description instead of from this agent, and step 3 says how. Don't build its package by hand or in another repository. [PR #202773](https://github.com/openclaw/openclaw/pull/202773) records the described request that this skill turned away when it only covered sharing the current agent.
+The person may ask to share this agent, or describe a new Template to make: a role, the plugins it uses, the automations it runs. Both are drafted here in the same way, with the same inventory command, progress messages, single proposal write and review card. A described Template takes its content from the description instead of from this agent, and step 3 says how. Don't build its package by hand or in another repository.
 
 1. **Start in chat.** Say “I'm drafting the Template now. I'll check what goes with it.” Then run one inventory command using this skill's absolute directory:
 
@@ -20,7 +18,7 @@ The person may ask to share this agent, or describe a new Template to make: a ro
 
    Add `--draft <id>` only for the request-specific `workContext.detail.draftId` supplied by the Control UI. Otherwise the command starts a fresh draft. Keep its `draftId` and `draftPath`; never look for the latest draft or reuse another request's. It checks instructions, the avatar, skills, plugins and automations together. Don't run separate lookups for the sake of narration. If a lookup warned, say what you couldn't check rather than treating it as empty. If the command result is uncertain, inspect it before retrying.
 
-   Once the inventory supplies the request-specific `draftId`, call `screen(action="template_review", draftId="<this request's draftId>")` in this conversation. The card can offer browser sign-in while you draft. Do not wait for approval, request a token, or ask for another message. If the card cannot open, keep drafting privately. See the [signed-out review incident and proof](https://github.com/openclaw/openclaw/pull/202013#issuecomment-7019878271).
+   Once the inventory supplies the request-specific `draftId`, call `screen(action="template_review", draftId="<this request's draftId>")` in this conversation. The card can offer browser sign-in while you draft. Do not wait for approval, request a token, or ask for another message. If the card cannot open, keep drafting privately.
 
 2. **Send two short updates, at the decisions they describe.** Use `message(action="send", final=false)` in this chat, with no target. Send each as its own call in its own turn, before the file write. Don't send them as one paragraph, batch them with the write, or wait until the card opens. If messaging is unavailable, use ordinary progress text at the same steps.
    - As you choose skills and plugins, say what you're adding: “I'm adding Calendar Briefs and the Google Calendar plugin for the morning brief.”

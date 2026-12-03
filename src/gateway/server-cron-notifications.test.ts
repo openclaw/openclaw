@@ -17,6 +17,7 @@ import {
   tryBeginGatewaySuspendAdmission,
 } from "../process/gateway-work-admission.js";
 import { setActiveDegradedSecretOwners } from "../secrets/runtime-degraded-state.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 
 const mocks = vi.hoisted(() => ({
   fetchWithSsrFGuard:
@@ -321,6 +322,16 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
     expect(mocks.sendCronAnnouncePayloadStrict).not.toHaveBeenCalled();
     expect(mocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
     expect(getActiveGatewayRootWorkCount()).toBe(0);
+  });
+
+  it("sends a failure alert that starts after its run's async scope closed", async () => {
+    // The owner-repair fallback starts once the failed run's scope is closing.
+    mocks.sendCronAnnouncePayloadStrict.mockResolvedValue(sentFailureAlert());
+    const runScope = new AsyncWorkScope();
+    runScope.beginClose();
+    await runScope.run(() => sendGatewayCronFailureAlert({ job: announceJob() }));
+    expect(mocks.sendCronAnnouncePayloadStrict).toHaveBeenCalledOnce();
+    expectSettlement();
   });
 
   it("settles already-admitted cron notifications while draining rejects unrelated work", async () => {

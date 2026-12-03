@@ -858,7 +858,7 @@ struct ChatViewModelSessionActionTests {
     }
 
     @Test func `same-agent creation from a non-main session omits the parent through a route lease`() async throws {
-        // #189432: the selected conversation must not become the persisted parent of
+        // The selected conversation must not become the persisted parent of
         // an ordinary new chat; nested lineage hid the new session in the PWA sidebar.
         let transport = SessionActionTransport()
         let viewModel = OpenClawChatViewModel(
@@ -876,7 +876,7 @@ struct ChatViewModelSessionActionTests {
     }
 
     @Test func `plain new chat from a non-main session omits the parent on the direct transport path`() async throws {
-        // #189432: covers the lease-less call path (new-chat button, /new command).
+        // Cover the lease-less call path (new-chat button, /new command).
         let transport = SessionActionTransport(directCreateSupported: true)
         let viewModel = OpenClawChatViewModel(
             sessionKey: "agent:main:pinned-dashboard-thread",
@@ -920,6 +920,34 @@ struct ChatViewModelSessionActionTests {
         #expect(viewModel.attachments.first?.mimeType == "image/png")
         #expect(await transport.rewoundMessages().map { [$0.sessionKey, $0.entryID] } == [["main", "message-42"]])
         #expect(await transport.historySessionKeys() == ["main"])
+    }
+
+    @Test(arguments: [nil, "Keep my draft", "Check the planting dates."] as [String?])
+    func `rewind restores the whole prompt unless the text was edited while waiting`(retyped: String?) async {
+        let gate = SessionActionCompletionGate()
+        let transport = SessionActionTransport(
+            rewindGate: gate,
+            rewindEditorText: "Plan the garden beds.",
+            branches: self.branches())
+        let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        viewModel.input = "Check the planting dates."
+
+        let rewind = Task { await viewModel.rewindToMessage(self.userMessage(entryID: "message-42")) }
+        await gate.waitUntilStarted()
+        let image = OpenClawPendingAttachment(
+            url: nil, data: Data("new image".utf8), fileName: "new.png", mimeType: "image/png", preview: nil)
+        viewModel.attachments = [image]
+        if let retyped {
+            viewModel.input = ""
+            viewModel.input = retyped
+        }
+        gate.release()
+        await rewind.value
+
+        #expect(viewModel.input == (retyped ?? "Plan the garden beds."))
+        #expect(viewModel.attachments.map(\.id) == (retyped == nil ? [] : [image.id]))
+        #expect(await transport.historySessionKeys() == ["main"])
+        #expect(await transport.branchListSessionKeys() == ["main"])
     }
 
     @Test func `rewind does not dispatch while busy`() async {

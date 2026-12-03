@@ -192,6 +192,7 @@ export async function createRealPublicationWorkspace(params: {
   mocks: ReturnType<typeof githubPublicationTestMocks>;
   commandResult: typeof publicationCommandResult;
   interruptAt?: "push" | "observe" | "index" | "create";
+  initialChanges?: boolean;
 }) {
   const { root, branch, sessionKey, realWorktree, mocks, commandResult, interruptAt } = params;
   const json = (value: unknown) => commandResult(JSON.stringify(value));
@@ -244,9 +245,11 @@ export async function createRealPublicationWorkspace(params: {
   await git("commit", "-m", "base");
   const baseHead = await git("rev-parse", "HEAD");
   await git("checkout", "-b", branch);
-  await fs.writeFile(path.join(cwd, "artifact.txt"), "staged\n");
-  await git("add", "artifact.txt");
-  await fs.writeFile(path.join(cwd, "artifact.txt"), "accepted\n");
+  if (params.initialChanges !== false) {
+    await fs.writeFile(path.join(cwd, "artifact.txt"), "staged\n");
+    await git("add", "artifact.txt");
+    await fs.writeFile(path.join(cwd, "artifact.txt"), "accepted\n");
+  }
   const worktree = { ...mocks.findWorktree("session", sessionKey), path: cwd, repoRoot: cwd };
   mocks.findWorktree.mockReturnValue(worktree);
   mocks.findWorktreeById.mockReturnValue(worktree);
@@ -365,5 +368,5 @@ export async function createRealPublicationWorkspace(params: {
     interrupt("index", "synthetic ref update response lost", argv.includes("update-ref"));
     return result;
   });
-  return { cwd, git, effects };
+  return { cwd, git, local, effects };
 }

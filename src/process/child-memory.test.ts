@@ -318,6 +318,54 @@ it("deduplicates overlapping roots and shares procfs reads without scanning unre
   expect(other.onLimit).not.toHaveBeenCalled();
 });
 
+it("max-merges RAM and swap separately while overlapping roots settle independently", async () => {
+  const MiB = 1024 ** 2;
+  memoryOwner.current!.budget = { memoryBytes: 128 * MiB, swapBytes: 64 * MiB };
+  const blocked = createDeferred<string>();
+  const rollup = (memory: number, swap: number) =>
+    `rollup\nPss:\t${memory * 1024} kB\nSwapPss:\t${swap * 1024} kB\n`;
+  let secondSample = false;
+  procfs.readFile.mockImplementation(async (file) => {
+    if (file === "/proc/100/smaps_rollup") {
+      return secondSample ? blocked.promise : rollup(30, 4);
+    }
+    if (file === "/proc/200/smaps_rollup") {
+      return secondSample ? rollup(20, 40) : rollup(50, 10);
+    }
+    return "200";
+  });
+  procfs.readdir.mockImplementation(async (dir) => (dir === "/proc/100/task" ? ["100"] : []));
+  const parent = watch(100);
+  const child = watch(200);
+  await vi.advanceTimersByTimeAsync(1000);
+
+  secondSample = true;
+  const durableLimit = vi.fn();
+  const durableUsage = createDeferred<{ memoryBytes: number; swapBytes: number }>();
+  stops.push(
+    watchHostExecMemory({
+      readUsage: () => durableUsage.promise,
+      onLimit: durableLimit,
+      onDiagnostic: vi.fn(),
+    }),
+  );
+  await vi.advanceTimersByTimeAsync(1000);
+  durableUsage.resolve({ memoryBytes: 52 * MiB, swapBytes: MiB });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(parent.onLimit).toHaveBeenCalledOnce();
+  expect(parent.onDiagnostic).toHaveBeenCalledWith(
+    expect.stringContaining("RAM 132/128 MiB; swap 45/64 MiB"),
+  );
+  expect(child.onLimit).not.toHaveBeenCalled();
+  expect(durableLimit).not.toHaveBeenCalled();
+  parent.stop();
+  blocked.resolve(rollup(30, 4));
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(parent.onLimit).toHaveBeenCalledOnce();
+  expect(child.onLimit).not.toHaveBeenCalled();
+  expect(durableLimit).not.toHaveBeenCalled();
+});
+
 it("accounts disjoint durable cgroup usage alongside ordinary trees, including swapped descendants without a MainPID", async () => {
   const directory = "/sys/fs/cgroup/unit";
   const files = {

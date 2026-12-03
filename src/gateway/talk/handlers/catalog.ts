@@ -34,7 +34,11 @@ import { getActiveSecretsRuntimeSnapshotRevisionState } from "../../../secrets/r
 import { runInDetachedAsyncContext } from "../../../shared/detached-async-context.js";
 import { operatorScopeSatisfied } from "../../../shared/operator-scope-compat.js";
 import { resolveTalkSessionAgentId } from "../../../talk/agent-target.js";
-import type { InternalRealtimeVoiceProviderCapabilities } from "../../../talk/provider-internal.js";
+import {
+  readInternalRealtimeVoiceProviderApi,
+  resolveRealtimeVoiceProviderBrain,
+  type InternalRealtimeVoiceProviderCapabilities,
+} from "../../../talk/provider-internal.js";
 import {
   canonicalizeRealtimeVoiceProviderId,
   listRealtimeVoiceProviders,
@@ -393,14 +397,23 @@ async function buildTalkCatalog(
                   surface: realtimeSurface,
                 }).catch(onReadinessError))),
             modes: ["realtime"],
-            brains:
-              capabilities?.supportsToolCalls === false && capabilities.handlesAgentConsult !== true
-                ? ["none"]
-                : ["agent-consult"],
+            brains: [resolveRealtimeVoiceProviderBrain(capabilities)],
             supportsBrowserSession: Boolean(
               capabilities?.supportsBrowserSession ?? provider.createBrowserSession,
             ),
           };
+          if (entry.configured && realtimeSurface === "browser-session") {
+            const authRoute = await readInternalRealtimeVoiceProviderApi(provider)
+              ?.resolveBrowserSessionAuthRoute?.({
+                cfg: config,
+                providerConfig,
+                agentId: realtimeAgentId,
+              })
+              .catch(() => undefined);
+            if (authRoute) {
+              entry.authRoute = authRoute;
+            }
+          }
           const defaultModel =
             normalizeOptionalString(defaultProviderConfig.model) ?? provider.defaultModel;
           if (defaultModel) {

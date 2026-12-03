@@ -37,6 +37,8 @@ export {
   createGatewayToolPolicyAssertion,
 } from "../agents/gateway-tool-policy.js";
 export { runAgentHarnessToolInvocation } from "../agents/harness/tool-invocation.js";
+/** The one fresh tool-result bound for routes that execute tools outside the invocation owner. */
+export { boundToolResult as boundAgentHarnessToolResult } from "../agents/embedded-agent-runner/tool-result-bound.js";
 export { runWithToolExecutionValidation } from "../agents/agent-tools.execution-validation.js";
 export {
   createAgentHarnessToolExecutionRegistry,
@@ -46,7 +48,15 @@ export {
 export {
   acknowledgeInternalToolResult,
   copyInternalToolResultState,
+  getInternalToolResultContentSource,
 } from "../../packages/agent-core/src/internal-hooks.js";
+
+export {
+  isActiveTurnTainted,
+  messageTaintsTurn,
+  withAssistantTurnTaint,
+  withToolResultContentSource,
+} from "../../packages/agent-core/src/turn-taint.js";
 
 type OpenClawCodingToolsOptions = NonNullable<
   Parameters<typeof import("./agent-harness.js").createOpenClawCodingToolsAsync>[0]
@@ -109,7 +119,11 @@ function projectToolSurfaceRuntime(
     OpenClawCodingToolsOptions,
     "toolSearchCatalogExecutor" | "toolSearchCatalogRef"
   > = runtime;
+  const preparedToolSearch: Pick<OpenClawCodingToolsOptions, "toolSearchConfig"> = {
+    toolSearchConfig: runtime.plan.toolSearchConfig,
+  };
   return {
+    ...preparedToolSearch,
     codeModeControlsEnabled: runtime.codeModeControlsEnabled,
     config: runtime.config,
     includeToolSearchControls: runtime.includeToolSearchControls,

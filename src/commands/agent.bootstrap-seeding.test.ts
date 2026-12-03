@@ -4,6 +4,7 @@ import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "./agent-command.test-mocks.js";
 import { prepareAgentCommandExecution } from "../agents/command/prepare.js";
+import { readWorkspaceStateSnapshot } from "../agents/workspace-state-store.js";
 import { ensureAgentWorkspace } from "../agents/workspace.js";
 import type * as WorkspaceModule from "../agents/workspace.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
@@ -68,4 +69,80 @@ describe("agent command bootstrap seeding", () => {
       });
     },
   );
+
+  function prepareTurn(home: string, workspace: string, sessionId: string, oneShotCliRun: boolean) {
+    configIoMocks.loadConfig.mockReturnValue({
+      agents: {
+        defaults: {
+          model: { primary: "anthropic/claude-opus-4-6" },
+          models: { "anthropic/claude-opus-4-6": {} },
+          workspace,
+        },
+      },
+      session: { store: path.join(home, "sessions.json"), mainKey: "main" },
+    } satisfies OpenClawConfig);
+    return prepareAgentCommandExecution(
+      { message: "hi", agentId: "main", sessionId, oneShotCliRun },
+      runtime,
+    );
+  }
+
+  function writeFiles(dir: string, files: Record<string, string>) {
+    for (const [name, content] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+      fs.writeFileSync(path.join(dir, name), content);
+    }
+  }
+
+  it.for<{ name: string; files: Record<string, string>; bootstrap: boolean }>([
+    { name: "project files", files: { "README.md": "# task\n" }, bootstrap: true },
+    {
+      name: "a project AGENTS.md",
+      files: { "README.md": "# task\n", "AGENTS.md": "Project rules.\n" },
+      bootstrap: true,
+    },
+    {
+      // A Git repository counts as an existing project, so the ritual is not seeded.
+      name: "a git project",
+      files: { "README.md": "# task\n", ".git/HEAD": "ref: refs/heads/main\n" },
+      bootstrap: false,
+    },
+  ])(
+    "seeds the first persistent turn after a one-shot turn like a direct first turn: $name",
+    async ({ files, bootstrap }) => {
+      await withTempHome(async (home) => {
+        const direct = path.join(home, "direct");
+        const afterOneShot = path.join(home, "after-one-shot");
+        writeFiles(direct, files);
+        writeFiles(afterOneShot, files);
+
+        await prepareTurn(home, direct, "direct", false);
+        await prepareTurn(home, afterOneShot, "one-shot", true);
+        await prepareTurn(home, afterOneShot, "persistent", false);
+
+        expect(fs.readdirSync(afterOneShot).toSorted()).toEqual(fs.readdirSync(direct).toSorted());
+        expect(fs.existsSync(path.join(afterOneShot, "BOOTSTRAP.md"))).toBe(bootstrap);
+        expect(await actualWorkspace.isWorkspaceBootstrapPending(afterOneShot)).toBe(bootstrap);
+        expect(await actualWorkspace.isWorkspaceBootstrapPending(direct)).toBe(bootstrap);
+      });
+    },
+  );
+
+  it("keeps an initialized workspace's setup state through a later one-shot turn", async () => {
+    await withTempHome(async (home) => {
+      const workspace = path.join(home, "project");
+      writeFiles(workspace, { "README.md": "# task\n" });
+      await prepareTurn(home, workspace, "first", false);
+      const seeded = await readWorkspaceStateSnapshot(workspace);
+      expect(seeded.attestation?.generatedHashes.size).toBeGreaterThan(0);
+
+      await prepareTurn(home, workspace, "one-shot", true);
+      await prepareTurn(home, workspace, "persistent", false);
+
+      const current = await readWorkspaceStateSnapshot(workspace);
+      expect(current.setup).toEqual(seeded.setup);
+      expect(current.attestation?.generatedHashes).toEqual(seeded.attestation?.generatedHashes);
+      expect(await actualWorkspace.isWorkspaceBootstrapPending(workspace)).toBe(true);
+    });
+  });
 });

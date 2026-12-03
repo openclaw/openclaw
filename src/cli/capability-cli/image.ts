@@ -187,6 +187,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
             model: result.model,
             attempts: result.attempts,
             outputs,
+            normalization: result.normalization,
             ignoredOverrides: result.ignoredOverrides,
           } satisfies CapabilityEnvelope;
         }),

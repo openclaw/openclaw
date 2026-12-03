@@ -1,5 +1,8 @@
 import type { Virtualizer, VirtualItem } from "@tanstack/virtual-core";
-import { maxTranscriptScrollOffset } from "./chat-transcript-geometry.ts";
+import {
+  maxTranscriptScrollOffset,
+  transcriptRowLayoutHeight,
+} from "./chat-transcript-geometry.ts";
 import type { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import type { ChatTranscriptRenderer } from "./chat-transcript-layout-solid.tsx";
 import type { TranscriptOffsetState } from "./chat-transcript-offset-observer.ts";
@@ -63,6 +66,10 @@ function isAboveReader(top: number, height: number, first: boolean, readerTop: n
   return top + height <= readerTop + 0.5 || (first && top < readerTop);
 }
 
+function inFlow(row: HTMLElement | undefined): row is HTMLElement {
+  return row?.isConnected === true && row.dataset.preparedRow !== "true";
+}
+
 /**
  * Keeps the rows a reader sees still when rows above them change size.
  *
@@ -89,17 +96,13 @@ export class TranscriptReaderAnchor {
   readonly handleFocusOut = (event: FocusEvent): void => {
     this.focusedRowKey = focusedTranscriptRowKey(this.host.scrollElement, event.relatedTarget);
   };
-  // Last laid-out row heights. A new row starts from its virtual size: the flow placed the rows
-  // below it as though it had that size.
-  private readonly heights = new WeakMap<Element, number>();
   // Rows laid out in the flow at the last resize delivery: the content the reader has seen. A
   // prepared row is measured outside the flow, so joining it reveals new content too.
   private readonly laidOut = new WeakSet<Element>();
   // Corrections applied to native geometry before virtual-core measured the row.
-  private readonly unlanded = new Map<string, number>();
-  // Unlanded corrections made inside the reader's row. Its growth below the reader moves no
-  // reader, so landing it owes no further scroll.
-  private readonly unlandedWithin = new Set<string>();
+  // A correction inside the reader's row moves only the content above it, so landing the
+  // row's full height owes no further scroll.
+  private readonly unlanded = new Map<string, { shift: number; within: boolean }>();
   private columnShift = 0;
   private landedShift = 0;
   private owedScroll = 0;
@@ -133,9 +136,13 @@ export class TranscriptReaderAnchor {
           return false;
         }
       }
-      const height = row && this.heights.get(row);
+      const height = row && this.host.layout.rowHeights.get(row);
       return (
-        row?.isConnected === true && height !== undefined && Math.abs(height - item.size) < 0.5
+        row?.isConnected === true &&
+        height !== undefined &&
+        Math.abs(height - item.size) < 0.5 &&
+        // A commit can resize a row before either measurement observer has fired.
+        (indexes !== undefined || Math.abs(transcriptRowLayoutHeight(row) - height) < 0.5)
       );
     });
   };
@@ -219,6 +226,7 @@ export class TranscriptReaderAnchor {
             );
           })?.index
         : undefined;
+    const { rowHeights } = this.host.layout;
     let moved = 0;
     let correction = 0;
     for (const { entry, row, top } of rows) {
@@ -229,19 +237,17 @@ export class TranscriptReaderAnchor {
       if (!key || (box ? !box.inlineSize : !row.offsetWidth)) {
         continue;
       }
-      const first = !this.heights.has(row);
-      const previous =
-        this.heights.get(row) ??
-        virtualizer.itemSizeCache.get(key) ??
-        virtualizer.options.estimateSize(virtualizer.indexFromElement(row));
-      this.heights.set(row, height);
+      const delivered = rowHeights.get(row);
+      rowHeights.set(row, height);
       if (row.dataset.preparedRow === "true") {
         continue;
       }
+      const index = virtualizer.indexFromElement(row);
+      const previous =
+        delivered ?? virtualizer.itemSizeCache.get(key) ?? virtualizer.options.estimateSize(index);
       const delta = height - previous;
       const previousTop = top - moved;
       moved += delta;
-      const index = virtualizer.indexFromElement(row);
       if (
         !compensating ||
         !range ||
@@ -253,18 +259,22 @@ export class TranscriptReaderAnchor {
       }
       // A row above the reader moves it by its whole change; the reader's own row by the part
       // above the content the reader sees.
+      const first = delivered === undefined;
       const above =
         isAboveReader(previousTop, previous, first, readerTop) ||
         (first && retainedIndex !== undefined && index < retainedIndex);
-      const applied = above ? delta : this.contentShift(row, delta);
+      const applied = above ? delta : this.contentShift(row, top, delta);
       if (!applied) {
         continue;
       }
-      if (!above) {
-        this.unlandedWithin.add(key);
-      }
       correction += applied;
-      this.unlanded.set(key, (this.unlanded.get(key) ?? 0) + applied);
+      const pending = this.unlanded.get(key);
+      if (pending) {
+        pending.shift += applied;
+        pending.within ||= !above;
+      } else {
+        this.unlanded.set(key, { shift: applied, within: !above });
+      }
     }
     if (this.host.prependAnchor.messageKey !== null) {
       this.host.renderer.queueAfterCommit(this.onRowsMeasured);
@@ -285,7 +295,7 @@ export class TranscriptReaderAnchor {
       const row = virtualizer.elementsCache.get(item.key);
       if (row?.dataset.preparedRow === "true") {
         this.laidOut.delete(row);
-      } else if (row && this.heights.has(row)) {
+      } else if (row && rowHeights.has(row)) {
         this.laidOut.add(row);
       }
     }
@@ -310,7 +320,7 @@ export class TranscriptReaderAnchor {
   }
 
   /** How far the recorded reader content moved inside a resized row. */
-  private contentShift(row: HTMLElement, delta: number): number {
+  private contentShift(row: HTMLElement, top: number, delta: number): number {
     const content = this.readerContent;
     // At native zero the reader is at the start, where new content stays visible.
     if (content?.row !== row || !this.host.scrollElement?.scrollTop) {
@@ -322,8 +332,7 @@ export class TranscriptReaderAnchor {
       // Detached candidates can no longer locate the reader.
       return content.candidates.length === 0 ? delta : 0;
     }
-    const shift =
-      anchor.element.getBoundingClientRect().top - row.getBoundingClientRect().top - anchor.offset;
+    const shift = anchor.element.getBoundingClientRect().top - top - anchor.offset;
     return Math.abs(shift) < 0.5 ? 0 : shift;
   }
 
@@ -350,42 +359,36 @@ export class TranscriptReaderAnchor {
       }
     }
     const { virtualizer } = this.host;
-    let row: HTMLElement | undefined;
     for (const item of virtualizer.getVirtualItems()) {
-      const candidate = virtualizer.elementsCache.get(item.key);
-      if (
-        candidate?.isConnected &&
-        candidate.dataset.preparedRow !== "true" &&
-        candidate.getBoundingClientRect().bottom > readerTop
-      ) {
-        row = candidate;
-        break;
+      const row = virtualizer.elementsCache.get(item.key);
+      if (!inFlow(row)) {
+        continue;
+      }
+      const bounds = row.getBoundingClientRect();
+      if (bounds.bottom > readerTop) {
+        // A scroll can precede native delivery: preserve the geometry seen before the change.
+        const delivered = this.host.layout.rowHeights.get(row);
+        if (delivered === undefined || Math.abs(bounds.height - delivered) < 0.5) {
+          this.recordReaderContent(row, bounds, readerTop);
+        } else if (refresh) {
+          this.readerContent = null;
+        }
+        return;
       }
     }
-    // A scroll event can run after this frame's content change and before its resize delivery;
-    // keep the record of the layout that change started from. After a delivery, a further
-    // change already laid out leaves no layout to record.
-    const delivered = row && this.heights.get(row);
-    const pending =
-      row !== undefined &&
-      delivered !== undefined &&
-      Math.abs(row.getBoundingClientRect().height - delivered) >= 0.5;
-    if (pending && !refresh) {
-      return;
-    }
     this.readerContent = null;
-    if (!row || pending) {
-      return;
-    }
+  }
+
+  private recordReaderContent(row: HTMLElement, bounds: DOMRect, readerTop: number): void {
     // Like native scroll anchoring, walk into the content the edge cuts until reaching the first
     // content that starts at or below it; that anchors whole, so content growing inside what the
     // reader fully sees moves what follows. The cut content can be what changes (a diagram's
     // toolbar while its image grows below it), so it anchors only as a last resort.
-    const rowTop = row.getBoundingClientRect().top;
+    const rowTop = bounds.top;
     const edge = readerTop - rowTop;
     const below: { element: Element; offset: number }[] = [];
-    const cut: { element: Element; offset: number }[] = [];
-    let until = row.getBoundingClientRect().height;
+    const cut: { element: Element; offset: number; height: number }[] = [];
+    let until = bounds.height;
     let walked: Element = row;
     let box = firstContentBox(row.firstElementChild, readerTop);
     while (box) {
@@ -397,7 +400,7 @@ export class TranscriptReaderAnchor {
         until = Math.min(until, offset);
         break;
       }
-      cut.unshift({ element: child, offset });
+      cut.unshift({ element: child, offset, height: rect.height });
       until = Math.min(until, rect.bottom - rowTop);
       box = firstContentBox(child.firstElementChild, readerTop);
     }
@@ -411,10 +414,10 @@ export class TranscriptReaderAnchor {
     }
     // Keep an empty candidate list for the trailing gap of a row with rendered content.
     if (!below.length && !cut.length && !firstContentBox(row.firstElementChild)) {
+      this.readerContent = null;
       return;
     }
-    const inner = cut[0] && { ...cut[0], height: cut[0].element.getBoundingClientRect().height };
-    this.readerContent = { row, from: edge, until, candidates: [...below, ...cut], inner };
+    this.readerContent = { row, from: edge, until, candidates: [...below, ...cut], inner: cut[0] };
     // Entering bubbles animate a transform that rects include and row sizes don't. Record the
     // settled layout once the row's running animations end; a size change mid-animation stays
     // approximate. Activity shimmer never ends and moves nothing; a finished animation that
@@ -449,75 +452,69 @@ export class TranscriptReaderAnchor {
     instance: TranscriptVirtualizer,
   ): boolean => {
     const owned = this.positionOwned();
-    if (owned) {
-      const row = instance.elementsCache.get(item.key);
-      if (row) {
-        // Restoration accounts for this measurement, not other rows in its later delivery.
-        this.heights.set(row, (instance.itemSizeCache.get(item.key) ?? item.size) + delta);
-      }
+    const element = instance.elementsCache.get(item.key);
+    if (owned && element) {
+      // Restoration accounts for this measurement, not other rows in its later delivery.
+      this.host.layout.rowHeights.set(
+        element,
+        (instance.itemSizeCache.get(item.key) ?? item.size) + delta,
+      );
     }
     // An estimated initial end is not a native scroll target.
     if (this.host.initialRange.pending) {
       return false;
     }
     const key = String(item.key);
-    const within = this.unlandedWithin.delete(key);
-    const applied = this.unlanded.get(key);
+    const pending = this.unlanded.get(key);
     this.unlanded.delete(key);
     // Rows in the flow moved the content after them when they were laid out; only one above
     // the reader still owes that movement. Rows outside it change the flow's start (rows before
     // it) or a gap holding their estimated slot, and so move what follows. Placement owners
     // position by virtual geometry, as does a pane with no laid-out rows.
-    const element = instance.elementsCache.get(item.key);
-    // Earlier landings in this batch move virtual-core's range, so find the flow among the
-    // mounted rows: where it starts, and the first laid-out row after this one.
-    let flowStart: number | undefined;
-    let next: HTMLElement | undefined;
-    for (const candidate of instance.elementsCache.values()) {
-      if (candidate.isConnected && candidate.dataset.preparedRow !== "true") {
-        const index = instance.indexFromElement(candidate);
-        flowStart = Math.min(flowStart ?? index, index);
-        if (index > item.index && (!next || index < instance.indexFromElement(next))) {
-          next = candidate;
+    let above = isAboveReader(
+      item.start,
+      item.size,
+      !instance.itemSizeCache.has(item.key),
+      instance.scrollOffset ?? 0,
+    );
+    let moves = false;
+    if (!owned) {
+      const atReader = (row: HTMLElement) =>
+        row.getBoundingClientRect().top <=
+        (this.host.scrollElement?.getBoundingClientRect().top ?? 0) + 0.5;
+      if (inFlow(element)) {
+        // Virtual offsets can lag the flow after held corrections.
+        above &&= atReader(element);
+      } else {
+        // Only an out-of-flow row needs its first laid-out successor. Earlier landings in
+        // this batch can already have moved the virtual range.
+        let first = Infinity;
+        let nextIndex = Infinity;
+        let next: HTMLElement | undefined;
+        for (const candidate of instance.elementsCache.values()) {
+          if (inFlow(candidate)) {
+            const index = instance.indexFromElement(candidate);
+            first = Math.min(first, index);
+            if (index > item.index && index < nextIndex) {
+              nextIndex = index;
+              next = candidate;
+            }
+          }
+        }
+        if (first !== Infinity) {
+          above = item.index < first || (next !== undefined && atReader(next));
+          moves = above;
+          this.flowMoved ||= above;
         }
       }
     }
-    let above: boolean;
-    let moves = false;
-    if (owned || flowStart === undefined) {
-      above = isAboveReader(
-        item.start,
-        item.size,
-        !instance.itemSizeCache.has(item.key),
-        instance.scrollOffset ?? 0,
-      );
-    } else if (element?.isConnected === true && element.dataset.preparedRow !== "true") {
-      // Virtual offsets can lag the flow after held corrections; a row laid out below the
-      // reader's edge moved nothing the reader sees.
-      const readerTop = this.host.scrollElement?.getBoundingClientRect().top ?? 0;
-      above =
-        element.getBoundingClientRect().top <= readerTop + 0.5 &&
-        isAboveReader(
-          item.start,
-          item.size,
-          !instance.itemSizeCache.has(item.key),
-          instance.scrollOffset ?? 0,
-        );
-    } else {
-      const readerTop = this.host.scrollElement?.getBoundingClientRect().top ?? 0;
-      above =
-        item.index < flowStart ||
-        (next !== undefined && next.getBoundingClientRect().top <= readerTop + 0.5);
-      moves = above;
-      this.flowMoved ||= above;
-    }
     const held = this.holdsNativeOffset();
-    if (applied === undefined) {
+    if (!pending) {
       // Native zero is the reader's start; newly measured rows must not move it away.
       if (!owned && this.host.scrollElement?.scrollTop === 0) {
         return false;
       }
-      if (moves && !owned && !held) {
+      if (moves && !held) {
         // Retained messages use committed geometry; other content keeps relative correction.
         if (!this.host.prependAnchor.retainReader(this.host.scrollElement)) {
           this.owedScroll += delta;
@@ -539,8 +536,8 @@ export class TranscriptReaderAnchor {
       this.landedShift += delta;
       return false;
     }
-    const owed = within ? 0 : delta - applied;
-    this.landedShift += applied;
+    const owed = pending.within ? 0 : delta - pending.shift;
+    this.landedShift += pending.shift;
     if (held) {
       this.columnShift += owed;
       this.landedShift += owed;
@@ -558,17 +555,18 @@ export class TranscriptReaderAnchor {
     const flowMoved = this.flowMoved;
     this.flowMoved = false;
     const { virtualizer } = this.host;
-    for (const [key, applied] of this.unlanded) {
+    for (const [key, pending] of this.unlanded) {
       const row = virtualizer.elementsCache.get(key);
       // A row unmounted before its measurement landed no longer extends the flow, and
       // measurement without scroll adjustment lands sizes without consulting landSize.
       if (
         row?.isConnected !== true ||
-        Math.abs((virtualizer.itemSizeCache.get(key) ?? -1) - (this.heights.get(row) ?? 0)) < 0.5
+        Math.abs(
+          (virtualizer.itemSizeCache.get(key) ?? -1) - (this.host.layout.rowHeights.get(row) ?? 0),
+        ) < 0.5
       ) {
-        this.landedShift += applied;
+        this.landedShift += pending.shift;
         this.unlanded.delete(key);
-        this.unlandedWithin.delete(key);
       }
     }
     const shift = this.landedShift;
@@ -636,7 +634,6 @@ export class TranscriptReaderAnchor {
     this.readerContent = null;
     this.animatedRow = null;
     this.unlanded.clear();
-    this.unlandedWithin.clear();
     this.landedShift = 0;
     this.owedScroll = 0;
   }

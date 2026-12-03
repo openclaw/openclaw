@@ -42,8 +42,7 @@ Use this skill when you need the `browser` tool for anything beyond a single pag
 
 ## Route-local access recovery
 
-Incident: [#200327](https://github.com/openclaw/openclaw/pull/200327) — a running
-host profile failed to attach while an authorized paired-node route remained usable.
+A host profile can fail to attach while an authorized paired-node route remains usable.
 
 An attach error (including macOS `EPERM` reading `DevToolsActivePort`), timeout,
 or login/permission dialog is evidence about one route, not every browser.

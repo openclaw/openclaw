@@ -15,6 +15,7 @@ const TOOL_TEXT_PREFILTER_RE =
 const MAX_SCAN_CHARS = 20_000;
 const MAX_JSON_CANDIDATES = 20;
 const MAX_JSON_CANDIDATE_CHARS = 8_000;
+const MAX_ATTEMPT_CHARS = 256_000;
 
 function readToolName(record: Record<string, unknown>): string | undefined {
   return (
@@ -379,7 +380,7 @@ export function findPlainTextToolCallName(
   hasToolName: PlainTextToolCallNameMatcher["hasExactName"],
 ): string | undefined {
   const trimmed = text.trim();
-  if (!trimmed || trimmed.length > 256_000) {
+  if (!trimmed || trimmed.length > MAX_ATTEMPT_CHARS) {
     return undefined;
   }
   const toolName = findStructuredCallName(trimmed, hasToolName);
@@ -406,4 +407,41 @@ export function findPlainTextToolCallName(
     return undefined;
   }
   return findStructuredCallName(body.trim(), hasToolName);
+}
+
+/** Classifies a terminal near miss, never a call to dispatch. A nameless attempt cannot be corrected. */
+export function classifyPlainTextToolCall(
+  text: string,
+  offeredNames: ReadonlySet<string>,
+  resolveName: (name: string) => string | null,
+): { name?: string } | undefined {
+  const body = text.trim();
+  if (!body || body.length > MAX_ATTEMPT_CHARS) {
+    return undefined;
+  }
+  // OpenAI-compatible history renders calls to unavailable tools as plain text. Only
+  // recognize the complete, unquoted notation; its arguments and result are not evidence.
+  const header = /^\[tool call id=([^\s\]]{1,256}) name=([\w.:-]{1,120})\][ \t]*(?=\{)/.exec(body);
+  if (header) {
+    const args = body.slice(header[0].length);
+    const json = extractBalancedJsonPrefix(args);
+    if (!json || !asOptionalRecord(safeParseJson(json.json))) {
+      return undefined;
+    }
+    const tail = args.slice(json.endIndex + 1).trimStart();
+    const [, id, name] = header;
+    const resultHeader = `[tool result id=${id} name=${name}]`;
+    const paired = tail.startsWith(resultHeader) && /^\s/.test(tail.slice(resultHeader.length));
+    if (!tail || paired) {
+      // Printed results never establish that a tool ran. Do not guess the intended
+      // callable when the model names a tool that was not offered.
+      return name && offeredNames.has(name) ? { name } : paired ? {} : undefined;
+    }
+    // A batch of bare calls still goes through the existing replay-notation parser.
+  }
+  const raw = offeredNames.size
+    ? findPlainTextToolCallName(body, (name) => Boolean(resolveName(name)))
+    : undefined;
+  const name = raw && resolveName(raw);
+  return name ? { name } : undefined;
 }

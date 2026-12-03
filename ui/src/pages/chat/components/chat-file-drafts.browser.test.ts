@@ -113,7 +113,6 @@ describe.runIf(browserMode)("file draft document reload protection", () => {
     });
     await button(`Download ${file.name}`).click();
     const blob = createUrl.mock.calls[0]?.[0];
-    expect(blob).toBeInstanceOf(Blob);
     if (!(blob instanceof Blob)) {
       throw new Error("Expected the recovered file bytes");
     }

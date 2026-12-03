@@ -386,7 +386,6 @@ export const usersHandlers: GatewayRequestHandlers = {
         }
       }
       const profile = await prepareAuthenticatedProfile(options, true);
-      profile.assertCurrent();
       const profileId = profile.profileId;
       if (!profileId || !profile.listItem) {
         respond(false, undefined, authenticatedProfileUnavailableError(syncError));
@@ -397,7 +396,6 @@ export const usersHandlers: GatewayRequestHandlers = {
         host,
         githubAvailability: true,
       });
-      profile.assertCurrent();
       options.sessionMutationAuthorization?.assertCurrent();
       if (
         !availability.isCurrent() ||

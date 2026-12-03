@@ -101,21 +101,22 @@ export function runInstalledWorkspaceBootstrapSmoke(params: { packageRoot: strin
   mkdirSync(homeDir, { recursive: true });
   mkdirSync(cwd, { recursive: true });
 
-  let combinedOutput = "";
+  // One-shot `agent --local` runs intentionally do not seed starter files.
+  // Creating a persistent agent still seeds them through the
+  // workspace owner, so it proves the installed template pack is usable.
+  const workspaceDir = join(cwd, "workspace");
   try {
     try {
       execFileSync(
         process.execPath,
         [
           join(params.packageRoot, "openclaw.mjs"),
-          "agent",
-          "--message",
-          "workspace bootstrap smoke",
-          "--session-id",
+          "agents",
+          "add",
           "workspace-bootstrap-smoke",
-          "--local",
-          "--timeout",
-          "1",
+          "--non-interactive",
+          "--workspace",
+          workspaceDir,
           "--json",
         ],
         {
@@ -128,21 +129,15 @@ export function runInstalledWorkspaceBootstrapSmoke(params: { packageRoot: strin
         },
       );
     } catch (error) {
-      combinedOutput = describeExecFailure(error);
+      throw new Error(`installed workspace bootstrap failed: ${describeExecFailure(error)}`, {
+        cause: error,
+      });
     }
 
-    if (combinedOutput.includes("Missing workspace template:")) {
-      throw new Error(
-        `installed workspace bootstrap failed before agent execution: ${combinedOutput}`,
-      );
-    }
-
-    const workspaceDir = join(homeDir, ".openclaw", "workspace");
     const missingFiles = collectMissingBootstrapWorkspaceFiles(workspaceDir);
     if (missingFiles.length > 0) {
-      const outputDetails = combinedOutput.length > 0 ? `\nCommand output:\n${combinedOutput}` : "";
       throw new Error(
-        `installed workspace bootstrap did not create required files in ${workspaceDir}: ${missingFiles.join(", ")}${outputDetails}`,
+        `installed workspace bootstrap did not create required files in ${workspaceDir}: ${missingFiles.join(", ")}`,
       );
     }
   } finally {

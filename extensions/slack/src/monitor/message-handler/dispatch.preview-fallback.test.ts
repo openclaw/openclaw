@@ -16,7 +16,7 @@ import {
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { buildSlackCompleteBlocksFallbackText } from "../../blocks-fallback.js";
 import { slackSetupPlugin } from "../../channel.setup.js";
-import type { SlackSendResult } from "../../send.js";
+import type { SlackSendResult } from "../../send-results.js";
 import type * as SlackStreaming from "../../streaming.js";
 import { getSlackSessionRuns } from "../session-run-targets.js";
 import {
@@ -1664,7 +1664,7 @@ it("rotates a top-level native stream when a later human enters through Slack in
     await import("../events/system-event-test-harness.js");
   const { registerSlackMessageEvents } = await import("../events/messages.js");
   const ingress = createSlackSystemEventTestHarness({ channelType: "channel" });
-  registerSlackMessageEvents({ ctx: ingress.ctx, handleSlackMessage: async () => {} });
+  registerSlackMessageEvents({ ctx: ingress.ctx, handleSlackMessage: async () => false });
   const handleHumanMessage = ingress.getHandler("message");
   if (!handleHumanMessage) {
     throw new Error("expected registered Slack message ingress");

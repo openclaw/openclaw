@@ -83,7 +83,7 @@ async function admitStart(
   grant: "operator.sessions.write" | "operator.talk" | "operator.cron",
   action: string,
 ): Promise<RestoredGatewayOperatorAuthority> {
-  const admitted = await admitQueuedSource(params);
+  const admitted = await admitQueuedSource(params, grant === "operator.cron" ? grant : undefined);
   const { channelRecoverySource, scopes } = admitted.authority;
   if (
     !channelRecoverySource &&
@@ -102,6 +102,7 @@ async function admitStart(
 
 async function admitQueuedSource(
   params: QueuedRecoveryParams,
+  originStartGrant = params.liveAuthority?.originStartGrant,
 ): Promise<RestoredGatewayOperatorAuthority> {
   params.assertCurrent();
   const captured = decodeQueuedOperatorRecoverySource(params.source);
@@ -122,7 +123,7 @@ async function admitQueuedSource(
   if (capturedFacts.kind === "unavailable" || capturedFacts.kind === "channel-owner") {
     throw new Error("Queued operator authority cannot be recovered; submit a new request.");
   }
-  const facts = { ...capturedFacts, agentId: params.agentId };
+  const facts = { ...capturedFacts, agentId: params.agentId, originStartGrant };
   const prepared = await prepareOperatorAdmission(facts, params.context);
   try {
     // This producer's custody fence checks the claim/occurrence, not requester policy.
@@ -147,22 +148,17 @@ async function admitQueuedSource(
     if (!context) {
       throw new OperatorRefusalError("sign-in-ended");
     }
-    const revoked = new AbortController();
     const participation = await prepareRecoveredParticipation({
       context,
       authority: admitted.authority,
       ceiling,
-      revoke: (cause) => revoked.abort(cause),
     });
     return {
       ...admitted,
       ...retainGatewayOperatorInvocation(admitted, {
         participationCeiling: participation.ceiling,
-        assertCurrent: () => {
-          revoked.signal.throwIfAborted();
-          participation.assertCurrent();
-        },
-        signal: revoked.signal,
+        assertCurrent: participation.assertCurrent,
+        assertFenceCurrent: participation.assertCurrent,
         release: participation.release,
       }),
     };

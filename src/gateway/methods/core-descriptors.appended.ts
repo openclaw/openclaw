@@ -1,5 +1,6 @@
 import {
   CONTROL_PLANE_WRITE,
+  OBSERVATION,
   OWN_SESSION_WRITE,
   PROFILE_DEPENDENT,
 } from "./core-descriptor-options.js";
@@ -34,4 +35,14 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
   ["sessions.catalog.route", "session-catalog", "operator.sessions.read", "2026.11"],
   ["session.members.setAccess", "sessions-sharing", "operator.write", "2026.11"],
   ["chat.pendingInputs.own", "chat", "operator.sessions.read", "2026.11", PROFILE_DEPENDENT],
+  [
+    "models.authProfileRename",
+    "models-auth-order",
+    "operator.admin",
+    "2026.11",
+    CONTROL_PLANE_WRITE,
+  ],
+  ["templates.add.status", "templates-add", "operator.admin", "2026.11", OBSERVATION],
+  ["mcp.authStatus", "mcp-auth-status", "operator.read", "2026.11"],
+  ["worktrees.sessionOwners", "worktrees", "operator.write", "2026.12"],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];

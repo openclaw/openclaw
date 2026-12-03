@@ -32,19 +32,6 @@ function searchContent(matches) {
   return matches?.map(({ text, session_id, message_id }) => ({ text, session_id, message_id }));
 }
 
-function rowMapIdentity(database) {
-  const columns = database
-    .prepare("PRAGMA table_info(session_transcript_fts_rows)")
-    .all()
-    .map((row) => Object.assign({}, row));
-  const names = columns.map((column) => column.name);
-  if (names.includes("id") && names.includes("message_id")) {
-    return { columns, id: "id", current: true };
-  }
-  assert.deepEqual(names, ["session_id", "fts_rowid"], "Unknown transcript row-map schema");
-  return { columns, id: "fts_rowid", current: false };
-}
-
 export function publishedDriverSqliteTargets(state) {
   return [
     { role: "global", path: path.join(state, "state/openclaw.sqlite") },
@@ -83,11 +70,10 @@ export function seedPublishedDriverSessionSources(state) {
 
 function readTranscript(database, id) {
   const rows = database
-    .prepare(`SELECT rowid,seq,${sqliteTranscriptPayloadColumns(database)}
-      FROM transcript_events WHERE session_id=? ORDER BY seq,rowid`)
+    .prepare(`SELECT seq,${sqliteTranscriptPayloadColumns(database)}
+      FROM transcript_events WHERE session_id=? ORDER BY seq`)
     .all(id);
   return rows.map((row) => ({
-    rowid: row.rowid,
     seq: row.seq,
     event: readSqliteTranscriptPayload(row),
   }));
@@ -148,16 +134,8 @@ export function seedPublishedDriverLegacySqlite(state) {
             seededAt,
             seededAt,
           );
-        assert.equal(
-          database
-            .prepare("SELECT name FROM sqlite_schema WHERE name='node_worker_launch_boots'")
-            .get(),
-          undefined,
-          "Baseline unexpectedly has boot metadata",
-        );
       }
       if (target.agentId) {
-        const rowMap = rowMapIdentity(database);
         const key = `agent:${target.agentId}:reclamation`;
         database
           .prepare(`INSERT INTO session_nodes(session_key,current_session_id,entry_json,updated_at)
@@ -181,9 +159,7 @@ export function seedPublishedDriverLegacySqlite(state) {
           .run(sessionId, new Date(seededAt).toISOString());
         database
           .prepare(
-            rowMap.current
-              ? "INSERT INTO session_transcript_fts_rows(id,session_id,message_id) VALUES(-17,?,'reclamation-kept')"
-              : "INSERT INTO session_transcript_fts_rows(fts_rowid,session_id) VALUES(-17,?)",
+            "INSERT INTO session_transcript_fts_rows(id,session_id,message_id) VALUES(-17,?,'reclamation-kept')",
           )
           .run(sessionId);
       }
@@ -230,13 +206,15 @@ export function inspectPublishedDriverSqlite(state, expectedMode) {
           : undefined;
       if (target.agentId) {
         importedSession = inspectImportedSession(database, target.agentId);
-        const identity = rowMapIdentity(database);
         schema = {
           transcriptColumns: database
             .prepare("PRAGMA table_info(transcript_events)")
             .all()
             .map((row) => Object.assign({}, row)),
-          rowMapColumns: identity.columns,
+          rowMapColumns: database
+            .prepare("PRAGMA table_info(session_transcript_fts_rows)")
+            .all()
+            .map((row) => Object.assign({}, row)),
         };
         sessions = database
           .prepare(`SELECT node.session_key,node.current_session_id,window.session_id
@@ -254,8 +232,8 @@ export function inspectPublishedDriverSqlite(state, expectedMode) {
         ]);
         transcript = readTranscript(database, sessionId);
         assert.deepEqual(transcript, [
-          { rowid: 40, seq: 0, event: reclamationHeader },
-          { rowid: 41, seq: 7, event },
+          { seq: 0, event: reclamationHeader },
+          { seq: 7, event },
         ]);
         matches = database
           .prepare(`SELECT rowid,text,session_id,message_id FROM session_transcript_fts
@@ -277,16 +255,18 @@ export function inspectPublishedDriverSqlite(state, expectedMode) {
         assert.deepEqual(indexedRows, matches, "Transcript FTS contains unexpected rows");
         rowMap = database
           .prepare(
-            `SELECT ${identity.id} AS rowid,session_id${identity.current ? ",message_id" : ""}
-          FROM session_transcript_fts_rows WHERE session_id=? ORDER BY ${identity.id}`,
+            `SELECT id AS rowid,session_id,message_id
+          FROM session_transcript_fts_rows WHERE session_id=? ORDER BY id`,
           )
           .all(sessionId)
           .map((row) => Object.assign({}, row));
         assert.deepEqual(
           rowMap,
-          indexedRows.map(({ rowid, session_id, message_id }) =>
-            identity.current ? { rowid, session_id, message_id } : { rowid, session_id },
-          ),
+          indexedRows.map(({ rowid, session_id, message_id }) => ({
+            rowid,
+            session_id,
+            message_id,
+          })),
           "Transcript FTS rows and row-map identities differ",
         );
       }

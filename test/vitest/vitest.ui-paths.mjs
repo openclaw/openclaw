@@ -16,31 +16,51 @@ export function getRepositoryFileInventory(directory, selected, pathspecMode = "
     return inventories.get(fullInventory);
   }
   if (!inventories.has(key)) {
+    const prefix = [
+      "ls-files",
+      "--cached",
+      "--others",
+      "--deleted",
+      "--exclude-standard",
+      "-t",
+      "-z",
+    ];
+    const baseArgs = selected ? [...prefix, "--"] : prefix;
+    const baseBytes = ["git", ...baseArgs].reduce(
+      (total, arg) => total + Buffer.byteLength(arg, "utf8") + 3,
+      0,
+    );
+    const batches = [[...baseArgs]];
+    let batchBytes = baseBytes;
+    for (const file of selected ?? []) {
+      const arg = `:(${pathspecMode})${file}`;
+      const bytes = Buffer.byteLength(arg, "utf8") + 3;
+      // Leave room for quoting on platforms with small command-line limits.
+      if (batchBytes > baseBytes && batchBytes + bytes > 24 * 1024) {
+        batches.push([...baseArgs]);
+        batchBytes = baseBytes;
+      }
+      batches.at(-1).push(arg);
+      batchBytes += bytes;
+    }
     // Share working-tree facts without probing each inventoried owner. Include
     // untracked destinations and remove indexed paths deleted by unstaged renames.
-    const result = spawnSync(
-      "git",
-      [
-        "ls-files",
-        "--cached",
-        "--others",
-        "--deleted",
-        "--exclude-standard",
-        "-t",
-        "-z",
-        ...(selected ? ["--", ...selected.map((file) => `:(${pathspecMode})${file}`)] : []),
-      ],
-      {
+    let files = new Set();
+    for (const args of batches) {
+      const result = spawnSync("git", args, {
         cwd,
         encoding: "utf8",
         maxBuffer: 16 * 1024 * 1024,
         stdio: ["ignore", "pipe", "ignore"],
-      },
-    );
-    let files = null;
-    if (!result.error && result.status === 0) {
+      });
+      if (result.error || result.status !== 0) {
+        files = null;
+        break;
+      }
       const entries = result.stdout.split("\0").filter(Boolean);
-      files = new Set(entries.map((entry) => entry.slice(2)));
+      for (const entry of entries) {
+        files.add(entry.slice(2));
+      }
       for (const entry of entries) {
         if (entry.startsWith("R ")) {
           files.delete(entry.slice(2));
@@ -149,6 +169,7 @@ export const uiE2eRealGatewayTestFiles = [
   "ui/src/e2e/theme-startup.real-gateway.e2e.test.ts",
   "ui/src/e2e/guest-owner-filter.real-gateway.e2e.test.ts",
   "ui/src/e2e/browser-pair-code.real-gateway.e2e.test.ts",
+  "ui/src/e2e/browser-talk-end-detach.real-gateway.e2e.test.ts",
   "ui/src/e2e/template-upload.real-gateway.e2e.test.ts",
   "ui/src/e2e/slack-inline-identity.e2e.test.ts",
   "ui/src/e2e/gateway-fresh-visit.real-gateway.e2e.test.ts",
@@ -196,6 +217,8 @@ export const uiE2eRealGatewayTestFiles = [
   "ui/src/e2e/chat-reconnect-continuity.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-stop-finished-run.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-stop-long-turn.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-stop-compaction.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-stop-external-run.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-steer-deferred-custody.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-steer-send-now.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-send-leaf-ancestor.real-gateway.e2e.test.ts",
@@ -219,9 +242,11 @@ export const uiE2eRealGatewayTestFiles = [
   "ui/src/e2e/logs-lifecycle.e2e.test.ts",
   "ui/src/e2e/mcp-app-conformance.e2e.test.ts",
   "ui/src/e2e/model-picker-search.real-gateway.e2e.test.ts",
+  "ui/src/e2e/model-provider-auth-order.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-provider-disconnect.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-provider-remove-in-use.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-provider-remove-offline.real-gateway.e2e.test.ts",
+  "ui/src/e2e/model-setup-agent.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-setup-provider-errors.real-gateway.e2e.test.ts",
   "ui/src/e2e/profile-page.real-gateway.e2e.test.ts",
   "ui/src/e2e/session-pr-reader-lifetime.real-gateway.e2e.test.ts",
@@ -260,6 +285,7 @@ export const uiE2ePrebuiltParallelTestFiles = [
   "ui/src/e2e/chat-session-diff-folding.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-stop-finished-run.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-stop-long-turn.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-stop-compaction.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-incognito-send.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-new-session-readers.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-stop-owned-exec.real-gateway.e2e.test.ts",
@@ -281,6 +307,7 @@ export const uiE2ePrebuiltParallelTestFiles = [
   "ui/src/e2e/model-add-provider-to-chat.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-connection-check.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-key-save-check.real-gateway.e2e.test.ts",
+  "ui/src/e2e/model-provider-auth-order.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-provider-disconnect.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-provider-remove-in-use.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-picker-search.real-gateway.e2e.test.ts",

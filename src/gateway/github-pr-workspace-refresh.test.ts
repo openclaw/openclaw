@@ -212,7 +212,7 @@ describe("imported PR source refresh", () => {
     },
   );
   // GitHub serves the session's earlier publication as a PR authored by its managed publisher.
-  async function ownBotPublishedPr(linked = true, fork = false) {
+  async function ownBotPublishedPr(linked: boolean, fork = false) {
     const f = await fixture({ priorPublication: true, linked, fork });
     const published = f.priorPublication;
     if (published?.status !== "published") {
@@ -395,7 +395,7 @@ describe("imported PR source refresh", () => {
     },
   );
   // A maintainer appends to the PR branch outside the session, which holds an unpublished fix.
-  async function advancedOwnBotPublishedPr(linked = true) {
+  async function advancedOwnBotPublishedPr(linked: boolean) {
     const own = await ownBotPublishedPr(linked);
     const { f, published, upstreamGit } = own;
     await upstreamGit("checkout", published.branch);

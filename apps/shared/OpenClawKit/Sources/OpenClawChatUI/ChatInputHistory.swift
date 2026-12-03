@@ -295,13 +295,19 @@ extension OpenClawChatViewModel {
                 return nil
             }
             let text = ChatMessageVisibleText.visibleText(in: message)
-            return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !Self.isLegacyAttachmentOnlyText(text, in: message)
+            else { return nil }
+            return text
         }
         let key = self.visibleComposerKey
         self.inputHistoriesBySession[key, default: ChatInputHistory()].seed(transcriptInputs: transcriptInputs)
     }
 
     func noteComposerInputChanged() {
+        self.noteTypingInput()
+        self.loadMentionCandidates()
+        if self.input.isEmpty { self.sessionPresence.mentionPicks = [] }
         guard !self.isApplyingRecalledInput else { return }
         let key = self.visibleComposerKey
         self.composerRevisionsBySession[key, default: 0] &+= 1

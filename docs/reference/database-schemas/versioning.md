@@ -43,6 +43,17 @@ newer DDL. A higher floor causes an actionable schema refusal. Never lower a flo
 manually. A tolerable step must remain safe for every reader at or above its floor,
 including after an interrupted boot.
 
+Schema changes are additive by default. The `schema-reader-floor` CI check
+(`scripts/check-schema-reader-floor.mts`) fails a PR that raises a store's floor
+or changes existing tables without a version bump: a per-agent step the classifier
+of the base build rejects (the base allowlists decide, because older readers run
+them), every shared-state version bump, a new PostgreSQL step without a supported
+`minReader` at or below the floor of the base's newest step, a raised `minReader` on an existing PostgreSQL step, a new
+allowlist entry for an existing table, column or index, and any edit to the
+classifier itself except verified ordinary comment edits in the agent schema helper.
+The compatibility and floor checks still run for those edits. There is no in-repo bypass; maintainers land an intended
+floor raise by hand.
+
 Catalog checks permit unknown tables and nullable columns while validating known
 objects. A column-local `CHECK` is additive only if it accepts both explicit NULL
 and the NULL value omitted by an older writer; non-nullable columns, non-NULL
@@ -179,7 +190,7 @@ the JSON cannot reimport a revoked token. The original files remain untouched,
 and their consumed claims survive a native-source rebuild. Exact private keys, token bytes,
 scope strings, and timestamps survive migration.
 
-When Gateway startup encounters a reader floor above this build's schema support, it exits with status 78 so the generated systemd service does not restart it repeatedly. On macOS, it also parks its managed LaunchAgent to stop `KeepAlive` retries. This applies to CLI bootstrap and server startup and does not depend on the database-backed crash counter. Start a build that supports the floor. The older install cannot repair an incompatible store with `openclaw doctor --fix`; run Doctor from the compatible install if migration is required, then restart through the service or deployment owner.
+When Gateway startup encounters a reader floor above this build's schema support, it exits with status 78. Direct-Gateway systemd units use `RestartPreventExitStatus=78` to stop repeated restarts; launcher-managed installs outside a trial retry with crash backoff (1, 2, 5, 10, then 30 seconds indefinitely). On macOS, direct-Gateway startup also parks its managed LaunchAgent to stop `KeepAlive` retries. This applies to CLI bootstrap and server startup and does not depend on the database-backed crash counter. Start a build that supports the floor. The older install cannot repair an incompatible store with `openclaw doctor --fix`; run Doctor from the compatible install if migration is required, then restart through the service or deployment owner.
 
 Read admission reports the newer published schema version even when this build
 cannot parse its catalog. A known legacy index defect must not replace that
@@ -689,8 +700,12 @@ Scheduling edits made while a run awaits reconciliation record a private
 `runningScheduleChangeId` in the existing job runtime state, in the same
 transaction as the edit. The fresh value distinguishes successive committed
 edits even when a passive editor's snapshot spans two runs. Completion and
-recovery preserve the edited scheduling state; a new run and pending-run cleanup
-clear the marker. This adds no table, column, or public job field.
+recovery preserve the edited scheduling state. If the old run fails or a Gateway
+crash interrupts it, an edited interval or cron expression retains the marker.
+Its next slot follows the edited schedule, and restart catch-up applies the
+configured missed-job policy to that slot. A new run clears the marker
+at launch. Other pending-run cleanup clears it immediately. The marker uses no
+additional table, column, or public job field.
 
 Pending runs without this marker retain their previous recovery behavior.
 Edits acknowledged by older builds cannot be reconstructed reliably from

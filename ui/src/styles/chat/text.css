@@ -735,6 +735,30 @@
   color: var(--chat-text-link-hover, var(--link-hover));
 }
 
+.chat-skill-reference {
+  display: inline-block;
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 0 0.2em;
+  border-radius: var(--radius-sm);
+  background: var(--person-reference-bg);
+  color: var(--chat-text-link, var(--link));
+  font-weight: 550;
+  line-height: normal;
+  overflow-wrap: anywhere;
+}
+
+.chat-skill-reference::before {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  margin-inline-end: 0.22em;
+  vertical-align: calc((1cap - 1em) / 2);
+  background: currentColor;
+  mask: var(--file-glyph) center / contain no-repeat;
+  content: "";
+}
+
 .chat-text :where(.markdown-link-favicon) {
   display: inline-block;
   visibility: hidden;
@@ -1092,7 +1116,8 @@
 }
 
 /* Same glyph as icons.pencilSparkles, using the file-kind mask convention. */
-:is(.chat-text, .sidebar-markdown) a.markdown-file-link[data-file-kind="skill"]::before {
+:is(.chat-text, .sidebar-markdown) a.markdown-file-link[data-file-kind="skill"]::before,
+.chat-skill-reference::before {
   --file-glyph: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M10 3H8'/><path d='m15.007 5.008 3.987 3.986'/><path d='M20 15v4'/><path d='M21.174 6.813a2.82 2.82 0 0 0-3.986-3.987L3.842 16.175a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z'/><path d='M22 17h-4'/><path d='M4 5v4'/><path d='M6 7H2'/><path d='M9 2v2'/></svg>");
 }
 
@@ -1152,7 +1177,6 @@
   margin-top: 0.75em;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-md);
   background: transparent;
   cursor: zoom-in;
 }
@@ -1170,7 +1194,6 @@
   height: auto;
   margin-top: 0.75em;
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--secondary) 70%, transparent);
   object-fit: contain;
 }
@@ -1190,7 +1213,6 @@
   margin-top: 0.75em;
   padding: 0.7em 0.8em;
   border: 0;
-  border-radius: var(--radius-md);
   background: var(--bg-muted);
   color: var(--muted);
 }
@@ -1655,10 +1677,16 @@
   text-decoration: none;
   vertical-align: baseline;
 }
-.markdown-template-link::before {
-  content: "◇";
-  color: var(--accent);
-  font-size: 0.9em;
+.markdown-template-link openclaw-template-artwork {
+  flex: none;
+  width: 1.25em;
+  height: 1.25em;
+  & > :where(img, svg) {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
 }
 .markdown-template-link:hover {
   background: var(--bg-hover);

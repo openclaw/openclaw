@@ -27,7 +27,11 @@ import { formatCliCommand } from "../command-format.js";
 import { measureGatewayBootstrapStep, recordGatewayBootstrapStep } from "../startup-trace.js";
 import type { GatewayRunPreBootstrapOptions } from "./future-config-guard.js";
 import { enforceGatewayRunFutureConfigGuard } from "./future-config-guard.js";
-import { findGatewayRunFlagError, type GatewayRunFlagOpts } from "./run-flag-checks.js";
+import {
+  findGatewayRunFlagError,
+  type GatewayRunFlagOpts,
+  refuseGatewayRunOption,
+} from "./run-flag-checks.js";
 import type { GatewayRunOpts } from "./run-options.js";
 import { getGatewayRunRuntimeHooks } from "./runtime-hooks.js";
 
@@ -612,8 +616,7 @@ export async function prepareGatewayRunBootstrap(params: GatewayRunGuardParams):
   // Startup preflight refuses missing config; report bad flags first, as run.ts would.
   const flagError = findGatewayRunFlagError(params.opts);
   if (flagError) {
-    params.runtime.error(flagError);
-    params.runtime.exit(1);
+    refuseGatewayRunOption(params.runtime, flagError);
     return false;
   }
   preparedGatewayRunReset = undefined;
@@ -663,6 +666,13 @@ export async function prepareGatewayRunBootstrap(params: GatewayRunGuardParams):
   return preparedGatewayRunBootstrap !== undefined;
 }
 
+/** Startup's validated post-migration read is the guard's new authored revision. */
+export function publishGatewayRunConfigMigration(snapshot: ConfigFileSnapshot): void {
+  if (preparedGatewayRunBootstrap) {
+    preparedGatewayRunBootstrap.snapshot = snapshot;
+  }
+}
+
 export async function recheckGatewayRunBootstrap(
   params: GatewayRunGuardParams & {
     snapshot?: ConfigFileSnapshot;
@@ -698,26 +708,25 @@ export async function recheckGatewayRunBootstrap(
   // Selection already admitted any current-config backup. Later authored drift
   // must be validated by a new startup attempt.
   // A projection changes the normalized view, not its authored, env-resolved inputs.
-  // Compare the same pre-migration view so implicit roster defaults are not authored drift.
-  const change =
-    !prepared.snapshot.valid && current.valid
-      ? describeConfigSnapshotInputChange(
-          {
-            ...prepared.snapshot,
-            sourceConfig:
-              prepared.snapshot.sourceConfigBeforeMigrations ?? prepared.snapshot.sourceConfig,
-          },
-          {
-            ...current,
-            sourceConfig: current.sourceConfigBeforeMigrations ?? current.sourceConfig,
-          },
-          { allowPathChange: params.snapshot !== undefined },
-        )
-      : describeGatewayRunConfigChange(prepared.snapshot, current, {
-          allowPathChange: params.snapshot !== undefined,
-          // Startup preflight passes its plugin-validated read; rereads here stay core-only.
-          currentValidatesPlugins: params.snapshot !== undefined,
-        });
+  // Even a core-valid selection can need plugin repair; compare its pre-migration inputs.
+  const change = current.valid
+    ? describeConfigSnapshotInputChange(
+        {
+          ...prepared.snapshot,
+          sourceConfig:
+            prepared.snapshot.sourceConfigBeforeMigrations ?? prepared.snapshot.sourceConfig,
+        },
+        {
+          ...current,
+          sourceConfig: current.sourceConfigBeforeMigrations ?? current.sourceConfig,
+        },
+        { allowPathChange: params.snapshot !== undefined },
+      )
+    : describeGatewayRunConfigChange(prepared.snapshot, current, {
+        allowPathChange: params.snapshot !== undefined,
+        // Startup preflight passes its plugin-validated read; rereads here stay core-only.
+        currentValidatesPlugins: params.snapshot !== undefined,
+      });
   if (!change) {
     // A projected repair retains the admitted authored revision until its owner writes it.
     prepared.snapshot = current;

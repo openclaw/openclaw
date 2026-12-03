@@ -316,11 +316,16 @@ function repairAndAssertAgentSchemaGroup(
 }
 
 /** Ensure the additive session-key contract table inside the caller's transaction. */
-export function ensureSessionKeyContractSchemaInTransaction(db: DatabaseSync): void {
-  if (
+/** Read-only: whether `ensureSessionKeyContractSchemaInTransaction` would run its DDL. */
+export function hasPendingSessionKeyContractSchema(db: DatabaseSync): boolean {
+  return !(
     tableExists(db, "session_key_contract") &&
     db.prepare("SELECT 1 FROM session_key_contract WHERE id = 1").get()
-  ) {
+  );
+}
+
+export function ensureSessionKeyContractSchemaInTransaction(db: DatabaseSync): void {
+  if (!hasPendingSessionKeyContractSchema(db)) {
     return;
   }
   db.exec(
@@ -410,8 +415,8 @@ export function migrateRetiredAgentStateLeaseSchema(
   if (targetVersion < 17 || !hasRetiredAgentStateLeaseSchema(db)) {
     return;
   }
-  // The 2026-08-10 tenant audit found no agent-DB lease writers after #121113;
-  // #121615 removed the unreachable routing arm, so v17 retires this table.
+  // The 2026-08-10 tenant audit found no agent-DB lease writers;
+  // the unreachable routing arm was removed, so v17 retires this table.
   assertSqliteSchemaContains(db, pathname, RETIRED_AGENT_STATE_LEASE_SCHEMA_SQL);
   // DROP TABLE also removes the retired indexes and sqlite_stat rows atomically.
   db.exec("DROP TABLE state_leases;");
