@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
@@ -13,15 +14,26 @@ import type { ThinkLevel } from "../auto-reply/thinking.shared.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.js";
-import {
-  createAgentHarnessHostCapabilitiesForTest,
-  runInHarnessToolAuthorityForTest,
-} from "../plugin-sdk/plugin-test-runtime.js";
 import { loadPluginRegistryHandle } from "../plugins/loader.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { disposePluginRegistryInstances } from "../plugins/runtime.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { buildStatusText } from "./status-text.js";
+
+// Loaded plugins use the native host graph, where turn authority is module-local.
+const requireHost = createRequire(import.meta.url);
+const { createOperationalRunInstanceRef, prepareAgentRunAdmission } = requireHost(
+  "../agents/admitted-run-context.ts",
+) as typeof import("../agents/admitted-run-context.js"); // SAFETY: Both specifiers name the run admission owner.
+const { createAgentHarnessHostCapabilities } = requireHost(
+  "../agents/harness/host-capability.ts",
+) as typeof import("../agents/harness/host-capability.js"); // SAFETY: Both specifiers name the host capability factory.
+const { resolveAgentHarnessOwnerPluginId, resolveAgentHarnessQueueInputAdapter } = requireHost(
+  "../agents/harness/registry.ts",
+) as typeof import("../agents/harness/registry.js"); // SAFETY: Both specifiers name the harness registry.
+const { withPreparedEmbeddedRunToolAuthority } = requireHost(
+  "../agents/harness/tool-authority.runtime.ts",
+) as typeof import("../agents/harness/tool-authority.runtime.js"); // SAFETY: Both specifiers name the turn authority owner.
 
 vi.mock(
   import("../agents/model-profiles/meta-muse-spark-1-3.generated.js"),
@@ -175,19 +187,35 @@ it("uses the same accepted Muse profile default for status and the bound MSP ses
             prompt,
             timeoutMs: 10_000,
           };
-          const host = await createAgentHarnessHostCapabilitiesForTest({
-            attempt,
-            pluginId: runtime,
+          expect(resolveAgentHarnessOwnerPluginId(harness)).toBe(runtime);
+          const queueInputAdapter = resolveAgentHarnessQueueInputAdapter(harness);
+          const admission = prepareAgentRunAdmission({
+            cfg,
+            facts: {
+              runId: attempt.runId,
+              agentId: scope.agentId,
+              ingress: { kind: "system", boundary: "plugin-test-runtime", state: "present" },
+            },
+            operationalRunInstance: createOperationalRunInstanceRef(attempt.runId),
           });
           try {
-            return await runInHarnessToolAuthorityForTest(
-              { ...attempt, hostCapabilities: host.capabilities },
-              runtime,
-              (admitted) => harness.runAttempt(admitted),
-              { registeredHarness: harness },
-            );
+            const admittedRunContext = await admission.admit("plugin-harness", runtime);
+            const host = createAgentHarnessHostCapabilities({
+              attempt: { ...attempt, admittedRunContext },
+              pluginId: runtime,
+            });
+            try {
+              return await withPreparedEmbeddedRunToolAuthority(
+                { admittedRunContext, queueInputAdapter },
+                { ...attempt, hostCapabilities: host.capabilities },
+                undefined,
+                (admitted) => harness.runAttempt(admitted),
+              );
+            } finally {
+              host.close();
+            }
           } finally {
-            host.close();
+            admission.close();
           }
         });
       for (const [level, prompt] of [
