@@ -52,7 +52,7 @@ export function createCronTriggerRuntimeLifetime() {
       runtime = prepared;
       dispose();
     },
-    async borrow<T>(promise: Promise<T>, scope: { wait(promise: Promise<T>): Promise<T> }) {
+    async borrow<T>(promise: Promise<T>, scope: { wait<U>(promise: Promise<U>): Promise<U> }) {
       users += 1;
       let active = true;
       const release = () => {
