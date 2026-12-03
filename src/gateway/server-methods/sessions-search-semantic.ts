@@ -124,7 +124,9 @@ export async function searchSessionMemoryByMeaning(params: {
         const acquired = await getActiveMemoryProviderCore({
           cfg: params.cfg,
           agentId,
-          purpose: "cli",
+          // Interactive search shares the agent's resident index manager. One-shot `cli`
+          // readers resync before every query, which is too costly per keystroke.
+          purpose: "default",
           context: {
             authority: { kind: "operator", scopes, connId: params.client?.connId },
             assertCurrent: params.assertCurrent,
