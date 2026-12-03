@@ -702,6 +702,10 @@ describe.skipIf(process.platform === "win32")("exec control command guard raw-st
       command: (f) => brokenQuote(`sqlite3 ${quoteSingle(f.databasePath)} .tables`),
       stateRef: true,
     },
+    // `~/<abs>` expands under `$HOME` in a real shell, so this row's path never reaches the
+    // state file (reviewer MINOR). The raw text still carries the absolute state path at a quote
+    // boundary (`"/<abs>"`), so the blunt fail-closed search keeps its hit; making the boundary
+    // quote-aware would be a second root problem, outside this left-edge fix.
     {
       name: "quote: mixed ~/double",
       fixture: "spaced",
@@ -974,6 +978,62 @@ describe.skipIf(process.platform === "win32")("exec control command guard raw-st
       command: (f) =>
         `sqlite3 ${quoteDouble(path.join(f.stateDir, "agents", "openclaw.sqlite"))} .tables`,
       stateRef: true,
+    },
+    // Left-edge axis: a needle that directly follows a `/` is the tail of a longer path
+    // (`<root>/offline/<state>`, `<root>/other/<state>`), not a state path of its own, so the
+    // raw rule must not fire. The counter-directions stay unsafe: a real target (absolute,
+    // relative, quoted, behind a wrapper) and a real target beside a foreign suffix.
+    {
+      name: "boundary: foreign path carrying the absolute state path as a suffix",
+      fixture: "plain",
+      command: (f) => brokenQuote(`sqlite3 ${f.root}/offline//${f.databasePath} .tables`),
+      stateRef: false,
+    },
+    {
+      name: "boundary: foreign other/state path through the relative needle",
+      fixture: "plain",
+      command: (f) =>
+        brokenQuote(`sqlite3 ${path.join(f.root, "other", "state", "copy.sqlite")} .tables`),
+      stateRef: false,
+    },
+    {
+      name: "boundary: foreign absolute suffix, parsed",
+      fixture: "plain",
+      command: (f) => `sqlite3 ${quoteDouble(`${f.root}/offline//${f.databasePath}`)} .tables`,
+      stateRef: false,
+    },
+    {
+      name: "boundary: real absolute target beside a foreign suffix stays unsafe",
+      fixture: "plain",
+      command: (f) =>
+        brokenQuote(`sqlite3 ${f.databasePath} ${f.root}/offline//${f.databasePath} .tables`),
+      stateRef: true,
+    },
+    {
+      name: "boundary: absolute target under time stays unsafe",
+      fixture: "spaced",
+      command: (f) => brokenQuote(`time sqlite3 ${quoteDouble(f.databasePath)} .tables`),
+      stateRef: true,
+    },
+    {
+      name: "boundary: relative target behind a wrapper stays unsafe",
+      fixture: "plain",
+      command: (f) =>
+        brokenQuote(`time sqlite3 ${quoteDouble(path.relative(f.root, f.databasePath))} .tables`),
+      stateRef: true,
+    },
+    {
+      name: "boundary: offline copy in a foreign directory stays allowed",
+      fixture: "plain",
+      command: (f) =>
+        brokenQuote(`sqlite3 ${path.join(f.root, "other", "offline.sqlite")} .tables`),
+      stateRef: false,
+    },
+    {
+      name: "boundary: state path mentioned without sqlite3 stays allowed",
+      fixture: "plain",
+      command: (f) => brokenQuote(`grep ${f.databasePath} notes.txt`),
+      stateRef: false,
     },
     // Marker axis crossed with the quoting axis: the two markers the general guard rejects on
     // its own must survive broken quoting, alone and beside a state path.

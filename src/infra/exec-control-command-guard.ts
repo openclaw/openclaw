@@ -374,10 +374,18 @@ function normalizeRawCommandText(
 // path component character.
 const RAW_PATH_COMPONENT_PATTERN = "[A-Za-z0-9._~-]";
 
+// The left edge is one path component *plus the directory separator*. A needle that directly
+// follows a `/` continues a longer path (`<root>/offline/<state>`, `<root>/other/<state>`) and
+// is not a state path of its own. Only the left side is tightened: the right side must keep
+// allowing `/`, because a database one directory below the state dir (`<state>/agents/…`) is
+// still a state reference.
+const RAW_LEFT_BOUNDARY_PATTERN = "[A-Za-z0-9._~/-]";
+
 // The state directory readings a shell could have written: the configured value, its
 // canonical form, and its workdir-relative form (a relative open resolves against the
-// workdir). Every reading is anchored on both sides at a path component boundary; the
-// relative reading additionally needs a separator or database ending after it, so a bare
+// workdir). Every reading is anchored on both sides at a path boundary (the left edge also
+// refuses a preceding `/`, see above); the relative reading additionally needs a separator or
+// database ending after it, so a bare
 // directory word does not count. The match is case-sensitive: a POSIX file system resolves
 // `STATE` and `state` to different directories, so a mention of a case-variant path is not a
 // mention of the state directory (the command words below stay case-insensitive).
@@ -395,14 +403,14 @@ function rawStateDirNeedles(context: ExecControlShellCommandContext): RegExp[] {
   const needles = absoluteForms.map(
     (form) =>
       new RegExp(
-        `(?<!${RAW_PATH_COMPONENT_PATTERN})${escapeRegExp(form)}(?!${RAW_PATH_COMPONENT_PATTERN})`,
+        `(?<!${RAW_LEFT_BOUNDARY_PATTERN})${escapeRegExp(form)}(?!${RAW_PATH_COMPONENT_PATTERN})`,
         "u",
       ),
   );
   if (relative && !relative.startsWith("..")) {
     needles.push(
       new RegExp(
-        `(?<!${RAW_PATH_COMPONENT_PATTERN})${escapeRegExp(relative)}(?=$|[\\\\/]|${RAW_DB_ENDING_PATTERN})`,
+        `(?<!${RAW_LEFT_BOUNDARY_PATTERN})${escapeRegExp(relative)}(?=$|[\\\\/]|${RAW_DB_ENDING_PATTERN})`,
         "u",
       ),
     );
