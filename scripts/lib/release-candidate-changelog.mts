@@ -279,19 +279,6 @@ export function inspectCandidateChangelogRange({
   };
 }
 
-// Beta notes may trail the candidate; a stable tag publishes them as the record of what shipped.
-export function assertStableCandidateChangelogRange(
-  tag: string,
-  range: ReturnType<typeof inspectCandidateChangelogRange>,
-) {
-  if (tag.includes("-beta.") || range.unauditedCommitCount === 0) {
-    return;
-  }
-  throw new Error(
-    `${range.unauditedCommitCount} of the ${range.commitCount} commits after the audited contribution record do not touch the selected release notes: ${range.compareUrl}\nNext: regenerate the notes and contribution record at the final code SHA with $openclaw-changelog-update, commit them, and rerun this checklist at that commit.`,
-  );
-}
-
 export function validateCandidateChangelog({
   rootDir,
   repository,
@@ -301,21 +288,36 @@ export function validateCandidateChangelog({
   const version = releaseNotesVersionForTag(tag);
   const releaseChangelog = loadReleaseNotesForTag({ rootDir, ref: targetSha, tag, version });
   const changelogPaths = validateCandidateChangelogLints(releaseChangelog);
+  const releaseNotesCheck = validateCandidateReleaseNotes({
+    changelog: releaseChangelog.section,
+    repository,
+    tag,
+    contributionRecordPath: releaseChangelog.recordPath ?? undefined,
+  });
+  const releaseNotesProvenance = validateCandidateChangelogProvenance({
+    changelog: releaseChangelog.record ?? releaseChangelog.section,
+    version,
+    tag,
+    targetSha,
+    rootDir,
+  });
+  const candidateRange = inspectCandidateChangelogRange({
+    rootDir,
+    repository,
+    recordedTarget: releaseNotesProvenance.target,
+    targetSha,
+    changelogPaths,
+  });
+  // Beta notes may trail the candidate; a stable tag publishes them as the record of what shipped.
+  if (!tag.includes("-beta.") && candidateRange.unauditedCommitCount > 0) {
+    throw new Error(
+      `${candidateRange.unauditedCommitCount} of the ${candidateRange.commitCount} commits after the audited contribution record do not touch the selected release notes: ${candidateRange.compareUrl}. Regenerate the notes and contribution record at the final code SHA and commit them.`,
+    );
+  }
   return {
     releaseNotesText: releaseChangelog.section,
     changelogPaths,
-    releaseNotesCheck: validateCandidateReleaseNotes({
-      changelog: releaseChangelog.section,
-      repository,
-      tag,
-      contributionRecordPath: releaseChangelog.recordPath ?? undefined,
-    }),
-    releaseNotesProvenance: validateCandidateChangelogProvenance({
-      changelog: releaseChangelog.record ?? releaseChangelog.section,
-      version,
-      tag,
-      targetSha,
-      rootDir,
-    }),
+    releaseNotesCheck,
+    releaseNotesProvenance,
   };
 }

@@ -3,7 +3,6 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  assertStableCandidateChangelogRange,
   inspectCandidateChangelogRange,
   validateCandidateChangelog,
 } from "../../scripts/lib/release-candidate-changelog.mts";
@@ -65,15 +64,16 @@ function createFixture(selectedVersion = version, split = true) {
 }
 
 describe("candidate publication changelog scope", () => {
-  it("describes the exact history after the recorded target and blocks stable on commits without notes", () => {
+  it("describes the exact history after the recorded target and refuses a stable tag with commits the notes missed", () => {
     const f = createFixture();
+    const { changelogPaths } = f.validate();
     const snapshot = (recordedTarget: string, targetSha: string) =>
       inspectCandidateChangelogRange({
         rootDir: f.root,
         repository: "example/project",
         recordedTarget,
         targetSha,
-        changelogPaths: f.validate(undefined, targetSha).changelogPaths,
+        changelogPaths,
       });
     expect(snapshot(f.targetSha, f.targetSha)).toMatchObject({
       commitCount: 0,
@@ -89,19 +89,20 @@ describe("candidate publication changelog scope", () => {
     f.write("package.json", '{"version":"2026.8.1"}');
     f.write("docs/reference/database-schemas/state-schema-history.md", "2026.8.1");
     const prepared = f.commit();
-    const stamped = snapshot(f.targetSha, prepared);
-    expect(stamped).toMatchObject({
+    expect(snapshot(f.targetSha, prepared)).toMatchObject({
       candidate: prepared,
       commitCount: 2,
       latestChangeOutsideChangelog: prepared,
       compareUrl: `https://github.com/example/project/compare/${f.targetSha}...${prepared}`,
     });
     // A stable tag publishes these notes; only a commit that carries them may follow the record.
-    expect(() => assertStableCandidateChangelogRange("v2026.8.1", stamped)).toThrow(
-      "1 of the 2 commits after the audited contribution record do not touch the selected release notes",
+    f.validate(undefined, notes);
+    expect(() => f.validate(undefined, prepared)).toThrow(
+      "1 of the 3 commits after the audited contribution record do not touch the selected release notes",
     );
-    assertStableCandidateChangelogRange("v2026.8.1-beta.1", stamped);
-    assertStableCandidateChangelogRange("v2026.8.1", snapshot(f.targetSha, notes));
+    const beta = createFixture("2026.8.1-beta.2");
+    beta.write("src/product.ts", "export const enabled = true;");
+    beta.validate("v2026.8.1-beta.2", beta.commit());
     f.write("src/product.ts", "export const enabled = true;");
     f.commit();
     f.git("revert", "--no-edit", "HEAD");
@@ -148,6 +149,7 @@ describe("candidate publication changelog scope", () => {
   it.each(["2026.8.1-beta.2", "2026.8.1-1"])("selects dedicated %s notes", (selected) => {
     const f = createFixture(selected);
     f.write("CHANGELOG/" + version + ".md", "## " + version + "\n\n" + bad + "\n");
+    f.writeSelected(clean + " More detail.");
     const target = f.commit();
     expect(f.validate("v" + selected, target).releaseNotesCheck.status).toBe("passed");
     f.writeSelected(bad);

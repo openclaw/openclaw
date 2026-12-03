@@ -205,10 +205,11 @@ and fresh Release SHA npm qualification/Docker preparation; it does not reuse
 the earlier package bytes. Any other source change requires fresh product
 qualification.
 
-For a stable tag, `pnpm release:candidate` stops before dispatch when a commit
-after the record's audited target does not touch the selected notes or record:
-regenerate both at the final Code SHA and commit them. A beta prerelease only
-reports the range.
+For a stable tag, the publish-purpose dispatch and `pnpm release:candidate`
+both refuse a candidate where a commit after the record's audited target does
+not touch the selected notes or record. Regenerate both at the final Code SHA
+and commit them before dispatching, including after a validation-recovery
+backport. A beta prerelease only reports the range.
 
 For either path, final SDK reports cover both
 beta and latest; publication selects the appropriate one. Run release-note,
