@@ -10,6 +10,7 @@ import { setGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-meta
 import { clearCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { resolveInstalledPluginIndexPolicyHash } from "../plugins/installed-plugin-index-policy.js";
 import { resolveInstalledPluginIndexStorePath } from "../plugins/installed-plugin-index-store-path.js";
+import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
@@ -466,4 +467,215 @@ it("reuses Gateway metadata across agent add/remove reloads without rescanning w
     }),
   );
   expect(mocks.resolvePluginMetadataSnapshotInput).toHaveBeenCalledTimes(1);
+});
+
+it("treats ~foo load paths as relative and invalidates Gateway metadata reuse on workspace changes", async () => {
+  const root = tempDirs.make("gateway-metadata-tilde-");
+  const wsAlpha = path.join(root, "ws-alpha");
+  const wsBeta = path.join(root, "ws-beta");
+  fs.mkdirSync(wsAlpha, { recursive: true });
+  fs.mkdirSync(wsBeta, { recursive: true });
+
+  const env: NodeJS.ProcessEnv = { OPENCLAW_STATE_DIR: path.join(root, "state") };
+  const bootConfig: OpenClawConfig = {
+    agents: {
+      ownership: "explicit",
+      entries: {
+        alpha: { workspace: wsAlpha },
+        beta: { workspace: wsBeta },
+      },
+    },
+    plugins: { allow: ["bundled-demo"], load: { paths: ["~foo"] } },
+  };
+  const policyHash = resolveInstalledPluginIndexPolicyHash(bootConfig, env);
+  const bundled = bundledRecord("bundled-demo", path.join(root, "bundled/demo"));
+  const snapshot = workspaceSnapshot(wsAlpha, [bundled], [], policyHash);
+  setGatewayPluginMetadataSnapshot(snapshot, { config: bootConfig, env });
+  mockWorkspaces({ [wsAlpha]: snapshot });
+
+  const detachConfig: OpenClawConfig = {
+    ...bootConfig,
+    agents: { ownership: "explicit", entries: { alpha: { workspace: wsAlpha } } },
+  };
+  const loader = createConfigIoContext({
+    env,
+    observe: false,
+  }).createValidationPluginMetadataSnapshotLoader({ env });
+  await withPluginCache(createPluginCache(), () =>
+    validateConfigObjectWithPluginsAsync(detachConfig, {
+      env,
+      loadPluginMetadataSnapshotAsync: loader.loadAsync,
+    }),
+  );
+  expect(mocks.resolvePluginMetadataSnapshotInput).toHaveBeenCalledTimes(1);
+});
+
+it("reads the durable install ledger in a cold operation cache and invalidates when missing vs non-empty or changed", async () => {
+  const root = tempDirs.make("gateway-metadata-ledger-");
+  const stateDir = path.join(root, "state");
+  const wsAlpha = path.join(root, "ws-alpha");
+  const wsBeta = path.join(root, "ws-beta");
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.mkdirSync(wsAlpha, { recursive: true });
+  fs.mkdirSync(wsBeta, { recursive: true });
+
+  const env: NodeJS.ProcessEnv = { OPENCLAW_STATE_DIR: stateDir };
+  const bootConfig: OpenClawConfig = {
+    agents: {
+      ownership: "explicit",
+      entries: {
+        alpha: { workspace: wsAlpha },
+        beta: { workspace: wsBeta },
+      },
+    },
+    plugins: { allow: ["bundled-demo"] },
+  };
+  const detachConfig: OpenClawConfig = {
+    ...bootConfig,
+    agents: { ownership: "explicit", entries: { alpha: { workspace: wsAlpha } } },
+  };
+  const policyHash = resolveInstalledPluginIndexPolicyHash(bootConfig, env);
+  const bundled = bundledRecord("bundled-demo", path.join(root, "bundled/demo"));
+
+  // Case 1: published snapshot has non-empty installRecords, but durable ledger is missing -> must invalidate.
+  const baseSnapshot = workspaceSnapshot(wsAlpha, [bundled], [], policyHash);
+  const snapshotWithInstall = restorePluginMetadataSnapshot({
+    ...baseSnapshot,
+    index: {
+      ...baseSnapshot.index,
+      installRecords: {
+        "installed-demo": {
+          source: "npm",
+          spec: "@openclaw/installed-demo",
+          installPath: path.join(root, "extensions/installed-demo"),
+        },
+      },
+    },
+  });
+  setGatewayPluginMetadataSnapshot(snapshotWithInstall, { config: bootConfig, env });
+  mockWorkspaces({ [wsAlpha]: baseSnapshot });
+  for (const mode of ["sync", "async"] as const) {
+    mocks.resolvePluginMetadataSnapshotInput.mockClear();
+    const loader = createConfigIoContext({
+      env,
+      observe: false,
+    }).createValidationPluginMetadataSnapshotLoader({ env });
+    await withPluginCache(createPluginCache(), () =>
+      mode === "sync"
+        ? validateConfigObjectWithPlugins(detachConfig, {
+            env,
+            loadPluginMetadataSnapshot: loader.load,
+          })
+        : validateConfigObjectWithPluginsAsync(detachConfig, {
+            env,
+            loadPluginMetadataSnapshotAsync: loader.loadAsync,
+          }),
+    );
+    expect(mocks.resolvePluginMetadataSnapshotInput).toHaveBeenCalledTimes(1);
+  }
+
+  // Case 2: published snapshot has empty installRecords, then durable SQLite ledger is updated out-of-band.
+  // A cold operation cache must read the durable ledger instead of failing open.
+  setGatewayPluginMetadataSnapshot(baseSnapshot, { config: bootConfig, env });
+  await writePersistedInstalledPluginIndex(
+    {
+      ...baseSnapshot.index,
+      installRecords: {
+        "installed-later": {
+          source: "npm",
+          spec: "@openclaw/installed-later",
+          installPath: path.join(root, "extensions/installed-later"),
+        },
+      },
+    },
+    { env, stateDir },
+  );
+  for (const mode of ["sync", "async"] as const) {
+    mocks.resolvePluginMetadataSnapshotInput.mockClear();
+    const loader = createConfigIoContext({
+      env,
+      observe: false,
+    }).createValidationPluginMetadataSnapshotLoader({ env });
+    await withPluginCache(createPluginCache(), () =>
+      mode === "sync"
+        ? validateConfigObjectWithPlugins(detachConfig, {
+            env,
+            loadPluginMetadataSnapshot: loader.load,
+          })
+        : validateConfigObjectWithPluginsAsync(detachConfig, {
+            env,
+            loadPluginMetadataSnapshotAsync: loader.loadAsync,
+          }),
+    );
+    expect(mocks.resolvePluginMetadataSnapshotInput).toHaveBeenCalledTimes(1);
+  }
+});
+
+it("invalidates workspace changes when published metadata contains source-less cross-workspace conflict diagnostics", async () => {
+  const root = tempDirs.make("gateway-metadata-conflict-");
+  const wsAlpha = path.join(root, "ws-alpha");
+  const wsBeta = path.join(root, "ws-beta");
+  fs.mkdirSync(wsAlpha, { recursive: true });
+  fs.mkdirSync(wsBeta, { recursive: true });
+
+  const env: NodeJS.ProcessEnv = { OPENCLAW_STATE_DIR: path.join(root, "state") };
+  const bootConfig: OpenClawConfig = {
+    agents: {
+      ownership: "explicit",
+      entries: {
+        alpha: { workspace: wsAlpha },
+        beta: { workspace: wsBeta },
+      },
+    },
+    plugins: { allow: ["bundled-demo"] },
+  };
+  const policyHash = resolveInstalledPluginIndexPolicyHash(bootConfig, env);
+  const bundled = bundledRecord("bundled-demo", path.join(root, "bundled/demo"));
+  const alphaConflict = manifestRecord("dup-plugin", path.join(wsAlpha, "dup-plugin"));
+  const betaConflict = manifestRecord("dup-plugin", path.join(wsBeta, "dup-plugin"));
+
+  mockWorkspaces({
+    [wsAlpha]: workspaceSnapshot(wsAlpha, [bundled, alphaConflict], [], policyHash),
+    [wsBeta]: workspaceSnapshot(wsBeta, [bundled, betaConflict], [], policyHash),
+  });
+
+  // Publish merged config-wide metadata where mergeRegistries strips both conflicting workspace plugins
+  // and emits a source-less error diagnostic.
+  const bootLoader = createConfigIoContext({
+    env,
+    observe: false,
+  }).createValidationPluginMetadataSnapshotLoader({ env });
+  bootLoader.load(bootConfig);
+  const mergedWithConflict = bootLoader.getSnapshot()!;
+  expect(mergedWithConflict.plugins.map((plugin) => plugin.id)).toEqual(["bundled-demo"]);
+  expect(mergedWithConflict.diagnostics).toContainEqual(
+    expect.objectContaining({
+      level: "error",
+      pluginId: "dup-plugin",
+      message: expect.stringContaining("present in multiple agent workspaces"),
+    }),
+  );
+  setGatewayPluginMetadataSnapshot(mergedWithConflict, { config: bootConfig, env });
+  mocks.resolvePluginMetadataSnapshotInput.mockClear();
+
+  // Removing beta resolves the conflict: validation must rescan and rediscover alpha's plugin.
+  const detachConfig: OpenClawConfig = {
+    ...bootConfig,
+    agents: { ownership: "explicit", entries: { alpha: { workspace: wsAlpha } } },
+  };
+  const reloadLoader = createConfigIoContext({
+    env,
+    observe: false,
+  }).createValidationPluginMetadataSnapshotLoader({ env });
+  await withPluginCache(createPluginCache(), () =>
+    validateConfigObjectWithPluginsAsync(detachConfig, {
+      env,
+      loadPluginMetadataSnapshotAsync: reloadLoader.loadAsync,
+    }),
+  );
+  expect(mocks.resolvePluginMetadataSnapshotInput).toHaveBeenCalledTimes(1);
+  expect(reloadLoader.getSnapshot()?.plugins.map((plugin) => plugin.id)).toEqual([
+    "bundled-demo",
+    "dup-plugin",
+  ]);
 });

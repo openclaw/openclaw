@@ -21,7 +21,11 @@ import {
 import { hashStableJson } from "./installed-plugin-index-hash.js";
 import { resolveInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
 import { resolveInstalledPluginIndexPolicyHash } from "./installed-plugin-index-policy.js";
-import { inspectPersistedInstalledPluginIndexInstallRecords } from "./installed-plugin-index-record-state.js";
+import {
+  inspectPersistedInstalledPluginIndexInstallRecords,
+  inspectPersistedInstalledPluginIndexInstallRecordsSync,
+  preparePluginMetadataMachineState,
+} from "./installed-plugin-index-record-state.js";
 import { resolveInstalledPluginIndexStorePath } from "./installed-plugin-index-store-path.js";
 import { resolveInstalledManifestRegistryIndexFingerprint } from "./manifest-registry-installed.js";
 import { safeRealpathSync } from "./path-safety.js";
@@ -476,6 +480,10 @@ function parseAgentWorkspaceFingerprint(fingerprint: string | undefined): string
   }
 }
 
+function isHomePrefixedPath(trimmed: string): boolean {
+  return trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\");
+}
+
 function hasRelativePluginLoadPaths(config: OpenClawConfig): boolean {
   const loadPaths = config.plugins?.load?.paths;
   if (!Array.isArray(loadPaths)) {
@@ -486,7 +494,7 @@ function hasRelativePluginLoadPaths(config: OpenClawConfig): boolean {
       return false;
     }
     const trimmed = entry.trim();
-    return Boolean(trimmed) && !trimmed.startsWith("~") && !path.isAbsolute(trimmed);
+    return Boolean(trimmed) && !isHomePrefixedPath(trimmed) && !path.isAbsolute(trimmed);
   });
 }
 
@@ -507,12 +515,14 @@ function hasWorkspaceScopedSnapshotEntries(
     return false;
   }
   const resolvedWorkspaces = publishedWorkspaceDirs.map((dir) => resolveUserPath(dir, env));
-  return diagnostics.some(
-    (diagnostic) =>
-      typeof diagnostic.source === "string" &&
-      diagnostic.source.length > 0 &&
-      resolvedWorkspaces.some((root) => isPathInside(root, diagnostic.source!)),
-  );
+  return diagnostics.some((diagnostic) => {
+    // Source-less diagnostics (such as cross-workspace duplicate ID conflicts from mergeRegistries)
+    // can resolve when a workspace is removed, so never reuse them across workspace roster changes.
+    if (typeof diagnostic.source !== "string" || diagnostic.source.length === 0) {
+      return true;
+    }
+    return resolvedWorkspaces.some((root) => isPathInside(root, diagnostic.source!));
+  });
 }
 
 function areGatewayAgentWorkspacesMetadataCompatible(params: {
@@ -556,20 +566,29 @@ function areGatewayAgentWorkspacesMetadataCompatible(params: {
 function persistedInstallRecordsMatchGatewaySnapshot(
   snapshot: PluginMetadataSnapshot,
   env: NodeJS.ProcessEnv,
+  allowSynchronousPolicyRead: boolean,
 ): boolean {
   const storePath = path.resolve(resolveInstalledPluginIndexStorePath({ env }));
-  const cached = getPluginCache().persistedInstalledIndex.get(storePath);
+  let cached = getPluginCache().persistedInstalledIndex.get(storePath);
   if (!cached || !("value" in cached)) {
-    return true;
+    if (!allowSynchronousPolicyRead) {
+      return false;
+    }
+    preparePluginMetadataMachineState({ env, artifactPreservingReadOnly: true });
+    cached = getPluginCache().persistedInstalledIndex.get(storePath);
   }
-  const records = inspectPersistedInstalledPluginIndexInstallRecords(cached.value);
-  if (records.status === "missing") {
-    return true;
-  }
-  if (records.status !== "valid") {
+  const records =
+    cached && "value" in cached
+      ? inspectPersistedInstalledPluginIndexInstallRecords(cached.value)
+      : inspectPersistedInstalledPluginIndexInstallRecordsSync({
+          env,
+          artifactPreservingReadOnly: true,
+        });
+  if (records.status === "invalid") {
     return false;
   }
-  return hashStableJson(records.records) === hashStableJson(snapshot.index.installRecords ?? {});
+  const currentRecords = records.status === "valid" ? records.records : {};
+  return hashStableJson(currentRecords) === hashStableJson(snapshot.index.installRecords ?? {});
 }
 
 /** Reads Gateway-owned metadata from an operation cache only when its inputs still match. */
@@ -591,7 +610,13 @@ export function getCompatibleProcessGatewayPluginMetadataSnapshot(
   ) {
     return undefined;
   }
-  if (!persistedInstallRecordsMatchGatewaySnapshot(state.snapshot, env)) {
+  if (
+    !persistedInstallRecordsMatchGatewaySnapshot(
+      state.snapshot,
+      env,
+      params.allowSynchronousPolicyRead !== false,
+    )
+  ) {
     return undefined;
   }
   const compatible = resolveCompatiblePluginMetadataSnapshot(

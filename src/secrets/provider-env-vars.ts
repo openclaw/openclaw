@@ -12,10 +12,7 @@ import {
   readBundledDiscoveryModeMemoized,
 } from "../plugins/bundled-discovery-state.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
-import {
-  getCompatibleProcessGatewayPluginMetadataSnapshot,
-  getCurrentPluginMetadataSnapshot,
-} from "../plugins/current-plugin-metadata-snapshot.js";
+import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { createInstalledPluginEnabledPredicate } from "../plugins/installed-plugin-index.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { getPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
@@ -129,23 +126,13 @@ function findProviderMetadataSnapshot(
   }
   const config = params?.config;
   const env = params?.env ?? process.env;
-  const current =
-    getCurrentPluginMetadataSnapshot({
-      ...options,
-      env,
-      ...(params?.workspaceDir !== undefined ? { workspaceDir: params.workspaceDir } : {}),
-      allowWorkspaceScopedSnapshot: true,
-      ...(config ? { config } : { requireDefaultDiscoveryContext: true }),
-    }) ??
-    (config
-      ? getCompatibleProcessGatewayPluginMetadataSnapshot({
-          ...options,
-          config,
-          env,
-          ...(params?.workspaceDir !== undefined ? { workspaceDir: params.workspaceDir } : {}),
-          allowWorkspaceScopedSnapshot: true,
-        })
-      : undefined);
+  const current = getCurrentPluginMetadataSnapshot({
+    ...options,
+    env,
+    ...(params?.workspaceDir !== undefined ? { workspaceDir: params.workspaceDir } : {}),
+    allowWorkspaceScopedSnapshot: true,
+    ...(config ? { config } : { requireDefaultDiscoveryContext: true }),
+  });
   if (current) {
     return current;
   }
