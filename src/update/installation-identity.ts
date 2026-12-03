@@ -5,7 +5,7 @@ import { resolveNodeService } from "../daemon/node-service.js";
 import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
 import { resolveServiceManagerEnv } from "../daemon/service-process-env.js";
 import { resolveGatewayService } from "../daemon/service.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { readGatewayLockProcessCmdline } from "../infra/gateway-lock-process.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
@@ -25,15 +25,22 @@ import { resolvePrefix } from "./store.js";
 
 type CheckoutIdentity = NonNullable<UpdateRunParams["checkout"]>;
 
+async function resolveUpdateGitCommonDir(root: string) {
+  if ((await resolveUpdateInstallKind(root)) !== "git") {
+    return undefined;
+  }
+  const git = await runCommandWithTimeout(
+    ["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+    { timeoutMs: 10_000 },
+  ).catch(ignoreMissingPath);
+  return git?.code === 0 ? git.stdout.trim() : undefined;
+}
+
 /** Where the checkout lives: a Git install runs from a checkout or from a release worktree of one. */
 export async function detectUpdateInstall(
   runningRoot: string,
 ): Promise<{ kind: "git"; checkout: string } | { kind: "package" }> {
-  const common = await runCommandWithTimeout(
-    ["git", "-C", runningRoot, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-    { timeoutMs: 10_000 },
-  ).catch(() => null);
-  const dir = common?.code === 0 ? common.stdout.trim() : "";
+  const dir = await resolveUpdateGitCommonDir(runningRoot);
   if (!dir) {
     return { kind: "package" };
   }
@@ -55,17 +62,9 @@ export async function resolveUpdateInstallationIdentity(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<CheckoutIdentity> {
-  const git = await runCommandWithTimeout(
-    ["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-    { timeoutMs: 10_000 },
-  ).catch((error: unknown) => {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
-    }
-    return undefined;
-  });
-  if (git?.code === 0) {
-    return { gitCommonDir: await fs.realpath(git.stdout.trim()) };
+  const dir = await resolveUpdateGitCommonDir(root);
+  if (dir) {
+    return { gitCommonDir: await fs.realpath(dir) };
   }
   const canonicalRoot = await fs.realpath(root);
   const prefix = await fs.realpath(resolvePrefix(env)).catch((error: unknown) => {
