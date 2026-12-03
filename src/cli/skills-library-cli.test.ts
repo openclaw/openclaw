@@ -359,6 +359,21 @@ describe("skills library CLI", () => {
     ).toEqual(bytes);
   });
 
+  it.each<[string, string[]]>([
+    ["read revision", ["read", skillId, "--revision", " "]],
+    ["attach skill id", ["attach", "--session", "agent:main:shared", "--skill-id", " "]],
+    [
+      "attach revision",
+      ["attach", "--session", "agent:main:shared", "--skill-id", skillId, "--revision", ""],
+    ],
+    ["detach skill id", ["detach", "--session", "agent:main:shared", "--skill-id", ""]],
+    ["refresh skill id", ["refresh", "--session", "agent:main:shared", "--skill-id", " "]],
+  ])("rejects a blank %s before the RPC", async (_name, args) => {
+    await parse(args);
+    expect(mocks.error).toHaveBeenCalledWith(expect.stringContaining("must not be blank"));
+    expect(mocks.call).not.toHaveBeenCalled();
+  });
+
   it("targets an exact session and skill without workspace overrides", async () => {
     await parse([
       "attach",
