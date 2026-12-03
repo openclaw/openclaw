@@ -312,7 +312,7 @@ export function buildNodeServiceEnvironment(
 function resolveServiceTmpDir(
   env: Record<string, string | undefined>,
   platform: NodeJS.Platform,
-): string {
+): string | undefined {
   if (platform === "darwin") {
     try {
       return path.join(resolveGatewayStateDir(env), "tmp");
@@ -320,7 +320,9 @@ function resolveServiceTmpDir(
       // Fall back to the same host temporary directory used by other platforms.
     }
   }
-  return env.TMPDIR?.trim() || os.tmpdir();
+  // Do not turn the host default into an operator choice for update staging.
+  const explicit = env.TMPDIR?.trim();
+  return platform === "linux" ? explicit || undefined : explicit || os.tmpdir();
 }
 
 function buildCommonServiceEnvironment(

@@ -18,6 +18,21 @@ function getMinimalServicePathParts(options: ServicePathOptions = {}): string[] 
   return getMinimalServicePathPartsFromEnv({ env: {}, ...options });
 }
 
+describe("managed Linux service temporary directory", () => {
+  it.each([undefined, "", " "])("leaves the installer TMPDIR (%j) unset", (TMPDIR) => {
+    expect(
+      buildServiceEnvironment({ env: { TMPDIR }, port: 18789, platform: "linux" }).TMPDIR,
+    ).toBeUndefined();
+  });
+
+  it("preserves an explicitly selected temporary directory", () => {
+    const env = { TMPDIR: " /var/tmp " };
+    expect(buildServiceEnvironment({ env, port: 18789, platform: "linux" }).TMPDIR).toBe(
+      "/var/tmp",
+    );
+  });
+});
+
 describe("getMinimalServicePathParts - Linux user directories", () => {
   const allExist = (): boolean => true;
   const noneExist = (): boolean => false;
