@@ -45,11 +45,20 @@ export function projectSessionRowAssistantMessage(
 }
 
 export type SessionRowTranscriptProjection = {
+  hasMessages?: boolean;
   lastMessagePreview: string | null;
   lastAssistantMessage: SessionRowAssistantMessageUpdate;
   terminalModel: SessionTranscriptTerminalModel | null;
   indexedSeq: number | null;
 };
+
+export const EMPTY_SESSION_ROW_TRANSCRIPT_PROJECTION = {
+  hasMessages: false,
+  lastMessagePreview: null,
+  lastAssistantMessage: null,
+  terminalModel: null,
+  indexedSeq: null,
+} as const satisfies SessionRowTranscriptProjection;
 
 export function sessionRowPreviewMessage(event: unknown): unknown {
   if (!isRecord(event) || event.type === "session") {
@@ -87,6 +96,7 @@ export function projectSessionRowTranscriptFields(
     return undefined;
   }
   return {
+    hasMessages: true,
     lastMessagePreview: projected
       ? Buffer.from(projected.text, "utf16le").toString("utf16le")
       : null,
@@ -120,6 +130,7 @@ export function readStoredSessionRowTranscriptProjection(params: {
   try {
     const value: unknown = JSON.parse(params.json);
     return isRecord(value) &&
+      (value.hasMessages === undefined || typeof value.hasMessages === "boolean") &&
       (value.lastMessagePreview === null || typeof value.lastMessagePreview === "string") &&
       (value.lastAssistantMessage === undefined ||
         value.lastAssistantMessage === "unknown" ||
@@ -132,6 +143,7 @@ export function readStoredSessionRowTranscriptProjection(params: {
       (value.terminalModel === null || isSessionTranscriptTerminalModel(value.terminalModel)) &&
       value.indexedSeq === (params.indexedSeq ?? null)
       ? {
+          hasMessages: value.hasMessages,
           lastMessagePreview: value.lastMessagePreview,
           // A persisted append directive has no resident predecessor after a cold load.
           lastAssistantMessage:

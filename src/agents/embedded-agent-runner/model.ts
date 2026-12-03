@@ -1,11 +1,12 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { Model } from "../../llm/types.js";
+import { resolveModelCostConfig } from "../../model-catalog/usage-pricing.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { providerOwnsDynamicModelPreparation } from "../../plugins/provider-runtime.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
-import { resolveModelCostConfig } from "../../utils/usage-format.js";
 import { resolveDefaultAgentDir } from "../agent-scope.js";
 import type { AuthProfileCredential } from "../auth-profiles/types.js";
+import { assertModelSupportsChat } from "../failover/error.js";
 import { resolveLegacyInheritedAuthDir } from "../legacy-inherited-auth-dir.js";
 import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
 import { resolveModelWorkspaceDir } from "../model-discovery-context.js";
@@ -57,6 +58,8 @@ type AsyncModelResolutionOptions = {
   agentRuntimeId?: string;
   skipAgentDiscovery?: boolean;
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
+  /** Core simple completions need one row; SDK resolvers and agent sessions need full stores. */
+  selectedModelStores?: boolean;
   /** Resolve local provider facts without starting asynchronous catalog discovery. */
   deferProviderDynamicModelPreparation?: boolean;
 };
@@ -167,7 +170,13 @@ export async function resolveModelAsync(
     const logicalRef = { provider: normalizedRef.provider, model: normalizedRef.model };
     let { authStorage, modelRegistry } = options ?? {};
     if (!authStorage || !modelRegistry) {
-      const stores = preparedModelRuntime?.createStores() ?? createEmptyAgentDiscoveryStores();
+      const stores =
+        preparedModelRuntime?.createStores(
+          undefined,
+          options?.selectedModelStores
+            ? { provider: normalizedRef.provider, modelId: normalizedRef.model }
+            : undefined,
+        ) ?? createEmptyAgentDiscoveryStores();
       authStorage ??= stores.authStorage;
       modelRegistry ??= options?.authStorage
         ? stores.modelRegistry.fork(authStorage)
@@ -182,13 +191,10 @@ export async function resolveModelAsync(
       readCapturedPreparedModelRuntimeCatalog(preparedModelRuntime)?.entries.find(
         (entry) => matchesSelectedModel(entry) && modelTransportRoutesMatch(entry, declared ?? {}),
       );
-    if ((captured?.inference?.chat ?? declared?.inference?.chat) === false) {
-      return {
-        error: `Model ${normalizedRef.provider}/${normalizedRef.model} does not support chat inference`,
-        authStorage,
-        modelRegistry,
-      };
-    }
+    // Only inference.chat === false vetoes chat. Accepted upgrade edge: a main/nightly catalog
+    // that stored a stale false for a listed model can refuse it until the first restart after
+    // upgrading. No stable release wrote that stale value.
+    assertModelSupportsChat(captured?.inference?.chat ?? declared?.inference?.chat, normalizedRef);
     const runtimeHooks = resolveRuntimeHooks(options);
     let staticCatalogResolved = false;
     let staticCatalogModel: ProviderRuntimeModel | undefined;
@@ -382,7 +388,6 @@ export async function resolveModelAsync(
 }
 
 // Providers registered by setup/auth can explain an otherwise opaque model miss.
-// See https://github.com/openclaw/openclaw/issues/17328.
 function buildUnknownModelError(params: {
   provider: string;
   modelId: string;
@@ -401,25 +406,23 @@ function buildUnknownModelError(params: {
     return suppressed;
   }
   const base = `Unknown model: ${params.provider}/${params.modelId}`;
-  const registrationHint = buildMissingProviderModelRegistrationHint(params);
-  if (registrationHint) {
-    return `${base}. ${registrationHint}`;
-  }
+  // The provider knows why its own model is missing; registration advice is the generic fallback.
   const runtimeHooks = params.runtimeHooks ?? resolveRuntimeHooks();
-  const hint = runtimeHooks.buildProviderUnknownModelHintWithPlugin({
-    provider: params.provider,
-    config: params.cfg,
-    workspaceDir: params.workspaceDir,
-    env: process.env,
-    context: {
+  const hint =
+    runtimeHooks.buildProviderUnknownModelHintWithPlugin({
+      provider: params.provider,
       config: params.cfg,
-      agentDir: params.agentDir,
       workspaceDir: params.workspaceDir,
       env: process.env,
-      provider: params.provider,
-      modelId: params.modelId,
-    },
-  });
+      context: {
+        config: params.cfg,
+        agentDir: params.agentDir,
+        workspaceDir: params.workspaceDir,
+        env: process.env,
+        provider: params.provider,
+        modelId: params.modelId,
+      },
+    }) ?? buildMissingProviderModelRegistrationHint(params);
   return hint
     ? `${base}. ${hint}`
     : `${base}. Run \`openclaw models list --refresh --provider ${params.provider}\` to inspect this provider's model choices, then retry with a model supported by your account.`;

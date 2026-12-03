@@ -33,7 +33,12 @@ export type ProviderBrowserLoginOptions = {
   cwd?: string;
   entrypoint?: string[];
   bootstrap?: ProviderBrowserLoginBootstrap;
+  /** First run: no chosen model, only an available local one (like a running llama.cpp). */
+  firstRun?: boolean;
+  agents?: OpenClawConfig["agents"];
 };
+
+export const localModelName = "Local fixture model";
 
 export async function startProviderBrowserLoginFixture(options: ProviderBrowserLoginOptions = {}) {
   const instance = await createOpenClawTestInstance({
@@ -56,6 +61,7 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
   const authorizations: Array<{ state: string; redirect: string }> = [];
   const codes = new Map<string, string>();
   const requests: string[] = [];
+  const loginAgents: string[] = [];
   let edgeReservation: Awaited<ReturnType<typeof reserveTestPortListener>> | undefined;
   const provider = createServer(
     { key: PROXY_FIXTURE_KEY, cert: PROXY_FIXTURE_CERTIFICATE },
@@ -75,6 +81,7 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
               return response.writeHead(400).end("Unexpected callback origin");
             }
             authorizations.push({ state, redirect });
+            loginAgents.push(url.searchParams.get("agent") ?? "");
             response.setHeader("Content-Type", "text/html; charset=utf-8");
             return response.end(
               `<!doctype html><title>Fixture provider</title><h1>Authorize fixture account</h1><form action="/complete"><input type="hidden" name="state" value="${state}"><button>Approve sign-in</button></form>`,
@@ -231,12 +238,39 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
         agents: {
           ownership: "explicit",
           entries: { main: {} },
-          defaults: {
-            model: `${loginProvider}/ready`,
-            modelPolicy: { allow: [`${loginProvider}/*`] },
-          },
+          defaults: options.firstRun
+            ? {}
+            : {
+                model: `${loginProvider}/ready`,
+                modelPolicy: { allow: [`${loginProvider}/*`] },
+              },
+          ...options.agents,
         },
-        models: { catalogRefresh: { enabled: false } },
+        models: {
+          catalogRefresh: { enabled: false },
+          ...(options.firstRun
+            ? {
+                providers: {
+                  "local-fixture": {
+                    baseUrl: providerOrigin,
+                    api: "openai-completions",
+                    apiKey: "local-fixture-key",
+                    models: [
+                      {
+                        id: "local",
+                        name: localModelName,
+                        reasoning: false,
+                        input: ["text"],
+                        contextWindow: 32768,
+                        maxTokens: 4096,
+                        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                      },
+                    ],
+                  },
+                },
+              }
+            : {}),
+        },
         cron: { enabled: false },
         logging: { file: path.join(root, "gateway-file.log") },
         plugins: {
@@ -285,6 +319,7 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
       baseUrl: `${loginOrigin}/`,
       edgePort,
       requests,
+      loginAgents,
       close,
     };
   } catch (error) {

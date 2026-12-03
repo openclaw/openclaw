@@ -22,6 +22,7 @@ import {
   installSqliteTempTrackingSchema,
 } from "../../infra/sqlite-schema-facts.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
+import type { TranscriptIndexProgress } from "./session-transcript-index-maintenance.js";
 import {
   deleteOrphanedTranscriptIndexRowsInTransaction,
   listSessionsNeedingTranscriptIndexReconcile,
@@ -140,13 +141,10 @@ function installStatusTracking(db: DatabaseSync, schemaVersion: number): void {
 }
 
 /** Advance bounded maintenance inside the canonical writer's transaction. */
-export function maintainSessionTranscriptIndexStatus(db: EngineConnection): {
-  sessionIds: string[];
-  hasMore: boolean;
-  traversalComplete: boolean;
-  /** Clean fast receipts need no traversal history. */
-  traversal?: { schemaVersion: number; completedTraversals: number };
-} {
+export function maintainSessionTranscriptIndexStatus(
+  db: EngineConnection,
+  readinessOnly = false,
+): TranscriptIndexProgress & { sessionIds: string[] } {
   if (!db.isTransaction) {
     throw new Error("Transcript projection status requires its writer transaction");
   }
@@ -154,7 +152,7 @@ export function maintainSessionTranscriptIndexStatus(db: EngineConnection): {
     deleteOrphanedTranscriptIndexRowsInTransaction(db);
     const sessionIds = listSessionsNeedingTranscriptIndexReconcile(db, MAX_SESSIONS + 1);
     return {
-      sessionIds: sessionIds.slice(0, MAX_SESSIONS),
+      sessionIds: sessionIds.slice(0, readinessOnly ? 1 : MAX_SESSIONS),
       hasMore: sessionIds.length > MAX_SESSIONS,
       traversalComplete: true,
     };
@@ -351,7 +349,8 @@ export function maintainSessionTranscriptIndexStatus(db: EngineConnection): {
           .selectFrom("openclaw_transcript_index_pending")
           .select("session_id")
           .where("state", "=", 1)
-          .orderBy("session_id"),
+          .orderBy("session_id")
+          .$if(readinessOnly, (query) => query.limit(1)),
       ).rows.map((row) => row.session_id);
   return {
     sessionIds,

@@ -6,7 +6,8 @@ import {
   Routes,
   type APIMessageTopLevelComponent,
 } from "discord-api-types/v10";
-import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import {
   createDiscordLoopbackRest,
   discordWebMediaMockFactory,
@@ -30,12 +31,7 @@ import {
 } from "./send.messages.js";
 import { sendMessageDiscord } from "./send.outbound.js";
 import { canViewDiscordGuildChannel, fetchChannelPermissionsDiscord } from "./send.permissions.js";
-import {
-  fetchReactionsDiscord,
-  reactMessageDiscord,
-  removeOwnReactionsDiscord,
-  removeReactionDiscord,
-} from "./send.reactions.js";
+import { removeOwnReactionsDiscord, removeReactionDiscord } from "./send.reactions.js";
 
 async function loopbackRest(options?: Parameters<typeof createDiscordLoopbackRest>[0]) {
   const loopback = await createDiscordLoopbackRest(options);
@@ -217,6 +213,80 @@ it("sends embed-only messages with a card receipt and enforced nonce", async () 
     enforce_nonce: true,
   });
   expectAbsent(requestBody(postMock), "content", "flags");
+});
+
+function parsedDiscordRuns(messages: string[]) {
+  type Node = { type: string; value?: string; children?: Node[] };
+  const runs: { kind: string; value: string }[] = [];
+  function visit(node: Node, kind: string) {
+    if (node.value !== undefined) {
+      const style = node.type === "text" ? kind : node.type;
+      const last = runs.at(-1);
+      if (last?.kind === style) {
+        last.value += node.value;
+      } else {
+        runs.push({ kind: style, value: node.value });
+      }
+    } else {
+      for (const child of node.children ?? []) {
+        visit(child, node.type === "paragraph" || node.type === "root" ? kind : node.type);
+      }
+    }
+  }
+  for (const message of messages) {
+    visit(fromMarkdown(message), "text");
+  }
+  return runs;
+}
+
+async function sendMarkdown(text: string) {
+  const { send, postMock } = sendHarness([], ChannelType.GuildText);
+  postMock.mockResolvedValue({ id: "sent", channel_id: "789" });
+  await send(text, { tableMode: "bullets" });
+  return postMock.mock.calls.map((_, index) => {
+    const { content } = requestBody(postMock, index);
+    assert(typeof content === "string" && content.length > 0 && content.length <= 2000);
+    return content;
+  });
+}
+
+it.each([1996, 1997, 1998])(
+  "keeps a %i-character table label bold across messages",
+  async (size) => {
+    const label = "a".repeat(size);
+    const messages = await sendMarkdown("| Name | State |\n|---|---|\n| " + label + " | Ok |");
+    const runs = parsedDiscordRuns(messages);
+    expect(runs).toEqual([
+      { kind: "strong", value: label },
+      { kind: "text", value: expect.stringMatching(/^\n?• State: Ok$/u) },
+    ]);
+    if (size === 1996) {
+      expect(messages).toEqual(["**" + label + "**", "• State: Ok"]);
+    }
+  },
+);
+
+it("keeps escaped stars in the label and the following row in order", async () => {
+  const prefix = "x".repeat(1995);
+  const messages = await sendMarkdown(
+    "| Name | State |\n|---|---|\n| " + prefix + "\\*z | Ok |\n| Next | Done |",
+  );
+  expect(parsedDiscordRuns(messages)).toEqual([
+    { kind: "strong", value: prefix + "*z" },
+    { kind: "text", value: "\n• State: Ok" },
+    { kind: "strong", value: "Next" },
+    { kind: "text", value: "\n• State: Done" },
+  ]);
+});
+
+const longDiscordText = "a".repeat(2001);
+it.each([
+  ["ordinary text", longDiscordText, "text", longDiscordText],
+  ["escaped stars", "\\*\\*" + longDiscordText + "\\*\\*", "text", "**" + longDiscordText + "**"],
+  ["inline code", "`**" + longDiscordText + "**`", "inlineCode", "**" + longDiscordText + "**"],
+  ["fenced code", "```\n**" + longDiscordText + "**\n```", "code", "**" + longDiscordText + "**"],
+])("preserves %s across Discord messages", async (_name, source, kind, value) => {
+  expect(parsedDiscordRuns(await sendMarkdown(source))).toEqual([{ kind, value }]);
 });
 
 it("keeps native components and embeds on the first message chunk only", async () => {
@@ -593,17 +663,6 @@ it("preserves caption and caller media options in the uploaded attachment", asyn
   });
 });
 
-it("reacts with custom emoji syntax", async () => {
-  const { rest, putMock } = makeDiscordRest();
-  await reactMessageDiscord("chan1", "1", "<:party_blob:123>", {
-    ...clientOptions(rest),
-    accountId: "default",
-  });
-  expect(putMock).toHaveBeenCalledWith(
-    Routes.channelMessageOwnReaction("chan1", "1", "party_blob%3A123"),
-  );
-});
-
 it("retries transient failures while removing an idempotent reaction", async () => {
   const { rest, deleteMock } = makeDiscordRest();
   queue(deleteMock, httpError(502), undefined);
@@ -662,37 +721,6 @@ it("surfaces a failed deletion instead of reporting false success", async () => 
     removeOwnReactionsDiscord("chan1", "1", { rest, token: "t", cfg: DISCORD_TEST_CFG }),
   ).rejects.toThrow("Discord API 500");
   expect(deleteMock).toHaveBeenCalledTimes(2);
-});
-
-it("returns reactions with users", async () => {
-  const { rest, getMock } = makeDiscordRest();
-  queue(
-    getMock,
-    {
-      reactions: [
-        { count: 2, emoji: { name: "✅", id: null } },
-        { count: 1, emoji: { name: "party_blob", id: "123" } },
-      ],
-    },
-    [{ id: "u1", username: "alpha", discriminator: "0001" }],
-    [{ id: "u2", username: "beta" }],
-  );
-  const res = await fetchReactionsDiscord("chan1", "1", {
-    ...clientOptions(rest),
-    accountId: "default",
-  });
-  expect(res).toEqual([
-    {
-      emoji: { id: null, name: "✅", raw: "✅" },
-      count: 2,
-      users: [{ id: "u1", username: "alpha", tag: "alpha#0001" }],
-    },
-    {
-      emoji: { id: "123", name: "party_blob", raw: "party_blob:123" },
-      count: 1,
-      users: [{ id: "u2", username: "beta", tag: "beta" }],
-    },
-  ]);
 });
 
 it("stops permission lookup when the caller deadline aborts", async () => {

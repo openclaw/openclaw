@@ -1,7 +1,20 @@
 import { Type, type Static } from "typebox";
+import { occurrencePeriod } from "./claim-occurrence.js";
 import { ExpectedHash } from "./hash-fence.js";
 import { BODY_INPUT_MAX_CHARS } from "./limits.js";
-import { text, name, Evidence, Envelope, id, strings, RecordAnnotations, Recall } from "./model.js";
+import {
+  text,
+  name,
+  Evidence,
+  Envelope,
+  id,
+  strings,
+  RecordAnnotations,
+  CreateAnnotations,
+  Recall,
+  isObject,
+  schemaErrors,
+} from "./model.js";
 import { PageBudget } from "./page-budget.js";
 export const requestId = Type.String({
   pattern: "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$",
@@ -14,7 +27,7 @@ const requiredMutationRequestId = Type.String({
 });
 export const SavePage = Type.Object(
   {
-    ...RecordAnnotations.properties,
+    ...CreateAnnotations.properties,
     requestId: Type.Optional(
       Type.String({
         ...requiredMutationRequestId,
@@ -58,7 +71,7 @@ export const SavePage = Type.Object(
 type SavePageInput = Static<typeof SavePage>;
 export type SavePage = Omit<SavePageInput, "requestId"> & { requestId: string };
 const common = {
-  ...RecordAnnotations.properties,
+  ...CreateAnnotations.properties,
   requestId: requiredMutationRequestId,
   expectedVaultId: Type.Optional(requestId),
   expectedOntologyFingerprint: Type.String({ pattern: "^[a-f0-9]{64}$" }),
@@ -81,7 +94,11 @@ const CreateClaim = Type.Object(
     ...Type.Required(Type.Pick(Envelope, ["claim_kind", "assertion_origin"])).properties,
     entities: Envelope.properties.entities,
     subject_hint: Envelope.properties.subject_hint,
-    occurred_at: Envelope.properties.occurred_at,
+    occurred_at: Type.Optional(
+      Type.Union([Envelope.properties.occurred_at, occurrencePeriod], {
+        description: "Preserve event precision (YYYY, YYYY-MM, calendar day or offset timestamp).",
+      }),
+    ),
     owner: Envelope.properties.owner,
     due_at: Envelope.properties.due_at,
   },
@@ -113,7 +130,7 @@ const target = {
 export const AnnotateInput = Type.Object(
   {
     ...target,
-    annotations: RecordAnnotations,
+    annotations: Type.Optional(RecordAnnotations),
     entities: Type.Optional(
       Type.Array(id, {
         maxItems: 100,
@@ -123,6 +140,19 @@ export const AnnotateInput = Type.Object(
       }),
     ),
     addEvidence: Type.Optional(Type.Array(Evidence, { minItems: 1, maxItems: 100 })),
+    aliases: Type.Optional(
+      Type.Object(
+        {
+          add: Type.Optional(Type.Array(text(), { minItems: 1, maxItems: 100 })),
+          remove: Type.Optional(Type.Array(text(), { minItems: 1, maxItems: 100 })),
+        },
+        {
+          additionalProperties: false,
+          description:
+            "Active pages only. Adds or removes names and identity keys (email:<address>, slack:<user id>) while keeping the other aliases, title and body. Matching ignores case.",
+        },
+      ),
+    ),
   },
   { additionalProperties: false },
 );
@@ -290,34 +320,80 @@ export const RecallInput = Type.Union([
   Type.Object({ ...recallTarget, clear: Type.Literal(true) }, { additionalProperties: false }),
 ]);
 export type RecallInput = Static<typeof RecallInput>;
-export const CorrectInput = Type.Object(
+const replacementFences = ["requestId", "expectedVaultId", "expectedOntologyFingerprint"] as const;
+const replacements = {
+  claim: Type.Object(
+    {
+      kind: Type.Literal("claim"),
+      ...Type.Omit(ClaimInput, replacementFences).properties,
+    },
+    { additionalProperties: false },
+  ),
+  relationship: Type.Object(
+    {
+      kind: Type.Literal("relationship"),
+      ...Type.Omit(RelationshipInput, replacementFences).properties,
+    },
+    { additionalProperties: false },
+  ),
+};
+const ClaimDateChange = Type.Object(
   {
-    ...target,
-    expectedOntologyFingerprint: common.expectedOntologyFingerprint,
-    replacement: Type.Union([
-      Type.Object(
-        {
-          kind: Type.Literal("claim"),
-          ...Type.Omit(ClaimInput, ["requestId", "expectedVaultId", "expectedOntologyFingerprint"])
-            .properties,
-        },
-        { additionalProperties: false },
-      ),
-      Type.Object(
-        {
-          kind: Type.Literal("relationship"),
-          ...Type.Omit(RelationshipInput, [
-            "requestId",
-            "expectedVaultId",
-            "expectedOntologyFingerprint",
-          ]).properties,
-        },
-        { additionalProperties: false },
-      ),
-    ]),
+    kind: Type.Literal("claim"),
+    ...Type.Required(Type.Pick(ClaimInput, ["occurred_at"])).properties,
+    evidence: Type.Optional(common.evidence),
   },
   { additionalProperties: false },
 );
+export type ClaimDateWrite = Omit<Static<typeof ClaimDateChange>, "kind"> &
+  Pick<ClaimInput, "requestId" | "expectedOntologyFingerprint" | "expectedVaultId">;
+const correctFields = {
+  ...target,
+  expectedOntologyFingerprint: common.expectedOntologyFingerprint,
+};
+export const CorrectInput = Type.Object(
+  {
+    ...correctFields,
+    replacement: Type.Union([replacements.claim, replacements.relationship, ClaimDateChange]),
+  },
+  { additionalProperties: false },
+);
+/** The tool schema names the replacement shape instead of repeating both write inputs; correct() validates CorrectInput. */
+export const CorrectToolInput = Type.Object(
+  {
+    ...correctFields,
+    replacement: Type.Object(
+      { kind: Type.Union([Type.Literal("claim"), Type.Literal("relationship")]) },
+      {
+        additionalProperties: true,
+        description:
+          'For a date change: {kind:"claim",occurred_at}. Otherwise supply a complete same-kind create payload without inner fences.',
+      },
+    ),
+  },
+  { additionalProperties: false },
+);
+/** Validation failures for a correction, checking the replacement against its own kind. */
+export function correctInputErrors(input: unknown): string[] {
+  const replacement = isObject(input) ? input.replacement : undefined;
+  const kind = isObject(replacement) ? replacement.kind : undefined;
+  return [
+    ...schemaErrors(CorrectToolInput, input),
+    ...(kind === "claim" || kind === "relationship"
+      ? schemaErrors(
+          kind === "claim" &&
+            isObject(replacement) &&
+            "occurred_at" in replacement &&
+            !("body" in replacement) &&
+            !("title" in replacement)
+            ? ClaimDateChange
+            : replacements[kind],
+          replacement,
+          "/replacement",
+        )
+      : []),
+  ];
+}
 export type CorrectInput = Static<typeof CorrectInput>;
 const LifecycleImpact = Type.Object(
   {

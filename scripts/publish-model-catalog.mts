@@ -83,7 +83,7 @@ type StandalonePricing = {
   provider: Map<string, SourcedPricing>;
 };
 const MODEL_CATALOG_MIN_VERSION = "2026.7.0";
-export const MODEL_CATALOG_MIN_MODELS = 200;
+const MODEL_CATALOG_MIN_MODELS = 200;
 
 const SCRIPT_LABEL = "publish-model-catalog";
 const PRICING_FETCH_TIMEOUT_MS = 60_000;
@@ -1812,7 +1812,7 @@ export async function runPublishModelCatalog(
       ? [{ file: path.resolve(rootDir, args.outV3), content: serializedV3 }]
       : []),
   ];
-  // The v1-only run keeps its direct writer (#160157). Versioned outputs, including a
+  // The v1-only run keeps its direct writer. Versioned outputs, including a
   // lone v2/v3 left by --skip-oversized-v1, replace the previous file through the
   // temp-file publisher so an interrupted write never destroys it.
   if (outputs.length > 1 || skipV1) {

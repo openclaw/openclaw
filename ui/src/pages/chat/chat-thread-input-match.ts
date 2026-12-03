@@ -28,6 +28,7 @@ export function sameChatItemsStructuralInput(
     previous.runId === next.runId &&
     previous.compactionStatus === next.compactionStatus &&
     previous.locale === next.locale &&
+    previous.projectAutomations === next.projectAutomations &&
     previous.messages === next.messages &&
     previous.toolMessages === next.toolMessages &&
     previous.guardianNotices === next.guardianNotices &&
@@ -50,10 +51,12 @@ export function sameChatItemsStructuralInput(
     // renderChat derives this list of immutable Gateway records on every render,
     // including scroll-driven ones; identity would rebuild all loaded history.
     sameEntries(previous.pendingInputs, next.pendingInputs) &&
+    previous.canResend === next.canResend &&
     previous.workspaceSyncPendingRunIds === next.workspaceSyncPendingRunIds &&
     previous.workerSetupPending === next.workerSetupPending &&
     previous.showToolCalls === next.showToolCalls &&
     previous.persistCommentary === next.persistCommentary &&
+    previous.revealedMessageKeys === next.revealedMessageKeys &&
     (ignoreWorkingPhase ||
       (previous.runWorking === next.runWorking && previous.runFinalizing === next.runFinalizing)) &&
     previous.runActive === next.runActive &&
@@ -68,7 +71,8 @@ export function sameChatItemsStructuralInput(
     sameEntries(previous.replyPeople, next.replyPeople) &&
     previous.replyLocalPerson === next.replyLocalPerson &&
     previous.searchOpen === next.searchOpen &&
-    previous.searchQuery === next.searchQuery &&
+    previous.searchQuery?.query === next.searchQuery?.query &&
+    previous.skillCommands === next.skillCommands &&
     previous.messageRecovery?.messages === next.messageRecovery?.messages &&
     previous.messageRecovery?.revision === next.messageRecovery?.revision &&
     previous.messageRecovery?.displayFacts === next.messageRecovery?.displayFacts &&

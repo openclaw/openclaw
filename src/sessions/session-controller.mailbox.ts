@@ -5,6 +5,7 @@ import {
   resolveExplicitSessionStorePathForScope,
   resolveSessionStorePathCore,
 } from "../config/sessions/paths.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import {
   bindGatewayContextResolver,
@@ -75,7 +76,8 @@ export function getSessionControllerMailbox(
     owner,
     nextSequence: 0,
     entries: [],
-    wake: () => pumpSessionControllerMailbox(mailbox),
+    // A retiring turn can wake the mailbox; its writer belongs to neither the queue nor its successor.
+    wake: () => runWithoutOwnedSessionTranscriptWrites(() => pumpSessionControllerMailbox(mailbox)),
     abortController: new AbortController(),
     get items() {
       return mailbox.entries.flatMap((input) =>
@@ -99,9 +101,7 @@ export function getSessionControllerMailbox(
     cap: 20,
     dropPolicy: "summarize",
     droppedCount: 0,
-    summaryEntries: [],
-    activeSummarySources: new Set(),
-    summaryElisions: [],
+    summarySources: [],
     recentSources: new Map(),
   };
   owner.mailbox = mailbox;
@@ -200,6 +200,8 @@ export function submitSessionControllerTask(
     signal?: AbortSignal;
     target?: SessionTarget;
     projectSessionActive?: false;
+    /** The connection that asked for this work; Stop authorizes other devices against it. */
+    requester?: SessionControllerSourceAdapter["requester"];
     onCancelled?: (reason?: unknown) => void;
     onSettled?: () => Promise<void>;
     start(claim: SessionControllerMailboxClaim): void;
@@ -210,6 +212,7 @@ export function submitSessionControllerTask(
     target: params.target,
     adapter: {
       signal: params.signal,
+      requester: params.requester,
       projectSessionActive: params.projectSessionActive,
       cancel: params.onCancelled,
       onSettled: params.onSettled,
@@ -372,7 +375,7 @@ export function adoptSessionControllerSource(
     input.abortSignal.throwIfAborted();
   };
   assertAdoptable();
-  params.adapter.authority?.assertCurrent();
+  params.adapter.authority?.assertCurrent?.();
   assertAdoptable();
   input.target = params.target;
   input.protocolRunId = params.protocolRunId;
@@ -469,7 +472,7 @@ export function retargetSessionControllerSource(
     input.abortSignal.throwIfAborted();
   };
   assertUnbound();
-  input.sourceAdapter?.authority?.assertCurrent();
+  input.sourceAdapter?.authority?.assertCurrent?.();
   assertUnbound();
   const previous = input.mailbox;
   if (

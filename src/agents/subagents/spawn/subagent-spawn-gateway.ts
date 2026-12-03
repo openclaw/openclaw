@@ -12,6 +12,7 @@ import {
   bindInProcessSessionRun,
   type PreparedSessionRun,
 } from "../../../gateway/in-process-session-run.js";
+import { runWithOperatorToolGatewayAuthority } from "../../../gateway/operator-tool-gateway-authority.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import { isGatewayRpcUnavailableError } from "../../../gateway/transport-error.js";
 import type { WorkerTurnExecutionIdentity } from "../../../gateway/worker-environments/placement-turn-claim-events.js";
@@ -22,6 +23,7 @@ import { captureRequesterOrigin, requesterCreatorProfileId } from "../../request
 import {
   getGatewayToolCallerIdentity,
   resolveGatewayToolOperatorSelection,
+  withGatewayToolOperatorContinuation,
 } from "../../tools/gateway-caller-context.js";
 import { runWithGatewaySessionSpawnContext } from "../../tools/gateway-session-spawn-context.js";
 import { runWithGatewaySessionSpawnParentExecutionIdentity } from "../../tools/gateway-session-spawn-execution-identity.js";
@@ -78,6 +80,29 @@ export function captureSubagentSpawnGatewayContext() {
   };
 }
 
+/** Keep the derived source on initial registration and delayed child dispatch alike. */
+export function bindSubagentSpawnOperatorAuthority({
+  operatorAuthority,
+  requester,
+}: ReturnType<typeof captureSubagentSpawnGatewayContext>) {
+  return <T>(run: () => T): T =>
+    operatorAuthority?.participationCeiling
+      ? runWithOperatorToolGatewayAuthority(
+          {
+            operatorRunAuthority: operatorAuthority,
+            scopes: operatorAuthority.scopes,
+            signal: operatorAuthority.signal ?? AbortSignal.any([]),
+            assertCurrent: () => operatorAuthority.signal?.throwIfAborted(),
+          },
+          () =>
+            withGatewayToolOperatorContinuation(
+              { operatorAuthority, requesterOrigin: requester?.requesterOrigin },
+              run,
+            ),
+        )
+      : run();
+}
+
 async function dispatchSubagentGateway(
   params: SubagentGatewayRequest,
   authorization?: SubagentLaunchAuthorization,
@@ -95,7 +120,7 @@ async function dispatchSubagentGateway(
   // independently negotiates least-privilege scopes the first connection pairs
   // at a lower tier and every subsequent higher-tier call triggers a
   // scope-upgrade handshake that headless gateway-client connections cannot
-  // complete interactively, causing close(1008) "pairing required" (#59428).
+  // complete interactively, causing close(1008) "pairing required".
   //
   // Only admin-requiring calls are pinned to ADMIN_SCOPE; other methods (e.g.
   // "agent" -> write) keep their least-privilege scope. Apply the trusted

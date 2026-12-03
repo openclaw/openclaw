@@ -228,8 +228,17 @@ Delete uses the same `sessions.delete` lifecycle operation as the Control UI,
 with transcript cleanup enabled. The Gateway removes the live session row,
 transcript generations, session-owned runtime state, bindings, boards, and
 other lifecycle artifacts. For ordinary sessions it retains the transcript as
-a verified `.jsonl.deleted.<timestamp>` archive; incognito transcripts are
-removed without an archive. Retained deleted-session archives can remain
+a verified `.jsonl.deleted.<timestamp>` archive, including when the transcript
+is in cold storage. If a cold archive is missing or corrupt, deletion stops and
+the session remains available for retry. Deletion leaves immutable files in
+`cold/` intact for backups already in progress. After the deletion archive
+expires, `openclaw reset --scope config+creds+sessions` can still list and
+remove the original store's retained cold files. Files still referenced by a
+sibling store remain available there. A restored database cannot
+use copied reset records to remove the source store's files. If reset cannot
+read a neighboring database to check ownership, it keeps the cold files and
+reports which database needs attention before retrying.
+Incognito transcripts are removed without an archive. Retained deleted-session archives can remain
 eligible for memory search. To remove indexed memories, run
 `openclaw memory forget --agent <agent-id> --session <id-or-key>` on the Gateway
 host or container using that Gateway's state and configuration. Select the agent
@@ -240,6 +249,13 @@ for preview and deletion details.
 
 If a managed worktree cannot be removed safely, the command reports the preserved
 branch and path for manual cleanup.
+
+If deletion commits but its transcript archive cannot be exported, resolve the
+reported problem and run the same delete command again. A retry for a missing
+session recovers only that key's pending deletion archives. It reports
+`archive_recovered`, not a second deletion, and cannot delete a session created
+after the lookup. Recovery requires a Gateway that supports the absent-session
+guard; an older Gateway rejects the request without deleting anything.
 
 Both lifecycle commands:
 
@@ -393,7 +409,7 @@ openclaw sessions cleanup --json
   for active work to finish, or explicitly delete sessions you no longer want
   to retain.
 
-Optional cold transcript extraction has its own background worker and
+Cold transcript extraction is enabled by default after 30 inactive days, with its own background worker and
 **Run now** action in
 [Settings → Agent Defaults → Session](/gateway/config-agents/sessions#cold-storage).
 It uses `session.maintenance.coldStorage.afterDays` and preserves inactive

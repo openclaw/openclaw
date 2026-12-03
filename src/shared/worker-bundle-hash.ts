@@ -31,6 +31,7 @@ export const WORKER_BUNDLE_ARTIFACT_PATHS = [
   WORKER_BUNDLE_IMAGE_PROCESSOR_PATH,
   "service-child-group-anchor.mjs",
   "service-child-relay.mjs",
+  runtimeProcessDeployEntryFileName("session-transcript.worker"),
   WORKER_BUNDLE_SQLITE_SOURCE_REVISION_PATH,
   WORKER_BUNDLE_SQLITE_STORE_PATH,
   WORKER_BUNDLE_ENTRY_PATH,

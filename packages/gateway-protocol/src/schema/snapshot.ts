@@ -51,6 +51,8 @@ export const PresenceEntrySchema = closedObject({
       email: Type.Optional(NonEmptyString),
       name: Type.Optional(NonEmptyString),
       avatarUrl: Type.Optional(NonEmptyString),
+      /** Current policy presentation, independent of connection scopes and display identity. */
+      isGuest: Type.Optional(Type.Boolean()),
     }),
   ),
   /** Sessions this connection declares it is viewing, independent of transport subscriptions. Sorted lexicographically. */
@@ -127,6 +129,8 @@ const HealthSnapshotSchema = closedObject({
           queueName: Type.String(),
           count: Type.Integer({ minimum: 0 }),
           oldestFailedAt: Type.Optional(Type.Integer({ minimum: 0 })),
+          retainedCount: Type.Optional(Type.Integer({ minimum: 0 })),
+          oldestUnresolvedAt: Type.Optional(Type.Integer({ minimum: 0 })),
         }),
       ),
       ingressFailed: Type.Optional(

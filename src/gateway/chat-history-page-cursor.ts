@@ -45,12 +45,18 @@ export function decodeChatHistoryPageCursor(
 }
 
 export function resolveChatHistorySelectorError(
-  { offset, messageId, cursor, sessionId }: ChatHistoryParams,
+  { offset, messageId, cursor, sessionId, restoreRange, limit }: ChatHistoryParams,
   pageCursor: ChatHistoryPageCursor | null | undefined,
   retainedSessionId: string | undefined,
 ): string | undefined {
   if (pageCursor === null) {
     return "invalid history page cursor";
+  }
+  if (restoreRange && pageCursor?.direction !== "older") {
+    return "restoreRange requires an older history page cursor";
+  }
+  if (restoreRange && (limit === undefined || restoreRange.fallbackLimit > limit)) {
+    return "restoreRange requires a limit at least as large as fallbackLimit";
   }
   if (offset !== undefined && messageId !== undefined) {
     return "offset and messageId cannot be used together";
@@ -62,7 +68,7 @@ export function resolveChatHistorySelectorError(
     return "sessionId requires messageId";
   }
   if (pageCursor && retainedSessionId && pageCursor.sessionId !== retainedSessionId) {
-    return "history page cursor does not belong to retained transcript";
+    return "history page cursor does not belong to retained chat history";
   }
   return undefined;
 }

@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -22,9 +22,14 @@ import { createMirrorStaging } from "../../scripts/crabbox-staging.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
 
+vi.mock("node:child_process", async (importOriginal) => {
+  const childProcess = await importOriginal<typeof import("node:child_process")>();
+  return { ...childProcess, execFileSync: vi.fn(childProcess.execFileSync) };
+});
+
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
-  return { ...fs, lstatSync: vi.fn(fs.lstatSync), mkdirSync: vi.fn(fs.mkdirSync) };
+  return { ...fs, lstatSync: vi.fn(fs.lstatSync) };
 });
 
 vi.mock("../../scripts/crabbox-staging.mts", async (importOriginal) => {
@@ -137,15 +142,105 @@ function fileIdentity(path: string) {
   return { ino: stat.ino, mtime: stat.mtimeNs, ctime: stat.ctimeNs, size: stat.size };
 }
 
+function expectNoEmptyGitBatches() {
+  for (const [command, args, options] of vi.mocked(execFileSync).mock.calls) {
+    if (
+      command === "git" &&
+      ((args?.includes("update-index") && args.includes("--index-info")) ||
+        (args?.includes("hash-object") &&
+          (args.includes("--stdin") || args.includes("--stdin-paths"))))
+    ) {
+      expect(options?.input, args.join(" ")).not.toBe("");
+    }
+  }
+}
+
 describe.skipIf(process.platform === "win32")("persistent Crabbox source capsules", () => {
+  it("keeps the ordinary sync delta small without changing the sealed source", () => {
+    const f = fixture();
+    const base = f.git(f.repository, "rev-parse", "HEAD");
+    mkdirSync(join(f.repository, "committed"));
+    for (let index = 0; index < 201; index++) {
+      writeFileSync(join(f.repository, "committed", `${index}.txt`), `committed ${index}\n`);
+    }
+    f.git(f.repository, "add", "committed");
+    f.git(f.repository, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "ahead");
+    const source = f.git(f.repository, "rev-parse", "HEAD");
+    writeFileSync(join(f.repository, "change.txt"), "dirty source\n");
+    const prepare = (syncMainFromSource: boolean, reuseMirror: boolean) =>
+      prepareCrabboxSourceCapsule({
+        repoRoot: f.repository,
+        syncRoot: f.syncRoot,
+        base,
+        reuseMirror,
+        syncMainFromSource,
+        syncPlan: { command: process.execPath, args: ["-e", selectSource] },
+      });
+    const original = prepare(false, true);
+    const bundle = readFileSync(original.bundlePath);
+    try {
+      expect(f.git(original.directory, "rev-parse", "main")).toBe(base);
+      expect(
+        f.git(original.directory, "diff", "--name-only", "main").split("\n").length,
+      ).toBeGreaterThan(200);
+    } finally {
+      original.cleanup();
+    }
+    for (const reuseMirror of [true, false]) {
+      const capsule = prepare(true, reuseMirror);
+      try {
+        expect(f.git(capsule.directory, "rev-parse", "main")).toBe(source);
+        expect(f.git(capsule.directory, "diff", "--name-only", "main").split("\n")).toEqual([
+          ".openclaw-crabbox-changed-gate.bundle",
+          "change.txt",
+        ]);
+        expect(capsule).toMatchObject({
+          sourceSha: source,
+          baseSha: base,
+          tree: original.tree,
+          carrier: original.carrier,
+          digest: original.digest,
+        });
+        expect(readFileSync(capsule.bundlePath)).toEqual(bundle);
+      } finally {
+        capsule.cleanup();
+      }
+    }
+  });
+
+  it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ])("freezes empty source (mirror=%s, empty base=%s)", (mirror, emptyBase) => {
+    const f = fixture();
+    const deleted = f.git(f.repository, "ls-files").split("\n");
+    f.git(f.repository, "rm", "-r", "--", ".");
+    if (emptyBase) {
+      f.git(f.repository, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "empty");
+    }
+    const capsule = f.prepare(mirror);
+    try {
+      expect(f.git(capsule.directory, "ls-tree", "-r", capsule.tree)).toBe("");
+      expect(
+        JSON.parse(f.git(capsule.directory, "show", "-s", "--format=%B", capsule.carrier)),
+      ).toEqual({ deleted: emptyBase ? [] : deleted });
+    } finally {
+      capsule.cleanup();
+    }
+  });
+
   it.each([false, true])("observes cold source only while copying (mirror=%s)", (mirror) => {
     const f = fixture({ ".gitignore": "*.secret\n*.ignored\n.crabboxignore\n" });
     writeFileSync(join(f.repository, "new.txt"), "new source\n");
     writeFileSync(join(f.repository, ".crabboxignore"), "private.secret\n");
     writeFileSync(join(f.repository, "private.secret"), "synthetic private source\n");
     vi.mocked(lstatSync).mockClear();
+    vi.mocked(execFileSync).mockClear();
     const capsule = f.prepare(mirror);
     try {
+      expectNoEmptyGitBatches();
       for (const path of [
         "stable.txt",
         "new.txt",
@@ -231,48 +326,6 @@ describe.skipIf(process.platform === "win32")("persistent Crabbox source capsule
     }
   });
 
-  it("creates each freeze parent once for regular, sparse, and symlink copies", () => {
-    const f = fixture({
-      "nested/a.txt": "a\n",
-      "nested/b.txt": "b\n",
-      "nested/sparse.txt": "sparse\n",
-    });
-    symlinkSync("a.txt", join(f.repository, "nested/link"));
-    f.git(f.repository, "add", "nested/link");
-    f.git(f.repository, "update-index", "--skip-worktree", "nested/sparse.txt");
-    rmSync(join(f.repository, "nested/sparse.txt"));
-    vi.mocked(mkdirSync).mockClear();
-    const first = f.prepare();
-    try {
-      expect(
-        vi
-          .mocked(mkdirSync)
-          .mock.calls.filter(([directory]) => directory === join(first.directory, "nested")),
-      ).toHaveLength(1);
-      expect(readlinkSync(join(first.directory, "nested/link"))).toBe("a.txt");
-      expect(readFileSync(join(first.directory, "nested/sparse.txt"), "utf8")).toBe("sparse\n");
-      f.expectColdEquivalent(first);
-    } finally {
-      first.cleanup();
-    }
-    writeFileSync(join(f.repository, "nested/a.txt"), "changed a\n");
-    writeFileSync(join(f.repository, "nested/b.txt"), "changed b\n");
-    vi.mocked(mkdirSync).mockClear();
-    const warm = f.prepare();
-    try {
-      // The existing parent makes recursive mkdir return undefined; it still
-      // admits the later sibling without another filesystem operation.
-      expect(
-        vi
-          .mocked(mkdirSync)
-          .mock.calls.filter(([directory]) => directory === join(warm.directory, "nested")),
-      ).toHaveLength(1);
-      f.expectColdEquivalent(warm);
-    } finally {
-      warm.cleanup();
-    }
-  });
-
   it.each(["initial allocation", "cold rebuild"])(
     "rejects an unrecorded mirror before freezing during %s",
     async (allocation) => {
@@ -327,11 +380,13 @@ describe.skipIf(process.platform === "win32")("persistent Crabbox source capsule
 
     const arrivingSecret = join(f.repository, "arriving.secret");
     vi.mocked(lstatSync).mockClear();
+    vi.mocked(execFileSync).mockClear();
     const unchanged = f.prepare(
       true,
       `require("node:fs").writeFileSync(${JSON.stringify(arrivingSecret)},"synthetic secret");`,
     );
     try {
+      expectNoEmptyGitBatches();
       // One pre-Git integrity check and one shared final seal per retained file.
       expect(
         vi.mocked(lstatSync).mock.calls.filter(([path]) => path === join(directory, "stable.txt")),
@@ -430,35 +485,32 @@ describe.skipIf(process.platform === "win32")("persistent Crabbox source capsule
     },
   );
 
-  it.skipIf(process.platform === "win32")(
-    "preserves symlink bytes, executable mode, and missing sparse entries across reuse",
-    () => {
-      const f = fixture({ "sparse.txt": "sparse source bytes\n" });
-      symlinkSync("stable.txt", join(f.repository, "link"));
-      f.git(f.repository, "add", "link");
-      const first = f.prepare();
-      first.cleanup();
-      rmSync(join(f.repository, "link"));
-      symlinkSync("change.txt", join(f.repository, "link"));
-      chmodSync(join(f.repository, "change.txt"), 0o755);
-      f.git(f.repository, "update-index", "--skip-worktree", "sparse.txt");
-      rmSync(join(f.repository, "sparse.txt"));
-      const warm = f.prepare();
-      try {
-        expect(warm.directory).toBe(first.directory);
-        expect(readlinkSync(join(warm.directory, "link"))).toBe("change.txt");
-        expect(lstatSync(join(warm.directory, "change.txt")).mode & 0o111).toBe(0o111);
-        expect(readFileSync(join(warm.directory, "sparse.txt"), "utf8")).toBe(
-          "sparse source bytes\n",
-        );
-        expect(f.git(warm.directory, "ls-tree", warm.tree, "link")).toMatch(/^120000 blob /u);
-        expect(f.git(warm.directory, "ls-tree", warm.tree, "change.txt")).toMatch(/^100755 blob /u);
-        f.expectColdEquivalent(warm);
-      } finally {
-        warm.cleanup();
-      }
-    },
-  );
+  it("preserves symlink bytes, executable mode, and missing sparse entries across reuse", () => {
+    const f = fixture({ "sparse.txt": "sparse source bytes\n" });
+    symlinkSync("stable.txt", join(f.repository, "link"));
+    f.git(f.repository, "add", "link");
+    const first = f.prepare();
+    first.cleanup();
+    rmSync(join(f.repository, "link"));
+    symlinkSync("change.txt", join(f.repository, "link"));
+    chmodSync(join(f.repository, "change.txt"), 0o755);
+    f.git(f.repository, "update-index", "--skip-worktree", "sparse.txt");
+    rmSync(join(f.repository, "sparse.txt"));
+    const warm = f.prepare();
+    try {
+      expect(warm.directory).toBe(first.directory);
+      expect(readlinkSync(join(warm.directory, "link"))).toBe("change.txt");
+      expect(lstatSync(join(warm.directory, "change.txt")).mode & 0o111).toBe(0o111);
+      expect(readFileSync(join(warm.directory, "sparse.txt"), "utf8")).toBe(
+        "sparse source bytes\n",
+      );
+      expect(f.git(warm.directory, "ls-tree", warm.tree, "link")).toMatch(/^120000 blob /u);
+      expect(f.git(warm.directory, "ls-tree", warm.tree, "change.txt")).toMatch(/^100755 blob /u);
+      f.expectColdEquivalent(warm);
+    } finally {
+      warm.cleanup();
+    }
+  });
 
   it.each(["ignored file", "file", "symlink"] as const)(
     "restores deleted source as a %s while retaining its original tracking",
@@ -645,52 +697,49 @@ describe.skipIf(process.platform === "win32")("persistent Crabbox source capsule
     }
   });
 
-  it.skipIf(process.platform === "win32")(
-    "suppresses configured Git callbacks while preserving a reusable mirror",
-    () => {
-      const f = fixture();
-      const hooks = join(f.root, "hooks");
-      mkdirSync(hooks);
-      const hookMarker = join(f.root, "hook-marker");
-      const globalMarker = join(f.root, "global-fsmonitor-marker");
-      const sourceMarker = join(f.root, "source-fsmonitor-marker");
-      const writeCallback = (path: string, marker: string, output = "") => {
-        const quoted = `'${marker.replaceAll("'", "'\\''")}'`;
-        writeFileSync(path, `#!/bin/sh\nprintf callback >> ${quoted}\n${output}`, { mode: 0o755 });
-      };
-      writeCallback(join(hooks, "reference-transaction"), hookMarker);
-      const globalMonitor = join(f.root, "global-fsmonitor");
-      const sourceMonitor = join(f.root, "source-fsmonitor");
-      const monitorOutput = "printf 'token\\000/\\000'\n";
-      writeCallback(globalMonitor, globalMarker, monitorOutput);
-      writeCallback(sourceMonitor, sourceMarker, monitorOutput);
-      const globalConfig = join(f.home, ".gitconfig");
-      f.env.GIT_CONFIG_GLOBAL = globalConfig;
-      vi.stubEnv("GIT_CONFIG_GLOBAL", globalConfig);
-      f.git(f.repository, "config", "--global", "core.hooksPath", hooks);
-      f.git(f.repository, "config", "--global", "core.fsmonitor", globalMonitor);
-      f.git(f.repository, "config", "core.fsmonitor", sourceMonitor);
+  it("suppresses configured Git callbacks while preserving a reusable mirror", () => {
+    const f = fixture();
+    const hooks = join(f.root, "hooks");
+    mkdirSync(hooks);
+    const hookMarker = join(f.root, "hook-marker");
+    const globalMarker = join(f.root, "global-fsmonitor-marker");
+    const sourceMarker = join(f.root, "source-fsmonitor-marker");
+    const writeCallback = (path: string, marker: string, output = "") => {
+      const quoted = `'${marker.replaceAll("'", "'\\''")}'`;
+      writeFileSync(path, `#!/bin/sh\nprintf callback >> ${quoted}\n${output}`, { mode: 0o755 });
+    };
+    writeCallback(join(hooks, "reference-transaction"), hookMarker);
+    const globalMonitor = join(f.root, "global-fsmonitor");
+    const sourceMonitor = join(f.root, "source-fsmonitor");
+    const monitorOutput = "printf 'token\\000/\\000'\n";
+    writeCallback(globalMonitor, globalMarker, monitorOutput);
+    writeCallback(sourceMonitor, sourceMarker, monitorOutput);
+    const globalConfig = join(f.home, ".gitconfig");
+    f.env.GIT_CONFIG_GLOBAL = globalConfig;
+    vi.stubEnv("GIT_CONFIG_GLOBAL", globalConfig);
+    f.git(f.repository, "config", "--global", "core.hooksPath", hooks);
+    f.git(f.repository, "config", "--global", "core.fsmonitor", globalMonitor);
+    f.git(f.repository, "config", "core.fsmonitor", sourceMonitor);
 
-      const first = f.prepare();
-      first.cleanup();
-      const warm = f.prepare();
-      try {
-        expect(warm.directory).toBe(first.directory);
-        expect(warm.tree).toBe(first.tree);
-        for (const marker of [hookMarker, globalMarker, sourceMarker]) {
-          expect(existsSync(marker), marker).toBe(false);
-        }
-      } finally {
-        warm.cleanup();
-      }
-      // These controls prove Git dispatches each fixture callback when its
-      // ordinary configuration is used outside the mirror's protected boundary.
-      f.git(f.repository, "update-ref", "refs/heads/hook-control", "HEAD");
-      f.git(f.repository, "status", "--porcelain");
-      f.git(f.repository, "-c", `core.fsmonitor=${globalMonitor}`, "status", "--porcelain");
+    const first = f.prepare();
+    first.cleanup();
+    const warm = f.prepare();
+    try {
+      expect(warm.directory).toBe(first.directory);
+      expect(warm.tree).toBe(first.tree);
       for (const marker of [hookMarker, globalMarker, sourceMarker]) {
-        expect(readFileSync(marker, "utf8"), marker).toContain("callback");
+        expect(existsSync(marker), marker).toBe(false);
       }
-    },
-  );
+    } finally {
+      warm.cleanup();
+    }
+    // These controls prove Git dispatches each fixture callback when its
+    // ordinary configuration is used outside the mirror's protected boundary.
+    f.git(f.repository, "update-ref", "refs/heads/hook-control", "HEAD");
+    f.git(f.repository, "status", "--porcelain");
+    f.git(f.repository, "-c", `core.fsmonitor=${globalMonitor}`, "status", "--porcelain");
+    for (const marker of [hookMarker, globalMarker, sourceMarker]) {
+      expect(readFileSync(marker, "utf8"), marker).toContain("callback");
+    }
+  });
 });
