@@ -10,6 +10,7 @@ import {
   resolveProviderRuntimePluginHandle,
   type ProviderRuntimePluginHandle,
 } from "../../plugins/provider-hook-runtime.js";
+import * as providerRuntime from "../../plugins/provider-runtime.js";
 import * as modelProfiles from "../model-profiles/built-in.js";
 import { buildAgentRuntimePlan } from "./build.js";
 
@@ -102,6 +103,46 @@ describe("AgentRuntimePlan", () => {
       const plan = buildPlan({ harnessRuntime: "codex", modelProfile: undefined });
       expect(plan.modelProfile).toBeUndefined();
       expect(resolve).not.toHaveBeenCalled();
+    } finally {
+      resolve.mockRestore();
+    }
+  });
+
+  it("binds an explicit profile without changing the prompt provider owner", () => {
+    const owner = vi.fn(() => ({ stablePrefix: ["provider-owned prompt"] }));
+    const handle = preparedHandle({
+      id: "openai",
+      label: "OpenAI",
+      auth: [],
+      resolveSystemPromptContribution: owner,
+    });
+    const plan = buildPlan({ providerRuntimeHandle: handle });
+    const nativeProfile = modelProfiles.resolveBuiltInModelProfile({
+      providerId: "openclaw_token_sharing",
+      canonicalModelId: "gpt-5.4",
+      runtime: "codex",
+      task: "chat",
+    });
+    const resolve = vi.spyOn(providerRuntime, "resolveProviderSystemPromptContribution");
+    const context = { provider: "openai", modelId: "gpt-5.4", promptMode: "full" as const };
+    try {
+      for (const prepared of [
+        undefined,
+        { modelProfile: nativeProfile },
+        { modelProfile: undefined },
+      ]) {
+        expect(
+          plan.prompt.resolveSystemPromptContribution(context, prepared)?.stablePrefix,
+        ).toContain("provider-owned prompt");
+        expect(resolve).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            provider: "openai",
+            runtimeHandle: handle,
+            modelProfile: prepared ? prepared.modelProfile : plan.modelProfile,
+          }),
+        );
+      }
+      expect(owner).toHaveBeenCalledTimes(3);
     } finally {
       resolve.mockRestore();
     }

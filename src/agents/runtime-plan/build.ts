@@ -249,8 +249,11 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
       provider: params.provider,
       modelId: params.modelId,
       textTransforms: providerTextTransforms,
-      resolveSystemPromptContribution(context) {
-        return resolveProviderSystemPromptContribution(systemPromptParams(context));
+      resolveSystemPromptContribution(context, prepared) {
+        return resolveProviderSystemPromptContribution({
+          ...systemPromptParams(context),
+          modelProfile: prepared ? prepared.modelProfile : modelProfile,
+        });
       },
       transformSystemPrompt(context) {
         return transformProviderSystemPrompt(systemPromptParams(context));

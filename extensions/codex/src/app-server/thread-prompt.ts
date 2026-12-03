@@ -155,13 +155,18 @@ function buildCodexBaseInstructions(
       config: params.config,
       toolNames,
       promptMode,
-      promptContribution: promptPlan?.prompt?.resolveSystemPromptContribution({
-        config: params.config,
-        provider: promptPlan.prompt.provider,
-        modelId: params.modelId,
-        promptMode,
-        agentId: params.agentId,
-      }),
+      promptContribution: promptPlan?.prompt?.resolveSystemPromptContribution(
+        {
+          config: params.config,
+          provider: promptPlan.prompt.provider,
+          modelId: params.modelId,
+          promptMode,
+          agentId: params.agentId,
+        },
+        options.preparedRuntimePrompt
+          ? { modelProfile: options.preparedRuntimePrompt.modelProfile }
+          : undefined,
+      ),
       nativeCommandGuidanceLines: listRegisteredPluginAgentPromptGuidance({
         surface: "codex_app_server",
         includeLegacyGlobalGuidance: false,

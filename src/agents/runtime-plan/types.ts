@@ -191,8 +191,10 @@ export type AgentRuntimePlan = {
       input?: AgentRuntimeTextReplacement[];
       output?: AgentRuntimeTextReplacement[];
     };
+    /** A supplied profile keeps native model selection separate from this provider hook owner. */
     resolveSystemPromptContribution(
       context: AgentRuntimeSystemPromptContributionContext,
+      prepared?: { modelProfile: PreparedModelProfile | undefined },
     ): ProviderSystemPromptContribution | undefined;
     transformSystemPrompt(
       context: AgentRuntimeSystemPromptContributionContext & {

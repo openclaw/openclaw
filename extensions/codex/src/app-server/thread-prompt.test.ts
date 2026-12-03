@@ -112,6 +112,41 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
     }
   });
 
+  it("passes the selected native profile through the retained OpenAI prompt owner", () => {
+    const owner = vi.fn(() => ({ stablePrefix: ["OpenAI-owned marker"] }));
+    const outer = runtime.buildAgentRuntimePlan({
+      provider: "openai",
+      modelId: "gpt-5.4",
+      harnessRuntime: "codex",
+      config: {},
+      providerRuntimeHandle: {
+        provider: "openai",
+        modelId: "gpt-5.4",
+        prepared: true,
+        plugin: { id: "openai", label: "OpenAI", auth: [], resolveSystemPromptContribution: owner },
+      },
+    });
+    const params = { config: {}, modelId: "gpt-5.4", runtimePlan: outer };
+    const prepared = prepareCodexThreadPrompt(params, {
+      provider: "openclaw_token_sharing",
+      modelId: "gpt-5.4",
+    });
+    const resolve = vi.spyOn(outer.prompt, "resolveSystemPromptContribution");
+    try {
+      const rendered = resolveCodexOpenClawBaseInstructions(params, {
+        preparedRuntimePrompt: prepared,
+      });
+      expect(rendered).toContain("OpenAI-owned marker");
+      expect(owner).toHaveBeenCalledOnce();
+      expect(prepared.modelProfile?.resolved.context.providerId).toBe("openclaw_token_sharing");
+      expect(resolve).toHaveBeenCalledWith(expect.objectContaining({ provider: "openai" }), {
+        modelProfile: prepared.modelProfile,
+      });
+    } finally {
+      resolve.mockRestore();
+    }
+  });
+
   // The base carries this policy unless it is identity-only (none) or empty (ring zero).
   it.each<[string, Partial<CodexThreadPromptContext>, number]>([
     ["full", {}, 0],
