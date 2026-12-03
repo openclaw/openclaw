@@ -249,7 +249,8 @@ describe("worktree GC inventories", () => {
     const inspections = vi.spyOn(checkoutInspection, "inspectManagedWorktreeCheckout");
     const readCleanupState = registryReads.readWorktreeCleanupState;
     let publishedLateLease = false;
-    vi.spyOn(registryReads, "readWorktreeCleanupState").mockImplementation(async (options) => {
+    const cleanupReads = vi.spyOn(registryReads, "readWorktreeCleanupState");
+    cleanupReads.mockImplementation(async (options) => {
       const state = await readCleanupState(options);
       if (!publishedLateLease) {
         publishedLateLease = true;
@@ -268,6 +269,13 @@ describe("worktree GC inventories", () => {
     expect(inspections).not.toHaveBeenCalled();
     const batches = await Promise.all(reads.mock.results.map((readResult) => readResult.value));
     const history = expect.objectContaining({ id: "removed-history" });
+    // Initial discovery needs retained history. Capacity planning only needs fresh leases.
+    const discoveries = await Promise.all(cleanupReads.mock.results.map(({ value }) => value));
+    expect(
+      discoveries.flatMap(({ records }) =>
+        records.filter((record) => record.id === "removed-history"),
+      ),
+    ).toHaveLength(1);
     // Only the final repository-maintenance pass needs retained snapshot repositories.
     expect(batches.length).toBeGreaterThan(1);
     for (const batch of batches.slice(0, -1)) {
