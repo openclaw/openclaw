@@ -18,6 +18,7 @@ import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
 import { resetDiagnosticSessionStateForTest } from "../../logging/diagnostic-session-state.js";
 import { recoverStuckDiagnosticSession } from "../../logging/diagnostic-stuck-session-recovery.runtime.js";
 import { resetDiagnosticStateForTest } from "../../logging/diagnostic.test-support.js";
+import { withSessionControllerOwner } from "../../sessions/session-controller.context.js";
 import { type ReplyOperation, createReplyOperation } from "../../sessions/session-controller.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import {
@@ -180,6 +181,44 @@ describe("embedded run ownership", () => {
     activate();
     await expect(change.apply("full", vi.fn())).resolves.toBe(false);
     unused(applyPermissionMode);
+  });
+
+  it("lets a command change permissions beside its own unstarted turn, not another turn", () => {
+    const target = captureSessionTarget({
+      storeScope: "/tmp/store",
+      sessionKey,
+      incarnation: sessionId,
+    });
+    const operation = createReplyOperation({
+      sessionId,
+      sessionKey,
+      resetTriggered: false,
+      target,
+    });
+    expect(operation.phase).toBe("queued");
+    // The inbound command's own admitted turn runs the handler that patches the session.
+    expect(
+      withSessionControllerOwner(operation, () => prepareEmbeddedRunPermissionChange(target)).kind,
+    ).toBe("idle");
+    // Any other caller still meets an active turn that cannot apply permissions.
+    expect(prepareEmbeddedRunPermissionChange(target).kind).toBe("unsupported");
+    const other = createReplyOperation({
+      sessionId: "other",
+      sessionKey: "agent:main:other",
+      resetTriggered: false,
+    });
+    expect(
+      withSessionControllerOwner(other, () => prepareEmbeddedRunPermissionChange(target)).kind,
+    ).toBe("unsupported");
+  });
+
+  it("keeps refusing a caller whose own turn runs without permission support", () => {
+    const operation = setActiveEmbeddedRun(sessionId, createRunHandle());
+    const target = getSessionControllerEntryForOperation(operation).target;
+    assert(target, "expected a physical permission target");
+    expect(
+      withSessionControllerOwner(operation, () => prepareEmbeddedRunPermissionChange(target)).kind,
+    ).toBe("unsupported");
   });
 
   it("skips failed compaction probes when aborting", () => {

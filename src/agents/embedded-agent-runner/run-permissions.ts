@@ -7,6 +7,7 @@ import {
   validateAgentRunDelegatedAuthority,
   type AgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { getCurrentSessionControllerOwner } from "../../sessions/session-controller.context.js";
 import {
   getSessionControllerOperation,
   isCurrentSessionControllerOperation,
@@ -26,6 +27,10 @@ export function prepareEmbeddedRunPermissionChange(target: SessionTarget) {
       ? getControllerEmbeddedAttachment(operation)?.handle
       : undefined;
   const handle = currentHandle();
+  if (!handle && operation === getCurrentSessionControllerOwner()) {
+    // The caller's own turn (an inbound command) has no runtime yet; its run starts on the saved mode.
+    return { kind: "idle" as const };
+  }
   if (!handle?.applyPermissionMode) {
     return { kind: "unsupported" as const };
   }
