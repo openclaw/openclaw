@@ -178,14 +178,24 @@ export async function preparePackage(params: {
       if (!policy) {
         throw new Error("Unable to determine the npm version for package installation.");
       }
+      if (process.platform === "win32" && satisfies(npmVersion, "12.0.0 - 12.0.2")) {
+        throw new Error(
+          `npm ${npmVersion} on Windows silently skips install scripts for local archives. Upgrade npm to 12.2.1 or later and retry.`,
+        );
+      }
       // Distinguish an explicit global npmrc from the default without reading any settings.
-      let globalConfig = readPackageManagerProbeValue(
-        await run(
-          [...params.npm, "config", "get", "globalconfig", "--global", "--prefix", prefix],
-          prefix,
-        ),
-      );
-      if (globalConfig === path.join(prefix, "etc", "npmrc")) {
+      const globalConfigAt = async (probePrefix: string) =>
+        readPackageManagerProbeValue(
+          await run(
+            [...params.npm, "config", "get", "globalconfig", "--global", "--prefix", probePrefix],
+            prefix,
+          ),
+        );
+      let globalConfig = await globalConfigAt(prefix);
+      if (
+        globalConfig === path.join(prefix, "etc", "npmrc") &&
+        (await globalConfigAt(path.join(prefix, "probe"))) !== globalConfig
+      ) {
         // A global npmrc can set prefix itself. Ask for the prefix *before* loading that file.
         const ownerPrefix = readPackageManagerProbeValue(
           await run([...params.npm, "prefix", "--global", "--globalconfig", globalConfig], prefix),
