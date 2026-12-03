@@ -40,7 +40,7 @@ import type { WorkerGatewayToolRuntime } from "./worker-gateway-tool-contract.js
 import type { WorkerToolAdmissionOwner } from "./worker-tool-admission-contract.js";
 import type { WorkerTurnRpcOptions } from "./worker-turn-rpc.types.js";
 
-export type WorkerPlacementToolAdmissionScope = Readonly<{
+type WorkerPlacementToolAdmissionScope = Readonly<{
   matchAll: boolean;
   toolNames: readonly string[];
   allowedTools: ReadonlyMap<string, string>;
@@ -55,7 +55,7 @@ const blockedFailure = (reason: string): WorkerToolAdmissionResult => ({
 });
 
 /** Resolve which placement tools on this surface match active before_tool_call policy. */
-export function resolveWorkerPlacementToolAdmissionScope(
+function resolveWorkerPlacementToolAdmissionScope(
   surface: WorkerToolSurface,
 ): WorkerPlacementToolAdmissionScope | undefined {
   if (!hasBeforeToolCallPolicy()) {
@@ -100,7 +100,7 @@ export function resolveWorkerPlacementToolAdmissionScope(
   });
 }
 
-export function prepareWorkerToolAdmission(params: {
+function prepareWorkerToolAdmission(params: {
   scope: WorkerPlacementToolAdmissionScope;
   toolRuntime: Pick<WorkerGatewayToolRuntime, "recordPlacementToolPolicyDenial">;
   runtime: PreparedModelRuntimeSnapshot;

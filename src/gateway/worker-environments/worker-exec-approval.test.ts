@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkerExecApprovalResponseFrame } from "../../../packages/gateway-protocol/src/schema/worker-exec-approval.js";
 import { WORKER_EXEC_DEFAULTS_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
+import { WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
 import { validateWorkerToolAdmissionResponseFrame } from "../../../packages/gateway-protocol/src/worker-response-validators.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
@@ -11,6 +12,8 @@ import {
   wrapToolWithBeforeToolCallHook,
 } from "../../agents/agent-tools.before-tool-call.js";
 import { resetProcessRegistryForTests } from "../../agents/bash-process-registry.test-support.js";
+import { createEmptyPreparedModelRuntimeFixture } from "../../agents/embedded-agent-runner/model.fixture.test-support.js";
+import { createEmptyAgentDiscoveryStores } from "../../agents/embedded-agent-runner/model.js";
 import type { ExecApprovalTransport } from "../../agents/exec-approval-transport.js";
 import { prepareCoreToolPolicy } from "../../agents/prepared-tool-surface.js";
 import * as completion from "../../agents/simple-completion-runtime.js";
@@ -52,10 +55,7 @@ import { createContext } from "../server-plugin-in-process-dispatch.test-support
 import * as support from "./service.test-support.js";
 import { createWorkerExecApprovalOwner } from "./worker-exec-approval.js";
 import { createWorkerGatewayToolRuntime } from "./worker-gateway-tool-runtime.js";
-import {
-  prepareWorkerToolAdmission,
-  resolveWorkerPlacementToolAdmissionScope,
-} from "./worker-tool-admission.js";
+import { bindWorkerTurnPlacementToolAdmission } from "./worker-tool-admission.js";
 import { resolveWorkerToolAuthority } from "./worker-tool-authority.js";
 
 const spawn = vi.hoisted(() => vi.fn<ProcessSupervisor["spawn"]>());
@@ -480,28 +480,39 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
     initializeGlobalHookRunner(registry);
     try {
       const h = await fixture({ gatewayContext, token });
-      const surface = await h.runtime.getSurface(h.identity);
-      const scope = resolveWorkerPlacementToolAdmissionScope(surface);
       const { sessionId: sid, runId: rid, sessionKey } = h.turn;
+      const identity = {
+        ...h.identity,
+        protocolFeatures: [...h.identity.protocolFeatures, WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE],
+      };
       const runtime = {
-        config: {},
-        agentDir: support.testState.root,
-        metadataSnapshot: createEmptyPluginMetadataSnapshot(support.testState.root),
-        pluginRegistry: registry,
-      } as Parameters<typeof prepareWorkerToolAdmission>[0]["runtime"];
-      h.bindToolAdmission(
-        prepareWorkerToolAdmission({
-          scope: scope!,
-          toolRuntime: h.runtime,
-          runtime,
-          turn: h.turn,
-          placement: { ...h.placement, sessionId: sid, remoteWorkspaceDir: "/remote" },
-          assertActive: h.source.receiptAuthority,
-          signal: new AbortController().signal,
+        ...createEmptyPreparedModelRuntimeFixture({
+          config: {},
+          agentDir: support.testState.root,
+          metadataSnapshot: createEmptyPluginMetadataSnapshot(support.testState.root),
+          createStores: createEmptyAgentDiscoveryStores,
         }),
+        pluginRegistry: registry,
+      };
+      bindWorkerTurnPlacementToolAdmission(
+        {
+          placements: h.executionStore,
+          turnClaim: h.turnClaim,
+          placement: { ...h.placement, sessionId: sid, remoteWorkspaceDir: "/remote" },
+        },
+        {
+          surface: await h.runtime.getSurface(identity),
+          toolRuntime: h.runtime,
+          identity,
+          preparedModelRuntime: runtime,
+          turn: h.turn,
+          assertCurrent: h.source.receiptAuthority,
+        },
+        (run) => run(),
+        new AbortController().signal,
       );
       const direct = (request: Omit<Parameters<typeof h.workerService.admitTool>[1], "runId">) =>
-        h.workerService.admitTool(h.identity, { runId: rid, ...request });
+        h.workerService.admitTool(identity, { runId: rid, ...request });
       const reported: Array<[string, string, string]> = [];
       const admitToolCall = createWorkerToolAdmission(
         {
@@ -510,7 +521,7 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
             if (req.toolCallId === "tc-timeout") {
               throw new Error("worker tool-admission response timed out");
             }
-            const { result } = await h.workerService.admitTool(h.identity, req, opts?.signal);
+            const { result } = await h.workerService.admitTool(identity, req, opts?.signal);
             const frame = { type: "res", id: "r", ok: true, payload: result } as const;
             expect.soft(validateWorkerToolAdmissionResponseFrame(frame), req.toolCallId).toBe(true);
             return frame;

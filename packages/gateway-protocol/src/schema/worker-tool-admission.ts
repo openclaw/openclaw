@@ -37,7 +37,7 @@ const WorkerToolAdmissionReasonSchema = Type.String({
   maxLength: WORKER_PROTOCOL_MAX_TOOL_ADMISSION_REASON_LENGTH,
 });
 
-export const WorkerToolAdmissionParamsSchema = closedObject({
+const WorkerToolAdmissionParamsSchema = closedObject({
   runId: WorkerIdentifierSchema,
   toolName: WorkerIdentifierSchema,
   toolCallId: WorkerIdentifierSchema,
@@ -45,7 +45,7 @@ export const WorkerToolAdmissionParamsSchema = closedObject({
   params: Type.Optional(WorkerToolAdmissionObjectSchema),
 });
 
-export const WorkerToolAdmissionResultSchema = Type.Union([
+const WorkerToolAdmissionResultSchema = Type.Union([
   closedObject({
     outcome: Type.Literal("allow"),
     params: Type.Optional(WorkerToolAdmissionObjectSchema),
