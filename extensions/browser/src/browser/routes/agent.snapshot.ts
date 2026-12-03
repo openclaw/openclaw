@@ -348,7 +348,7 @@ export function registerBrowserAgentSnapshotRoutes(
             type,
             timeoutMs,
             signal,
-            headless: await resolveProfileHeadless(ctx.state(), profileCtx.profile.name),
+            headless: await resolveProfileHeadless(ctx.state(), profileCtx.profile),
           };
           capture = labels
             ? await pw.screenshotWithLabelsViaPlaywright({ ...screenshotOptions, refs: snap?.refs })
@@ -362,7 +362,7 @@ export function registerBrowserAgentSnapshotRoutes(
               format: type,
               quality: type === "jpeg" ? 85 : undefined,
               timeoutMs,
-              headless: await resolveProfileHeadless(ctx.state(), profileCtx.profile.name),
+              headless: await resolveProfileHeadless(ctx.state(), profileCtx.profile),
             }),
           };
         }
@@ -669,7 +669,7 @@ export function registerBrowserAgentSnapshotRoutes(
                 type: "png",
                 timeoutMs: plan.timeoutMs,
                 signal,
-                headless: await resolveProfileHeadless(ctx.state(), profileCtx.profile.name),
+                headless: await resolveProfileHeadless(ctx.state(), profileCtx.profile),
               });
               image = await saveBrowserScreenshot(labeled, "png");
             }
