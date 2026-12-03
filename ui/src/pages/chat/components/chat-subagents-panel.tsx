@@ -79,6 +79,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
         agentId: host.agentId,
         presented: host.presented,
         includeDescendants: host.mobile !== true,
+        mobile: host.mobile === true,
       }),
       SubagentsPanelData,
       syncSelection,
@@ -598,7 +599,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
           }
         >
           {(identity) => {
-            // The mounted detail alone owns the optional history lookup.
+            // Keep the inspected identity through presentation changes; the data owner selects its reads.
             onSettled(() => {
               const owner = data();
               owner.inspect(selected()?.key ?? null, selected()?.agentId);

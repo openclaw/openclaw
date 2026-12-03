@@ -51,6 +51,23 @@ import { buildToolStreamIdentity, toolStreamIdentityRunId } from "./tool-stream-
 
 const MAX_RETAINED_CALLS = 1024;
 
+// Gateway frames carry a per-connection sequence. Unsequenced transports
+// still deliver the same publication payload to all of their consumers.
+const unsequencedChanges = new WeakMap<object, number>();
+let nextChange = 0;
+function historyRevision(event: GatewayEventFrame): string {
+  if (event.seq !== undefined) {
+    return `seq:${event.seq}`;
+  }
+  const change = asOptionalRecord(event.payload) ?? event;
+  let id = unsequencedChanges.get(change);
+  if (id === undefined) {
+    id = ++nextChange;
+    unsequencedChanges.set(change, id);
+  }
+  return `change:${id}`;
+}
+
 export type SubagentsPanelRow = {
   session: GatewaySessionRow;
   modelLabel?: string;
@@ -71,6 +88,7 @@ export type SubagentsPanelInput = {
   agentId: string;
   presented: boolean;
   includeDescendants?: boolean;
+  mobile?: boolean;
 };
 
 type DetailConfirmation = {
@@ -85,6 +103,8 @@ type DetailConfirmation = {
 
 type Metrics = SubagentActivitySnapshot & {
   history: "unread" | "ready" | "failed";
+  historyRevision?: string;
+  countOnly?: Set<string>;
   liveToolObserved: boolean;
   preparedCalls: Set<string>;
   unidentifiedCall: boolean;
@@ -183,12 +203,7 @@ export class SubagentsPanelData {
             const metrics = this.metrics.get(key);
             const row = this.sessions.find((session) => session.key === key);
             if (metrics && row && isSessionRunStateActive(row)) {
-              if (this.metricsRead?.metrics === metrics) {
-                this.metricsRead.controller.abort();
-                this.metricsRead = undefined;
-              }
-              metrics.complete = false;
-              metrics.history = "unread";
+              this.endMetricCoverage(metrics);
               this.publish();
             }
           }
@@ -216,6 +231,7 @@ export class SubagentsPanelData {
       normalizeAgentId(input.agentId) !== normalizeAgentId(this.input?.agentId);
     const changed =
       parentChanged ||
+      Boolean(input.mobile) !== Boolean(this.input?.mobile) ||
       Boolean(input.includeDescendants) !== Boolean(this.input?.includeDescendants);
     if (!changed && input.presented === this.input?.presented) {
       return;
@@ -381,7 +397,13 @@ export class SubagentsPanelData {
       previous.delete(row.key);
       const sameRun = held && runIdentity(held) === runIdentity(row);
       if (!sameRun) {
-        this.metrics.delete(row.key);
+        const metrics = this.metrics.get(row.key);
+        if (metrics && row.sessionId && row.sessionId === held?.sessionId) {
+          // Call counts span runs of the same transcript; the current step does not.
+          this.endMetricCoverage(metrics);
+        } else {
+          this.metrics.delete(row.key);
+        }
       }
       const sameSample = sameRun && held.runtimeMs === row.runtimeMs;
       return Object.assign({}, row, {
@@ -411,7 +433,7 @@ export class SubagentsPanelData {
         startedAt: row.startedAt,
         updatedAt: row.updatedAt,
       })),
-      openSessionKey: this.inspectedKey ?? "",
+      openSessionKey: this.input?.mobile ? "" : (this.inspectedKey ?? ""),
       agentId: this.input?.agentId ?? "main",
     });
   }
@@ -427,6 +449,10 @@ export class SubagentsPanelData {
       this.inspectedAgentId = agent;
       this.missingInspection = undefined;
       this.checkInspectedMembership();
+      const metrics = sessionKey ? this.metrics.get(sessionKey) : undefined;
+      if (metrics?.history === "failed") {
+        metrics.history = "unread";
+      }
       this.syncNarration();
       this.readMetrics();
     }
@@ -638,6 +664,19 @@ export class SubagentsPanelData {
     );
   }
 
+  private endMetricCoverage(metrics: Metrics): void {
+    if (this.metricsRead?.metrics === metrics) {
+      this.metricsRead.controller.abort();
+      this.metricsRead = undefined;
+    }
+    metrics.countOnly = new Set(metrics.calls.keys());
+    metrics.preparedCalls.clear();
+    metrics.tool = undefined;
+    metrics.liveToolObserved = false;
+    metrics.complete = false;
+    metrics.history = "unread";
+  }
+
   private metricsFor(key: string): Metrics {
     const held = this.metrics.get(key);
     if (held) {
@@ -656,9 +695,10 @@ export class SubagentsPanelData {
   }
 
   private readMetrics(): void {
-    const row = this.inspectedKey
-      ? this.sessions.find((candidate) => candidate.key === this.inspectedKey)
-      : undefined;
+    const row =
+      this.inspectedKey && !this.input?.mobile
+        ? this.sessions.find((candidate) => candidate.key === this.inspectedKey)
+        : undefined;
     const metrics = row && this.metricsFor(row.key);
     if (this.metricsRead) {
       if (this.metricsRead.metrics === metrics) {
@@ -685,7 +725,13 @@ export class SubagentsPanelData {
       !controller.signal.aborted &&
       this.current(generation) &&
       this.metrics.get(row.key) === metrics;
-    const requestKey = `subagent-panel\u0000${row.key}\u0000${row.sessionId ?? ""}`;
+    const previous = new Map(metrics.calls);
+    const requestKey = JSON.stringify([
+      "subagent-panel",
+      row.key,
+      row.sessionId,
+      metrics.historyRevision,
+    ]);
     void requestSharedHistory(
       null,
       scope.client,
@@ -706,7 +752,16 @@ export class SubagentsPanelData {
           return;
         }
         const snapshot = readSubagentActivitySnapshot(history);
+        let countOnly: Set<string> | undefined;
         for (const [id, item] of metrics.calls) {
+          if (previous.get(id) === item) {
+            // Prior evidence can extend a bounded tail's count, never its current step.
+            if (!snapshot.complete && !snapshot.calls.has(id)) {
+              snapshot.calls.set(id, item);
+              (countOnly ??= new Set()).add(id);
+            }
+            continue;
+          }
           if (snapshot.calls.get(id)?.phase !== "end" || item.phase === "end") {
             const prepared = metrics.preparedCalls.has(id);
             const update = readSubagentToolEvent(
@@ -721,16 +776,18 @@ export class SubagentsPanelData {
         }
         if (snapshot.calls.size > MAX_RETAINED_CALLS) {
           snapshot.calls.clear();
+          countOnly = undefined;
           metrics.preparedCalls.clear();
           snapshot.complete = false;
         }
         metrics.calls = snapshot.calls;
+        metrics.countOnly = countOnly;
         metrics.complete = snapshot.complete && !metrics.unidentifiedCall;
         metrics.tool = snapshot.tool;
         metrics.history = "ready";
       })
       .catch(() => {
-        // Counts are optional. Explicit refresh retries unavailable history.
+        // Counts are optional. A new inspection or explicit refresh may retry.
       })
       .finally(() => {
         if (this.metricsRead?.controller !== controller) {
@@ -805,8 +862,11 @@ export class SubagentsPanelData {
         );
         if (row) {
           this.metrics.delete(row.key);
-          this.publish();
+          if (this.inspectedKey === row.key) {
+            this.metricsFor(row.key).historyRevision = historyRevision(event);
+          }
           this.readMetrics();
+          this.publish();
         }
       }
       return;
@@ -856,7 +916,9 @@ export class SubagentsPanelData {
     const item = readSubagentToolEvent(
       payload.stream,
       payload.data,
-      callIdentity ? metrics.calls.get(callIdentity) : undefined,
+      callIdentity && !metrics.countOnly?.has(callIdentity)
+        ? metrics.calls.get(callIdentity)
+        : undefined,
     );
     if (!item) {
       if (fallback && activity !== undefined && !this.narration.read().tools.has(row.key)) {
@@ -874,6 +936,10 @@ export class SubagentsPanelData {
       return;
     }
     const id = buildToolStreamIdentity(runId, item.toolCallId);
+    if (metrics.countOnly?.has(id) && item.suppressChannelProgress) {
+      return;
+    }
+    metrics.countOnly?.delete(id);
     if (metrics.calls.size >= MAX_RETAINED_CALLS && !metrics.calls.has(id)) {
       metrics.complete = false;
     } else {
@@ -903,6 +969,7 @@ export class SubagentsPanelData {
                 .filter(([identity, item]) => {
                   const runId = toolStreamIdentityRunId(identity);
                   return (
+                    !metrics.countOnly?.has(identity) &&
                     runId !== undefined &&
                     session.activeRunIds?.includes(runId) &&
                     !item.hideFromChannelProgress &&
