@@ -41,6 +41,7 @@ import {
   attachWorkerTurnExecutionIdentityStore,
   bindWorkerTurnOwner,
   bindWorkerTurnCapabilities,
+  bindWorkerTurnToolAdmission,
   bindWorkerTurnGitHubGrant,
   getWorkerTurnExecutionIdentityCapability,
 } from "./placement-turn-claim-events.js";
@@ -656,6 +657,8 @@ export async function bindPlacementHarness(
       bindWorkerTurnGitHubGrant(executionStore, claim, grant),
     bindToolSurface: (surface: Parameters<typeof bindWorkerTurnCapabilities>[2]["toolSurface"]) =>
       bindWorkerTurnCapabilities(executionStore, claim, { toolSurface: surface }),
+    bindToolAdmission: (admission: Parameters<typeof bindWorkerTurnToolAdmission>[2]) =>
+      bindWorkerTurnToolAdmission(executionStore, claim, admission),
     bindCapabilities: (capabilities: Parameters<typeof bindWorkerTurnCapabilities>[2]) =>
       bindWorkerTurnCapabilities(executionStore, claim, capabilities),
   };

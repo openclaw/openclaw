@@ -12,6 +12,7 @@ import {
 import { WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS } from "../../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import { formatToolArgumentErrors } from "../../../packages/llm-core/src/validation.js";
 import { getAgentToolExecutionLocation } from "../../agents/agent-tool-metadata.js";
+import { recordGenericToolActionDecision } from "../../agents/agent-tools.before-tool-call.decision.js";
 import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../agents/harness/tool-surface-bridge.js";
 import { consumeMcpCodeModeGuestResult } from "../../agents/mcp-content.js";
@@ -95,6 +96,12 @@ export function createWorkerGatewayToolRuntime(params: {
     getAdditionalInheritedToolNames() {
       assertCurrent();
       return additionalInheritedToolNames;
+    },
+    recordPlacementToolPolicyDenial(toolId, toolCallId) {
+      const tool = issuedTools?.get(toolId);
+      if (tool && getAgentToolExecutionLocation(tool).kind === "placement") {
+        recordGenericToolActionDecision(tool, toolCallId, "denied");
+      }
     },
     async getSurface(identity) {
       assertCurrent();

@@ -31,7 +31,11 @@ const WorkerToolAdmissionFailureDispositionSchema = Type.Enum([
   "cancelled",
 ]);
 
-const WorkerToolAdmissionReasonSchema = Type.String({ minLength: 1, maxLength: 4_096 });
+export const WORKER_PROTOCOL_MAX_TOOL_ADMISSION_REASON_LENGTH = 4_096;
+const WorkerToolAdmissionReasonSchema = Type.String({
+  minLength: 1,
+  maxLength: WORKER_PROTOCOL_MAX_TOOL_ADMISSION_REASON_LENGTH,
+});
 
 export const WorkerToolAdmissionParamsSchema = closedObject({
   runId: WorkerIdentifierSchema,

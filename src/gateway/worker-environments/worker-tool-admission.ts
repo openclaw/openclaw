@@ -1,9 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isDeepStrictEqual } from "node:util";
+import { truncateCodePoints } from "@openclaw/normalization-core/code-points";
 import type { WorkerToolSurface } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { checkWorkerProtocolJson } from "../../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import {
   WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES,
+  WORKER_PROTOCOL_MAX_TOOL_ADMISSION_REASON_LENGTH,
   WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
   type WorkerToolAdmissionParams,
   type WorkerToolAdmissionResult,
@@ -34,13 +36,14 @@ import {
   getWorkerTurnToolAdmission,
   type WorkerTurnExecutionIdentityStore,
 } from "./placement-turn-claim-events.js";
+import type { WorkerGatewayToolRuntime } from "./worker-gateway-tool-contract.js";
 import type { WorkerToolAdmissionOwner } from "./worker-tool-admission-contract.js";
 import type { WorkerTurnRpcOptions } from "./worker-turn-rpc.types.js";
 
 export type WorkerPlacementToolAdmissionScope = Readonly<{
   matchAll: boolean;
   toolNames: readonly string[];
-  allowedTools: ReadonlySet<string>;
+  allowedTools: ReadonlyMap<string, string>;
   toolOwnerPluginIds: ReadonlyMap<string, string>;
 }>;
 
@@ -58,23 +61,21 @@ export function resolveWorkerPlacementToolAdmissionScope(
   if (!hasBeforeToolCallPolicy()) {
     return undefined;
   }
-  const placementTools: string[] = [];
-  const seen = new Set<string>();
+  const placementTools = new Map<string, string>();
   const toolOwnerPluginIds = new Map<string, string>();
   for (const entry of surface.tools) {
     if (entry.execution !== "placement") {
       continue;
     }
     const name = normalizeToolPolicyName(entry.definition.name);
-    if (!seen.has(name)) {
-      seen.add(name);
-      placementTools.push(name);
+    if (!placementTools.has(name)) {
+      placementTools.set(name, entry.id);
     }
     if (entry.plugin?.pluginId && !toolOwnerPluginIds.has(name)) {
       toolOwnerPluginIds.set(name, entry.plugin.pluginId);
     }
   }
-  if (placementTools.length === 0) {
+  if (placementTools.size === 0) {
     return undefined;
   }
   const registry = getGlobalHookRunnerRegistry();
@@ -85,22 +86,23 @@ export function resolveWorkerPlacementToolAdmissionScope(
       ])
     : undefined;
   const matchAll = !scope || scope.matchAll;
-  const matched = matchAll
+  const allowedTools = matchAll
     ? placementTools
-    : placementTools.filter((name) => scope.toolNames.includes(name));
-  if (matched.length === 0) {
+    : new Map([...placementTools].filter(([name]) => scope.toolNames.includes(name)));
+  if (allowedTools.size === 0) {
     return undefined;
   }
   return Object.freeze({
     matchAll,
-    toolNames: Object.freeze(matched),
-    allowedTools: new Set(matched),
+    toolNames: Object.freeze([...allowedTools.keys()]),
+    allowedTools,
     toolOwnerPluginIds,
   });
 }
 
 export function prepareWorkerToolAdmission(params: {
   scope: WorkerPlacementToolAdmissionScope;
+  toolRuntime: Pick<WorkerGatewayToolRuntime, "recordPlacementToolPolicyDenial">;
   runtime: PreparedModelRuntimeSnapshot;
   turn: SessionPlacementTurnParams;
   placement: { agentId: string; sessionId: string; sessionKey: string; remoteWorkspaceDir: string };
@@ -148,7 +150,8 @@ export function prepareWorkerToolAdmission(params: {
           };
           assertCurrent();
           const toolName = normalizeToolPolicyName(request.toolName);
-          if (!params.scope.allowedTools.has(toolName)) {
+          const toolId = params.scope.allowedTools.get(toolName);
+          if (toolId === undefined) {
             return blockedFailure(
               `Tool "${toolName}" is not eligible for worker placement admission`,
             );
@@ -179,15 +182,23 @@ export function prepareWorkerToolAdmission(params: {
           );
           assertCurrent();
           if (outcome.blocked) {
+            const reason = truncateCodePoints(
+              outcome.reason,
+              WORKER_PROTOCOL_MAX_TOOL_ADMISSION_REASON_LENGTH,
+            );
             const deniedReason = outcome.deniedReason ? { deniedReason: outcome.deniedReason } : {};
-            return outcome.kind === "veto"
-              ? { outcome: "veto", reason: outcome.reason, ...deniedReason }
-              : {
-                  outcome: "failure",
-                  reason: outcome.reason,
-                  disposition: outcome.disposition,
-                  ...deniedReason,
-                };
+            if (outcome.kind === "veto") {
+              if (outcome.genericDecision) {
+                params.toolRuntime.recordPlacementToolPolicyDenial(toolId, request.toolCallId);
+              }
+              return { outcome: "veto", reason, ...deniedReason };
+            }
+            return {
+              outcome: "failure",
+              reason,
+              disposition: outcome.disposition,
+              ...deniedReason,
+            };
           }
           if (isDeepStrictEqual(inputParams, outcome.params)) {
             return { outcome: "allow" };
@@ -224,6 +235,7 @@ export function bindWorkerTurnPlacementToolAdmission(
   },
   prepared: {
     surface: WorkerToolSurface;
+    toolRuntime: WorkerGatewayToolRuntime;
     identity: Pick<WorkerConnectionIdentity, "protocolFeatures">;
     preparedModelRuntime: PreparedModelRuntimeSnapshot;
     turn: SessionPlacementTurnParams;
@@ -244,6 +256,7 @@ export function bindWorkerTurnPlacementToolAdmission(
     params.turnClaim,
     prepareWorkerToolAdmission({
       scope,
+      toolRuntime: prepared.toolRuntime,
       runtime: prepared.preparedModelRuntime,
       turn: prepared.turn,
       placement: params.placement,

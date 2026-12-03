@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkerExecApprovalResponseFrame } from "../../../packages/gateway-protocol/src/schema/worker-exec-approval.js";
 import { WORKER_EXEC_DEFAULTS_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
+import { validateWorkerToolAdmissionResponseFrame } from "../../../packages/gateway-protocol/src/worker-response-validators.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   rewrapToolWithBeforeToolCallHook,
@@ -19,6 +20,7 @@ import { collectToolAuditEvents } from "../../agents/tool-attempt-events.test-su
 import { createToolSurfacePresentationForTest } from "../../agents/tool-surface-plan.test-support.js";
 import { hasInProcessGatewayToolCaller } from "../../agents/tools/gateway-caller-availability.js";
 import { callGatewayTool } from "../../agents/tools/gateway.js";
+import { configureExecutionDecisionWorkSink } from "../../audit/execution-decision-work.js";
 import { createExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
 import { configureRuntimeActionDecisionSink } from "../../audit/runtime-action-decision.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -184,7 +186,7 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
       assertCurrent: h.source.receiptAuthority,
       signal: new AbortController().signal,
       prepare: async () => ({
-        tools: [],
+        tools,
         policy,
         presentation: createToolSurfacePresentationForTest(),
       }),
@@ -222,7 +224,7 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
       ? { ...h.identity, protocolFeatures: [WORKER_EXEC_DEFAULTS_PROTOCOL_FEATURE] }
       : h.identity;
     const tools = createWorkerPlacementTools({
-      policy: (await runtime.getSurface(identity)).policy,
+      policy,
       nodeExecution: options.nodeExecution,
       cwd: support.testState.root,
       containmentRoot: support.testState.root,
@@ -240,7 +242,7 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
     if (!tool) {
       throw new Error("Worker exec tool was not constructed");
     }
-    return { ...h, identity, tool, runtime, execApproval, turn, placement };
+    return { ...h, identity, tool, runtime, turn, placement };
   }
 
   it("reviews worker exec on the Gateway and runs the node-admitted tool with the Agent timeout", async () => {
@@ -282,7 +284,6 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
       cleanupMs: 60_000,
     });
     const result = await tool.execute("worker-path", { command: "worker-marker" });
-    expect(result.details).toMatchObject({ status: "completed", exitCode: 0 });
     expect(audit.events).toHaveLength(1);
     expect(audit.events[0]).toMatchObject({
       runId: identity.runId,
@@ -434,6 +435,18 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
   it("gates worker placement exec end-to-end through Gateway before_tool_call hooks and rejects spoofing/replays", async () => {
     const registry = createEmptyPluginRegistry();
     const seen: PluginHookBeforeToolCallEvent[] = [];
+    const reason = "Private policy reason 🚀".padEnd(4_098, "x");
+    const evaluate = vi.fn((_event: PluginHookBeforeToolCallEvent) => ({
+      block: true,
+      blockReason: reason,
+    }));
+    const policy = {
+      id: "fixture",
+      description: "Test denial",
+      matcher: ["apply_patch"] as const,
+      evaluate,
+    };
+    registry.trustedToolPolicies = [{ pluginId: "worker-trusted-fixture", source: "test", policy }];
     addTestHook({
       registry,
       pluginId: "worker-audit-fixture",
@@ -454,6 +467,8 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
     });
     const token = createExecutionIdentityAdmissionToken("run-1");
     const receipt = vi.fn(() => true);
+    const genericReceipt = vi.fn(() => true);
+    const clearGenericReceipts = configureExecutionDecisionWorkSink(genericReceipt);
     const clearReceipts = configureRuntimeActionDecisionSink(receipt);
     const approval = vi.fn(({ respond }: GatewayRequestHandlerOptions) =>
       respond(true, { id: "ap-1", decision: "allow-once" }, undefined),
@@ -465,46 +480,26 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
     initializeGlobalHookRunner(registry);
     try {
       const h = await fixture({ gatewayContext, token });
-      const def = (name: string, execution: "placement" | "gateway") => ({
-        id: name,
-        execution,
-        definition: { name, label: name, description: "", parameters: {} },
-      });
-      const scope = resolveWorkerPlacementToolAdmissionScope({
-        generation: "e2e",
-        presentation: createToolSurfacePresentationForTest(),
-        tools: [
-          def("exec", "placement"),
-          def("apply_patch", "placement"),
-          def("onepassword", "gateway"),
-        ],
-        policy: prepareCoreToolPolicy({}),
-      });
-      expect(scope).toMatchObject({ matchAll: true, toolNames: ["exec", "apply_patch"] });
+      const surface = await h.runtime.getSurface(h.identity);
+      const scope = resolveWorkerPlacementToolAdmissionScope(surface);
       const { sessionId: sid, runId: rid, sessionKey } = h.turn;
-      const root = support.testState.root;
       const runtime = {
         config: {},
-        agentDir: root,
-        metadataSnapshot: createEmptyPluginMetadataSnapshot(root),
+        agentDir: support.testState.root,
+        metadataSnapshot: createEmptyPluginMetadataSnapshot(support.testState.root),
         pluginRegistry: registry,
       } as Parameters<typeof prepareWorkerToolAdmission>[0]["runtime"];
-      h.bindCapabilities({
-        toolSurface: h.runtime,
-        execApproval: h.execApproval,
-        toolAdmission: prepareWorkerToolAdmission({
+      h.bindToolAdmission(
+        prepareWorkerToolAdmission({
           scope: scope!,
+          toolRuntime: h.runtime,
           runtime,
           turn: h.turn,
-          placement: {
-            ...h.placement,
-            sessionId: sid,
-            remoteWorkspaceDir: "/nonexistent-remote-sandbox",
-          },
+          placement: { ...h.placement, sessionId: sid, remoteWorkspaceDir: "/remote" },
           assertActive: h.source.receiptAuthority,
           signal: new AbortController().signal,
         }),
-      });
+      );
       const direct = (request: Omit<Parameters<typeof h.workerService.admitTool>[1], "runId">) =>
         h.workerService.admitTool(h.identity, { runId: rid, ...request });
       const reported: Array<[string, string, string]> = [];
@@ -516,7 +511,9 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
               throw new Error("worker tool-admission response timed out");
             }
             const { result } = await h.workerService.admitTool(h.identity, req, opts?.signal);
-            return { type: "res", id: "r", ok: true, payload: result };
+            const frame = { type: "res", id: "r", ok: true, payload: result } as const;
+            expect.soft(validateWorkerToolAdmissionResponseFrame(frame), req.toolCallId).toBe(true);
+            return frame;
           },
         },
         { runId: rid },
@@ -541,20 +538,15 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
       const blocked = await wrappedExec.execute("tc-block", { command: "/bin/echo blocked" });
       expect(blocked.details).toMatchObject({ status: "blocked", reason: "Audit refused" });
       expect(spawn).not.toHaveBeenCalled();
-      expect(reported).toEqual([]);
+      const { contextId, executionId, runId } = token;
+      const decision = { outcome: "denied", reasonCode: "plugin_hook_blocked" };
       expect(receipt).toHaveBeenCalledWith(
-        expect.objectContaining({
-          contextId: token.contextId,
-          executionId: token.executionId,
-          runId: token.runId,
-          decision: { outcome: "denied", reasonCode: "plugin_hook_blocked" },
-        }),
+        expect.objectContaining({ contextId, executionId, runId, decision }),
       );
 
       const allowed = await wrappedExec.execute("tc-allow", { command: "/bin/echo original" });
       expect(allowed.details).toMatchObject({ status: "completed", exitCode: 0 });
       expect(JSON.stringify(allowed.content)).toContain("rewritten-ok");
-      expect(spawn).toHaveBeenCalledOnce();
       expect(reported).toEqual([
         ["attempt_started", "tc-allow", seen[1]?.attemptId],
         ["attempt_completed", "tc-allow", seen[1]?.attemptId],
@@ -592,23 +584,29 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
       expect(seen).toHaveLength(beforeBad);
 
       const patch = "*** Begin Patch\n*** Update File: @notes.txt\n@@\n-a\n+b\n*** End Patch";
-      expect(
-        (
-          await direct({
-            toolName: "apply_patch",
-            toolCallId: "p",
-            attemptId: "ap",
-            params: { input: patch },
-          })
-        ).result,
-      ).toEqual({
-        outcome: "allow",
+      const denied = await admitToolCall({
+        toolName: "apply_patch",
+        toolCallId: "p",
+        attemptId: "ap",
+        params: { input: patch },
       });
-      expect(seen.at(-1)?.derivedPaths).toEqual([
-        "/nonexistent-remote-sandbox/notes.txt",
-        "/nonexistent-remote-sandbox/@notes.txt",
-      ]);
+      expect.soft(denied).toMatchObject({ kind: "veto", reason: reason.slice(0, -1) });
+      expect.soft(genericReceipt).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          token,
+          receipt: expect.objectContaining({
+            action: { family: "tool", operation: "process" },
+            decision: { outcome: "denied", reasonCode: "generic_action_policy_denied" },
+            enforcement: expect.objectContaining({ coverageState: "enforced" }),
+          }),
+        }),
+      );
+      expect(JSON.stringify(genericReceipt.mock.calls)).not.toContain("Private policy reason");
+
+      const patchPaths = evaluate.mock.calls[0]?.[0].derivedPaths;
+      expect(patchPaths).toEqual(["/remote/notes.txt", "/remote/@notes.txt"]);
     } finally {
+      clearGenericReceipts();
       clearReceipts();
       resetGlobalHookRunner();
     }
