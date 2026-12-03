@@ -47,7 +47,10 @@ type ReadScopeTarget = {
   assertSourceCurrent?: () => void;
 };
 type SnapshotHold = { database?: OpenClawAgentReadOnlyDatabaseHandle; end?: () => void };
-const readOnlyScope = new AsyncLocalStorage<OpenClawAgentDatabaseReadOnlyScope>();
+const readOnlyScope = resolveGlobalSingleton(
+  Symbol.for("openclaw.agentDatabaseReadOnlyScopeStorage"),
+  () => new AsyncLocalStorage<OpenClawAgentDatabaseReadOnlyScope>(),
+);
 const log = createSubsystemLogger("state/agent-db");
 type ReadOnlyScopes = {
   paths: Map<string, OpenClawAgentDatabaseReadOnlyScope>;
@@ -367,11 +370,20 @@ export function closeIdleOpenClawAgentDatabaseReadOnly(pathname: string): void {
   retainedScopes.paths.get(pathname)?.closeIfIdle();
 }
 
-export function retainCachedOpenClawAgentDatabaseReadOnly(options: ReadTarget) {
+/** A caller's matching explicit read scope owns its connection even beside a process-held writer. */
+export function getMatchingOpenClawAgentDatabaseReadOnlyScope(
+  agentId: string,
+  pathname: string,
+): OpenClawAgentDatabaseReadOnlyScope | undefined {
   const scope = readOnlyScope.getStore();
-  return (scope?.matches(options.agentId, options.path) ? scope : cachedScope(options)).retain(
-    options,
-  );
+  return scope?.matches(agentId, pathname) ? scope : undefined;
+}
+
+export function retainCachedOpenClawAgentDatabaseReadOnly(options: ReadTarget) {
+  return (
+    getMatchingOpenClawAgentDatabaseReadOnlyScope(options.agentId, options.path) ??
+    cachedScope(options)
+  ).retain(options);
 }
 
 /** PostgreSQL reads through the caller's read scope share one snapshot until `operation` settles. */
@@ -388,10 +400,8 @@ export function withScopedOpenClawAgentDatabaseReadOnly<T>(
   if (behavior.allowExtension) {
     return withFreshOpenClawAgentDatabaseReadOnly(operation, options, behavior);
   }
-  const scope = readOnlyScope.getStore();
-  return (scope?.matches(options.agentId, options.path) ? scope : cachedScope(options)).read(
-    operation,
-    options,
-    behavior,
-  );
+  return (
+    getMatchingOpenClawAgentDatabaseReadOnlyScope(options.agentId, options.path) ??
+    cachedScope(options)
+  ).read(operation, options, behavior);
 }
