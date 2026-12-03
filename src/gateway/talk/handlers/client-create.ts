@@ -162,8 +162,10 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
       clientControl,
     });
     const providerCapabilities = resolution.capabilities;
-    const { brain: effectiveBrain, controlSource } =
-      resolveTalkRealtimeControl(providerCapabilities);
+    const { brain: effectiveBrain, controlSource } = resolveTalkRealtimeControl(
+      providerCapabilities,
+      "browser-session",
+    );
     if (brain === "none" && effectiveBrain !== "none") {
       return rejectRequest(
         ErrorCodes.INVALID_REQUEST,
@@ -195,7 +197,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
       const initialItems = await readTalkRealtimeInitialItems(target, assertTargetCurrent);
       assertTargetCurrent();
       const tools =
-        providerCapabilities?.supportsToolCalls === false
+        effectiveBrain === "none" || providerCapabilities?.supportsToolCalls === false
           ? []
           : [REALTIME_VOICE_AGENT_CONSULT_TOOL, REALTIME_VOICE_AGENT_CONTROL_TOOL];
       if (wantsCameraFrames && tools.length > 0) {

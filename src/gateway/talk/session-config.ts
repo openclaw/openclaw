@@ -385,8 +385,9 @@ function pickRealtimeVoiceLaunchOptions(
 /** Select control from the effective model, never from the client's requested brain. */
 export function resolveTalkRealtimeControl(
   capabilities: InternalRealtimeVoiceProviderCapabilities | undefined,
+  surface: "browser-session" | "gateway-relay",
 ) {
-  const brain = resolveRealtimeVoiceProviderBrain(capabilities);
+  const brain = resolveRealtimeVoiceProviderBrain(capabilities, surface);
   const controlSource =
     brain === "none"
       ? "none"

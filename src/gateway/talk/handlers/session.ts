@@ -279,7 +279,10 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
         }
         const capabilities = resolution.capabilities;
         // Shipped clients request agent-consult even for direct providers.
-        const { brain: effectiveBrain, controlSource } = resolveTalkRealtimeControl(capabilities);
+        const { brain: effectiveBrain, controlSource } = resolveTalkRealtimeControl(
+          capabilities,
+          "gateway-relay",
+        );
         if (brain === "none" && effectiveBrain !== "none") {
           return respondInvalidRequest(
             respond,

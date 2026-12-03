@@ -453,7 +453,7 @@ it.each(["none", "agent-consult"] as const)(
 it.each(["none", "agent-consult"])(
   "keeps a direct browser voice session agentless when the client requests %s",
   async (brain) => {
-    const capabilities = { supportsToolCalls: false };
+    const capabilities = { supportsToolCalls: false, supportsAgentConsult: false as const };
     const directSession = {
       provider: "test-voice",
       transport: "provider-websocket" as const,

@@ -112,7 +112,9 @@ const mocks = vi.hoisted(() => ({
   resolveClientVoiceAgentSessionId: vi
     .fn<() => Promise<string | undefined>>()
     .mockResolvedValue("session-main"),
-  assertClientVoiceSessionOpen: vi.fn(),
+  assertClientVoiceSessionOpen: vi.fn<
+    typeof import("../../../talk/client-voice-session-read.js").assertClientVoiceSessionOpen
+  >(async () => "client"),
   registerClientVoiceConsultRun: vi.fn(
     ({ onRegistered }: { onRegistered?: (release: () => void) => void }) => {
       const release = () => {};
@@ -1774,7 +1776,7 @@ describe("talk.client.toolCall handler", () => {
         return respond;
       };
       await mocks.assertClientVoiceSessionOpen.withImplementation(
-        ({ voiceSessionId }: { voiceSessionId: string }) => {
+        async ({ voiceSessionId }) => {
           if (voiceSessionId !== rejectedVoiceSessionId) {
             return "client";
           }

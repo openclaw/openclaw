@@ -79,7 +79,7 @@ describe.each(["relay", "browser token"] as const)("Google Live %s wire setup", 
       try {
         await bridge.connect();
       } finally {
-        bridge.close();
+        await bridge.close();
       }
       expect(wire.upgrades).toEqual([BIDI]);
       expect(wire.frames).toHaveLength(1);
