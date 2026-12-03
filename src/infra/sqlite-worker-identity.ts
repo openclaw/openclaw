@@ -1,11 +1,4 @@
-import {
-  closeSync,
-  fstatSync,
-  readdirSync,
-  realpathSync,
-  statSync,
-  type BigIntStats,
-} from "node:fs";
+import fs, { readdirSync, realpathSync, statSync, type BigIntStats } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { hasErrnoCode } from "./errno.js";
@@ -296,11 +289,12 @@ export function closeSqliteAdmissionDescriptors(
   } while (Atomics.compareExchange(racingDescriptor, 0, racing, CLOSING_DESCRIPTOR) !== racing);
 
   const descriptors = racing === EMPTY_DESCRIPTOR ? [descriptor] : [descriptor, racing];
-  const file = fstatSync(descriptor, { bigint: true });
+  const file = fs.fstatSync(descriptor, { bigint: true });
   for (const fd of descriptors) {
-    const opened = fd === descriptor ? file : fstatSync(fd, { bigint: true });
-    if (readSqliteDatabaseAdmissionIdentity(opened) !== identity) {
-      throw new Error("SQLite descriptor identity changed before retirement");
+    const opened = fd === descriptor ? file : fs.fstatSync(fd, { bigint: true });
+    const observed = readSqliteDatabaseAdmissionIdentity(opened);
+    if (observed !== identity) {
+      throw new Error(`SQLite descriptor ${fd} belongs to file ${observed}, expected ${identity}`);
     }
   }
   if (
@@ -312,7 +306,7 @@ export function closeSqliteAdmissionDescriptors(
   }
   // A failed close may already have freed the fd. Leave the pair claimed on uncertainty.
   for (const fd of descriptors) {
-    closeSync(fd);
+    fs.closeSync(fd);
   }
   Atomics.store(racingDescriptor, 0, CLOSED_DESCRIPTOR);
   return true;
@@ -331,7 +325,7 @@ function ownsAllDatabaseFileDescriptors(
         continue;
       }
       try {
-        const other = fstatSync(Number(name), { bigint: true });
+        const other = fs.fstatSync(Number(name), { bigint: true });
         if (other.dev === file.dev && other.ino === file.ino) {
           return false;
         }
