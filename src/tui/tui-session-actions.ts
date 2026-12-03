@@ -2,7 +2,7 @@ import type { TUI } from "@earendil-works/pi-tui";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString, type FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { SessionsPatchResult } from "../../packages/gateway-protocol/src/index.js";
-import type { ChatPendingInputsPage } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
+import type { ChatInputReceipts } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { resolveSessionInfoModelSelection } from "../agents/model-selection-display.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { isAbortError } from "../infra/abort-signal.js";
@@ -444,6 +444,7 @@ export function createSessionActions(context: SessionActionContext) {
         agentId: selection.agentId,
         homeSessionKey: resolveSessionSelection(undefined, selection.agentId).key,
         limit: opts.historyLimit ?? 200,
+        pendingRunId: state.pendingSubmit?.runId,
         isCurrent: isCurrentLoad,
       });
       if (!read || !isCurrentLoad()) {
@@ -451,7 +452,7 @@ export function createSessionActions(context: SessionActionContext) {
       }
       const record = read.history as {
         messages?: unknown[];
-        pendingInputs?: ChatPendingInputsPage;
+        inputReceipts?: ChatInputReceipts;
         activity?: AgentHistoryActivity[];
         sessionId?: string;
         sessionInfo?: SessionInfoEntry &
@@ -499,13 +500,13 @@ export function createSessionActions(context: SessionActionContext) {
           return { loaded: false };
         }
       }
-      for (const input of record.pendingInputs?.items ?? []) {
+      for (const receipt of record.inputReceipts ?? []) {
         if (
-          input.state === "cancelled" &&
-          input.runId &&
-          submit.clearPendingSubmit(state, input.runId)
+          receipt.state === "pending" &&
+          receipt.cancelled &&
+          submit.clearPendingSubmit(state, receipt.runId)
         ) {
-          dropPendingRun(input.runId);
+          dropPendingRun(receipt.runId);
         }
       }
       const pendingRunIds = new Set(

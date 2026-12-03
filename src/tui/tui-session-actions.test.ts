@@ -1715,19 +1715,19 @@ describe("tui session actions", () => {
     { persistedRunId: "remote-client-run", pendingRunId: "local-run", pendingUsers: 1, copies: 2 },
     { persistedRunId: undefined, pendingRunId: "local-run", pendingUsers: 1, copies: 1 },
     {
-      input: { runId: "local-run", state: "cancelled" },
+      input: { runId: "local-run", state: "pending", cancelled: true },
       pendingRunId: null,
       pendingUsers: 0,
       copies: 0,
     },
     {
-      input: { runId: "local-run", state: "queued" },
+      input: { runId: "local-run", state: "pending", queued: true },
       pendingRunId: "local-run",
       pendingUsers: 1,
       copies: 1,
     },
     {
-      input: { runId: "other-run", state: "cancelled" },
+      input: { runId: "other-run", state: "pending", cancelled: true },
       pendingRunId: "local-run",
       pendingUsers: 1,
       copies: 1,
@@ -1743,10 +1743,10 @@ describe("tui session actions", () => {
         },
         backend: {
           describeSession: vi.fn(),
-          loadHistory: vi.fn().mockResolvedValue({
+          loadHistory: vi.fn<TuiBackend["loadHistory"]>(async ({ inputRunIds }) => ({
             sessionId: "session-main",
             ...(persistedRunId ? { sessionInfo: mainSession } : {}),
-            ...(input ? { pendingInputs: { items: [input] } } : {}),
+            inputReceipts: input && inputRunIds?.includes(input.runId) ? [input] : [],
             messages: persistedRunId
               ? [
                   {
@@ -1762,7 +1762,7 @@ describe("tui session actions", () => {
                   },
                 ]
               : [],
-          }),
+          })),
         },
       });
       sendPendingUser(state, "local-run", "continue");
