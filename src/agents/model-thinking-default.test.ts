@@ -779,6 +779,7 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
             await options?.onPayload?.(payload, wireModel);
             return createAssistantMessageEventStream();
           };
+          assert(selection.level !== "ultra", "Qwen profiles do not select host-only Ultra");
           const wrapped = wrap({
             provider,
             modelId,
