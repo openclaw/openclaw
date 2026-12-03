@@ -147,20 +147,37 @@ describe("exact detached compaction replay", () => {
       { type: "thinking", thinking: "private reasoning", thinkingSignature: "signed" },
       { type: "text", text: " ", textSignature: "signed" },
       signedText,
+      {
+        type: "toolCall",
+        id: "call1",
+        name: "read",
+        arguments: {},
+        thoughtSignature: JSON.stringify({
+          type: "reasoning.encrypted",
+          data: "synthetic-opaque-continuation",
+          id: "call1",
+        }),
+      },
     ]);
     const preflight = structuredClone(collectExactReplaySourceFact(message, 0));
     for (const preserveSignatures of [true, false]) {
       for (const allowBase64Only of [true, false]) {
         for (const includeCamelCase of [true, false]) {
-          const config = options();
-          config.policy = {
-            ...config.policy,
-            preserveSignatures,
-            sanitizeThoughtSignatures: { allowBase64Only, includeCamelCase },
-          };
-          expect(resolveExactReplaySourcePolicy(preflight, config)).toEqual(
-            collectExactReplaySourceFact(message, 0, config),
-          );
+          for (const keepEncryptedReasoningDetails of [true, false]) {
+            const config = options();
+            config.policy = {
+              ...config.policy,
+              preserveSignatures,
+              sanitizeThoughtSignatures: {
+                allowBase64Only,
+                includeCamelCase,
+                keepEncryptedReasoningDetails,
+              },
+            };
+            expect(resolveExactReplaySourcePolicy(preflight, config)).toEqual(
+              collectExactReplaySourceFact(message, 0, config),
+            );
+          }
         }
       }
     }

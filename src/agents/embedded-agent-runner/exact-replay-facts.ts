@@ -63,6 +63,22 @@ type ReplayContentBlock = Extract<
   readonly unknown[]
 >[number];
 type BlockLocator<S> = { source: S; index: number; projection?: true };
+
+/** Index of the outcome precomputed for an assistant replay policy; bits match `prepareImage`. */
+const PRESERVED_SIGNATURES_IMAGE_POLICY = 8;
+function assistantImagePolicyIndex(
+  policy: PreparedCompactionReplayOptions["policy"] | undefined,
+): number {
+  if (policy?.preserveSignatures) {
+    return PRESERVED_SIGNATURES_IMAGE_POLICY;
+  }
+  const signatures = policy?.sanitizeThoughtSignatures;
+  return (
+    (signatures?.allowBase64Only ? 1 : 0) |
+    (signatures?.includeCamelCase ? 2 : 0) |
+    (signatures?.keepEncryptedReasoningDetails ? 4 : 0)
+  );
+}
 export type ReplayBlockFact<S> = {
   locator?: BlockLocator<S>;
   /** Generated omission/bootstrap text, never copied source text. */
@@ -192,22 +208,20 @@ function collectBlock<S>(
     // SAFETY: the signature reader checks object/string fields, never assuming an assistant block discriminant.
     hasReplayableThinkingSignature(block as Parameters<typeof hasReplayableThinkingSignature>[0]);
   const prepareImage = (policy: number) =>
-    prepareAssistantReplayImageContent([value], policy === 4, {
+    prepareAssistantReplayImageContent([value], policy === PRESERVED_SIGNATURES_IMAGE_POLICY, {
       sanitizeThoughtSignatures: {
         allowBase64Only: Boolean(policy & 1),
         includeCamelCase: Boolean(policy & 2),
+        keepEncryptedReasoningDetails: Boolean(policy & 4),
       },
     });
-  const policyIndex = options?.policy.preserveSignatures
-    ? 4
-    : (options?.policy.sanitizeThoughtSignatures?.allowBase64Only ? 1 : 0) |
-      (options?.policy.sanitizeThoughtSignatures?.includeCamelCase ? 2 : 0);
+  const policyIndex = assistantImagePolicyIndex(options?.policy);
   const preparedContent = message.role === "assistant" ? prepareImage(policyIndex) : [value];
   const prepared = preparedContent[0];
   let imagePolicies: ReplayBlockFact<S>["imagePolicies"];
   if (!options && message.role === "assistant") {
     imagePolicies = { keep: 0, changed: 0, signature: 0 };
-    for (let policy = 0; policy < 5; policy++) {
+    for (let policy = 0; policy <= PRESERVED_SIGNATURES_IMAGE_POLICY; policy++) {
       const content = prepareImage(policy);
       if (content.length) {
         imagePolicies.keep |= 1 << policy;
@@ -407,10 +421,7 @@ export function resolveExactReplaySourcePolicy<S>(
   source: ExactReplaySourceFact<S>,
   options: PreparedCompactionReplayOptions,
 ): ExactReplaySourceFact<S> {
-  const policy = options.policy.preserveSignatures
-    ? 4
-    : (options.policy.sanitizeThoughtSignatures?.allowBase64Only ? 1 : 0) |
-      (options.policy.sanitizeThoughtSignatures?.includeCamelCase ? 2 : 0);
+  const policy = assistantImagePolicyIndex(options.policy);
   const block = (fact: ReplayBlockFact<S>): ReplayBlockFact<S> => {
     const masks = fact.imagePolicies;
     return masks

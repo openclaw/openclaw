@@ -2,6 +2,7 @@ import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { expect, it } from "vitest";
 import { createNoisyPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { normalizeTranscriptJsonValue } from "../config/sessions/transcript-json-normalize.js";
+import { buildPassthroughGeminiSanitizingReplayPolicy } from "../plugins/provider-replay-helpers.js";
 import { sanitizeSessionMessagesImages } from "./embedded-agent-helpers/images.js";
 import {
   castAgentMessages,
@@ -125,6 +126,18 @@ it.each([false, true])("applies signature policy (images-only=%s)", async (image
         }
       : undefined,
   );
+});
+it("keeps encrypted tool reasoning in history under the OpenRouter Gemini policy", async () => {
+  // OpenRouter replays this as reasoning_details; stripping it rewrites the next run's request.
+  const encrypted = JSON.stringify({
+    type: "reasoning.encrypted",
+    data: "synthetic-opaque-continuation",
+    id: "call1",
+  });
+  const history = [bareAssistant([{ ...call("call1"), thoughtSignature: encrypted }])];
+  const { sanitizeThoughtSignatures } =
+    buildPassthroughGeminiSanitizingReplayPolicy("google/gemini-fixture");
+  await check(history, structuredClone(history), { sanitizeThoughtSignatures });
 });
 it("keeps corrupt history images omitted after error and a recovered reply", async () => {
   const png = createNoisyPngBuffer(64, 64);
