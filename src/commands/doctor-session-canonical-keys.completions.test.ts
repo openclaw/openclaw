@@ -7,6 +7,7 @@ import { buildAgentRunTerminalOutcome } from "../agents/agent-run-terminal-outco
 import {
   assignSessionOwner,
   deleteSessionEntryLifecycle,
+  loadExactSessionEntryReadOnly,
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.js";
 import {
@@ -146,6 +147,41 @@ describe("Doctor canonical completion receipt repair", () => {
       expect(f.rows(true)).toEqual([]);
     });
   });
+
+  it.each([false, true])(
+    "repairs other sessions without losing unreadable completion evidence (destination: %s)",
+    async (destination) => {
+      await withStateDirEnv("doctor-damaged-completion-", async ({ stateDir }) => {
+        const f = fixture(stateDir);
+        f.create(false, 20);
+        f.create(true, 10);
+        await (
+          await f.stage()
+        ).completeAsync!(stopped);
+        await (
+          await f.stage(true)
+        ).completeAsync!(buildAgentRunTerminalOutcome({ status: "error" }));
+        f.database(destination).db.exec("UPDATE session_input_completions SET outcome_json = '{'");
+        const source = f.rows();
+        const target = f.rows(true);
+        const sessionKey = "agent:main:z-healthy";
+        const sessionId = "healthy-generation";
+        replaceSessionEntrySync(
+          { ...f.scope(), sessionKey, sessionId },
+          { sessionId, updatedAt: 30 },
+        );
+        await f.restart();
+
+        await expect(f.repair()).rejects.toThrow();
+        expect(
+          loadExactSessionEntryReadOnly({ ...f.scope(true), sessionKey })?.entry.sessionId,
+        ).toBe(sessionId);
+        expect(loadExactSessionEntryReadOnly({ ...f.scope(), sessionKey })).toBeUndefined();
+        expect(f.rows()).toEqual(source);
+        expect(f.rows(true)).toEqual(target);
+      });
+    },
+  );
 
   it("rekeys a final receipt before removing a same-store alias", async () => {
     await withStateDirEnv("doctor-private-alias-", async ({ stateDir }) => {
