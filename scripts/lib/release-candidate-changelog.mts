@@ -7,8 +7,6 @@ import {
   CHANGELOG_ATTRIBUTION_NEXT_STEP,
   findChangelogAttributionViolations,
 } from "../check-changelog-attributions.mts";
-import { classifyFinalReleaseDelta } from "../full-release-validation-policy.mjs";
-import { MACOS_INFO_PLIST, stampMacosInfoPlist } from "../release-version.ts";
 import {
   dedicatedSectionVersionForTag,
   extractChangelogSection,
@@ -245,10 +243,8 @@ export function inspectCandidateChangelogRange({
   recordedTarget,
   targetSha,
   changelogPaths,
-  publication,
 }: StringFields<"rootDir" | "repository" | "recordedTarget" | "targetSha"> & {
   changelogPaths: string[];
-  publication?: { version: string; release: Parameters<typeof stampMacosInfoPlist>[1] };
 }) {
   const range = `${recordedTarget}..${targetSha}`;
   const git = (...args: string[]) => execFileSync("git", args, { cwd: rootDir, encoding: "utf8" });
@@ -262,51 +258,6 @@ export function inspectCandidateChangelogRange({
     ? revList("--full-history", "--max-count=1", range, "--", ".", ...excludedPaths) || null
     : null;
   const compareUrl = `https://github.com/${repository}/compare/${recordedTarget}...${targetSha}`;
-  if (publication && commitCount) {
-    const { release: finalRelease, version } = publication;
-    const entries = git("diff", "--raw", "--no-renames", "-z", recordedTarget, targetSha).split(
-      "\0",
-    );
-    const files = [];
-    const readSourceFile = (sha: string, path: string) => git("show", sha + ":" + path);
-    try {
-      for (let i = 0; i < entries.length - 1; i += 2) {
-        const [, beforeMode, afterMode, status] =
-          /^:(\d+) (\d+) \w+ \w+ (\w+)$/u.exec(entries[i]!) ?? [];
-        const path = entries[i + 1]!;
-        if (
-          afterMode !== "100644" ||
-          (status !== "A" && (status !== "M" || beforeMode !== afterMode))
-        ) {
-          throw new Error("not an added or modified regular file: " + path);
-        }
-        if (path === MACOS_INFO_PLIST) {
-          if (
-            status !== "M" ||
-            stampMacosInfoPlist(readSourceFile(recordedTarget, path), finalRelease) !==
-              readSourceFile(targetSha, path)
-          ) {
-            throw new Error("non-version change: " + path);
-          }
-        } else {
-          files.push({ filename: path, status: status === "A" ? "added" : "modified" });
-        }
-      }
-      classifyFinalReleaseDelta(files, {
-        baseSha: recordedTarget,
-        headSha: targetSha,
-        version,
-        packageVersion: finalRelease.baseVersion,
-        selectedEntry: changelogPaths[0]!,
-        readSourceFile,
-      });
-    } catch (cause) {
-      throw new Error(
-        `The release notes do not cover the final code: ${compareUrl}. Refresh the notes and contribution record at the final code SHA. ${cause instanceof Error ? cause.message : String(cause)}`,
-        { cause },
-      );
-    }
-  }
   const count = `${commitCount} commit${commitCount === 1 ? "" : "s"} after the audited record`;
   const summary =
     commitCount === 0

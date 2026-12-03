@@ -5,23 +5,69 @@ import {
   GPT5_PROMPT_CLASS,
   resolveModelProfileClasses,
 } from "../model-selection-profile-classes.js";
+import { ANTHROPIC_HAIKU_55_MODEL_PROFILE } from "./anthropic-haiku-5-5.generated.js";
+import { ANTHROPIC_OPUS_55_MODEL_PROFILE } from "./anthropic-opus-5-5.generated.js";
+import { ANTHROPIC_SONNET_55_MODEL_PROFILE } from "./anthropic-sonnet-5-5.generated.js";
 import { BASE_MODEL_PROFILE_YAML } from "./base.generated.js";
+import { GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE } from "./google-gemini-3-5-flash.generated.js";
 import { GPT5_MODEL_PROFILE } from "./gpt-5.generated.js";
+import { MINIMAX_M31_FLASH_MODEL_PROFILE } from "./minimax-m31-flash.generated.js";
 import { OPENAI_GPT5_MODEL_PROFILE } from "./openai-gpt-5.generated.js";
+import { ZAI_GLM_53_MODEL_PROFILE } from "./zai-glm-5-3.generated.js";
 
 const BASE_PROFILE_ID = "openclaw/base";
+
+const profiles = [
+  parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML),
+  GPT5_MODEL_PROFILE,
+  OPENAI_GPT5_MODEL_PROFILE,
+  GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE,
+  ANTHROPIC_OPUS_55_MODEL_PROFILE,
+  ANTHROPIC_SONNET_55_MODEL_PROFILE,
+  ANTHROPIC_HAIKU_55_MODEL_PROFILE,
+  MINIMAX_M31_FLASH_MODEL_PROFILE,
+  ZAI_GLM_53_MODEL_PROFILE,
+];
+const profilesWithReasoningDefault = profiles.filter(
+  (profile) => profile.spec.common?.behavior?.chat?.defaults?.reasoning?.level !== undefined,
+);
+
+/** Avoid loading provider policy where the built-in pack has no reasoning default for status. */
+export function hasBuiltInReasoningDefault(provider: string): boolean {
+  return profilesWithReasoningDefault.some(
+    (profile) =>
+      !profile.appliesTo?.providers?.length || profile.appliesTo.providers.includes(provider),
+  );
+}
 
 const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
   {
     schemaVersion: 2,
-    profiles: [
-      parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML),
-      GPT5_MODEL_PROFILE,
-      OPENAI_GPT5_MODEL_PROFILE,
-    ],
+    profiles,
     bindings: [
       { selector: { classId: GPT5_PROMPT_CLASS }, profileId: "openclaw/gpt-5" },
       { selector: { classId: "openclaw:openai-gpt-5" }, profileId: "openclaw/openai-gpt-5" },
+      {
+        selector: { canonicalModelId: "gemini-3.5-flash" },
+        profileId: "openclaw/google-gemini-3-5-flash",
+      },
+      {
+        selector: { classId: "openclaw:anthropic-opus-5-5" },
+        profileId: "openclaw/anthropic-opus-5-5",
+      },
+      {
+        selector: { classId: "openclaw:anthropic-sonnet-5-5" },
+        profileId: "openclaw/anthropic-sonnet-5-5",
+      },
+      {
+        selector: { classId: "openclaw:anthropic-haiku-5-5" },
+        profileId: "openclaw/anthropic-haiku-5-5",
+      },
+      {
+        selector: { canonicalModelId: "MiniMax-M3.1-Flash" },
+        profileId: "openclaw/minimax-m31-flash",
+      },
+      { selector: { canonicalModelId: "glm-5.3" }, profileId: "openclaw/zai-glm-5-3" },
     ],
   },
   {
@@ -31,11 +77,19 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
       [BASE_PROFILE_ID]: "openclaw/built-in",
       "openclaw/gpt-5": "openclaw/built-in",
       "openclaw/openai-gpt-5": "openclaw/built-in",
+      "openclaw/google-gemini-3-5-flash": "openclaw/built-in",
+      "openclaw/anthropic-opus-5-5": "openclaw/built-in",
+      "openclaw/anthropic-sonnet-5-5": "openclaw/built-in",
+      "openclaw/anthropic-haiku-5-5": "openclaw/built-in",
+      "openclaw/minimax-m31-flash": "openclaw/built-in",
+      "openclaw/zai-glm-5-3": "openclaw/built-in",
     },
   },
 );
 
-type BuiltInContext = Parameters<typeof resolvePreparedBuiltInProfile>[0];
+type BuiltInContext = Parameters<typeof resolvePreparedBuiltInProfile>[0] & {
+  catalogCanonicalModelId?: string;
+};
 type BuiltInSelection = Parameters<typeof resolvePreparedBuiltInProfile>[1];
 export function resolveBuiltInModelProfile(
   context: BuiltInContext & { runtime: "embedded" },
@@ -52,13 +106,15 @@ export function resolveBuiltInModelProfile(
   selection?: BuiltInSelection,
   policy?: ProviderModelProfilePolicy,
 ): PreparedModelProfile {
+  const { catalogCanonicalModelId, ...route } = context;
   const shared = {
-    ...context,
-    classes: resolveModelProfileClasses(context.canonicalModelId, context.classes),
+    ...route,
+    classes: resolveModelProfileClasses(route.canonicalModelId, route.classes),
   };
   const classes = policy?.resolveModelProfileClasses?.({
     provider: context.providerId ?? "",
     modelId: context.canonicalModelId ?? "",
+    ...(catalogCanonicalModelId !== undefined ? { catalogCanonicalModelId } : {}),
     runtime: context.runtime,
     task: "chat",
     classes: shared.classes ?? [],

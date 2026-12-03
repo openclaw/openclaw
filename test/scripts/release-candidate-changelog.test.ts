@@ -8,6 +8,7 @@ import {
   validateCandidateChangelog,
 } from "../../scripts/lib/release-candidate-changelog.mts";
 import { validateStableCarry } from "../../scripts/lib/release-stable-carry.mts";
+import { loadPublicationReleaseNotes } from "../../scripts/render-github-release-notes.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { fixtureGit } from "./release-publish.test-support.js";
 
@@ -130,6 +131,83 @@ describe("candidate publication changelog scope", () => {
     expect(() => publish(mixed)).toThrow("non-version changes: package.json");
     f.writeSelected(clean, clean, false, mixed);
     publish(f.commit());
+  });
+
+  it("publishes test and prose changes without dismissing changes to the same shipped code", () => {
+    const f = createFixture();
+    const path = "src/reply.ts";
+    const writeReply = (reply: string) =>
+      f.write(path, reply + "\nexport const text = `hello\n// inside the reply`;\n");
+    f.write("package.json", '{"files":[]}');
+    writeReply("// A greeting.");
+    f.write("src/help.mjs", "// Help.\nexport const help = true;\n");
+    const audited = f.commit();
+    const freeze = (decisions = "") => f.writeSelected(clean, clean + decisions, false, audited);
+    const publish = (targetSha: string) =>
+      checkFinalReleaseNotes({
+        rootDir: f.root,
+        repository: "example/project",
+        tag: "v" + version,
+        targetSha,
+      });
+    freeze();
+    writeReply("// The initial greeting.");
+    f.write("src/help.mjs", "// More detail.\nexport const help = true;\n");
+    f.write("test-fixtures/reply.json", "{}");
+    f.write("src/reply.test.ts", "// New examples");
+    publish(f.commit());
+    f.write(path, "export const text = `hello\n// new reply`;\n");
+    f.write("src/reply.test.ts", "// More examples");
+    const changed = f.commit();
+    expect(() => publish(changed)).toThrow("- " + changed + " freeze notes");
+    freeze(
+      "\nNot noted for v" + version + " " + changed + ": already described in the greeting note.",
+    );
+    publish(f.commit());
+    f.write(path, "// @ts-nocheck\nexport const text = `hello\n// new reply`;\n");
+    const directive = f.commit();
+    const report = spawnSync(
+      process.execPath,
+      [
+        resolve("scripts/check-release-notes-range.mts"),
+        "v" + version,
+        directive,
+        "example/project",
+      ],
+      { cwd: f.root, encoding: "utf8" },
+    ).stderr;
+    expect(report).toContain("- " + directive + " freeze notes");
+    const line = report.match(/^Not noted for .* set-[a-f0-9]{64}: <reason>$/mu)?.[0];
+    expect(line).toBeDefined();
+    freeze("\n" + line!.replace("<reason>", "covered by the existing greeting note."));
+    publish(f.commit());
+    f.write(path, "export const text = 'another greeting';");
+    const later = f.commit();
+    expect(() => publish(later)).toThrow("- " + later + " freeze notes");
+  });
+
+  it("uses pinned tooling notes only when the record covers the exact frozen candidate", () => {
+    const f = createFixture();
+    f.write("package.json", '{"files":[]}');
+    f.writeSelected(clean, clean, false, f.commit());
+    f.write("src/product.ts", "export const enabled = true;");
+    const candidate = f.commit();
+    const input = {
+      rootDir: f.root,
+      repository: "example/project",
+      tag: "v" + version,
+      targetSha: candidate,
+      toolingRoot: f.root,
+    };
+    expect(() => checkFinalReleaseNotes(input)).toThrow("- " + candidate + " freeze notes");
+    f.writeSelected(clean + " Refreshed notes.", clean, false, candidate);
+    expect(() => checkFinalReleaseNotes(input)).toThrow("- " + candidate + " freeze notes");
+    f.commit();
+    expect(() => checkFinalReleaseNotes(input)).not.toThrow();
+    expect(loadPublicationReleaseNotes(input).section).toContain("Refreshed notes.");
+    expect(loadPublicationReleaseNotes({ ...input, toolingRoot: undefined }).section).not.toContain(
+      "Refreshed notes.",
+    );
   });
 
   it.each([true, false])("ignores archived bot credits with split=%s", (split) => {
