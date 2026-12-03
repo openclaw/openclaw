@@ -33,6 +33,7 @@ import { createSlackStreamingDeliveryRuntime } from "./dispatch-streaming.js";
 import {
   createSlackFailureNoticePolicy,
   createSlackQueuedFailureNoticePolicy,
+  isSlackTurnExplicitlyAddressed,
 } from "./failure-notice.js";
 import { finalizeSlackPreviewEdit } from "./preview-finalize.js";
 import type { PreparedSlackMessage } from "./types.js";
@@ -112,6 +113,19 @@ async function dispatchSlackMessageWithSetup(
     suppressRoomEventTyping,
     useStreaming,
   } = setup;
+  // A plain reply in the thread must reach this run while it works, or a new
+  // run after it fails. Passive turns record only after a delivered reply, so
+  // their failures stay silent (failure-notice.ts).
+  if (
+    prepared.ctxPayload.ChatType === "channel" &&
+    setup.streamThreadHint &&
+    isSlackTurnExplicitlyAddressed(prepared.ctxPayload)
+  ) {
+    recordSlackThreadParticipation(account.accountId, message.channel, setup.streamThreadHint, {
+      agentId: route.agentId,
+      teamId: prepared.eventScope?.teamId,
+    });
+  }
   let dispatchError: unknown;
   const delivery = createSlackStreamingDeliveryRuntime(setup);
   const progress = createSlackProgressRuntime({ setup, delivery });
@@ -567,9 +581,8 @@ async function dispatchSlackMessageWithSetup(
     }
   }
 
-  // Record thread participation only when we actually delivered a reply and
-  // know the thread ts that was used (set by deliverNormally, streaming start,
-  // or draft stream). Falls back to statusThreadTs for edge cases.
+  // Passive turns join the thread once a reply lands. Plain sends already record
+  // in send.ts; native streams and draft previews record here.
   const participationThreadTs = delivery.usedReplyThreadTs ?? statusThreadTs;
   if (anyReplyDelivered && participationThreadTs) {
     recordSlackThreadParticipation(account.accountId, message.channel, participationThreadTs, {
