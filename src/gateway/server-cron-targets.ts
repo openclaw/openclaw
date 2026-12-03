@@ -195,7 +195,7 @@ export function createGatewayCronTargetResolver(
         !incoming &&
         !saved.some(({ value }) => value.notBeforeRunAtMs <= (job.state.runningAtMs ?? -1))
       ) {
-        return;
+        return undefined;
       }
       const { agentId, sessionKey } = resolveCronTarget({
         agentId: job.agentId,
