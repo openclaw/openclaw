@@ -71,7 +71,7 @@ it("ships Step 5 as the default and keeps Step 3.7 Flash facts", async () => {
   expect(standard35?.compat?.supportsReasoningEffort).not.toBe(true);
   expect(standard35?.cost).toEqual({ input: 0.1, output: 0.3, cacheRead: 0.02, cacheWrite: 0 });
   for (const [provider, cost] of [
-    [standard, { input: 1.05, output: 3, cacheRead: 0.11, cacheWrite: 0 }],
+    [standard, { input: 1, output: 2.7, cacheRead: 0.1, cacheWrite: 0 }],
     [plan, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }],
   ] as const) {
     const model = provider.models?.find((entry) => entry.id === "step-5");

@@ -165,7 +165,7 @@ A single auth flow writes region-matched profiles for both `stepfun` and `stepfu
                 reasoning: true,
                 input: ["text", "image"],
                 thinkingLevelMap: { off: "low", minimal: "low" },
-                cost: { input: 1.05, output: 3, cacheRead: 0.11, cacheWrite: 0 },
+                cost: { input: 1, output: 2.7, cacheRead: 0.1, cacheWrite: 0 },
                 contextWindow: 1048576,
                 maxTokens: 65536,
               },
@@ -256,7 +256,7 @@ A single auth flow writes region-matched profiles for both `stepfun` and `stepfu
   </Accordion>
 
   <Accordion title="Notes">
-    - `step-5` is StepFun's frontier model: 1M context, multimodal input, and tool calling. It is the default on both surfaces. `step-5-preview` is the same model under its earlier id and stays available.
+    - `step-5` is StepFun's frontier model: 1M context, multimodal input, and tool calling. It is the default on both surfaces. `step-5-preview` remains selectable under its earlier model ID.
     - `step-5`, `step-5-preview` and `step-3.7-flash` accept text and image input through OpenClaw. StepFun's API also supports video, which OpenClaw does not declare as an input modality for StepFun models.
     - `step-5` also supports `xhigh` and `max` reasoning effort; `step-5-preview` and Step 3.7 support `low`, `medium`, and `high`. Because these models have no non-reasoning mode, `/think off` maps to `low`.
     - `step-3.5-flash-2603` is exposed only on `stepfun-plan`.
