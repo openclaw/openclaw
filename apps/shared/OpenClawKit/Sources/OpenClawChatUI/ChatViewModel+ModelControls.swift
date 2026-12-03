@@ -100,6 +100,10 @@ extension OpenClawChatViewModel {
         guard self.isCurrentSession(session) else { return nil }
         return OpenClawChatModelSignInContext(
             agentID: context.agentID,
+            canRemoveSignIn: context.canRemoveSignIn,
+            canStartSignIn: context.canStartSignIn,
+            canSetAPIKey: context.canSetAPIKey,
+            canCheckConnection: context.canCheckConnection,
             request: context.request,
             isCurrent: { [weak self] in
                 guard let self, self.isCurrentSession(session) else { return false }
@@ -388,14 +392,33 @@ extension OpenClawChatViewModel {
     }
     #endif
 
-    public var composerInlineModelLabel: String {
+    /// The model ref the chip names: the pick, or the default it stands for.
+    private var composerInlineResolvedModelID: String? {
         let selectionID = self.modelSelectionID
         let defaults = self.modelPickerDefault
-        let resolvedID: String? = if selectionID == Self.defaultModelSelectionID {
+        return if selectionID == Self.defaultModelSelectionID {
             self.normalizedModelSelectionID(defaults.model, provider: defaults.provider)
         } else {
             selectionID
         }
+    }
+
+    #if os(iOS)
+    /// The provider and model id behind the chip's name, for the mark before it. Without a catalog row the
+    /// ref itself still names its provider; a bare id names none.
+    var composerInlineModelRef: (provider: String, modelID: String)? {
+        guard let resolvedID = self.composerInlineResolvedModelID ?? self.currentSessionEntry()?.model?.trimmedNonEmpty
+        else { return nil }
+        if let choice = self.modelChoice(modelID: resolvedID, provider: nil) {
+            return (choice.provider, choice.modelID)
+        }
+        guard let slash = resolvedID.firstIndex(of: "/") else { return nil }
+        return (String(resolvedID[..<slash]), String(resolvedID[resolvedID.index(after: slash)...]))
+    }
+    #endif
+
+    public var composerInlineModelLabel: String {
+        let resolvedID = self.composerInlineResolvedModelID
         #if os(iOS)
         // Without the model list or the chat defaults, the chat's own model still names the chip.
         guard let resolvedID = resolvedID ?? self.currentSessionEntry()?.model?.trimmedNonEmpty else {
@@ -409,6 +432,18 @@ extension OpenClawChatViewModel {
         }
         return Self.shortModelLabel(name: choice.name, provider: choice.provider, modelID: choice.modelID)
     }
+
+    #if os(iOS)
+    /// The chip's visible name. Beside the maker's mark it drops the family word ("6.2 Astra"); VoiceOver
+    /// keeps `composerInlineModelLabel`.
+    public var composerInlineModelChipName: String {
+        let label = self.composerInlineModelLabel
+        guard let ref = self.composerInlineModelRef,
+              let mark = ChatProviderMarks.markProviderID(provider: ref.provider, modelID: ref.modelID)
+        else { return label }
+        return ChatModelCompactName.name(label, modelID: ref.modelID, maker: mark)
+    }
+    #endif
 
     /// Catalog name without a repeated provider, like web `formatModelLabel`
     /// (ui/src/pages/chat/components/chat-model-picker-options.ts:92-110, provider-icon-data.ts:174-180).
@@ -441,27 +476,6 @@ extension OpenClawChatViewModel {
             return Self.defaultModelSelectionID
         }
         return self.normalizedModelSelectionID(selectionID) ?? selectionID
-    }
-
-    public func isSelectedModel(_ selectionID: String) -> Bool {
-        Self.modelSelectionMatches(
-            selectionID: selectionID,
-            currentSelectionID: self.modelSelectionID,
-            choices: self.modelChoices)
-    }
-
-    static func modelSelectionMatches(
-        selectionID: String,
-        currentSelectionID: String,
-        choices: [OpenClawChatModelChoice]) -> Bool
-    {
-        if selectionID == self.defaultModelSelectionID {
-            return currentSelectionID == self.defaultModelSelectionID
-        }
-        guard let choice = choices.first(where: { $0.selectionID == selectionID }) else {
-            return currentSelectionID == selectionID
-        }
-        return currentSelectionID == choice.selectionID || currentSelectionID == choice.modelID
     }
 
     public var composerInlineEffortLabel: String {

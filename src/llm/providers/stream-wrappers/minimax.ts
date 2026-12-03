@@ -50,6 +50,9 @@ export function createMinimaxThinkingDisabledWrapper(
       return underlying(model, context, options);
     }
     const isM3 = isMinimaxM3Model(model);
+    if (!isM3 && !/^minimax-m2(?:[.-]|$)/i.test(model.id)) {
+      return underlying(model, context, options);
+    }
 
     return streamWithPayloadPatch(underlying, model, context, options, (payload) => {
       if (isM3) {

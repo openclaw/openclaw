@@ -36,12 +36,14 @@ import {
 } from "../../plugin-sdk/session-store-runtime-internal.js";
 import {
   listSessionEntriesAsync,
+  listSessionEntriesByKeyAsync,
   withSessionEntriesAsync,
   patchSessionEntry,
   prepareSessionEntryPatch,
   updateSessionStoreEntry,
   upsertSessionEntry,
 } from "../../plugin-sdk/session-store-runtime.js";
+import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
   beginSessionEffect,
@@ -297,25 +299,50 @@ export function createRuntimeAgent(
           opts: Parameters<PluginRuntime["agent"]["runCommandFromIngress"]>[0],
           runtime: Parameters<PluginRuntime["agent"]["runCommandFromIngress"]>[1],
         ) => {
-          if (opts.senderIsOwner === true) {
+          const channelTurn = opts.messageChannel !== undefined;
+          const pluginId = getPluginRuntimeGatewayRequestScope()?.pluginId;
+          if (channelTurn && opts.senderIsOwner === true) {
             warnPluginSdkDeprecation({
               family: "ingress-owner-claim",
               method: "runCommandFromIngress({ senderIsOwner })",
               replacement: "runContext.senderId",
-              pluginId: getPluginRuntimeGatewayRequestScope()?.pluginId,
+              pluginId,
               compatibility: "The host ignores the claim and decides owner from the sender.",
             });
           }
-          return await command.agentCommandFromGatewayIngress(
-            {
-              ...identity.sanitizePublicAgentCommandIngressOpts(opts),
-              senderIsOwner: readIngressSenderAdmission(config.current({ clone: true }), {
-                ...opts,
-                senderId: opts.runContext?.senderId,
-              }).grant.owner,
+          // Like runEmbeddedAgent, a bridge consult may outlive the request that opened it.
+          return await runWithGatewayDetachedWorkContinuation(
+            async () => {
+              const cfg = channelTurn ? config.current({ clone: true }) : undefined;
+              const result = await command.agentCommandFromGatewayIngress(
+                {
+                  ...identity.sanitizePublicAgentCommandIngressOpts(opts),
+                  senderIsOwner: cfg
+                    ? readIngressSenderAdmission(cfg, {
+                        ...opts,
+                        senderId: opts.runContext?.senderId,
+                      }).grant.owner
+                    : opts.senderIsOwner === true,
+                  // The plugin-scoped wrapper admitted these bindings for the caller's own tools.
+                  toolBindings: opts.toolBindings,
+                },
+                runtime,
+                undefined,
+              );
+              if (
+                cfg &&
+                pluginId === "discord" &&
+                opts.messageChannel === "discord" &&
+                opts.messageProvider === "discord-voice" &&
+                opts.deliver === false
+              ) {
+                const { resolveDiscordVoiceReply } = await import("./discord-voice-reply.js");
+                return resolveDiscordVoiceReply(result, cfg, opts.accountId);
+              }
+              return result;
             },
-            runtime,
-            undefined,
+            `plugin:${pluginId ?? "unknown"}:run-command-from-ingress`,
+            opts.abortSignal,
           );
         },
     ),
@@ -342,6 +369,7 @@ export function createRuntimeAgent(
     getSessionEntryByIdAsync,
     listSessionEntries,
     listSessionEntriesAsync,
+    listSessionEntriesByKeyAsync,
     withSessionEntriesAsync,
     createSessionEntryListReader: async (
       params: Parameters<RuntimeSession["createSessionEntryListReader"]>[0],

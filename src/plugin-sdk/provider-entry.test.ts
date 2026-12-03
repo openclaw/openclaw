@@ -86,11 +86,8 @@ async function captureProviderEntry(
 ) {
   const captured = captureRegistration(entry);
   const provider = captured.providers[0];
-  const modelCatalogProvider = captured.modelCatalogProviders[0];
   const catalog = await provider?.catalog?.run(catalogContext(config));
   const staticCatalog = await provider?.staticCatalog?.run(catalogContext(config));
-  await modelCatalogProvider?.liveCatalog?.(catalogContext(config));
-  await modelCatalogProvider?.staticCatalog?.(catalogContext(config));
   return { captured, provider, catalog, staticCatalog };
 }
 
@@ -294,7 +291,6 @@ it("supports provider overrides, explicit env vars, and extra registration", asy
     configuredModels("gateway", "https://override.test/v1", [router]),
   );
   expect(captured.providers).toHaveLength(1);
-  expect(captured.modelCatalogProviders).toHaveLength(1);
   expect(captured.webSearchProviders).toHaveLength(1);
 
   expect(provider).toMatchObject({

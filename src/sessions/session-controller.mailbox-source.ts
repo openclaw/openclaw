@@ -20,6 +20,7 @@ import {
   isReplyOperationAbortable,
   sessionControllers,
 } from "./session-controller.state.js";
+import { emitSessionLifecycleEvent } from "./session-lifecycle-events.js";
 
 export function bindSessionControllerSource(
   input: SessionControllerInput,
@@ -35,6 +36,12 @@ export function bindSessionControllerSource(
   }
   input.sourceAdapter?.authority?.assertCurrent?.();
   input.sourceAdapter?.signal?.throwIfAborted();
+  // A continuation binds its recorded requester here, before the mailbox can start it.
+  // Unattributed system work has no operatorAuthority; never infer the session owner.
+  if (source.operatorAuthority) {
+    input.sourceAdapter ??= {};
+    input.sourceAdapter.initiatingPersonalOperator ??= source.operatorAuthority;
+  }
   input.source = source;
   source.controllerInput = input;
   notifyGatewayWorkMetricsChanged();
@@ -192,7 +199,7 @@ export function beginSessionControllerSourceInjection(
         throw error;
       }
     },
-    accepted(accepted) {
+    accepted(accepted, steerNow) {
       if (!started || finished || input.injection !== pending) {
         return;
       }
@@ -200,6 +207,14 @@ export function beginSessionControllerSourceInjection(
         // Native acceptance releases successors; final settlement alone decides replay custody.
         // Native commits can depend on later input, e.g. an answer to a pending question.
         settleSessionControllerSourceInjectionOrder(input, true);
+        input.steerNow = steerNow ?? input.steerNow;
+        // Accepted input changes the chat's pending rows without a transcript append.
+        emitSessionLifecycleEvent({
+          sessionKey: input.mailbox.key,
+          agentId: input.mailbox.owner.target?.agentId,
+          reason: "agent.input.steering",
+          scope: "runtime",
+        });
       }
     },
     finish,
@@ -359,14 +374,15 @@ export function retireSessionControllerInput(input: SessionControllerInput): voi
 /** Requests cancellation of one exact source; actual write/adoption settlement stays owned. */
 export function abortSessionControllerInput(
   input: SessionControllerInput,
-  reason?: unknown,
+  reason: unknown,
   assertCurrent: () => void = () => {},
+  stopDuringWithdrawal = false,
 ): boolean {
   assertCurrent();
   if (
     input.phase === "consumed" ||
     input.custody.cancellationRetired ||
-    input.withdrawalHolds ||
+    (input.withdrawalHolds && !stopDuringWithdrawal) ||
     input.cancelling ||
     input[inputCancellation].signal.aborted
   ) {
@@ -502,8 +518,12 @@ export function holdSessionControllerSourceWithdrawal(
     input.retirementRequested = true;
     input.cancelling = true;
     try {
-      input[inputCancellation].abort(reason);
-      input.sourceAdapter?.cancel?.(reason);
+      // A committed access loss can already have stopped this exact input. The
+      // durable discard still succeeds, but must not cancel or publish twice.
+      if (!input[inputCancellation].signal.aborted) {
+        input[inputCancellation].abort(reason);
+        input.sourceAdapter?.cancel?.(reason);
+      }
     } finally {
       input.cancelling = false;
       release();

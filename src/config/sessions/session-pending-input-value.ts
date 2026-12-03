@@ -1,7 +1,12 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.types.js";
 import { MAX_PAYLOAD_BYTES } from "../../gateway/payload-limits.js";
+import { isExecCompletionInputProvenance } from "../../sessions/input-provenance.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
+import {
+  prepareModelPromptProjection,
+  readModelPromptProjection,
+} from "../../sessions/user-turn-transcript.message.js";
 import type { SessionPendingInputReceipt } from "./session-history-read.types.js";
 import type { SessionPendingInputEndCause } from "./session-pending-input-end-cause.types.js";
 import type { SessionPendingInputReceipt as PendingInputCustodyReceipt } from "./session-pending-input-receipt.types.js";
@@ -16,12 +21,54 @@ export function parseSessionPendingInputMessage(messageJson: string): PersistedU
   return value as PersistedUserTurnMessage;
 }
 
+/** Keep accepted input immutable; only the stored turn supplies its captured prompt. */
+export function pendingInputWithStoredProjection(
+  admitted: PersistedUserTurnMessage,
+  stored: unknown,
+): PersistedUserTurnMessage {
+  const projection = readModelPromptProjection(stored);
+  return projection === undefined
+    ? admitted
+    : (prepareModelPromptProjection(admitted, projection) ?? admitted);
+}
+
+export function resolvePendingInputRelocation(
+  admitted: PersistedUserTurnMessage,
+  source: unknown,
+  copy: unknown,
+): PersistedUserTurnMessage {
+  const expected = pendingInputWithStoredProjection(admitted, source);
+  const storedJson = JSON.stringify(source);
+  if (storedJson !== JSON.stringify(expected) || storedJson !== JSON.stringify(copy)) {
+    throw new Error("Pending input relocation does not match its admitted transcript entry");
+  }
+  return expected;
+}
+
 /** Kinds of result a producer stores for a chat; see `src/sessions/owed.ts`. */
 export type OwedKind = "exec";
 
 /** The owed kind of a stored pending-input message, or undefined for ordinary input. */
 export function readOwedKind(messageJson: string): OwedKind | undefined {
   return asOptionalRecord(JSON.parse(messageJson))?.kind === "exec" ? "exec" : undefined;
+}
+
+/** Shipped pre-kind exec wakes can be saved for display, never used as authority. */
+export function isOwedExecOutputForRetirement(message: PersistedUserTurnMessage): boolean {
+  const kind = asOptionalRecord(message)?.kind;
+  return (
+    kind === "exec" ||
+    (kind === undefined &&
+      isExecCompletionInputProvenance(message.provenance) &&
+      typeof message.idempotencyKey === "string" &&
+      message.idempotencyKey.startsWith("exec:"))
+  );
+}
+
+/** Adoption records the absence explicitly; other unavailable sources retain their own cause. */
+export function isMissingOwedExecRequester(source: unknown): boolean {
+  const value = asOptionalRecord(source);
+  return source == null || (value?.kind === "unavailable" && value.reason === "no-source");
 }
 
 /**

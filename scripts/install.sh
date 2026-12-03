@@ -233,7 +233,7 @@ has_visible_prompt_output() {
 
 # Prints the controlling terminal's own device, such as /dev/ttys003, for OpenClaw stdin.
 # macOS resolves /dev/tty against the caller's session on every use, so a detached
-# Node grandchild that inherits it aborts at startup (#200244). The device keeps working.
+# Node grandchild that inherits it aborts at startup. The device keeps working.
 controlling_tty_path() {
     local name=""
     name="$(ps -o tty= -p $$ 2>/dev/null | tr -d '[:space:]')" || true
@@ -646,7 +646,7 @@ run_with_spinner() {
 }
 
 # Quiet steps hide output, so they never read the terminal. A terminal stdin
-# under sudo-rs use_pty with redirected output stops apt with SIGTTOU (#203460).
+# under sudo-rs use_pty with redirected output stops apt with SIGTTOU.
 run_quiet_step() {
     local title="$1"
     shift

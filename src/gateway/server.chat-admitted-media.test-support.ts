@@ -12,6 +12,8 @@ import {
   loadTranscriptEventsSync,
   type SessionAccessScope,
 } from "../config/sessions/session-accessor.js";
+import * as audioPreflight from "../media-understanding/audio-preflight.js";
+import { formatAudioTranscriptForAgent } from "../media-understanding/echo-transcript.js";
 import { readPersistedMediaFacts } from "../media/media-facts.js";
 import { resolveMediaReferenceLocalPath } from "../media/media-reference.js";
 import { getMediaDir } from "../media/store.js";
@@ -229,6 +231,81 @@ export function registerChatAdmittedMediaTests(harness: {
         } finally {
           dispatchInboundMessageMock.mockReset();
           testState.agentConfig = undefined;
+        }
+      });
+    },
+  );
+
+  // An idle OpenClaw session commits the input in chat.send; a new session key
+  // leaves the commit to the runtime, after dispatch starts.
+  test.each([
+    ["an existing session", { sessionId: "sess-main" }],
+    ["a new session", undefined],
+  ] as const)(
+    "chat.send gives the model the voice transcript before dispatch in %s",
+    async (_name, stored) => {
+      await harness.withChatSession(async () => {
+        try {
+          if (stored) {
+            await writeStoredMainSession(stored);
+          }
+          vi.spyOn(audioPreflight, "transcribeAudioAttachments").mockImplementationOnce(
+            async ({ ctx }) => {
+              ctx.media = ctx.media?.map((fact) => ({ ...fact, transcribed: true }));
+              return "Please use GPT Image 2.6 Sunburst";
+            },
+          );
+          const context = createDirectChatContext({
+            getRuntimeConfig: () => ({
+              ...getRuntimeConfig(),
+              tools: { media: { audio: { enabled: true, echoTranscript: true } } },
+            }),
+          });
+          const dispatched = createDeferred<string | undefined>();
+          dispatchInboundMessageMock.mockImplementationOnce(async (args: unknown) => {
+            const params = args as { ctx: MsgContext };
+            // Snapshot at dispatch: the prompt is built from this text.
+            dispatched.resolve(params.ctx.BodyForAgent);
+          });
+          const responses: CapturedChatResponse[] = [];
+          await callDirectChat("chat.send", {
+            id: "chat.send",
+            context,
+            params: {
+              sessionKey: "main",
+              message: "",
+              idempotencyKey: "idem-voice-transcript",
+              attachments: [
+                {
+                  type: "audio",
+                  mimeType: "audio/mp4",
+                  fileName: "voice.m4a",
+                  content: Buffer.from("voice note bytes").toString("base64"),
+                },
+              ],
+            },
+            client: {
+              connId: "conn-tui",
+              connect: {
+                client: {
+                  id: GATEWAY_CLIENT_NAMES.TUI,
+                  mode: GATEWAY_CLIENT_MODES.UI,
+                  version: "1.0.0",
+                  platform: "darwin",
+                },
+                scopes: ["operator.write"],
+              },
+            } as never,
+            respond: captureChatResponse(responses),
+          });
+          expect(responses[0]?.ok).toBe(true);
+          await expect(dispatched.promise).resolves.toContain(
+            formatAudioTranscriptForAgent("Please use GPT Image 2.6 Sunburst"),
+          );
+          await harness.settle();
+        } finally {
+          dispatchInboundMessageMock.mockReset();
+          vi.restoreAllMocks();
         }
       });
     },

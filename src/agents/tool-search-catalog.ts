@@ -4,7 +4,10 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { generateSecureHex } from "../infra/secure-random.js";
 import { classifyAgentToolSource, getPluginToolMeta } from "../plugins/tool-metadata.js";
-import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
+import {
+  finalizeAgentToolAvailability,
+  getAgentToolAvailabilityBinding,
+} from "./agent-tool-availability.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import {
   isToolWrappedWithBeforeToolCallHook,
@@ -14,6 +17,7 @@ import {
 import {
   getBeforeToolCallDiagnosticOptions,
   getBeforeToolCallHookContext,
+  getBeforeToolCallSourceTool,
 } from "./before-tool-call-metadata.js";
 import { disposeCodeModeResults } from "./code-mode-results.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
@@ -164,44 +168,46 @@ export function prepareToolSearchCatalogExecutionTool(
   entry: ToolSearchCatalogEntry,
   options: { prepareInput?: boolean; validateInput?: boolean },
 ): CatalogTool {
-  const prepareInput =
-    options.prepareInput &&
-    entry.source === "openclaw" &&
-    "prepareBeforeToolCallParams" in entry.tool &&
-    typeof entry.tool.prepareBeforeToolCallParams === "function";
-  const validateInput = options.validateInput && entry.source === "openclaw";
-  if (!prepareInput && !validateInput) {
+  if (entry.source !== "openclaw") {
     return entry.tool;
   }
-  // SAFETY: both gates above restrict wrapper execution to OpenClaw-owned catalog tools.
+  // SAFETY: Only OpenClaw-owned catalog tools reach this point.
   const tool = entry.tool as AnyAgentTool;
-  const wrapperOptions = options.prepareInput ? { protectNetworkErrors: false } : undefined;
-  if (!isToolWrappedWithBeforeToolCallHook(tool)) {
-    return wrapToolWithBeforeToolCallHook(tool, undefined, wrapperOptions);
+  if (
+    !options.validateInput &&
+    !(options.prepareInput && typeof tool.prepareBeforeToolCallParams === "function")
+  ) {
+    return tool;
   }
-  if (!wrapperOptions || getBeforeToolCallDiagnosticOptions(tool)?.protectNetworkErrors === false) {
-    return entry.tool;
+  const wrapped = isToolWrappedWithBeforeToolCallHook(tool);
+  if (wrapped) {
+    if (!options.prepareInput) {
+      return tool;
+    }
+    const source = getBeforeToolCallSourceTool(tool);
+    // The catalog already bound the run context. The error override only affects network tools.
+    if (
+      (source &&
+        source.parameters === tool.parameters &&
+        source.resultContentSource === tool.resultContentSource &&
+        tool.resultContentSource !== "network") ||
+      getBeforeToolCallDiagnosticOptions(tool)?.protectNetworkErrors === false
+    ) {
+      return tool;
+    }
   }
-  return rewrapToolWithBeforeToolCallHook(tool, undefined, wrapperOptions);
+  const bindHook = wrapped ? rewrapToolWithBeforeToolCallHook : wrapToolWithBeforeToolCallHook;
+  return bindHook(
+    tool,
+    undefined,
+    options.prepareInput ? { protectNetworkErrors: false } : undefined,
+  );
 }
 
-function toCatalogEntry(
-  tool: CatalogTool,
-  sourceOverride?: CatalogSource,
-  hookContext?: HookContext,
-): ToolSearchCatalogEntry {
+function toCatalogEntry(tool: CatalogTool, sourceOverride?: CatalogSource): ToolSearchCatalogEntry {
   const classified = classifyAgentToolSource(tool);
   const source = sourceOverride ?? classified.source;
   const sourceName = sourceOverride === "client" ? "client" : classified.sourceName;
-  // SAFETY: source classification excludes client callbacks from the native hook wrapper.
-  const nativeTool = tool as AnyAgentTool;
-  const catalogTool =
-    source !== "client" && hookContext
-      ? rewrapToolWithBeforeToolCallHook(nativeTool, {
-          ...getBeforeToolCallHookContext(nativeTool),
-          ...hookContext,
-        })
-      : tool;
   return {
     id: `${source}:${sourceName?.trim() || "core"}:${tool.name}`,
     source,
@@ -215,7 +221,7 @@ function toCatalogEntry(
       ? { outputSchema: (tool as AnyAgentTool).outputSchema }
       : {}),
     ...(source === "openclaw" && isOnDemandCatalogTool(tool) ? { onDemand: true as const } : {}),
-    tool: catalogTool,
+    tool,
   };
 }
 
@@ -622,19 +628,30 @@ export function applyToolCatalogCompaction(
     params.toolHookContext?.config ?? params.config ?? getRuntimeConfigSnapshot() ?? undefined;
   const hasGatewayPolicy = Boolean(config?.tools?.gatewayPolicy);
   const toolHookContext = params.toolHookContext
-    ? { ...params.toolHookContext, config }
+    ? params.toolHookContext.config === config
+      ? params.toolHookContext
+      : { ...params.toolHookContext, config }
     : hasGatewayPolicy
       ? { config }
       : undefined;
-  const tools = applyGatewayToolPolicy(params.tools, config).map((tool) => {
-    if (!hasGatewayPolicy || !toolHookContext) {
+  const hookFields = toolHookContext ? Object.entries(toolHookContext) : [];
+  const bindHook = (tool: AnyAgentTool, force: boolean) => {
+    const bound = getBeforeToolCallHookContext(tool);
+    if (
+      !toolHookContext ||
+      (!force &&
+        getBeforeToolCallSourceTool(tool) &&
+        bound &&
+        (bound === toolHookContext ||
+          hookFields.every(([key, value]) => Object.is(Reflect.get(bound, key), value))))
+    ) {
       return tool;
     }
-    return rewrapToolWithBeforeToolCallHook(tool, {
-      ...getBeforeToolCallHookContext(tool),
-      ...toolHookContext,
-    });
-  });
+    return rewrapToolWithBeforeToolCallHook(tool, { ...bound, ...toolHookContext });
+  };
+  const tools = applyGatewayToolPolicy(params.tools, config, (tool, schemaChanged) =>
+    bindHook(tool, schemaChanged || Boolean(getAgentToolAvailabilityBinding(tool))),
+  );
   const hasControlTool = params.enabled && tools.some((tool) => params.isVisibleControlTool(tool));
   const catalogRef = params.catalogRef;
   if (!hasControlTool || !catalogRef) {
@@ -682,7 +699,14 @@ export function applyToolCatalogCompaction(
     }
     if (catalogsTool(tool)) {
       const directVisible = isDirectVisible(tool);
-      catalog.push({ ...toCatalogEntry(tool, undefined, toolHookContext), directVisible });
+      const entry = toCatalogEntry(tool);
+      if (entry.source !== "client" && toolHookContext) {
+        // Availability owners can mutate the catalog view. Keep it independent
+        // of the already-published tool when the owner needs that projection.
+        entry.tool = bindHook(tool, Boolean(getAgentToolAvailabilityBinding(tool)));
+      }
+      entry.directVisible = directVisible;
+      catalog.push(entry);
       if (!directVisible) {
         continue;
       }

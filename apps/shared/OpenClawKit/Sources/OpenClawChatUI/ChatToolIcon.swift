@@ -1,6 +1,5 @@
 import Foundation
 import OpenClawKit
-import SwiftUI
 
 enum ChatToolIcon {
     private static let fallbackSymbol = "puzzlepiece.extension"
@@ -8,6 +7,7 @@ enum ChatToolIcon {
     static let symbols: [String: String] = [
         "arrowLeftRight": "arrow.left.arrow.right",
         "audioLines": "waveform",
+        "automations": "clock",
         "barChart": "chart.bar",
         "bot": "cpu",
         "braces": "curlybraces",
@@ -67,10 +67,9 @@ enum ChatToolIcon {
         (["web_fetch", "webfetch", "fetch"], "globe"),
     ]
 
-    /// The chat operation icons after #204409; the shared tool-display catalog supplies the rest.
+    /// These entries override chat operation icons; the shared tool-display catalog supplies the rest.
     private static let operationIcons = [
         "agents_list": "bot",
-        "automations": "calendarClock",
         "autoreview": "fileDiff",
         "canvas": "panelsTopLeft",
         "code_execution": "search",
@@ -269,15 +268,8 @@ enum ChatToolIcon {
         } else if command != nil, let arguments, arguments.count <= 3 {
             return "squareTerminal"
         }
-        return self.operationIcons[key] ?? (self.symbols[icon] == nil ? "puzzle" : icon)
-    }
-
-    @MainActor @ViewBuilder static func glyph(for name: String, icon: String, args: AnyCodable? = nil) -> some View {
-        #if os(iOS)
-        ChatVectorGlyph(asset: self.asset(for: name, icon: icon, args: args), size: 13)
-        #else
-        Image(systemName: self.symbol(for: name, icon: icon))
-        #endif
+        let asset = icon == "automations" ? "clock" : icon
+        return self.operationIcons[key] ?? (self.symbols[asset] == nil ? "puzzle" : asset)
     }
 
     static func symbol(for name: String, icon: String) -> String {

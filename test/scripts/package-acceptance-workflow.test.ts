@@ -194,6 +194,7 @@ const RUN_TESTBOX_WITH_FAILURE_REPORTING =
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const templateDirs = useAutoCleanupTempDirTracker(afterAll);
 const toolingTemplates = new Map<string, { directory: string; sha: string }>();
+const targetTemplates = new Map<string, { directory: string; sha: string }>();
 let packageToolingTemplate:
   | { directory: string; capturedSha: string; advancedSha: string }
   | undefined;
@@ -389,19 +390,29 @@ function frozenWorkflowFixture(
 ) {
   const root = tempDirs.make("frozen-workflow-");
   const target = join(root, "target");
-  mkdirSync(target);
-  for (const [path, value] of Object.entries({
+  const targetFiles = Object.entries({
     "package.json": '{"type":"module","version":"2026.7.33"}',
     ...files,
-  })) {
-    mkdirSync(dirname(join(target, path)), { recursive: true });
-    writeFileSync(join(target, path), value);
+  }).toSorted(([left], [right]) => left.localeCompare(right));
+  // PATH is part of the seed identity so guarded Git backends are still exercised.
+  const targetKey = JSON.stringify([process.env.PATH, targetFiles]);
+  let targetTemplate = targetTemplates.get(targetKey);
+  if (!targetTemplate) {
+    const directory = templateDirs.make("frozen-workflow-target-template-");
+    for (const [path, value] of targetFiles) {
+      mkdirSync(dirname(join(directory, path)), { recursive: true });
+      writeFileSync(join(directory, path), value);
+    }
+    frozenFixtureGit(directory, "init", "-q");
+    frozenFixtureGit(directory, "add", ".");
+    frozenFixtureGit(directory, "commit", "-qm", "fixture");
+    targetTemplate = { directory, sha: frozenFixtureGit(directory, "rev-parse", "HEAD") };
+    targetTemplates.set(targetKey, targetTemplate);
   }
+  // Sparse-object faults need private loose objects, config and index in every copy.
+  cpSync(targetTemplate.directory, target, { recursive: true, mode: fsConstants.COPYFILE_FICLONE });
   const git = (...args: string[]) => frozenFixtureGit(target, ...args);
-  git("init", "-q");
-  git("add", ".");
-  git("commit", "-qm", "fixture");
-  const sha = git("rev-parse", "HEAD");
+  const sha = targetTemplate.sha;
   const { tooling, toolingSha } = frozenToolingFixture(root, toolingPaths);
   const toolingGit = (...args: string[]) => frozenFixtureGit(tooling, ...args);
   const job = workflowJob(file, jobName);
@@ -925,6 +936,19 @@ function packageToolingCheckoutFixture() {
 }
 
 describe("frozen admission workflow barriers", () => {
+  it("keeps selected source config and loose objects private to each fixture", () => {
+    const first = liveAdmissionFixture({});
+    const sibling = liveAdmissionFixture({});
+    first.git("config", "fixture.private", "true");
+    const oid = first.git("rev-parse", first.sha + ":package.json");
+    unlinkSync(join(first.target, ".git", "objects", oid.slice(0, 2), oid.slice(2)));
+    const fresh = liveAdmissionFixture({});
+    for (const fixture of [sibling, fresh]) {
+      expect(fixture.git("config", "--list")).not.toContain("fixture.private");
+      expect(fixture.git("cat-file", "-p", oid)).toBe('{"type":"module","version":"2026.7.33"}');
+    }
+  });
+
   it("keeps admission artifacts distinct across the owned nested release callers", () => {
     const jobs = Object.values(readWorkflow(RELEASE_CHECKS_WORKFLOW).jobs ?? {});
     const callers = jobs.filter(
@@ -1419,8 +1443,20 @@ describe("frozen admission workflow barriers", () => {
       ["scripts/e2e/lib"],
     );
     f.selection();
+    const gitCalls = join(f.root, "tooling-bootstrap-calls");
+    const countedGit = join(f.root, "counted-git");
+    mkdirSync(countedGit);
+    const priorPath = f.env.PATH;
+    writeExecutable(
+      join(countedGit, "git"),
+      `#!/bin/sh\ncase "$*" in *"ls-tree -z ${f.toolingSha} -- scripts/preflight-frozen-target-contracts.mjs") printf 'bootstrap\\n' >> ${shellEscape(gitCalls)};; esac\nexport PATH=${shellEscape(priorPath)}\nexec ${shellEscape(join(f.root, "git-bin", "git"))} "$@"\n`,
+    );
+    f.env.PATH = `${countedGit}:${priorPath}`;
     const result = f.admit();
+    f.env.PATH = priorPath;
     expect(result.status, result.stderr).toBe(0);
+    // The adapter bootstraps once; planning and evaluation share one verified tooling read.
+    expect(readFileSync(gitCalls, "utf8").trim().split("\n")).toHaveLength(2);
     const record = f.readJson();
     const children = reconstructAdmissionEvaluations(record);
     expect(children).toHaveLength(3);
@@ -1920,14 +1956,14 @@ describe("frozen admission workflow barriers", () => {
       job: "validate_selected_ref",
       multiline: {
         docker_lanes: "published-upgrade-survivor",
-        published_upgrade_survivor_baseline: "openclaw@2026.9.1",
-        published_upgrade_survivor_baselines: "openclaw@2026.9.1\r\nopenclaw@2026.7.33",
+        published_upgrade_survivor_baseline: "openclaw@2026.9.3",
+        published_upgrade_survivor_baselines: "openclaw@2026.9.3\r\nopenclaw@2026.9.4",
         published_upgrade_survivor_scenarios: "base\nabandoned-update",
       },
       normalized: {
         docker_lanes: "published-upgrade-survivor",
-        published_upgrade_survivor_baseline: "openclaw@2026.9.1",
-        published_upgrade_survivor_baselines: "openclaw@2026.9.1,openclaw@2026.7.33",
+        published_upgrade_survivor_baseline: "openclaw@2026.9.3",
+        published_upgrade_survivor_baselines: "openclaw@2026.9.3,openclaw@2026.9.4",
         published_upgrade_survivor_scenarios: "base,abandoned-update",
       },
     },
@@ -10753,7 +10789,7 @@ describe("package artifact reuse", () => {
     expect(weekly.secrets).toBeUndefined();
     expect(weekly.with).not.toHaveProperty("docker_e2e_bare_image");
     expect(weekly.with).not.toHaveProperty("docker_e2e_functional_image");
-    expect(weekly.with).not.toHaveProperty("allow_frozen_target_scenario_omissions");
+    expect(weekly.with).toHaveProperty("allow_frozen_target_scenario_omissions", true);
   });
 
   it.each([false, true])(
@@ -13112,7 +13148,7 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       ["run_mock_parity", "Upload parity artifacts", "always()"],
       [
         "run_live_runtime_token_efficiency",
-        "Upload live runtime token-efficiency artifacts",
+        "Upload live runtime artifacts",
         "always() && steps.run_lane.outputs.output_dir != ''",
       ],
       ["run_live_matrix", "Upload Matrix QA artifacts", "always()"],
@@ -13134,13 +13170,19 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
   it("preserves the primary runtime token-efficiency failure", () => {
     const job = workflowJob(QA_LIVE_TRANSPORTS_WORKFLOW, "run_live_runtime_token_efficiency");
     const runStep = workflowStep(job, "Run live core runtime-pair lane");
-    const reportStep = workflowStep(job, "Generate live runtime token-efficiency report");
+    const reportStep = workflowStep(job, "Generate live runtime report");
 
     expect(runStep.run).toContain('mkdir -p "${output_dir}"');
-    expect(runStep.run).toContain(
-      "printf 'Runtime token-efficiency lane started.\\n' > \"${output_dir}/runtime-lane-started.txt\"",
+    expect(runStep.run).toContain('> "${output_dir}/runtime-lane-started.txt"');
+    expect(reportStep.if).toContain("steps.run_lane.outcome == 'success'");
+    expect(job.strategy?.matrix).toMatchObject({ lane: ["parity", "token-efficiency"] });
+    expect(job.strategy?.["fail-fast"]).toBe(false);
+    expect(job.env?.TOKEN_EFFICIENCY_ARG).toContain(
+      "matrix.lane == 'token-efficiency' && '--token-efficiency'",
     );
-    expect(reportStep.if).toBe("steps.run_lane.outcome == 'success'");
+    for (const step of [runStep, reportStep]) {
+      expect(step.run).toContain('${TOKEN_EFFICIENCY_ARG:+"${TOKEN_EFFICIENCY_ARG}"}');
+    }
   });
 
   it("overlays only trusted Anthropic mock tooling for frozen-target QA parity", () => {
@@ -13311,7 +13353,7 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     );
     expect(runStep.run).not.toContain("--allow-failures");
     expect(stepNames.indexOf("Run pinned GPT-5.4 gateway restart runtime pair")).toBeLessThan(
-      stepNames.indexOf("Generate live runtime token-efficiency report"),
+      stepNames.indexOf("Generate live runtime report"),
     );
   });
 

@@ -85,10 +85,9 @@ export type ResolvedMemorySearchSyncConfig = ResolvedMemorySearchConfig["sync"];
 const DEFAULT_MAX_RESULTS = 6;
 const DEFAULT_MIN_SCORE = 0.35;
 const DEFAULT_CACHE_ENABLED = true;
-// LRU bound for the embedding cache. #111382 purged the operator knob but left the
-// built-in default unset, so pruneEmbeddingCacheIfNeeded early-returns and the cache grows
-// without limit. Must stay above a typical live chunk count: a cap below the working set
-// evicts rows the next sync needs and forces paid re-embedding.
+// Without this built-in cap, pruneEmbeddingCacheIfNeeded skips eviction; there is no
+// operator-set limit. Pruning drops the oldest unreferenced rows first. Keep the cap above
+// a typical live chunk count so the next sync does not have to pay to re-embed working-set rows.
 const DEFAULT_CACHE_MAX_ENTRIES = 50_000;
 const DEFAULT_MEMORY_EMBEDDING_PROVIDER = "openai";
 

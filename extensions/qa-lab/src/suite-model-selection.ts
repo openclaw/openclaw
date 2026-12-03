@@ -2,10 +2,12 @@
 import {
   isQaFastModeEnabled,
   normalizeQaProviderMode,
+  splitQaModelRef,
   type QaProviderMode,
 } from "./model-selection.js";
 import { resolveQaRuntimeModelPair } from "./model-selection.runtime.js";
 import { DEFAULT_QA_LIVE_PROVIDER_MODE } from "./providers/index.js";
+import { readQaLiveProviderConfig } from "./providers/live-config.js";
 import {
   resolveQaScenarioRequiredProviderMode,
   type QaSeedScenarioWithSource,
@@ -42,4 +44,41 @@ export function resolveRequestedQaSuiteModels(params: {
     primaryModel,
     providerMode,
   };
+}
+
+export async function resolveQaEfficiencyBenchmarkModels(
+  params: Parameters<typeof resolveRequestedQaSuiteModels>[0],
+) {
+  const models = resolveRequestedQaSuiteModels(params);
+  if (models.providerMode !== "live-frontier") {
+    return models;
+  }
+  const refs = [...new Set([models.primaryModel, models.alternateModel])];
+  const entries = refs.flatMap((ref) => {
+    const model = splitQaModelRef(ref);
+    return model ? [{ ref, ...model }] : [];
+  });
+  const { providers } = await readQaLiveProviderConfig({
+    providerIds: entries.map(({ provider }) => provider),
+  });
+  for (const { ref, provider, model } of entries) {
+    const id = provider.toLowerCase();
+    // Native-command auth is Codex-only. Both cells must be able to run this model.
+    let comparable =
+      (id === "openai" || id === "codex") && providers[provider]?.auth !== "native-command";
+    if (comparable) {
+      const { isQaOpenClawCodexRouteComparable } = await import("openclaw/plugin-sdk/qa-runtime");
+      comparable = await isQaOpenClawCodexRouteComparable(
+        { models: { providers } },
+        provider,
+        model,
+      );
+    }
+    if (!comparable) {
+      throw new Error(
+        `--token-efficiency cannot compare ${ref} across OpenClaw and Codex. Select models and provider routes supported by both runtimes with --model and --alt-model.`,
+      );
+    }
+  }
+  return models;
 }

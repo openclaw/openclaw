@@ -48,8 +48,13 @@ async function collectEvents(events: unknown[], model = bedrockModel(), context 
   return collectStream(streamSimpleBedrock(model, context));
 }
 const adaptiveFields = (effort: string) => ({
-  thinking: { type: "adaptive", display: "summarized" },
+  thinking: {
+    type: "adaptive",
+    display: "summarized",
+    block_binding: { prefix_mismatch_behavior: "drop_block" },
+  },
   output_config: { effort },
+  anthropic_beta: ["thinking-binding-controls-2026-08-01"],
 });
 
 const claudeModel = (id: string, overrides: Parameters<typeof bedrockModel>[0] = {}) =>
@@ -67,6 +72,18 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
+it.each([
+  ["off", "low"],
+  ["minimal", "low"],
+  ["medium", "medium"],
+  ["xhigh", "xhigh"],
+  ["max", "max"],
+] as const)("sends Ergo %s as native Converse effort %s", async (reasoning, expected) => {
+  const model = bedrockModel({ id: "us.amazon.ergo-1.0" });
+  const payload = await capturePayload(model, userContext(), { reasoning });
+  expect(payload.additionalModelRequestFields).toEqual({ reasoning_config: expected });
+});
+
 it("destroys the client after an aborted Bedrock request", async () => {
   const controller = new AbortController();
   const send = vi.spyOn(BedrockRuntimeClient.prototype, "send").mockImplementation(() => {
@@ -283,6 +300,25 @@ describe("Bedrock thinking request composition", () => {
       );
     },
   );
+
+  it.each([
+    [
+      "GovCloud adaptive",
+      claudeModel("us-gov.anthropic.claude-sonnet-5-5"),
+      { thinking: { type: "adaptive" }, output_config: { effort: "high" } },
+    ],
+    [
+      "budget",
+      claudeModel("anthropic.claude-haiku-4-5-v1:0"),
+      {
+        thinking: { type: "enabled", budget_tokens: 16384, display: "summarized" },
+        anthropic_beta: ["interleaved-thinking-2025-05-14"],
+      },
+    ],
+  ] as const)("sends %s thinking without binding controls", async (_name, model, fields) => {
+    const input = await capturePayload(model, context, { reasoning: "high" });
+    expect(input.additionalModelRequestFields).toEqual(fields);
+  });
 });
 
 describe("Bedrock Fable contract", () => {

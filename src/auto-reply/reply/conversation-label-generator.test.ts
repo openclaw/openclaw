@@ -32,10 +32,10 @@ const params = {
   regularModelRef: "openai/gpt-main@work",
   preferredProfile: "work",
 };
-const generate = (overrides: Partial<ConversationLabelParams> = {}) =>
+const generate = (overrides: Partial<ConversationLabelParams>) =>
   generateConversationLabel({ ...baseParams, ...overrides });
 const fallback = (
-  overrides: Partial<Parameters<typeof generateConversationLabelWithFallback>[0]> = {},
+  overrides: Partial<Parameters<typeof generateConversationLabelWithFallback>[0]>,
 ) => generateConversationLabelWithFallback({ ...params, ...overrides });
 const attemptedModels = () => runIsolatedCompletion.mock.calls.map(([request]) => request.model);
 const attemptedRoutes = (...fields: string[]) =>

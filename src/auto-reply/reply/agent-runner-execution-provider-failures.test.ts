@@ -2,10 +2,12 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { createCliTimeoutError } from "../../agents/cli-runner/no-output-timeout-policy.js";
+import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
 import { ProviderAuthError } from "../../agents/model-auth.js";
+import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import type { TemplateContext } from "../templating.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
@@ -28,6 +30,7 @@ import {
 } from "./agent-runner-execution.test-support.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import { buildKnownAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
+import type { InternalFollowupRun } from "./queue/types.js";
 
 const state = await setupAgentRunnerExecutionTestState();
 
@@ -118,6 +121,53 @@ function createOpenAiServiceUnavailableError() {
 }
 
 describe("executeAgentTurn: provider failures", () => {
+  it("carries each actual fallback candidate's profile to the embedded runner", async () => {
+    const initial = prepareCandidateModelProfile({
+      provider: "anthropic",
+      modelId: "claude",
+      runtime: "openclaw",
+    });
+    const followupRun: InternalFollowupRun = createFollowupRun({
+      provider: "anthropic",
+      model: "claude",
+      thinkLevel: "high",
+      thinkingCatalog: [
+        { provider: "anthropic", id: "claude", input: ["text"] },
+        { provider: "anthropic", id: "claude-sonnet-4-6", input: ["text"], reasoning: true },
+      ],
+    });
+    followupRun.run.preparedModelProfile = initial;
+    const seen: RunEmbeddedAgentInternalParams["preparedModelProfile"][] = [];
+    state.runEmbeddedAgentMock.mockImplementation(
+      async (params: RunEmbeddedAgentInternalParams) => {
+        seen.push(params.preparedModelProfile);
+        expect(params.preparedModelProfile?.modelProfile.resolved.context).toMatchObject({
+          providerId: params.provider,
+          canonicalModelId: params.model,
+        });
+        if (params.model === "claude") {
+          throw new FailoverError("fixture overload", { reason: "overloaded" });
+        }
+        return { payloads: [{ text: "fallback answer" }], meta: {} };
+      },
+    );
+    state.runWithModelFallbackMock.mockImplementation(async (params: FallbackRunnerParams) => {
+      const options = initialFallbackAttemptOptions(params);
+      await expect(params.run("anthropic", "claude", options)).rejects.toThrow("fixture overload");
+      return {
+        result: await params.run("anthropic", "claude-sonnet-4-6", options),
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        attempts: [],
+      };
+    });
+    await executeTestTurn({ followupRun });
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).not.toBe(seen[0]);
+    expect(initial.modelProfile.resolved.context.canonicalModelId).toBe("claude");
+    expect(followupRun.run.preparedModelProfile).toBe(initial);
+  });
+
   it("preserves item-conflict recovery in the Control UI reply and saved notice", async () => {
     const expected =
       "⚠️ The AI service could not recover saved conversation state (item_conflict). Retry this turn. If it still fails, run /compact or choose another model, and share the Gateway logs with the operator.";
@@ -388,6 +438,38 @@ describe("executeAgentTurn: provider failures", () => {
       }),
     );
     expect(payload.presentation).toBeUndefined();
+  });
+
+  it("gives the provider's stated wait when every model is overloaded", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-26T00:00:00Z"));
+    const rateLimitResetAt = Date.parse("2026-11-26T00:02:00Z");
+    state.runWithModelFallbackMock.mockRejectedValueOnce(
+      new FailoverError("All models failed (1): fixture/primary: overloaded", {
+        reason: "overloaded",
+        status: 503,
+        rawError: "server_is_overloaded",
+        rateLimitResetAt,
+        requested: { provider: "fixture", model: "primary" },
+        attempts: [
+          {
+            provider: "fixture",
+            model: "primary",
+            error: "server_is_overloaded",
+            reason: "overloaded",
+            status: 503,
+            rateLimitResetAt,
+          },
+        ],
+      }),
+    );
+    const payload = finalPayload(
+      await executeTestTurn({ sessionCtx: createDirectFailureSessionCtx() }),
+    );
+    expect(payload.text).toMatch(
+      /fixture\/primary is overloaded\. The provider says to retry in 2 minutes/,
+    );
+    expect(payload.text).not.toContain("in a moment");
   });
 
   it("scopes fallback exhaustion copy to the attempted models", () => {

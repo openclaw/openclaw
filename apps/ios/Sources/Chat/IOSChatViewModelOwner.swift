@@ -17,6 +17,23 @@ final class IOSChatViewModelOwner {
     private(set) var hasVerifiedOfflineRoutingIdentity = false
     private var transportAgentID = ""
     private var routingContract = ""
+    @ObservationIgnored private var infoCatalogs: [ChatInfoCatalog] = []
+
+    func infoCatalog(for visit: ChatInfoVisit, profileID: String?) -> ChatInfoCatalog {
+        let scope = ChatInfoCatalog.Scope(
+            target: visit.catalogTarget,
+            isProfile: visit.isProfile,
+            sessionID: visit.model.sessionId ?? visit.model.activeSessionEntry()?
+                .sessionId,
+            profileID: profileID,
+            gatewayID: visit.catalogGatewayID)
+        if let existing = self.infoCatalogs.first(where: { $0.scope == scope }) { return existing }
+        let catalog = ChatInfoCatalog(scope: scope)
+        if self.infoCatalogs.count == 8 { self.infoCatalogs.removeFirst() }
+        self.infoCatalogs.append(catalog)
+        return catalog
+    }
+
     private var wasConnected = false
     @ObservationIgnored private var hydratedComposerModel: (@MainActor () -> OpenClawChatViewModel?)?
     @ObservationIgnored private var controlUIInputs: GatewayConnectConfig.ControlUIInputs?
@@ -72,11 +89,12 @@ final class IOSChatViewModelOwner {
             return
         }
         // Resolving the default agent replaces its transport without changing the draft's owner.
-        let draft = isDefaultAgentHydration ? self.viewModel?.input : nil
+        let previousComposer = isDefaultAgentHydration ? self.viewModel : nil
         let previousPresentation = self.ownerID == ownerID && controlUIInputs != nil &&
             self.controlUIInputs == controlUIInputs ? self.viewModel : nil
         // Initial route hydration changes transport, but the same draft keeps its native editor.
-        if draft == nil { self.presentationID = UUID() }
+        if previousComposer == nil { self.presentationID = UUID() }
+        self.infoCatalogs.removeAll()
         self.viewModel?.detachTransport()
         self.ownerID = ownerID
         self.transportAgentID = agentID
@@ -85,8 +103,6 @@ final class IOSChatViewModelOwner {
         self.capturePresentationIdentity(appModel: appModel)
         let offlineStore = appModel.makeChatOfflineStore()
         let voiceNoteRecorder = appModel.voiceNoteRecorder
-        let agentName = self.presentationAgentName
-        let agentBadge = self.presentationAgentBadge
         let viewModel = OpenClawChatViewModel(
             sessionKey: appModel.chatSessionKey,
             transport: appModel.makeChatTransport(outboxGatewayID: offlineStore?.gatewayID),
@@ -96,28 +112,18 @@ final class IOSChatViewModelOwner {
                 voiceNoteRecorder?.ownsPendingChatAttachment == true
             },
             transcriptCache: offlineStore,
+            loadCachedSessions: { [weak appModel] agentID in
+                await appModel?.loadCachedChatSessions(gatewayID: offlineStore?.gatewayID, agentID: agentID) ?? []
+            },
             outbox: appModel.isScreenshotFixtureModeEnabled ? ScreenshotFixtureMode.queueMenuOutbox : offlineStore,
             onSessionChanged: { [weak appModel] sessionKey in
                 appModel?.focusChatSession(sessionKey)
-            },
-            onToolActivity: { [weak self] id, name, isActive, toolSessionKey in
-                if isActive {
-                    LiveActivityManager.shared.showTool(
-                        id: id,
-                        name: name,
-                        agentName: self?.presentationAgentName ?? agentName,
-                        agentBadge: self?.presentationAgentBadge ?? agentBadge,
-                        sessionKey: toolSessionKey)
-                } else {
-                    LiveActivityManager.shared.endTool(id: id, sessionKey: toolSessionKey)
-                }
             },
             diagnosticsLog: { message in GatewayDiagnostics.log(message) })
         if let previousPresentation { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
         viewModel.statusStrip.toasts = appModel.toasts
         self.viewModel = viewModel
-        if let draft { viewModel.input = draft }
-        self.hydratedComposerModel = draft != nil ? viewModel.composerModelResolver() : nil
+        self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)
         viewModel.load()
     }
 

@@ -2,10 +2,12 @@ import Foundation
 import OpenClawKit
 
 extension OpenClawChatViewModel {
+    #if !os(iOS) && !os(macOS)
     var hasActiveRunForComposerSettings: Bool {
         self.pendingRunCount > 0 || self.hasAdvertisedLiveRun ||
             self.hasActiveSessionRunWithoutChatSnapshot
     }
+    #endif
 
     public func selectThinkingLevel(_ level: String) {
         guard self.composerEffortMutationAvailable else { return }
@@ -48,6 +50,10 @@ extension OpenClawChatViewModel {
         self.composerCapabilityOwnerMatches
             ? self.composerCapabilityState.catalog
             : OpenClawChatComposerCapabilityCatalog()
+    }
+
+    var composerAddRows: ChatComposerAddRows? {
+        self.composerCapabilityOwnerMatches ? self.composerCapabilityState.addRows : nil
     }
 
     var composerCapabilityControlsAvailable: Bool {
@@ -277,6 +283,7 @@ extension OpenClawChatViewModel {
         }
         self.composerCapabilityState.loadGeneration &+= 1
         let loadGeneration = self.composerCapabilityState.loadGeneration
+        if !self.composerCapabilityOwnerMatches { self.composerCapabilityState.addRows = nil }
         self.composerCapabilityState.ownerID = ownerID
         self.composerCapabilityState.phase = .loading
         self.composerCapabilityState.catalog = OpenClawChatComposerCapabilityCatalog()
@@ -291,6 +298,7 @@ extension OpenClawChatViewModel {
               self.currentModelPatchTarget() == target
         else { return }
         self.composerCapabilityState.catalog = catalog
+        self.composerCapabilityState.addRows = ChatComposerAddRows(catalog)
         self.composerCapabilityState.phase = catalog.permissionMutationAvailable ||
             catalog.skillsAvailable || catalog.connectorsAvailable || catalog.toolAccessAvailable
             ? .loaded
@@ -324,6 +332,7 @@ extension OpenClawChatViewModel {
         self.composerCapabilityState.mutationGeneration &+= 1
         self.composerCapabilityState.ownerID = ""
         self.composerCapabilityState.phase = .idle
+        self.composerCapabilityState.addRows = nil
         self.composerCapabilityState.catalog = OpenClawChatComposerCapabilityCatalog()
         self.composerCapabilityState.isMutating = false
         self.composerCapabilityState.notice = nil

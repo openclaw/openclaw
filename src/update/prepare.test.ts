@@ -43,7 +43,14 @@ import {
   registerIrohPreparationTests,
 } from "./prepare-iroh.test-support.js";
 import { preparePackage } from "./prepare-package.js";
-import { bin, executable, node, repository, root } from "./prepare.test-support.js";
+import {
+  bin,
+  executable,
+  node,
+  registerGitBuildContextTests,
+  repository,
+  root,
+} from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
 import { readTrial, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as targets from "./target.js";
@@ -75,27 +82,7 @@ describe("release preparation", () => {
     expect(await targets.gitTargetSupportsReleaseUpdates(checkout, "HEAD", 30_000)).toBe(true);
   });
 
-  it("builds the pinned revision in a detached worktree without changing the checkout", async () => {
-    const target = await repository();
-    const staging = path.join(root, "staging");
-    const result = await prepareGit({ ...target, staging, node, timeoutMs: 30_000 });
-    expect(result).toMatchObject({ ok: true, version: "2026.11.21", buildId: "fixture-build" });
-    expect(await fs.readFile(path.join(staging, "openclaw", "dist", "ui-built"), "utf8")).toBe(
-      "ready",
-    );
-    expect(await fs.readFile(path.join(staging, "openclaw", "ui-builds.txt"), "utf8")).toBe("ui\n");
-    expect(await fs.readFile(path.join(staging, "openclaw", "steps.txt"), "utf8")).toBe(
-      "install --frozen-lockfile\nbuild\n",
-    );
-    expect((await exec("git", ["-C", target.checkout, "status", "--porcelain"])).stdout).toBe("");
-    expect(
-      await resolveTarget({ kind: "git", channel: "dev", checkout: target.checkout }),
-    ).toMatchObject({
-      kind: "git",
-      sha: target.sha,
-      version: "2026.11.21",
-    });
-  });
+  registerGitBuildContextTests();
 
   it("builds with the target's pnpm when no pnpm is on PATH", async () => {
     // Installers bootstrap pnpm only for their own build; the update must provision it again.
@@ -154,6 +141,9 @@ process.exit(result.status ?? 1);
     expect(result.reason).toBe("build-failed");
     expect(result.stderrTail).toContain("fixture build failed");
     expect(result.stderrTail.length).toBeLessThanOrEqual(8192);
+    expect(await fs.readFile(path.join(staging, "openclaw", "pnpm-workspace.yaml"), "utf8")).toBe(
+      "packages: [.]\n",
+    );
   });
 
   it("stores and reports the actual build error after ANSI-colored warnings", async () => {
@@ -197,29 +187,65 @@ process.exit(result.status ?? 1);
   });
 
   it.each([
-    { version: "2026.11.6", maintained: true },
-    { version: VERSION, maintained: false },
+    { version: "2026.11.6", state: undefined, agent: undefined, maintained: true },
+    {
+      version: "2026.11.6",
+      state: OPENCLAW_STATE_SCHEMA_VERSION - 1,
+      agent: OPENCLAW_AGENT_SCHEMA_VERSION - 1,
+      maintained: true,
+    },
+    {
+      version: "2026.11.6",
+      state: OPENCLAW_STATE_SCHEMA_VERSION + 1,
+      agent: OPENCLAW_AGENT_SCHEMA_VERSION,
+      maintained: false,
+    },
+    {
+      version: "2026.11.6",
+      state: OPENCLAW_STATE_SCHEMA_VERSION,
+      agent: OPENCLAW_AGENT_SCHEMA_VERSION + 1,
+      maintained: false,
+    },
+    { version: VERSION, state: undefined, agent: undefined, maintained: false },
+    {
+      version: "2026.11.6",
+      runningVersion: "2026.11.5",
+      state: undefined,
+      agent: undefined,
+      maintained: false,
+    },
   ])(
-    "maintains plugins before a trial only for a downgrade ($version)",
-    async ({ version, maintained }) => {
+    "maintains downgrade plugins before a trial only without a newer schema ($version, state=$state, agent=$agent)",
+    async ({ version, runningVersion = VERSION, state, agent, maintained }) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
       const marker = path.join(root, "plugin-maintained");
       const { checkout } = await repository(
         false,
         ">=1",
         true,
-        undefined,
+        state === undefined || agent === undefined ? undefined : { state, agent },
         `fs.writeFileSync(${JSON.stringify(marker)}, 'maintained');
-       console.log(JSON.stringify({status:'ok',changed:false,warnings:[],sync:{warnings:[],errors:[]},npm:{outcomes:[]}}));`,
+       console.log(JSON.stringify({status:'ok',changed:false,warnings:[],sync:{changed:false,switchedToBundled:[],switchedToNpm:[],warnings:[],errors:[]},npm:{outcomes:[]}}));`,
         version,
       );
       try {
-        const run = await createUpdateRunAsync({ trigger: "cli", before: { version: VERSION } });
+        const run = await createUpdateRunAsync({
+          trigger: "cli",
+          before: { version: runningVersion },
+        });
+        const database = openOpenClawStateDatabase({ env: process.env });
+        // An older candidate must be readable; keep its fixture's live schema at its version.
+        if (state !== undefined && state < OPENCLAW_STATE_SCHEMA_VERSION) {
+          database.db.exec(`
+            PRAGMA user_version = ${state};
+            UPDATE schema_meta SET schema_version = ${state} WHERE meta_key = 'primary';
+          `);
+        }
         expect(
           await prepareUpdate({
             runId: run.runId,
             runningRoot: checkout,
-            runningVersion: "2026.11.5",
+            runningVersion,
             channel: "dev",
             node,
           }),
@@ -239,17 +265,20 @@ process.exit(result.status ?? 1);
     },
   );
 
-  it("defers candidate plugin maintenance while the old Gateway owns an older state schema", async () => {
+  it("defers semver-lower candidate plugin maintenance with a newer schema before the trial", async () => {
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
     vi.stubEnv("GIT_COMMIT", "");
+    const marker = path.join(root, "candidate-state-admission");
     const lifecycleUrl = resolveRuntimeWorkerUrl(pluginProcessRuntimeEntrypoints.lifecycleLease);
     const database = openOpenClawStateDatabase({ env: process.env });
     // Exercise the candidate's real plugin lease and schema admission, not plugin-result JSON.
     const admission = `
+      import fs from "node:fs";
       import { withPluginLifecycleLease } from ${JSON.stringify(lifecycleUrl.href)};
       import { closeOpenClawStateDatabaseAsync } from ${JSON.stringify(
         resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.stateDatabase).href,
       )};
+      fs.writeFileSync(${JSON.stringify(marker)}, "opening live state");
       try {
         await withPluginLifecycleLease({waitMs:0}, async (lease) => lease.assertOwned());
       } finally {
@@ -260,7 +289,7 @@ process.exit(result.status ?? 1);
       false,
       ">=1",
       true,
-      { state: OPENCLAW_STATE_SCHEMA_VERSION, agent: OPENCLAW_AGENT_SCHEMA_VERSION },
+      { state: OPENCLAW_STATE_SCHEMA_VERSION + 1, agent: OPENCLAW_AGENT_SCHEMA_VERSION },
       `const child = spawnSync(process.execPath, ${JSON.stringify([
         ...resolveRuntimeWorkerArgv(lifecycleUrl).slice(0, -1),
         "--input-type=module",
@@ -268,7 +297,7 @@ process.exit(result.status ?? 1);
         admission,
       ])}, {stdio:'inherit'});
        process.exit(child.status ?? 1);`,
-      VERSION,
+      "2026.11.6",
     );
     const owner = acquireGatewayStateOwner({
       databasePath: database.path,
@@ -289,7 +318,7 @@ process.exit(result.status ?? 1);
       await owner.run(async () => {
         const run = await createUpdateRunAsync({
           trigger: "cli",
-          before: { version: "2026.11.6" },
+          before: { version: VERSION },
         });
         // Keep the serving handles and ledger alive, but expose an older on-disk schema
         // to the separate candidate process, whose compiled schema contract is current.
@@ -300,12 +329,16 @@ process.exit(result.status ?? 1);
         const outcome = await prepareUpdate({
           runId: run.runId,
           runningRoot: checkout,
-          runningVersion: "2026.11.6",
+          runningVersion: VERSION,
           channel: "dev",
           node,
           acceptCapabilities: true,
         });
         expect(outcome).toMatchObject({ status: "pending" });
+        expect(await fs.readFile(marker, "utf8").catch(() => null)).toBeNull();
+        expect(database.db.prepare("PRAGMA user_version").get()).toEqual({
+          user_version: OPENCLAW_STATE_SCHEMA_VERSION - 1,
+        });
         const record = await getUpdateRunAsync(run.runId);
         expect(record?.steps.filter(({ step }) => step === "plugins")).toEqual([]);
         expect(await readTrial()).toMatchObject({ phase: "pending", acceptCapabilities: true });
@@ -380,7 +413,7 @@ if (args[0] === 'pack') {
       const selected = await resolveTarget({
         kind: "package",
         channel: "stable",
-        archiveWorkspace: staging,
+        staging,
         ...(source === "tag" ? { tag: `file:${archive}` } : {}),
       });
       if (selected.kind !== "package" || !selected.archivePath) {
@@ -470,6 +503,22 @@ describe("package release conversion", () => {
           .filter((field) => field.startsWith("worktree "))
           .map((field) => path.resolve(field.slice("worktree ".length)));
         expect(worktrees).toContain(await fs.realpath(outcome.releaseRoot));
+        // Like --no-restart, preparation leaves activation to a later Gateway start.
+        const retry = await createUpdateRunAsync({ trigger: "cli" });
+        expect(
+          await prepareUpdate({
+            runId: retry.runId,
+            runningRoot: target.checkout,
+            runningVersion: "2026.11.6",
+            channel: "dev",
+            node,
+          }),
+        ).toMatchObject({
+          status: "failed",
+          reason: "update-running",
+          message:
+            "Another update is switching releases; if no Gateway is starting, it is waiting for one. Restart the service with `openclaw gateway restart`, or if you run it yourself, stop it if it is running, then start it with `openclaw gateway run`; then update again.",
+        });
       } else {
         expect(outcome).toMatchObject({
           reason: "release-updates-unsupported",
@@ -537,41 +586,55 @@ describe("package release conversion", () => {
     },
   );
 
-  it("refuses an unwritable global package before preparing or forwarding it", async () => {
-    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-    const runningRoot = path.join(root, "global-package");
-    await fs.mkdir(runningRoot);
-    vi.spyOn(targets, "resolveTarget").mockResolvedValue({
-      kind: "package",
-      version: "2026.11.21",
-      spec: "openclaw@2026.11.21",
-    });
-    const access = vi.mocked(fs.access).getMockImplementation()!;
-    vi.mocked(fs.access).mockImplementation(async (file, mode) => {
-      if (file === runningRoot) {
-        throw Object.assign(new Error("Read-only global package"), { code: "EACCES" });
+  it.each([false, true])(
+    "refuses an unwritable global package before preparing or forwarding it (Windows=%s)",
+    async (windows) => {
+      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      const runningRoot = path.join(root, "global-package");
+      await fs.mkdir(runningRoot);
+      vi.spyOn(targets, "resolveTarget").mockResolvedValue({
+        kind: "package",
+        version: "2026.11.21",
+        spec: "openclaw@2026.11.21",
+      });
+      const access = vi.mocked(fs.access).getMockImplementation()!;
+      vi.mocked(fs.access).mockImplementation(async (file, mode) => {
+        if (file === runningRoot) {
+          vi.stubGlobal("process", { ...process, platform: windows ? "win32" : "darwin" });
+          throw Object.assign(new Error("Read-only global package"), { code: "EACCES" });
+        }
+        return access(file, mode);
+      });
+      try {
+        openOpenClawStateDatabase({ env: process.env });
+        const run = await createUpdateRunAsync({
+          trigger: "cli",
+          before: { version: "2026.11.6" },
+        });
+        expect(
+          await prepareUpdate({
+            runId: run.runId,
+            runningRoot,
+            runningVersion: "2026.11.6",
+            channel: "stable",
+            node,
+          }),
+        ).toMatchObject({
+          status: "failed",
+          reason: "package-not-writable",
+          message: windows
+            ? `The global package at ${runningRoot} is not writable. Run the update as the user that owns it.`
+            : `The global package at ${runningRoot} is not writable. Run the update as the user that owns it, or, if OpenClaw runs as a system service, run: sudo openclaw update`,
+        });
+        expect(await fs.readdir(runningRoot)).toEqual([]);
+        expect(await readTrial()).toBeNull();
+      } finally {
+        vi.unstubAllGlobals();
+        await closeOpenClawStateDatabaseAsync();
+        closeOpenClawStateDatabaseForTest();
       }
-      return access(file, mode);
-    });
-    try {
-      openOpenClawStateDatabase({ env: process.env });
-      const run = await createUpdateRunAsync({ trigger: "cli", before: { version: "2026.11.6" } });
-      expect(
-        await prepareUpdate({
-          runId: run.runId,
-          runningRoot,
-          runningVersion: "2026.11.6",
-          channel: "stable",
-          node,
-        }),
-      ).toMatchObject({ status: "failed", reason: "package-not-writable" });
-      expect(await fs.readdir(runningRoot)).toEqual([]);
-      expect(await readTrial()).toBeNull();
-    } finally {
-      await closeOpenClawStateDatabaseAsync();
-      closeOpenClawStateDatabaseForTest();
-    }
-  });
+    },
+  );
 
   it.each([
     { releaseAware: true, runtime: "node", adopt: false, readOnly: false },
@@ -657,10 +720,11 @@ if (!(await forwardToReleaseLauncher(new URL('${relative}', import.meta.url)))) 
       await fs.writeFile(
         path.join(packedRoot, "openclaw.mjs"),
         `import fs from 'node:fs';
-fs.appendFileSync(${JSON.stringify(path.join(root, "release-commands"))}, process.argv[3] + ':' + (process.env.FIXTURE_RUNTIME ?? 'node') + '\\n');
-console.log(JSON.stringify(process.argv[3] === 'check-release'
+const command = process.argv.includes('check-release') ? 'check-release' : 'plugins';
+fs.appendFileSync(${JSON.stringify(path.join(root, "release-commands"))}, command + ':' + (process.env.FIXTURE_RUNTIME ?? 'node') + '\\n');
+console.log(JSON.stringify(command === 'check-release'
   ? {ok:true,surfaces:[],warnings:[{code:'configured-plugin-path-unavailable',message:'Fixture plugin path is unavailable'}]}
-  : {status:'ok',changed:false,warnings:[],sync:{warnings:[],errors:[]},npm:{outcomes:[]}}));`,
+  : {status:'ok',changed:false,warnings:[],sync:{changed:false,switchedToBundled:[],switchedToNpm:[],warnings:[],errors:[]},npm:{outcomes:[]}}));`,
       );
       if (build === "installed") {
         await fs.copyFile(
@@ -873,10 +937,9 @@ describe("update preflight", () => {
     const target = await repository(false, ">=999");
     expect(
       await preflight({
-        kind: "git",
+        runningRoot: target.checkout,
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
-        stateDir: root,
         node,
       }),
     ).toMatchObject({ ok: false, reason: "node-engine-mismatch" });
@@ -889,7 +952,7 @@ describe("update preflight", () => {
     );
     expect(
       await preflight({
-        kind: "package",
+        runningRoot: root,
         target: {
           kind: "package",
           spec: path.join(root, "release.tgz"),
@@ -897,7 +960,6 @@ describe("update preflight", () => {
           engines: { node: ">=999" },
         },
         prefix: root,
-        stateDir: root,
         node,
       }),
     ).toMatchObject({ ok: false, reason: "node-engine-mismatch" });
@@ -908,10 +970,9 @@ describe("update preflight", () => {
     await fs.rm(path.join(bin, "pnpm"));
     expect(
       await preflight({
-        kind: "git",
+        runningRoot: target.checkout,
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
-        stateDir: root,
         env: { ...process.env, PATH: bin },
       }),
     ).toMatchObject({ ok: false, reason: "missing-tool" });
@@ -922,60 +983,31 @@ describe("update preflight", () => {
     await fs.appendFile(path.join(target.checkout, "package.json"), "\n");
     expect(
       await preflight({
-        kind: "git",
+        runningRoot: target.checkout,
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
-        stateDir: root,
         node,
       }),
     ).toMatchObject({ ok: false, reason: "dirty" });
   });
 
-  it("refuses insufficient installation and state disk space", async () => {
+  it("requires installation space but not a full copy of state databases", async () => {
     const target = await repository();
     const params = {
-      kind: "git" as const,
+      runningRoot: target.checkout,
       target: { kind: "git" as const, ...target, version: "2026.11.21" },
       prefix: root,
-      stateDir: path.join(root, "data"),
       node,
     };
     expect(
       await preflight({ ...params, statfs: async () => ({ bavail: 1, bsize: 1 }) }),
     ).toMatchObject({ ok: false, reason: "insufficient-install-space" });
-    await fs.mkdir(path.join(params.stateDir, "state"), { recursive: true });
-    await fs.writeFile(path.join(params.stateDir, "state", "openclaw.sqlite"), "database bytes");
     expect(
       await preflight({
         ...params,
-        statfs: async (file) => ({ bavail: file === root ? 2_000_000_000 : 1, bsize: 1 }),
+        statfs: async () => ({ bavail: 2_000_000_000, bsize: 1 }),
       }),
-    ).toMatchObject({ ok: false, reason: "insufficient-state-space" });
-  });
-
-  it("counts state databases past a dangling link a tool left in an agent home", async () => {
-    const target = await repository();
-    const stateDir = path.join(root, "data");
-    const shims = path.join(stateDir, "agents", "main", "agent", "codex-home", "tmp", "arg0");
-    await fs.mkdir(shims, { recursive: true });
-    await fs.symlink(path.join(root, "gone", "apply_patch"), path.join(shims, "apply_patch"));
-    await fs.writeFile(
-      path.join(stateDir, "agents", "main", "agent", "openclaw-agent.sqlite"),
-      "database bytes",
-    );
-    const params = {
-      kind: "git" as const,
-      target: { kind: "git" as const, ...target, version: "2026.11.21" },
-      prefix: root,
-      stateDir,
-      node,
-    };
-    expect(
-      await preflight({
-        ...params,
-        statfs: async (file) => ({ bavail: file === root ? 2_000_000_000 : 1, bsize: 1 }),
-      }),
-    ).toMatchObject({ ok: false, reason: "insufficient-state-space" });
+    ).toEqual({ ok: true });
   });
 
   it("prepares an install that runs inside a container", async () => {
@@ -984,10 +1016,9 @@ describe("update preflight", () => {
     const target = await repository();
     expect(
       await preflight({
-        kind: "git",
+        runningRoot: target.checkout,
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
-        stateDir: root,
         node,
         env: { ...process.env, container: "podman" },
         statfs: async () => ({ bavail: 2_000_000_000, bsize: 1 }),

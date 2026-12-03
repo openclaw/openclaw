@@ -129,20 +129,12 @@ export async function inspectCliGatewayServiceInstallation(
     ) {
       return undefined;
     }
-    // A separate installed service does not inherit this CLI's state selectors.
-    // A positively identified running Gateway uses its own live process environment.
+    // Inspect a foreign unit's state without adopting its environment for caller probes.
     const serviceEnv = ownCommand
       ? env
-      : mergeGatewayServiceEnv(
-          {
-            ...env,
-            OPENCLAW_HOME: undefined,
-            OPENCLAW_STATE_DIR: undefined,
-            OPENCLAW_PROFILE: undefined,
-            OPENCLAW_CONFIG_PATH: undefined,
-          },
-          command,
-        );
+      : command?.foreignServiceAccount !== undefined
+        ? { ...command.environment }
+        : mergeGatewayServiceEnv(env, command);
     // The Windows service projection already applies command-line profiles.
     if (!ownCommand && command && process.platform !== "win32") {
       const entrypoint = resolveServiceEntrypointIndex(command.programArguments);

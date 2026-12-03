@@ -364,6 +364,18 @@ function managedSession(managed = true) {
   return fixture;
 }
 
+test("clear refuses a running session without stopping or unlisting it", async () => {
+  const { session, call } = managedSession();
+  check(await call("clear"), { status: "failed" }, [
+    "still running",
+    "cannot be cleared",
+    "kill",
+    "remove",
+  ]);
+  check(await call("list"), { sessions: [{ sessionId: session.id, status: "running" }] });
+  expect(cancel).not.toHaveBeenCalled();
+});
+
 test("remove hides a running session without releasing its active-process count", async () => {
   const { session, call } = managedSession();
   expect((await call("remove")).content[0]).toMatchObject({

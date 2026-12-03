@@ -19,6 +19,7 @@ import {
 import { recordCodexTurnForkSettings } from "./client-fork-settings.js";
 import { prepareCodexWorkspaceReferences } from "./client-runtime.js";
 import { isCodexAppServerIndeterminateRequestCancellationError } from "./client.js";
+import { codexNetworkProxyFileSystemMode } from "./config-security.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
 import { resolveCodexExplicitSkillInputs } from "./explicit-skill-input.js";
 import { CODEX_INFERENCE_GENERATION_KEY } from "./inference-context.js";
@@ -37,12 +38,19 @@ import {
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 import { prependCurrentInboundContext } from "./run-attempt-state.js";
 import type { CodexAttemptTurnState } from "./run-attempt-turn-state.js";
-import { renderCodexRelayRefreshableFallback } from "./thread-policy.js";
-import { buildCodexConversationTurnInstructions } from "./thread-prompt.js";
+import {
+  assertCodexNativeContextFallbackAllowed,
+  renderCodexRelayRefreshableFallback,
+} from "./thread-policy.js";
+import {
+  buildCodexConversationTurnInstructions,
+  splitCodexExtraSystemPrompt,
+} from "./thread-prompt.js";
 import { recordCodexTrajectoryContext } from "./trajectory.js";
 import { buildCodexParentLocalInstructions, buildTurnStartParams } from "./turn-params.js";
 import type { CodexThreadRouteReservation } from "./turn-router.js";
 import { buildCodexUserPromptMessage } from "./user-prompt-message.js";
+import { createWorkspaceSandboxWarning } from "./workspace-sandbox-warning.js";
 
 const accessProgramLabels = {
   standard: "Standard",
@@ -176,10 +184,11 @@ export async function prepareCodexAttemptTurnRequest(
       connection.appServer,
     );
     const references = prepareWorkspaceReferences();
-    const inferenceRoute = getCodexInferenceThread(
-      resourceState.client,
-      resourceState.thread.threadId,
-    );
+    const inferenceRoute = getCodexInferenceThread(turnClient, threadId);
+    const turnContext = splitCodexExtraSystemPrompt(runtimeParams).turn;
+    if (!inferenceRoute) {
+      assertCodexNativeContextFallbackAllowed(turnClient, threadId, turnContext);
+    }
     const turnStartParams = await buildTurnStartParams(runtimeParams, {
       threadId: resourceState.thread.threadId,
       cwd: resourceState.codexExecutionCwd,
@@ -410,6 +419,13 @@ export async function prepareCodexAttemptTurnRequest(
           assertCurrent: () => {
             assertTurnCurrent();
             runtime.nativeExecutionPolicy.source?.();
+            // Only the route used to register this turn can carry its continuation.
+            if (
+              turnContext &&
+              (!inferenceRoute || getCodexInferenceThread(turnClient, threadId) !== inferenceRoute)
+            ) {
+              assertCodexNativeContextFallbackAllowed(turnClient, threadId, turnContext);
+            }
             continuation?.dispatch();
           },
         }),
@@ -438,6 +454,27 @@ export async function prepareCodexAttemptTurnRequest(
       }
       resourceState.nativeHookRelay?.bindForegroundTurn(threadId, acceptedTurnId);
       await continuation?.accept(acceptedTurnId);
+      const sandboxPolicy = turnStartParams.sandboxPolicy;
+      if (
+        process.platform === "linux" &&
+        !usesSupervisionConnection &&
+        runtime.nativeToolSurfaceEnabled &&
+        connection.ownsLocalExecution(turnAppServer) &&
+        (sandboxPolicy?.type === "workspaceWrite" ||
+          (!sandboxPolicy &&
+            turnAppServer.networkProxy &&
+            codexNetworkProxyFileSystemMode(
+              connection.pluginConfig.appServer?.networkProxy?.baseProfile,
+              turnAppServer.sandbox,
+            ) === "write"))
+      ) {
+        state.workspaceSandboxWarning = createWorkspaceSandboxWarning({
+          client: turnClient,
+          cwd: turnStartParams.cwd,
+          sandboxPolicy: sandboxPolicy ?? { type: "readOnly", networkAccess: false },
+          signal: runAbortController.signal,
+        });
+      }
       return { turn: startedTurn, upstreamUserText };
     } catch (error) {
       if (acceptedTurnId || isCodexAppServerIndeterminateRequestCancellationError(error)) {

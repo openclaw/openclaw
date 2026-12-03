@@ -191,6 +191,15 @@ it("preserves filter-chip order, session-only title, labels, and clear callbacks
   expect(onClearSessions).toHaveBeenCalledOnce();
 });
 
+it("shows a count without exposing routing keys for a multiple-session filter", () => {
+  const props = usageFixture({}, { selectedSessions: ["agent:main:first", "agent:main:second"] });
+  const { container } = mountView(() => renderFilterChips([], props));
+
+  const chip = container.querySelector(".filter-chip");
+  expect(chip?.textContent).toContain("Session: 2 sessions");
+  expect(chip?.getAttribute("title")).toBeNull();
+});
+
 describe("SessionsCard", () => {
   const session = (key: string, tokens = 100): UsageSessionEntry => ({
     key,
@@ -292,7 +301,6 @@ describe("SessionsCard", () => {
       );
       const row = container.querySelector(".session-bar-row");
       const value = () => text(row, ".session-bar-value");
-      const average = () => text(container, ".sessions-card-stats > span");
       expect(text(row, ".session-bar-meta")).toContain("1m");
       const englishValue = value();
       await i18n.setLocale("de");
@@ -326,13 +334,12 @@ describe("SessionsCard", () => {
           maximumFractionDigits: 2,
         }).format(0),
       );
-      expect(average()).toBe("$0.00 avg");
     } finally {
       await restoreI18n();
     }
   });
 
-  it("renders a server page without changing its full-roster average", () => {
+  it("renders a server page in its server order", () => {
     const overview = createUsageOverview({
       total: 2,
       tableSessionCount: 100,
@@ -349,7 +356,6 @@ describe("SessionsCard", () => {
       }),
     );
     expect(texts(container, ".session-bar-title", false)).toEqual(["B", "A"]);
-    expect(text(container, ".sessions-card-stats")).toContain("500 avg");
   });
 
   it("leads with the top ten sessions and expands to the full page on request", () => {

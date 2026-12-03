@@ -41,6 +41,32 @@ enum ActivityPillsFixture {
         ProcessInfo.processInfo.arguments.contains("--openclaw-activity-fixture-pr-only")
     }
 
+    /// `--openclaw-activity-fixture-status-marks`: only the subagents and Task progress pills, side by side, for the
+    /// pills' status marks. `--openclaw-activity-fixture-plan <running|failed|stopped|complete|waiting>` sets the
+    /// plan's outcome and `--openclaw-activity-fixture-working <n>` the number of working subagents.
+    static var statusMarks: Bool {
+        ProcessInfo.processInfo.arguments.contains("--openclaw-activity-fixture-status-marks")
+    }
+
+    static var planState: String? {
+        self.value(after: "--openclaw-activity-fixture-plan")
+    }
+
+    static var workingCount: Int? {
+        self.value(after: "--openclaw-activity-fixture-working").flatMap(Int.init)
+    }
+
+    /// The "running" plan needs the chat's own run to be live.
+    static func liveRunID(sessionKey: String) -> String? {
+        self.planState == "running" && self.child(forKey: sessionKey) == nil ? "fixture-run-main" : nil
+    }
+
+    private static func value(after flag: String) -> String? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count else { return nil }
+        return arguments[index + 1]
+    }
+
     struct Child {
         let id: String
         let name: String
@@ -55,11 +81,22 @@ enum ActivityPillsFixture {
         }
 
         var provider: String {
-            ActivityPillsFixture.nativeChildChat && self.id == "packing" ? "openai" : "anthropic"
+            if ProcessInfo.processInfo.arguments.contains("--openclaw-subagents-tabs-fixture") {
+                switch self.id {
+                case "hotels", "train": return "openai"
+                case "river", "tickets": return "local-test"
+                default: break
+                }
+            }
+            return ActivityPillsFixture.nativeChildChat && self.id == "packing" ? "openai" : "anthropic"
         }
 
         var model: String {
-            self.provider == "openai" ? "gpt-4.1" : "claude-opus-4-1"
+            switch self.provider {
+            case "openai": "gpt-4.1"
+            case "local-test": "local-model"
+            default: "claude-opus-4-1"
+            }
         }
 
         var key: String {
@@ -68,6 +105,28 @@ enum ActivityPillsFixture {
     }
 
     static var children: [Child] {
+        if let count = self.workingCount {
+            let names = [
+                "Compare flight prices",
+                "Check hotel reviews",
+                "Find a quiet place near the river",
+                "Look up trains to Sintra",
+                "Map the waterfront walk",
+                "Find lunch near the station",
+                "Check museum tickets",
+            ]
+            let working = (0..<max(0, count)).map { index in
+                Child(
+                    id: "working-\(index)",
+                    name: names[index % names.count],
+                    status: "running",
+                    order: names[index % names.count],
+                    reply: "",
+                    minutesAgo: Double(4 + index),
+                    runtimeMinutes: nil)
+            }
+            return working + [self.tripChildren[2]]
+        }
         if ProcessInfo.processInfo.arguments.contains("--openclaw-subagent-count-boundary") {
             let active = (0..<8).map { index in
                 Child(
@@ -212,7 +271,7 @@ enum ActivityPillsFixture {
     }
 
     static var initialGoal: OpenClawChatSessionGoal? {
-        guard self.isEnabled, !self.pullRequestsOnly else { return nil }
+        guard self.isEnabled, !self.pullRequestsOnly, !self.statusMarks else { return nil }
         let now = Date().timeIntervalSince1970 * 1000
         if ProcessInfo.processInfo.arguments.contains("--openclaw-goal-controls-fixture") {
             return OpenClawChatSessionGoal(
@@ -239,11 +298,18 @@ enum ActivityPillsFixture {
 
     static func decorate(
         sessions: inout [OpenClawChatSessionEntry],
-        parentKey: String,
         stoppedAt: [String: Double] = [:])
     {
         guard self.isEnabled, !self.pullRequestsOnly, !self.goalOnly, !sessions.isEmpty else { return }
         sessions[0].hasActiveSubagentRun = self.children.contains { $0.status == "running" && stoppedAt[$0.key] == nil }
+        switch self.planState {
+        case "running":
+            sessions[0].hasActiveRun = true
+            sessions[0].activeRunIds = ["fixture-run-main"]
+        case "failed": sessions[0].status = "failed"
+        case "stopped": sessions[0].status = "aborted"
+        default: break
+        }
         let parent = sessions[0].key
         for (index, child) in self.children.enumerated() {
             let started = self.fixtureStart - child.minutesAgo * 60 * 1000
@@ -278,6 +344,13 @@ enum ActivityPillsFixture {
             }
             row.modelProvider = child.provider
             row.model = child.model
+            if ProcessInfo.processInfo.arguments.contains("--openclaw-subagents-tabs-fixture"), child.id == "hotels" {
+                // This run is served by a different provider than the selected model.
+                row.activeModel = child.model
+                row.activeModelProvider = child.provider
+                row.model = "claude-opus-4-1"
+                row.modelProvider = "anthropic"
+            }
             row.createdAt = started - Double(index)
             sessions.append(row)
         }
@@ -286,6 +359,21 @@ enum ActivityPillsFixture {
     static func progressCard(sessionKey: String) -> ProgressCard? {
         guard self.isEnabled, !self.pullRequestsOnly, !self.goalOnly,
               self.child(forKey: sessionKey) == nil else { return nil }
+        if self.planState == "complete" {
+            return ProgressCard(
+                sessionkey: sessionKey,
+                revision: 3,
+                updatedat: 0,
+                markdown: nil,
+                steps: [
+                    "Collect the trip requirements",
+                    "Shortlist four hotels near Alfama",
+                    "Compare flights and hotel reviews",
+                    "Outline each day",
+                    "Book the Sintra day trip",
+                ]
+                    .map { ProgressCardStep(step: $0, status: .completed) })
+        }
         return ProgressCard(
             sessionkey: sessionKey,
             revision: 3,
@@ -451,7 +539,7 @@ enum ActivityPillsFixture {
         if self.holdsReads { try await Task.sleep(for: .seconds(120)) }
         if self.failsReads { throw URLError(.notConnectedToInternet) }
         var rows = [OpenClawChatSessionEntry(key: parentKey)]
-        self.decorate(sessions: &rows, parentKey: parentKey, stoppedAt: stoppedAt)
+        self.decorate(sessions: &rows, stoppedAt: stoppedAt)
         return OpenClawChatChildSessionsResult(rows: Array(rows.dropFirst()), isComplete: true)
     }
 
@@ -465,7 +553,8 @@ enum ActivityPillsFixture {
                 _ state: String,
                 _ branch: String,
                 _ title: String,
-                _ checks: OpenClawSessionPullRequestSnapshot.Checks? = nil)
+                _ checks: OpenClawSessionPullRequestSnapshot.Checks? = nil,
+                lines: (Int, Int) = (86, 17))
                 -> OpenClawSessionPullRequestSnapshot.PullRequest
             {
                 .init(
@@ -476,13 +565,29 @@ enum ActivityPillsFixture {
                     title: title,
                     url: "https://github.com/\(owner)/\(repo)/pull/\(number)",
                     state: state,
-                    additions: 86,
-                    deletions: 17,
+                    additions: lines.0,
+                    deletions: lines.1,
                     changedFiles: 3,
                     checks: checks,
                     author: .init(login: "paperbird"))
             }
-            return .init(pullRequests: [
+            if ProcessInfo.processInfo.arguments.contains("--openclaw-activity-fixture-bulk-prs") {
+                return .init(pullRequests: [
+                    pr(11, "open", "docs/reader", "Document the review flow"),
+                    pr(12, "draft", "fix/preview", "Keep the preview visible"),
+                    pr(13, "merged", "fix/links", "Restore the original review link"),
+                    pr(14, "closed", "refactor/labels", "Shorten review labels"),
+                ], taskPullRequests: [
+                    .init(
+                        url: "https://github.com/\(owner)/\(repo)/pull/15",
+                        owner: owner,
+                        repo: repo,
+                        number: 15,
+                        branch: "topic/notes",
+                        title: "Update review notes"),
+                ])
+            }
+            let linked = [
                 pr(
                     148,
                     "open",
@@ -491,15 +596,23 @@ enum ActivityPillsFixture {
                     alternate
                         ? .init(state: "pending", passed: 3, failed: 0, skipped: 0, running: 1)
                         : .init(state: "passing", passed: 4, failed: 0, skipped: 0, running: 0)),
-                pr(32, "draft", "docs/preview-notes", "Describe the review preview"),
+                pr(32, "draft", "docs/preview-notes", "Describe the review preview", lines: (12, 3)),
                 pr(
                     7,
                     "open",
                     "fix/preview-title",
                     "Restore preview titles when a reviewer switches branches and reopens an archived conversation",
-                    .init(state: "failing", passed: 2, failed: 1, skipped: 0, running: 0)),
-                pr(9, alternate ? "closed" : "merged", "fix/review-links", "Keep the original review link"),
-            ])
+                    .init(state: "failing", passed: 2, failed: 1, skipped: 0, running: 0),
+                    lines: (603, 104)),
+                pr(
+                    9,
+                    alternate ? "closed" : "merged",
+                    "fix/review-links",
+                    "Keep the original review link",
+                    lines: (5, 2)),
+            ]
+            let single = ProcessInfo.processInfo.arguments.contains("--openclaw-activity-fixture-single-pr")
+            return .init(pullRequests: single ? Array(linked.prefix(1)) : linked)
         }
         return OpenClawSessionPullRequestSnapshot(
             pullRequests: [
@@ -545,6 +658,11 @@ enum ActivityPillsFixture {
 }
 
 extension LocalFixtureChatStore {
+    /// The run a chat's history names as live: the store's own, or the status-marks fixture's "running" plan.
+    func historyRunID(_ sessionKey: String) -> String? {
+        self.activeRunID ?? ActivityPillsFixture.liveRunID(sessionKey: sessionKey)
+    }
+
     func childSnapshot(_ key: String) -> (stopped: Bool, liveText: String?) {
         if ActivityPillsFixture.child(forKey: key)?.id == "flights", self.stoppedChildAt[key] == nil,
            self.scheduledChildDelta.insert(key).inserted

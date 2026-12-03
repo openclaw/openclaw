@@ -82,7 +82,7 @@ describe("followup queue durable input consumption", () => {
   });
 
   afterEach(async () => {
-    clearFollowupQueue(sessionKey);
+    clearFollowupQueue(sessionKey, "reset");
     for (const recorder of recorders.splice(0)) {
       recorder.finishPendingInput?.("interrupted", "failed");
     }
@@ -537,7 +537,7 @@ describe("followup queue durable input consumption", () => {
     },
   );
 
-  it("retains elided overflow sources until their summary commits", async () => {
+  it("retains every overflow source until the combined turn commits", async () => {
     const sources = await Promise.all(["first", "second", "third"].map(createStagedRun));
     const settings = { mode: "followup", debounceMs: 0, cap: 1, dropPolicy: "summarize" } as const;
     for (const source of sources) {
@@ -568,14 +568,17 @@ describe("followup queue durable input consumption", () => {
     expect(getExistingFollowupQueue(sessionKey)).toBeUndefined();
     expect(failures).toEqual([]);
     expect(calls).toHaveLength(2);
-    expect(calls[0]?.prompt).toBe(
-      "[Queue overflow] Dropped 2 messages due to cap.\nSummary:\n- second approved",
+    // Each overflowed source reaches the model with its approved text, not a summary line.
+    expect(calls[0]?.prompt).toMatch(
+      /^\[Queued messages while agent was busy\]\n\n---\nQueued #1[^\n]*\nfirst approved\n\n---\nQueued #2[^\n]*\nsecond approved$/,
     );
-    // Context pairs with the shown line; the elided line's source adds no unmatched context.
-    expect(calls[0]?.currentInboundContext).toEqual({ text: "second runtime context" });
+    expect(calls[0]?.prompt).not.toContain("private summary");
+    expect(calls[0]?.currentInboundContext?.text).toMatch(
+      /first runtime context[\s\S]*second runtime context/,
+    );
     expect(pendingRunIds).toEqual([["third"], []]);
     expect(await loadMessages()).toMatchObject([
-      { message: { content: calls[0]?.prompt } },
+      { message: { content: expect.stringMatching(/first approved[\s\S]*second approved/) } },
       { message: { content: "third approved" } },
     ]);
     expectWrites(...sources);

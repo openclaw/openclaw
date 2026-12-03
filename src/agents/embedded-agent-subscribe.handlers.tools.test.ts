@@ -926,26 +926,6 @@ describe("handleToolExecutionEnd mutating failure recovery", () => {
     expect(resultEvent?.data).not.toHaveProperty("args");
   });
 
-  it("records preview suppression for a confirmed current-source poll", async () => {
-    const { ctx } = createTestContext();
-    ctx.params.sourceReplyDeliveryMode = "automatic";
-    await executeTool(ctx, {
-      toolName: "message",
-      toolCallId: "tool-message-source-poll",
-      args: {
-        action: "poll",
-        provider: "telegram",
-        target: "chat-poll",
-        pollQuestion: "Preferred default?",
-        pollOption: ["Tell me right away", "Only important"],
-      },
-      result: { ok: true, pollId: "poll-1", details: { sourceReplyRoute: "current-source" } },
-    });
-    expect(ctx.state.currentSourceMessagingToolSentTextsNormalized).toEqual(["preferred default?"]);
-    expect(ctx.state.messageToolOnlySourceReplyDelivered).toBe(true);
-    expect(ctx.state.messagingToolSentTexts).toEqual([]);
-  });
-
   it.each([
     ["the exact source route", "account-1", "chat123", "thread-1", true],
     ["the same target in another account", "account-2", "chat123", "thread-1", false],
@@ -1025,7 +1005,7 @@ describe("handleToolExecutionEnd mutating failure recovery", () => {
       },
       result: { ok: true, thread: { id: "thread-1" } },
     });
-    expect(ctx.state.currentSourceMessagingToolSentTextsNormalized).toEqual([]);
+    expect(ctx.state.currentSourceMessagingToolSentTexts).toEqual([]);
     expect(ctx.state.messageToolOnlySourceReplyDelivered).toBe(false);
     expect(ctx.state.messagingToolSentTexts).toEqual([]);
     expect(ctx.state.messagingToolSentMediaUrls).toEqual([]);
@@ -1736,33 +1716,6 @@ describe("handleToolExecutionEnd derived tool events", () => {
       }
     },
   );
-
-  it("emits patch summary events for apply_patch results", async () => {
-    const { ctx, onAgentEvent } = createTestContext();
-
-    await executeTool(ctx, {
-      toolName: "apply_patch",
-      toolCallId: "tool-patch-summary",
-      args: { patch: "*** Begin Patch" },
-      result: resultWithDetails({
-        summary: { added: ["a.ts"], modified: ["b.ts"], deleted: ["c.ts"] },
-      }),
-    });
-
-    const patchEvent = requireRecord(
-      onAgentEvent.mock.calls
-        .map((call) => call[0])
-        .find((event) => (event as { stream?: string })?.stream === "patch"),
-      "patch event",
-    );
-    expectRecordFields(patchEvent.data, "patch event data", {
-      itemId: "patch:tool-patch-summary",
-      added: ["a.ts"],
-      modified: ["b.ts"],
-      deleted: ["c.ts"],
-      summary: "1 added, 1 modified, 1 deleted",
-    });
-  });
 });
 
 describe("messaging tool media URL tracking", () => {
@@ -2414,5 +2367,3 @@ describe("handleToolExecutionEnd media emission", () => {
     },
   );
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

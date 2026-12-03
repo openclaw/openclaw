@@ -271,26 +271,29 @@
   min-width: 0;
 }
 
+.sw-row__name,
+.sw-row__desc,
+.sw-row__change,
+.sw-row__meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .sw-row__name {
   min-width: 0;
-  overflow: hidden;
   color: var(--text-strong);
   font-size: var(--control-ui-text-md);
   font-weight: 550;
   line-height: 20px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .sw-row__desc,
 .sw-row__change,
 .sw-row__meta {
-  overflow: hidden;
   color: var(--muted);
   font-size: 12.5px;
   line-height: 1.45;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .sw-row__change {
@@ -799,6 +802,7 @@
 
 .sw-files__list ul {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1px;
   margin: 0;
   padding: 0;
@@ -807,6 +811,7 @@
 
 .sw-files__folder {
   margin: 12px 0 6px 8px;
+  overflow-wrap: anywhere;
   color: var(--muted);
   font-size: 12.5px;
 }
@@ -952,23 +957,6 @@
   color: var(--text-strong);
   font-size: var(--control-ui-text-md);
   font-weight: 550;
-}
-
-.sw-timeline__why {
-  flex: 1 1 100%;
-  order: 1;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--muted);
-  font-size: 13.5px;
-  line-height: 1.5;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sw-timeline__item--open .sw-timeline__why {
-  color: var(--text);
-  white-space: normal;
 }
 
 .sw-timeline__when {

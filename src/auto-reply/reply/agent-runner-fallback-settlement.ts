@@ -1,6 +1,7 @@
 import { classifyAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import { isContextOverflowError } from "../../agents/failover/context-overflow.js";
+import { isProviderRequestSizeCeilingError } from "../../agents/failover/message-patterns.js";
 import {
   PROVIDER_CONVERSATION_STATE_ERROR_USER_MESSAGE,
   renderControlUiAgentFailureCopy,
@@ -101,6 +102,23 @@ export async function settleAgentFallbackCycle(params: {
       },
     });
   };
+  if (
+    userFacingErrorPayload &&
+    (embeddedError?.kind === "context_overflow" || embeddedError?.kind === "compaction_failure") &&
+    isProviderRequestSizeCeilingError(embeddedError.message)
+  ) {
+    emitSettledLifecycleError(new Error(userFacingErrorPayload), {
+      ...terminalMetadata,
+      errorNotice: userFacingErrorPayload,
+      summaryAsTitle: true,
+    });
+    turn.replyOperation?.fail("run_failed", embeddedError);
+    return {
+      kind: "final",
+      payload: markAgentRunFailureReplyPayload({ text: userFacingErrorPayload }),
+      postCompactionModelFailure: cycle.state.postCompactionModelAttempted || undefined,
+    };
+  }
   const isCompactionFailure = embeddedError && isContextOverflowError(embeddedError.message);
   if (isCompactionFailure || embeddedError?.kind === "role_ordering") {
     emitSettledLifecycleError(new Error(terminalErrorMessage ?? "Agent run failed"));
@@ -141,6 +159,7 @@ export async function settleAgentFallbackCycle(params: {
     isStrandedPrivateMessageToolFinal({
       replyExpectation: resolveReplyExpectation({
         ...turn.followupRun.run,
+        replyOperation: turn.replyOperation,
         scheduledAutomation: turn.followupRun.run.scheduledAutomation !== undefined,
       }),
       sourceReplyDeliveryMode: sourceReplyPolicy?.sourceReplyDeliveryMode,

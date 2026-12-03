@@ -13,6 +13,23 @@ import {
   type OperatorScope,
 } from "./operator-scopes.js";
 
+export async function resolveDefaultCliScopes(
+  opts: CallGatewayBaseOptions,
+): Promise<OperatorScope[]> {
+  // Unlike sessions.create cwd containment, this CLI-only requirement is known before connect.
+  if (opts.method === "agent" && isRecord(opts.params) && opts.params.inputProvenance != null) {
+    return [ADMIN_SCOPE];
+  }
+  const {
+    CLI_DEFAULT_OPERATOR_SCOPES,
+    isGatewayMethodClassified,
+    resolveLeastPrivilegeOperatorScopesForMethod,
+  } = await import("./method-scopes.js");
+  return isGatewayMethodClassified(opts.method)
+    ? resolveLeastPrivilegeOperatorScopesForMethod(opts.method, opts.params)
+    : CLI_DEFAULT_OPERATOR_SCOPES;
+}
+
 function shouldEscalateSessionCreateCwdScope(params: {
   opts: CallGatewayBaseOptions;
   scopes: readonly OperatorScope[];
