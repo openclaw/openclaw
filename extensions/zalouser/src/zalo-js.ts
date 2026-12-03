@@ -1286,4 +1286,3 @@ export async function resolveZaloAllowFromEntries(params: {
     note: matches.length > 1 ? "multiple matches; chose first" : undefined,
   }));
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

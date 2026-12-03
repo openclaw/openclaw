@@ -76,7 +76,7 @@ export function createMSTeamsReplyDispatcher(params: {
 
   const TYPING_KEEPALIVE_INTERVAL_MS = 8_000;
 
-  // Teams tool chains can exceed the shared typing callback's 60s default (#59731).
+  // Teams tool chains can exceed the shared typing callback's 60s default.
   const TYPING_KEEPALIVE_MAX_DURATION_MS = 10 * 60_000;
 
   const sendTypingIndicator = async () => {

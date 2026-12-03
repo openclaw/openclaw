@@ -370,6 +370,13 @@ the plugin page, and existing chat drafts are preserved. A successful installati
 can open the draft even if credentials or configuration still need attention; prompt
 selection does not add a separate authentication-readiness gate.
 
+On supported macOS desktop releases, ClawHub can open the same flow with
+`openclaw://plugins/try?name=<package>&example=<digest>`. The digest is the lowercase
+hex SHA-256 of the UTF-8 bytes of the normalized example as published, not its
+position in the list. If the current catalog no longer contains that example,
+OpenClaw only opens the plugin page. Existing `openclaw://plugins/install` links
+still open the plugin page without selecting an example.
+
 ## Catalog categories
 
 Choose the one category that best describes why someone would install the plugin.

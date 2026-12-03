@@ -112,6 +112,14 @@
     "webSearchProviders": ["minimax"],
     "usageProviders": ["minimax"]
   },
+  "videoGenerationProviderMetadata": {
+    "minimax": {
+      "referenceAudioInputs": true
+    },
+    "minimax-portal": {
+      "referenceAudioInputs": true
+    }
+  },
   "mediaUnderstandingProviderMetadata": {
     "minimax": {
       "capabilities": ["image"],

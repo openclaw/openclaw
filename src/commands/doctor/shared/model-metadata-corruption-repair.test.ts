@@ -1,9 +1,11 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { expect, it, vi } from "vitest";
-import type { ConfigAuditRecord } from "../../../config/io.audit.js";
+import { afterEach, expect, it, vi } from "vitest";
+import * as audit from "../../../config/io.audit.js";
+import { hashConfigRaw } from "../../../config/io.read-helpers.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import { repairGeneratedModelMetadataCorruption } from "./model-metadata-corruption-repair.js";
+import { createTestConfigSnapshot } from "../../test-runtime-config-helpers.js";
+import { repairSnapshotModelMetadata } from "./model-metadata-corruption-repair.js";
 
 const configPath = path.resolve("/tmp/openclaw-model-metadata-corruption.json");
 const preservedModel = {
@@ -13,7 +15,7 @@ const preservedModel = {
   contextTokens: 272_000,
   api: "openai-chatgpt-responses" as const,
 };
-type RepairParams = Parameters<typeof repairGeneratedModelMetadataCorruption>[0];
+type WriteRecord = Extract<audit.ConfigAuditRecord, { event: "config.write" }>;
 function corruptedConfig(): OpenClawConfig {
   const model = {
     ...preservedModel,
@@ -35,9 +37,7 @@ function corruptedConfig(): OpenClawConfig {
   };
 }
 
-function writeRecord(
-  overrides: Partial<Extract<ConfigAuditRecord, { event: "config.write" }>> = {},
-): ConfigAuditRecord {
+function writeRecord(raw: string, overrides?: Partial<WriteRecord>): WriteRecord {
   return {
     ts: "2026-08-28T00:00:00.000Z",
     source: "config-io",
@@ -54,7 +54,7 @@ function writeRecord(
     watchCommand: null,
     existsBefore: true,
     previousHash: "before",
-    nextHash: "current",
+    nextHash: hashConfigRaw(raw),
     previousBytes: 100,
     nextBytes: 200,
     previousDev: null,
@@ -86,24 +86,24 @@ function writeRecord(
   };
 }
 
-function repair(config = corruptedConfig(), overrides: Partial<RepairParams> = {}) {
-  return repairGeneratedModelMetadataCorruption({
-    config,
-    authoredRoot: structuredClone(config),
-    configPath,
-    currentHash: "current",
-    loadAuditRecords: () => [writeRecord()],
-    ...overrides,
+afterEach(() => vi.restoreAllMocks());
+
+function repair(config: OpenClawConfig, parsed: unknown = config, record?: Partial<WriteRecord>) {
+  const raw = JSON.stringify(parsed);
+  vi.spyOn(audit, "readRecentConfigAuditRecords").mockReturnValue([writeRecord(raw, record)]);
+  return repairSnapshotModelMetadata(config, {
+    ...createTestConfigSnapshot(config, config, configPath),
+    parsed,
+    raw,
   });
 }
 
 it("removes only the audit-proven generic fallback quartet", () => {
   const config = corruptedConfig();
   const before = structuredClone(config);
-  const loadAuditRecords = vi.fn(() => [writeRecord()]);
-  const result = repair(config, { loadAuditRecords });
+  const result = repair(config);
   expect(config).toEqual(before);
-  expect(loadAuditRecords).toHaveBeenCalledOnce();
+  expect(audit.readRecentConfigAuditRecords).toHaveBeenCalledOnce();
   const model = result.config.models?.providers?.openai?.models[0];
   expect(model).toStrictEqual(preservedModel);
   expect(result.changes).toHaveLength(1);
@@ -114,25 +114,24 @@ it.each(["failed write", "unrelated paths", "custom route", "included models"])(
   "leaves an exact fingerprint unchanged with %s",
   (scenario) => {
     const config = corruptedConfig();
-    const overrides: Partial<RepairParams> = {};
+    let parsed: unknown = config;
+    let record: Partial<WriteRecord> | undefined;
     if (scenario === "failed write") {
-      overrides.loadAuditRecords = () => [writeRecord({ result: "failed", nextHash: null })];
+      record = { result: "failed", nextHash: null };
     } else if (scenario === "unrelated paths") {
-      overrides.loadAuditRecords = () => [
-        writeRecord({
-          changedPaths: ["reasoning", "input", "cost", "maxTokens"].map(
-            (field) => `models.providers.anthropic.models[0].${field}`,
-          ),
-        }),
-      ];
+      record = {
+        changedPaths: ["reasoning", "input", "cost", "maxTokens"].map(
+          (field) => `models.providers.anthropic.models[0].${field}`,
+        ),
+      };
     } else if (scenario === "custom route") {
       const provider = expectDefined(config.models?.providers?.openai, "provider fixture");
       provider.api = "openai-responses";
       provider.baseUrl = "https://proxy.example.test/v1";
     } else {
-      overrides.authoredRoot = { models: { $include: "models.json" } };
+      parsed = { models: { $include: "models.json" } };
     }
-    const result = repair(config, overrides);
+    const result = repair(config, parsed, record);
     expect(result.config).toEqual(config);
     expect(result.changes).toEqual([]);
     if (scenario === "included models") {
@@ -153,14 +152,12 @@ it.each(["partial fallback tuple", "custom model"])("does not diagnose a %s", (s
   } else {
     model.id = "custom-sol";
   }
-  const loadAuditRecords = vi.fn(() => [writeRecord()]);
-  expect(repair(config, { loadAuditRecords })).toEqual({ config, changes: [], warnings: [] });
-  expect(loadAuditRecords).not.toHaveBeenCalled();
+  expect(repair(config)).toEqual({ config, changes: [], warnings: [] });
+  expect(audit.readRecentConfigAuditRecords).not.toHaveBeenCalled();
 });
 
 it("does not load provenance for a config without model providers", () => {
-  const loadAuditRecords = vi.fn(() => [writeRecord()]);
   const config = {};
-  expect(repair(config, { loadAuditRecords }).config).toBe(config);
-  expect(loadAuditRecords).not.toHaveBeenCalled();
+  expect(repair(config).config).toBe(config);
+  expect(audit.readRecentConfigAuditRecords).not.toHaveBeenCalled();
 });

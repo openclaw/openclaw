@@ -15,6 +15,23 @@ If the source changes during acquisition, reconcile/refetch rather than silently
 combining versions. Finish acquisition before publication; a saved summary or
 the first page of a transcript is not a complete original.
 
+## Structured transcript originals
+
+When the existing authorized source route provides structured originals, prefer
+them to generated notes: [OpenClaw’s transcript summaries](https://github.com/openclaw/openclaw/blob/main/src/transcripts/summary.ts)
+keep speaker labels, not the original speaker IDs.
+Native transcript JSONL uses nested `speaker.id` and `speaker.label`; reader
+JSONL uses `speakerId` and `speakerLabel`. Preserve supplied IDs, labels, order
+and the provider/account/capture scope from the source metadata. An ID is not a
+global person identifier ([speakers](speakers.md)).
+
+Use only originals available to this caller; a summary or filesystem path does
+not grant archive access. Retain bytes through the existing
+[attachment contract](sources.md), then read the retained evidence as needed.
+Do not widen permissions to obtain IDs. A complete label-only transcript follows
+the normal path; missing IDs alone do not block ingestion. Summary-only input
+still does not establish complete ingestion.
+
 ## Granola through the Granola plugin (MCP)
 
 Prefer this when the Granola plugin is installed and connected: its tools are

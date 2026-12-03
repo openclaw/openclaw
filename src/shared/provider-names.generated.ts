@@ -46,6 +46,7 @@ export default {
   levanto: "Levanto Sage",
   "liquid-ai": "Liquid AI",
   litellm: "LiteLLM",
+  "llama-app": "Llama",
   "llama-cpp": "llama.cpp",
   lmstudio: "LM Studio",
   longcat: "LongCat",

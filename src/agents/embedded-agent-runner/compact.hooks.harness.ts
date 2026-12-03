@@ -919,4 +919,3 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
     onInternalSessionTranscriptUpdate: transcriptEvents.onInternalSessionTranscriptUpdate,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

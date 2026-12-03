@@ -485,7 +485,8 @@ export async function proveUnsafePathWorkspaceRecovery(
   const rejected = path.join(projection, "legacy\\notes.txt");
   const corrected = path.join(projection, "legacy-notes.txt");
   const accepted = (await readProjection())!;
-  await fs.writeFile(rejected, "retained sample\n", { mode: 0o644 });
+  await fs.writeFile(rejected, "retained sample\n");
+  await fs.chmod(rejected, 0o644);
   await writeText(projection, "report.md", "retained report\n");
   try {
     await expect(synchronize()).rejects.toThrow("manifest contains an unsafe path");

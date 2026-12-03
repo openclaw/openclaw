@@ -59,6 +59,10 @@ const loaders = {
     import("./user-profile-openclaw-id.read.js").then((m) => m.openClawIdUserProfileReadOperations),
   stateBootstrap: () =>
     import("./state-bootstrap-read.worker.js").then((m) => m.stateBootstrapReadOperations),
+  modelCatalog: () =>
+    import("../model-catalog/remote-store.read.worker.js").then(
+      (m) => m.modelCatalogReadOperations,
+    ),
   machineState: () =>
     import("./config-machine-state.read.worker.js").then((m) => m.machineStateReadOperations),
   projects: () =>
@@ -85,7 +89,7 @@ const loaders = {
     import("../config/io.health-state.kernel.js").then((m) => m.configHealthReadOperations),
   plugins: async () => {
     const { deferredPluginMigrationReadOperations } =
-      await import("../infra/deferred-plugin-migrations.js");
+      await import("../infra/deferred-plugin-migrations.read.kernel.js");
     return {
       ...deferredPluginMigrationReadOperations,
       ...pluginMetadataReadOperations,

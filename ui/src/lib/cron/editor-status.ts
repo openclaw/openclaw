@@ -43,7 +43,7 @@ export function retireCronStatusFeedback(state: CronStatusState) {
 
 export async function loadCronStatus(
   state: CronStatusState,
-  opts?: { coalesce?: boolean },
+  opts?: { coalesce?: boolean; onDefinitionChanged?: (job: CronJob) => void },
 ): Promise<string | null | void> {
   const client = state.client;
   if (!client || !state.connected || state.canRefresh?.() === false) {
@@ -72,8 +72,10 @@ export async function loadCronStatus(
     ? client.request<CronJob>("cron.get", { id: selectedJob.id }).then(
         (fresh) => {
           if (ownsSelectedJob() && fresh.id === selectedJob.id) {
-            // Runtime refresh must not replace the editor's saved definition or dirty form.
             selectedJob.state = fresh.state;
+            if (fresh.configRevision !== selectedJob.configRevision) {
+              opts?.onDefinitionChanged?.(fresh);
+            }
           }
         },
         (error: unknown) => {
@@ -113,7 +115,7 @@ export async function loadCronStatus(
       activeCronStatusRequests.delete(state);
     }
     if (request.queued) {
-      const trailing = reload ? loadCronStatus(state, { coalesce: true }) : undefined;
+      const trailing = reload ? loadCronStatus(state, { ...opts, coalesce: true }) : undefined;
       // Queued events keep their data freshness without reclaiming retired feedback.
       if (reload && !request.reportErrors) {
         retireCronStatusFeedback(state);

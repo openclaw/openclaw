@@ -6,7 +6,6 @@ import type { ApplicationContext } from "../../../app/context.ts";
 import { cancelLayout, scheduleLayout } from "../../../lib/layout-frame.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import type { AssistantMessageExpansionState } from "../chat-message-recovery.ts";
-import type { ChatSessionScrollPosition } from "../scroll.ts";
 import type { ChatMessageEntryAnimations } from "./chat-message-entry.ts";
 import type { TranscriptAnnouncement } from "./chat-transcript-announcement.ts";
 import { measureTranscriptRow, readConnectedTranscriptRows } from "./chat-transcript-geometry.ts";
@@ -16,6 +15,7 @@ import type {
 } from "./chat-transcript-layout-owner.ts";
 import type { TranscriptContent, TranscriptRow } from "./chat-transcript-layout.ts";
 import type { TranscriptMessageElements } from "./chat-transcript-message-elements.ts";
+import type { ChatSessionScrollPosition } from "./chat-transcript-scroll-events.ts";
 
 /** A reader-position restoration that is waiting for measurable transcript geometry. */
 export type ChatTranscriptPendingScrollOffset = {
@@ -60,6 +60,18 @@ export type TranscriptHeader = {
   height: number;
 };
 
+type TranscriptSearchProjection = { query: string; empty: boolean } | null;
+
+export type TranscriptProjectionSource = {
+  messages: readonly unknown[];
+  showToolCalls: boolean;
+  search: TranscriptSearchProjection;
+};
+
+export type TranscriptMessageTarget =
+  | string
+  | { messageKey: string; matchedKeys?: ReadonlySet<string> };
+
 export type ChatTranscriptSession = {
   readonly layout: Pick<TranscriptLayoutOwner, "viewportResizePending" | "configureRows" | "ready">;
   readonly entryAnimations: ChatMessageEntryAnimations;
@@ -83,10 +95,11 @@ export type ChatTranscriptSession = {
   syncMessageRows(
     messageRowKeysById: ReadonlyMap<string, string>,
     messageRowsByKey: ReadonlyMap<string, string>,
+    source?: TranscriptProjectionSource,
   ): void;
   /** Returns the sampled loaded message at or preceding the viewport midpoint. */
   activeMessageId(messageIds: readonly string[]): string | null;
-  revealMessage(messageId: string): boolean;
+  revealMessage(target: TranscriptMessageTarget): boolean;
   handleFocusIn(event: FocusEvent): void;
   handleFocusOut(event: FocusEvent): void;
 };

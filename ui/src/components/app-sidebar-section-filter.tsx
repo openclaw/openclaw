@@ -21,7 +21,7 @@ export type SidebarSectionFilterPicker = {
  */
 export function renderSidebarSectionFilterMenu(
   menus: SidebarMenus,
-  menu: "automationsFilter",
+  menu: "automationsFilter" | "peopleFilter",
   options: SectionFilterOptions,
 ) {
   const position = menus[`${menu}MenuPosition`];
@@ -45,6 +45,7 @@ export function renderSidebarSectionFilterMenu(
 type SectionFilterOptions = {
   label: string;
   resetLabel: string;
+  resetId?: string;
   pickers: () => readonly SidebarSectionFilterPicker[];
   filtered: () => boolean;
   onReset: () => void;
@@ -113,18 +114,18 @@ function SectionFilterPopover(props: {
       content={
         <>
           <div class="sidebar-session-menu-section">
-            <For each={props.options.pickers()}>
-              {(picker) => (
+            <For each={props.options.pickers()} keyed={(picker) => picker.id}>
+              {(read) => (
                 <Picker
-                  focusRef={(handle) => pickers.set(picker.id, handle)}
-                  id={picker.id}
-                  label={picker.label}
-                  value={picker.value}
+                  focusRef={(handle) => pickers.set(read().id, handle)}
+                  id={read().id}
+                  label={read().label}
+                  value={read().value}
                   variant="submenu"
                   sheet={sheet()}
                   showOptionTooltips={false}
-                  options={[...picker.options]}
-                  onChange={(value) => props.commit(() => picker.onChange(value))}
+                  options={read().options}
+                  onChange={(value) => props.commit(() => read().onChange(value))}
                 />
               )}
             </For>
@@ -134,6 +135,7 @@ function SectionFilterPopover(props: {
               <button
                 ref={(element) => (reset = element)}
                 type="button"
+                id={props.options.resetId}
                 class="sidebar-session-filter-footer"
                 onClick={() => props.commit(props.options.onReset)}
               >

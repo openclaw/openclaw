@@ -1,8 +1,47 @@
 import { describe, expect, it } from "vitest";
 import { buildCliSessionDriftNote } from "../agents/cli-session-drift.js";
-import { mergeImportedChatHistoryMessages, user } from "./cli-session-history.test-support.js";
+import {
+  answer,
+  cliMeta,
+  mergeImportedChatHistoryMessages,
+  user,
+} from "./cli-session-history.test-support.js";
 
 describe("imported Claude history merge", () => {
+  it("keeps the native send and receipt alongside the delivered answer at the same checkpoint", () => {
+    const delivered = {
+      ...answer(2, "receipt-uuid"),
+      provider: "openclaw",
+      model: "delivery-mirror",
+    };
+    const echoedText = answer(1, "text-uuid");
+    const nativeTool = {
+      role: "assistant",
+      timestamp: 3,
+      content: [
+        {
+          type: "toolcall",
+          id: "send",
+          name: "message",
+          arguments: { action: "send", final: true },
+        },
+      ],
+      __openclaw: cliMeta("send-uuid"),
+    };
+    const nativeReceipt = {
+      role: "user",
+      timestamp: 4,
+      content: [{ type: "tool_result", tool_use_id: "send", content: "Sent." }],
+      __openclaw: cliMeta("receipt-uuid"),
+    };
+    expect(
+      mergeImportedChatHistoryMessages({
+        localMessages: [delivered],
+        importedMessages: [echoedText, echoedText, nativeTool, nativeReceipt],
+      }),
+    ).toEqual([delivered, nativeTool, nativeReceipt]);
+  });
+
   it.each(["alone", "drift", "legacy", "gap"])("deduplicates resumed context %s", (kind) => {
     const timestamp = Date.parse("2026-09-10T10:57:09.764Z");
     const localMeta = { id: "local-review-ask" };

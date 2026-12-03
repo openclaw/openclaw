@@ -17,6 +17,11 @@ the user asks to work on a matching project, the agent moves the conversation
 before starting work. Once the conversation is bound to a project or another
 workspace, the tool is removed from its tool list.
 
+In [Home](/concepts/main-session#home), the tool only lists projects. Asking Home
+to work on a project starts the work in a separate project session when one can
+be created; it does not move Home. This does not change the explicit **Move to
+project…** operator action or undo a move that already happened.
+
 ## Actions
 
 | Action | Input                            | Result                                                                              |
@@ -63,8 +68,9 @@ offers this action only when you have a project to move into.
 - Project visibility follows [project access](/gateway/operator-scopes): people
   with `operator.write` may use every registered project; restricted roles see
   only public GitHub projects.
-- In a channel conversation with no signed-in operator, only the owner can move
-  it.
+- In a channel conversation, a sender whose channel account is linked to a
+  Gateway profile moves with that profile's access. With no linked profile, only
+  the owner can move it; anyone else gets the owner-only refusal for the call.
 
 ## Related
 

@@ -115,7 +115,7 @@ export function projectImmutableInstall(record: ImmutableInstallRecord): UpdateI
   return result;
 }
 
-async function installationRoot(input: string): Promise<string | null> {
+export async function installationRoot(input: string): Promise<string | null> {
   const root = path.resolve(input);
   if (
     path.basename(path.dirname(root)) === "releases" &&

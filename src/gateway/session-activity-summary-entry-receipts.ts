@@ -14,7 +14,7 @@ type EntryState = {
 };
 
 /** Recap ownership retains eligibility and the saved recap, not unrelated session payloads. */
-export function projectActivitySummaryEntry(entry: SessionEntry) {
+export function projectActivitySummaryEntry(entry: SessionEntry, route = entry) {
   return {
     sessionId: entry.sessionId,
     updatedAt: entry.updatedAt,
@@ -27,6 +27,13 @@ export function projectActivitySummaryEntry(entry: SessionEntry) {
     category: entry.category,
     owner: entry.owner,
     createdActor: entry.createdActor,
+    providerOverride: route.providerOverride,
+    modelOverride: route.modelOverride,
+    modelOverrideSource: route.modelOverrideSource,
+    modelOverrideRouteResolution: route.modelOverrideRouteResolution,
+    modelOverrideFallbackOriginProvider: route.modelOverrideFallbackOriginProvider,
+    modelOverrideFallbackOriginModel: route.modelOverrideFallbackOriginModel,
+    authProfileOverride: route.authProfileOverride,
   };
 }
 
@@ -56,6 +63,7 @@ export function subscribeActivitySummaryEntryReceipts<T extends EntryState>(
       if (receipt?.entry) {
         state.entry = projectActivitySummaryEntry(
           receipt.fullEntry ?? { ...state.entry, ...receipt.entry },
+          receipt.fullEntry ?? receipt.entry,
         );
       } else if (receipt || change.factsInvalidated) {
         drop(state);

@@ -280,8 +280,17 @@ prerequisites separately; local green is not a hosted receipt.
 
 ## Packages and apps can become available at different times
 
-Selected official npm plugins publish before core (except explicit beta deferrals
-above). ClawHub starts at its existing dispatch point, then runs independently;
+Selected official npm plugins publish before core. For regular releases, a
+successful plugin child can record an automatic deferral when an OIDC publish
+returns the exact npm `ENEEDAUTH` code. The prepared core gate accepts the
+checkpoint only for that child, parent attempt, candidate, and package. It still
+verifies the original qualified artifact and checks registry integrity and
+selectors if that version is already public. Otherwise the plugin stays
+unpublished and needs separate, selected-package recovery using the original
+qualified bytes after the npm trusted-publisher binding is repaired. This is
+separate from the explicit beta deferrals above and never applies to extended-stable.
+
+ClawHub starts at its existing dispatch point, then runs independently;
 its planning/authorization/dispatch/publication/verification/recovery never block
 core npm, GitHub finalization, main closeout, or retrospective PR. Keep pending/
 failed ClawHub work visible with owner/follow-up; core success does not complete it.
@@ -298,7 +307,18 @@ Documentation updates do not rebuild/replace packages.
 
 Beta notes freeze each beta's changelog/contribution record against npm's
 prepublication `beta` selection—even stable when beta/latest coincide—not
-necessarily the last GitHub prerelease. Stable notes accumulate since previous stable.
+necessarily the last GitHub prerelease. Stable notes accumulate since the previous
+published regular stable release, captured from npm latest before publication or
+supplied as its previously captured tag. Divergent release branches are supported:
+the shipped tag remains the semantic base, with canonical backport deduplication;
+a main-closeout commit is never a substitute for the shipped boundary. A stable
+candidate on a new branch must carry every fix the previous stable shipped, or
+its contribution record names each one it leaves out with a reason. Recovery
+reuses that tag without consulting a moving registry selector. Extended-stable
+uses the previous published release on its own maintenance line. Missing legacy
+records produce diagnostics and retain uncertain contributions; stale legacy
+historical totals warn rather than replace explicit PR rows. Malformed selected
+or canonical historical records and unsupported exclusions remain errors.
 
 [Dependency locking](/gateway/security/dependency-locking) covers review;
 release archives carry npm-format locks separately from tarballs.

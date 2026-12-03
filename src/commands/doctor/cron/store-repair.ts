@@ -30,7 +30,6 @@ import { executeSqliteQuerySync } from "../../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../../infra/sql-connection.js";
 import { deferSqlitePostCommitPublication } from "../../../infra/sqlite-post-commit.js";
 import type { PluginDoctorRepairAuthority } from "../../../infra/state-migrations.types.js";
-import { isPrivateDoctorPostgresStore } from "../../../infra/update-doctor-private-store.js";
 import type {
   PluginDoctorCronChange,
   PluginDoctorCronInventory,
@@ -198,7 +197,7 @@ function definitionEvidence(jobs: readonly PluginDoctorCronJob[]) {
   }));
 }
 
-/** Adopt a legacy binding or restore its verified path only; retain runtime state and approval terms. */
+/** Adopt a legacy binding, restore its verified path or follow a verified account rename; retain runtime state and approval terms. */
 export async function repairCronInferenceBindingsForDoctor(
   scope: DoctorCronScope,
   authority: PluginDoctorRepairAuthority,
@@ -206,7 +205,8 @@ export async function repairCronInferenceBindingsForDoctor(
   changes: readonly {
     job: PluginDoctorCronJob;
     binding: CronInferenceBinding;
-    previousAuthorizationId?: string;
+    /** The verified binding being replaced; absent when adopting an unbound legacy job. */
+    previousBinding?: CronInferenceBinding;
   }[],
 ): Promise<{ changed: number; backupPath?: string; warnings?: string[] }> {
   authority.assertCurrent();
@@ -215,18 +215,13 @@ export async function repairCronInferenceBindingsForDoctor(
   }
   const expected = definitionEvidence(inventory.jobs);
   const selected = new Set<string>();
-  for (const { job, binding, previousAuthorizationId } of changes) {
+  for (const { job, previousBinding } of changes) {
     const key = JSON.stringify([job.storeKey, job.id]);
     if (
       selected.has(key) ||
       !inventory.jobs.some((row) => isDeepStrictEqual(row, job)) ||
       !job.definition ||
-      !isDeepStrictEqual(
-        job.definition.inferenceBinding,
-        previousAuthorizationId === undefined
-          ? undefined
-          : { ...binding, authorizationId: previousAuthorizationId },
-      )
+      !isDeepStrictEqual(job.definition.inferenceBinding, previousBinding)
     ) {
       throw new Error("Inference migration requires distinct inspected legacy cron definitions.");
     }
@@ -242,7 +237,7 @@ export async function repairCronInferenceBindingsForDoctor(
       }
     },
     write(db) {
-      for (const { job, binding, previousAuthorizationId } of changes) {
+      for (const { job, binding, previousBinding } of changes) {
         const row = loadCronRows(db, job.storeKey, new Set([job.id]), {
           includeGrantDefinitionProjection: true,
         })[0];
@@ -273,7 +268,7 @@ export async function repairCronInferenceBindingsForDoctor(
             previous,
             next,
             row.grant_definition_generation,
-            previousAuthorizationId,
+            previousBinding,
           );
         }
         executeSqliteQuerySync(
@@ -387,9 +382,6 @@ export async function backupCronStoreForDoctor(
       }
     };
     assertSource();
-    if (isPrivateDoctorPostgresStore(sourcePath)) {
-      return { warnings: [] };
-    }
     const backupPath = `${sourcePath}.doctor-cron-${Date.now()}-${randomUUID()}.bak`;
     const config = { database: { engine: "postgres" as const, postgres: input } };
     const before = await fingerprintPostgresBackup(sourcePath, config);

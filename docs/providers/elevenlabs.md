@@ -115,6 +115,12 @@ Google Meet agent-mode streaming transcription.
 | Commit strategy | `...elevenlabs.commitStrategy`                                            | `vad`                                                                                     |
 | Language        | `...elevenlabs.languageCode`                                              | (unset)                                                                                   |
 
+With `vad` (the default), Scribe decides when a transcript segment is final. With
+[`manual`](https://elevenlabs.io/docs/eleven-api/guides/how-to/speech-to-text/realtime/transcripts-and-commit-strategies#manual-commit),
+OpenClaw streams audio without splitting at packet boundaries. It commits after
+speech is followed by 800 ms of quiet audio. Closing the stream still flushes the
+last segment, even if the speaker was quiet.
+
 The saved auth profile is used only when ElevenLabs is the named provider, for example
 `streaming.provider: "elevenlabs"`. Automatic selection counts only the config and
 environment keys.
