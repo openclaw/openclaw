@@ -36,3 +36,8 @@ export type PluginGatewayAccessPolicy = {
     context: GatewayAccessPolicyContext & { grantId: string },
   ) => PluginGatewayAccessAuthority | undefined;
 };
+
+/** Process outcome is independent of the policy producer's committed access change. */
+export type GatewayAccessGrantTerminationResult =
+  | Readonly<{ status: "stopped" }>
+  | Readonly<{ status: "unconfirmed"; workerIds?: readonly string[] }>;
