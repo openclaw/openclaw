@@ -2,7 +2,9 @@ import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { AgentRunTerminalOutcome } from "../agents/agent-run-terminal-outcome.js";
 /** Public option types for reply generation callbacks, streaming, and delivery policy. */
 import type { ExecutionIdentityAdmissionToken } from "../audit/execution-identity-admission.js";
+import type { OutboundReplyFacts } from "../channels/message/types.js";
 import type { AgentPlanStep } from "../channels/streaming.js";
+import type { AgentRunTerminalOutcome as RecordedAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
 import type {
   AsyncSessionSourceCheck,
   SessionSourceCheck,
@@ -10,6 +12,7 @@ import type {
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import type { AgentCommandOutputEventFields } from "../infra/agent-activity-events.js";
 import type { AgentApprovalEventData } from "../infra/agent-events.types.js";
+import type { RestartResumeNotice } from "../infra/agent-run-registry.types.js";
 import type { OutboundPayloadPlan } from "../infra/outbound/reply-payload-parts.js";
 import type { ImageContent } from "../llm/types.js";
 import type { MediaFact } from "../media/media-facts.js";
@@ -223,6 +226,7 @@ export type GetReplyOptions = {
   media?: MediaFact[];
   /** Return "reply-dispatch" synchronously to accept the offered completion ownership. */
   onPreparedAgentRunStart?: (start: PreparedAgentRunStart) => unknown;
+  onRestartResumeSaved?: RestartResumeNotice;
   /**
    * @deprecated Use onPreparedAgentRunStart with a prepared transcript boundary. Supported through 2026-12-31. Removal in the first January 2027 stable release.
    * Notifies when an agent run starts. Return "reply-dispatch" synchronously to accept
@@ -235,9 +239,13 @@ export type GetReplyOptions = {
     transcriptStart?: PreparedReplyTranscriptStart | null,
   ) => unknown;
   /** Reports the terminal agent-run classification to the shared dispatch owner. */
-  onAgentRunTerminalOutcome?: (outcome: "completed" | "failed") => void;
+  onAgentRunTerminalOutcome?: (outcome: RecordedAgentRunTerminalOutcome) => void;
   /** Retains source-owned delivery when this turn is queued behind an active run. */
   onQueuedFollowupReplyBatch?: QueuedFollowupReplyDelivery;
+  /** Source-owned implicit target for queued answers, never for a host notice. */
+  queuedOriginReply?: Extract<OutboundReplyFacts, { source: "implicit" }>;
+  /** Apply source-specific reply targeting to a queued final routed back to this channel. */
+  prepareQueuedOriginReply?: (payload: ReplyPayload) => ReplyPayload;
   /** Reports terminal queue-cap rejection or eviction when no agent run will report an outcome. */
   onFollowupQueueDisposition?: (disposition: FollowupQueueDisposition) => void;
   /**

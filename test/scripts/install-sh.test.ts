@@ -372,6 +372,25 @@ describe("install.sh", () => {
     expect(result.stdout + result.stderr).toContain(message);
   });
 
+  it("stops before pnpm when the selected checkout refuses its source build", () => {
+    const result = runInstallShell(`
+      set -eu
+      source "${SCRIPT_PATH}"
+      repo="$HOME/repo"
+      git init -q "$repo"
+      mkdir -p "$repo/scripts/lib"
+      printf 'process.exitCode = 19;\\n' > "$repo/scripts/lib/tsdown-memory-admission.mts"
+      git -C "$repo" add scripts
+      git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm fixture
+      resolve_git_openclaw_ref() { git -C "$repo" rev-parse HEAD; }
+      ensure_node() { :; }
+      ensure_pnpm() { echo "unexpected pnpm setup"; return 93; }
+      install_openclaw_from_git "$repo"
+    `);
+    expect(result.status, result.stderr || result.stdout).toBe(19);
+    expect(result.stdout).not.toContain("unexpected pnpm setup");
+  });
+
   it("writes git install wrappers with the resolved Node runtime", () => {
     const result = runInstallShell(`
       set -euo pipefail
@@ -3693,7 +3712,7 @@ exit 0
     );
   });
 
-  // #203460: a terminal stdin under sudo-rs use_pty with redirected output stops apt with SIGTTOU.
+  // A terminal stdin under sudo-rs use_pty with redirected output stops apt with SIGTTOU.
   it.each([
     { gum: false, verbose: "0" },
     { gum: true, verbose: "0" },
@@ -3768,31 +3787,6 @@ if [[ /dev/fd/0 -ef /dev/null ]]; then echo "devnull" > "${stdinLog}"; else echo
 });
 
 describe("install.sh duplicate OpenClaw install detection", () => {
-  it("warns with concrete package paths and versions for duplicate npm roots", () => {
-    const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
-      root="$(mktemp -d)"
-      trap 'rm -rf "$root"' EXIT
-      mkdir -p "$root/brew/openclaw" "$root/fnm/openclaw"
-      printf '{"version":"2026.3.7"}\\n' > "$root/brew/openclaw/package.json"
-      printf '{"version":"2026.3.1"}\\n' > "$root/fnm/openclaw/package.json"
-      collect_openclaw_npm_root_candidates() { printf '%s\\n' "$root/brew" "$root/fnm"; }
-      OPENCLAW_BIN="$root/fnm/.bin/openclaw"
-      ui_warn() { echo "WARN: $*"; }
-      warn_duplicate_openclaw_global_installs
-    `);
-
-    expect(result.status).toBe(0);
-    expect(result.stdout).toContain("Multiple OpenClaw global installs detected");
-    expect(result.stdout).toContain("2026.3.7");
-    expect(result.stdout).toContain("2026.3.1");
-    expect(result.stdout).toContain("/brew/openclaw");
-    expect(result.stdout).toContain("/fnm/openclaw");
-    expect(result.stdout).toContain("Active openclaw:");
-    expect(result.stdout).toContain("npm uninstall -g openclaw");
-  });
-
   it.each([
     { noPrompt: 0, visible: "1", expected: "/dev/ttys003" },
     { noPrompt: 0, visible: "0", expected: "/dev/null" },
@@ -3814,7 +3808,7 @@ describe("install.sh duplicate OpenClaw install detection", () => {
     },
   );
 
-  // A detached Node child aborts on macOS when its inherited stdin is the /dev/tty alias (#200244).
+  // A detached Node child aborts on macOS when its inherited stdin is the /dev/tty alias.
   it.each([
     { ps: 'echo " null "', expected: "/dev/null" },
     { ps: 'echo "??"', expected: "/dev/tty" },

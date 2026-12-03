@@ -92,15 +92,39 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
                 pricing: { serviceTiers: tiers },
               });
               respondJson(reply, {
+                version: "clawrouter.client-catalog.v1",
                 providers: [
                   {
                     id: "openai",
                     openaiCompatible: true,
                     nativeBaseUrl: "/v1/native/openai",
-                    routes: [],
+                    allowed: true,
+                    executable: true,
+                    routes: [
+                      {
+                        endpoint: "responses",
+                        path: "/responses",
+                        methods: ["POST"],
+                        requestFormat: "openai.responses",
+                        responseFormat: "openai.responses",
+                      },
+                    ],
+                    offers: ["openai/key-limited", "openai/standard-key"].map((modelId) => ({
+                      modelId,
+                      endpoint: "responses",
+                      eligible: true,
+                      affordability: "exact-covered",
+                      transport: "http",
+                      routeKind: "unified",
+                      route: "/v1/responses",
+                      permittedServiceTiers:
+                        modelId === "openai/standard-key" ? ["default"] : ["default", "priority"],
+                    })),
                     models: [
                       model("openai/tier-fixture", tierCards(["default", "flex", "priority"])),
                       model("alias/tier-fixture", tierCards(["default", "priority"])),
+                      model("openai/key-limited", tierCards(["default", "priority", "ultrafast"])),
+                      model("openai/standard-key", tierCards(["default", "priority"])),
                       model("openai/default-only", tierCards(["default"])),
                       model("openai/unknown-tiers"),
                       model("openai/malformed-tiers", ["priority", null, {}]),
@@ -138,7 +162,12 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
               requestId: request.headers["x-request-id"],
               body: JSON.parse(bodyText),
             });
-            if (mode === "reject-tier") {
+            const payload = requests.at(-1)?.body;
+            if (
+              mode === "reject-tier" ||
+              (payload?.model === "openai/key-limited" && payload.service_tier === "ultrafast") ||
+              (payload?.model === "openai/standard-key" && payload.service_tier === "priority")
+            ) {
               respondJson(
                 reply,
                 {
@@ -213,6 +242,7 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
 
   function prepare(
     params: {
+      fallbackActive?: boolean;
       configured?: Record<string, unknown>;
       override?: Record<string, unknown>;
       id?: string;
@@ -265,6 +295,8 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
       state.workspaceDir,
       model,
       state.agentDir("fixture-agent"),
+      undefined,
+      { fallbackActive: params.fallbackActive },
     );
     return { model, streamFn: agent.streamFn };
   }
@@ -374,6 +406,8 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
       ["openai/tier-fixture", ["default", "flex", "priority"]],
       ["alias/tier-fixture", ["default", "priority"]],
       ["openai/default-only", ["default"]],
+      ["openai/standard-key", ["default"]],
+      ["openai/key-limited", ["default", "priority"]],
       ["openai/ultra-fixture", ["default", "priority", "ultrafast"]],
     ]);
     for (const entry of catalog) {
@@ -413,6 +447,41 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
       expect(requests.at(-1)?.body).not.toHaveProperty("service_tier");
     },
   );
+
+  it("completes an Ultrafast fallback at the fastest tier allowed by the routed key", async () => {
+    const before = requests.length;
+    const result = await call({
+      id: "openai/key-limited",
+      override: { fastMode: "ultrafast" },
+      fallbackActive: true,
+    });
+    expect(result.stopReason).toBe("stop");
+    expect(requests.slice(before).map((request) => request.body.service_tier)).toEqual([
+      "priority",
+    ]);
+  });
+
+  it("preserves a direct Fast request even when the key only permits Standard", async () => {
+    const before = requests.length;
+    const result = await call({ id: "openai/standard-key", override: { fastMode: true } });
+    expect(result.stopReason).toBe("error");
+    expect(result.errorMessage).toContain("allowed tiers: default");
+    expect(requests.slice(before).map((request) => request.body.service_tier)).toEqual([
+      "priority",
+    ]);
+  });
+
+  it("uses Standard on fallback when it is the only permitted speed", async () => {
+    const before = requests.length;
+    const result = await call({
+      id: "openai/standard-key",
+      override: { fastMode: "ultrafast" },
+      configured: { serviceTier: "priority" },
+      fallbackActive: true,
+    });
+    expect(result.stopReason).toBe("stop");
+    expect(requests.slice(before).map((request) => request.body.service_tier)).toEqual(["default"]);
+  });
 
   it("rejects explicit Ultrafast when the model catalog does not declare it", async () => {
     const before = requests.length;

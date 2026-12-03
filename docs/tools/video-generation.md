@@ -128,7 +128,8 @@ Some providers accept additional or alternate API key env vars. See
 individual [provider pages](#related) for details.
 
 Run `video_generate action=list` to inspect available providers, models, and
-runtime modes at runtime.
+runtime modes at runtime. The models it prints are examples, not the provider's
+full catalog: pass any model id the provider serves as `<provider>/<model id>`.
 
 ### Capability matrix
 
@@ -149,7 +150,7 @@ the shared live sweep:
 | OpenRouter |     ✓      |       ✓        |       -        | `generate`, `imageToVideo`                                                                                                              |
 | PixVerse   |     ✓      |       ✓        |       -        | `generate`, `imageToVideo`                                                                                                              |
 | Qwen       |     ✓      |       ✓        |       ✓        | `generate`, local `imageToVideo` (default routes to `wan2.6-i2v`); `videoToVideo` needs remote `http(s)` video URLs                     |
-| Runway     |     ✓      |       ✓        |       ✓        | `generate`, `imageToVideo`; `videoToVideo` runs only when the selected model is `runway/gen4_aleph`                                     |
+| Runway     |     ✓      |       ✓        |       ✓        | `generate`, `imageToVideo`; `videoToVideo` runs only when the selected model is `runway/aleph2`                                         |
 | Together   |     ✓      |       ✓        |       -        | `generate`, `imageToVideo`                                                                                                              |
 | Vydra      |     ✓      |       ✓        |       -        | `generate`; shared `imageToVideo` skipped because `veo3` is text-only and `kling` requires a remote image URL                           |
 | xAI        |     ✓      |       ✓        |       ✓        | Classic supports all modes; Video 1.5 is image-to-video only; remote MP4 input keeps `videoToVideo` out of the shared sweep             |
@@ -258,7 +259,8 @@ such as size-to-aspect-ratio when a fallback provider exposes a different
 control surface. Truly unsupported overrides are ignored on a best-effort
 basis and reported as warnings in the tool result. Hard capability limits
 (such as too many reference inputs) fail before submission. Tool results
-report applied settings; `details.normalization` captures any
+report applied settings. If OpenClaw uses a different aspect ratio than you
+requested, the result names both ratios. `details.normalization` captures any
 requested-to-applied translation.
 </Note>
 
@@ -455,7 +457,7 @@ OpenClaw does not append auto-detected providers.
   </Accordion>
   <Accordion title="Runway">
     Supports local files via data URIs. Video-to-video requires
-    `runway/gen4_aleph`. Text-only runs expose `16:9` and `9:16` aspect
+    `runway/aleph2`. Text-only runs expose `16:9` and `9:16` aspect
     ratios.
   </Accordion>
   <Accordion title="Together">
@@ -570,7 +572,7 @@ transform modes the shared sweep can exercise safely with local media:
   sweep.
 
 In the shared sweep, buffer-backed `videoToVideo` runs for `runway` only with
-`runway/gen4_aleph`, and for `fal` only with a `reference-to-video` model.
+`runway/aleph2`, and for `fal` only with a `reference-to-video` model.
 
 ## Configuration
 

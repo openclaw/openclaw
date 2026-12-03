@@ -19,6 +19,7 @@ import {
   initialFallbackAttemptOptions,
   createMockReplyOperation,
   createMinimalRunAgentTurnParams,
+  createFollowupRun,
   NON_DIRECT_FAILURE_SURFACE_CASES,
   createNonDirectFailureSessionCtx,
   type EmbeddedAgentParams,
@@ -341,6 +342,84 @@ describe("executeAgentTurn: provider failures", () => {
     expect(payload.text).toContain("weekly limit");
     expect(payload.text).toContain("resets 6pm");
     expect(payload.text).not.toContain("few minutes");
+  });
+
+  it("keeps the configured locale and time zone after rate-limited fallbacks without a hook", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-26T00:00:00Z"));
+    const rateLimitResetAt = Date.parse("2026-11-26T02:00:00Z");
+    state.runWithModelFallbackMock.mockRejectedValueOnce(
+      new FailoverError("All models failed (2): rate limited", {
+        reason: "rate_limit",
+        status: 429,
+        rawError: "Something went wrong while processing your request.",
+        rateLimitResetAt,
+        attempts: ["first", "second"].map((model) => ({
+          provider: "fixture",
+          model,
+          error: "rate limited",
+          reason: "rate_limit",
+          status: 429,
+          rateLimitResetAt,
+        })),
+      }),
+    );
+    const payload = finalPayload(
+      await executeTestTurn({
+        sessionCtx: createDirectFailureSessionCtx(),
+        followupRun: createFollowupRun({
+          config: {
+            ui: { prefs: { locale: "fr" } },
+            agents: { defaults: { userTimezone: "Asia/Tokyo" } },
+          },
+        }),
+      }),
+    );
+    expect(payload.text).toContain("dans 2 heures (26 nov. 2026, 11:00 UTC+9)");
+    expect(payload.text).toContain("fixture/first");
+    const agentEvents = await import("../../infra/agent-events.js");
+    expect(vi.mocked(agentEvents.emitAgentEvent)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stream: "lifecycle",
+        data: expect.objectContaining({
+          phase: "error",
+          errorNotice: payload.text,
+        }),
+      }),
+    );
+    expect(payload.presentation).toBeUndefined();
+  });
+
+  it("gives the provider's stated wait when every model is overloaded", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-26T00:00:00Z"));
+    const rateLimitResetAt = Date.parse("2026-11-26T00:02:00Z");
+    state.runWithModelFallbackMock.mockRejectedValueOnce(
+      new FailoverError("All models failed (1): fixture/primary: overloaded", {
+        reason: "overloaded",
+        status: 503,
+        rawError: "server_is_overloaded",
+        rateLimitResetAt,
+        requested: { provider: "fixture", model: "primary" },
+        attempts: [
+          {
+            provider: "fixture",
+            model: "primary",
+            error: "server_is_overloaded",
+            reason: "overloaded",
+            status: 503,
+            rateLimitResetAt,
+          },
+        ],
+      }),
+    );
+    const payload = finalPayload(
+      await executeTestTurn({ sessionCtx: createDirectFailureSessionCtx() }),
+    );
+    expect(payload.text).toMatch(
+      /fixture\/primary is overloaded\. The provider says to retry in 2 minutes/,
+    );
+    expect(payload.text).not.toContain("in a moment");
   });
 
   it("scopes fallback exhaustion copy to the attempted models", () => {

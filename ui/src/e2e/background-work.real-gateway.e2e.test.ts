@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import type { GatewaySessionMessageSubscription } from "@openclaw/gateway-client/browser";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import type {
@@ -268,17 +269,25 @@ suite.define(() => {
         const detail = subagents.locator(".chat-subagent-detail");
         proof.stage = "wait for child task transcript";
         await detail.getByText(fixture.childTask, { exact: false }).waitFor();
-        proof.stage = "observe child in-flight startup response";
-        const history = payloadOf(
-          await wire.waitFor(
-            (rpc) =>
-              rpc.request.method === "chat.startup" &&
-              paramsOf(rpc).sessionKey === childKey &&
-              Boolean((rpc.response.payload as ChatHistoryResult | undefined)?.inFlightRun),
-          ),
-        ) as ChatHistoryResult;
-        const run = history.inFlightRun!;
-        proof.childHistory = { runId: run.runId, sessionAbortable: run.sessionAbortable ?? false };
+        proof.stage = "observe child in-flight history subscription";
+        const subscription = payloadOf(
+          await wire.waitFor((rpc) => {
+            const history = (rpc.response.payload as GatewaySessionMessageSubscription | undefined)
+              ?.initialHistory;
+            return (
+              rpc.request.method === "sessions.messages.subscribe" &&
+              paramsOf(rpc).key === childKey &&
+              history?.ok === true &&
+              Boolean((history.payload as ChatHistoryResult).inFlightRun)
+            );
+          }),
+        ) as GatewaySessionMessageSubscription;
+        const history = subscription.initialHistory;
+        if (!history?.ok) {
+          throw new Error("Child history subscription did not succeed");
+        }
+        const run = (history.payload as ChatHistoryResult).inFlightRun!;
+        proof.childHistory = { runId: run.runId };
         expect(run.runId).toBeTruthy();
         expect(run.runId).not.toBe(parentRunId);
         proof.stage = "render child streaming progress";
@@ -362,36 +371,19 @@ suite.define(() => {
           ok: stoppedChild.response.ok,
         };
         await saveProof();
-        const childMethod = run.sessionAbortable ? "sessions.abort" : "chat.abort";
-        expect(stoppedChild.request.method).toBe(childMethod);
-        expect(paramsOf(stoppedChild)).toMatchObject({
-          [run.sessionAbortable ? "key" : "sessionKey"]: childKey,
-          runId: run.runId,
-        });
+        // The child's own pane Stops the exact run it shows; the reply names only that run.
+        expect(paramsOf(stoppedChild)).toMatchObject({ sessionKey: childKey, runId: run.runId });
         expect(paramsOf(stoppedChild).clearQueued).toBeUndefined();
-        const childReply = payloadOf(stoppedChild) as Record<string, unknown>;
-        if (run.sessionAbortable) {
-          expect(childReply).toMatchObject({
-            ok: true,
-            status: "aborted",
-            abortedRunId: run.runId,
-          });
-        } else {
-          expect(childReply).toMatchObject({
-            ok: true,
-            aborted: true,
-            runIds: expect.arrayContaining([run.runId]),
-          });
-        }
+        expect(payloadOf(stoppedChild)).toEqual({ ok: true, aborted: true, runIds: [run.runId] });
         proof.stage = "settle child provider cancellation";
         await provider.wait(provider.childClosed, signal);
         await mobileChildStop.waitFor({ state: "hidden" });
         expect(provider.processIsOpen(), "child Stop must not stop parent exec").toBe(true);
         await assertParent();
         proof.childStop = {
-          method: childMethod,
+          method: stoppedChild.request.method,
           params: paramsOf(stoppedChild),
-          response: childReply,
+          response: payloadOf(stoppedChild),
           providerConnectionClosed: true,
         };
         await detail.getByRole("button", { name: "Back to Subagents", exact: true }).click();

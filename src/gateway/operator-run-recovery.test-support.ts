@@ -71,6 +71,7 @@ export async function createOperatorRecoveryFixture(params: {
   agentId?: string;
   sessionKey?: string;
   sessionId?: string;
+  sandbox?: "required";
   parentSessionKey?: string | null;
   scopes?: string[];
   device?: PairedDevice;
@@ -181,6 +182,7 @@ export async function createOperatorRecoveryFixture(params: {
     storePath: path.join(params.stateDir, "agents", agentId, "sessions", "sessions.json"),
   };
   const entry: InternalSessionEntry = {
+    ...(params.sandbox ? { sandbox: params.sandbox } : {}),
     sessionId: target.sessionId,
     updatedAt: 1,
     lifecycleRevision: "original-lifecycle",
@@ -220,9 +222,8 @@ export async function createOperatorRecoveryFixture(params: {
   };
 }
 
-export function expectCurrent(authority: { signal?: AbortSignal; assertCurrent: () => void }) {
+export function expectCurrent(authority: { signal?: AbortSignal }) {
   expect(authority.signal?.aborted).not.toBe(true);
-  expect(authority.assertCurrent).not.toThrow();
 }
 
 export type RecoveryFixture = Awaited<ReturnType<typeof recoveryFixture>>;

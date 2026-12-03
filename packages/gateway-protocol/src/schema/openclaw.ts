@@ -11,6 +11,7 @@ import {
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
 import {
+  SetupInferenceActivationRecoverySchema,
   SetupInferenceActivationRejectionSchema,
   SetupInferenceFailureStatusSchema,
 } from "./setup-inference.js";
@@ -320,6 +321,7 @@ export const SystemAgentSetupDetectResultSchema = closedObject({
         /** Canonical provider identity for clients with bundled brand artwork. */
         brandId: Type.Optional(NonEmptyString),
         label: NonEmptyString,
+        actionLabel: Type.Optional(NonEmptyString),
         hint: Type.Optional(Type.String()),
         groupLabel: Type.Optional(Type.String()),
         icon: Type.Optional(SetupInferenceHttpsUrl),
@@ -439,6 +441,7 @@ export const SystemAgentSetupActivateResultSchema = closedObject({
   error: Type.Optional(Type.String()),
   /** Owner-recorded rejection, not a claim that preparation had no persistent effects. */
   disposition: Type.Optional(SetupInferenceActivationRejectionSchema.properties.disposition),
+  activationRecovery: Type.Optional(SetupInferenceActivationRecoverySchema),
 });
 
 /** Starts one provider-owned interactive login as a gateway wizard session. */

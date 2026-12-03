@@ -50,13 +50,10 @@ it.for([
         return create(...args);
       });
       const closed = vi.fn();
-      const pool = new CatalogWorkerTaskPool<unknown, unknown>(
-        state.env,
-        () => {},
-        undefined,
-        closed,
-      );
-      const input = vi.fn(() => ({}));
+      const pool = new CatalogWorkerTaskPool(state.env, () => {}, undefined, closed);
+      const input = vi.fn((): never => {
+        throw new Error("Cancelled catalog input executed");
+      });
       const settled = expect(
         pool.run(input, { timeoutMs: mode === "deadline" ? 50 : 30_000 }),
       ).rejects.toThrow(message);

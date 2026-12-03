@@ -58,7 +58,8 @@ export function createSessionControllerWatchdog(params: {
   expireCleanup: (
     effect: SessionWatchdogEffect,
   ) => SessionWatchdogEffectResult | Promise<SessionWatchdogEffectResult>;
-  onBlocked?: (decision: SessionWatchdogDecision) => void;
+  /** Reports each stop or cleanup expiry it requests, and a hung one once as blocked. */
+  onRecovery?: (decision: SessionWatchdogDecision) => void;
 }): SessionControllerWatchdog {
   const now = Date.now;
   const abortMs = Math.max(SESSION_WATCHDOG_ABORT_FLOOR_MS, 3 * SESSION_WATCHDOG_WARNING_MS);
@@ -274,7 +275,7 @@ export function createSessionControllerWatchdog(params: {
         recovery.status = "blocked";
         pendingTick?.resolve(decision);
         pendingTick = undefined;
-        params.onBlocked?.(decision);
+        params.onRecovery?.(decision);
       }
       return decision;
     }
@@ -352,6 +353,7 @@ export function createSessionControllerWatchdog(params: {
     // Recovery can abort and drain tools before abortForStall describes this stop.
     recoveryPendingTools = readPendingTools();
     recoveryAction = decision.action;
+    params.onRecovery?.(decision);
     let ownedPendingTick: typeof pendingTick;
     const deadlineResult = new Promise<SessionWatchdogDecision>((resolve) => {
       ownedPendingTick = { decision, resolve };

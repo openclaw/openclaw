@@ -13,7 +13,6 @@ openclaw-chat-clawhub-card {
   gap: var(--space-3);
   min-height: 63px;
   padding: 9px 12px;
-  border-radius: 15px;
 
   @container (width < 384px) {
     gap: var(--space-2);
@@ -100,6 +99,20 @@ openclaw-chat-clawhub-card {
     min-height: 34px;
     padding: 4px 10px;
     border-radius: var(--radius-full);
+  }
+}
+
+/* The Template sign-in handoff changes two labels without moving the card. */
+.template-creator__sign-in {
+  & .chat-clawhub-card__identity {
+    flex: 1;
+    min-width: 0;
+  }
+
+  & [data-approval-code] {
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.04em;
+    user-select: all;
   }
 }
 

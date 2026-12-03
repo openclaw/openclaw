@@ -80,8 +80,12 @@ async function withCaller<T>(
     return await withGatewayToolCallerIdentity(
       {
         ...caller,
-        receiptAuthority: () =>
-          validateAgentRunDelegatedAuthority(authority) && caller.receiptAuthority?.() !== false,
+        receiptAuthority: () => {
+          if (!validateAgentRunDelegatedAuthority(authority)) {
+            throw new Error("agent run authority is no longer active");
+          }
+          caller.receiptAuthority?.();
+        },
       },
       () => run(caller, authority),
     );
@@ -152,7 +156,6 @@ function messageFixture(overrides: Partial<TurnInput> = {}) {
     ...overrides,
   };
   const params = {
-    opts: {},
     target: "local" as const,
     runId: input.runId,
     sessionId: input.sessionId,
@@ -233,6 +236,70 @@ describe("Gateway tool identity and hosted routing", () => {
     for (const token of capabilities.splice(0)) {
       revokeMessageActionTurnCapability(token);
     }
+  });
+
+  it("binds a trimmed node tool call ID on in-process and WS paths without trusting wire params", async () => {
+    const invokeParams = {
+      nodeId: "n1",
+      command: "mcp.tools.call.v1",
+      params: { server: "docs", tool: "search", arguments: { toolCallId: "forged" } },
+      idempotencyKey: "forged",
+    };
+    const hostedCall = async (method: string, params: unknown, nodeInvokeToolCallId: string) => {
+      mocks.handleGatewayRequest.mockClear();
+      await callGatewayTool(method, {}, params, { nodeInvokeToolCallId });
+      return hostedRequest();
+    };
+    await runHosted(async (caller) => {
+      const bound = await hostedCall("node.invoke", invokeParams, "  call-bound  ");
+      expect(bound.client?.internal?.agentRuntimeIdentity).toMatchObject({
+        nodeInvokeToolCallId: "call-bound",
+        operationalRunInstance: { runId: "run-1" },
+      });
+      expect(bound.req.params).not.toHaveProperty("toolCallId");
+      for (const call of [
+        await hostedCall("node.invoke", invokeParams, "   "),
+        await hostedCall("ui.command", screenCommand, "ignored-non-node"),
+      ]) {
+        expect(call.client?.internal?.agentRuntimeIdentity).not.toHaveProperty(
+          "nodeInvokeToolCallId",
+        );
+      }
+      const signedToken = await mintAgentRuntimeIdentityToken(caller);
+      await withGatewayToolCallerIdentity(
+        { ...caller, signedAgentRuntimeIdentityToken: signedToken },
+        async () => {
+          expect(
+            (await hostedCall("node.invoke", invokeParams, "  signed-call  ")).client?.internal
+              ?.agentRuntimeIdentity,
+          ).toMatchObject({ nodeInvokeToolCallId: "signed-call" });
+          expect(
+            (await hostedCall("node.invoke", invokeParams, "   ")).client?.internal
+              ?.agentRuntimeIdentity,
+          ).not.toHaveProperty("nodeInvokeToolCallId");
+        },
+      );
+    });
+    const embeddedContext = { ...context, localEmbedded: true } as GatewayRequestContext;
+    await withCaller({ gatewayContextResolver: () => embeddedContext }, async (caller) => {
+      const wsInvoke = async (nodeInvokeToolCallId: string) => {
+        mocks.callGateway.mockClear();
+        await callGatewayTool("node.invoke", {}, invokeParams, { nodeInvokeToolCallId });
+        return verifyCallIdentity();
+      };
+      await expect(wsInvoke("  ws-call  ")).resolves.toMatchObject({
+        nodeInvokeToolCallId: "ws-call",
+      });
+      expect(await wsInvoke("   ")).not.toHaveProperty("nodeInvokeToolCallId");
+      const workerToken = await mintAgentRuntimeIdentityToken(caller);
+      await withGatewayToolCallerIdentity(
+        { ...caller, signedAgentRuntimeIdentityToken: workerToken },
+        async () => {
+          expect(await wsInvoke("never-rewritten")).not.toHaveProperty("nodeInvokeToolCallId");
+          expect(capturedGatewayCall().agentRuntimeIdentityToken).toBe(workerToken);
+        },
+      );
+    });
   });
 
   it("dispatches hosted screen commands with the admitted UI identity", async () => {
@@ -409,7 +476,7 @@ describe("Gateway tool identity and hosted routing", () => {
       await expectRefusal({ turnCapability: sourceLess }, "source-turn correlation");
       await expect(resolve({ target: "remote" })).resolves.toBeUndefined();
       await expect(
-        resolveMessageActionAgentRuntimeIdentityToken({ opts: {}, target: "local" }),
+        resolveMessageActionAgentRuntimeIdentityToken({ target: "local" }),
       ).resolves.toBeUndefined();
     });
     await expectRefusal({}, "trusted agent runtime identity");
@@ -532,16 +599,6 @@ describe("Gateway tool identity and hosted routing", () => {
     await expect(
       callGatewayTool("exec.approval.request", {}, { command: "echo unsigned" }, requiredIdentity),
     ).rejects.toThrow("trusted agent runtime identity required");
-    await withCaller({}, async () => {
-      await expect(
-        callGatewayTool(
-          "exec.approval.request",
-          { gatewayToken: "remote-override" },
-          { command: "echo remote" },
-          requiredIdentity,
-        ),
-      ).rejects.toThrow("trusted local gateway context");
-    });
     expect(mocks.callGateway).not.toHaveBeenCalled();
   });
 

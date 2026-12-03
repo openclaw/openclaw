@@ -34,7 +34,6 @@ import {
   QA_COMPACTION_EMPTY_OUTPUT_ONCE_MARKER_RE,
   QA_COMPACTION_REASONING_ONLY_OUTPUT_ONCE_MARKER_RE,
   hasCompactionOutputRecoveryMarker,
-  resolveCompactionRecoverySummary,
 } from "./mock-openai-compaction-summaries.js";
 import {
   type StreamEvent,
@@ -95,7 +94,6 @@ import {
   QA_SUBAGENT_TERMINAL_METADATA_SENTINEL,
   QA_NATIVE_STOP_DELAY_PROMPT_RE,
   QA_NATIVE_STOP_DELAY_MS,
-  QA_IMAGE_GENERATION_PROMPT_RE,
   QA_REASONING_ONLY_RETRY_NEEDLE,
   QA_EMPTY_RESPONSE_RETRY_NEEDLE,
   QA_SETTLED_TOOL_TERMINAL_CONTINUATION_NEEDLE,
@@ -126,7 +124,6 @@ import {
   resolveWhatsAppStructuredReply,
   extractBlockStreamingMarkerDirectives,
   hasDeclaredTool,
-  hasToolDefinition,
   findNamedToolDefinition,
   buildExplicitSessionsSpawnArgs,
   buildQaA2aMessageToolMirrorSessionsSendArgs,
@@ -135,6 +132,7 @@ import {
   resolveHeartbeatPromptReply,
 } from "./mock-openai-directives.js";
 import {
+  buildCompactionSummaryEvents,
   buildRemoteCompactionV2Events,
   buildReleaseAuditJson,
   buildReleaseHandoffMarkdown,
@@ -161,6 +159,7 @@ import {
   hasToolOutput,
   extractToolOutput,
   extractToolOutputStructuredError,
+  extractUserTextAfterLatestToolOutput,
   extractToolOutputCallId,
   extractAllToolOutputText,
   extractFollowthroughEvidenceText,
@@ -181,6 +180,7 @@ import {
 import { createMockOpenAiRequestLog } from "./mock-openai-request-log.js";
 import { writeMockOpenAiResponsesHttp } from "./mock-openai-responses-http.js";
 import { attachQaMockResponsesWebSocketServer } from "./mock-openai-responses-websocket.js";
+import { imageGenerationFailed, resolveActiveScenarioTask } from "./mock-openai-scenario-task.js";
 import {
   buildSlackOwnedRequesterEvents,
   readSlackProgressTurn,
@@ -194,6 +194,8 @@ import {
   resolveCodeModeExecSurface,
   canCallScenarioTool,
   buildCommandProgressEvents,
+  buildPendingCodeModeWait,
+  buildFailedReadScenarioEvents,
   readScenarioToolCompletion,
   resolveCurrentToolDeclarationSurface,
   readRestartCheckpointProgress,
@@ -236,7 +238,6 @@ const QA_COMPACTION_RETRY_OVERFLOW_THRESHOLD_BYTES = 256 * 1024;
 const QA_COMPACTION_OUTPUT_RECOVERY_OVERFLOW_THRESHOLD_BYTES = 96 * 1024;
 const QA_RESTART_CHECKPOINT_COUNT = 3;
 const QA_RESTART_FINAL_TEXT = "RESTART-CODE-MODE-WAIT-OK";
-const QA_FAILED_TOOL_TERMINAL_RECOVERY_PROMPT_RE = /failed tool terminal recovery qa check/i;
 const QA_TELEGRAM_VISIBLE_PARTIAL_FAILURE_PROMPT_RE = /telegram visible partial failure qa check/i;
 const QA_TELEGRAM_UNSENT_FAILURE_PROMPT_RE = /telegram unsent failure qa check/i;
 const QA_TELEGRAM_VISIBLE_PARTIAL_FAILURE_MARKER = "TELEGRAM-VISIBLE-PARTIAL-BEFORE-FAILURE";
@@ -366,6 +367,7 @@ async function buildResponsesPayload(
   body: Record<string, unknown>,
   scenarioState: MockScenarioState,
   options: {
+    requestsImage: boolean;
     subagentTurn: ReturnType<typeof resolveMockSubagentTurn>;
     waitForTerminalRequesterSettled: (caseName: string, childSessionKey: string) => Promise<void>;
     requestKind: MockOpenAiRequestKind;
@@ -377,10 +379,10 @@ async function buildResponsesPayload(
   const input = normalizeResponsesInput(body.input);
   const toolDeclarationBody = resolveCurrentToolDeclarationSurface(body, input);
   const prompt = extractLastUserText(input);
+  const currentPrompt = splitMockConversationContext(prompt).current;
   const hasCompletedToolOutput = hasToolOutput(input);
   const allInputText = extractAllRequestTexts(input, body);
   const {
-    rawToolOutput,
     hasCodeModeControlOutput,
     codeModeControlJson,
     toolOutput,
@@ -391,33 +393,9 @@ async function buildResponsesPayload(
   } = readScenarioToolCompletion(toolDeclarationBody, input, allInputText);
   const buildToolCallEventsWithArgs = (name: string, args: Record<string, unknown>) =>
     buildScenarioToolCallEvents(toolDeclarationBody, name, args);
-  const hasCompactionRetryDurableContext = allInputText.includes(
-    QA_COMPACTION_RETRY_DURABLE_MARKER,
-  );
-  const hasCompactionRetryMarker =
-    QA_COMPACTION_RETRY_PROMPT_RE.test(allInputText) ||
-    hasCompactionRetryDurableContext ||
-    allInputText.includes(QA_COMPACTION_RETRY_BULKY_MARKER);
   if (options.requestKind === "compaction-summary") {
-    if (options.compactionSummaryFaultMode === "empty-output-once") {
-      return buildAssistantEvents("");
-    }
-    if (options.compactionSummaryFaultMode === "reasoning-only-output-once") {
-      return buildReasoningOnlyEvents(
-        "Compaction summary reasoning completed without final summary text.",
-        "reasoning_compaction_summary_fault",
-      );
-    }
-    return buildAssistantEvents(resolveCompactionRecoverySummary(allInputText));
+    return buildCompactionSummaryEvents(allInputText, options.compactionSummaryFaultMode);
   }
-  if (
-    QA_COMPACTION_RETRY_PROMPT_RE.test(allInputText) ||
-    /compaction-retry-summary\.txt/i.test(toolOutput)
-  ) {
-    scenarioState.compactionRetryActive = true;
-  }
-  const compactionRetryScenarioActive =
-    scenarioState.compactionRetryActive || hasCompactionRetryMarker;
   const automationScenarioTurn = planAutomationScenarioTurn({
     prompt,
     input,
@@ -512,16 +490,13 @@ async function buildResponsesPayload(
     }
     return buildAssistantEvents(QA_RESTART_FINAL_TEXT);
   }
-  if (codeModeControlJson?.status === "waiting" && hasToolDefinition(toolDeclarationBody, "wait")) {
-    if ("cellId" in codeModeControlJson && typeof codeModeControlJson.cellId === "string") {
-      return buildRawToolCallEventsWithArgs("wait", { cell_id: codeModeControlJson.cellId });
-    }
-    if ("runId" in codeModeControlJson && typeof codeModeControlJson.runId === "string") {
-      return buildRawToolCallEventsWithArgs("wait", { runId: codeModeControlJson.runId });
-    }
+  const pendingWait = buildPendingCodeModeWait(toolDeclarationBody, codeModeControlJson);
+  if (pendingWait) {
+    return pendingWait;
   }
-  if (compactionRetryScenarioActive) {
+  if (scenarioState.compactionRetryActive) {
     if (isCanonicalCompactionRetryWriteResult(toolOutput)) {
+      scenarioState.compactionRetryActive = false;
       return buildAssistantEvents(QA_COMPACTION_RETRY_FINAL_MARKER);
     }
     if (!hasCompletedToolOutput) {
@@ -564,7 +539,6 @@ async function buildResponsesPayload(
   const hasEmptyResponseRetryInstruction =
     allInputText.includes(QA_EMPTY_RESPONSE_RETRY_NEEDLE) ||
     allInputText.includes(QA_SETTLED_TOOL_TERMINAL_CONTINUATION_NEEDLE);
-  const currentPrompt = splitMockConversationContext(prompt).current;
   const isSettledToolContinuation = currentPrompt.includes(
     QA_SETTLED_TOOL_TERMINAL_CONTINUATION_NEEDLE,
   );
@@ -595,15 +569,15 @@ async function buildResponsesPayload(
     return toolRepeatTurn;
   }
   if (
-    QA_TOOL_SEARCH_PROMPT_RE.test(allInputText) ||
-    QA_TOOL_SEARCH_FAILURE_PROMPT_RE.test(allInputText)
+    QA_TOOL_SEARCH_PROMPT_RE.test(currentPrompt) ||
+    QA_TOOL_SEARCH_FAILURE_PROMPT_RE.test(currentPrompt)
   ) {
-    const targetTool = extractToolSearchTarget(allInputText);
+    const targetTool = extractToolSearchTarget(currentPrompt);
     const plannedArgs = targetTool
       ? buildQaToolSearchArgs(
           targetTool,
-          QA_TOOL_SEARCH_FAILURE_PROMPT_RE.test(allInputText),
-          allInputText,
+          QA_TOOL_SEARCH_FAILURE_PROMPT_RE.test(currentPrompt),
+          currentPrompt,
         )
       : {};
     if (
@@ -957,16 +931,6 @@ async function buildResponsesPayload(
     }
     return buildAssistantEvents("");
   }
-  if (QA_FAILED_TOOL_TERMINAL_RECOVERY_PROMPT_RE.test(prompt)) {
-    if (!hasCompletedToolOutput) {
-      return buildToolCallEventsWithArgs("read", { path: "qa-failed-terminal-missing-file.txt" });
-    }
-    if (!hasToolErrorOutput(parseToolOutputJson(rawToolOutput), rawToolOutput)) {
-      return buildAssistantEvents("BUG-TOOL-DID-NOT-FAIL");
-    }
-    const marker = exactMarkerDirective ?? exactReplyDirective ?? "QA-FAILED-TOOL-FINALIZED-OK";
-    return buildAssistantEvents(`The requested file could not be read: ENOENT. ${marker}`);
-  }
   const heartbeatReply = resolveHeartbeatPromptReply(prompt);
   if (heartbeatReply) {
     return buildAssistantEvents(heartbeatReply);
@@ -1013,6 +977,9 @@ async function buildResponsesPayload(
     // recover, so the scenario exercises the same fallback path with or without flags.
     if (model === "gpt-5.6-luna-alt" || model === "mock-visible-fallback") {
       return buildAssistantEvents("MODEL-FALLBACK-VISIBLE-OK");
+    }
+    if (allInputText.includes("Mixed reasoning blank fallback QA check: provider failure")) {
+      return buildFailedResponseEvents();
     }
     return buildReasoningAndAssistantEvents({
       reasoningId: `rs_mock_mixed_blank_${model.replaceAll(/[^a-z0-9]+/gi, "_")}`,
@@ -1275,7 +1242,7 @@ async function buildResponsesPayload(
     return buildAssistantEvents(divergentFinal || marker);
   }
   const groupMessageToolTurn = planGroupMessageToolTurn({
-    allInputText,
+    userTexts: allUserTexts,
     body,
     marker: exactMarkerDirective ?? exactReplyDirective,
     hasCompletedToolOutput,
@@ -1614,8 +1581,13 @@ async function buildResponsesPayload(
     return buildAssistantEvents(imageCompletionReply);
   }
   if (
-    QA_IMAGE_GENERATION_PROMPT_RE.test(allInputText) &&
-    !hasCompletedToolOutput &&
+    options.requestsImage &&
+    (!hasCompletedToolOutput ||
+      (completedToolName === "image_generate" &&
+        (extractToolOutputStructuredError(input) ?? imageGenerationFailed(toolOutput)) &&
+        /^retry[.!?]?$/iu.test(
+          splitMockConversationContext(extractUserTextAfterLatestToolOutput(input)).current.trim(),
+        ))) &&
     canCallScenarioTool(toolDeclarationBody, "image_generate")
   ) {
     return buildToolCallEventsWithArgs("image_generate", {
@@ -1814,8 +1786,25 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     }
     const subagentTurn = resolveMockSubagentTurn(input);
     const prompt = extractLastUserText(input);
+    const currentPrompt = splitMockConversationContext(prompt).current;
     const allInputText = extractAllRequestTexts(input, body);
+    const toolDeclarationBody = resolveCurrentToolDeclarationSurface(body, input);
     const sessionId = sessionIdentity.resolve(request, normalized);
+    const findPlan = (callId: string) => requestLog.findToolPlan(sessionId, callId);
+    const activeTask = resolveActiveScenarioTask(input, findPlan);
+    const taskPrompt = activeTask.prompt ?? "";
+    const failedRead =
+      requestKind === "compaction-summary"
+        ? undefined
+        : buildFailedReadScenarioEvents(
+            input,
+            taskPrompt,
+            toolDeclarationBody,
+            activeTask.projectedReadError,
+            findPlan,
+          );
+    // Match fault fixtures against the active task while keeping the full request in diagnostics.
+    const fixtureText = failedRead ? taskPrompt : allInputText;
     // Transport identity survives prompt edits, provider switches, and cache boundaries.
     const scenarioState = scenarioStates.get(sessionId ?? "") ?? {
       anthropicThinkingErrorScenarioKeys: new Set<string>(),
@@ -1835,11 +1824,20 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       requestKind,
       servedFaultMarkers: servedCompactionSummaryFaultMarkers,
     });
-    if (requestKind !== "compaction-summary" && QA_COMPACTION_RETRY_PROMPT_RE.test(allInputText)) {
-      scenarioState.compactionRetryActive = true;
+    // A compacted continuation can omit the task; a fresh authored task replaces it.
+    const compactionRequested = QA_COMPACTION_RETRY_PROMPT_RE.test(taskPrompt);
+    const toolOutput = extractToolOutput(input);
+    if (requestKind !== "compaction-summary") {
+      scenarioState.compactionRetryActive =
+        activeTask.prompt === undefined
+          ? scenarioState.compactionRetryActive ||
+            (toolOutput !== "" && isCanonicalCompactionRetryWriteResult(toolOutput))
+          : compactionRequested ||
+            taskPrompt.includes(QA_COMPACTION_RETRY_DURABLE_MARKER) ||
+            taskPrompt.includes(QA_COMPACTION_RETRY_BULKY_MARKER);
     }
     const rawByteLength = Buffer.byteLength(request.raw);
-    const compactionOverflowThresholdBytes = hasCompactionOutputRecoveryMarker(allInputText)
+    const compactionOverflowThresholdBytes = hasCompactionOutputRecoveryMarker(fixtureText)
       ? QA_COMPACTION_OUTPUT_RECOVERY_OVERFLOW_THRESHOLD_BYTES
       : QA_COMPACTION_RETRY_OVERFLOW_THRESHOLD_BYTES;
     const requestSnapshotBase = {
@@ -1849,11 +1847,10 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       prompt,
       allInputText,
       instructions: extractInstructionsText(body) || undefined,
-      toolOutput: extractToolOutput(input),
+      toolOutput,
       model,
       providerVariant: resolveMockProviderVariant(model),
-      codeModeExecSurface:
-        resolveCodeModeExecSurface(resolveCurrentToolDeclarationSurface(body, input)) ?? undefined,
+      codeModeExecSurface: resolveCodeModeExecSurface(toolDeclarationBody) ?? undefined,
       imageInputCount: countImageInputs(input),
       requestKind,
       compactionSummaryFaultMode,
@@ -1861,8 +1858,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     };
     if (
       requestKind === "agent-initial" &&
-      (QA_COMPACTION_RETRY_PROMPT_RE.test(allInputText) ||
-        hasCompactionOutputRecoveryMarker(allInputText)) &&
+      (compactionRequested || hasCompactionOutputRecoveryMarker(fixtureText)) &&
       rawByteLength > compactionOverflowThresholdBytes &&
       !scenarioState.compactionOverflowInjected
     ) {
@@ -1885,19 +1881,16 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     }
     const inflightRequestId = nextInflightRequestId++;
     inflightRequests.set(inflightRequestId, { prompt, allInputText });
-    const uxStream = resolveQaUxStream(
-      splitMockConversationContext(prompt).current,
-      input,
-      resolveCurrentToolDeclarationSurface(body, input),
-    );
+    const uxStream = resolveQaUxStream(currentPrompt, input, toolDeclarationBody);
     let events: StreamEvent[];
     let injectedFailure: QaMockProviderDispatchResult["failure"];
     try {
-      if (
+      if (failedRead) {
+        events = failedRead;
+      } else if (
         request.route === "anthropic-messages" &&
         QA_ANTHROPIC_THINKING_ERROR_RECOVERY_PROMPT_RE.test(allInputText)
       ) {
-        const toolOutput = extractToolOutput(input);
         const toolOutputCallId = extractToolOutputCallId(input);
         const scenarioKey = `${model}\n${extractLastUserText(input)}`;
         const shouldFail =
@@ -1923,6 +1916,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         events = uxStream.events;
       } else {
         events = await buildResponsesPayload(body, scenarioState, {
+          requestsImage: activeTask.requestsImage,
           subagentTurn,
           waitForTerminalRequesterSettled: terminalRequesterSettleGate.waitUntilSettled,
           requestKind,
@@ -1958,7 +1952,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         : undefined;
     const failure =
       injectedFailure ??
-      resolveAfterToolHttpFailure(allInputText, hasToolOutput(input), scenarioState);
+      resolveAfterToolHttpFailure(fixtureText, hasToolOutput(input), scenarioState);
     const recorded = requestLog.record({
       ...requestSnapshotBase,
       outcome:
@@ -1981,13 +1975,13 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       ...(extractToolOutputStructuredError(input) ? { toolOutputStructuredError: true } : {}),
     });
     const repeatedRequestRecovery =
-      QA_REPEATED_REQUEST_RECOVERY_PROMPT_RE.test(allInputText) &&
+      QA_REPEATED_REQUEST_RECOVERY_PROMPT_RE.test(fixtureText) &&
       !QA_REPEATED_REQUEST_QUEUED_REPLY_PROMPT_RE.test(prompt);
     if (repeatedRequestRecovery) {
       scenarioState.repeatedRequestRecoveryAttempts += 1;
     }
     const stalledTurnAttempt =
-      QA_STALLED_TURN_RECOVERY_PROMPT_RE.test(allInputText) &&
+      QA_STALLED_TURN_RECOVERY_PROMPT_RE.test(fixtureText) &&
       !allInputText.includes(QA_STALLED_TURN_RECOVERY_NEEDLE);
     if (stalledTurnAttempt) {
       scenarioState.stalledTurnRecoveryAttempts += 1;
@@ -2007,14 +2001,12 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       ...(failure ? { failure } : {}),
       ...(uxStream ? { deltaIntervalMs: uxStream.deltaIntervalMs } : {}),
       ...((() => {
-        const telegramPause = resolveTelegramChannelStreamingPause(
-          splitMockConversationContext(prompt).current,
-        );
+        const telegramPause = resolveTelegramChannelStreamingPause(currentPrompt);
         return telegramPause && params?.telegramChannelStreamingPause
           ? { previewPause: params.telegramChannelStreamingPause }
           : telegramPause;
       })() ??
-        (QA_FINAL_ONLY_MARKER_STREAMING_PROMPT_RE.test(allInputText)
+        (QA_FINAL_ONLY_MARKER_STREAMING_PROMPT_RE.test(fixtureText)
           ? { previewPauseMs: finalOnlyMarkerPauseMs }
           : {})),
       // Stall one request; later failures let the normal retry budget settle the turn.
@@ -2209,4 +2201,3 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     },
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

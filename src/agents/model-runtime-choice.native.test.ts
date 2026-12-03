@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { applyModelRuntimeDirective } from "../auto-reply/reply/directive-handling.model-runtime.js";
 import { prepareModelSelectionRuntime } from "../auto-reply/reply/model-runtime-normalization.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -25,6 +26,12 @@ const published = vi.hoisted((): { owner?: PreparedModelRuntimeSnapshot } => ({}
 vi.mock("./prepared-model-catalog.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./prepared-model-catalog.js")>()),
   getPublishedPreparedModelCatalogOwnerSnapshot: () => published.owner,
+  loadPublishedPreparedModelCatalogOwnerSnapshot: async () => {
+    if (!published.owner) {
+      throw new Error("No published test model owner");
+    }
+    return published.owner;
+  },
   materializePreparedModelCatalogOwner: (owner: PreparedModelRuntimeSnapshot) => owner,
   loadProviderScopedThinkingCatalog: async () => {
     if (!published.owner) {
@@ -54,6 +61,56 @@ const custom: OpenClawConfig = {
   plugins: { enabled: false },
   ...configFor("fixture", "https://custom.invalid/v1", { api: "openai-completions" }),
 };
+
+it.each(["auto", "openclaw"])(
+  "preflights the %s turn runtime without borrowing a signed-in alternative",
+  async (runtime) => {
+    const cfg: OpenClawConfig = {
+      plugins: { enabled: true },
+      agents: { defaults: { models: { "fixture/model": { agentRuntime: { id: runtime } } } } },
+    };
+    const entry: ModelCatalogEntry = {
+      provider: "fixture",
+      id: "model",
+      name: "Model",
+      api: "openai-completions",
+    };
+    const registry = harnessRegistry("native-test", {
+      authBootstrap: "harness",
+      supports: ({ requestedRuntime }) => ({ supported: requestedRuntime === "native-test" }),
+      readModelCatalogReadiness: () => ({ accountType: "oauth" }),
+    });
+    const owner = createModelRuntimeChoiceOwnerFixture(cfg, undefined, {
+      pluginRegistry: registry,
+      modelCatalog: {
+        entries: [entry],
+        // The alternate harness is opt-in, not the native owner of this catalog row.
+        routeVariants: [entry],
+      },
+    });
+    bindPreparedModelRuntimeAuth(owner, { store: { version: 1, profiles: {} } });
+    published.owner = owner;
+    // The picker may offer a signed-in opt-in harness; the ordinary turn still uses the host.
+    expect(await preparePublishedModelRuntimeChoice({ ...request, cfg })).toMatchObject({
+      kind: "ready",
+      runtimeId: "native-test",
+    });
+    expect(
+      await preparePublishedModelRuntimeChoice({ ...request, cfg, useConfiguredRuntime: true }),
+    ).toMatchObject({ kind: "unavailable" });
+    bindPreparedModelRuntimeAuth(owner, {
+      store: {
+        version: 1,
+        profiles: {
+          "fixture:account": { type: "api_key", provider: "fixture", key: "synthetic-key" },
+        },
+      },
+    });
+    expect(
+      await preparePublishedModelRuntimeChoice({ ...request, cfg, useConfiguredRuntime: true }),
+    ).toMatchObject({ kind: "ready", runtimeId: "openclaw" });
+  },
+);
 
 it.each([
   ["published", "before request"],
@@ -162,7 +219,7 @@ it.each(["worker", "gateway", "optional", "account"] as const)(
     });
     expect(selection.status).toBe(inference === "worker" ? "ready" : "rejected");
     if (selection.status === "ready") {
-      expect(selection.runtime).toEqual({ kind: "set", runtime: "openclaw" });
+      expect(selection.runtime).toEqual({ kind: "set", runtime: "openclaw", source: "user" });
       expect(selection.validateRuntimeSelection?.()).toBeUndefined();
     } else {
       expect(selection.message).toContain('Runtime "openclaw" is not available');
@@ -335,6 +392,37 @@ it("keeps the configured Claude CLI runtime when switching models with saved set
     status: "ready",
     runtime: { kind: "set", runtime: "claude-cli" },
   });
+
+  // The same runtime ID can be selected independently after a provider switch.
+  // That does not give the new route the retired pin's provenance or consent.
+  const previous: SessionEntry = {
+    sessionId: "previous-provider",
+    updatedAt: 1,
+    agentRuntimeOverride: "claude-cli",
+    agentRuntimeOverrideSource: "user",
+    nativeRuntimeConsent: "claude-cli",
+  };
+  const switched = await prepareModelSelectionRuntime({
+    cfg,
+    agentId: "main",
+    provider: entry.provider,
+    previousProvider: "previous-connection",
+    model: entry.id,
+    sessionEntry: previous,
+    catalog: [entry],
+    hydrateThinkingCatalog: false,
+  });
+  expect(switched.status).toBe("ready");
+  if (switched.status !== "ready") {
+    throw new Error("Expected the new provider's configured runtime");
+  }
+  const legacy = { ...previous, agentRuntimeOverrideSource: undefined };
+  for (const stored of [previous, legacy]) {
+    expect(applyModelRuntimeDirective(stored, switched.runtime).updated).toBe(true);
+    expect(stored.agentRuntimeOverride).toBe("claude-cli");
+    expect(stored.agentRuntimeOverrideSource).toBeUndefined();
+    expect(stored.nativeRuntimeConsent).toBeUndefined();
+  }
 });
 
 it("points a signed-out Claude CLI route at claude auth login", async () => {
@@ -906,14 +994,16 @@ it("does not let a stored native runtime that cannot serve the selected model bl
 });
 
 it.each(["implicit", "configured"] as const)(
-  "admits a %s native-only model for spawn like the turn path",
+  "admits a %s native-only model for spawn with its catalog capabilities",
   async (routing) => {
     // Only the native runtime lists this model; no API row can materialize it.
     const entry: ModelCatalogEntry = {
       provider: "fixture",
       id: "native-only",
       name: "Native only",
-      reasoning: true,
+      reasoning: false,
+      input: ["text"],
+      contextWindow: 65_536,
       nativeRuntime: "native-test",
     };
     const cfg: OpenClawConfig =
@@ -955,12 +1045,19 @@ it.each(["implicit", "configured"] as const)(
     ).toMatchObject({
       kind: "resolved",
       ref: { provider: "fixture", model: "native-only" },
-      model: { provider: "fixture", id: "native-only" },
+      model: {
+        provider: "fixture",
+        id: "native-only",
+        reasoning: false,
+        input: ["text"],
+        contextWindow: 65_536,
+        maxTokens: 32_768,
+      },
     });
   },
 );
 
-it("rejects a stale native observation without renewing it", async () => {
+it("renews an implicit native observation only when catalog preparation is allowed", async () => {
   // This choice also runs inside config write locks; native discovery there needs its own decision.
   const entry: ModelCatalogEntry = {
     provider: "fixture",
@@ -970,6 +1067,7 @@ it("rejects a stale native observation without renewing it", async () => {
     nativeRuntime: "native-test",
   };
   const registry = createEmptyPluginRegistry();
+  let ready = false;
   registry.agentHarnesses.push({
     pluginId: "native-test",
     source: "fixture",
@@ -979,11 +1077,15 @@ it("rejects a stale native observation without renewing it", async () => {
       authBootstrap: "harness",
       supports: () => ({ supported: true }),
       // Another agent's turn retired the client that produced this observation.
-      readModelCatalogReadiness: () => undefined,
+      readModelCatalogReadiness: () => (ready ? { accountType: "oauth" } : undefined),
+      loadModelCatalog: async () => [entry],
       runAttempt: vi.fn(),
     },
   });
-  const reload = vi.fn(async () => ({ entries: [entry], routeVariants: [entry] }));
+  const reload = vi.fn(async () => {
+    ready = true;
+    return { entries: [entry], routeVariants: [entry] };
+  });
   const owner = {
     ...createModelRuntimeChoiceOwnerFixture({}, () => true, {
       pluginRegistry: registry,
@@ -1000,4 +1102,17 @@ it("rejects a stale native observation without renewing it", async () => {
     message: expect.stringContaining("Refresh the model catalog and choose again"),
   });
   expect(reload).not.toHaveBeenCalled();
+  expect(
+    await preparePublishedModelRuntimeChoice({
+      ...request,
+      cfg: {},
+      useConfiguredRuntime: true,
+      prepareNativeCatalog: (operation) => operation(),
+    }),
+  ).toMatchObject({ kind: "ready", runtimeId: "native-test" });
+  expect(reload).toHaveBeenCalledWith({
+    provider: "fixture",
+    modelId: "model",
+    runtime: "native-test",
+  });
 });

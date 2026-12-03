@@ -7,6 +7,7 @@ import { deriveSessionMetaPatch } from "../config/sessions/metadata.js";
 import { patchSessionEntryCore, replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { resolveChatSendCallerContext } from "../gateway/server-methods/gateway-client-identity.js";
 import { createSessionMutationTestClient } from "../gateway/server-methods/sessions-mutations.owner.test-support.js";
+import { ensureOutboundSessionEntry } from "../infra/outbound/outbound-session.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { inspectOpenDictionaryToolSchemas } from "../plugins/tool-schema-diagnostics.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
@@ -110,7 +111,7 @@ async function webchatSession(clientKind: "browser" | "cli" | "acp" = "browser")
       sourceTool: "subagent_announce",
     },
   };
-  return { sessionKey, operator, wake, update, callerContext };
+  return { sessionKey, sessionConfig, operator, wake, update, callerContext };
 }
 
 it.each(["browser", "cli", "acp"] as const)(
@@ -137,7 +138,6 @@ it.each(["browser", "cli", "acp"] as const)(
       profileId: "prefix-operator",
       scopes: ["operator.write"],
       signal: new AbortController().signal,
-      assertCurrent: () => {},
     });
     const expected = await withGatewayToolCallerIdentity(
       { agentId: "main", sessionKey, operatorAuthority },
@@ -197,6 +197,48 @@ it("retains WebChat prompt reactions independently of an external delivery route
   expect(render(operator)).toBe(normal);
 });
 
+it("keeps the message definition when a channel turn or outbound send follows WebChat", async () => {
+  const { sessionKey, sessionConfig, operator, update, callerContext } = await webchatSession();
+  const external = {
+    Provider: "telegram",
+    Surface: "telegram",
+    OriginatingChannel: "telegram",
+    To: "telegram:owner",
+    ChatType: "direct",
+  } as const;
+  await update(external);
+  await update({ ...callerContext, OriginatingChannel: "telegram" });
+  const channelTurn: ToolOptions = {
+    ...operator,
+    messageProvider: "telegram",
+    messageChannel: "telegram",
+    messageTo: "telegram:owner",
+    clientCaps: undefined,
+  };
+  const render = (options: ToolOptions) =>
+    surface(createOpenClawCodingTools(options).filter((tool) => tool.name === "message"));
+  const expected = render(operator);
+  expect(expected).toHaveLength(1);
+  // Telegram delivers the next prompt on the same session.
+  await update(external);
+  expect(render(channelTurn)).toEqual(expected);
+  // The agent's own Telegram send records the route through outbound bookkeeping.
+  await ensureOutboundSessionEntry({
+    cfg: sessionConfig,
+    channel: "telegram",
+    route: {
+      sessionKey,
+      baseSessionKey: sessionKey,
+      peer: { kind: "direct", id: "owner" },
+      chatType: "direct",
+      from: "telegram:owner",
+      to: "telegram:owner",
+    },
+  });
+  expect(render(channelTurn)).toEqual(expected);
+  expect(render(operator)).toEqual(expected);
+});
+
 it.each([true, false])(
   "keeps GitHub definitions and the catalog across operator and wake turns (publication=%s)",
   async (githubPublicationAvailable) => {
@@ -221,7 +263,6 @@ it.each([true, false])(
     const operatorAuthority = createTestOperatorAuthority({
       profileId: "prefix-operator",
       scopes: ["operator.write"],
-      assertCurrent: () => {},
     });
     const expected = await withGatewayToolCallerIdentity(
       { agentId: "main", sessionKey: session.sessionKey!, operatorAuthority },
@@ -248,7 +289,9 @@ it("refuses a wake-turn screen call without a requesting UI through the executio
     expect(result.details).toMatchObject({ gated: true });
     expect(JSON.stringify(result.content)).toContain("open Control UI");
     expect(JSON.stringify(result.content)).toContain(
-      senderIsOwner ? "requires a connected requesting client" : "needs the owner's authority",
+      senderIsOwner
+        ? "requires a connected requesting client"
+        : "needs the Gateway owner's authority",
     );
   }
 });

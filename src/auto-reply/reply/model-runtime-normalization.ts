@@ -23,10 +23,7 @@ import {
   isManifestPluginAvailableForControlPlane,
   loadManifestMetadataSnapshot,
 } from "../../plugins/manifest-contract-eligibility.js";
-import {
-  applyModelRuntimeDirective,
-  resolveModelRuntimeDirective,
-} from "./directive-handling.model-runtime.js";
+import { resolveModelRuntimeDirective } from "./directive-handling.model-runtime.js";
 
 export function normalizeRuntimeChoiceId(runtime: string | undefined): string {
   const normalized = normalizeLowercaseStringOrEmpty(runtime);
@@ -90,6 +87,7 @@ export async function prepareModelSelectionRuntime(params: {
   agentId: string;
   workspaceDir?: string;
   provider: string;
+  previousProvider?: string;
   model: string;
   catalog: readonly ModelCatalogEntry[];
   rawRuntime?: string;
@@ -116,7 +114,12 @@ export async function prepareModelSelectionRuntime(params: {
     }
   | { status: "rejected"; reason: "invalid-runtime" | "unknown-provider"; message: string }
 > {
-  const sessionEntry = params.profileOverride
+  const runtimeSelection = resolveModelRuntimeDirective(params);
+  if (runtimeSelection.kind === "invalid") {
+    return { status: "rejected", reason: "invalid-runtime", message: runtimeSelection.errorText };
+  }
+  let runtime = runtimeSelection;
+  const accountEntry = params.profileOverride
     ? {
         ...params.sessionEntry,
         providerOverride: params.provider,
@@ -125,10 +128,8 @@ export async function prepareModelSelectionRuntime(params: {
         authProfileOverrideSource: "user" as const,
       }
     : params.sessionEntry;
-  let runtime = resolveModelRuntimeDirective(params);
-  if (runtime.kind === "invalid") {
-    return { status: "rejected", reason: "invalid-runtime", message: runtime.errorText };
-  }
+  const sessionEntry =
+    runtime.kind === "clear" ? { ...accountEntry, agentRuntimeOverride: undefined } : accountEntry;
   const selected = findSelectedCatalogEntry(params);
   if (!isKnownModelSelectionProvider(params)) {
     return {
@@ -250,17 +251,23 @@ export async function prepareModelSelectionRuntime(params: {
     }
     validateRuntimeSelection = choice.validate;
     harness = choice.harness;
-    runtime = { kind: "set", runtime: choice.runtimeId };
+    runtime = {
+      kind: "set",
+      runtime: choice.runtimeId,
+      // The new provider may infer the same runtime after clearing the old pin.
+      ...(runtimeSelection.kind === "clear" ? { replace: true } : {}),
+      ...(runtimeSelection.kind === "set" && runtimeSelection.source
+        ? { source: runtimeSelection.source }
+        : {}),
+    };
   }
-  const runtimeEntry = { ...sessionEntry };
-  applyModelRuntimeDirective(runtimeEntry, runtime);
   const agentRuntime =
     runtime.kind === "set"
       ? runtime.runtime
       : resolveEffectiveAgentRuntime({
           cfg: params.cfg,
           ...runtimeFacts,
-          sessionEntry: runtimeEntry,
+          sessionEntry,
         });
   let hydratedSelection: ModelCatalogEntry | undefined;
   const needsThinkingObservation =

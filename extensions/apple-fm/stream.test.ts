@@ -79,6 +79,39 @@ it("preserves valid structured response bytes without injecting annotation defau
   expect(native.run.mock.calls[0]?.[0]).toMatchObject({ responseFormat, maxTokens: 128 });
 });
 
+it("projects hooked schemas and validates the response against the original format", async () => {
+  const nativeSchema = {
+    type: "object",
+    properties: { examples: { type: "string", pattern: "^ok$" } },
+    required: ["examples"],
+  };
+  const annotated = {
+    ...nativeSchema,
+    $id: "https://example.test/result",
+    examples: [{ examples: "ok" }],
+    properties: {
+      examples: { ...nativeSchema.properties.examples, readOnly: true, format: "uri" },
+    },
+  };
+  respond({ text: '{"examples":"ok"}' });
+  const stream = await run(model, context, {
+    responseFormat: annotated,
+    onPayload: () => ({
+      responseFormat: annotated,
+      tools: [{ name: "lookup", parameters: annotated }],
+    }),
+  });
+
+  expect(await stream.result()).toMatchObject({
+    stopReason: "error",
+    errorMessage: expect.stringContaining("invalid structured response at examples"),
+  });
+  expect(native.run.mock.lastCall?.[0]).toEqual({
+    responseFormat: nativeSchema,
+    tools: [{ name: "lookup", parameters: nativeSchema }],
+  });
+});
+
 it.each(["native inference", "payload preparation"])(
   "does not publish a tool call after cancellation during %s",
   async (phase) => {

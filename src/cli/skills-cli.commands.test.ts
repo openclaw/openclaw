@@ -1,3 +1,6 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { Chalk } from "chalk";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -5,12 +8,17 @@ import { GatewayClientRequestError } from "../../packages/gateway-client/src/req
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import {
   resolveConfiguredAgentId,
+  resolveDefaultAgentId,
   type AgentSelectionContext,
 } from "../agents/agent-scope-config.js";
 import { GatewayTransportError } from "../gateway/transport-error.js";
 import { ExitError } from "../runtime.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import type { SkillStatusEntry, SkillStatusReport } from "../skills/discovery/status.js";
+import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-schema-versions.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { withTestDir } from "../test-helpers/temp-dir.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { registerSkillsCli } from "./skills-cli.js";
 import { createCliTtyMock } from "./test-runtime-capture.js";
 
@@ -27,7 +35,9 @@ const mocks = await vi.hoisted(async () => {
     report,
     gateway: vi.fn(),
     config: vi.fn((_options?: unknown) => ({})),
-    bestEffortConfig: vi.fn((_options?: unknown) => ({})),
+    bestEffortConfig: vi.fn(
+      (_options?: Parameters<typeof import("../config/config.js").readBestEffortConfig>[0]) => ({}),
+    ),
     defaultAgent: vi.fn((_config: unknown, _context?: AgentSelectionContext) => "main"),
     inferredAgent: vi.fn((_config: unknown, _cwd: string): string | undefined => undefined),
     explicitAgent: vi.fn((_config: unknown, agent: string) => agent),
@@ -71,7 +81,8 @@ vi.mock("../config/config.js", async () => {
   };
 });
 // mock-isolation: Skill CLI fixtures own agent and workspace selection without host configuration.
-vi.mock("../agents/agent-scope.js", () => ({
+vi.mock("../agents/agent-scope.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/agent-scope.js")>()),
   listAgentIds: () => ["main"],
   resolveAgentIdByWorkspacePath: mocks.inferredAgent,
   resolveConfiguredAgentId: mocks.explicitAgent,
@@ -94,10 +105,9 @@ vi.mock("../infra/clawhub-skills.js", () => ({
   fetchClawHubSkillCard: mocks.card,
 }));
 // mock-isolation: Exercise command routing without filesystem or network skill installation.
-vi.mock("../skills/lifecycle/source-install.js", () => ({
+vi.mock("../skills/lifecycle/source-install.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../skills/lifecycle/source-install.js")>()),
   installSkillFromSource: mocks.sourceInstall,
-  isSkillSourceInstallSpec: (raw: string) =>
-    ["git:", "./", "../", "~/", "/"].some((prefix) => raw.startsWith(prefix)),
 }));
 vi.mock("../skills/discovery/status.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../skills/discovery/status.js")>()),
@@ -159,7 +169,84 @@ function installedCalendar(targetDir = "/tmp/workspace/skills/calendar") {
   return { ok: true, slug: "calendar", version: "1.2.3", targetDir };
 }
 
+const systemAgentConfig = {
+  agents: {
+    ownership: "explicit",
+    entries: { writer: {}, reader: {} },
+    defaults: { systemAgent: { agentId: "reader" } },
+  },
+} as const;
+
 describe("skills cli commands", () => {
+  it("lints the selected agent’s skills across non-Git source directories", async () => {
+    await withTestDir({ prefix: "skills-lint-" }, async (workspace) => {
+      const extra = path.join(workspace, "installed");
+      const skillDir = path.join(extra, "sample");
+      const peer = path.join(extra, "peer");
+      const installed = path.join(workspace, "skills", "sample");
+      const file = path.join(installed, "SKILL.md");
+      mocks.workspace.mockReturnValue(workspace);
+      const otherCheckout = path.join(workspace, "other-checkout");
+      mocks.bestEffortConfig.mockReturnValue({
+        agents: { entries: { reader: { skills: ["sample", "peer", "foreign"] } } },
+        plugins: { enabled: false },
+        skills: { load: { extraDirs: [extra], allowSymlinkTargets: [skillDir] } },
+      });
+      mocks.explicitAgent.mockReturnValue("reader");
+      const bundled = path.join(otherCheckout, "skills");
+      vi.stubEnv("OPENCLAW_BUNDLED_SKILLS_DIR", bundled);
+      await fs.mkdir(path.join(bundled, "foreign"), { recursive: true });
+      await fs.writeFile(path.join(otherCheckout, "package.json"), '{"name":"openclaw"}');
+      await fs.mkdir(path.join(otherCheckout, "src"));
+      await fs.writeFile(path.join(otherCheckout, "src", "foreign.ts"), "");
+      await fs.writeFile(
+        path.join(bundled, "foreign", "SKILL.md"),
+        "---\nname: foreign\ndescription: Foreign.\n---\nRead `src/foreign.ts`.",
+      );
+      await fs.mkdir(skillDir, { recursive: true });
+      await fs.mkdir(path.dirname(installed), { recursive: true });
+      await fs.symlink(skillDir, installed, "junction");
+      await fs.writeFile(path.join(path.dirname(installed), "installed.md"), "");
+      await fs.writeFile(path.join(skillDir, "guide#v2.md"), "");
+      await fs.mkdir(path.join(skillDir, "directory.md"));
+      await fs.mkdir(path.join(peer, "scripts"), { recursive: true });
+      await fs.mkdir(path.join(workspace, "src"));
+      await fs.writeFile(path.join(workspace, "src", "present.ts"), "");
+      await fs.writeFile(path.join(peer, "scripts", "tool.rb"), "");
+      await fs.writeFile(path.join(peer, "SKILL.md"), "---\nname: peer\ndescription: Peer.\n---\n");
+      await fs.writeFile(
+        file,
+        [
+          "---",
+          "name: sample",
+          "description: Sample.",
+          "---",
+          "Read [peer](../peer/SKILL.md), `src/present.ts`, and `peer`’s `scripts/tool.rb`.",
+          "Use **that directory's** `scripts/external.py`. Inspect&#10;src/missing.ts.",
+          "Read ./settings.json, `./helpers/check.sh`, and `src/foreign.ts`.",
+          "[missing](../gone/SKILL.md)",
+          "Generate the file at `./diagram.html` using `./scripts/render.py`.",
+          "Config default: `./config/example.json`.",
+          "Read [installed](../installed.md) and `{baseDir}/guide#v2.md`. Read `./guide#v2.md` in peer.",
+          "Read [directory](directory.md). Read `referencez/gone.md`.",
+        ].join("\r\n"),
+      );
+      await expectFailure(["lint", "--agent", "reader", "--json"]);
+      expect(JSON.parse(stdout.join(""))).toEqual({
+        skills: 3,
+        findings: [
+          { skill: "sample", file, line: 6, target: "src/missing.ts" },
+          { skill: "sample", file, line: 7, target: "./settings.json" },
+          { skill: "sample", file, line: 7, target: "./helpers/check.sh" },
+          { skill: "sample", file, line: 7, target: "src/foreign.ts" },
+          { skill: "sample", file, line: 8, target: "../gone/SKILL.md" },
+          { skill: "sample", file, line: 9, target: "./scripts/render.py" },
+          { skill: "sample", file, line: 12, target: "directory.md" },
+        ],
+      });
+    });
+  });
+
   it.each(["check --json", "info calendar"])("keeps interrupted %s quiet", async (args) => {
     const work = new AsyncWorkScope();
     mocks.gateway.mockImplementation(async (options) => {
@@ -253,24 +340,28 @@ describe("skills cli commands", () => {
     await expectFailure(`install ${args}`, error);
     expectUnused(mocks.install, mocks.sourceInstall);
   });
-  it("installs a source under --as with noninteractive policy acknowledgement", async () => {
+  it.each([
+    ["git:owner/tools", "git"],
+    [".", "path"],
+    ["..", "path"],
+  ])("installs %s under --as with noninteractive policy acknowledgement", async (spec, source) => {
     setTty(false);
     mocks.sourceInstall.mockResolvedValue({
       slug: "tools",
-      source: "git",
+      source,
       targetDir: "/tmp/workspace/skills/tools",
     });
-    await run("install git:owner/tools --as tools --acknowledge-install-policy-warning");
+    await run(`install ${spec} --as tools --acknowledge-install-policy-warning`);
     expectOptions(mocks.sourceInstall, {
       workspaceDir: "/tmp/workspace",
-      spec: "git:owner/tools",
+      spec,
       slug: "tools",
       force: false,
       onInstallPolicyWarning: expect.any(Function),
     });
     expect(mocks.install).not.toHaveBeenCalled();
     expect(runtime.log).toHaveBeenCalledWith(
-      "Installed tools from git -> /tmp/workspace/skills/tools",
+      `Installed tools from ${source} -> /tmp/workspace/skills/tools`,
     );
     expect(runtime.log).toHaveBeenCalledWith(
       expect.stringContaining("Skill files changed, but local Gateway refresh failed:"),
@@ -305,6 +396,18 @@ describe("skills cli commands", () => {
     });
     expect(runtime.log).toHaveBeenCalledWith("Updated calendar: 1.2.2 -> 1.2.3");
     expect(errors).toEqual([]);
+  });
+  it("refreshes the Gateway after reinstalling the same skill version", async () => {
+    mocks.update.mockResolvedValue([
+      { ...installedCalendar(), previousVersion: "1.2.3", changed: false },
+    ]);
+    mocks.gateway.mockResolvedValue(mocks.report);
+    await run("update @owner/calendar --force");
+    expectOptions(mocks.gateway, {
+      method: "skills.status",
+      params: { agentId: "main", refresh: true },
+    });
+    expect(runtime.log).toHaveBeenCalledWith("Reinstalled calendar@1.2.3");
   });
   it("does not bootstrap configured skills during update all", async () => {
     mocks.config.mockReturnValueOnce({ agents: { defaults: { skills: ["apple-notes"] } } });
@@ -443,6 +546,27 @@ describe("skills cli commands", () => {
     expect(stdout[1]).toBe(JSON.stringify(report.skills[0], null, 2));
   });
 
+  it.each(["--json", "list", "info calendar", "check"])(
+    "requests the system agent's inventory from a neutral cwd (%s)",
+    async (argv) => {
+      mocks.bestEffortConfig.mockReturnValue(systemAgentConfig);
+      mocks.gateway.mockResolvedValue(mocks.report);
+      await run(argv);
+      expectOptions(mocks.gateway, { method: "skills.status", params: { agentId: "reader" } });
+    },
+  );
+  it.each(["install calendar", "update calendar", "verify calendar"])(
+    "still requires a workspace owner for %s from a neutral cwd",
+    async (argv) => {
+      mocks.config.mockReturnValue(systemAgentConfig);
+      mocks.defaultAgent.mockImplementation((_config, context) =>
+        resolveDefaultAgentId(systemAgentConfig, context),
+      );
+      await expectFailure(argv);
+      expect([...errors, ...stdout].join("\n")).toContain("Pass --agent <id>.");
+      expectUnused(mocks.install, mocks.update, mocks.target, mocks.verify);
+    },
+  );
   it("uses Gateway skills.status for a canonical --agent instead of local status", async () => {
     mocks.explicitAgent.mockImplementation((_config, agent) =>
       resolveConfiguredAgentId({ agents: { entries: { main: {}, writer: {} } } }, agent),
@@ -459,6 +583,54 @@ describe("skills cli commands", () => {
       workspaceDir: "/gateway/workspace-writer",
       eligible: ["calendar"],
       missingRequirements: [],
+    });
+  });
+  it.each([
+    ["list --agent research --json", { agentId: "research" }],
+    ["list --json", {}],
+  ] as const)("lets the remote Gateway select its inventory: %s", async (argv, params) => {
+    const config = { gateway: { mode: "remote" }, agents: { entries: { client: {} } } } as const;
+    mocks.bestEffortConfig.mockReturnValue(config);
+    mocks.explicitAgent.mockImplementation((_config, id) => resolveConfiguredAgentId(config, id));
+    mocks.gateway.mockResolvedValue({ ...mocks.report, workspaceDir: "/gateway/research" });
+
+    await run(argv);
+
+    expectOptions(mocks.gateway, { method: "skills.status", params });
+    expect(JSON.parse(stdout.at(-1) ?? "{}").workspaceDir).toBe("/gateway/research");
+  });
+  it("lists Gateway skills without reading newer local plugin metadata", async () => {
+    await withOpenClawTestState({ label: "skills-gateway-newer-schema" }, async (state) => {
+      await state.writeConfig({
+        gateway: { mode: "local", auth: { mode: "token", token: "test-token" } },
+        agents: { ownership: "explicit", entries: { main: { workspace: state.workspaceDir } } },
+        models: {
+          providers: {
+            example: { baseUrl: "https://example.invalid/v1", models: [] },
+          },
+        },
+      });
+      const databasePath = resolveOpenClawStateSqlitePath(state.env);
+      await fs.mkdir(path.dirname(databasePath), { recursive: true });
+      {
+        using database = new DatabaseSync(databasePath);
+        database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+      }
+      const before = await fs.readFile(databasePath);
+      const { readBestEffortConfig } =
+        await vi.importActual<typeof import("../config/config.js")>("../config/config.js");
+      mocks.bestEffortConfig.mockImplementation(readBestEffortConfig);
+      mocks.gateway.mockResolvedValue({ ...mocks.report, workspaceDir: "/gateway/inventory" });
+
+      await run("list --json");
+
+      expect(JSON.parse(stdout.at(-1) ?? "{}")).toMatchObject({
+        workspaceDir: "/gateway/inventory",
+        skills: [{ name: "calendar" }],
+      });
+      expectOptions(mocks.gateway, { method: "skills.status", params: { agentId: "main" } });
+      expect(mocks.status).not.toHaveBeenCalled();
+      expect(await fs.readFile(databasePath)).toEqual(before);
     });
   });
   it.each([

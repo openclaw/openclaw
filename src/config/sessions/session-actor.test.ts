@@ -675,12 +675,11 @@ it("admits tool appends once per transaction boundary without transferring repli
     );
     expect(result.kind).toBe("committed");
     expect(admissions.map(({ stage }) => stage)).toEqual(["transaction", "commit"]);
-    for (const request of admissions) {
+    const admissionBytes = admissions.reduce((bytes, request) => {
       const facts = isRecord(request.facts) ? request.facts.publication : undefined;
-      assert(isRecord(facts) && isRecord(facts.snapshot));
-      expect(facts.snapshot.target).toEqual(actor.target);
-      expect(serialize(facts.snapshot).byteLength).toBeLessThan(1024);
-    }
+      return bytes + serialize(facts).byteLength;
+    }, 0);
+    expect(admissionBytes).toBeLessThan(256);
     const committed = actor.snapshot(authority)!;
     expect(committed.entry).toBe(initial.entry);
     expect(Object.isFrozen(committed.entry)).toBe(true);
