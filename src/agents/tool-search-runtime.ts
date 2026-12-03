@@ -44,6 +44,7 @@ import {
   runWithToolResultDelivery,
   type ToolResultBudget,
 } from "./tool-result-limits.js";
+import { findToolSearchCatalogEntry } from "./tool-search-catalog-lookup.js";
 import {
   compactToolSearchCatalogEntry,
   describeToolSearchCatalogEntry,
@@ -65,12 +66,7 @@ import type {
 } from "./tool-search-protocol.js";
 import { scoreLexical, tokenizeQuery } from "./tool-search-ranking.js";
 import { completedCatalogReadResults } from "./tool-search-read-receipts.js";
-import {
-  formatCatalogInputError,
-  formatCatalogOutputError,
-  formatUnknownToolIdError,
-  type ToolLookupErrorOptions,
-} from "./tool-search-recovery.js";
+import { formatCatalogInputError, formatCatalogOutputError } from "./tool-search-recovery.js";
 import { readToolSearchLimit } from "./tool-search-request.js";
 import { runScheduledToolSearchCall } from "./tool-search-scheduling.js";
 import { snapshotToolSearchTargetTranscriptResult } from "./tool-search-transcript.js";
@@ -84,36 +80,6 @@ import type {
 } from "./tool-search-types.js";
 import { ToolSourceReplyCell } from "./tool-source-reply-completion.js";
 import { textResult, ToolInputError } from "./tools/common.js";
-
-function findEntry(
-  catalog: ToolSearchCatalogSession,
-  id: string,
-  options?: CatalogVisibilityOptions & ToolLookupErrorOptions,
-  match: "id-or-name" | "exact-id" = "id-or-name",
-): ToolSearchCatalogEntry {
-  const needle = id.trim();
-  const entries = match === "exact-id" ? catalog.entries : visibleCatalogEntries(catalog, options);
-  const exactIdEntry = entries.find((candidate) => candidate.id === needle);
-  if (exactIdEntry) {
-    return exactIdEntry;
-  }
-  const namedEntries =
-    match === "exact-id" ? [] : entries.filter((candidate) => candidate.name === needle);
-  if (namedEntries.length > 1 || namedEntries[0]?.requiresExactId) {
-    throw new ToolInputError(`Ambiguous tool name: ${needle}; use an exact tool id.`);
-  }
-  const namedEntry = namedEntries[0];
-  if (!namedEntry) {
-    throw new ToolInputError(
-      formatUnknownToolIdError(
-        needle,
-        entries,
-        match === "exact-id" ? { ...options, exactIdOnly: true } : options,
-      ),
-    );
-  }
-  return namedEntry;
-}
 
 type CatalogSchemaName = "inputSchema" | "outputSchema";
 type CatalogSchemaValidation = ReturnType<
@@ -322,7 +288,10 @@ export class ToolSearchRuntime {
   ) => {
     const catalog = resolveCatalog(this.ctx);
     catalog.describeCount += 1;
-    const entry = findEntry(catalog, id, { ...options, codeModeSkills: this.ctx.codeModeSkills });
+    const entry = findToolSearchCatalogEntry(catalog, id, {
+      ...options,
+      codeModeSkills: this.ctx.codeModeSkills,
+    });
     if (entry.source !== "openclaw" && options?.parentToolCallId) {
       this.observeNetworkContent(options.parentToolCallId);
     }
@@ -389,7 +358,7 @@ export class ToolSearchRuntime {
     delivery: "dispatch" | "direct" | "value" = "dispatch",
     match: "id-or-name" | "exact-id" = "id-or-name",
   ) => {
-    const entry = findEntry(
+    const entry = findToolSearchCatalogEntry(
       resolveCatalog(this.ctx),
       id,
       { ...options, codeModeSkills: this.ctx.codeModeSkills },

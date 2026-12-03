@@ -5,6 +5,7 @@ import {
   MAX_TOOL_APPROVAL_REVIEWS,
   normalizeToolApprovalReview,
 } from "../../../../src/shared/tool-approval-reviews.js";
+import { readWidgetInputPreview } from "../../../../src/shared/widget-input-preview.js";
 import type { ChatGuardianNotice, ToolApprovalReview } from "../../lib/chat/chat-types.ts";
 import { readContentBlockText } from "../../lib/chat/message-extract.ts";
 import {
@@ -31,6 +32,7 @@ import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 import { bindTextBeforeRootTool, handlePreambleProgress } from "./tool-stream-preamble.ts";
 import {
   cancelToolStreamSync,
+  closeWidgetInput,
   refreshToolStreamMessage,
   syncToolStreamMessages,
 } from "./tool-stream-state.ts";
@@ -473,6 +475,29 @@ export function handleAgentEvent(
   }
 
   if (
+    payload.stream === "lifecycle" &&
+    (payload.data.phase === "end" || payload.data.phase === "error")
+  ) {
+    let changed = false;
+    for (const entry of host.toolStreamById.values()) {
+      if (entry.runId !== payload.runId) {
+        continue;
+      }
+      entry.widgetInputClosed = true;
+      if (!entry.widgetInputPreview) {
+        continue;
+      }
+      entry.widgetInputPreview = undefined;
+      refreshToolStreamMessage(entry);
+      changed = true;
+    }
+    if (changed) {
+      host.toolStreamStructureChanged = true;
+      flushToolStreamSync(host);
+    }
+  }
+
+  if (
     handleUsageEvent(host, payload) ||
     handleNoticeEvent(host, payload) ||
     handleStreamStatus(host, payload) ||
@@ -517,6 +542,19 @@ export function handleAgentEvent(
   }
   let entry = host.toolStreamById.get(toolStreamIdentity);
   const phase = data.phase;
+  const widgetInputPreview =
+    phase === "widget_preview" ? readWidgetInputPreview(data.preview) : undefined;
+  if (
+    phase === "widget_preview" &&
+    (source !== "live" ||
+      data.name !== "show_widget" ||
+      entry?.resultReceived ||
+      entry?.widgetInputClosed ||
+      (entry && entry.name !== "show_widget") ||
+      (data.preview !== null && !widgetInputPreview))
+  ) {
+    return true;
+  }
   const approvalReview = phase === "review" ? normalizeToolApprovalReview(data.review) : null;
   if (phase === "review" && !approvalReview) {
     return true;
@@ -587,7 +625,11 @@ export function handleAgentEvent(
           )
         : resultDetails;
   }
+  if (phase === "widget_preview") {
+    entry.widgetInputPreview = widgetInputPreview;
+  }
   if (isResult) {
+    closeWidgetInput(host, entry, data.isError === true);
     if (typeof data.isError === "boolean") {
       entry.isError = data.isError;
     }

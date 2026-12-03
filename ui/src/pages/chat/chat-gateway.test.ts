@@ -179,6 +179,52 @@ it("settles a saved transformed interrupted partial once with both error emitter
   expect(restored.chatMessages).toEqual([user, saved]);
 });
 
+it("replaces the live preamble when its own native widget call is persisted before the empty delta", () => {
+  vi.stubGlobal("window", globalThis);
+  onTestFinished(() => vi.unstubAllGlobals());
+  const runId = "widget-persist";
+  const state = createState({ chatRunId: runId });
+  const text = "Trail conditions";
+  handleAgentEvent(state, {
+    sessionKey: "main",
+    runId,
+    seq: 1,
+    ts: 1,
+    stream: "tool",
+    data: { phase: "start", name: "show_widget", toolCallId: "call-1" },
+  });
+  receive(state, "delta", { runId, seq: 1, message: replyText(text) });
+  const saved = {
+    role: "assistant",
+    stopReason: "toolUse",
+    content: [
+      { type: "text", text },
+      { type: "toolCall", id: "call-1", name: "show_widget", arguments: {} },
+    ],
+    __openclaw: { id: "entry", seq: 1, runId },
+  };
+  applySessionMessagePayload(state, { message: saved, messageId: "entry", messageSeq: 1 }, true, {
+    kind: "live",
+    activeRunId: runId,
+  });
+  expect(state.chatMessages).toEqual([saved]);
+  expect(state.chatStream).toBeNull();
+  handleAgentEvent(state, {
+    sessionKey: "main",
+    runId,
+    seq: 2,
+    ts: 2,
+    stream: "tool",
+    data: { phase: "result", name: "show_widget", toolCallId: "call-1", result: { content: [] } },
+  });
+  receive(state, "delta", { runId, seq: 3, message: replyText(text) });
+  applySessionMessagePayload(state, { message: saved, messageId: "entry", messageSeq: 1 }, true, {
+    kind: "live",
+    activeRunId: runId,
+  });
+  expect(state.chatStream).toBe(text);
+});
+
 it("keeps a later final distinct after an unpositioned steer", () => {
   const runId = "run-1";
   const state = createState({

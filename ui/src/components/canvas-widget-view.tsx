@@ -1,21 +1,23 @@
-import { Show, createEffect, createMemo, onCleanup } from "solid-js";
+import { createEffect, createMemo, onCleanup } from "solid-js";
 import { registerBoardEnglish } from "../i18n/locales/en-board.ts";
-import { formatUiError } from "../lib/format-error.ts";
 import { projectGateway } from "../lib/reactive/application.ts";
 import { projectCallbackOwner } from "../lib/reactive/callback-owner.ts";
 import { useApplication } from "../lib/reactive/context.ts";
-import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
+import { registerEnglishCatalog } from "../lib/reactive/i18n.ts";
+import { observeResize } from "../lib/reactive/observers.ts";
+import { createDocumentVisibility } from "../lib/reactive/platform.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
+import { CanvasWidgetFrame, resolveCanvasWidgetFrameSource } from "./canvas-widget-frame.tsx";
 import type { WidgetInspectionListener } from "./canvas-widget-inspection.ts";
 import { createCanvasWidget } from "./canvas-widget-view-owner.ts";
 import type { CanvasWidgetViewProps } from "./canvas-widget-view.types.ts";
-import { resolveSandboxHostUrl } from "./sandbox-host.ts";
 
 registerEnglishCatalog(registerBoardEnglish);
 
 type CanvasWidgetViewContent = {
   readonly documentHtml: string | undefined;
   readonly previewFrame: HTMLIFrameElement | undefined;
+  readonly previewFrameSize: { width: number; height: number } | undefined;
   startInspection: (listener: WidgetInspectionListener) => (() => void) | undefined;
 };
 export type OpenClawCanvasWidgetView = SolidBridgeElement<
@@ -30,6 +32,7 @@ export const CanvasWidgetView = defineSolidBridge<CanvasWidgetViewProps, CanvasW
     host.style.minHeight = "";
     const context = useApplication();
     const gateway = projectGateway(context.gateway);
+    const documentVisible = createDocumentVisibility();
     const { owner: widget, view: projection } = projectCallbackOwner(
       (notify) => {
         const owner = createCanvasWidget(host, host, context, notify);
@@ -38,6 +41,31 @@ export const CanvasWidgetView = defineSolidBridge<CanvasWidgetViewProps, CanvasW
       },
       (owner) => owner.state,
     );
+    let frameSize: { width: number; height: number } | undefined;
+    Object.defineProperty(host, "previewFrameSize", {
+      configurable: true,
+      get: () => (host.previewFrame ? frameSize : undefined),
+    });
+    let releaseFrameSize: (() => void) | undefined;
+    onCleanup(() => releaseFrameSize?.());
+    const setFrame = (frame: HTMLIFrameElement) => {
+      widget.setFrame(frame);
+      releaseFrameSize?.();
+      frameSize = undefined;
+      releaseFrameSize =
+        frame && typeof ResizeObserver === "function"
+          ? observeResize(
+              [frame],
+              ([entry]) => {
+                const size = entry?.borderBoxSize[0];
+                if (size && size.inlineSize > 0 && size.blockSize > 0) {
+                  frameSize = { width: size.inlineSize, height: size.blockSize };
+                }
+              },
+              { box: "border-box" },
+            )
+          : undefined;
+    };
     const scriptProperty = Object.getOwnPropertyDescriptor(host, "allowScripts")!;
     // Even a false→true change within one commit must revoke the old private port.
     Object.defineProperty(host, "allowScripts", {
@@ -58,6 +86,7 @@ export const CanvasWidgetView = defineSolidBridge<CanvasWidgetViewProps, CanvasW
         props.sessionKey,
         props.connectionGeneration,
         props.allowScripts,
+        props.inputPreview,
         props.presentationActive,
         gateway.read(),
       ],
@@ -65,10 +94,6 @@ export const CanvasWidgetView = defineSolidBridge<CanvasWidgetViewProps, CanvasW
         widget.reconcile();
         widget.notify();
       },
-    );
-    createEffect(
-      () => [projection.revision(), props.presentationActive],
-      () => widget.syncSandbox(),
     );
     onCleanup(() => {
       Object.defineProperty(host, "allowScripts", scriptProperty);
@@ -78,117 +103,52 @@ export const CanvasWidgetView = defineSolidBridge<CanvasWidgetViewProps, CanvasW
       widget.reconcile();
       widget.notify();
     };
-    const source = createMemo(() => {
-      const view = read().view;
-      if (!view || !context || (props.allowScripts && !read().scriptFrameAdmitted)) {
-        return undefined;
-      }
-      try {
-        return {
-          src: props.allowScripts
-            ? resolveSandboxHostUrl(
-                view.sandboxUrl,
-                view.sandboxPort,
-                view.sandboxOrigin,
-                context.gateway.connection.gatewayUrl,
-                window.location.origin,
-              )
-            : undefined,
-        };
-      } catch (error) {
-        return { error: formatUiError(error) };
-      }
-    });
-    const height = () => read().contentHeight ?? props.preferredHeight ?? 420;
-    return (
-      <Show
-        when={!read().error}
-        fallback={
-          <div class="board-widget__error" role="alert">
-            {read().error}
-            <Show when={!read().accessDenied && !read().unavailable}>
-              <button class="btn btn--small" onClick={retry}>
-                {t("common.retry")}
-              </button>
-            </Show>
-          </div>
+    const source = createMemo(() =>
+      resolveCanvasWidgetFrameSource(
+        props.allowScripts && !read().scriptFrameAdmitted ? undefined : read().view,
+        read().inputShell,
+        props.allowScripts,
+        context.gateway.connection.gatewayUrl,
+      ),
+    );
+    createEffect(
+      () => [projection.revision(), props.presentationActive, documentVisible()] as const,
+      (inputs) => {
+        widget.syncSandbox(inputs[2]);
+        const state = read();
+        if (
+          state.pending ||
+          state.error ||
+          state.runtimeError ||
+          state.resourceError ||
+          source()?.error
+        ) {
+          host.onPresentationReady?.();
         }
-      >
-        <Show
-          when={Boolean(source())}
-          fallback={
-            <Show
-              when={read().pending || Boolean(read().view)}
-              fallback={
-                // Preserve the empty reserved box across the lazy element's upgrade.
-                <div
-                  role="status"
-                  aria-label={t("common.loading")}
-                  style={{ "min-height": `${height()}px` }}
-                />
-              }
-            >
-              <div
-                class="board-widget__notice"
-                role="status"
-                style={{ "min-height": `${height()}px` }}
-              >
-                {read().view
-                  ? t("common.loading")
-                  : t(
-                      read().awaitingResult
-                        ? "board.widget.waitingForResult"
-                        : "board.widget.waitingForConnection",
-                    )}
-              </div>
-            </Show>
+      },
+    );
+    const height = () =>
+      read().contentHeight ??
+      (source() ? props.inputFrameHeight : undefined) ??
+      props.preferredHeight ??
+      (props.inputPreview ? 0 : 420);
+    return (
+      <CanvasWidgetFrame
+        state={read()}
+        source={source()}
+        height={height()}
+        title={props.title}
+        allowScripts={props.allowScripts}
+        input={Boolean(props.inputPreview)}
+        onRetry={retry}
+        onFrame={setFrame}
+        onFrameError={widget.syncFrameError}
+        onLoad={() => {
+          if (!props.allowScripts && !props.inputPreview && read().view) {
+            host.onPresentationReady?.();
           }
-        >
-          <Show when={!source()?.error} fallback={<div role="alert">{source()?.error}</div>}>
-            <Show when={read().pending}>
-              <div class="board-widget__notice" role="status">
-                {t(
-                  read().awaitingResult
-                    ? "board.widget.waitingForResult"
-                    : "board.widget.waitingForConnection",
-                )}
-              </div>
-            </Show>
-            <Show when={read().resourceError}>
-              <div class="board-widget__notice" role="status">
-                {t("board.widget.resourceUnavailable")}
-                <button class="btn btn--small" onClick={retry}>
-                  {t("common.retry")}
-                </button>
-              </div>
-            </Show>
-            <Show when={read().runtimeError}>
-              <div class="board-widget__notice" role="status">
-                {t("board.widget.runtimeError", { message: read().runtimeError })}
-              </div>
-            </Show>
-            <Show when={String(read().sandboxGeneration)} keyed>
-              {(_generation) => (
-                <iframe
-                  class="chat-tool-card__preview-frame"
-                  allow="fullscreen"
-                  title={props.title}
-                  src={source()?.src}
-                  srcdoc={props.allowScripts ? undefined : read().view?.html}
-                  sandbox={props.allowScripts ? "allow-scripts allow-same-origin allow-forms" : ""}
-                  referrerpolicy="origin"
-                  style={{
-                    height: height() ? `${height()}px` : undefined,
-                    "min-height": height() ? `${height()}px` : undefined,
-                  }}
-                  ref={widget.setFrame}
-                  onError={() => widget.syncFrameError()}
-                />
-              )}
-            </Show>
-          </Show>
-        </Show>
-      </Show>
+        }}
+      />
     );
   },
   {
@@ -198,10 +158,13 @@ export const CanvasWidgetView = defineSolidBridge<CanvasWidgetViewProps, CanvasW
       messageTimestamp: { default: undefined, type: Number },
       title: { default: "" },
       preferredHeight: { default: undefined, type: Number },
+      inputFrameHeight: { default: undefined, attribute: false },
       onHeightChange: { default: undefined, attribute: false },
+      onPresentationReady: { default: undefined, attribute: false },
       connectionGeneration: { default: 0 },
       presentationActive: { default: true },
       allowScripts: { default: true },
+      inputPreview: { default: undefined, attribute: false },
     },
   },
 );

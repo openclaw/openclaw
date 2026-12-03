@@ -1618,18 +1618,22 @@
   margin-block-start: inherit;
 }
 
-.chat-text > :where(:not(:first-child)),
-.chat-text > .markdown-external-image:where(:not(:first-child)) {
-  margin-block-start: var(--chat-block-gap);
+/* Put the gap on the preceding block. A heading + * selector can invalidate
+   the entire document when an unrelated tooltip is removed during streaming. */
+.chat-text > :where(:not(:last-child)),
+.chat-text > .markdown-external-image:where(:not(:last-child)) {
+  margin-block-end: var(--chat-block-gap);
 }
 
-.chat-text > :where(h1, h2, h3, h4, h5, h6):where(:not(:first-child)) {
-  margin-block-start: calc(var(--chat-block-gap) * 1.5);
+.chat-text > :where(:has(+ :is(h1, h2, h3, h4, h5, h6))),
+.chat-text > .markdown-external-image:where(:has(+ :is(h1, h2, h3, h4, h5, h6))) {
+  margin-block-end: calc(var(--chat-block-gap) * 1.5);
 }
 
-/* A heading sits close to what it introduces, including a sub-heading. */
-.chat-text > :where(h1, h2, h3, h4, h5, h6) + * {
-  margin-block-start: calc(var(--chat-block-gap) * 0.4);
+/* A heading introduces even another heading; image cards keep a full gap. */
+.chat-text
+  > :where(h1, h2, h3, h4, h5, h6):where(:not(:last-child, :has(+ .markdown-external-image))) {
+  margin-block-end: calc(var(--chat-block-gap) * 0.4);
 }
 
 .chat-text :where(h1, h2, h3, h4, h5, h6) {
