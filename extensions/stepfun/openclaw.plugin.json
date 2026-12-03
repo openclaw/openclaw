@@ -59,7 +59,9 @@
             "input": ["text", "image"],
             "thinkingLevelMap": {
               "off": "low",
-              "minimal": "low"
+              "minimal": "low",
+              "xhigh": "xhigh",
+              "max": "max"
             },
             "contextWindow": 1048576,
             "maxTokens": 65536,
@@ -198,7 +200,9 @@
             "input": ["text", "image"],
             "thinkingLevelMap": {
               "off": "low",
-              "minimal": "low"
+              "minimal": "low",
+              "xhigh": "xhigh",
+              "max": "max"
             },
             "contextWindow": 1048576,
             "maxTokens": 65536,

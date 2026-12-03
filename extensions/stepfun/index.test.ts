@@ -80,7 +80,7 @@ it("ships Step 5 as the default and keeps Step 3.7 Flash facts", async () => {
       cost,
       reasoning: true,
       input: ["text", "image"],
-      thinkingLevelMap: { off: "low", minimal: "low" },
+      thinkingLevelMap: { off: "low", minimal: "low", xhigh: "xhigh", max: "max" },
       contextWindow: 1048576,
       maxTokens: 65536,
       compat: {
@@ -90,6 +90,23 @@ it("ships Step 5 as the default and keeps Step 3.7 Flash facts", async () => {
       },
     });
   }
+  // Step 5 is the only StepFun model that accepts xhigh/max, and it has no
+  // non-reasoning mode, so `/think off` must still send a valid effort.
+  const step5 = standard.models?.find((entry) => entry.id === "step-5");
+  assert(step5, "Missing Step 5 transport model");
+  const step5Transport = {
+    ...step5,
+    provider: "stepfun",
+    api: "openai-completions",
+    baseUrl: standard.baseUrl,
+  } as Model<"openai-completions">;
+  const step5Payload = (reasoning: string) =>
+    buildOpenAICompletionsParams(step5Transport, { systemPrompt: "system", messages: [] }, {
+      reasoning,
+    } as never);
+  expect(step5Payload("off").reasoning_effort).toBe("low");
+  expect(step5Payload("xhigh").reasoning_effort).toBe("xhigh");
+  expect(step5Payload("max").reasoning_effort).toBe("max");
   for (const [provider, cost] of [
     [standard, { input: 1, output: 2.7, cacheRead: 0.1, cacheWrite: 0 }],
     [plan, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }],
