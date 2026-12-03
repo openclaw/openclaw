@@ -34,7 +34,9 @@ const RETAIN_COMMAND_TIMEOUT_MS = 10 * 60_000;
 
 export type NodeWorkerBundleRetention = {
   currentBuild: () => Promise<
-    Readonly<Pick<WorkerAdmissionHandshake, "bundleHash" | "openclawVersion" | "protocolFeatures">>
+    Readonly<Pick<WorkerAdmissionHandshake, "bundleHash" | "openclawVersion">> & {
+      readonly protocolFeatures?: readonly string[];
+    }
   >;
   isEnvironmentOwnedNode: (nodeId: string) => boolean;
   prefetch?: (
