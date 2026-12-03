@@ -8,6 +8,7 @@ import type {
 import { captureSessionEventTargetForHost as captureSessionEventTarget } from "../auto-reply/reply/session-event-handoff.js";
 import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
+import { isMissingOwedExecRequester } from "../config/sessions/session-pending-input-value.js";
 import { captureQueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
 import { restoreGatewayQueuedOperatorRecovery } from "../gateway/operator-run-recovery.js";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
@@ -27,7 +28,7 @@ import { getInProcessGatewayRequestContext } from "../plugins/runtime/gateway-re
 import { isGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
-import { owe, readPendingOwed, withhold, type Owed } from "../sessions/owed.js";
+import { owe, readPendingOwed, retireOwedOutput, withhold, type Owed } from "../sessions/owed.js";
 import { isOneShotRunSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
@@ -447,6 +448,10 @@ async function notifyOnExit(
               return false;
             },
           );
+          if (stored && isMissingOwedExecRequester(operatorSource)) {
+            await retireOwedOutput(owed, target.sessionId, () => target.assertCurrent?.());
+            return;
+          }
           let admitted: { target: SessionEventTarget; release: () => void } | undefined;
           if (session.operatorSource) {
             // A restored process wakes as its requester, admitted again now. If their access

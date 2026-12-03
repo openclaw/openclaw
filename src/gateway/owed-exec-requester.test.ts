@@ -14,13 +14,15 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   loadTranscriptEvents,
   patchSessionEntryCore,
+  replaceSessionEntry,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import {
   addSessionMember,
   setSessionMemberAccess,
-} from "../config/sessions/session-sharing-store.native.js";
+} from "../config/sessions/session-sharing-store.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { chatRef } from "../sessions/chat-ref.js";
@@ -41,7 +43,6 @@ import {
   type RecoveryFixture,
 } from "./operator-run-recovery.test-support.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
-import { rolePolicyConfig } from "./session-sharing.test-utils.js";
 
 const owner = { channelId: "discord", accountId: "default", senderId: "111" };
 const ownerConfig = { commands: { ownerAllowFrom: ["discord:111"] } };
@@ -108,29 +109,52 @@ async function exitAfterRestart(
 describe("restored process exit after a restart", () => {
   it("keeps the original read-scoped invitation for adopted and queued child completions", () =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
-      const config = rolePolicyConfig();
-      const role = config.gateway!.roles!.definitions.invited!;
-      role.scopes = ["operator.sessions.read"];
-      role.sessions.maxInvitedAccess = "send";
-      role.sessions.invitedTools = ["read", "exec"];
+      const config: OpenClawConfig = {
+        gateway: {
+          roles: {
+            default: "invited",
+            definitions: {
+              invited: {
+                agents: ["main"],
+                scopes: ["operator.sessions.read"],
+                sessions: {
+                  others: "invited",
+                  maxInvitedAccess: "send",
+                  invitedTools: ["read", "exec"],
+                },
+              },
+            },
+          },
+        },
+      };
       setRuntimeConfigSnapshot(config);
       const requester = ensureProfileForEmail("invited-exec@example.test");
-      setUserProfileRole(requester.id, "invited");
-      const exec = await recoveryFixture(stateDir, requester.id, {
+      const creator = ensureProfileForEmail("invited-exec-creator@example.test");
+      const captured = await recoveryFixture(stateDir, requester.id, {
         config,
         device: pairedOperator(),
-        scopes: role.scopes,
+        scopes: ["operator.sessions.read"],
+        parentSessionKey: null,
       });
       const root = "/synthetic/invited-exec";
-      await patchSessionEntryCore(exec.target, () => ({
+      const target = {
+        ...captured.target,
+        sessionKey: "agent:main:invited-exec",
+        sessionId: "invited-exec",
+      };
+      const entry: typeof captured.entry = {
+        ...captured.entry,
+        sessionId: target.sessionId,
         visibility: "read-only",
         permissionMode: "full",
         sessionRoot: root,
-        createdActor: { type: "human", source: "profile", id: "original-creator" },
-      }));
-      addSessionMember(exec.target, {
+        createdActor: { type: "human", source: "profile", id: creator.id },
+      };
+      await replaceSessionEntry(target, entry);
+      const exec = { ...captured, target, entry };
+      await addSessionMember(exec.target, {
         identityId: requester.id,
-        addedBy: "original-creator",
+        addedBy: creator.id,
         access: "send",
       });
       const ceiling: ParticipationCeiling = {
@@ -143,7 +167,7 @@ describe("restored process exit after a restart", () => {
           agentId: "main",
           sessionId: exec.target.sessionId,
           lifecycleRevision: "original-lifecycle",
-          creatorProfileId: "original-creator",
+          creatorProfileId: creator.id,
           root,
         },
       };
@@ -156,6 +180,13 @@ describe("restored process exit after a restart", () => {
         throw new Error("Invalid participant fixture");
       }
       const source = { kind: "gateway", snapshot } as const;
+      const admitted = await execNotify.captureOwedRequesterTarget(
+        chatRef(exec.target),
+        source,
+        exec.context,
+        () => {},
+      );
+      admitted.release();
       expect(await exitAfterRestart(exec, source)).toEqual([
         { profileId: requester.id, owner: false },
       ]);
@@ -185,9 +216,9 @@ describe("restored process exit after a restart", () => {
         assertCurrent() {},
       });
       expect(wake).toHaveBeenCalledTimes(1);
-      const target = wake.mock.calls[0]?.[1]?.expectedTarget;
+      const wakeTarget = wake.mock.calls[0]?.[1]?.expectedTarget;
       expect(
-        target && readSessionEventTargetOperatorAuthority(target)?.participationCeiling,
+        wakeTarget && readSessionEventTargetOperatorAuthority(wakeTarget)?.participationCeiling,
       ).toEqual(ceiling);
       const unrelated = {
         ...child,
@@ -202,7 +233,7 @@ describe("restored process exit after a restart", () => {
       await expect(
         execNotify.captureOwedRequesterTarget(chatRef(unrelated), source, exec.context, () => {}),
       ).rejects.toThrow();
-      setSessionMemberAccess(exec.target, { identityId: requester.id, access: "read" });
+      await setSessionMemberAccess(exec.target, { identityId: requester.id, access: "read" });
       for (const destination of [exec.target, child]) {
         await expect(
           execNotify.captureOwedRequesterTarget(
@@ -265,6 +296,16 @@ describe("restored process exit after a restart", () => {
       expect((await listSessionPendingInputs(exec.target)).items.map((row) => row.state)).toEqual([
         "cancelled",
         "cancelled",
+      ]);
+      const reports = (await loadTranscriptEvents(exec.target))
+        .filter(isIndexedSessionEntry)
+        .filter((event) => event.type === "custom_message");
+      expect(reports).toEqual([
+        expect.objectContaining({
+          content: expect.stringContaining("Command output recovered after restart."),
+          display: true,
+          excludeFromContext: true,
+        }),
       ]);
     }));
   it.each([

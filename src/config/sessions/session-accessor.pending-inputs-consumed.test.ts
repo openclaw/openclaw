@@ -809,6 +809,7 @@ it("publishes a legacy output retirement through ordinary transcript notificatio
       ...internalMessage("legacy-notification", "exec"),
       kind: "exec",
       content: "saved command output",
+      originFacts: { operatorSource: { kind: "unavailable", reason: "no-source" } },
     } as PersistedUserTurnMessage,
   });
   const row = pendingRows("*")[0] as SessionPendingInputRow;

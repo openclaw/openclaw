@@ -65,6 +65,12 @@ export function isOwedExecOutputForRetirement(message: PersistedUserTurnMessage)
   );
 }
 
+/** Adoption records the absence explicitly; other unavailable sources retain their own cause. */
+export function isMissingOwedExecRequester(source: unknown): boolean {
+  const value = asOptionalRecord(source);
+  return source == null || (value?.kind === "unavailable" && value.reason === "no-source");
+}
+
 /**
  * A restage keeps an ordinary row's canonical bytes. An owed row takes the adopting turn's bytes
  * (a shared turn's joined text) and keeps its owed fields (kind, origin facts), so restart

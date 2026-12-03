@@ -9,6 +9,7 @@ import { retireLegacyOwedOutput } from "../config/sessions/session-pending-input
 import { preparePendingInputStore } from "../config/sessions/session-pending-input-store.js";
 import {
   isOwedExecOutputForRetirement,
+  isMissingOwedExecRequester,
   parseSessionPendingInputMessage,
   readOwedKind,
 } from "../config/sessions/session-pending-input-value.js";
@@ -87,7 +88,7 @@ export async function continueSessionQueuedInputs(
     if (
       isOwedExecOutputForRetirement(message) &&
       typeof owedText === "string" &&
-      (owedSource === undefined || owedSource === null) &&
+      isMissingOwedExecRequester(owedSource) &&
       row.origin_source_json === null &&
       (options.endCause === undefined || options.endCause === "restart-unrecoverable")
     ) {

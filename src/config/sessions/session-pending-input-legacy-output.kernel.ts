@@ -10,6 +10,7 @@ import { SessionPendingInputCustodyError } from "./session-pending-input-custody
 import type { PendingInputMutation } from "./session-pending-input-operations.types.js";
 import {
   isOwedExecOutputForRetirement,
+  isMissingOwedExecRequester,
   parseSessionPendingInputMessage,
 } from "./session-pending-input-value.js";
 import type { SessionPendingInputRow } from "./session-pending-input.types.js";
@@ -42,7 +43,9 @@ export function appendLegacyOwedOutputInTransaction(
   if (
     !isOwedExecOutputForRetirement(message) ||
     typeof message.content !== "string" ||
-    asOptionalRecord(asOptionalRecord(message)?.originFacts)?.operatorSource != null ||
+    !isMissingOwedExecRequester(
+      asOptionalRecord(asOptionalRecord(message)?.originFacts)?.operatorSource,
+    ) ||
     row.origin_source_json !== null
   ) {
     throw new SessionPendingInputCustodyError("Pending input is not legacy owed output");
