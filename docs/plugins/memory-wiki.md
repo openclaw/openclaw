@@ -287,6 +287,14 @@ When `render.createDashboards` is enabled, compile maintains dashboards under
 | `reports/provenance-coverage.md`    | evidence class coverage                            |
 | `reports/privacy-review.md`         | non-public privacy tiers needing review before use |
 
+Compile patches only the keys it owns on a report page (`pageType`, `id`,
+`title`, `status`, `updatedAt`). Frontmatter you add by hand to an ordinary
+string-keyed block — keys, comments, key order, and numeric tokens such as a
+version or id — stays byte-for-byte as written, and a page whose generated
+content did not change is not rewritten. A block that uses YAML anchors,
+aliases, explicit tags, or non-string keys is re-rendered from its parsed values
+instead, so numeric spellings there are normalized.
+
 ## Search and retrieval
 
 Two search backends:
