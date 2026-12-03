@@ -195,7 +195,8 @@ suite.define(() => {
       const composer = page.locator(".agent-chat__input").first();
       const trigger = composer.locator("[data-chat-model-select]");
       await trigger.waitFor({ state: "visible" });
-      await expect.poll(() => trigger.textContent()).toBe("Claude Opus 5.5");
+      const triggerLabel = trigger.locator(".chat-controls__inline-select-label");
+      await expect.poll(() => triggerLabel.textContent()).toBe("Opus 5.5");
       await composer.screenshot({ path: `${suite.artifactDir}/clawrouter-model-label.png` });
       await trigger.click();
       const option = page.locator(`[data-chat-model-option="clawrouter/${id}"]`);

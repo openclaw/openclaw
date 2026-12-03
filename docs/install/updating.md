@@ -27,6 +27,9 @@ keeps Bun for release checks and plugin maintenance. Bun is admitted through its
 WAL-reset-safe `node:sqlite` requirement, not the package's Node engine range.
 The new release checks its own configuration and plugin surfaces with
 `update check-release` and maintains plugins with `update plugins`.
+Release checks share the remaining overall update budget set by `--timeout`.
+Standalone `update check-release` uses a three-minute budget unless the parent
+`update --timeout <seconds>` option is supplied before `check-release`.
 Targets that predate the release-update commands and launcher readiness contract
 are refused without changing the serving release. The error gives an exact manual
 install command. Targets supporting older database schemas are refused by the
@@ -85,6 +88,12 @@ trial, and observed Gateway separately. An unavailable or remote Gateway is
 not treated as a verified local release. Saved update results are historical,
 not a current health check.
 
+An update requested in a chat can send one completion notice when the successor
+Gateway is ready. A run that finishes while the Gateway watches it can also send
+its completion notice. Startup does not send notices for older finished runs.
+If no route is available, the result remains in `openclaw update status` and the
+Control UI; no notice retry is added.
+
 If the CLI's update time limit ends while the Gateway is switching releases,
 the update continues without the CLI. Run `openclaw update status` to see the
 result; do not start another update just because the CLI stopped waiting.
@@ -93,6 +102,36 @@ With `--json`, a pending activation still has `status: "running"` and
 the same pending record by request, without waiting for activation. The CLI's
 time limit is not stored in the run record, and exit code 0 alone does not
 prove that the update finished.
+
+<a id="startup-tuning-blocks-updates" />
+
+**Update never finishes, or rolls back after 20 minutes:** on affected builds,
+`OPENCLAW_NO_RESPAWN=1` can restart the old Gateway in the same process instead of
+starting the prepared release. An inherited `NODE_COMPILE_CACHE` can also make
+a new Gateway lose the launcher's readiness connection. A healthy Gateway alone
+does not mean that the update completed.
+The same symptom and recovery also apply when updating to an older release.
+
+Remove both variables from the Gateway service environment, including any
+drop-ins or service-manager environment. For the usual systemd user service, run
+`systemctl --user edit openclaw-gateway.service` and add:
+
+```ini
+[Service]
+UnsetEnvironment=NODE_COMPILE_CACHE OPENCLAW_NO_RESPAWN
+```
+
+Then run:
+
+```bash
+systemctl --user unset-environment NODE_COMPILE_CACHE OPENCLAW_NO_RESPAWN
+systemctl --user daemon-reload
+systemctl --user restart openclaw-gateway.service
+```
+
+Use your actual unit name and service scope if they differ. Retry the same
+`openclaw update` command, including any `--tag` or `--channel` you selected.
+Keep your state and the prepared release; no package reinstall is needed.
 
 An older npm package does not silently downgrade a newer managed Gateway.
 Managed start/restart keeps the selected release. Use
@@ -297,13 +336,8 @@ keep these invariants. Implementation details and rationale are
   intentional schema, durability, retention, or permission changes, as required
   by `AGENTS.md`. Owners: `AGENTS.md`, `src/update/AGENTS.md`,
   `src/update/run.ts`, `src/update/store.ts`.
-- **Keep the updater small.** Non-test TypeScript under `src/update/` has a
-  line budget in `config/update-lines-baseline.txt`, enforced by
-  `pnpm check:update-lines-ratchet` and allowed only to fall.
-  Count literal LF lines, including blanks and comments, but exclude tests and
-  test-support files.
-  A change adding lines must name what it removes; lower the baseline whenever
-  the total shrinks.
+- **Keep the updater small.** Prefer fixing the existing update path to adding
+  a parallel branch that handles the same step.
 - **Prepare while the old Gateway serves.** Prepare the candidate separately
   and check it at its serving path with its own loader; candidate checks must
   not write live state the running build still reads.

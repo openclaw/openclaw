@@ -4,6 +4,7 @@ import {
   type PreparedCompactionFloor,
 } from "../../../../packages/agent-core/src/harness/compaction/compaction-floor.js";
 import { MAX_COMPACTION_SUMMARY_CHARS } from "../../../../packages/agent-core/src/harness/compaction/compaction-summary-budget.js";
+import { CompactionError } from "../../../../packages/agent-core/src/harness/types.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import type { PromptOptions } from "../agent-session-types.js";
@@ -216,15 +217,18 @@ export function resolveCompactionRetentionBudgetFromTokens(
 ) {
   const requiredTokens = budget.fixedTokens + budget.pendingTokens;
   const preferredTokens = budget.contextWindow - budget.reserveTokens - requiredTokens;
-  // Recovery can spend the preferred reserve, but must shrink history and fit
-  // the hard send window. All three compaction costs include the safety margin.
-  const maxTokens =
-    preferredTokens <= 0
-      ? Math.min(
-          compactionEstimateLimit(budget.contextWindow) - requiredTokens,
-          (typeof historyTokens === "function" ? historyTokens() : historyTokens) - 1,
-        )
-      : preferredTokens;
+  // All compaction costs include the safety margin. An opt-in larger summary
+  // keeps its existing, more conservative ceiling.
+  const hardTokens =
+    (maxSummaryChars > MAX_COMPACTION_SUMMARY_CHARS
+      ? budget.contextWindow
+      : compactionEstimateLimit(budget.contextWindow)) - requiredTokens;
+  const shrinkingLimit = () =>
+    Math.min(
+      hardTokens,
+      (typeof historyTokens === "function" ? historyTokens() : historyTokens) - 1,
+    );
+  const maxTokens = preferredTokens > 0 ? hardTokens : shrinkingLimit();
   const summaryTokens = estimateCompactionHistoryTokens([
     {
       role: "compactionSummary",
@@ -235,11 +239,27 @@ export function resolveCompactionRetentionBudgetFromTokens(
     },
   ]);
   return {
-    // Operators opting into a larger persisted summary retain the conservative ceiling.
-    maxTokens:
-      maxSummaryChars > MAX_COMPACTION_SUMMARY_CHARS
-        ? Math.min(maxTokens, budget.contextWindow - requiredTokens)
-        : maxTokens,
-    reserveTokens: summaryTokens,
+    maxTokens,
+    // The cut first fits one complete entry (or tool exchange), then reserves
+    // both the summary and the preferred output room before keeping more history.
+    reserveTokens: summaryTokens + (preferredTokens > 0 ? maxTokens - preferredTokens : 0),
+    replacementLimit(emptyRequestTokens: number) {
+      if (preferredTokens <= 0) {
+        return requiredTokens + maxTokens;
+      }
+      const preferredLimit = requiredTokens + preferredTokens;
+      // Leave the summary one token plus the independent rounding allowance.
+      if (Math.floor((preferredLimit - emptyRequestTokens) / SAFETY_MARGIN) > 1) {
+        return preferredLimit;
+      }
+      const limit = requiredTokens + shrinkingLimit();
+      if (emptyRequestTokens > limit) {
+        throw new CompactionError(
+          "summarization_failed",
+          "No complete recent message fits in a smaller foreground request, even with an empty summary. Reduce the request or select a larger context window.",
+        );
+      }
+      return limit;
+    },
   };
 }

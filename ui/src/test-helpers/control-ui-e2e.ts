@@ -2480,4 +2480,3 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         : "production",
   );
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

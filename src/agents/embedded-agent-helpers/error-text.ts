@@ -396,10 +396,14 @@ export function formatUserFacingAssistantError(
         ? PROVIDER_SCHEMA_REJECTION_USER_TEXT
         : undefined
       : friendlyError);
+  const text = safeFriendlyError
+    ? safeFriendlyError.trim()
+    : (renderAssistantRequestFailureCopy(facts) ?? GENERIC_ASSISTANT_ERROR_TEXT);
+  // The provider rejected an item from earlier history: the same history fails every turn.
   return {
-    text: safeFriendlyError
-      ? safeFriendlyError.trim()
-      : (renderAssistantRequestFailureCopy(facts) ?? GENERIC_ASSISTANT_ERROR_TEXT),
+    text: msg.rejectedEarlierItem
+      ? `${text}\n\nThe provider rejected an earlier message in this conversation. Run /compact to summarize it, or /reset to start fresh.`
+      : text,
   };
 }
 

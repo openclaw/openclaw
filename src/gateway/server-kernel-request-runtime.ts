@@ -186,6 +186,10 @@ export async function prepareGatewayKernelRequestRuntime(params: {
           gatewayRequestContext,
           flushPendingSessionsChangedEvents: shutdownRuntime.flushPendingSessionsChangedEvents,
           minimalTestGateway,
+          canStartUsageBackfill:
+            getResourceProfile() === "lean"
+              ? params.waitForPostReadyWork?.().then(() => !runtime.lifecycle.closePreludeStarted)
+              : undefined,
           logWarning: (message) => log.warn(message),
           ...(!workerPlacementRuntime && githubPublicationRuntime
             ? { reconcileGitHubPublications: githubPublicationRuntime.reconcilePublications }

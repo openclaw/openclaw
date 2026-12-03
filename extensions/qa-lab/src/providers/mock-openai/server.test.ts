@@ -2638,7 +2638,6 @@ describe("qa mock openai server", () => {
       }
     }
   });
-  /* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
   function expectTextOnly(response: unknown, text: string) {
     expect(outputText(response)).toBe(text);
     expectNoTool(response);
