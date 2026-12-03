@@ -285,6 +285,33 @@ it("counts delegated work only through readable children, including in the filte
       expect(finished.ownerSessionCounts).toEqual([count(owner, 1, 0)]);
       expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
       expect((await read(other, "working")).ownerSessionCounts).toEqual([count(owner, 1, 1)]);
+      subagentRuns.delete(run.runId);
+      const visible = mainScope("subagent:visible");
+      replaceSessionEntrySync(visible, {
+        ...profileEntry("visible", now, owner),
+        spawnedBy: coordinator.sessionKey,
+      });
+      const pause = createSubagentRunRecord({
+        runId: "paused-sibling",
+        childSessionKey: visible.sessionKey,
+        requesterSessionKey: coordinator.sessionKey,
+        pauseReason: "sessions_yield",
+        execution: { status: "terminal", endedAt: now },
+      });
+      try {
+        retainRun(pause);
+        expect((await read(owner, "working")).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+        retainRun(run);
+        expect((await read(owner, "working")).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+        subagentRuns.delete(run.runId);
+        subagentRuns.delete(pause.runId);
+        startRun("visible-followup", visible.sessionKey);
+        expect((await read(owner, "working")).ownerSessionCounts).toEqual([count(owner, 1, 1)]);
+        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 1)]);
+      } finally {
+        clearAgentRunContext("visible-followup");
+        subagentRuns.delete(pause.runId);
+      }
     } finally {
       subagentRuns.delete(run.runId);
     }

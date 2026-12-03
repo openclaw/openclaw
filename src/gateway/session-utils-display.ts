@@ -317,6 +317,6 @@ export function projectPreparedSessionChild(
       hasActiveRun: active,
     }).includes(parentKey),
     active: propagates,
-    directActive: Boolean(propagates && (directActive || fields.subagentRunState === "paused")),
+    directActive: propagates && (directActive || fields.subagentRunState === "paused"),
   };
 }

@@ -390,6 +390,30 @@ it("wakes both filtered child windows at a visible descendant's registration dea
     clock.mockReturnValue(expires + 1);
     expect((await list({ ...query, subagentView: "working" })).totalCount).toBe(0);
     expect((await list({ ...query, subagentView: "finished" })).totalCount).toBe(1);
+    // The coordinator's own pause keeps it Working. Its visible status still changes
+    // when the child grace expires, even without a new gateway event.
+    await addReadSubagent("paused-coordinator", root, parent, {
+      createdAt: started,
+      startedAt: started,
+      endedAt: started,
+      endedReason: "subagent-complete",
+      pauseReason: "sessions_yield",
+    });
+    clock.mockReturnValue(expires);
+    const paused = await list({ ...query, subagentView: "working" });
+    expect(paused.sessions[0]).toMatchObject({
+      key: root,
+      subagentRunState: "paused",
+      hasActiveSubagentRun: true,
+    });
+    expect(paused.activityExpiresAt).toBe(expires);
+    clock.mockReturnValue(expires + 1);
+    const after = await list({ ...query, subagentView: "working" });
+    expect(after.sessions[0]).toMatchObject({
+      key: root,
+      subagentRunState: "paused",
+      hasActiveSubagentRun: false,
+    });
   });
 });
 
