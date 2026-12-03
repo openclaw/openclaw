@@ -8,7 +8,7 @@ import { prepareMutableUpdateRuntime } from "./update-cli/update-command-run.js"
 
 vi.mock(import("../daemon/launchd.js"), async (importOriginal) => ({
   ...(await importOriginal()),
-  disableCurrentOpenClawUpdateLaunchdJob: vi.fn(async () => undefined),
+  disableCurrentOpenClawUpdateLaunchdJob: vi.fn(async () => false),
 }));
 vi.mock(import("../state/openclaw-state-ownership.js"), async (importOriginal) => ({
   ...(await importOriginal()),
