@@ -1,4 +1,5 @@
 import { satisfies, valid } from "semver";
+import { resolveReleaseCompatibilityVersion } from "../../release-compatibility.mjs";
 import { listBundleDependencies } from "../../scripts/lib/package-bundle-dependencies.mts";
 import { validateBundledPackageDependencyAlignment } from "../../scripts/package-source-dependencies.mjs";
 
@@ -56,7 +57,9 @@ export function composePackagePlugins<T extends DistributionPackageManifest>(
     for (const [name, range] of Object.entries(plugin.peerDependencies ?? {})) {
       const version =
         name === composed.name
-          ? composed.version
+          ? name === "openclaw"
+            ? resolveReleaseCompatibilityVersion(composed.version)
+            : composed.version
           : (composed.dependencies?.[name] ?? composed.optionalDependencies?.[name]);
       if (
         (!version && !plugin.peerDependenciesMeta?.[name]?.optional) ||
