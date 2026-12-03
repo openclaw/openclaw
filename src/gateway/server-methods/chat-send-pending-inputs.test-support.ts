@@ -1,11 +1,17 @@
 import path from "node:path";
 import type { Static } from "typebox";
-import { afterEach, vi } from "vitest";
+import { afterEach, expect, vi } from "vitest";
 import type { ChatSendParamsSchema } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import type { dispatchInboundMessage } from "../../auto-reply/dispatch.js";
-import { createReplyOperation } from "../../auto-reply/reply/reply-run-registry.js";
+import {
+  createReplyOperation,
+  type ReplyOperation,
+} from "../../auto-reply/reply/reply-run-registry.js";
+import { prepareReplyToolAuthority } from "../../auto-reply/reply/reply-tool-authority.js";
+import type { ReplyToolAuthorityInput } from "../../auto-reply/reply/reply-tool-authority.types.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import {
   appendTranscriptMessage,
@@ -287,4 +293,44 @@ export function useBrowserFollowupFixture() {
       },
     };
   };
+}
+
+/** Exercise the admitted ambient context only for the sandbox writer scenario. */
+export async function bindSteeringFixtureToolAuthority(
+  run: ReplyToolAuthorityInput,
+  operation: ReplyOperation,
+  sandboxedScope?: { agentId: string; sessionKey: string },
+) {
+  const toolAuthority = prepareReplyToolAuthority(run);
+  const bind = async () => {
+    await toolAuthority.fingerprintAsync(run.run);
+    operation.bindToolAuthoritySnapshot(toolAuthority);
+    return operation.bindToolAuthorityRoute(run.run);
+  };
+  if (!sandboxedScope) {
+    return await bind();
+  }
+  expect(run.run.senderIsOwner).toBe(false);
+  return await withGatewayToolCallerIdentity(
+    {
+      ...sandboxedScope,
+      operatorAuthority: run.operatorAuthority,
+    },
+    bind,
+  );
+}
+
+export function configureSandboxedWriterFixture(
+  fixture: Awaited<ReturnType<ReturnType<typeof useBrowserFollowupFixture>>>,
+  sandboxedWriter: boolean,
+) {
+  if (!sandboxedWriter) {
+    return;
+  }
+  const cfg = fixture.context.getRuntimeConfig();
+  fixture.context.getRuntimeConfig = () => ({
+    ...cfg,
+    agents: { ...cfg.agents, defaults: { ...cfg.agents?.defaults, sandbox: { mode: "all" } } },
+  });
+  fixture.client.connect.scopes = ["operator.read", "operator.write"];
 }

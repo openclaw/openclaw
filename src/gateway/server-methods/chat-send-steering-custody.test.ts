@@ -52,7 +52,11 @@ import {
 import { prepareGatewayConnectOperatorAccess } from "../server/ws-connection/connect-operator-access.js";
 import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
 import { handleChatSend } from "./chat-send-handler.js";
-import { useBrowserFollowupFixture } from "./chat-send-pending-inputs.test-support.js";
+import {
+  bindSteeringFixtureToolAuthority,
+  configureSandboxedWriterFixture,
+  useBrowserFollowupFixture,
+} from "./chat-send-pending-inputs.test-support.js";
 import { resolveChatSendCallerContext } from "./gateway-client-identity.js";
 import { initializeSessionReadContext } from "./sessions-read-cache.test-support.js";
 import { identifiedClient } from "./sessions-sharing.test-support.js";
@@ -144,17 +148,7 @@ describe("steering input custody", () => {
         setUserProfileRole(profile.id, "writer");
         setUserProfileRole(incomingProfile.id, "participant");
       }
-      if (sandboxedWriter) {
-        const cfg = fixture.context.getRuntimeConfig();
-        fixture.context.getRuntimeConfig = () => ({
-          ...cfg,
-          agents: {
-            ...cfg.agents,
-            defaults: { ...cfg.agents?.defaults, sandbox: { mode: "all" } },
-          },
-        });
-        fixture.client.connect.scopes = ["operator.read", "operator.write"];
-      }
+      configureSandboxedWriterFixture(fixture, sandboxedWriter);
       const accepted =
         sandboxedWriter ||
         sharedSecretOwner ||
@@ -291,26 +285,11 @@ describe("steering input custody", () => {
             commandAuthorized: true,
           }).senderIsOwner,
         };
-        if (sandboxedWriter) {
-          expect(run.run.senderIsOwner).toBe(false);
-        }
-        const toolAuthority = prepareReplyToolAuthority(run);
-        const activeOperation = operation;
-        const bindFingerprint = async () => {
-          await toolAuthority.fingerprintAsync(run.run);
-          activeOperation.bindToolAuthoritySnapshot(toolAuthority);
-          return activeOperation.bindToolAuthorityRoute(run.run);
-        };
-        const fingerprint = sandboxedWriter
-          ? await withGatewayToolCallerIdentity(
-              {
-                agentId: fixture.scope.agentId,
-                sessionKey: fixture.scope.sessionKey,
-                operatorAuthority: captured.authority,
-              },
-              bindFingerprint,
-            )
-          : await bindFingerprint();
+        const fingerprint = await bindSteeringFixtureToolAuthority(
+          run,
+          operation,
+          sandboxedWriter ? fixture.scope : undefined,
+        );
         if (sharedSecretOwner) {
           const incoming = await captureGatewayOperatorRunAuthority({
             client: reconnectedClient,
@@ -424,10 +403,9 @@ describe("steering input custody", () => {
           expect(dispatch.send).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
         }
         if (accepted) {
-          expect(
-            session.getSteeringMessages(),
-            JSON.stringify(dispatch.logGateway.warn.mock.calls),
-          ).toEqual([expect.stringContaining(fixture.params.message)]);
+          expect(session.getSteeringMessages()).toEqual([
+            expect.stringContaining(fixture.params.message),
+          ]);
           expect(queueMessage).toHaveBeenCalledOnce();
           expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
           if (acrossProfiles) {
