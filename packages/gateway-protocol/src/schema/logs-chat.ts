@@ -49,6 +49,12 @@ export const ChatHistoryParamsSchema = closedObject({
     }),
   ),
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: CHAT_HISTORY_MAX_ENTRIES })),
+  restoreRange: Type.Optional(
+    closedObject({
+      startMessageId: Type.String({ minLength: 1, maxLength: 1024 }),
+      fallbackLimit: Type.Integer({ minimum: 1, maximum: CHAT_HISTORY_MAX_ENTRIES }),
+    }),
+  ),
   maxBytes: Type.Optional(Type.Integer({ minimum: 1024 })),
   offset: Type.Optional(Type.Integer({ minimum: 0 })),
   pendingBefore: Type.Optional(Type.Integer({ minimum: 1 })),
@@ -447,6 +453,8 @@ export const ChatSendParamsSchema = closedObject({
   ),
   workContext: Type.Optional(ChatWorkContextSchema),
   intent: Type.Optional(ChatSendIntentSchema),
+  // Resolve the server-configured run preferences for a split Talk turn.
+  useTalkSettings: Type.Optional(Type.Literal(true)),
   thinking: Type.Optional(Type.String()),
   fastMode: Type.Optional(
     Type.Union([Type.Boolean(), Type.Literal("auto"), Type.Literal("ultrafast")]),

@@ -339,7 +339,7 @@ describe("sanitizeSessionHistory", () => {
         .join("\n");
       for (const report of reports) {
         expect(userText).toContain(
-          `[OpenClaw background result] You sent the message below to the user in this chat from a separate background run. It is a record of what they saw, not a new request.\n\n${report}`,
+          `[OpenClaw background result] You sent the message below to the user in this chat from a separate background run (scheduled job "job-1"). It is a record of what they saw, not a new request.\n\n${report}`,
         );
       }
     },

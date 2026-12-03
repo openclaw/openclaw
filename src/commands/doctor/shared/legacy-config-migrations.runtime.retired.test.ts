@@ -389,7 +389,6 @@ it.each<[string, Record<string, unknown>, Record<string, unknown>, string?]>([
       accounts: { work: { httpUrl: "http://10.0.0.5:9090", autoStart: true } },
     },
   ],
-  ["nodeHost.mcp.servers.local", { workingDirectory: "/node" }, { cwd: "/node" }],
   ["", { web: { enabled: false } }, { channels: { whatsapp: { enabled: false } } }],
 ])("migrates %s: %j", (path, value, expected, issue) => {
   const raw = configWithPath(path, value);

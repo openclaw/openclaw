@@ -65,6 +65,18 @@ extension OpenClawChatViewModel {
             hasActiveSessionRunWithoutChatSnapshot || isSwitchingSessionBranch
     }
 
+    /// Runs Stop can cancel by ID: this client's own sends, plus runs the Gateway advertises for
+    /// this chat (a Talk consult starts its run outside the composer, so only the advertisement
+    /// names it). Own runs come first; order is stable within each group.
+    var abortableRunIDs: [String] {
+        var seen = Set<String>()
+        return (pendingRuns.sorted() + self.liveAdvertisedRunIDs).filter { seen.insert($0).inserted }
+    }
+
+    var hasAbortableRun: Bool {
+        !self.abortableRunIDs.isEmpty
+    }
+
     var workingIndicatorIdentity: String {
         let selectedRunIDs = self.liveUsageRunID.map { Set([$0]) } ?? []
         var inputs = pendingLocalUserEchoMessageIDsByRunID
@@ -174,7 +186,7 @@ extension OpenClawChatViewModel {
         await self.waitForSlashCommandLoadIfNeeded()
 
         if hasLoadedSlashCommands,
-           Self.isKnownSlashCommandText(trimmed, commands: slashCommands),
+           Self.knownSlashCommandPrefix(in: trimmed[...], commands: slashCommands) != nil,
            hasAttachments
         {
             errorText = String(localized: "Commands can’t include attachments.")
@@ -201,24 +213,21 @@ extension OpenClawChatViewModel {
         return String(name).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    private static func isKnownSlashCommandText(
-        _ text: String,
-        commands: [OpenClawChatCommandChoice]) -> Bool
+    static func knownSlashCommandPrefix(
+        in text: Substring,
+        commands: [OpenClawChatCommandChoice]) -> Substring?
     {
-        guard let commandName = slashCommandName(from: text), !commandName.isEmpty else {
-            return false
+        let token = text.prefix { !$0.isWhitespace }
+        guard let name = self.slashCommandName(from: String(token)), !name.isEmpty else { return nil }
+        if name == "skill" {
+            let skill = text[token.endIndex...].drop(while: \.isWhitespace).prefix { !$0.isWhitespace }
+            if !skill.isEmpty, commands.contains(where: {
+                $0.source == .skill && self.command($0, matchesInvocationName: skill.lowercased())
+            }) {
+                return text[..<skill.endIndex]
+            }
         }
-        if commands.contains(where: { self.command($0, matchesInvocationName: commandName) }) {
-            return true
-        }
-        guard commandName == "skill" else { return false }
-        let parts = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(whereSeparator: { $0.isWhitespace })
-        guard parts.count >= 2 else { return false }
-        let skillName = String(parts[1]).lowercased()
-        return commands.contains { command in
-            command.source == .skill && self.command(command, matchesInvocationName: skillName)
-        }
+        return commands.contains { self.command($0, matchesInvocationName: name) } ? token : nil
     }
 
     private static func command(
@@ -310,11 +319,27 @@ extension OpenClawChatViewModel {
         let optimisticMessageID: UUID?
         /// The composer had a stored draft at the tap; without one its text lives only in memory.
         let isDraftStored: Bool
+        /// People picked in the composer; spans are found in the text that is actually sent.
+        var mentionPicks: [ChatMentionPick] = []
 
-        /// An attachment-only send carries empty text, as the Control UI sends it.
+        var outgoingMentions: [OpenClawChatHumanMention] {
+            ChatMentionPick.mentions(in: self.outgoingMessageText, picks: self.mentionPicks)
+        }
+
+        /// An attachment-only send carries empty text, as the Control UI sends it. A reply to a recorded
+        /// message is sent linked to it, with its own text only (web `chat-send-submit.ts`).
         var outgoingMessageText: String {
+            self.replyToID == nil ? self.quotedMessageText : self.trimmed
+        }
+
+        /// The reply as a quote of the original, for a send that can't carry the link.
+        var quotedMessageText: String {
             guard let replyTarget else { return self.trimmed }
             return ChatReplyQuote.prepend(message: self.trimmed, replyTarget: replyTarget)
+        }
+
+        var replyToID: String? {
+            self.replyTarget?.sourceMessageID
         }
     }
 
@@ -398,17 +423,7 @@ extension OpenClawChatViewModel {
     }
 
     private func optimisticContent(_ draft: SendDraft) -> [OpenClawChatMessageContent] {
-        let encoded = draft.attachments.map { attachment in
-            OpenClawChatAttachmentPayload(
-                type: attachment.type,
-                mimeType: attachment.mimeType,
-                fileName: attachment.fileName,
-                content: attachment.data.base64EncodedString())
-        }
-        return Self.userContent(
-            messageText: draft.outgoingMessageText,
-            attachments: draft.attachments,
-            encodedAttachments: encoded)
+        Self.userContent(messageText: draft.outgoingMessageText, attachments: draft.attachments)
     }
 
     /// Waits for the tiles the send took to be staged, then shows their bytes in the message. A tile that
@@ -508,7 +523,7 @@ extension OpenClawChatViewModel {
         if queueMode != nil {
             guard self.canSendDuringRun, !Self.isSlashCommandDraft(trimmed) else { return nil }
         }
-        return SendDraft(
+        var draft = SendDraft(
             input: input,
             attachments: attachments,
             preparationIDs: preparationIDs,
@@ -522,6 +537,8 @@ extension OpenClawChatViewModel {
             composerRevision: composerRevision(for: sessionKey),
             optimisticMessageID: localSessionCommands.contains(trimmed.lowercased()) ? nil : UUID(),
             isDraftStored: composerDraftKey != nil)
+        draft.mentionPicks = Self.isSlashCommandDraft(trimmed) ? [] : self.composerMentionPicks
+        return draft
     }
 
     private func validateSendDraft(_ draft: SendDraft) async -> Bool {
@@ -605,7 +622,8 @@ extension OpenClawChatViewModel {
     private func enqueueOutboxDraft(_ draft: SendDraft) async {
         let accepted = await self.enqueueOutboxCommand(
             id: draft.sendID,
-            text: draft.outgoingMessageText,
+            // A queued command carries text only, so a reply keeps its quote there.
+            text: draft.quotedMessageText,
             draftInput: draft.input,
             draftRevision: draft.composerRevision,
             draftComposerKey: draft.composerSessionKey,
@@ -721,21 +739,20 @@ extension OpenClawChatViewModel {
     private static func userContent(
         messageText: String,
         attachments: [OpenClawPendingAttachment],
-        encodedAttachments: [OpenClawChatAttachmentPayload]) -> [OpenClawChatMessageContent]
+        encodedAttachments: [OpenClawChatAttachmentPayload]? = nil) -> [OpenClawChatMessageContent]
     {
         var content: [OpenClawChatMessageContent] = [
             OpenClawChatMessageContent(type: "text", text: messageText),
         ]
-        for (attachment, payload) in zip(attachments, encodedAttachments) {
-            content.append(
-                OpenClawChatMessageContent(
-                    type: payload.type,
-                    mimeType: payload.mimeType,
-                    fileName: payload.fileName,
-                    sizeBytes: attachment.data.count,
-                    durationSeconds: attachment.durationSeconds,
-                    content: AnyCodable(payload.content)))
-        }
+        content.append(contentsOf: attachments.enumerated().map { index, attachment in
+            .sentAttachment(
+                type: attachment.type,
+                mimeType: attachment.mimeType,
+                fileName: attachment.fileName,
+                data: attachment.data,
+                durationSeconds: attachment.durationSeconds,
+                encoded: encodedAttachments?[index].content)
+        })
         return content
     }
 
@@ -759,12 +776,15 @@ extension OpenClawChatViewModel {
             let sendSessionSettingsExpectation = self.composerSessionSettingsExpectation()
             let thinkingLevel = effectiveThinkingLevelForSend(attempt.storedThinkingLevel)
             preparedDelivery = (self.durableSessionSettingsExpectation(), thinkingLevel)
+            var target = OpenClawChatSendTarget(
+                agentID: attempt.draft.session.deliveryAgentID,
+                expectedSessionRoutingContract: attempt.draft.session.sessionRoutingContract,
+                expectedSessionSettings: sendSessionSettingsExpectation)
+            target.replyToId = attempt.draft.replyToID
+            target.mentions = attempt.draft.outgoingMentions
             let response = try await transport.sendMessage(
                 sessionKey: sessionKey,
-                target: OpenClawChatSendTarget(
-                    agentID: attempt.draft.session.deliveryAgentID,
-                    expectedSessionRoutingContract: attempt.draft.session.sessionRoutingContract,
-                    expectedSessionSettings: sendSessionSettingsExpectation),
+                target: target,
                 message: attempt.draft.outgoingMessageText,
                 thinking: thinkingLevel,
                 idempotencyKey: attempt.runId,

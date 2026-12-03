@@ -157,13 +157,13 @@ function timeLeftRefreshMs(remainingMs: number): number {
 }
 
 /** One read's Inbox rows; join requests count down and drop out as they expire. */
-export type OpenClawIdAttention = {
+type OpenClawIdAttention = {
   items(nowMs: number): SidebarAttentionItem[];
   /** When a pending join request's time left or presence next changes. */
   nextChangeAt(nowMs: number): number | undefined;
 };
 
-export async function readOpenClawIdAttention(
+async function readOpenClawIdAttention(
   client: GatewayBrowserClient,
   current: () => boolean,
 ): Promise<OpenClawIdAttention | null> {

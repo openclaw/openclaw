@@ -12,6 +12,7 @@ import {
   readRunOperatorAuthority,
 } from "../../admitted-run-context.js";
 import { shouldAllowProviderOwnedThinkingReplay } from "../../embedded-agent-helpers/turns.js";
+import { modelRunOutputObservers } from "../../model-run-output-observers.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { resolveModelCallUrgency } from "../../run-trigger.js";
 import type { StreamFn } from "../../runtime/index.js";
@@ -59,6 +60,7 @@ import {
   streamWithIdleTimeout,
 } from "./llm-idle-timeout.js";
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
+import { resolvePersistedRequestAnchor } from "./preemptive-compaction.js";
 import { wrapStreamObjectSettlement } from "./stream-wrapper.js";
 
 type CompactionReplayStreamOptions = NonNullable<Parameters<StreamFn>[2]> & {
@@ -440,7 +442,11 @@ export function installEmbeddedAttemptStreamGuards(
     diagnosticOwner: callbacks.diagnosticOwner,
     onAgentEvent: attempt.onAgentEvent,
     onSucceeded: contextGuards.recordCacheTouch,
-    onOutputDelta: attempt.onMemoryFlushModelProgress,
+    onOutputDelta:
+      attempt.onMemoryFlushModelProgress ??
+      (attempt.modelRun
+        ? modelRunOutputObservers.get(attempt.admittedRunContext.operationalRunInstance)
+        : undefined),
     onTerminal: () => {
       modelResponseTerminal = true;
     },
@@ -482,14 +488,19 @@ export function installEmbeddedAttemptStreamGuards(
       const previous = cacheObserver.getContextUsage();
       const request = await cacheObserver.onModelRequest(args[0], args[1], args[2]);
       const adjacent = previous?.requestIndex === request.requestIndex - 1;
-      const previousRequest =
-        args[4] ??
-        (adjacent &&
+      // Same system prompt, tools and history as the session's previous request.
+      const prefixKept =
         request.prefixUnchanged &&
         (request.changes ?? []).every(
           ({ code }) => code === "pruning" || code === "aggregateToolResultTruncation",
-        )
-          ? previous
+        );
+      const previousRequest =
+        args[4] ??
+        (adjacent && prefixKept ? previous : undefined) ??
+        // A run's first request: that previous request belongs to an earlier run, and its
+        // measured response is in the transcript. A pinned series fixes the system prompt since.
+        (request.requestIndex === 1 && prefixKept && request.systemPromptSeries === "pinned"
+          ? resolvePersistedRequestAnchor(args[1].messages, args[0])
           : undefined);
       const pressure = await contextGuards.checkMidTurnPrecheck({
         context: args[1],

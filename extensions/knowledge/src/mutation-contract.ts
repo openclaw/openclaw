@@ -1,4 +1,5 @@
 import { Type, type Static } from "typebox";
+import { occurrencePeriod } from "./claim-occurrence.js";
 import { ExpectedHash } from "./hash-fence.js";
 import { BODY_INPUT_MAX_CHARS } from "./limits.js";
 import {
@@ -93,7 +94,11 @@ const CreateClaim = Type.Object(
     ...Type.Required(Type.Pick(Envelope, ["claim_kind", "assertion_origin"])).properties,
     entities: Envelope.properties.entities,
     subject_hint: Envelope.properties.subject_hint,
-    occurred_at: Envelope.properties.occurred_at,
+    occurred_at: Type.Optional(
+      Type.Union([Envelope.properties.occurred_at, occurrencePeriod], {
+        description: "Preserve event precision (YYYY, YYYY-MM, calendar day or offset timestamp).",
+      }),
+    ),
     owner: Envelope.properties.owner,
     due_at: Envelope.properties.due_at,
   },
@@ -332,6 +337,16 @@ const replacements = {
     { additionalProperties: false },
   ),
 };
+const ClaimDateChange = Type.Object(
+  {
+    kind: Type.Literal("claim"),
+    ...Type.Required(Type.Pick(ClaimInput, ["occurred_at"])).properties,
+    evidence: Type.Optional(common.evidence),
+  },
+  { additionalProperties: false },
+);
+export type ClaimDateWrite = Omit<Static<typeof ClaimDateChange>, "kind"> &
+  Pick<ClaimInput, "requestId" | "expectedOntologyFingerprint" | "expectedVaultId">;
 const correctFields = {
   ...target,
   expectedOntologyFingerprint: common.expectedOntologyFingerprint,
@@ -339,7 +354,7 @@ const correctFields = {
 export const CorrectInput = Type.Object(
   {
     ...correctFields,
-    replacement: Type.Union([replacements.claim, replacements.relationship]),
+    replacement: Type.Union([replacements.claim, replacements.relationship, ClaimDateChange]),
   },
   { additionalProperties: false },
 );
@@ -352,7 +367,7 @@ export const CorrectToolInput = Type.Object(
       {
         additionalProperties: true,
         description:
-          "kind plus the knowledge_create_claim or knowledge_create_relationship input for that kind, without requestId, expectedVaultId or expectedOntologyFingerprint.",
+          'For a date change: {kind:"claim",occurred_at}. Otherwise supply a complete same-kind create payload without inner fences.',
       },
     ),
   },
@@ -365,7 +380,17 @@ export function correctInputErrors(input: unknown): string[] {
   return [
     ...schemaErrors(CorrectToolInput, input),
     ...(kind === "claim" || kind === "relationship"
-      ? schemaErrors(replacements[kind], replacement, "/replacement")
+      ? schemaErrors(
+          kind === "claim" &&
+            isObject(replacement) &&
+            "occurred_at" in replacement &&
+            !("body" in replacement) &&
+            !("title" in replacement)
+            ? ClaimDateChange
+            : replacements[kind],
+          replacement,
+          "/replacement",
+        )
       : []),
   ];
 }

@@ -98,7 +98,17 @@ struct NativeUsageDailyChart: View {
                         }
                     }
                 }
-                .chartXSelection(value: self.$selectedDate)
+                .chartOverlay { proxy in
+                    // A tap picks a day and a second tap on it lets it go. Selection follows taps only, so a
+                    // scroll that starts on the chart never swaps the totals for one day's numbers.
+                    GeometryReader { geometry in
+                        Rectangle().fill(.clear).contentShape(Rectangle())
+                            .onTapGesture { location in
+                                self.select(at: location, proxy: proxy, geometry: geometry, current: selected)
+                            }
+                            .accessibilityHidden(true)
+                    }
+                }
                 .chartLegend(.hidden)
                 .frame(height: 168)
             }
@@ -106,6 +116,16 @@ struct NativeUsageDailyChart: View {
                 self.legend
             }
         }
+    }
+
+    private func select(at location: CGPoint, proxy: ChartProxy, geometry: GeometryProxy, current: Date?) {
+        guard let plot = proxy.plotFrame else { return }
+        let frame = geometry[plot]
+        let tapped: Date? = proxy.value(atX: location.x - frame.minX)
+        let day = tapped.flatMap { date in
+            self.series.days.first { Calendar.current.isDate($0.date, inSameDayAs: date) }?.date
+        }
+        self.selectedDate = day == current ? nil : day
     }
 
     private var legend: some View {

@@ -159,6 +159,7 @@ async function prepareRoute(route: {
     toolSearchDirectoryEnabled:
       toolBase.toolSearchControlsEnabledForRun && catalog.toolSearch.catalogRegistered,
     deferredToolsDirectlyCallable: catalog.deferredDirectoryToolsCallable,
+    toolSearchConfig: toolBase.toolSearchConfig,
     toolSearchRuntimeConfig: toolBase.toolSearchRuntimeConfig,
   });
   const definitions = catalog.effectiveTools.map(({ name, description, parameters }) => ({

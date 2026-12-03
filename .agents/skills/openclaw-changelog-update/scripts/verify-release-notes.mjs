@@ -265,7 +265,7 @@ function run(command, args, options = {}) {
   return execFileSync(command, args, {
     encoding: "utf8",
     env: { ...process.env, NO_COLOR: "1", ...options.env },
-    // Canonical main history exceeded 16 MiB during final-tag accounting (PR #199961).
+    // Final-tag accounting can read more than 16 MiB of main history.
     maxBuffer: 64 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -389,6 +389,7 @@ function fetchGithubApi(args) {
       const response = JSON.parse(error.stdout.replace(ansiEscapePattern, ""));
       // gh exits 1 for GraphQL NOT_FOUND as well as real command failures.
       // Only a structured GraphQL error response may reach call-specific admission.
+      // gh prefixes only the first line of a batch of GraphQL error messages.
       if (
         error.status === 1 &&
         !error.signal &&
@@ -404,7 +405,8 @@ function fetchGithubApi(args) {
               response.errors.some(
                 (entry) =>
                   line === "error: GraphQL request failed" ||
-                  (typeof entry.message === "string" && line === "gh: " + entry.message),
+                  (typeof entry.message === "string" &&
+                    (line === entry.message || line === "gh: " + entry.message)),
               ),
           )
       ) {

@@ -197,6 +197,7 @@ export type MessageActionResult =
       channel: ChannelId;
       action: Exclude<ChannelMessageActionName, "send" | "poll">;
       to?: string;
+      accountId?: string;
       handledBy: "plugin" | "dry-run";
       payload: unknown;
       toolResult?: AgentToolResult<unknown>;

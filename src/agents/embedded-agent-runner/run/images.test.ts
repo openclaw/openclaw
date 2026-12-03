@@ -250,9 +250,32 @@ describe("detectImageReferences", () => {
       pathRef("/tmp/image.png"),
     ]);
   });
+
+  it("keeps one reference for an image named by its path and its file URL", () => {
+    const first = path.join(os.tmpdir(), "shot.png");
+    const second = path.join(os.tmpdir(), "other.jpg");
+    const firstUrl = pathToFileURL(first).href;
+    const secondUrl = pathToFileURL(second).href;
+    const prompt = `Describe these.\n${first}\n${firstUrl}\n${second}\n${secondUrl}`;
+    expect(detectImageReferences(prompt)).toStrictEqual([
+      pathRef(firstUrl, first),
+      pathRef(secondUrl, second),
+    ]);
+  });
 });
 
 describe("detectAndLoadPromptImages", () => {
+  it("loads a valid image after a path through a missing directory", async () => {
+    const { workspaceDir, imagePath } = await pngFile();
+    const missingPath = [workspaceDir, "missing", "..", path.basename(imagePath)].join(path.sep);
+    const result = await loadImages({
+      prompt: `${missingPath}\n${imagePath}`,
+      workspaceDir,
+      workspaceOnly: true,
+    });
+    expect(result.images).toContainEqual(pngImage());
+  });
+
   it.each([
     ["non-vision input", ["text"], TINY_PNG_BASE64],
     ["invalid inline image", ["text", "image"], "not-valid-base64"],
@@ -483,6 +506,7 @@ describe("detectAndLoadPromptImages", () => {
     expect(result).toMatchObject({
       loadedCount: 1,
       failedMediaCount: 1,
+      failedMediaReasons: ["image size limit exceeded"],
       skippedCount: 0,
       images: [],
     });

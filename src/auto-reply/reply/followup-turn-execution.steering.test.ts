@@ -448,7 +448,7 @@ describe("queued ingress acceptance", () => {
           }
         } finally {
           drain.dispose();
-          clearFollowupQueue(key);
+          clearFollowupQueue(key, "reset");
           await vi.advanceTimersByTimeAsync(250);
           preparation?.mockRestore();
         }

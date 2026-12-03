@@ -10,6 +10,7 @@ import type { AppleFmFacts, AppleFmNative } from "./native.js";
 const native = vi.hoisted(() => ({
   prepare: vi.fn<AppleFmNative["prepare"]>(),
   probe: vi.fn<AppleFmNative["probe"]>(),
+  repairStaleHelper: vi.fn<AppleFmNative["repairStaleHelper"]>(),
   run: vi.fn<AppleFmNative["run"]>(),
   createAppleFmNative: vi.fn<typeof import("./native.js").createAppleFmNative>(),
 }));

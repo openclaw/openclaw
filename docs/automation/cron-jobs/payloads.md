@@ -101,13 +101,7 @@ placement. A conflicting current explicit host setting or required sandbox
 isolation blocks the command instead of moving it to another host. Current tool
 and approval policies still apply.
 
-With `message` in the tool cap, scheduled agent turns can read messages and channel
-information on supported channel plugins without an inbound chat. Operator-created
-jobs use the current operator read policy. Agent-created jobs retain their recorded
-creator origin and account, and the channel's delegated read restrictions still
-apply. Delivery settings do not grant read access. Script payloads and condition triggers
-use the same recorded creator origin at message-action admission; the channel
-still enforces its own restrictions on reads and mutations.
+With `message` in the tool cap, scheduled turns can read supported channels. Operator jobs use operator read policy; channel-created jobs keep their creator account. For Discord history, Control UI watches use the selected agent’s bot binding, then Discord’s configured default. No personal Discord link is needed. Delivery settings grant no read access. The channel still enforces its policies for agent turns, scripts and conditions.
 
 Scheduled agent turns can inspect their own job and remove it when finished,
 even without an interactive sender. This self-scoped `automations` tool does not
@@ -193,8 +187,9 @@ a terminal failure instead of repeatedly retrying the same authority error.
 While an `at` agent-turn continuation in an explicitly named conversation waits
 for a result, it can call `automations` with `action: "next_check"` and `in: "3m"`
 to rearm that same job. It does not create a new job or change its task, target,
-or permissions. Without a next-check proposal, ordinary one-shot completion and
-`deleteAfterRun` behavior are unchanged.
+or permissions. If you pause the job after that run finishes, resuming the same
+schedule restores the pending check at its original time. Without a next-check
+proposal, ordinary one-shot completion and `deleteAfterRun` behavior are unchanged.
 
 Manual runs use the same scheduled execution context as timer-fired runs after
 the request passes admission. Ending the chat turn or tool call that started a
@@ -272,16 +267,19 @@ New scheduled prompts, including `--session main --message`, privately retain th
 changing interactive defaults, profile order, or the job’s plain model selection does
 not switch the job’s account or billing route. Automatic ownership remains distinct
 from an explicit user profile pin. Token refresh within the same authorization is
-allowed. Deleting, replacing, or revoking that authorization refuses the job's models on
-that provider instead of switching to another of its accounts. Model and route
-compatibility still apply.
+allowed. Model and route compatibility still apply.
 
-The recorded account governs only its own provider. Configured fallback models on other
-providers select their credentials live, the same way an interactive run does, so a job
-bound to one provider still fails over when that provider is out of quota or down. This
-also applies when the recorded account was replaced or removed: its provider is refused,
-and the rest of the fallback chain still runs. If a job has no model of its own and the
-default model moves to another provider, the job follows it with live credentials.
+The recorded account is used while it exists. If it was removed, signed out, or
+signed in again, each run decides at its start: the job's provider selects its
+account live, the same way a chat turn does. Signing back in to the same account,
+signing in to another account on the same provider, or keeping a second account
+signed in lets the job run again at its next scheduled time, with no command. The
+job never switches to another provider because its account went away.
+
+Configured fallback models on other providers always select their credentials live,
+so a job bound to one provider still fails over when that provider is out of quota or
+down. If a job has no model of its own and the default model moves to another
+provider, the job follows it with live credentials.
 
 At creation, account capture follows scheduled-model selection, including an
 allowed `model@profile` value in per-agent or global `subagents.model`. A disallowed
@@ -291,20 +289,10 @@ To change an account deliberately, update the job with a model/profile selection
 for example `--model "openai/gpt-4.1@work"`. This captures a fresh authorization.
 To list accounts while the Gateway runs, use `openclaw gateway call models.authStatus`.
 
-A run that reaches a removed, signed-out or replaced recorded account, and that no
-fallback on another provider could finish, auto-disables the job once with reason
-`account-unavailable`. A fallback that failed for a reason that can pass keeps the
-normal retry schedule. The notice names the repair: sign in again if needed, record
-the account with `model@profile`, then run `openclaw automations enable <jobId>`. The
-notice does not name the account; run history keeps the full refusal.
-
-If the recorded account was removed or signed out, an explicit plain-model edit
-such as `openclaw automations edit <jobId> --model openai/gpt-4.1` can release the
-dead binding when that model selects a key in the environment or provider config.
-The edit preserves the job and its history, and cannot change its recorded runtime
-on the same provider. A remaining stored account still requires an explicit
-`model@profile` selection. Valid bindings, unrelated edits, and
-`--clear-model` keep the recorded account.
+If no account on that provider can run the job, the run fails with the provider's
+sign-in error and the job stays enabled on its normal schedule. The failure alert is
+sent as plain text, without a model turn, and names the sign-in step. The same
+failure is repeated at most once a day. The next run after sign-in runs normally.
 
 For legacy jobs without a recorded inference owner, `openclaw doctor --fix` records
 the account the job's next unbound run would use: an explicit selection, or else the

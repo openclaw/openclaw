@@ -32,6 +32,13 @@ const catalog = {
     adding: "Adding…",
     addNamed: "Add {name}",
     requirements: "Requirements",
+    brokenLinks: "Broken links",
+    brokenLinksCount: "{count} with broken links",
+    brokenLinksNotice: "Some links in this skill point to files that don't exist.",
+    missingLinkNotice: "Line {line} links to a missing file: {target}",
+    fixInChat: "Fix in chat",
+    fixLinksRequest:
+      "Fix the broken links in my {name} skill ({path}). Point each link to a file that exists, or remove it.",
     binary: "Binary",
     environmentVariable: "Environment variable",
     configuration: "Configuration",

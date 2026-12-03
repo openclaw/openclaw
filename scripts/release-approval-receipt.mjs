@@ -294,6 +294,7 @@ export function verifyReleaseApprovalReceipt({
   parentRun,
   parentJobs,
   approvals,
+  readLatestRunAttempt = () => undefined,
   artifact,
 }) {
   validateReleaseApprovalReceipt(receipt);
@@ -359,7 +360,13 @@ export function verifyReleaseApprovalReceipt({
   ) {
     throw new Error("Release approval receipt step did not complete successfully.");
   }
-  if (!npmApprovals(approvals).some((entry) => entry.user?.login === receipt.approver)) {
+  // GitHub lists environment approvals for the latest run attempt only. After a
+  // rerun, the receipt step in the approval job above is the remaining proof.
+  const receiptAttempt = Number(receipt.parentRunAttempt);
+  if (
+    !npmApprovals(approvals).some((entry) => entry.user?.login === receipt.approver) &&
+    (readLatestRunAttempt() ?? receiptAttempt) === receiptAttempt
+  ) {
     throw new Error("Release approval approver is not in the approved npm-release history.");
   }
   validateReleasePublishParentRun({
@@ -448,6 +455,7 @@ async function readReleaseApprovalReceipt({
     parentRun,
     parentJobs,
     approvals: runGhJson(`actions/runs/${expected.parentRunId}/approvals`),
+    readLatestRunAttempt: () => runGhJson(`actions/runs/${expected.parentRunId}`).run_attempt,
     artifact,
   });
   const approvedAt = parentJobs.jobs.find((job) => job.name === PARENT_APPROVAL_JOB).started_at;

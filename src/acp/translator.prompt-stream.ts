@@ -25,6 +25,7 @@ import { AcpTranslatorDisconnects, isGatewayCloseError } from "./translator.disc
 import { prepareAcpPromptInput } from "./translator.prompt-input.js";
 import type {
   AcpAgentWaitResult,
+  AcpDisconnectContext,
   AcpPendingApprovalRelay,
   AcpPendingPrompt,
 } from "./translator.prompt-state.js";
@@ -48,6 +49,10 @@ type AcpPendingPromptAdmission = {
   closure: Deferred;
   settled: Deferred;
 };
+
+function isTokenLimit(stopReason: unknown): boolean {
+  return stopReason === "length" || stopReason === "max_tokens";
+}
 
 function isAdminScopeProvenanceRejection(err: unknown): boolean {
   return (
@@ -92,7 +97,7 @@ export class AcpTranslatorPromptStream {
       gateway,
       this.pendingPrompts,
       (sessionId, runId) => this.getPendingPrompt(sessionId, runId),
-      (sessionId, pending, result) => this.settleRecoveredPrompt(sessionId, pending, result),
+      (pending, result, context) => this.settleRecoveredPrompt(pending, result, context),
       (pending, error, options) => this.rejectPendingPrompt(pending, error, options),
       log,
     );
@@ -196,7 +201,7 @@ export class AcpTranslatorPromptStream {
         }
       }
 
-      const atTokenLimit = payload.stopReason === "length" || payload.stopReason === "max_tokens";
+      const atTokenLimit = isTokenLimit(payload.stopReason);
       if (state === "final") {
         if (payload.message === undefined) {
           // Queued follow-up finals leave the reply text to the transcript.
@@ -608,10 +613,11 @@ export class AcpTranslatorPromptStream {
   }
 
   private async settleRecoveredPrompt(
-    sessionId: string,
     pending: AcpPendingPrompt,
     result: AcpAgentWaitResult,
+    disconnectContext: AcpDisconnectContext,
   ): Promise<void> {
+    const { sessionId } = pending;
     const disposition = result.terminalReply?.disposition;
     const terminal = resolveAgentRunWaitTerminalFacts(result);
     const cancelled = terminal && classifyAgentRunTerminalOutcome(terminal) === "cancellation";
@@ -625,6 +631,14 @@ export class AcpTranslatorPromptStream {
       });
     }
     const reply = await this.readCommittedReply(pending, result);
+    if (
+      reply.unavailable === "history-request-failed" &&
+      pending.disconnectContext &&
+      pending.disconnectContext !== disconnectContext
+    ) {
+      // The newer disconnect owns the next history read and its grace deadline.
+      return;
+    }
     // A live final or cancellation can win while history is being read.
     if (!this.claimPendingPrompt(pending)) {
       return;
@@ -637,7 +651,9 @@ export class AcpTranslatorPromptStream {
     const sentText = pending.sentText ?? "";
     const unavailable =
       reply.unavailable ??
-      (outputText?.startsWith(sentText) === false ? "reply-rewritten" : undefined);
+      (disposition !== "silent" && outputText?.startsWith(sentText) === false
+        ? "reply-rewritten"
+        : undefined);
     // A Stop can leave a saved partial without reply metadata, or no answer at all.
     if (unavailable && !(cancelled && !disposition && unavailable === "reply-not-found")) {
       const message = `Full reply recovery unavailable (${unavailable}). Check the session history.`;
@@ -656,16 +672,16 @@ export class AcpTranslatorPromptStream {
       : result.status === "error";
     // Queue both chunks under this turn before waiting for either ledger write.
     await Promise.all([recording, showInterruption && this.emitInterruption(pending, message)]);
-    if (cancelled || result.status !== "error") {
-      return this.finishPrompt(sessionId, pending, cancelled ? "cancelled" : "end_turn", {
-        claimed: true,
-      });
+    if (cancelled) {
+      return this.finishPrompt(sessionId, pending, "cancelled", { claimed: true });
     }
-    if (result.stopReason === "length" || result.stopReason === "max_tokens") {
-      await this.finishPrompt(sessionId, pending, "max_tokens", { claimed: true });
-      return;
+    if ((result.status === "ok" || result.status === "error") && isTokenLimit(result.stopReason)) {
+      return this.finishPrompt(sessionId, pending, "max_tokens", { claimed: true });
     }
-    await this.rejectPendingPrompt(pending, new Error(message), { claimed: true });
+    if (result.status === "error") {
+      return this.rejectPendingPrompt(pending, new Error(message), { claimed: true });
+    }
+    return this.finishPrompt(sessionId, pending, "end_turn", { claimed: true });
   }
 
   private findPendingBySessionKey(
