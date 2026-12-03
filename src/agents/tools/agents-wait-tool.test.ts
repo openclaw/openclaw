@@ -489,7 +489,9 @@ describe("agents_wait", () => {
     vi.spyOn(announceOutput, "readSubagentRunFinalAnswerEvidence").mockRejectedValueOnce(
       new Error("Session stores for agent worker are unavailable"),
     );
-    onTestFinished(() => vi.restoreAllMocks());
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+    });
     agentsWaitWarn.mockClear();
     const preview = `${"finding\n".repeat(10)}…`;
     addRun(
