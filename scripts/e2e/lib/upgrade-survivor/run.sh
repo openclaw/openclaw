@@ -1708,7 +1708,7 @@ activate_pending_update() {
     openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" "${cli[@]}" update status --json \
       >"$status_json" || return "$?"
     status_check=0
-    node --input-type=module - "$receipt" "$status_json" "$settled_json" "${OPENCLAW_CLAWHUB_URL:-}" <<'NODE' || status_check=$?
+    node --input-type=module - "$receipt" "$status_json" "$settled_json" "${OPENCLAW_CLAWHUB_URL:-}" "$SCENARIO" <<'NODE' || status_check=$?
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { assertTerminalUpdateReceipt } from "./scripts/lib/update-receipt.mjs";
@@ -1716,9 +1716,15 @@ const original = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const { lastRun } = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
 assert.equal(lastRun?.runId, original.runId, "activation settled a different update");
 assertTerminalUpdateReceipt(lastRun, "succeeded");
-if (process.argv[5] && !lastRun.steps.some(({ step, status }) =>
-  step === "plugins" && (status === "completed" || status === "failed"))) {
-  process.exit(75); // Maintenance for this run is not terminal yet.
+if (process.argv[5]) {
+  const plugins = lastRun.steps.find(({ step }) => step === "plugins");
+  if (plugins?.status !== "completed" && plugins?.status !== "failed") {
+    process.exit(75); // Maintenance for this run is not terminal yet.
+  }
+  if (process.argv[6] === "base" && plugins.status === "failed") {
+    console.error("Resident plugin maintenance failed for the first-hop update:", plugins.detail);
+    process.exit(1);
+  }
 }
 fs.writeFileSync(process.argv[4], `${JSON.stringify(lastRun, null, 2)}\n`);
 NODE
