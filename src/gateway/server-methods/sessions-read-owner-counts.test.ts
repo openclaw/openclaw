@@ -17,6 +17,10 @@ import {
   getAgentRunLifecycleGeneration,
   registerAgentRunContext,
 } from "../../infra/agent-run-registry.js";
+import {
+  createReplyOperation,
+  markReplyOperationExecutionStarted,
+} from "../../sessions/session-controller.js";
 import { mergeProfiles } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -246,6 +250,136 @@ it("counts caller-visible conversations once through direct and delegated work b
     }
   }));
 
+it("counts delegated work only through readable children, including in the filtered panel", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const owner = ensureProfileForEmail("count-owner@example.test").id;
+    const other = ensureProfileForEmail("private-worker@example.test").id;
+    const context = requestContext({ agents: { entries: { main: {} } } });
+    setRuntimeConfigSnapshot(context.getRuntimeConfig());
+    const parent = mainScope("dashboard:parent").sessionKey;
+    const coordinator = mainScope("subagent:coordinator");
+    const worker = mainScope("subagent:private");
+    const now = Date.now();
+    replaceSessionEntrySync(coordinator, {
+      ...profileEntry("coordinator", now, owner),
+      spawnedBy: parent,
+    });
+    replaceSessionEntrySync(worker, {
+      ...profileEntry("worker", now, other),
+      spawnedBy: coordinator.sessionKey,
+      visibility: "draft",
+    });
+    const run = createSubagentRunRecord({
+      runId: "private-count-run",
+      childSessionKey: worker.sessionKey,
+      requesterSessionKey: coordinator.sessionKey,
+      startedAt: now,
+    });
+    try {
+      const read = (viewer: string, subagentView?: SessionsListParams["subagentView"]) =>
+        listSessions({
+          context,
+          client: identifiedClient(viewer),
+          request: { spawnedBy: parent, includeOwnerSessionCounts: true, subagentView },
+        });
+      await read(owner);
+      const projection = getSessionRowProjection(context)!;
+      const scans = vi.spyOn(projection, "readLinkedSubagentWork");
+      expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+      expect(scans).not.toHaveBeenCalled();
+      const unrelated = mainScope("dashboard:ordinary");
+      replaceSessionEntrySync(unrelated, profileEntry("ordinary", now, owner));
+      const topLevel = createReplyOperation({
+        ...unrelated,
+        sessionId: "ordinary",
+        resetTriggered: false,
+      });
+      try {
+        markReplyOperationExecutionStarted(topLevel);
+        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+        expect(scans).not.toHaveBeenCalled();
+      } finally {
+        topLevel.complete();
+        scans.mockRestore();
+      }
+      retainRun(run);
+      const finished = await read(owner, "finished");
+      expect(finished.sessions.map((row) => row.key)).toEqual([coordinator.sessionKey]);
+      expect(finished.sessions[0]?.hasActiveSubagentRun === true).toBe(false);
+      expect(finished.ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+      expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+      expect((await read(other, "working")).ownerSessionCounts).toEqual([count(owner, 1, 1)]);
+      const grace = now + 2 * 60 * 60 * 1_000;
+      expect((await read(other)).activityExpiresAt).toBe(grace);
+      expect((await read(owner)).activityExpiresAt).toBeUndefined();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(grace + 1);
+      expect((await read(other)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+      clock.mockRestore();
+      subagentRuns.delete(run.runId);
+      const visible = mainScope("subagent:visible");
+      replaceSessionEntrySync(visible, {
+        ...profileEntry("visible", now, owner),
+        spawnedBy: coordinator.sessionKey,
+      });
+      const pause = createSubagentRunRecord({
+        runId: "paused-sibling",
+        childSessionKey: visible.sessionKey,
+        requesterSessionKey: coordinator.sessionKey,
+        pauseReason: "sessions_yield",
+        execution: { status: "terminal", endedAt: now },
+      });
+      try {
+        retainRun(pause);
+        expect((await read(owner, "working")).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+        retainRun(run);
+        expect((await read(owner, "working")).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+        subagentRuns.delete(run.runId);
+        subagentRuns.delete(pause.runId);
+        startRun("visible-followup", visible.sessionKey);
+        expect((await read(owner, "working")).ownerSessionCounts).toEqual([count(owner, 1, 1)]);
+        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 1)]);
+        const admin = identifiedClient(owner);
+        admin.connect.scopes = ["operator.admin"];
+        for (const subagentView of [undefined, "working"] as const) {
+          const result = await listSessions({
+            context,
+            client: admin,
+            request: { spawnedBy: parent, includeOwnerSessionCounts: true, subagentView },
+          });
+          expect(result.ownerSessionCounts).toEqual([count(owner, 1, 1)]);
+        }
+        clearAgentRunContext("visible-followup");
+
+        // A native reply can execute without either a projected agent run or a spawn registration.
+        const reply = createReplyOperation({
+          agentId: "main",
+          sessionKey: visible.sessionKey,
+          sessionId: "visible",
+          resetTriggered: false,
+        });
+        try {
+          markReplyOperationExecutionStarted(reply);
+          const working = await read(owner, "working");
+          expect(working.sessions.map((row) => [row.key, row.hasActiveSubagentRun])).toEqual([
+            [coordinator.sessionKey, true],
+          ]);
+          expect(working.ownerSessionCounts).toEqual([count(owner, 1, 1)]);
+          const unfiltered = await read(owner);
+          expect(unfiltered.sessions[0]?.hasActiveSubagentRun).toBe(true);
+          expect((await read(owner, "finished")).sessions).toEqual([]);
+        } finally {
+          reply.complete();
+        }
+        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+      } finally {
+        clearAgentRunContext("visible-followup");
+        subagentRuns.delete(pause.runId);
+      }
+    } finally {
+      subagentRuns.delete(run.runId);
+    }
+  }));
+
 it("keeps owner-count goldens through deep descendant termination and re-parenting", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const context = requestContext({ agents: { entries: { main: {} } } });
@@ -289,10 +423,20 @@ it("keeps owner-count goldens through deep descendant termination and re-parenti
         );
       }
     };
+    const publishLink = (run: (typeof chain)[number]) => {
+      replaceSessionEntrySync(
+        { agentId: "main", sessionKey: run.childSessionKey },
+        { ...profileEntry(run.runId, now, ada), spawnedBy: run.requesterSessionKey },
+      );
+      retainRun(run);
+    };
     try {
       chain.forEach(retainRun);
+      // Registrations alone do not make the child chain readable by this viewer.
+      await read(0, 0);
+      chain.forEach(publishLink);
       await read(1, 0);
-      retainRun({ ...chain[50]!, requesterSessionKey: mainScope("deep-bob").sessionKey });
+      publishLink({ ...chain[50]!, requesterSessionKey: mainScope("deep-bob").sessionKey });
       await read(0, 1);
       // Running descendant facts survive archival; only open conversations enter the facet.
       await patchSessionEntryCore(mainScope("deep-bob"), () => ({ archivedAt: now }));
@@ -310,7 +454,7 @@ it("keeps owner-count goldens through deep descendant termination and re-parenti
       await read(0, 0);
       retainRun(chain[99]!);
       await read(0, 1);
-      retainRun(chain[50]!);
+      publishLink(chain[50]!);
       await read(1, 0);
     } finally {
       for (const run of chain) {

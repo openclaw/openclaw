@@ -162,9 +162,22 @@ export function canApplySessionListSnapshot(
     ) {
       return false;
     }
+    // Excluding a worker row does not exclude its contribution to its owner's
+    // running count. A paused family can start executing without changing the parent flag.
     if (subagentExcluded) {
-      covered = true;
-      continue;
+      if (!countsOnly) {
+        covered = true;
+        continue;
+      }
+      if (
+        snapshot === payload &&
+        (event.phase === "start" ||
+          event.phase === "end" ||
+          info.reason === "agent.run.started" ||
+          info.reason === "agent.input.settled")
+      ) {
+        return false;
+      }
     }
     // Owner totals cover the full roster, not just this sampled page.
     // Without the prior row, exclusion cannot prove its contribution is unchanged.
@@ -291,6 +304,7 @@ export function canApplySessionListSnapshot(
         (existing.hasActiveRun !== next.hasActiveRun ||
           existing.hasActiveSubagentRun !== next.hasActiveSubagentRun ||
           existing.status !== next.status ||
+          existing.subagentRunState !== next.subagentRunState ||
           existing.visibility !== next.visibility ||
           existing.sharingRole !== next.sharingRole ||
           existing.category !== next.category ||

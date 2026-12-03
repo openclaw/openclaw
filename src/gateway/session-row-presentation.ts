@@ -332,6 +332,22 @@ export function prepareProjectedSessionPresentation(
       defaultAgentId: tryResolveSessionCompatibilityOwnerAgentId(cfg, link.key),
     });
   };
+  const runningChildren = (record: Pick<records.SelectionRow, "key" | "agentId" | "storeTarget">) =>
+    projection.readLinkedSubagentWork(
+      { key: record.key, agentId: record.agentId, storePath: record.storeTarget.storePath },
+      preparedRowContext,
+      now,
+      entryFilter ? canReadLinkedEntry : undefined,
+      undefined,
+      (link, parent) => {
+        if (preparedRowContext.subagentRuns.retainsChildRun(parent, link.key)) {
+          return true;
+        }
+        const execution = childExecution(link);
+        return execution?.active === true && execution.status !== "queued";
+      },
+      true,
+    );
   const activeChild = (link: Parameters<typeof childExecution>[0]) =>
     childExecution(link)?.active === true;
   const subagentDescendants = (
@@ -726,6 +742,9 @@ export function prepareProjectedSessionPresentation(
   };
   return {
     rowContext: preparedRowContext,
+    executionCandidates,
+    mayHaveChildExecution,
+    runningChildren,
     subagentDescendants,
     active,
     sharing,

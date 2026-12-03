@@ -201,7 +201,7 @@ export function createSessionRowChildActivity(
         );
         active ||= child.included && child.active === true;
         expiresAt = Math.min(expiresAt, child.expires);
-        if (active && publishedLinks) {
+        if (active && (publishedLinks || executionOnly)) {
           // Presentation consumes the work flag; only list selection schedules a deadline.
           break;
         }

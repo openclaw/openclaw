@@ -36,6 +36,67 @@ it("skips certified unrelated child changes while revalidating working and finis
   }
 });
 
+it("revalidates the owner running total when an excluded paused child starts executing", () => {
+  const parent = row("parent", {
+    label: "Work",
+    hasActiveRun: false,
+    hasActiveSubagentRun: true,
+    status: "done",
+    updatedAt: 20,
+  });
+  const paused = row("subagent:paused", {
+    label: "Worker",
+    hasActiveRun: false,
+    subagentRunState: "paused",
+    parentSessionKey: parent.key,
+    childOwnerSessionKeys: [parent.key],
+    updatedAt: 20,
+  });
+  const next = {
+    ...paused,
+    hasActiveRun: true,
+    activeRunIds: ["running"],
+    status: "running" as const,
+    subagentRunState: "active" as const,
+    updatedAt: 21,
+  };
+  const query = {
+    includeOwnerSessionCounts: true,
+    limit: 1,
+    includeDerivedTitles: false,
+    includeLastMessage: false,
+    includeGlobal: false,
+    includeUnknown: false,
+    excludeSubagents: true,
+    excludeCron: true,
+    excludeSystem: true,
+    excludeDock: true,
+  };
+  const result = {
+    ...sessionsResult([parent]),
+    ownerSessionCounts: [{ profileId: "owner", open: 1, running: 0 }],
+  };
+  const event = {
+    sessionKey: paused.key,
+    reason: "agent.run.started",
+    phase: "start",
+    session: next,
+    ancestorSessions: [{ ...parent, updatedAt: 21 }],
+  };
+  expect(canApplySessionListSnapshot(result, event, query)).toBe(false);
+  expect(
+    canApplySessionListSnapshot(result, event, query, "updatedAt", (key) =>
+      key === paused.key ? paused : undefined,
+    ),
+  ).toBe(false);
+  // A separate descriptor may have observed the running worker before the badge refresh.
+  expect(
+    canApplySessionListSnapshot(result, event, query, "updatedAt", (key) =>
+      key === next.key ? next : undefined,
+    ),
+  ).toBe(false);
+});
+
 it.each(["archive", "move"] as const)(
   "refreshes a partial child window when an off-page member can leave on %s",
   (change) => {

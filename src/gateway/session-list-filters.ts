@@ -114,6 +114,11 @@ export type SessionListFilterParams = {
   involvingActorId?: string;
   ownerFirstActorId?: string;
   projectActiveRun?: SessionListActiveRunProjector;
+  mayHaveChildExecution?: () => boolean;
+  visibleDelegatedWork?: (
+    key: string,
+    registryActive: boolean,
+  ) => { active: boolean; expiresAt: number } | undefined;
   subagentViewFor?: (
     key: string,
     includeDisplayDeadline?: boolean,
@@ -688,51 +693,48 @@ export function projectSessionOwnerRunningCounts(
   if (!selection.ownerSessionCounts || !selection.ownerSessionProfiles) {
     return selection;
   }
-  const counts = new Map(
-    selection.ownerSessionCounts.map((count) => [count.profileId, { ...count, running: 0 }]),
-  );
   const context = params.getRowContext();
   const activeRequesters = context.subagentRuns.activeRequesterSessionKeys();
   const projected = context.projectedSubagentActivity;
-  const increment = (key: string) => {
-    const profileId = selection.ownerSessionProfiles!.get(key);
-    if (profileId !== undefined) {
-      counts.get(profileId)!.running += 1;
-    }
-  };
-  const project = (key: string) => {
-    if (!selection.ownerSessionProfiles!.has(key)) {
-      return;
-    }
+  const candidates = activeRunCandidateKeys?.();
+  if (!candidates?.size && !activeRequesters.size && !projected?.size) {
+    return selection;
+  }
+  const canDelegate =
+    activeRequesters.size > 0 || Boolean(projected?.size) || params.mayHaveChildExecution?.();
+  const counts = new Map(
+    selection.ownerSessionCounts.map((count) => [count.profileId, { ...count, running: 0 }]),
+  );
+  let expiresAt = selection.activityExpiresAt ?? Infinity;
+  for (const [key, profileId] of selection.ownerSessionProfiles) {
     const target = params.getTarget(key);
     if (!target) {
-      return;
+      continue;
     }
     const storeKey = target.storeKey ?? key;
-    const active = params.projectActiveRun?.(key, target.entry, target.agentId);
-    if (
-      (active?.active === true && active.status !== "queued") ||
-      activeRequesters.has(storeKey) ||
-      projected?.has(storeKey)
-    ) {
-      increment(key);
+    const directCandidate =
+      params.opts.activeOnly ||
+      candidates?.has(storeKey) ||
+      candidates?.has(target.entry.sessionId);
+    const run = directCandidate && params.projectActiveRun?.(key, target.entry, target.agentId);
+    if (run && run.active && run.status !== "queued") {
+      counts.get(profileId)!.running++;
+      continue;
     }
-  };
-  if (params.opts.activeOnly) {
-    // Active-only sentinel keys are qualified by agent; the selected rows own that mapping.
-    selection.ownerSessionProfiles.forEach((_, key) => project(key));
-  } else {
-    activeRequesters.forEach(increment);
-    projected?.forEach((key) => {
-      if (!activeRequesters.has(key)) {
-        increment(key);
-      }
-    });
-    activeRunCandidateKeys?.()?.forEach((key) => {
-      if (!activeRequesters.has(key) && !projected?.has(key)) {
-        project(key);
-      }
-    });
+    const delegated = canDelegate
+      ? params.visibleDelegatedWork?.(
+          key,
+          activeRequesters.has(storeKey) || projected?.has(storeKey) === true,
+        )
+      : undefined;
+    if (delegated?.active) {
+      counts.get(profileId)!.running++;
+      expiresAt = Math.min(expiresAt, delegated.expiresAt);
+    }
   }
-  return { ...selection, ownerSessionCounts: [...counts.values()] };
+  return {
+    ...selection,
+    ownerSessionCounts: [...counts.values()],
+    ...(Number.isFinite(expiresAt) ? { activityExpiresAt: expiresAt } : {}),
+  };
 }
