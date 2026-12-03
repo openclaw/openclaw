@@ -86,7 +86,9 @@ export function consumeToolReadReceipt(value: unknown, call: ToolReadCall): bool
       ? getInternalToolResultProvenance(value)
       : undefined;
   return (
-    !!receipt && isDeepStrictEqual(issuedReads.get(receipt), call) && issuedReads.delete(receipt)
+    receipt !== undefined &&
+    isDeepStrictEqual(issuedReads.get(receipt), call) &&
+    issuedReads.delete(receipt)
   );
 }
 
