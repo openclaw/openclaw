@@ -18,7 +18,7 @@ export const GOOGLE_MAX_IMAGE_RESULTS = 4;
 
 export const GOOGLE_MEDIA_UNDERSTANDING_DEFAULT_MODELS = {
   image: "gemini-3-flash-preview",
-  audio: "gemini-3-flash-preview",
+  audio: "gemini-transcribe-1",
   video: "gemini-3-flash-preview",
 } as const;
 

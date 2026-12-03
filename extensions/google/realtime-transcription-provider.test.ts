@@ -1,0 +1,173 @@
+import type {
+  RealtimeTranscriptionWebSocketSessionOptions,
+  RealtimeTranscriptionWebSocketTransport,
+} from "openclaw/plugin-sdk/realtime-transcription-session";
+import { afterEach, expect, it, vi } from "vitest";
+import { buildGoogleRealtimeTranscriptionProvider } from "./realtime-transcription-provider-factory.js";
+
+type Event = Parameters<NonNullable<RealtimeTranscriptionWebSocketSessionOptions["onMessage"]>>[0];
+
+// The saved-key store is fixture-owned; no test reads real credentials.
+const savedKey = vi.fn<(lookup: object) => Promise<string | undefined>>();
+let lastOptions: RealtimeTranscriptionWebSocketSessionOptions | undefined;
+const provider = buildGoogleRealtimeTranscriptionProvider({
+  createRealtimeTranscriptionWebSocketSession: (sessionOptions) => {
+    lastOptions = sessionOptions as RealtimeTranscriptionWebSocketSessionOptions;
+    return {
+      connect: async () => {},
+      sendAudio: () => {},
+      close: () => {},
+      isConnected: () => true,
+    };
+  },
+  isProviderAuthProfileConfiguredAsync: async (lookup) => (await savedKey(lookup)) !== undefined,
+  resolveProviderAuthProfileApiKey: savedKey,
+});
+
+function createScenario(providerConfig: Record<string, unknown> = { apiKey: "fixture-key" }) {
+  const callbacks = {
+    onPartial: vi.fn(),
+    onTranscript: vi.fn(),
+    onSpeechStart: vi.fn(),
+    onError: vi.fn<(error: Error) => void>(),
+  };
+  provider.createSession({ cfg: {}, providerConfig, ...callbacks });
+  const sessionOptions = lastOptions!;
+  const sent: unknown[] = [];
+  let ready = false;
+  const transport = {
+    callbacks,
+    closeNow: vi.fn(),
+    failConnect: vi.fn(),
+    isOpen: () => true,
+    isReady: () => ready,
+    markReady: vi.fn(() => {
+      ready = true;
+    }),
+    sendBinary: () => true,
+    sendJson: (payload: unknown) => sent.push(payload) > 0,
+  } satisfies RealtimeTranscriptionWebSocketTransport;
+  const receive = (...events: Event[]) => {
+    for (const event of events) {
+      sessionOptions.onMessage?.(event, transport);
+    }
+  };
+  return { ...callbacks, options: sessionOptions, transport, sent, receive };
+}
+
+const interim = (text: string) => ({ serverContent: { interimInputTranscription: { text } } });
+const final = (text: string) => ({ serverContent: { inputTranscription: { text } } });
+const activity = (type: string) => ({ voiceActivity: { type } });
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  savedKey.mockReset();
+  lastOptions = undefined;
+});
+
+it("asks Gemini Live for input transcription and is ready on setupComplete", async () => {
+  const { options, transport, sent, receive } = createScenario({
+    providers: { google: { apiKey: "fixture-key", model: "gemini-custom-transcribe" } },
+  });
+  expect(options.url).toMatch(/^wss:\/\/generativelanguage\.googleapis\.com\/ws\//);
+  expect(await (options.headers as () => Promise<object>)()).toEqual({
+    "x-goog-api-key": "fixture-key",
+  });
+  options.onOpen?.(transport);
+  expect(sent).toEqual([
+    { setup: { model: "models/gemini-custom-transcribe", inputAudioTranscription: {} } },
+  ]);
+  expect(transport.markReady).not.toHaveBeenCalled();
+  receive({ setupComplete: {} });
+  expect(transport.markReady).toHaveBeenCalledOnce();
+});
+
+it("sends relay mu-law as 8 kHz PCM16", () => {
+  const { options, transport, sent } = createScenario();
+  // 0xff and 0x7f are the two mu-law zeros, 0x00 and 0x80 the extremes.
+  options.sendAudio(Buffer.from([0xff, 0x7f, 0x00, 0x80]), transport);
+  const audio = (sent[0] as { realtimeInput: { audio: { mimeType: string; data: string } } })
+    .realtimeInput.audio;
+  expect(audio.mimeType).toBe("audio/pcm;rate=8000");
+  const pcm = Buffer.from(audio.data, "base64");
+  expect([0, 2, 4, 6].map((offset) => pcm.readInt16LE(offset))).toEqual([0, 0, -32124, 32124]);
+});
+
+it("streams the utterance so far and ends the turn on Gemini's end of speech", () => {
+  const { onPartial, onTranscript, onSpeechStart, receive } = createScenario();
+  receive(
+    activity("ACTIVITY_START"),
+    interim("Allume la"),
+    interim("Allume la lumière du"),
+    final("Allume la lumière du salon."),
+    activity("ACTIVITY_END"),
+    activity("ACTIVITY_START"),
+    interim("Merci"),
+    activity("ACTIVITY_END"),
+  );
+  expect(onSpeechStart).toHaveBeenCalledTimes(2);
+  expect(onPartial.mock.calls).toEqual([["Allume la"], ["Allume la lumière du"], ["Merci"]]);
+  // A turn without settled text falls back to the last interim transcript.
+  expect(onTranscript.mock.calls).toEqual([["Allume la lumière du salon."], ["Merci"]]);
+});
+
+it("settles the last utterance when the caller stops mid-sentence", () => {
+  const { options, transport, sent, onTranscript, receive } = createScenario();
+  receive({ setupComplete: {} }, activity("ACTIVITY_START"), interim("Allume la"));
+  options.onClose?.(transport);
+  expect(sent.at(-1)).toEqual({ realtimeInput: { audioStreamEnd: true } });
+  expect(transport.closeNow).not.toHaveBeenCalled();
+  receive(final("Allume la lumière."), activity("ACTIVITY_END"));
+  expect(onTranscript).toHaveBeenCalledExactlyOnceWith("Allume la lumière.");
+  expect(transport.closeNow).toHaveBeenCalledOnce();
+});
+
+it("keeps the heard text when Gemini never answers the end of stream", () => {
+  vi.useFakeTimers();
+  const { options, transport, onTranscript, receive } = createScenario();
+  receive(interim("Allume la"));
+  options.onClose?.(transport);
+  vi.advanceTimersByTime(2_500);
+  expect(onTranscript).toHaveBeenCalledExactlyOnceWith("Allume la");
+  expect(transport.closeNow).toHaveBeenCalledOnce();
+});
+
+it("fails the connection on a setup error and reports later errors", () => {
+  const { transport, onError, receive } = createScenario();
+  receive({ error: { message: "model not found" } });
+  expect(transport.failConnect).toHaveBeenCalledExactlyOnceWith(new Error("model not found"));
+  receive({ setupComplete: {} }, { error: { message: "quota exceeded" } });
+  expect(onError).toHaveBeenCalledExactlyOnceWith(new Error("quota exceeded"));
+});
+
+it.each([
+  ["the Voice Call key", { apiKey: "config-key" }, "", "config-key"],
+  ["GEMINI_API_KEY", {}, "env-key", "env-key"],
+  ["a key saved for Google", {}, "", "saved-key"],
+])("connects with %s", async (_name, providerConfig, envKey, apiKey) => {
+  vi.stubEnv("GEMINI_API_KEY", envKey);
+  vi.stubEnv("GOOGLE_API_KEY", "");
+  savedKey.mockResolvedValue("saved-key");
+  // Unnamed, as a candidate of automatic selection, the saved key does not count.
+  expect(await provider.isConfiguredAsync?.({ cfg: {}, providerConfig })).toBe(
+    apiKey !== "saved-key",
+  );
+  expect(
+    await provider.isConfiguredAsync?.({ cfg: {}, providerConfig, selectedExplicitly: true }),
+  ).toBe(true);
+  const { options } = createScenario(providerConfig);
+  expect(await (options.headers as () => Promise<object>)()).toEqual({
+    "x-goog-api-key": apiKey,
+  });
+});
+
+it("reports a missing key when connecting", async () => {
+  vi.stubEnv("GEMINI_API_KEY", "");
+  vi.stubEnv("GOOGLE_API_KEY", "");
+  expect(await provider.isConfiguredAsync?.({ cfg: {}, providerConfig: {} })).toBe(false);
+  const { options } = createScenario({});
+  await expect((options.headers as () => Promise<object>)()).rejects.toThrow(
+    /^Gemini API key missing$/,
+  );
+});

@@ -93,8 +93,9 @@ async function generateGeminiInlineDataText(params: {
       { requestHeaders: headers },
     );
     const parts = payload.candidates?.[0]?.content?.parts ?? [];
+    // Transcription models answer in `audioTranscription` instead of `text`.
     const text = parts
-      .map((part) => part?.text?.trim())
+      .map((part) => (part?.audioTranscription?.text ?? part?.text)?.trim())
       .filter(Boolean)
       .join("\n");
     if (!text) {

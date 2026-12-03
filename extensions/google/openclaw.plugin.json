@@ -1202,6 +1202,7 @@
     "embeddingProviders": ["gemini", "google"],
     "imageGenerationProviders": ["google"],
     "musicGenerationProviders": ["google"],
+    "realtimeTranscriptionProviders": ["google"],
     "realtimeVoiceProviders": ["google"],
     "speechProviders": ["google"],
     "usageProviders": ["google"],
@@ -1213,7 +1214,7 @@
       "capabilities": ["image", "audio", "video"],
       "defaultModels": {
         "image": "gemini-3-flash-preview",
-        "audio": "gemini-3-flash-preview",
+        "audio": "gemini-transcribe-1",
         "video": "gemini-3-flash-preview"
       },
       "autoPriority": {
