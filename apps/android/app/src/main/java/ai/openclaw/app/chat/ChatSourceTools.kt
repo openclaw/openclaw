@@ -93,7 +93,7 @@ private fun parseRecordedSources(
             null
           }
         }
-      text?.takeIf { it.length <= 100_000 }?.let { runCatching { Json.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+      text?.takeIf { it.length <= 100_000 }?.let { parseJsonObject(it) ?: sourceFrame.find(it)?.let { frame -> parseJsonObject(frame.groupValues[3]) } }
     } ?: return emptyList()
   val external = payload["externalContent"] as? JsonObject ?: return emptyList()
   val tool = external.sourceString("source")
@@ -142,17 +142,21 @@ private fun parseRecordedSources(
   }
 }
 
+private fun parseJsonObject(text: String): JsonObject? = runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull()
+
+// A framed field keeps its source check; an unframed field is the text itself.
 private fun sourceProse(
   value: String?,
   tool: String,
 ): String? {
   if (value == null || value.length > 100_000) return null
-  val frame = sourceFrame.find(value) ?: return null
+  val frame = sourceFrame.find(value)
   val expected = if (tool == "web_search") "Web Search" else "Web Fetch"
-  return frame.groupValues[3]
-    .trim()
-    .takeUtf16Safe(30_000)
-    .takeIf { frame.groupValues[2] == expected && it.isNotBlank() }
+  val text = if (frame == null) value else frame.groupValues[3].takeIf { frame.groupValues[2] == expected }
+  return text
+    ?.trim()
+    ?.takeUtf16Safe(30_000)
+    ?.takeIf { it.isNotBlank() }
 }
 
 private fun JsonObject.sourceString(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }

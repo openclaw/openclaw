@@ -279,7 +279,7 @@ class ChatSourcePreviewsTest {
     }
 
   @Test
-  fun answerCitationsHaveNoInventedExcerptAndUnframedFieldsAreUnavailable() =
+  fun answerCitationsHaveNoInventedExcerptAndUnframedFieldsAreTheirOwnText() =
     runTest {
       val citation = previews(listOf(result(search(kind = "answer")))).single()
       assertNull(citation.excerpt)
@@ -298,9 +298,18 @@ class ChatSourcePreviewsTest {
               )
           ),
         )
-      val unavailable = previews(listOf(result(unframed))).single()
-      assertEquals("example.com", unavailable.title)
-      assertNull(unavailable.excerpt)
+      val unwrapped = previews(listOf(result(unframed))).single()
+      assertEquals("Unwrapped title", unwrapped.title)
+      assertEquals("Unwrapped snippet", unwrapped.excerpt)
+      val wholeFrame =
+        buildJsonObject {
+          put("role", JsonPrimitive("toolResult"))
+          put("runId", JsonPrimitive("run-1"))
+          put("toolName", JsonPrimitive("web_search"))
+          put("toolCallId", JsonPrimitive("call-1"))
+          put("content", JsonPrimitive(framed(JsonObject(unframed - "text").toString())))
+        }
+      assertEquals("Unwrapped title", previews(listOf(wholeFrame)).single().title)
       val snippet = previews(listOf(result(search()), result(fetch(text = "Navigation only"), "web_fetch"))).single()
       assertEquals("A quiet route beside the inlet.", snippet.excerpt)
       assertEquals(false, snippet.pageExcerpt)

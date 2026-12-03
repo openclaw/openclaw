@@ -220,16 +220,17 @@ it.each(["javascript:alert(1)", "https://user:secret@example.com/article"])(
   },
 );
 
-it("does not expose malformed framing or invent missing page prose", () => {
-  const row = {
-    ...result(),
-    title: "Unwrapped title",
-    snippet: wrap("Hidden snippet").replace(
-      /END_EXTERNAL_UNTRUSTED_CONTENT id="[a-f0-9]+"/u,
-      'END_EXTERNAL_UNTRUSTED_CONTENT id="ffffffffffffffff"',
-    ),
-  };
-  expect(previews([searchTool([row])])).toEqual([bareSource]);
+it("reads unframed fields and results framed as a whole, without inventing page prose", () => {
+  const row = { ...result(), title: "Unwrapped title", snippet: description };
+  expect(previews([searchTool([row])])).toEqual([
+    expectedSource(pageUrl, { title: "Unwrapped title" }),
+  ]);
+  const raw = search([{ url: pageUrl, title: "Article title", snippet: description }]);
+  const wholeFrame = { ...tool(raw), details: undefined };
+  wholeFrame.content = [{ type: "text", text: wrap(JSON.stringify(raw)) }];
+  expect(previews([wholeFrame])).toEqual([expectedSource(pageUrl)]);
+  const otherSource = { ...result(), title: wrap("Fetched title", "Web Fetch") };
+  expect(previews([searchTool([otherSource])])[0]?.title).toBe("example.com");
   expect(previews([fetchTool(fetched("# Heading only\n\n[Home](/)"))])[0]?.excerpt).toBeUndefined();
 });
 
