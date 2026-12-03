@@ -26,7 +26,10 @@ vi.mock("./monitor-event-plan.js", async (importOriginal) => ({
   buildMattermostEventPlan: async () => ({
     channelDisplay: "town-square",
     kind: "channel",
-    finalizeContext: (ctx: Record<string, unknown>) => ctx,
+    turn: () => ({}),
+    buildContext: ({ message }: { message: { rawBody: string } }) => ({
+      BodyForAgent: message.rawBody,
+    }),
   }),
 }));
 vi.mock("./monitor-interaction-dispatch.js", async (importOriginal) => ({
