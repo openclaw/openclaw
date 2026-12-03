@@ -18,6 +18,8 @@ import {
 import { resolveCarriedCronModelSelection } from "../../cron/isolated-agent/session-carried-model.js";
 import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js";
 import type { CronJob, CronJobPatch, CronStoredJob } from "../../cron/types.js";
+import { resolveHookExternalContentSource } from "../../security/external-content-source.js";
+import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import type { UserModelAccountSelection } from "../model-account-authority.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
@@ -151,6 +153,14 @@ async function captureCronRebindRuntimeOnly(
       cfg,
       agentId,
       model: nextJob.payload.model,
+      // Model precedence matches creation and scheduled runs: a persistent target's model
+      // override and Gmail-hook model selection apply before the agent default.
+      isGmailHook:
+        (nextJob.payload.externalContentSource ??
+          resolveHookExternalContentSource(
+            parseAgentSessionKey(executionKey ?? "")?.rest ?? executionKey ?? "",
+          )) === "gmail",
+      executionSessionEntry: executionEntry,
       runtimeSessionEntry,
       sessionEntry: {
         sessionId: "",
