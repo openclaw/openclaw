@@ -39,6 +39,30 @@ Changing an `at` or `on-exit` job to an `every` or `cron` schedule clears its in
 
 In the Control UI, **Hourly → Between hours** selects scheduled hours, including the last one. For example, 08:00–22:00 schedules a run at 22:00 and still lets you use **Run now** at 23:00. To limit manual runs as well, enable **Only run during set hours** below the schedule. This separate window closes at its end time and can use a different time zone from the schedule.
 
+### Missed runs after downtime
+
+After a restart, sleep, or a delayed scheduler wake, overdue jobs catch up in
+batches. By default, up to five missed jobs enter the immediate batch. Additional
+jobs wait for that batch to finish, then resume at five-second intervals. A long
+run in the immediate batch can therefore delay the remaining jobs beyond their
+displayed next-run times. This also applies to condition checks that would not
+wake a model: catch-up pacing happens before their conditions are evaluated.
+
+At initial startup, agent turns and main-session system events missed during
+downtime are deferred for about two minutes, with additional staggering. A slot
+that became due while the Gateway was already live is treated as late work
+instead of downtime catch-up.
+
+To evaluate a currently due condition without bypassing its gate, use:
+
+```bash
+openclaw automations run <job-id> --due
+```
+
+Normal admission and execution limits still apply. Omitting `--due` force-runs
+the payload and skips the condition, which can wake a model even when the check
+would return `fire: false`. See [Manual runs](/cli/cron#manual-runs).
+
 ### Heartbeat task migration
 
 Run `openclaw doctor --fix` to convert supported heartbeat configuration,

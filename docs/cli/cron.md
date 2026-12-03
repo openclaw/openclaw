@@ -293,6 +293,9 @@ An `at` job ends after a permanent error or exhausted retries. An `on-exit` job 
 
 ### Recurring jobs
 
+For overdue jobs after a restart or delayed wake, see
+[catch-up pacing](/automation/cron-jobs/schedules#missed-runs-after-downtime).
+
 Configured intervals and stagger windows retain millisecond precision in human-readable output: `--every 90s` appears as `every 1m 30s`, and `--stagger 1001ms` as `stagger 1s 1ms`. Use `automations show <job-id>` for the full duration when the list column is truncated. Relative next-run and last-run labels remain rounded.
 
 Recurring jobs use exponential retry backoff after consecutive errors: 30s, 1m, 5m, 15m, 60m. The schedule returns to normal after the next successful run.
