@@ -28,18 +28,24 @@ export function formatCalendarResetTime(resetsAtMs: number, nowMs: number): stri
 }
 
 export function formatRelativeDuration(durationMs: number): string {
-  const safeMs = Math.max(1_000, durationMs);
-  if (safeMs < ONE_MINUTE_MS) {
-    return `${Math.ceil(safeMs / 1000)} seconds`;
+  const safeMs = Math.max(ONE_SECOND_MS, durationMs);
+  // Round to the nearest unit and carry into the next one, so 60m05s reads
+  // "1 hour" rather than "2 hours" and 23h59m reads "1 day" rather than
+  // "24 hours". Rounding up overshot a whole unit at every boundary.
+  const seconds = Math.round(safeMs / ONE_SECOND_MS);
+  if (seconds < 60) {
+    return `${seconds} ${seconds === 1 ? "second" : "seconds"}`;
   }
-  const [unitMs, unit] =
-    safeMs < ONE_HOUR_MS
-      ? ([ONE_MINUTE_MS, "minute"] as const)
-      : safeMs < ONE_DAY_MS
-        ? ([ONE_HOUR_MS, "hour"] as const)
-        : ([ONE_DAY_MS, "day"] as const);
-  const count = Math.ceil(safeMs / unitMs);
-  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) {
+    return `${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
+  }
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) {
+    return `${hours} ${hours === 1 ? "hour" : "hours"}`;
+  }
+  const days = Math.round(hours / 24);
+  return `${days} ${days === 1 ? "day" : "days"}`;
 }
 
 export function formatResetDuration(resetsAtMs: number, nowMs: number): string {
