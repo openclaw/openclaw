@@ -35,14 +35,38 @@ public enum OpenClawPullRequestOpenTarget: RawRepresentable, CaseIterable, Senda
     }
 }
 
-/// The PR pills switch in Settings › Coding, kept on this device only. Off hides the pull request pills above the
-/// composer; links to pull requests in messages still open where "Open pull requests in" says.
-public enum OpenClawPullRequestPills {
-    public static let showKey = "openclaw.coding.showPullRequestPills"
+/// Which pull request pills the chat shows above the composer, set in Settings › Coding and kept on this device
+/// only. Links to pull requests in messages open the same way under every choice.
+public enum OpenClawPullRequestPillFilter: String, CaseIterable, Sendable {
+    case all
+    case openAndDrafts = "open"
+    case none
 
-    /// On unless the switch was turned off.
-    public static func shows(in defaults: UserDefaults = .standard) -> Bool {
-        defaults.object(forKey: self.showKey) as? Bool ?? true
+    public static let defaultsKey = "openclaw.coding.pullRequestPills"
+    /// The on/off switch that earlier builds used instead of this choice.
+    public static let legacySwitchKey = "openclaw.coding.showPullRequestPills"
+
+    /// An unset or unknown value shows every pill.
+    public static func stored(in defaults: UserDefaults = .standard) -> Self {
+        defaults.string(forKey: self.defaultsKey).flatMap(Self.init(rawValue:)) ?? .all
+    }
+
+    /// Moves the old switch to this choice once: on becomes All, off becomes None.
+    public static func migrateLegacySwitch(in defaults: UserDefaults = .standard) {
+        guard let shown = defaults.object(forKey: self.legacySwitchKey) as? Bool else { return }
+        if defaults.string(forKey: self.defaultsKey) == nil {
+            defaults.set((shown ? Self.all : .none).rawValue, forKey: self.defaultsKey)
+        }
+        defaults.removeObject(forKey: self.legacySwitchKey)
+    }
+
+    /// Whether a pull request pill with this state shows. A pill without a state yet stays until one arrives.
+    func shows(_ state: ChatPullRequestState?) -> Bool {
+        switch self {
+        case .all: true
+        case .none: false
+        case .openAndDrafts: state != .merged && state != .closed
+        }
     }
 }
 

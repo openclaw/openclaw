@@ -20,7 +20,10 @@ struct ChatActivityDock: View {
     @State private var pendingChild: (key: String, name: String)?
     @State private var sheet: ChatActivitySheet?
     @AppStorage(OpenClawChatTaskProgress.showKey) private var showsTaskProgress = true
-    @AppStorage(OpenClawPullRequestPills.showKey) private var showsPullRequestPills = true
+    @AppStorage(OpenClawPullRequestPillFilter.defaultsKey)
+    private var pullRequestPills = OpenClawPullRequestPillFilter.all
+    /// The last state each PR pill showed, so a pill stays shown or hidden while its details reload.
+    @State private var knownPullRequestStates: [String: ChatPullRequestState] = [:]
     #endif
     /// The approval card draws nothing without an approval, so its height says whether one waits.
     @State private var approvalShown = false
@@ -37,16 +40,27 @@ struct ChatActivityDock: View {
         self._dismissedProgressCards = dismissedProgressCards
     }
 
-    /// Drops the PRs hidden in this chat, or every PR pill when Settings › Coding turns them off.
+    /// Drops the PRs hidden in this chat and the ones Settings › Coding filters out. A pill without a state uses
+    /// the last state it showed, so it doesn't flicker while its details reload.
     nonisolated static func visiblePills(
         _ pills: [ChatActivityPill],
         hidden: Set<String>,
-        showsPullRequests: Bool) -> [ChatActivityPill]
+        filter: OpenClawPullRequestPillFilter,
+        knownStates: [String: ChatPullRequestState] = [:]) -> [ChatActivityPill]
     {
         pills.filter { pill in
             guard case let .pullRequest(id) = pill.kind else { return true }
-            return showsPullRequests && !hidden.contains(id.lowercased())
+            return filter.shows(pill.pullRequestState ?? knownStates[id]) && !hidden.contains(id.lowercased())
         }
+    }
+
+    /// The states the PR pills carry right now, by pill ID.
+    nonisolated static func pullRequestStates(_ pills: [ChatActivityPill]) -> [String: ChatPullRequestState] {
+        var states: [String: ChatPullRequestState] = [:]
+        for pill in pills {
+            if case let .pullRequest(id) = pill.kind, let state = pill.pullRequestState { states[id] = state }
+        }
+        return states
     }
 
     /// The Mac keeps its progress card; the phone shows the pills instead.
@@ -67,10 +81,12 @@ struct ChatActivityDock: View {
         let input = self.viewModel.activityInput(approvalPending: self.approvalShown, showsProgress: showsProgress)
         let scope = self.viewModel.prVisibilityScope
         let hidden = ChatPRVisibility.shared.hidden(in: scope)
+        let allPills = ChatActivityRules.pills(input)
         let pills = Self.visiblePills(
-            ChatActivityRules.pills(input),
+            allPills,
             hidden: hidden,
-            showsPullRequests: self.showsPullRequestPills)
+            filter: self.pullRequestPills,
+            knownStates: self.knownPullRequestStates)
         // The connection's status strip opens the dock, above the pills and the approval card: it grows the
         // dock upward, so the pills and the card under it never move when it comes or goes. It keeps 8 pt
         // from the pills' faces (whose row starts 6 pt above them), the card, or the composer.
@@ -80,7 +96,13 @@ struct ChatActivityDock: View {
                 ? ChatStatusStripMetrics.cardGap - ChatActivityPillMetrics.dockTop - ChatActivityPillMetrics.hitOutset
                 : self.approvalShown ? ChatStatusStripMetrics.cardGap : ChatStatusStripMetrics.composerGap)
             .chatColumn(self.column)
-            .onChange(of: self.viewModel.sessionKey) { _, _ in self.viewModel.statusStrip.chatDidChange() }
+            .onChange(of: self.viewModel.sessionKey) { _, _ in
+                self.viewModel.statusStrip.chatDidChange()
+                self.knownPullRequestStates = [:]
+            }
+            .onChange(of: Self.pullRequestStates(allPills), initial: true) { _, states in
+                self.knownPullRequestStates.merge(states) { _, new in new }
+            }
             .task(id: childRequest) {
                 if let childRequest { await self.viewModel.loadActivityChildren(childRequest) }
             }

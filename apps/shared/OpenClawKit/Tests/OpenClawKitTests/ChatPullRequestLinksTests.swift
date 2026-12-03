@@ -130,26 +130,70 @@ struct ChatPullRequestLinksTests {
         #expect(OpenClawPullRequestOpenTarget.allCases == [.openClaw, .gitHub])
     }
 
-    @Test func pullRequestPillsDefaultOnAndPersist() throws {
+    @Test func pullRequestPillsDefaultToAllAndPersist() throws {
         let suite = "ChatPullRequestLinksTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        #expect(OpenClawPullRequestPills.shows(in: defaults))
-        defaults.set(false, forKey: OpenClawPullRequestPills.showKey)
-        #expect(!OpenClawPullRequestPills.shows(in: defaults))
-        defaults.set(true, forKey: OpenClawPullRequestPills.showKey)
-        #expect(OpenClawPullRequestPills.shows(in: defaults))
+        let key = OpenClawPullRequestPillFilter.defaultsKey
+        #expect(OpenClawPullRequestPillFilter.stored(in: defaults) == .all)
+        for filter in OpenClawPullRequestPillFilter.allCases {
+            defaults.set(filter.rawValue, forKey: key)
+            #expect(OpenClawPullRequestPillFilter.stored(in: defaults) == filter)
+        }
+        defaults.set("merged", forKey: key)
+        #expect(OpenClawPullRequestPillFilter.stored(in: defaults) == .all)
     }
 
-    @Test func pillsSwitchHidesOnlyPullRequestPills() {
-        func pill(_ kind: ChatActivityPill.Kind) -> ChatActivityPill {
-            ChatActivityPill(
-                kind: kind, symbol: nil, label: "", count: nil, badge: nil, labelTone: .neutral, accessibilityLabel: "")
+    @Test func legacyPillsSwitchMigrates() throws {
+        for (shown, expected) in [(true, OpenClawPullRequestPillFilter.all), (false, .none)] {
+            let suite = "ChatPullRequestLinksTests.\(UUID().uuidString)"
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            defaults.set(shown, forKey: OpenClawPullRequestPillFilter.legacySwitchKey)
+            OpenClawPullRequestPillFilter.migrateLegacySwitch(in: defaults)
+            #expect(OpenClawPullRequestPillFilter.stored(in: defaults) == expected)
+            #expect(defaults.object(forKey: OpenClawPullRequestPillFilter.legacySwitchKey) == nil)
         }
-        let pills = [pill(.goal), pill(.pullRequest("openclaw/openclaw#1")), pill(.pullRequest("openclaw/openclaw#2"))]
-        let shown = ChatActivityDock.visiblePills(pills, hidden: ["openclaw/openclaw#2"], showsPullRequests: true)
-        #expect(shown.map(\.kind) == [.goal, .pullRequest("openclaw/openclaw#1")])
-        let off = ChatActivityDock.visiblePills(pills, hidden: [], showsPullRequests: false)
-        #expect(off.map(\.kind) == [.goal])
+        // A choice made after the switch wins, and a device without the switch keeps the default.
+        let suite = "ChatPullRequestLinksTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        OpenClawPullRequestPillFilter.migrateLegacySwitch(in: defaults)
+        #expect(defaults.string(forKey: OpenClawPullRequestPillFilter.defaultsKey) == nil)
+        defaults.set(false, forKey: OpenClawPullRequestPillFilter.legacySwitchKey)
+        defaults.set("open", forKey: OpenClawPullRequestPillFilter.defaultsKey)
+        OpenClawPullRequestPillFilter.migrateLegacySwitch(in: defaults)
+        #expect(OpenClawPullRequestPillFilter.stored(in: defaults) == .openAndDrafts)
+    }
+
+    @Test func pillFilterKeepsUnknownStatesAndRemembersKnownOnes() {
+        func pill(_ kind: ChatActivityPill.Kind, _ state: ChatPullRequestState? = nil) -> ChatActivityPill {
+            var pill = ChatActivityPill(
+                kind: kind, symbol: nil, label: "", count: nil, badge: nil, labelTone: .neutral, accessibilityLabel: "")
+            pill.pullRequestState = state
+            return pill
+        }
+        let pills = [
+            pill(.goal),
+            pill(.pullRequest("o/r#1"), .open),
+            pill(.pullRequest("o/r#2"), .draft),
+            pill(.pullRequest("o/r#3"), .merged),
+            pill(.pullRequest("o/r#4"), .closed),
+            pill(.pullRequest("o/r#5")),
+        ]
+        func ids(_ filter: OpenClawPullRequestPillFilter, hidden: Set<String> = [],
+                 known: [String: ChatPullRequestState] = [:], _ list: [ChatActivityPill] = pills) -> [ChatActivityPill.Kind] {
+            ChatActivityDock.visiblePills(list, hidden: hidden, filter: filter, knownStates: known).map(\.kind)
+        }
+        #expect(ids(.all, hidden: ["o/r#4"]) == pills.dropLast(2).map(\.kind) + [.pullRequest("o/r#5")])
+        // No state yet: the pill stays in Open and drafts.
+        #expect(ids(.openAndDrafts) == [.goal, .pullRequest("o/r#1"), .pullRequest("o/r#2"), .pullRequest("o/r#5")])
+        #expect(ids(.none) == [.goal])
+        // A merged PR whose details drop out for a moment stays hidden instead of flickering back.
+        let known = ChatActivityDock.pullRequestStates(pills)
+        #expect(known["o/r#3"] == .merged && known["o/r#5"] == nil)
+        let reloading = [pill(.goal), pill(.pullRequest("o/r#3"))]
+        #expect(ids(.openAndDrafts, known: known, reloading) == [.goal])
+        #expect(ids(.openAndDrafts, reloading) == [.goal, .pullRequest("o/r#3")])
     }
 }

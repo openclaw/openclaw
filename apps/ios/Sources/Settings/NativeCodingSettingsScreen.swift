@@ -1,21 +1,25 @@
 import OpenClawChatUI
 import SwiftUI
 
-/// Settings › Coding: whether the chat shows pull request pills, and where this device opens pull requests.
+/// Settings › Coding: which pull request pills the chat shows, and where this device opens pull requests.
 struct NativeCodingSettingsScreen: View {
-    @AppStorage(OpenClawPullRequestPills.showKey) private var showsPullRequestPills = true
+    @AppStorage(OpenClawPullRequestPillFilter.defaultsKey)
+    private var pullRequestPills = OpenClawPullRequestPillFilter.all
     @AppStorage(OpenClawPullRequestOpenTarget.defaultsKey)
     private var openPullRequestsIn = OpenClawPullRequestOpenTarget.openClaw
 
     var body: some View {
         Form {
             Section {
-                Toggle(isOn: self.$showsPullRequestPills) {
-                    Text("Pull request pills")
-                        .font(SettingsType.label)
+                Picker(selection: self.$pullRequestPills) {
+                    Text("All").font(OpenClawType.body).tag(OpenClawPullRequestPillFilter.all)
+                    Text("Open and drafts").font(OpenClawType.body).tag(OpenClawPullRequestPillFilter.openAndDrafts)
+                    Text("None").font(OpenClawType.body).tag(OpenClawPullRequestPillFilter.none)
+                } label: {
+                    Text("Pull request pills").font(SettingsType.label)
                 }
-                .tint(OpenClawBrand.switchOn)
-                .accessibilityIdentifier("coding-show-pull-request-pills")
+                .settingsMenuPicker()
+                .accessibilityIdentifier("coding-pull-request-pills")
             }
 
             Section {
