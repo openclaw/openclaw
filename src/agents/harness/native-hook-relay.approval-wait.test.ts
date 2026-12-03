@@ -553,7 +553,7 @@ describe("native hook relay approval wait handling", () => {
       const behaviors = (await Promise.all(calls)).map(
         (response) => JSON.parse(response.stdout).hookSpecificOutput.decision.behavior,
       );
-      expect(behaviors.toSorted()).toEqual(["allow", "deny"]);
+      expect(behaviors.toSorted((a, b) => a.localeCompare(b))).toEqual(["allow", "deny"]);
       expect(nativeHookRelayState.pendingPermissionApprovals.size).toBe(0);
     } finally {
       for (const pending of held) {
