@@ -46,14 +46,17 @@ describe("DraftSubmissionFlow", () => {
     const { context, flow, gateway } = createDraftFixture();
     const hello = expectDefined(context.gateway.snapshot.hello, "connected welcome");
     hello.policy = {
-      allowedSessionVisibilities: ["normal", "draft"],
+      allowedSessionVisibilities: ["shared", "read-only", "suggest", "draft"],
       hasMultipleSessionSharingIdentities: true,
     };
     flow.setVisibility("draft");
     flow.setMessage("Keep this draft private");
     expect(flow.submitBlock()?.gate).not.toBe("draft-unavailable");
 
-    hello.policy = { ...hello.policy, allowedSessionVisibilities: ["normal"] };
+    hello.policy = {
+      ...hello.policy,
+      allowedSessionVisibilities: ["shared", "read-only", "suggest"],
+    };
     gateway.synchronize(context.gateway);
     expect(flow.visibility).toBe("draft");
     expect(flow.submitBlock()?.gate).toBe("draft-unavailable");
