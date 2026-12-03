@@ -154,7 +154,11 @@ describe("Qwen streams", () => {
           createModel(wireId, { provider }),
           level,
           { messages: [] },
-          { onPayload: (payload) => expect(payload).toStrictEqual(expected) },
+          {
+            onPayload: (payload) => {
+              expect(payload).toStrictEqual(expected);
+            },
+          },
           modelId,
         ),
       ).toStrictEqual(expected);
