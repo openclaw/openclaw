@@ -13,6 +13,7 @@ import { insideGitCheckout } from "../../agents/worktrees/git.js";
 import { FsSafeError } from "../../infra/fs-safe.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { BROWSER_IMAGE_MIME_TYPES } from "../../shared/browser-image-mime-types.js";
+import { isWorkspaceScratchPath, SCRATCH_EXPIRED_MESSAGE } from "../../shared/scratch-expiry.js";
 import { foldSearchCase } from "../../shared/search-case.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 import { resolveSessionFileReadTarget, type SessionFileReadBoundary } from "./session-file-read.js";
@@ -162,14 +163,17 @@ async function toSessionFileEntry(
   fileRoot: string | undefined,
   opts: {
     includeContent?: boolean;
+    /** Without content, still open the file so the reader's admission rules decide "missing". */
+    admitRead?: boolean;
     workspaceRoot?: WorkspaceRoot;
+    readRoot?: string;
     assertCurrent?: () => void;
     authorizeHostRead?: () => Promise<boolean>;
     onOutsideBoundary?: () => void;
   } = {},
 ): Promise<SessionFileEntry | undefined> {
   const target = await resolveSessionFileReadTarget(
-    { root, fileRoot, authorizeHostRead: opts.authorizeHostRead },
+    { root, fileRoot, readRoot: opts.readRoot, authorizeHostRead: opts.authorizeHostRead },
     touched.path,
   );
   const base = {
@@ -191,7 +195,14 @@ async function toSessionFileEntry(
     return undefined;
   }
   if (!stat?.isFile) {
-    return { ...base, missing: true };
+    return {
+      ...base,
+      name:
+        !stat && isWorkspaceScratchPath(target.absolutePath)
+          ? `${SCRATCH_EXPIRED_MESSAGE}: ${base.name}`
+          : base.name,
+      missing: true,
+    };
   }
   const entry: SessionFileEntry = {
     ...base,
@@ -202,6 +213,9 @@ async function toSessionFileEntry(
     updatedAtMs: toUpdatedAtMs(stat.mtimeMs),
   };
   if (!opts.includeContent) {
+    if (opts.admitRead && !(await readWorkspaceFilePrefix(readRoot, browserPath, 1))) {
+      return { ...base, missing: true };
+    }
     return entry;
   }
   const inline = stat.size <= WORKSPACE_PREVIEW_MAX_BYTES;
@@ -248,6 +262,106 @@ function resolveSessionFileCandidates(params: {
   });
 }
 
+/**
+ * Runs Files searches over one ordered workspace walk. Each search stops, incomplete, where it
+ * would alone: before its next entry once it holds MAX_SEARCH_ENTRIES matches or the walk has
+ * visited MAX_SEARCH_VISITED_ENTRIES. Results keep the order of `searches`.
+ */
+export async function searchWorkspaceEntries(
+  readRoot: string | WorkspaceRoot,
+  searches: readonly string[],
+  relevance?: ReadonlyMap<string, SessionFileRelevance>,
+  assertCurrent?: () => void,
+) {
+  // Normalize comparison text only; on-disk filenames stay original.
+  const results = searches.map((search) => ({
+    query: foldSearchCase(search).normalize("NFC"),
+    // SAFETY: each search starts with an empty list populated only with browser entries.
+    entries: [] as SessionFileBrowserEntry[],
+    truncated: false,
+    open: true,
+  }));
+  // Each search gets its own visited-entry budget. A single shared counter let
+  // one query's subtree starve every other query: the walk stopped, the later
+  // queries were reported as truncated, and the Control UI refused the single
+  // exact match it had found.
+  //
+  // The walk is breadth-first for the same reason. Depth-first recursion
+  // finished one deep subtree before the next sibling was even listed, so a
+  // root-level file that sorted after that subtree was never visited at all.
+  //
+  // The counter is per SEARCH, not per folded query. Keying it by the folded
+  // query let two different searches that fold to the same text share one
+  // counter, and because the increment happens once per search, that shared
+  // counter was charged twice per visited entry. The effective budget for
+  // such a pair was then half of MAX_SEARCH_VISITED_ENTRIES - smaller than
+  // the budget a single search gets on main - so the pair was reported
+  // incomplete earlier than a lone search would be.
+  const visitedPerSearch = new Map<number, number>();
+  const shouldStop = () => {
+    let open = false;
+    for (const [index, result] of results.entries()) {
+      if (
+        result.open &&
+        (result.entries.length >= MAX_SEARCH_ENTRIES ||
+          (visitedPerSearch.get(index) ?? 0) >= MAX_SEARCH_VISITED_ENTRIES)
+      ) {
+        result.open = false;
+        result.truncated = true;
+      }
+      open ||= result.open;
+    }
+    return !open;
+  };
+  const pending: string[] = [""];
+  while (pending.length > 0) {
+    if (shouldStop()) {
+      break;
+    }
+    const dir = pending.shift()!;
+    const dirents = await listWorkspacePath(readRoot, dir, assertCurrent);
+    if (!dirents) {
+      continue;
+    }
+    const children: string[] = [];
+    for (const dirent of sortDirents(dirents)) {
+      if (shouldStop()) {
+        break;
+      }
+      const browserPath = dir ? `${dir}/${dirent.name}` : dirent.name;
+      const folded = foldSearchCase(browserPath).normalize("NFC");
+      for (const [index, result] of results.entries()) {
+        if (!result.open) {
+          continue;
+        }
+        // Every open search counts this entry once against its own budget. A
+        // search that is already closed keeps its own count.
+        visitedPerSearch.set(index, (visitedPerSearch.get(index) ?? 0) + 1);
+        if (folded.includes(result.query)) {
+          const entry = toWorkspaceBrowserEntry(browserPath, dirent, relevance);
+          if (entry) {
+            result.entries.push(entry);
+          }
+        }
+      }
+      if (dirent.isDirectory) {
+        if (SEARCH_INCOMPLETE_DIRS.has(dirent.name)) {
+          // The public result only has a boolean completeness signal. A skipped
+          // directory can contain another filename match, so searches that saw
+          // one must not be presented as workspace-wide unique.
+          for (const result of results) {
+            result.truncated ||= result.open;
+          }
+        } else if (!SEARCH_IGNORED_DIRS.has(dirent.name)) {
+          children.push(browserPath);
+        }
+      }
+    }
+    pending.push(...children);
+  }
+  return results.map(({ entries, truncated }) => ({ entries, truncated }));
+}
+
 export async function listSessionWorkspaceFiles(
   params: LoadedSessionFiles & {
     path?: string;
@@ -256,12 +370,12 @@ export async function listSessionWorkspaceFiles(
   },
 ) {
   const root = params.root;
-  const workspaceRoot = root ? await openWorkspaceRoot(root) : undefined;
+  const workspaceRoot = root ? await openWorkspaceRoot(params.readRoot ?? root) : undefined;
   const gitCheckout =
     workspaceRoot && "access" in workspaceRoot
       ? undefined
       : params.diffCwd
-        ? insideGitCheckout(params.diffCwd)
+        ? await insideGitCheckout(params.diffCwd)
         : undefined;
   const allowOutside =
     root &&
@@ -293,51 +407,9 @@ export async function listSessionWorkspaceFiles(
     const relevance = buildSessionRelevanceMap(workspaceFiles, root, fileRoot);
     const readRoot = workspaceRoot ?? root;
     if (search) {
-      const entries: SessionFileBrowserEntry[] = [];
-      // Normalize comparison text only; on-disk filenames stay original.
-      const query = foldSearchCase(search).normalize("NFC");
-      let visitedEntries = 0;
-      let truncated = false;
-      const shouldStop = (): boolean => {
-        if (entries.length >= MAX_SEARCH_ENTRIES || visitedEntries >= MAX_SEARCH_VISITED_ENTRIES) {
-          truncated = true;
-          return true;
-        }
-        return false;
-      };
-      const visit = async (dir: string): Promise<void> => {
-        if (shouldStop()) {
-          return;
-        }
-        const dirents = await listWorkspacePath(readRoot, dir, assertCurrent);
-        if (!dirents) {
-          return;
-        }
-        for (const dirent of sortDirents(dirents)) {
-          if (shouldStop()) {
-            return;
-          }
-          visitedEntries += 1;
-          const browserPath = dir ? `${dir}/${dirent.name}` : dirent.name;
-          if (foldSearchCase(browserPath).normalize("NFC").includes(query)) {
-            const entry = toWorkspaceBrowserEntry(browserPath, dirent, relevance);
-            if (entry) {
-              entries.push(entry);
-            }
-          }
-          if (dirent.isDirectory) {
-            if (SEARCH_INCOMPLETE_DIRS.has(dirent.name)) {
-              // The public result only has a boolean completeness signal. A skipped
-              // directory can contain another filename match, so searches that saw
-              // one must not be presented as workspace-wide unique.
-              truncated = true;
-            } else if (!SEARCH_IGNORED_DIRS.has(dirent.name)) {
-              await visit(browserPath);
-            }
-          }
-        }
-      };
-      await visit("");
+      const { entries, truncated } = (
+        await searchWorkspaceEntries(readRoot, [search], relevance, assertCurrent)
+      )[0]!;
       return {
         path: "",
         search,
@@ -389,11 +461,14 @@ export async function getSessionWorkspaceFile(
     path: string;
     assertCurrent?: () => void;
     includeContent?: boolean;
+    admitRead?: boolean;
   },
 ): Promise<{ root?: string; file?: SessionFileEntry; reason?: "outside_session_boundary" }> {
   let outsideBoundary = false;
   const options = {
+    readRoot: params.readRoot,
     includeContent: params.includeContent !== false,
+    admitRead: params.admitRead,
     assertCurrent: params.assertCurrent,
     authorizeHostRead: params.authorizeHostRead,
     onOutsideBoundary: () => {

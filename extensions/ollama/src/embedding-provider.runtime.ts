@@ -31,7 +31,7 @@ import { fetchConfiguredLocalOriginWithSsrFGuard } from "openclaw/plugin-sdk/ssr
 import { DEFAULT_OLLAMA_EMBEDDING_MODEL, OLLAMA_CLOUD_BASE_URL } from "./defaults.js";
 import { normalizeOllamaWireModelId } from "./model-id.js";
 import { readProviderBaseUrl } from "./provider-base-url.js";
-import { resolveOllamaApiBase } from "./provider-models.js";
+import { buildOllamaBaseUrlSsrFPolicy, resolveOllamaApiBase } from "./provider-models.js";
 
 export type OllamaEmbeddingProvider = EmbeddingProvider;
 
@@ -89,6 +89,18 @@ function normalizeOllamaEmbedding(vec: unknown[], outputDimensionality?: number)
   }
   if (!selected.every((value): value is number => typeof value === "number")) {
     throw new Error("Ollama embed response contains a non-number embedding value");
+  }
+  if (outputDimensionality !== undefined && vec.length < outputDimensionality) {
+    throw Object.assign(
+      new Error(
+        `Ollama embeddings expected ${outputDimensionality} dimensions, got ${vec.length}; reduce or omit memory.search.outputDimensionality or request dimensions.`,
+      ),
+      {
+        code: "INVALID_EMBEDDING_RESPONSE",
+        expectedDimensions: outputDimensionality,
+        actualDimensions: vec.length,
+      },
+    );
   }
   return sanitizeAndNormalizeEmbedding(selected);
 }
@@ -221,11 +233,9 @@ async function resolveOllamaEmbeddingClient(
 ): Promise<OllamaEmbeddingClientConfig> {
   const providerConfig = resolveConfiguredProvider(options);
   const remoteBaseUrl = options.remote?.baseUrl?.trim();
-  const baseUrl = resolveOllamaApiBase(
-    remoteBaseUrl || readProviderBaseUrl(providerConfig?.config),
-  );
-  const model = normalizeEmbeddingModel(options.model, options.provider);
   const providerOwnedHost = resolveOllamaApiBase(readProviderBaseUrl(providerConfig?.config));
+  const baseUrl = remoteBaseUrl ? resolveOllamaApiBase(remoteBaseUrl) : providerOwnedHost;
+  const model = normalizeEmbeddingModel(options.model, options.provider);
   // Provider keys and headers belong to this origin only; a remote override
   // must neither resolve nor inherit another host's configured credentials.
   const providerOwnsHost = !remoteBaseUrl || areOllamaHostsEquivalent(baseUrl, providerOwnedHost);
@@ -280,7 +290,9 @@ async function resolveOllamaEmbeddingClient(
   return {
     baseUrl,
     headers,
-    ssrfPolicy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(baseUrl),
+    ssrfPolicy: providerOwnsHost
+      ? buildOllamaBaseUrlSsrFPolicy(baseUrl)
+      : ssrfPolicyFromHttpBaseUrlAllowedOrigin(baseUrl),
     allowPodmanHostGatewayLinkLocal: providerOwnsHost,
     model,
     outputDimensionality: options.dimensions,
@@ -300,6 +312,12 @@ async function resolveOllamaEmbeddingClient(
 export async function createOllamaEmbeddingProvider(
   options: OllamaEmbeddingOptions,
 ): Promise<{ provider: OllamaEmbeddingProvider; client: OllamaEmbeddingClient }> {
+  if (
+    options.dimensions !== undefined &&
+    (!Number.isSafeInteger(options.dimensions) || options.dimensions <= 0)
+  ) {
+    throw new Error("Ollama embedding dimensions must be a positive integer.");
+  }
   const client = await resolveOllamaEmbeddingClient(options);
   const embedUrl = `${client.baseUrl.replace(/\/$/, "")}/api/embed`;
 
@@ -404,6 +422,7 @@ export async function createOllamaEmbeddingProvider(
   const provider: OllamaEmbeddingProvider = {
     id: "ollama",
     model: client.model,
+    dimensions: client.outputDimensionality,
     embed: async (input, optionsValue) => {
       const text = typeof input === "string" ? input : input.text;
       return optionsValue?.inputType === "query"

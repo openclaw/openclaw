@@ -37,7 +37,7 @@ What OpenClaw can send to Telegram beyond text, and how inbound media reaches th
 
     ### Audio messages
 
-    Telegram distinguishes voice notes from audio files. Default: audio-file behavior; tag `[[audio_as_voice]]` in the agent reply to force a voice-note send. Inbound voice-note transcripts are framed as machine-generated, untrusted text in agent context, but mention detection still uses the raw transcript so mention-gated voice messages keep working.
+    Telegram distinguishes voice notes from audio files. Default: audio-file behavior; tag `[[audio_as_voice]]` in the agent reply to force a voice-note send. Inbound voice-note transcripts reach the agent quoted under a machine-transcription label, with the same sender and authority as a typed message; mention detection uses the raw transcript so mention-gated voice messages keep working.
 
     When `ffprobe` is installed, OpenClaw includes the duration for OGG/Opus, MP3, and M4A uploads so Telegram can display it correctly. If duration probing fails, the upload still proceeds without duration metadata.
 
@@ -130,3 +130,7 @@ What OpenClaw can send to Telegram beyond text, and how inbound media reaches th
 
   </Accordion>
 </AccordionGroup>
+
+## Inbound attachments that fail to download
+
+A message's attachments (all photos of an album, all items of a forwarded burst) share two minutes for Telegram's `getFile` lookups and downloads, and replied-to media gets two more. If an attachment fails or runs out of time, OpenClaw still delivers the message: the agent sees the text with `[media unavailable: download failed]`, and the chat gets "⚠️ Failed to download media. Please try again." Messages sent after it in the same chat or topic are not held behind the failed attachment. In an album, the other photos still arrive. A message interrupted by a Gateway shutdown is replayed after restart instead.

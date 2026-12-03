@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { resolveExpiresAtMsFromDurationMs } from "@openclaw/normalization-core/number-coercion";
 import { writeStableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
@@ -24,6 +24,11 @@ import {
   normalizeNativeHookToolName,
   readCodexToolInput,
 } from "./native-hook-relay-codec.js";
+import type {
+  NativeHookRelayPendingPermissionApproval,
+  NativeHookRelayPreToolUseApproval,
+  NativeHookRelayRegistration,
+} from "./native-hook-relay-contexts.js";
 import { codexNativeHookRelayResponseCodec as codexResponses } from "./native-hook-relay-response-codec.js";
 import {
   MAX_NATIVE_HOOK_RELAY_INVOCATIONS,
@@ -35,10 +40,7 @@ import type {
   NativeHookRelayPermissionApprovalRequest,
   NativeHookRelayPermissionApprovalRequester,
   NativeHookRelayPermissionApprovalResult,
-  NativeHookRelayPendingPermissionApproval,
-  NativeHookRelayPreToolUseApproval,
   NativeHookRelayProcessResponse,
-  NativeHookRelayRegistration,
 } from "./native-hook-relay-types.js";
 import { readOptionalNonEmptyString } from "./native-hook-relay-utils.js";
 
@@ -339,7 +341,8 @@ async function waitForNativeHookRelayPermissionApproval(params: {
   } finally {
     // A duplicate callback owns its wait, not the shared approval request.
     // Only the admitted host can retract an accepted Gateway approval. Public
-    // callers keep dedup until decision/expiry so a retry rejoins that prompt.
+    // callers keep dedup until decision/expiry so a retry with the same call id
+    // rejoins that prompt.
     approval.waiters--;
     if (
       approval.cancelWhenUnobserved &&
@@ -360,7 +363,10 @@ function nativeHookRelayPermissionApprovalKey(params: {
   return JSON.stringify([
     params.registration.relayId,
     params.registration.runId,
-    params.request.toolCallId,
+    // Codex PermissionRequest carries no tool_use_id (its hook input has no
+    // per-call field). Without a call id, equal content is another call, not a
+    // duplicate callback: give it its own slot so one allow-once releases one call.
+    params.request.toolCallId ?? [randomUUID()],
     permissionRequestContentFingerprint(params.request),
     params.binding ? permissionRequestBindingFingerprint(params.binding) : "no-file-binding",
   ]);

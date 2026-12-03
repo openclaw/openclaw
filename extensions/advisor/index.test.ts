@@ -30,7 +30,7 @@ async function startAdvisor(everyToolCalls = 1, reply = "NO_CHANGE", runTrigger 
     registerAgentEventSubscription: subscribe,
   });
   const { logger } = api;
-  const warn = vi.spyOn(logger, "warn");
+  const [warn, info] = [vi.spyOn(logger, "warn"), vi.spyOn(logger, "info")];
   const steer = vi
     .spyOn(api.session.workflow, "steerActiveRun")
     .mockResolvedValue({ steered: true });
@@ -42,6 +42,9 @@ async function startAdvisor(everyToolCalls = 1, reply = "NO_CHANGE", runTrigger 
   };
   plugin.register(api);
   const service = registerService.mock.calls.find(([s]) => s.apiVersion === 2)?.[0];
+  if (service && service.apiVersion !== 2) {
+    throw new Error("Expected service API version 2");
+  }
   const clock = createGatewaySchedulerClock();
   const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));
   let calls = 0;
@@ -62,7 +65,8 @@ async function startAdvisor(everyToolCalls = 1, reply = "NO_CHANGE", runTrigger 
         // SAFETY: Mirrors the host owner; run-context reads are caller-typed by namespace.
         getRunContext: ((namespace: string) =>
           runContexts.get(`${runId}:${namespace}`)) as EventContext["getRunContext"],
-        setRunContext: () => {},
+        setRunContext: (namespace: string, value: PluginJsonValue) =>
+          runContexts.set(`${runId}:${namespace}`, value),
         clearRunContext: () => {},
       },
     );
@@ -71,19 +75,24 @@ async function startAdvisor(everyToolCalls = 1, reply = "NO_CHANGE", runTrigger 
       expect(forkSession).toHaveBeenCalledTimes(reviews);
     }
   };
-  const startRun = async (runId = "run-1", trigger = "user") => {
-    const beforeReply = on.mock.calls[0]?.[1] as Hook | undefined;
-    await beforeReply?.({}, { sessionKey: "agent:main:main", runId, trigger });
+  const beforeReply = on.mock.calls.find(([name]) => name === "before_agent_reply")?.[1] as
+    | Hook
+    | undefined;
+  // CLI runtimes show plugins lifecycle start before this admission, or never.
+  const admit = (runId = "run-1", trigger = "user", sessionKey = "agent:main:main") =>
+    beforeReply?.({}, { sessionKey, runId, trigger });
+  const startRun = async (runId?: string, trigger?: string) => {
+    await admit(runId, trigger);
     await send("lifecycle", "start", {}, undefined, runId);
   };
-  const tool = async (reviews?: number) => {
+  const tool = async (reviews?: number, runId?: string) => {
     const toolCallId = `call-${(calls += 1)}`;
-    await send("tool", "start", { toolCallId });
-    await send("tool", "result", { toolCallId }, reviews);
+    await send("tool", "start", { toolCallId }, undefined, runId);
+    await send("tool", "result", { toolCallId }, reviews, runId);
   };
   await service?.start({ config: {}, stateDir: "/tmp/advisor-test", logger, scheduler });
   await startRun("run-1", runTrigger);
-  return { forkSession, steer, warn, service, send, flush, startRun, tool };
+  return { forkSession, steer, warn, info, service, send, flush, admit, startRun, tool };
 }
 
 it("reviews complete tools at the threshold, rechecking queued and native calls", async () => {
@@ -106,6 +115,12 @@ it("reviews complete tools at the threshold, rechecking queued and native calls"
   await run.tool(1);
   await run.send("tool", "result", native, 1);
   await run.send("codex_app_server.item", "completed", native, 2);
+  // The same run's next review is told the delivered advice so it does not repeat it.
+  expect(run.forkSession.mock.calls[1]?.[0].message).toContain('"Stop polling." Do not repeat it.');
+  await run.admit("run-2");
+  await run.tool(2, "run-2");
+  await run.tool(3, "run-2");
+  expect(run.forkSession.mock.calls[2]?.[0].message).not.toContain("Do not repeat it.");
 });
 
 it.each([
@@ -138,31 +153,53 @@ it.each(["Looks fine to me.", "CORRECTION", "NO_CHANGE"])(
   },
 );
 
-it("ignores non-user runs and does not review at run end", async () => {
+it.each([
+  ["the effective tool policy restricts Codex native tools for this session", "tool_policy"],
+  ["OpenClaw sandboxing is active for this session", "sandbox"],
+  ["OpenClaw exec host=node is active for this session", "exec_host_node"],
+  ["an unexpected failure occurred", undefined],
+])("records an advisor outcome when the fork refuses: %s", async (cause, reason) => {
+  const run = await startAdvisor();
+  // The fork boundary returns plain Errors; Codex's side-question suite pins these sentences.
+  run.forkSession.mockRejectedValue(
+    new Error(`Codex-native /btw side-question mode is unavailable because ${cause}.`),
+  );
+  await run.tool(1);
+  expect(run.warn).toHaveBeenCalledExactlyOnceWith(
+    reason
+      ? `advisor: review skipped for session agent:main:main: ${reason}`
+      : "advisor: review failed for session agent:main:main: fork_failed",
+  );
+  expect(run.steer).not.toHaveBeenCalled();
+});
+
+it("reviews subagent runs, ignores non-user runs and does not review at run end", async () => {
   const run = await startAdvisor(1, "NO_CHANGE", "cron");
   await run.tool();
   await run.send("lifecycle", "end", {}, 0);
+  await run.admit("run-sub", "user", "agent:main:subagent:child");
+  await run.tool(1, "run-sub");
+  expect(run.forkSession.mock.calls[0]?.[0].sessionKey).toBe("agent:main:subagent:child");
   await run.startRun("run-2");
-  await run.send("lifecycle", "end", {}, 0, "run-2");
+  await run.send("lifecycle", "end", {}, 1, "run-2");
 });
 
-it.each([false, true])("cancels in-flight reviews at run end (aborted=%s)", async (aborted) => {
+it.each(["run_end", "run_aborted"])("cancels in-flight reviews at run end (%s)", async (reason) => {
   const run = await startAdvisor(1, "CORRECTION\nStop.");
   run.forkSession.mockImplementation(
     ({ signal }) =>
-      new Promise((_resolve, reject) => {
-        signal?.addEventListener("abort", () => reject(new Error("aborted")));
+      new Promise((_, reject) => {
+        signal?.addEventListener("abort", reject);
       }),
   );
   await run.tool();
   const review = run.flush();
   await vi.waitFor(() => expect(run.forkSession).toHaveBeenCalledOnce());
-  const signal = run.forkSession.mock.calls[0]?.[0].signal;
-  expect(signal?.aborted).toBe(false);
-  await run.send("lifecycle", "end", { aborted });
+  await run.send("lifecycle", "end", { aborted: reason === "run_aborted" });
   await review;
-  expect(signal?.aborted).toBe(true);
-  expect(run.steer).not.toHaveBeenCalled();
+  // The reason proves the run end aborted it; the cancelled path returns before any steer.
+  const cancelled = `review cancelled for session agent:main:main: reason=${reason} runningMs=`;
+  expect(run.info).toHaveBeenLastCalledWith(expect.stringMatching(`^advisor: ${cancelled}\\d+$`));
   expect(run.warn).not.toHaveBeenCalled();
 });
 

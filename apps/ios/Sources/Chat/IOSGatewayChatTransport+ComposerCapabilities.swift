@@ -70,14 +70,14 @@ extension IOSGatewayChatTransport {
         let configuredServers = config?.runtimeConfig.mcp?.servers ?? [:]
         let connectorNames = Set(configuredServers.keys).union(toolsByServer.keys).sorted()
         let failedSurfaces = [
-            configSurface.failed ? String(localized: "Web Search and Connectors") : nil,
+            configSurface.failed ? String(localized: "Web search and connectors") : nil,
             skillsSurface.failed ? String(localized: "Skills") : nil,
-            toolsSurface.failed ? String(localized: "Tool Access") : nil,
+            toolsSurface.failed ? String(localized: "Tools") : nil,
         ].compactMap(\.self)
         let failureMessage = failedSurfaces.isEmpty
             ? nil
             : String(
-                format: String(localized: "Could not load: %@. Retry."),
+                format: String(localized: "Couldn’t load %@. Try again."),
                 failedSurfaces.joined(separator: ", "))
 
         return OpenClawChatComposerCapabilityCatalog(
@@ -86,6 +86,9 @@ extension IOSGatewayChatTransport {
                 methodSupport: patchCapability,
                 allowedByScope: canWrite),
             effortMutationAvailable: Self.composerMutationAvailable(
+                methodSupport: patchCapability,
+                allowedByScope: canWrite),
+            verboseMutationAvailable: Self.composerMutationAvailable(
                 methodSupport: patchCapability,
                 allowedByScope: canAdmin),
             webSearchBaseEnabled: config?.runtimeConfig.tools?.web?.search?.enabled != false,
@@ -159,6 +162,7 @@ extension IOSGatewayChatTransport {
         return OpenClawChatComposerSkill(
             key: skill.skillKey,
             name: skill.name,
+            description: skill.description,
             baseEnabled: !skill.disabled,
             missingDependencies: missingDependencies,
             blocked: skill.blockedByAllowlist == true || skill.platformIncompatible == true,
@@ -181,6 +185,7 @@ extension IOSGatewayChatTransport {
                 label: entry.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ? name
                     : entry.label,
+                description: entry.description,
                 baseEnabled: true,
                 sessionDenied: entry.deniedbysession == true))
         }
@@ -245,6 +250,7 @@ extension IOSGatewayChatTransport {
         idempotencyKey: String,
         attachments: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
     {
+        if ScreenshotFixtureMode.failsSends { throw ScreenshotFixtureMode.sendTimeoutError }
         guard let route = await self.currentSessionMutationRoute(),
               let supportsRoutingContract = await gateway.supportsServerCapability(
                   .chatSendRoutingContract,
@@ -263,6 +269,8 @@ extension IOSGatewayChatTransport {
             thinking: thinking,
             idempotencyKey: idempotencyKey,
             attachments: attachments,
+            replyToId: target.replyToId,
+            mentions: target.mentions,
             ifCurrentRoute: route,
             distinguishPreDispatchRouteChange: true)
     }
@@ -277,6 +285,8 @@ extension IOSGatewayChatTransport {
         thinking: String?,
         idempotencyKey: String,
         attachments: [OpenClawChatAttachmentPayload],
+        replyToId: String? = nil,
+        mentions: [OpenClawChatHumanMention] = [],
         ifCurrentRoute expectedRoute: GatewayNodeSessionRoute?,
         distinguishPreDispatchRouteChange: Bool = false) async throws -> OpenClawChatSendResponse
     {
@@ -301,13 +311,27 @@ extension IOSGatewayChatTransport {
             message: message,
             thinking: thinking,
             idempotencyKey: idempotencyKey,
-            attachments: attachments)
+            attachments: attachments,
+            replyToId: replyToId,
+            mentions: mentions)
         do {
             let res = try await gateway.request(
                 request,
                 ifCurrentRoute: expectedRoute,
-                distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange)
-            return try JSONDecoder().decode(OpenClawChatSendResponse.self, from: res)
+                distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange,
+                reportSocketLoss: true)
+            let response = try JSONDecoder().decode(OpenClawChatSendResponse.self, from: res)
+            // Only a newly admitted user send to Home represents a new interaction. Queueing a draft,
+            // opening Chat, and replaying an idempotent response must not seed the system suggestions.
+            if response.status == "started", let expectedRoute, let outboxGatewayID,
+               await self.gateway.currentRoute(ifGatewayID: outboxGatewayID) == expectedRoute,
+               let config = ShareGatewayRelaySettings.loadConfig(),
+               GatewayStableIdentifier.matches(config.gatewayStableID, outboxGatewayID),
+               let suggestion = IOSShareSuggestion(config), suggestion.contact.sessionKey == target.sessionKey
+            {
+                suggestion.donate()
+            }
+            return response
         } catch is GatewayNodeSessionRequestError {
             Self.logger.info("chat.send skipped because the captured route changed before dispatch")
             GatewayDiagnostics.log("chat.send skipped before dispatch: route changed")

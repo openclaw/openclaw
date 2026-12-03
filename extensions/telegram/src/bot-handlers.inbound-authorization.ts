@@ -387,11 +387,14 @@ export function createTelegramHandlerAuthorization({
           ...(params.isGroup && resolvedThreadId != null
             ? { parentId: String(params.chatId) }
             : {}),
-          ...(resolvedThreadId != null ? { threadId: String(resolvedThreadId) } : {}),
+          ...(context.threadSpec.id != null ? { threadId: String(context.threadSpec.id) } : {}),
         },
         contextBinding,
         dmPolicy,
-        groupPolicy,
+        // The group gate above admits every member of a listed group without a sender list;
+        // the bound resolution must admit the same sender so its linked role applies.
+        groupPolicy:
+          groupPolicy === "allowlist" && !effectiveGroupAllow.hasEntries ? "open" : groupPolicy,
         allowFrom: telegramAllowEntries(effectiveDmAllow),
         groupAllowFrom: telegramAllowEntries(effectiveGroupAllow),
       }));

@@ -59,7 +59,10 @@ it.each(["empty", "populated"] as const)(
         skills: [{ name: "snapshot" }],
         resolvedSkills: [snapshotSkill],
       },
-      skillReadResources: selection === "empty" ? [] : [preparedSkill],
+      skillReadResources:
+        selection === "empty"
+          ? { skills: [], hostRoots: [] }
+          : { skills: [preparedSkill], hostRoots: [preparedSkill.baseDir] },
     };
     const { readTool } = expectReadWriteEditTools(createOpenClawCodingTools(options));
     await readText(readTool, snapshotPath, "Public");

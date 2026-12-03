@@ -265,6 +265,9 @@ export function createPluginRuntimeMock(overrides: PluginRuntimeMockOverrides = 
         listSessionEntriesAsync: vi
           .fn<PluginRuntime["agent"]["session"]["listSessionEntriesAsync"]>()
           .mockResolvedValue([]),
+        listSessionEntriesByKeyAsync: vi
+          .fn<PluginRuntime["agent"]["session"]["listSessionEntriesByKeyAsync"]>()
+          .mockResolvedValue([]),
         withSessionEntriesAsync: vi.fn(async (_params, consume) =>
           consume([]),
         ) as PluginRuntime["agent"]["session"]["withSessionEntriesAsync"],
@@ -572,6 +575,10 @@ export function createPluginRuntimeMock(overrides: PluginRuntimeMockOverrides = 
       create: vi.fn(),
       release: vi.fn(),
       removeIfLossless: vi.fn(),
+    },
+    skills: {
+      readUsage: vi.fn(async () => ({ tracked: false, usage: new Map() })),
+      recordUsed: vi.fn(() => false),
     },
     nodes: {
       list: vi.fn(async () => ({ nodes: [] })),

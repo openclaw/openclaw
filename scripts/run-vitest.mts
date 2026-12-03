@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import { constants as osConstants } from "node:os";
 import path from "node:path";
+import { isSecretEgressProxyEnv } from "../src/secrets/egress-proxy/environment.ts";
 import { assertTestHomeSelection } from "../test/test-home-policy.mts";
 import { agentVitestProjectOwners } from "../test/vitest/vitest.agents-paths.mjs";
 import { toolingIsolatedTestFiles } from "../test/vitest/vitest.tooling-isolated-paths.mjs";
@@ -33,13 +34,13 @@ import {
 } from "./lib/vitest-cli-mode.mts";
 import { parseVitestExecutionArgs } from "./lib/vitest-cli.mts";
 import { resolveVitestHomeSelection } from "./lib/vitest-home-selection.mts";
+import { resolveVitestNodeArgs } from "./lib/vitest-node-args.mts";
 import {
   VITEST_INFRASTRUCTURE_EXIT_CODE,
   vitestInfrastructureExitCode,
 } from "./lib/vitest-outcome.mts";
 import {
   resolveVitestProcessEnv,
-  resolveVitestNodeArgs,
   resolveRunVitestSpawnEnv,
   resolveVitestNoOutputTimeoutMs,
   resolveVitestNoOutputHeartbeatMs,
@@ -55,7 +56,9 @@ import {
 import {
   resolveVitestRuntimeCliSelections,
   shouldPrepareVitestCoreWorkers,
+  selectVitestWorkerPreset,
   shouldUseRuntimeOnlyVitestWorkers,
+  shouldUseToolingOnlyVitestWorkers,
 } from "./lib/vitest-runtime-selection.mts";
 import {
   resolveNativeBunTestCommand,
@@ -331,7 +334,7 @@ function isOwnedExtensionRootTarget(arg: string, cwd: string, fsImpl: VitestPath
   ) {
     return false;
   }
-  // Extension roots delegate so the bounded planner owns process lifetime (#124413).
+  // Extension roots delegate so the bounded planner owns process lifetime.
   // Raw Vitest would run the workspace config as one process.
   return resolveExtensionTestConfig(relative).length > 0;
 }
@@ -886,7 +889,9 @@ export function spawnWatchedVitestProcess({
       0,
       path.join(resolveRepoRoot(import.meta.url), "scripts/lib/vitest-worker-bootstrap.mts"),
       workerRun.descriptor.directory,
-      ...(workerRun.descriptor.preset === "runtime" ? ["--worker-preset=runtime"] : []),
+      ...(workerRun.descriptor.preset && workerRun.descriptor.preset !== "full"
+        ? [`--worker-preset=${workerRun.descriptor.preset}`]
+        : []),
     );
   }
   const childSpawnParams: PnpmRunnerParams = workerRun
@@ -954,12 +959,12 @@ export function spawnWatchedVitestProcess({
   });
   const unhandledErrors = createVitestUnhandledErrorDetector();
   const forwardedOutput = Promise.all([
-    forwardVitestOutput(child.stdout, process.stdout, undefined, unhandledErrors.observe),
+    forwardVitestOutput(child.stdout, process.stdout, undefined, unhandledErrors.observeLine),
     forwardVitestOutput(
       child.stderr,
       process.stderr,
       shouldSuppressVitestStderrLine,
-      unhandledErrors.observe,
+      unhandledErrors.observeLine,
     ),
   ]);
 
@@ -1094,14 +1099,83 @@ export async function runVitest(
   const invocations = execution
     ? resolveBoundedVitestInvocations(vitestArgs, { env })
     : [vitestArgs];
-  const sourceMode =
-    !execution || execution.options.watch || resolveExplicitVitestMode(vitestArgs) === "watch";
+  const watch = execution?.options.watch || resolveExplicitVitestMode(vitestArgs) === "watch";
+  const sourceMode = !execution || watch;
   const config = resolveVitestConfigArg(vitestArgs);
   const relativeConfig = config
     ? toRepoRelativeArg(path.resolve(config), repoRoot)
     : config === null && !sourceMode && process.cwd() === repoRoot
       ? "vitest.config.ts"
       : "";
+  if (relativeConfig === "test/vitest/vitest.ui-e2e.config.ts" && (execution || watch)) {
+    if (process.platform === "linux" && isSecretEgressProxyEnv(env, "HTTP_PROXY")) {
+      if (watch) {
+        throw new Error(
+          "Control UI watch mode cannot observe host edits in an isolated snapshot. Run once without --watch, or watch on a keyless host.",
+        );
+      }
+      const hostInput = Object.keys(env).find(
+        (key) =>
+          env[key] &&
+          (key.startsWith("OPENCLAW_UI_E2E_") ||
+            key.startsWith("OPENCLAW_CONTROL_UI_E2E_") ||
+            /^(?:OPENCLAW|DAYBREAK)_(?:.*_)?(?:CAPTURE|PROOF|LIVE|SHOT|SCREENSHOTS?|VIDEO_DIR|OUTPUT_DIR)(?:_|$)/u.test(
+              key,
+            ) ||
+            key.startsWith("OPENCLAW_DESKTOP_REAL_") ||
+            key.startsWith("OPENCLAW_GITHUB_TOOL_") ||
+            key.startsWith("OCID_") ||
+            [
+              "OPENCLAW_TERMINAL_UPLOAD_EXPECT_PRESENT",
+              "OPENCLAW_CATALOG_DASHBOARD_MS",
+              "OPENCLAW_DEEPSEEK_UI_PACKAGE",
+              "OPENCLAW_MEMBER_DEVICES_UI_ROOT",
+              "OPENCLAW_E2E_USE_PREBUILT_DIST",
+              "OPENCLAW_VITEST_INCLUDE_FILE",
+              "BUN_BIN",
+              "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH",
+            ].includes(key)),
+      );
+      if (hostInput) {
+        throw new Error(
+          `Automatic Control UI isolation cannot preserve ${hostInput}. Use a keyless host for custom test inputs or exported artifacts.`,
+        );
+      }
+      // The snapshot has a different root. Rewrite only the config operand, not file or name filters.
+      const args = [...vitestArgs];
+      for (let i = 0; i < args.length; i++) {
+        const arg = args[i]!;
+        if (/^(?:--config|-c)=?$/u.test(arg)) {
+          args[i + 1] = relativeConfig;
+          break;
+        }
+        if (/^(?:--config|-c)=/u.test(arg)) {
+          args[i] = "--config=" + relativeConfig;
+          break;
+        }
+        if (vitestOptionConsumesNextArg(arg, args[i + 1])) {
+          i++;
+        }
+      }
+      const { runIsolatedVitest } = await import("./lib/vitest-isolated.mts");
+      process.exitCode = await runIsolatedVitest(
+        repoRoot,
+        "mcr.microsoft.com/playwright@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea",
+        args,
+        env,
+        (await import("./lib/test-runtime.mts")).resolveTestRuntime(env),
+      );
+      return;
+    }
+    if (env.npm_lifecycle_event === "test:ui:e2e") {
+      const { ensurePlaywrightChromium } = await import("./ensure-playwright-chromium.mts");
+      const status = ensurePlaywrightChromium({ env, ensureFfmpeg: true });
+      if (status !== 0) {
+        process.exitCode = status;
+        return;
+      }
+    }
+  }
   // Custom roots/projects keep their own runtime preparation. Prebuilt UI
   // projects below only partition the known real-Gateway fixture scope.
   const canonicalRootRun =
@@ -1119,7 +1193,7 @@ export async function runVitest(
   if (canonicalSelection && relativeConfig) {
     const code = await prepareVitestRuntime(
       invocations.flatMap((cliArgs) =>
-        resolveVitestRuntimeCliSelections(relativeConfig, cliArgs, invocationEnv),
+        resolveVitestRuntimeCliSelections(relativeConfig, cliArgs, invocationEnv, sourceMode),
       ),
       invocationEnv,
     );
@@ -1133,18 +1207,30 @@ export async function runVitest(
     : createVitestWorkerRun(
         resolveVitestProcessEnv(invocationEnv),
         getVitestWorkerDescriptor(),
-        (canonicalSelection &&
-          (relativeConfig === "test/vitest/vitest.ui-e2e.config.ts" ||
-            relativeConfig === "test/vitest/vitest.extension-browser.config.ts" ||
-            shouldUseRuntimeOnlyVitestWorkers(
+        selectVitestWorkerPreset(
+          Boolean(
+            (canonicalSelection &&
+              (relativeConfig === "test/vitest/vitest.ui-e2e.config.ts" ||
+                relativeConfig === "test/vitest/vitest.extension-browser.config.ts" ||
+                shouldUseRuntimeOnlyVitestWorkers(
+                  relativeConfig,
+                  vitestArgs,
+                  invocationEnv,
+                  execution?.options.testNamePattern,
+                ))) ||
+            (canonicalRootRun && relativeConfig === "test/vitest/vitest.ui-e2e-prebuilt.config.ts"),
+          ),
+          Boolean(
+            canonicalSelection &&
+            shouldUseToolingOnlyVitestWorkers(
               relativeConfig,
               vitestArgs,
               invocationEnv,
               execution?.options.testNamePattern,
-            ))) ||
-          (canonicalRootRun && relativeConfig === "test/vitest/vitest.ui-e2e-prebuilt.config.ts")
-          ? "runtime"
-          : "full",
+            ),
+          ),
+          getVitestWorkerDescriptor()?.preset,
+        ),
       );
   const withCacheSlot = createVitestCacheSlots();
   let interrupted: NodeJS.Signals | undefined;

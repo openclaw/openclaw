@@ -1,21 +1,21 @@
 package ai.openclaw.app
 
-import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.ErrorShape
+import ai.openclaw.app.gateway.GatewayRequestRejected
 import android.content.Context
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.future.await
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
@@ -29,48 +29,38 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
 import java.util.UUID
-import java.util.concurrent.Executors
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class SessionCatalogRuntimeTest {
   @Test
   fun olderProgressCannotPopulateAnotherAgentsCatalogWhenItsRefreshFails() =
     runBlocking {
-      val app = RuntimeEnvironment.getApplication()
-      val securePrefs =
-        app.getSharedPreferences(
-          "openclaw.node.session.catalog.test.${UUID.randomUUID()}",
-          Context.MODE_PRIVATE,
-        )
-      val runtime = NodeRuntime(app, SecurePrefs(app, securePrefsOverride = securePrefs))
-      val mainProgressId = CompletableDeferred<String>()
+      val gateway = createGateway()
+      val runtime = gateway.runtime
       val releaseMain = CompletableDeferred<Unit>()
-      val workStarted = CompletableDeferred<Unit>()
       val releaseWork = CompletableDeferred<Unit>()
       val progressHandled = CompletableDeferred<Unit>()
       var progressThread: Thread? = null
       try {
-        ReflectionHelpers.setField(runtime, "connectedEndpoint", GatewayEndpoint.manual("127.0.0.1", 18789))
-        ReflectionHelpers.setField(runtime, "operatorConnected", true)
-        ReflectionHelpers.getField<MutableStateFlow<Boolean>>(runtime, "_sessionCatalogAvailable").value = true
-        runtime.gatewayDataRequestOverrideForTests = { _, method, params ->
-          check(method == "sessions.catalog.list")
-          val request = Json.parseToJsonElement(requireNotNull(params)).jsonObject
+        gateway.respond = respond@{ wire ->
+          if (wire.method != "sessions.catalog.list") return@respond null
+          val request = wire.params
           when (request["agentId"]?.jsonPrimitive?.content) {
             "main" -> {
-              mainProgressId.complete(requireNotNull(request["progressId"]).jsonPrimitive.content)
               releaseMain.await()
               """{"catalogs":[]}"""
             }
 
             "work" -> {
-              workStarted.complete(Unit)
               releaseWork.await()
-              error("Work catalog unavailable")
+              throw GatewayRequestRejected(ErrorShape("UNAVAILABLE", "Work catalog unavailable"))
             }
 
             else -> {
@@ -80,10 +70,13 @@ class SessionCatalogRuntimeTest {
         }
 
         val mainRefresh =
-          async(start = CoroutineStart.UNDISPATCHED) {
-            invokeRefreshSessionCatalogFromGateway(runtime, "main")
-          }
-        val progressId = withTimeout(2_000) { mainProgressId.await() }
+          gateway.captureRefresh { runtime.refreshSessionCatalog("main") }
+        val progressId =
+          gateway
+            .request("sessions.catalog.list")
+            .params
+            .getValue("progressId")
+            .jsonPrimitive.content
         val progress =
           """{"progressId":"$progressId","agentId":"main","catalog":{"id":"codex","label":"Main catalog","hosts":[{"hostId":"desktop","label":"Desktop","kind":"node","connected":true,"sessions":[{"threadId":"main-thread","status":"idle","canContinue":true}]}]}}"""
         val eventHandler =
@@ -108,27 +101,25 @@ class SessionCatalogRuntimeTest {
             }
           }
         progressThread = delayedProgress
-        val dataLock = ReflectionHelpers.getField<Any>(runtime, "gatewayDataScopeLock")
-        val workRefresh =
-          synchronized(dataLock) {
-            delayedProgress.start()
-            val deadline = System.nanoTime() + 2_000_000_000L
-            while (delayedProgress.state != Thread.State.BLOCKED && System.nanoTime() < deadline) {
-              Thread.yield()
-            }
-            assertEquals("Progress must wait at the held publication lock", Thread.State.BLOCKED, delayedProgress.state)
-            val refresh =
-              async(start = CoroutineStart.UNDISPATCHED) {
-                invokeRefreshSessionCatalogFromGateway(runtime, "work")
-              }
-            assertTrue("Replacement refresh must reach its request before progress resumes", workStarted.isCompleted)
-            refresh
+        onNextCatalogRead(runtime) { holdsDataLock ->
+          check(holdsDataLock)
+          delayedProgress.start()
+          val deadline = System.nanoTime() + 2_000_000_000L
+          while (delayedProgress.state != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+            Thread.yield()
           }
+          assertEquals("Progress must wait for catalog publication", Thread.State.BLOCKED, delayedProgress.state)
+        }
+        val workRefresh = gateway.captureRefresh { runtime.refreshSessionCatalog("work") }
+        gateway.clock.runCurrent()
+        assertEquals("work", runtime.sessionCatalogState.value.agentId)
+        assertTrue("Replacement refresh must own publication before progress resumes", runtime.sessionCatalogState.value.loading)
         withTimeout(2_000) { progressHandled.await() }
+        gateway.request("sessions.catalog.list")
         releaseWork.complete(Unit)
-        withTimeout(2_000) { workRefresh.await() }
+        gateway.await { workRefresh.isCompleted }
         releaseMain.complete(Unit)
-        withTimeout(2_000) { mainRefresh.await() }
+        gateway.await { mainRefresh.isCompleted }
 
         val state = runtime.sessionCatalogState.value
         assertEquals("work", state.agentId)
@@ -139,28 +130,18 @@ class SessionCatalogRuntimeTest {
         releaseMain.complete(Unit)
         releaseWork.complete(Unit)
         progressThread?.join(2_000)
-        closeNodeRuntimeTestFixture(runtime)
+        gateway.close()
       }
     }
 
   @Test
   fun loadMoreDuringRefreshIsIgnoredAndRetryKeepsTheAppendedPage() =
     runBlocking {
-      val app = RuntimeEnvironment.getApplication()
-      val securePrefs =
-        app.getSharedPreferences(
-          "openclaw.node.session.catalog.test.${UUID.randomUUID()}",
-          Context.MODE_PRIVATE,
-        )
-      val runtime = NodeRuntime(app, SecurePrefs(app, securePrefsOverride = securePrefs))
-      val refreshStarted = CompletableDeferred<Unit>()
+      val gateway = createGateway()
+      val runtime = gateway.runtime
       val releaseRefresh = CompletableDeferred<Unit>()
-      val loadMoreStarted = CompletableDeferred<Unit>()
-      var failExpandedRefresh = false
+      val failExpandedRefresh = AtomicBoolean(false)
       try {
-        ReflectionHelpers.setField(runtime, "connectedEndpoint", GatewayEndpoint.manual("127.0.0.1", 18789))
-        ReflectionHelpers.setField(runtime, "operatorConnected", true)
-        ReflectionHelpers.getField<MutableStateFlow<Boolean>>(runtime, "_sessionCatalogAvailable").value = true
         ReflectionHelpers.getField<MutableStateFlow<SessionCatalogState>>(runtime, "_sessionCatalogState").value =
           SessionCatalogState(
             agentId = "main",
@@ -182,45 +163,36 @@ class SessionCatalogRuntimeTest {
                 ),
               ),
           )
-        runtime.gatewayDataRequestOverrideForTests = { _, method, params ->
-          check(method == "sessions.catalog.list")
-          val request = Json.parseToJsonElement(requireNotNull(params)).jsonObject
+        gateway.respond = respond@{ wire ->
+          if (wire.method != "sessions.catalog.list") return@respond null
+          val request = wire.params
           if ("cursors" in request) {
-            loadMoreStarted.complete(Unit)
-            if (failExpandedRefresh) error("Synthetic catalog page failure")
+            if (failExpandedRefresh.get()) throw GatewayRequestRejected(ErrorShape("UNAVAILABLE", "Synthetic catalog page failure"))
             """{"catalogs":[{"id":"codex","label":"Codex","hosts":[{"hostId":"desktop","label":"Desktop","kind":"node","connected":true,"sessions":[{"threadId":"page-2","status":"idle","canContinue":true}]}]}]}"""
           } else {
-            refreshStarted.complete(Unit)
             releaseRefresh.await()
             """{"catalogs":[{"id":"codex","label":"Codex","hosts":[{"hostId":"desktop","label":"Desktop","kind":"node","connected":true,"nextCursor":"cursor-2","sessions":[{"threadId":"first","status":"idle","canContinue":true}]}]}]}"""
           }
         }
 
-        runtime.refreshSessionCatalog("main")
-        withTimeout(2_000) { refreshStarted.await() }
+        val refresh = gateway.captureRefresh { runtime.refreshSessionCatalog("main") }
+        gateway.request("sessions.catalog.list")
         val ignoredRefresh =
-          async(start = CoroutineStart.UNDISPATCHED) {
-            invokeRefreshSessionCatalogFromGateway(runtime, "main")
-          }
-        withTimeout(2_000) { ignoredRefresh.await() }
+          gateway.captureRefresh { runtime.refreshSessionCatalog("main") }
+        gateway.await { ignoredRefresh.isCompleted }
         val ignoredLoadMore =
-          async(start = CoroutineStart.UNDISPATCHED) {
-            invokeLoadMoreSessionCatalogFromGateway(runtime, "codex")
-          }
-        withTimeout(2_000) { ignoredLoadMore.await() }
-        assertFalse(loadMoreStarted.isCompleted)
+          gateway.captureRefresh { runtime.loadMoreSessionCatalog("codex") }
+        gateway.await { ignoredLoadMore.isCompleted }
+        gateway.awaitWire()
+        assertFalse(gateway.requests.any { it.method == "sessions.catalog.list" && "cursors" in it.params })
 
         releaseRefresh.complete(Unit)
-        withTimeout(2_000) {
-          while (runtime.sessionCatalogState.value.loading) delay(10)
-        }
+        gateway.await { refresh.isCompleted }
 
         val retriedLoadMore =
-          async(start = CoroutineStart.UNDISPATCHED) {
-            invokeLoadMoreSessionCatalogFromGateway(runtime, "codex")
-          }
-        withTimeout(2_000) { loadMoreStarted.await() }
-        withTimeout(2_000) { retriedLoadMore.await() }
+          gateway.captureRefresh { runtime.loadMoreSessionCatalog("codex") }
+        gateway.request("sessions.catalog.list")
+        gateway.await { retriedLoadMore.isCompleted }
 
         val state = runtime.sessionCatalogState.value
         assertEquals(
@@ -234,8 +206,9 @@ class SessionCatalogRuntimeTest {
         )
         assertEquals(1, state.loadedPageDepthsByHost[sessionCatalogHostKey("codex", "desktop")])
 
-        failExpandedRefresh = true
-        withTimeout(2_000) { invokeRefreshSessionCatalogFromGateway(runtime, "main") }
+        failExpandedRefresh.set(true)
+        val failed = gateway.captureRefresh { runtime.refreshSessionCatalog("main") }
+        gateway.await { failed.isCompleted }
 
         val failedRefresh = runtime.sessionCatalogState.value
         assertFalse(failedRefresh.loading)
@@ -244,122 +217,119 @@ class SessionCatalogRuntimeTest {
         assertTrue("A failed expanded-page refresh must remain visible", !failedRefresh.errorText.isNullOrBlank())
       } finally {
         releaseRefresh.complete(Unit)
-        closeNodeRuntimeTestFixture(runtime)
+        gateway.close()
       }
     }
 
   @Test
   fun paginationCannotLeaveLoadingStateAfterAnotherAgentsRefresh() =
     runBlocking {
-      val app = RuntimeEnvironment.getApplication()
-      val securePrefs =
-        app.getSharedPreferences(
-          "openclaw.node.session.catalog.test.${UUID.randomUUID()}",
-          Context.MODE_PRIVATE,
-        )
-      val runtime = NodeRuntime(app, SecurePrefs(app, securePrefsOverride = securePrefs))
-      val paginationDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
-      val paginationMutex = ReflectionHelpers.getField<Mutex>(runtime, "sessionCatalogListMutex")
-      val admissionOwner = Any()
+      val gateway = createGateway()
+      val runtime = gateway.runtime
+      val paginationStarted = CompletableDeferred<Unit>()
+      val workPublished = CompletableFuture<Unit>()
       var pagination: Deferred<Unit>? = null
       try {
-        ReflectionHelpers.setField(runtime, "connectedEndpoint", GatewayEndpoint.manual("127.0.0.1", 18789))
-        ReflectionHelpers.setField(runtime, "operatorConnected", true)
-        ReflectionHelpers.getField<MutableStateFlow<Boolean>>(runtime, "_sessionCatalogAvailable").value = true
-        runtime.gatewayDataRequestOverrideForTests = { _, method, params ->
-          check(method == "sessions.catalog.list")
-          val request = Json.parseToJsonElement(requireNotNull(params)).jsonObject
+        gateway.respond = respond@{ wire ->
+          if (wire.method != "sessions.catalog.list") return@respond null
+          val request = wire.params
           val agentId = requireNotNull(request["agentId"]).jsonPrimitive.content
-          val threadId = if ("cursors" in request) "$agentId-next" else "$agentId-first"
-          """{"catalogs":[{"id":"codex","label":"Catalog","hosts":[{"hostId":"desktop","label":"Desktop","kind":"node","connected":true,"nextCursor":"cursor-2","sessions":[{"threadId":"$threadId","status":"idle","canContinue":true}]}]}]}"""
+          val page = "cursors" in request
+          if (page && agentId == "main") {
+            paginationStarted.complete(Unit)
+            workPublished.await()
+          }
+          val threadId = if (page) "$agentId-next" else "$agentId-first"
+          val nextCursor = if (page) "null" else "\"$agentId-cursor\""
+          """{"catalogs":[{"id":"codex","label":"$agentId catalog","hosts":[{"hostId":"desktop","label":"Desktop","kind":"node","connected":true,"nextCursor":$nextCursor,"sessions":[{"threadId":"$threadId","status":"idle","canContinue":true}]}]}]}"""
         }
-        invokeRefreshSessionCatalogFromGateway(runtime, "main")
+        val initial = gateway.captureRefresh { runtime.refreshSessionCatalog("main") }
+        gateway.await { initial.isCompleted }
         assertEquals("main", runtime.sessionCatalogState.value.agentId)
         assertFalse(runtime.sessionCatalogState.value.loading)
 
-        val paginationThread = withContext(paginationDispatcher) { Thread.currentThread() }
-        paginationMutex.lock(admissionOwner)
         val delayedPagination =
-          async(paginationDispatcher, start = CoroutineStart.UNDISPATCHED) {
+          async(Dispatchers.IO) {
+            // An unguarded read can retain the main snapshot across the switch.
+            // An admitted main page can instead receive its reply after work is published.
+            onNextCatalogRead(runtime) { holdsDataLock ->
+              if (!holdsDataLock) {
+                paginationStarted.complete(Unit)
+                workPublished.join()
+              }
+            }
             invokeLoadMoreSessionCatalogFromGateway(runtime, "codex")
           }
         pagination = delayedPagination
-        assertFalse("Pagination must be waiting for admission", delayedPagination.isCompleted)
-        val dataLock = ReflectionHelpers.getField<Any>(runtime, "gatewayDataScopeLock")
-        synchronized(dataLock) {
-          // Reach coroutine admission before the bounded monitor wait, excluding cold worker startup.
-          paginationMutex.unlock(admissionOwner)
-          val deadline = System.nanoTime() + 2_000_000_000L
-          while (paginationThread.state != Thread.State.BLOCKED && System.nanoTime() < deadline) {
-            Thread.yield()
-          }
-          assertEquals("Pagination must wait at the held data lock", Thread.State.BLOCKED, paginationThread.state)
-          val replacement =
-            async(start = CoroutineStart.UNDISPATCHED) {
-              invokeRefreshSessionCatalogFromGateway(runtime, "work")
-            }
-          assertTrue("The replacement refresh must finish before pagination resumes", replacement.isCompleted)
-          assertEquals("work", runtime.sessionCatalogState.value.agentId)
-          assertFalse(runtime.sessionCatalogState.value.loading)
-        }
-        withTimeout(2_000) { delayedPagination.await() }
+        gateway.await { paginationStarted.isCompleted }
 
+        val replacement = gateway.captureRefresh { runtime.refreshSessionCatalog("work") }
+        gateway.await { replacement.isCompleted }
+        val refreshed = runtime.sessionCatalogState.value
+        assertEquals("work", refreshed.agentId)
+        assertFalse(refreshed.loading)
+        workPublished.complete(Unit)
+        gateway.await { delayedPagination.isCompleted }
+        delayedPagination.await()
+
+        fun checkedPageAgents(): Set<String> =
+          buildSet {
+            for (request in gateway.requests) {
+              if (request.method != "sessions.catalog.list") continue
+              val cursors = request.params["cursors"]?.jsonObject ?: continue
+              val agent =
+                request.params
+                  .getValue("agentId")
+                  .jsonPrimitive.content
+              assertEquals("Page cursor must belong to the requested agent", "$agent-cursor", cursors.getValue("desktop").jsonPrimitive.content)
+              add(agent)
+            }
+          }
+
+        val replaced = runtime.sessionCatalogState.value
+        assertEquals("Retired pagination must keep the replacement agent", "work", replaced.agentId)
+        assertTrue("Retired pagination must clear its loading marker", replaced.loadingMoreCatalogIds.isEmpty())
+        if ("main" in checkedPageAgents()) {
+          assertEquals("A late main page must not change the published work catalog", refreshed, replaced)
+        }
+        val nextPage = gateway.captureRefresh { runtime.loadMoreSessionCatalog("codex") }
+        gateway.await { nextPage.isCompleted }
+        assertTrue("Pagination must request the work page", "work" in checkedPageAgents())
         val state = runtime.sessionCatalogState.value
         assertEquals("work", state.agentId)
-        assertTrue(
-          "Retired pagination must not leave the replacement catalog loading more",
-          state.loadingMoreCatalogIds.isEmpty(),
-        )
-        assertTrue(
+        assertTrue(state.loadingMoreCatalogIds.isEmpty())
+        val sessions =
           state.catalogs
             .single()
             .hosts
             .single()
             .sessions
-            .all { it.agentId == "work" },
-        )
+        assertEquals(listOf("work-first", "work-next"), sessions.map { it.threadId })
+        assertTrue(sessions.all { it.agentId == "work" })
       } finally {
-        if (paginationMutex.holdsLock(admissionOwner)) paginationMutex.unlock(admissionOwner)
+        workPublished.complete(Unit)
         withContext(NonCancellable) { pagination?.cancelAndJoin() }
-        paginationDispatcher.close()
-        closeNodeRuntimeTestFixture(runtime)
+        gateway.close()
       }
     }
 
   @Test
   fun newerAgentRefreshPublishesWithoutWaitingForTheOlderNetworkCall() =
     runBlocking {
-      val app = RuntimeEnvironment.getApplication()
-      val securePrefs =
-        app.getSharedPreferences(
-          "openclaw.node.session.catalog.test.${UUID.randomUUID()}",
-          Context.MODE_PRIVATE,
-        )
-      val runtime = NodeRuntime(app, SecurePrefs(app, securePrefsOverride = securePrefs))
-      val mainStarted = CompletableDeferred<Unit>()
+      val gateway = createGateway()
+      val runtime = gateway.runtime
       val releaseMain = CompletableDeferred<Unit>()
-      val workStarted = CompletableDeferred<Unit>()
       try {
-        ReflectionHelpers.setField(runtime, "connectedEndpoint", GatewayEndpoint.manual("127.0.0.1", 18789))
-        ReflectionHelpers.setField(runtime, "operatorConnected", true)
-        ReflectionHelpers.getField<MutableStateFlow<Boolean>>(runtime, "_sessionCatalogAvailable").value = true
-        runtime.gatewayDataRequestOverrideForTests = { _, method, params ->
-          check(method == "sessions.catalog.list")
-          val agentId =
-            Json
-              .parseToJsonElement(requireNotNull(params))
-              .jsonObject["agentId"]
-              ?.jsonPrimitive
-              ?.content
+        gateway.respond = respond@{ wire ->
+          if (wire.method != "sessions.catalog.list") return@respond null
+          val agentId = wire.params["agentId"]?.jsonPrimitive?.content
           when (agentId) {
             "main" -> {
-              mainStarted.complete(Unit)
               releaseMain.await()
               """{"catalogs":[{"id":"codex","label":"Main catalog","hosts":[]}]}"""
             }
 
             "work" -> {
-              workStarted.complete(Unit)
               """{"catalogs":[{"id":"codex","label":"Work catalog","hosts":[]}]}"""
             }
 
@@ -370,17 +340,13 @@ class SessionCatalogRuntimeTest {
         }
 
         val mainRefresh =
-          async(start = CoroutineStart.UNDISPATCHED) {
-            invokeRefreshSessionCatalogFromGateway(runtime, "main")
-          }
-        withTimeout(2_000) { mainStarted.await() }
+          gateway.captureRefresh { runtime.refreshSessionCatalog("main") }
+        gateway.request("sessions.catalog.list")
 
         val workRefresh =
-          async(start = CoroutineStart.UNDISPATCHED) {
-            invokeRefreshSessionCatalogFromGateway(runtime, "work")
-          }
-        withTimeout(2_000) { workStarted.await() }
-        withTimeout(2_000) { workRefresh.await() }
+          gateway.captureRefresh { runtime.refreshSessionCatalog("work") }
+        gateway.request("sessions.catalog.list")
+        gateway.await { workRefresh.isCompleted }
 
         assertEquals("work", runtime.sessionCatalogState.value.agentId)
         assertEquals(
@@ -392,7 +358,7 @@ class SessionCatalogRuntimeTest {
         assertFalse(runtime.sessionCatalogState.value.loading)
 
         releaseMain.complete(Unit)
-        withTimeout(2_000) { mainRefresh.await() }
+        gateway.await { mainRefresh.isCompleted }
 
         assertEquals("work", runtime.sessionCatalogState.value.agentId)
         assertEquals(
@@ -403,61 +369,71 @@ class SessionCatalogRuntimeTest {
         )
       } finally {
         releaseMain.complete(Unit)
-        closeNodeRuntimeTestFixture(runtime)
+        gateway.close()
       }
     }
 
   @Test
-  fun completedRefreshRetiresProgressOwner() {
-    val app = RuntimeEnvironment.getApplication()
-    val securePrefs =
-      app.getSharedPreferences(
-        "openclaw.node.session.catalog.test.${UUID.randomUUID()}",
-        Context.MODE_PRIVATE,
-      )
-    val runtime = NodeRuntime(app, SecurePrefs(app, securePrefsOverride = securePrefs))
-    try {
-      ReflectionHelpers.setField(runtime, "connectedEndpoint", GatewayEndpoint.manual("127.0.0.1", 18789))
-      ReflectionHelpers.setField(runtime, "operatorConnected", true)
-      ReflectionHelpers.getField<MutableStateFlow<Boolean>>(runtime, "_sessionCatalogAvailable").value = true
-      val requestParams = CompletableDeferred<String>()
-      runtime.gatewayDataRequestOverrideForTests = { _, method, params ->
-        check(method == "sessions.catalog.list")
-        requestParams.complete(requireNotNull(params))
-        """{"catalogs":[]}"""
-      }
-
-      runtime.refreshSessionCatalog("main")
-
-      runBlocking {
-        val params = withTimeout(2_000) { requestParams.await() }
-        val progressId =
-          Json
-            .parseToJsonElement(params)
-            .jsonObject["progressId"]
-            ?.jsonPrimitive
-            ?.content
+  fun completedRefreshRetiresProgressOwner() =
+    runBlocking {
+      val gateway = createGateway()
+      val runtime = gateway.runtime
+      try {
+        gateway.respond = { request -> if (request.method == "sessions.catalog.list") """{"catalogs":[]}""" else null }
+        val refresh = gateway.captureRefresh { runtime.refreshSessionCatalog("main") }
+        val request = gateway.request("sessions.catalog.list")
+        val progressId = request.params["progressId"]?.jsonPrimitive?.content
         assertTrue(!progressId.isNullOrBlank())
-        withTimeout(2_000) {
-          while (runtime.sessionCatalogState.value.loading) delay(10)
-        }
+        gateway.await { refresh.isCompleted }
+        val owner = ReflectionHelpers.getField<AtomicReference<Any?>>(runtime, "sessionCatalogProgressOwner")
+        assertNull(owner.get())
+      } finally {
+        gateway.close()
       }
-      val owner =
-        ReflectionHelpers.getField<AtomicReference<Any?>>(runtime, "sessionCatalogProgressOwner")
-      assertNull(owner.get())
-    } finally {
-      closeNodeRuntimeTestFixture(runtime)
     }
+
+  @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
+  private fun onNextCatalogRead(
+    runtime: NodeRuntime,
+    onRead: (holdsDataLock: Boolean) -> Unit,
+  ) {
+    val state = ReflectionHelpers.getField<MutableStateFlow<SessionCatalogState>>(runtime, "_sessionCatalogState")
+    val dataLock = ReflectionHelpers.getField<Any>(runtime, "gatewayDataScopeLock")
+    val reader = Thread.currentThread()
+    ReflectionHelpers.setField(
+      runtime,
+      "_sessionCatalogState",
+      object : MutableStateFlow<SessionCatalogState> by state {
+        override var value: SessionCatalogState
+          get() {
+            val snapshot = state.value
+            if (Thread.currentThread() === reader) {
+              ReflectionHelpers.setField(runtime, "_sessionCatalogState", state)
+              onRead(Thread.holdsLock(dataLock))
+            }
+            return snapshot
+          }
+          set(value) {
+            state.value = value
+          }
+      },
+    )
   }
 
-  private suspend fun invokeRefreshSessionCatalogFromGateway(
-    runtime: NodeRuntime,
-    agentId: String,
-  ) = suspendCoroutineUninterceptedOrReturn<Unit> { continuation ->
-    NodeRuntime::class.java
-      .getDeclaredMethod("refreshSessionCatalogFromGateway", String::class.java, Continuation::class.java)
-      .apply { isAccessible = true }
-      .invoke(runtime, agentId, continuation)
+  private suspend fun createGateway(): NodeRuntimeGatewayTestFixture {
+    val app = RuntimeEnvironment.getApplication()
+    val prefs = app.getSharedPreferences("openclaw.node.session.catalog.test.${UUID.randomUUID()}", Context.MODE_PRIVATE)
+    val runtime = NodeRuntime(app, SecurePrefs(app, securePrefsOverride = prefs))
+    val gateway = NodeRuntimeGatewayTestFixture(runtime)
+    try {
+      gateway.connect(methods = setOf("agents.list", "sessions.catalog.list"))
+      gateway.await { runtime.sessionCatalogAvailable.value }
+      gateway.controlRuntimeTime()
+      return gateway
+    } catch (error: Throwable) {
+      gateway.close()
+      throw error
+    }
   }
 
   private suspend fun invokeLoadMoreSessionCatalogFromGateway(

@@ -8,13 +8,15 @@ How an authorized session reaches a cloud destination, what the Control UI requi
 
 ## Dispatching a session
 
+In **New session**, choose a device under **Cloud**. The picker uses **This computer** for the Gateway’s device and **Device size** for a cloud device’s size.
+
 Administrators can run an authorized session on a configured cloud profile, including a fresh workspace without a repository. An operator with `operator.write` can also dispatch a session they created to a profile listed in their current role’s `workerProfiles`. An omitted or empty list grants no additional cloud dispatch access. Session ownership and current role grants are revalidated before placement lifecycle changes commit. Setup scripts and moves to cloud profiles remain administrator-only.
 
 Fresh workspaces can be created and dispatched concurrently. Creating another session's workspace does not invalidate a dispatch already in preparation; changes to the selected session's own workspace binding or archive status still prevent stale dispatch.
 
 If the session already has an active turn, `sessions.dispatch` returns a busy error without interrupting the turn or starting worker provisioning. Wait for the turn to finish and retry dispatch.
 
-In the Control UI, open **New Session** and choose a **Cloud** destination. A cloud destination is available when these eligibility gates pass:
+In the Control UI, open **New session** and choose a **Cloud** destination. A cloud destination is available when these eligibility gates pass:
 
 1. The connected operator has `operator.write` scope and either administrator access or an explicit role grant.
 2. `environments.list` advertises at least one configured profile in `dispatchableProfileIds`.
@@ -32,7 +34,7 @@ If the Gateway restarts during provisioning, the pending first message waits for
 
 If startup recovery times out, the notice distinguishes setup still in progress from a Gateway that could not confirm completion, and confirms that the first message has not been sent. **Retry** checks the existing worker first. It waits for setup already in progress and sends the preserved first message once that worker is ready. A replacement is requested only when the placement permits a new dispatch; a failed worker that still needs cleanup must be stopped first. Reconnecting alone never requests a replacement.
 
-Choosing **Stop cloud worker…** while the new session is still provisioning pauses its initial message before requesting teardown. A late dispatch response cannot send that message. The draft stays visible for **Retry** and is not resubmitted automatically. Regular session drafts survive reconnects and page reloads; incognito drafts remain only in the current page. If the first message was already sent, uncertain delivery remains **Check delivery** rather than starting another turn.
+Choosing **Stop cloud device…** while the new session is still provisioning pauses its initial message before requesting teardown. A late dispatch response cannot send that message. The draft stays visible for **Retry** and is not resubmitted automatically. Regular session drafts survive reconnects and page reloads; incognito drafts remain only in the current page. If the first message was already sent, uncertain delivery remains **Check delivery** rather than starting another turn.
 
 While a placement is active, OpenClaw automatically samples available space on the remote workspace volume. Low-space warnings appear in the selected chat and on the session's cloud badge. They are advisory, clear automatically after space recovers, and do not stop or reclaim the worker.
 
@@ -40,7 +42,11 @@ While a placement is active, OpenClaw automatically samples available space on t
 
 When an OpenClaw worker uses `sessions_spawn`, the Gateway creates a visible child session in a separate managed worktree, provisions a worker with the parent's profile, and submits the initial task before returning acceptance. The call does not wait for the child task to finish.
 
-While that call is waiting, the parent remains an active turn under its existing run timeout. Quiet provisioning alone does not let a queued message take over the parent or make recovery abort it early. Worker progress does not extend the timeout, and the chat **Stop** control or `/stop` can still cancel the turn. Use **Stop cloud worker…** separately to reconcile the workspace and release the machine.
+Put the complete assignment in `task`. The Gateway submits that literal text as the child's first message. `label` only names the run in the UI. The placed-worker interface accepts only `task`, `label`, `agentId`, `model`, and `runTimeoutSeconds`. It cannot fork the parent conversation, attach files, or select a working directory. Include the background, expected output, and any small source excerpts in `task`. Otherwise, point the child to files you have verified are available in its own worktree. A path on the parent's device is not enough. See the [sub-agent tool reference](/tools/subagents/tool-reference).
+
+The spawn receipt identifies the child run and says that a completion message is expected. Wait for that completion. Acceptance is not the child's answer. If you need to inspect the answer afterward and the tool and session access permit it, call `sessions_history` with the returned `childSessionKey`. For example, `{"sessionKey": "<childSessionKey>", "limit": 1}` reads the latest session message. The latest message may belong to a later task or have no text after message-tool delivery. Read a larger history window or page backward to match the intended task with its assistant reply before quoting it. Check `truncated`, `contentTruncated`, and `droppedMessages` before relying on exact text. These flags describe the returned content and do not identify its task. History has size limits and cannot guarantee recovery of a complete truncated reply. See [sub-agent announce](/tools/subagents/announce#why-prefer-sessions_history).
+
+While `sessions_spawn` is waiting, the parent remains an active turn under its existing run timeout. Quiet provisioning alone does not let a queued message take over the parent or make recovery abort it early. Worker progress does not extend the timeout, and the **Stop** control on **Chat** or `/stop` can still cancel the turn. Use **Stop cloud device…** separately to reconcile the workspace and release the cloud device.
 
 ### Runtime support
 

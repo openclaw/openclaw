@@ -2,6 +2,7 @@
 
 import { createRoot, onCleanup } from "solid-js";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { retainGatewayResponsePayload } from "../../../../packages/gateway-client/src/protocol-request.js";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayEventListener } from "../../api/gateway.ts";
@@ -18,6 +19,7 @@ import {
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { pluginInstallOperations } from "./install-progress.ts";
 import type { PluginRowMessage } from "./plugin-row-message.tsx";
 import { createPluginsConsent } from "./plugins-consent.ts";
 import {
@@ -41,7 +43,8 @@ function createConsentHarness(
     listeners.add(listener);
     return () => listeners.delete(listener);
   };
-  const { gateway: applicationGateway } = createGateway(client);
+  const { gateway: applicationGateway, emit } = createGateway(client);
+  applicationGateway.subscribeEvents = (listener) => client.addEventListener(listener);
   const gateway = new GatewayPageBinding(vi.fn(), { getGateway: () => applicationGateway });
   gateway.connect();
   let result = createResult(available);
@@ -81,6 +84,10 @@ function createConsentHarness(
   });
   return {
     consent,
+    reconnect: () => {
+      emit(client, false);
+      emit(client, true);
+    },
     context,
     request,
     listeners,
@@ -112,6 +119,15 @@ const installRequest: PluginInstallRequest = {
   packageName: "community-calendar",
 };
 const rowKey = "plugin:calendar-runtime";
+function serverFailure(
+  details?: Record<string, unknown>,
+  message = "Try again",
+  retryable = false,
+) {
+  const error = new GatewayRequestError({ code: "UNAVAILABLE", message, details, retryable });
+  retainGatewayResponsePayload(error, undefined);
+  return error;
+}
 const activity = (requestId: string, status = "started") => ({
   requestId,
   activityId: "activity",
@@ -163,6 +179,42 @@ it("correlates concurrent install progress and retires listeners on success and 
   expect(listeners.size).toBe(0);
 });
 
+it.each(["transport", "saved"] as const)(
+  "retains admitted and %s outcomes across same-client reconnect",
+  async (kind) => {
+    const response = deferred<PluginMutationResult>();
+    const { consent, progress, reconnect } = createConsentHarness(async (method) => {
+      if (method === "plugins.install") {
+        return response.promise;
+      }
+      if (method === "plugins.list") {
+        return createResult(available);
+      }
+      throw new Error("Unexpected request: " + method);
+    });
+    const pending = consent.install(installRequest, rowKey);
+    const admitted = progress.get(rowKey);
+    expect(admitted).toBeDefined();
+    reconnect();
+    expect(progress.get(rowKey)).toBe(admitted);
+    response.reject(
+      kind === "saved"
+        ? new GatewayRequestError({
+            code: "UNAVAILABLE",
+            message: "Saved but not activated",
+            details: { persistence: { operation: "install", pluginId: available.id } },
+          })
+        : new Error("Connection lost before the receipt"),
+    );
+    await pending;
+    const finished = progress.get(rowKey);
+    expect(finished?.failure).toBeDefined();
+    expect(finished?.retry).toBeUndefined();
+    reconnect();
+    expect(progress.get(rowKey)).toBe(finished);
+  },
+);
+
 it("blocks repeat install when saved-state reads fail, then reconciles aliases", async () => {
   let inventoryFails = true;
   const otherInstall = deferred<never>();
@@ -212,7 +264,7 @@ it("blocks repeat install when saved-state reads fail, then reconciles aliases",
   const otherIdentity = "npm:another-plugin";
   const installingOther = consent.install(otherRequest, otherIdentity);
   await waitForSolid(() => expect(progress.has(otherIdentity)).toBe(true));
-  expect(progress.get(alias)).toMatchObject({ finishedAt: expect.any(Number), canRetry: false });
+  expect(progress.get(alias)).toMatchObject({ finishedAt: expect.any(Number), retry: undefined });
   inventoryFails = false;
   await refresh();
   flush();
@@ -228,7 +280,7 @@ it("blocks repeat install when saved-state reads fail, then reconciles aliases",
   expect(message(otherIdentity)?.text).toContain("Reconnect and check installed plugins");
   expect(progress.get(otherIdentity)).toMatchObject({
     failure: { title: "Installation status unknown" },
-    canRetry: false,
+    retry: undefined,
     finishedAt: expect.any(Number),
   });
 });
@@ -247,7 +299,160 @@ it("reports an update-suspended install as blocked without sending it", async ()
   expect(request.mock.calls.some(([method]) => method === "plugins.install")).toBe(false);
   expect(message(identity)).toEqual({
     kind: "error",
-    text: "Installation blocked: an OpenClaw upgrade is in progress, try again when it finishes.",
+    text: "OpenClaw is updating. Try installing the plugin when the update finishes.",
   });
   expect(progress.has(identity)).toBe(false);
 });
+
+it.each([
+  ["unknown persistence", undefined],
+  [
+    "invalid configuration",
+    { pluginInstallRejected: true, pluginInstallCode: "config_mutation_blocked" },
+  ],
+  ["incomplete persistence", { pluginInstallRejected: true, persistence: {} }],
+] as const)("does not repeat an install after %s", async (_kind, details) => {
+  const { consent, progress, request } = createConsentHarness(async () => {
+    throw serverFailure(details);
+  });
+  await consent.install(installRequest, rowKey);
+  await consent.install(installRequest, rowKey);
+  expect(request.mock.calls.map(([method]) => method)).toEqual(["plugins.install"]);
+  expect(progress.get(rowKey)?.retry).toBeUndefined();
+  await consent.retryInstall(rowKey);
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it("retries the original unpersisted installation exactly once", async () => {
+  const next = deferred<PluginMutationResult>();
+  let attempts = 0;
+  const { consent, progress, request } = createConsentHarness(async (method) => {
+    if (method === "plugins.list") {
+      return createResult(installed);
+    }
+    if (++attempts === 1) {
+      throw serverFailure({ pluginInstallRejected: true });
+    }
+    return next.promise;
+  });
+  await consent.install(installRequest, rowKey);
+  expect(progress.get(rowKey)?.retry?.kind).toBe("install");
+  const pending = consent.retryInstall(rowKey);
+  await consent.retryInstall(rowKey);
+  next.resolve({ ok: true, plugin: installed, restartRequired: false });
+  await pending;
+  expect(request.mock.calls.map(([method, params]) => [method, params])).toEqual([
+    ["plugins.install", installRequest],
+    ["plugins.install", installRequest],
+    ["plugins.list", {}],
+  ]);
+});
+
+const catalogKey = "install:catalog-id-not-runtime-id";
+const savedReceipt = { operation: "install", pluginId: available.id };
+const drain = {
+  operationId: "install-1",
+  generation: 4,
+  phase: "drain",
+  committed: false,
+  pluginIds: ["other", available.id],
+};
+
+it("never infers activation recovery from a saved phase or a timeout message", async () => {
+  const { consent, request, progress } = createConsentHarness(async (method) => {
+    if (method === "plugins.list") {
+      return createResult(available);
+    }
+    throw serverFailure({ persistence: savedReceipt, runtime: drain }, "Activation timed out");
+  });
+  await consent.install(installRequest, catalogKey);
+  await consent.retryInstall(catalogKey);
+  expect(progress.get(catalogKey)?.retry).toBeUndefined();
+  expect(request.mock.calls.map(([method]) => method)).toEqual(["plugins.install", "plugins.list"]);
+});
+
+it.each(["restart", "failure", "uninstall"] as const)(
+  "preserves only the saved reload across contention and respects %s outcomes",
+  async (outcome) => {
+    const reload = deferred<unknown>();
+    const { consent, request, context, progress, message, applyMutationResult } =
+      createConsentHarness(async (method) => {
+        if (method === "plugins.install") {
+          throw serverFailure(
+            { persistence: savedReceipt, runtime: drain, retryActivation: true },
+            "Did not finish draining",
+          );
+        }
+        if (method === "plugins.reload") {
+          return reload.promise;
+        }
+        if (method === "plugins.list") {
+          return createResult(installed);
+        }
+        throw new Error("Unexpected method: " + method);
+      });
+    await consent.install(installRequest, catalogKey);
+    expect(progress.get(catalogKey)?.retry).toEqual({ kind: "reload", pluginId: available.id });
+    if (outcome === "uninstall") {
+      pluginInstallOperations(context.gateway).reconcilePluginInventory(
+        "removed",
+        "catalog-id-not-runtime-id",
+        available.id,
+      );
+      await consent.retryInstall(catalogKey);
+      expect(request.mock.calls.map(([method]) => method)).toEqual([
+        "plugins.install",
+        "plugins.list",
+      ]);
+      return;
+    }
+    request.mockRejectedValueOnce(serverFailure({ mutationAccepted: false }, "Lease held", true));
+    await consent.retryInstall(catalogKey);
+    expect(progress.get(catalogKey)?.retry).toEqual({ kind: "reload", pluginId: available.id });
+    const pending = consent.retryInstall(catalogKey);
+    expect(consent.getActiveInstall(rowKey)?.finishedAt).toBeUndefined();
+    expect(consent.getActiveInstall(rowKey)).toBeDefined();
+    await consent.retryInstall(catalogKey);
+    await consent.install(installRequest, catalogKey);
+    await consent.mutateInstalledPlugin(available.id, "enable");
+    if (outcome === "failure") {
+      reload.reject(
+        serverFailure(
+          { mutationAccepted: false, retryActivation: true, runtime: drain },
+          "Reload status unknown",
+          true,
+        ),
+      );
+    } else {
+      reload.resolve({
+        ok: true,
+        pluginIds: [available.id],
+        runtime: { operationId: "reload", generation: 5, pluginIds: [available.id] },
+        restartRequired: true,
+        warnings: ["Review plugin settings."],
+      });
+    }
+    await pending;
+    await consent.retryInstall(catalogKey);
+    expect(request.mock.calls.map(([method, params]) => [method, params])).toEqual([
+      ["plugins.install", installRequest],
+      ["plugins.list", {}],
+      ["plugins.reload", { plugins: [{ pluginId: available.id }] }],
+      ["plugins.list", {}],
+      ["plugins.reload", { plugins: [{ pluginId: available.id }] }],
+      ["plugins.list", {}],
+    ]);
+    expect(applyMutationResult).not.toHaveBeenCalled();
+    if (outcome === "failure") {
+      expect(progress.get(catalogKey)?.failure?.detail).toContain("Reload status unknown");
+      expect(progress.get(catalogKey)?.retry).toBeUndefined();
+      expect(message(catalogKey)?.kind).toBe("error");
+    } else {
+      expect(progress.has(catalogKey)).toBe(false);
+      expect(message(catalogKey)).toMatchObject({
+        kind: "warning",
+        text: "Review plugin settings.\nGateway restart required.",
+      });
+    }
+  },
+);

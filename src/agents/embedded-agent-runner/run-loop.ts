@@ -9,15 +9,15 @@ import {
   resolveAdmittedRunActiveAssertion,
 } from "../admitted-run-context.js";
 import { resolveSessionAgentIds } from "../agent-scope.js";
-import type { ToolOutcomeObservation } from "../agent-tools.before-tool-call.js";
 import { isStrictAgenticExecutionContractActive } from "../execution-contract.js";
 import type { FailoverReason } from "../failover/signal.js";
-import { resolveToolLoopDetectionConfig } from "../tool-loop-detection-config.js";
+import { assertModelFallbackTranscriptContinuable } from "../model-fallback-transcript-continuation.js";
+import { readCapturedPreparedModelRuntimeCatalog } from "../prepared-model-runtime.capture.js";
+import type { ToolOutcomeObservation } from "../tool-outcome-observation.js";
 import { normalizeUsage } from "../usage.js";
 import { resolveSourceReplyDelivery } from "./delivery-evidence.js";
 import { log } from "./logger.js";
 import type { EmbeddedPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
-import { createPostCompactionLoopGuard } from "./post-compaction-loop-guard.js";
 import { createEmbeddedRunReplayState } from "./replay-state.js";
 import { handleEmbeddedAssistantFailure } from "./run/assistant-failure.js";
 import { normalizeEmbeddedRunAttempt } from "./run/attempt-normalization.js";
@@ -125,6 +125,12 @@ export async function runPreparedEmbeddedLoop(
     getApiKeyInfo,
   } = preparedRuntime;
   const initialHarness = preparedRuntime.snapshot().agentHarness;
+  if (preparedRuntime.snapshot().pluginHarnessOwnsTransport) {
+    // A native harness thread takes every prompt as a new turn.
+    assertModelFallbackTranscriptContinuable(params.runId, `${initialHarness.id} harness`);
+  }
+  // An earlier candidate of this turn already ran tools; this run continues its transcript.
+  const transcriptContinuation = getAgentRunContext(params.runId)?.transcriptContinuation;
   const traceAttempts: TraceAttempt[] = [];
   // Same-model retry diagnostics inform exhaustion, not model-routing authority.
   const resolveRuntimeFallbackReason = (): string | null =>
@@ -148,7 +154,9 @@ export async function runPreparedEmbeddedLoop(
   const runRetryBudget = createRunRetryBudget(
     resolveMaxRunRetryIterations(profileCandidates.length),
   );
-  const contextRecoveryState = createEmbeddedRunContextRecoveryState();
+  const contextRecoveryState = createEmbeddedRunContextRecoveryState(
+    transcriptContinuation ? true : undefined,
+  );
   let bootstrapPromptWarningSignaturesSeen =
     params.bootstrapPromptWarningSignaturesSeen ??
     (params.bootstrapPromptWarningSignature ? [params.bootstrapPromptWarningSignature] : []);
@@ -158,36 +166,15 @@ export async function runPreparedEmbeddedLoop(
   const terminalRetryState = createEmbeddedRunTerminalRetryState();
   // Keep the idle-timeout cost breaker across attempts and auth-profile retries.
   const idleTimeoutBreakerState = { consecutiveIdleTimeoutsBeforeOutput: 0 };
-  // Post-compaction loop guard for #77474. Armed at each compaction-success
-  // site below; observed from the live tool-outcome path so it can abort
-  // while the post-compaction prompt is still running.
-  const resolvedLoopDetectionConfig = resolveToolLoopDetectionConfig({
-    cfg: params.config,
-    agentId: sessionAgentId,
-  });
-  const postCompactionGuard = createPostCompactionLoopGuard({
-    enabled: resolvedLoopDetectionConfig?.enabled !== false,
-  });
-  let postCompactionAbortError: Error | undefined;
   // Presentation survives retry attempts, but a newer tool result must clear stale text.
   const terminalToolPresentation = createTerminalToolPresentationTracker();
-  const turnTaintState = createAgentTurnTaintState(params.initialTurnTainted === true);
+  const turnTaintState = createAgentTurnTaintState(
+    params.initialTurnTainted === true,
+    params.replyOperation,
+  );
   const observeToolOutcome = (observation: ToolOutcomeObservation): void => {
     terminalToolPresentation.observe(observation);
     turnTaintState.observe(observation);
-    if (observation.presentationOnly) {
-      return;
-    }
-    const verdict = postCompactionGuard.observe(observation);
-    if (verdict.shouldAbort) {
-      postCompactionAbortError ??= Object.assign(new Error(verdict.message), {
-        name: "PostCompactionLoopPersistedError",
-        detector: verdict.detector,
-        count: verdict.count,
-        toolName: verdict.toolName,
-      });
-      input.laneController.laneTaskAbortController.abort(postCompactionAbortError);
-    }
   };
   let lastRetryFailoverReason: FailoverReason | null = null;
   let codexAppServerRecoveryRetries = 0;
@@ -228,9 +215,13 @@ export async function runPreparedEmbeddedLoop(
       hookRunner,
       hookContext: hookCtx,
       sessionPromptState,
+      isTurnTainted: turnTaintState.isTainted,
     });
     let authRetryPending = false;
-    let accumulatedReplayState = createEmbeddedRunReplayState();
+    // The handed-off transcript holds the earlier candidate's tool side effects.
+    let accumulatedReplayState = createEmbeddedRunReplayState(
+      transcriptContinuation ? { replayInvalid: true, hadPotentialSideEffects: true } : undefined,
+    );
     const attemptCarryover = createAttemptCarryover();
     while (true) {
       // Every retry keeps its exact admission; only transcript mutation requires a writer claim.
@@ -343,7 +334,6 @@ export async function runPreparedEmbeddedLoop(
               observeToolOutcome,
               isTurnTainted: turnTaintState.isTainted,
               allocateToolOutcomeOrdinal: terminalToolPresentation.allocateOrdinal,
-              getPostCompactionAbortError: () => postCompactionAbortError,
             },
             async (attempt, captureContext) => {
               const assistant = resolveCurrentAttemptAssistant(attempt);
@@ -454,7 +444,8 @@ export async function runPreparedEmbeddedLoop(
         }
         if (refusal?.category !== "misalignment" && permissionChanges.prepareRestart()) {
           input.laneController.throwIfAborted();
-          sessionPromptState.continueFromCurrentTranscript();
+          // The operator aborted this attempt mid-flight; its tail can hold partial output.
+          sessionPromptState.continueFromCurrentTranscript({ unsettledTail: true });
           // Operator-directed continuation is not a failed-model retry. The old
           // attempt's usage and tool evidence were normalized above, not replayed.
           recordRunRetry(runRetryBudget, "progress_continuation");
@@ -498,7 +489,6 @@ export async function runPreparedEmbeddedLoop(
               fallbackReason: resolveRuntimeFallbackReason(),
               degradedReason: settingsParams.degradedReason,
             }),
-          armPostCompactionGuard: () => postCompactionGuard.armPostCompaction(),
           usageAccumulator,
           lastRunPromptUsage,
           runtimeAuthRetry,
@@ -517,8 +507,15 @@ export async function runPreparedEmbeddedLoop(
           lastRetryFailoverReason = recovery.lastRetryFailoverReason;
           continue;
         }
+        const preparedModelRuntime = admittedRunInput.preparedModelRuntime;
         const assistantFailureOutcome = await handleEmbeddedAssistantFailure({
           runInput: admittedRunInput,
+          providerOutcomes:
+            preparedModelRuntime &&
+            (
+              readCapturedPreparedModelRuntimeCatalog(preparedModelRuntime) ??
+              preparedModelRuntime.modelCatalog
+            ).providerOutcomes,
           preparedRuntime,
           normalizedAttempt,
           runtime: attemptRuntimeSnapshot,
@@ -532,6 +529,7 @@ export async function runPreparedEmbeddedLoop(
           rateLimitRetriesExhausted: failoverRetryController.rateLimitRetriesExhausted,
           traceAttempts,
           suspensionSessionId: sessionPromptState.sessionId ?? params.sessionId,
+          transcriptContinuationFallback: recovery.transcriptContinuationFallback,
         });
         preparedRuntime.setThinkLevel(assistantFailureOutcome.thinkLevel);
         authRetryPending = assistantFailureOutcome.authRetryPending;
@@ -584,6 +582,7 @@ export async function runPreparedEmbeddedLoop(
 
         const terminalTimeoutResult = resolveEmbeddedRunTerminalTimeout({
           terminalPrepared,
+          runParams: params,
           attempt: terminalAttempt,
           terminalState: resolvedTerminalState,
           resolveReplayInvalid: resolveReplayInvalidForAttempt,
@@ -608,7 +607,6 @@ export async function runPreparedEmbeddedLoop(
           executionContract,
           replayState: accumulatedReplayState,
           sessionPromptState,
-          armPostCompactionGuard: () => postCompactionGuard.armPostCompaction(),
           readTerminalToolPresentation: () => terminalToolPresentationText,
           resolveReplayInvalid: resolveReplayInvalidForAttempt,
           setTerminalLifecycleMeta,
@@ -639,17 +637,20 @@ export async function runPreparedEmbeddedLoop(
         // Diagnostics-only final-message fact from terminal preparation; terminal
         // resolution builds the rest of the completed result.
         const { result } = terminalResolution;
-        return providerReview.finish(
-          terminalPrepared.finalAssistantMessageRawText === undefined
-            ? result
+        return providerReview.finish({
+          ...result,
+          ...(terminalRetryState.completionCheck?.unfinishedPlan
+            ? { unfinishedPlanSaved: true as const }
+            : {}),
+          ...(terminalPrepared.finalAssistantMessageRawText === undefined
+            ? {}
             : {
-                ...result,
                 meta: {
                   ...result.meta,
                   finalAssistantMessageRawText: terminalPrepared.finalAssistantMessageRawText,
                 },
-              },
-        );
+              }),
+        });
       }
     }
   } finally {

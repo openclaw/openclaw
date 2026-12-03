@@ -7,7 +7,11 @@ import type { detectInferenceBackends } from "../commands/onboard-inference.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderAuthChoiceMetadata } from "../plugins/provider-auth-choices.js";
 import type { ProviderAppGuidedSetupCandidate, ProviderPlugin } from "../plugins/types.js";
-import { detectSetupInference } from "./setup-inference-detect.js";
+import {
+  detectSetupInference,
+  listManualSetupInferenceDetection,
+  listSavedSetupInferenceRetryCandidates,
+} from "./setup-inference-detect.js";
 
 const fixture = vi.hoisted(() => ({
   config: {} as OpenClawConfig,
@@ -110,10 +114,12 @@ function detectWithProvider(
   options: {
     enablePluginInConfig?: typeof import("../plugins/enable.js").enablePluginInConfig;
     choices?: ProviderAuthChoiceMetadata[];
+    detectAvailability?: () => Promise<boolean>;
+    providerId?: string;
   } = {},
 ) {
   const provider: ProviderPlugin = {
-    id: "fixture",
+    id: options.providerId ?? "fixture",
     pluginId: "fixture",
     label: "Fixture service",
     auth: [
@@ -122,7 +128,11 @@ function detectWithProvider(
         label: "Local model",
         kind: "custom",
         run: async () => ({ profiles: [] }),
-        appGuidedSetup: { detect, prepare: async () => null },
+        appGuidedSetup: {
+          detect,
+          prepare: async () => null,
+          ...(options.detectAvailability ? { detectAvailability: options.detectAvailability } : {}),
+        },
       },
     ],
   };
@@ -159,6 +169,24 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it("lists persisted retry choices without probing services, loading auth methods, or changing manual discovery", async () => {
+  fixture.resolveManifestProviderAuthChoices.mockReturnValue([
+    { ...choice, appGuidedDiscovery: false },
+  ]);
+  fixture.loadAuthProfileStore.mockClear();
+  await expect(listManualSetupInferenceDetection()).resolves.toMatchObject({ candidates: [] });
+  expect(fixture.loadAuthProfileStore).not.toHaveBeenCalled();
+  await expect(listSavedSetupInferenceRetryCandidates()).resolves.toEqual([
+    expect.objectContaining({
+      kind: "saved-auth:fixture%3Asaved",
+      modelRef: "fixture/saved-model",
+    }),
+  ]);
+  expect(fixture.detectInferenceBackends).not.toHaveBeenCalled();
+  expect(fixture.resolvePluginProvidersCore).not.toHaveBeenCalled();
+  expect(fixture.withSetupProviderAuthMethod).not.toHaveBeenCalled();
+});
+
 function nativeCandidate(
   kind: InferenceBackendCandidate["kind"],
   modelRef: string,
@@ -182,6 +210,32 @@ function pendingProbe<T>() {
 }
 
 describe("setup inference discovery concurrency", () => {
+  it("lists known choices and the configured model without running discovery", async () => {
+    fixture.config = {
+      agents: {
+        entries: { main: {} },
+        defaults: { workspace: "/fixture/workspace", model: "fixture/configured" },
+      },
+    };
+    // A scan that never answers must not delay choices known from config and manifests.
+    fixture.detectInferenceBackends.mockImplementation(() => new Promise(() => {}));
+    fixture.loadAuthProfileStore.mockImplementation(() => new Promise(() => {}));
+
+    const known = await listManualSetupInferenceDetection("main");
+
+    expect(known).toMatchObject({
+      candidates: [],
+      unavailableCandidates: [],
+      recommendedInstalls: [],
+      configuredModel: "fixture/configured",
+      setupComplete: true,
+      manualProviders: [expect.objectContaining({ id: choice.choiceId })],
+    });
+    expect(fixture.detectInferenceBackends).not.toHaveBeenCalled();
+    expect(fixture.loadAuthProfileStore).not.toHaveBeenCalled();
+    expect(fixture.resolvePluginProvidersCore).not.toHaveBeenCalled();
+  });
+
   it("probes provider services during CLI detection", async () => {
     const cli = pendingProbe<InferenceBackendCandidate[]>();
     const hook = pendingProbe<ProviderAppGuidedSetupCandidate | null>();
@@ -196,6 +250,35 @@ describe("setup inference discovery concurrency", () => {
       "fixture/local-model",
     ]);
     expect(vi.getTimerCount(), describePendingFakeTimers()).toBe(0);
+  });
+
+  it("reports a running provider without an eligible model instead of recommending its install", async () => {
+    const detection = await detectWithProvider(async () => null, [], {
+      choices: [{ ...choice, providerId: "ollama", choiceLabel: "Ollama" }],
+      detectAvailability: async () => true,
+      providerId: "ollama",
+    });
+
+    expect(detection.candidates.map(({ modelRef }) => modelRef)).toEqual(["fixture/saved-model"]);
+    expect(detection.unavailableCandidates).toEqual([
+      expect.objectContaining({
+        label: "Ollama",
+        detail: "server is running",
+        reason: expect.stringContaining("No eligible model is loaded"),
+      }),
+    ]);
+    expect(detection.recommendedInstalls.map(({ id }) => id)).not.toContain("ollama");
+  });
+
+  it("keeps recommending a provider whose service is not running", async () => {
+    const detection = await detectWithProvider(async () => null, [], {
+      choices: [{ ...choice, providerId: "ollama", choiceLabel: "Ollama" }],
+      detectAvailability: async () => false,
+      providerId: "ollama",
+    });
+
+    expect(detection.unavailableCandidates).toEqual([]);
+    expect(detection.recommendedInstalls.map(({ id }) => id)).toContain("ollama");
   });
 
   it("reports a provider discovery failure without waiting for CLI detection", async () => {

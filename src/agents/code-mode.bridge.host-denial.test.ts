@@ -29,7 +29,7 @@ import {
   testing,
   waitUntilCompleted,
 } from "./code-mode.test-support.js";
-import { consumeTrustedToolNoStartError } from "./tool-result-error.js";
+import { consumeToolExecutionNotStarted as consumeTrustedToolNoStartError } from "./tool-effect-receipt.js";
 import { createToolTerminalObserver } from "./tool-terminal-outcome.js";
 import { jsonResult, type AnyAgentTool } from "./tools/common.js";
 import * as gatewayTool from "./tools/gateway.js";
@@ -312,13 +312,12 @@ describe("Code Mode subscribed host denial", () => {
     }
   });
 
-  it("does not transfer the consumed fact when awaited completion replaces the error", async () => {
-    const replacement = new Error("completion observer failed");
-    const harness = createHostHarness({
-      observeToolTerminal: () => {
-        throw replacement;
-      },
+  it("keeps the host denial when completion observation fails", async () => {
+    const observerError = new Error("completion observer failed");
+    const observeToolTerminal = vi.fn(() => {
+      throw observerError;
     });
+    const harness = createHostHarness({ observeToolTerminal });
     const execute = harness.source.execute;
     let producerError: unknown;
     const capture = wrapToolWithBeforeToolCallHook(
@@ -334,11 +333,12 @@ describe("Code Mode subscribed host denial", () => {
     );
     applyCodeModeCatalog({ ...harness, tools: [...harness.tools, capture] });
     const details = await harness.runToCompletion();
-    expect(details.error).toContain(replacement.message);
+    expect(details.error).toContain("exec host not allowed");
+    expect(observeToolTerminal).toHaveBeenCalledOnce();
     expect(producerError).toBeInstanceOf(Error);
     expect(consumeTrustedToolNoStartError(producerError)).toBe(false);
-    expect(consumeTrustedToolNoStartError(replacement)).toBe(false);
-    expect(harness.spawn).not.toHaveBeenCalled();
+    expect(consumeTrustedToolNoStartError(observerError)).toBe(false);
+    harness.expectNoStart();
   });
 
   it.each([
@@ -373,10 +373,7 @@ describe("Code Mode subscribed host denial", () => {
         await mutated.promise;
       }
     });
-    const harness = createHostHarness({
-      // The late sibling is released only after this budget forces the cell to park.
-      timeoutMs: order === "late-settlement" ? 1_500 : undefined,
-    });
+    const harness = createHostHarness();
     const mutation = pluginToolWithExecute("record_mutation", "Append marker", async () => {
       if (order === "late-settlement") {
         await releaseLateMutation.promise;
@@ -400,15 +397,11 @@ describe("Code Mode subscribed host denial", () => {
           : `const results = await Promise.allSettled([${expressions.join(",")}]); throw new Error(results.find(r => r.status === "rejected").reason.message);`;
       let details = await harness.run(code);
       if (order === "late-settlement") {
-        expect(details.status).toBe("waiting");
+        // Rejection settles the cell without replaying or draining its late sibling.
+        expect(details.status).toBe("failed");
         await expect(fs.readFile(marker, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
         releaseLateMutation.resolve();
         await lateMutationFinished.promise;
-        details = resultDetails(
-          await harness.waitTool.execute("settle-late", {
-            runId: details.runId,
-          }),
-        );
         await vi.waitFor(() => expect(harness.subscription.getItemLifecycle().activeCount).toBe(0));
       }
       details = await harness.complete(details);

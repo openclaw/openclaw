@@ -5,6 +5,42 @@ import Testing
 
 @MainActor
 struct ChatSessionSidebarModelTests {
+    @Test func `conversation clock prefers the latest valid activity`() {
+        var row = OpenClawChatSessionEntry(key: "draft", updatedAt: 900)
+        row.createdAt = 50
+        row.lastActivityAt = 300
+        row.lastInteractionAt = 500
+        #expect(ChatSessionSidebarModel.activityTimestamp(for: row) == 500)
+        row.lastActivityAt = 600
+        #expect(ChatSessionSidebarModel.activityTimestamp(for: row) == 600)
+        row.lastActivityAt = .infinity
+        row.lastInteractionAt = -1
+        #expect(ChatSessionSidebarModel.activityTimestamp(for: row) == 900)
+        row.updatedAt = nil
+        #expect(ChatSessionSidebarModel.activityTimestamp(for: row) == 50)
+    }
+
+    @Test func `explicit group placement wins over ancestry while folding stays within each section`() throws {
+        let sessions = try JSONDecoder().decode(OpenClawChatSessionsListResponse.self, from: Data(#"""
+        {"sessions":[
+          {"key":"parent","category":"A","childSessions":["child"]},
+          {"key":"child","category":"B","parentSessionKey":"parent","childSessions":["grandchild"]},
+          {"key":"grandchild","category":"B","parentSessionKey":"child"}
+        ]}
+        """#.utf8)).sessions
+        let sections = ChatSessionSidebarModel.sections(
+            sessions: sessions, currentSessionKey: "parent", mainSessionKey: "main",
+            groups: [.init(name: "A", position: 0), .init(name: "B", position: 1)], query: "")
+        #expect(sections.map(\.id) == ["group:A", "group:B"])
+        #expect(sections[0].nodes.map(\.id) == ["parent"])
+        #expect(sections[0].nodes[0].children.isEmpty)
+        let roots = sections[1].nodes
+        #expect(roots.map(\.id) == ["child"])
+        #expect(ChatSessionSidebarModel.rows(roots, showsChildren: { _ in true }).map(\.depth) == [0, 1])
+        #expect(ChatSessionSidebarModel.rows(roots, showsChildren: { _ in false }).map(\.id) == ["child"])
+
+    }
+
     private func mixedRoster() throws -> [OpenClawChatSessionEntry] {
         try JSONDecoder().decode(OpenClawChatSessionsListResponse.self, from: Data(#"""
         {"sessions":[
@@ -413,10 +449,10 @@ struct ChatSessionSidebarModelTests {
         #expect(Set(sections[1].nodes.map(\.session.key)) == Set(["case", "spaces"]))
     }
 
-    @Test func `pinned descendants move to pinned section independently`() {
+    @Test func `pinned descendants are placed independently of unpinned parents`() {
         let sections = ChatSessionSidebarModel.sections(
             sessions: [
-                self.entry(key: "parent", updatedAt: 200),
+                self.entry(key: "parent", updatedAt: 200, childSessions: ["child"]),
                 self.entry(key: "child", updatedAt: 100, pinned: true, parentSessionKey: "parent"),
             ],
             currentSessionKey: "parent",
@@ -425,6 +461,7 @@ struct ChatSessionSidebarModelTests {
         #expect(sections.map(\.id) == ["pinned", "recent"])
         #expect(sections[0].nodes.map(\.id) == ["child"])
         #expect(sections[1].nodes.map(\.id) == ["parent"])
+        #expect(sections[1].nodes[0].children.isEmpty)
     }
 
     @Test func `hides onboarding and archived sessions, keeps the active one`() {

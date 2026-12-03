@@ -11,13 +11,59 @@ import {
   publicationOptions,
   waitForWatchedSessionKey,
 } from "./chat-github-publication.test-support.ts";
-import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
+import {
+  activateChatHeaderPanelAction,
+  openChatSidePanelType,
+} from "./chat-side-panel.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Details Environment changes" });
 const captureUiProof = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
 
 suite.define(() => {
+  it("waits for a removed checkout to be restored before reading its changes", async () => {
+    await suite.withPage({ viewport: { width: 1180, height: 800 } }, async ({ page }) => {
+      const removed = createControlUiSessionRow("agent:main:main", "Workspace", 1, {
+        worktree: { id: "workspace", branch: "topic", repoRoot: "/workspace/project" },
+        worktreeState: "removed-snapshot",
+      });
+      const gateway = await installMockGateway(page, {
+        featureMethods: ["chat.metadata", "chat.startup", "sessions.diff"],
+        sessions: [removed],
+        methodResponses: {
+          "sessions.diff": { sessionKey: removed.key, additions: 0, deletions: 0, files: [] },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const notice = page.locator(".agent-chat__workspace-removed");
+      await notice.waitFor();
+      await openChatDetails(page);
+      await activateChatHeaderPanelAction(page, "Show session changes");
+      await page
+        .locator(".review-unavailable")
+        .getByText("This conversation’s workspace was removed.")
+        .waitFor();
+      expect(await gateway.getRequests("sessions.diff")).toHaveLength(0);
+      expect(await gateway.getRequests("worktrees.restore")).toHaveLength(0);
+
+      const ready = { ...removed, updatedAt: 2, worktreeState: "ready" };
+      await gateway.setSessionsListResponse({ sessions: [ready] });
+      await gateway.emitGatewayEvent("sessions.changed", {
+        reason: "workspace",
+        sessionKey: ready.key,
+        sessionId: ready.sessionId,
+        session: ready,
+        updatedAt: ready.updatedAt,
+      });
+      await notice.waitFor({ state: "detached" });
+      await page.locator(".session-diff").waitFor();
+      await openChatDetails(page);
+      await gateway.waitForRequest("sessions.diff", {
+        match: { sessionKey: ready.key, scope: "uncommitted", summaryOnly: true },
+      });
+    });
+  });
+
   it("explains host workspace restrictions without requesting a forbidden diff", async () => {
     await suite.withPage({ viewport: { width: 1180, height: 800 } }, async ({ page }) => {
       const reason =
@@ -37,7 +83,6 @@ suite.define(() => {
         },
       });
       await page.goto(suite.server.baseUrl + "chat");
-      await openChatDetails(page);
       await openChatSidePanelType(page, "Review");
       const panel = page.locator('[data-panel-slot="detail"]:not([hidden])');
       if (captureUiProof) {
@@ -213,52 +258,63 @@ suite.define(() => {
       await readCount().toBe(1);
       await expect.poll(() => action.textContent()).toContain("+248");
       expect(await action.textContent()).toContain("−61");
-      expect((await reads())[0]?.params).toMatchObject({
-        scope: "uncommitted",
-        summaryOnly: true,
-      });
+      const summaryMatch = { scope: "uncommitted", summaryOnly: true };
+      const initialParams = (await reads())[0]?.params;
+      expect(initialParams).toMatchObject(summaryMatch);
+      // SAFETY: the assertion above verifies the recorded request params object.
+      const patchParams = { ...(initialParams as Record<string, unknown>) };
+      delete patchParams.summaryOnly;
       expect(await page.locator(".session-diff").count()).toBe(0);
 
       await closeChatDetails(page);
       await pauseVirtualClock(page);
       await page.clock.fastForward(60_000);
-      await gateway.deferNext("sessions.diff", { scope: "uncommitted", summaryOnly: true });
+      await gateway.deferNext("sessions.diff", summaryMatch);
       await page.clock.resume();
       await openChatDetails(page);
       await readCount().toBe(2);
-      await gateway.rejectDeferred("sessions.diff", {
-        code: "UNAVAILABLE",
-        message: "Checkout unavailable",
-      });
+      await gateway.rejectDeferred(
+        "sessions.diff",
+        { code: "UNAVAILABLE", message: "Checkout unavailable" },
+        { match: summaryMatch },
+      );
       expect(await action.textContent()).toContain("+248");
       expect(await action.textContent()).toContain("−61");
 
       await closeChatDetails(page);
       await pauseVirtualClock(page);
       await page.clock.fastForward(60_000);
-      const recovered = { ...result(12480, 1030), truncated: true };
-      await gateway.deferNext("sessions.diff", { scope: "uncommitted", summaryOnly: true });
+      await gateway.deferNext("sessions.diff", summaryMatch);
       await page.clock.resume();
       await openChatDetails(page);
       await readCount().toBe(3);
-      // Review needs patches, so a pending totals read cannot satisfy it.
-      await gateway.deferNext("sessions.diff", { scope: "uncommitted" });
+      await gateway.deferNext("sessions.diff", patchParams, { exactParams: true });
       await action.click();
       const review = page.locator(".session-diff");
       await readCount().toBe(4);
       expect((await reads())[3]?.params).not.toHaveProperty("summaryOnly");
       await expect.poll(() => review.getAttribute("aria-busy")).toBe("true");
-      await gateway.resolveDeferred("sessions.diff", recovered, { match: { summaryOnly: true } });
-      expect(await review.getAttribute("aria-busy")).toBe("true");
+
+      // The older summary cannot complete Review or replace its retained counts.
+      await gateway.resolveDeferred("sessions.diff", result(310, 72), { match: summaryMatch });
+      await expect.poll(() => review.getAttribute("aria-busy")).toBe("true");
       expect(await action.textContent()).toContain("+248");
-      await gateway.resolveDeferred("sessions.diff", {
-        ...recovered,
-        files: recovered.files.map((file) =>
-          Object.assign({}, file, {
-            patch: "@@ -1 +1 @@\n-old navigation\n+recovered navigation\n",
-          }),
-        ),
-      });
+      expect(await action.textContent()).toContain("−61");
+      expect(await review.textContent()).not.toContain("recovered navigation");
+
+      const recovered = { ...result(12480, 1030), truncated: true };
+      await gateway.resolveDeferred(
+        "sessions.diff",
+        {
+          ...recovered,
+          files: recovered.files.map((file) =>
+            Object.assign({}, file, {
+              patch: "@@ -1 +1 @@\n-old navigation\n+recovered navigation\n",
+            }),
+          ),
+        },
+        { match: patchParams, exactParams: true },
+      );
       await expect.poll(() => review.getAttribute("aria-busy")).toBe("false");
       await expect.poll(() => action.textContent()).toContain("+12,480");
       expect(await action.textContent()).toContain("−1,030");
@@ -272,11 +328,16 @@ suite.define(() => {
       ).toBe("Uncommitted");
       expect(await review.locator(".session-diff__filename").allTextContents()).toEqual(["app.ts"]);
       await review.locator(".session-diff__file-toggle").click();
+      await expect.poll(() => review.textContent()).toContain("recovered navigation");
       await expect
         .poll(() => review.locator(".chat-diff__row--add").textContent())
         .toContain("recovered navigation");
       expect(await reads()).toHaveLength(4);
+      expect(await gateway.getRequests("sessions.diff", summaryMatch)).toHaveLength(3);
       expect(await gateway.getRequests("sessions.diff", { summaryOnly: true })).toHaveLength(3);
+      expect(
+        await gateway.getRequests("sessions.diff", patchParams, { exactParams: true }),
+      ).toHaveLength(1);
       expect(await gateway.getRequests("sessions.diff", { scope: "all" })).toHaveLength(0);
       for (const method of [
         "sessions.files.list",

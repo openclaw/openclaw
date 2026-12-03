@@ -198,7 +198,7 @@ describe("grouped chat rendering", () => {
   });
 
   function renderAssistantDisclosureActionFixture(
-    options: Partial<RenderMessageGroupOptions> = {},
+    options: Partial<RenderMessageGroupOptions>,
     message: TestMessage = {},
     text = "Assistant preview\n...(truncated)...",
   ) {
@@ -219,7 +219,7 @@ describe("grouped chat rendering", () => {
         ...options,
       },
     );
-    return { container: harness.view, preview: text };
+    return { preview: text };
   }
 
   it("keeps loaded assistant thinking private while bounding reply context", async () => {
@@ -343,7 +343,9 @@ describe("grouped chat rendering", () => {
 
     expect(elementText(".chat-text")).toContain("This message is too large to display here.");
     expect(harness.view.textContent).not.toContain("[chat.history omitted");
-    expect(elementText(".chat-message-load-error")).toContain("Could not load the full message.");
+    expect(elementText(".chat-message-load-error")).toContain(
+      "Couldn’t load the full message. Try again.",
+    );
     expect(onToggleAssistantMessageExpanded).not.toHaveBeenCalled();
     requireElement(".chat-message-load-error__retry", HTMLButtonElement).click();
     expect(onToggleAssistantMessageExpanded).toHaveBeenCalledWith("oversized-assistant-error");

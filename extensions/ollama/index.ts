@@ -251,6 +251,7 @@ async function discoverAppGuidedOllamaModel(
       },
       showInfo,
       configuredCloudModel,
+      configuredMaxTokens: requestedConfiguredModel?.maxTokens,
     });
     if (model) {
       break;
@@ -815,12 +816,12 @@ export default definePluginEntry({
           methodId: "local",
         },
       },
-      onModelSelected: async ({ config, model, prompter }) => {
-        if (!model.startsWith("ollama/")) {
+      onModelSelected: async (ctx) => {
+        if (!ctx.model.startsWith("ollama/")) {
           return;
         }
         const { ensureOllamaModelPulled } = await loadOllamaSetup();
-        await ensureOllamaModelPulled({ config, model, prompter });
+        await ensureOllamaModelPulled(ctx);
       },
       ...providerHooks,
       augmentModelCatalog: async (ctx) =>
@@ -907,4 +908,3 @@ export default definePluginEntry({
     });
   },
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

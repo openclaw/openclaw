@@ -66,7 +66,7 @@ function mountPage(initial: TestContext) {
     dispose,
     lines,
     async refresh() {
-      query(".settings-section__actions button")!.click();
+      query(".page-header-actions button")!.click();
       await settle();
     },
   };
@@ -143,9 +143,7 @@ it("exports the retained buffer and warns only after old rows are evicted", asyn
   });
   const { page } = await setup(request);
   const expectExport = (expected: string[]) => {
-    page.container
-      .querySelectorAll<HTMLButtonElement>(".settings-section__actions button")[1]!
-      .click();
+    page.container.querySelectorAll<HTMLButtonElement>(".page-header-actions button")[1]!.click();
     expect(downloadTextFile).toHaveBeenLastCalledWith(
       expect.any(String),
       `${expected.join("\n")}\n`,
@@ -163,6 +161,12 @@ it("exports the retained buffer and warns only after old rows are evicted", asyn
   await poll();
   expectExport(retained);
   expect(page.text()).toContain(TRUNCATION_NOTICE);
+  // A later 500-line receipt crosses the physical end of the buffer.
+  lines.push(...Array.from({ length: 2000 }, (_, i) => `later ${i}`));
+  for (let i = 0; i < 4; i++) {
+    await poll();
+  }
+  expectExport(lines.slice(-2000));
 });
 
 it.each([false, true])("clears truncation on replacement (server reset: %s)", async (reset) => {
@@ -254,7 +258,7 @@ it.each(["same", "changed"])("resumes %s-boot logs and retries failures", async 
     pending.reject(new Error("replacement boot is not ready"));
     await settle();
     page.expectRows(["before"], true);
-    expect(page.text()).toContain("Showing stale data");
+    expect(page.text()).toContain("Showing last known data");
     expect(page.text()).toContain("replacement boot is not ready");
     await poll();
     expect(request.mock.calls[2]![1]).toMatchObject({ cursor: undefined });
@@ -335,9 +339,9 @@ it.each([false, true])("recovers a logs error with previously loaded rows: %s", 
   await waitForSolid(() => expect(page.disabled("Refresh")).toBe(false));
   if (loaded) {
     page.expectRows(["old"], true);
-    expect(page.query(".logs-refresh-status")?.textContent).toContain("Showing stale data");
+    expect(page.query(".logs-refresh-status")?.textContent).toContain("Showing last known data");
   } else {
-    expect(page.text()).not.toContain("No log entries.");
+    expect(page.text()).not.toContain("No log entries yet.");
     context.gateway.publish({ ...context.gateway.snapshot });
     expect(request).toHaveBeenCalledOnce();
     expect(page.query(".logs-refresh-status button")).toBeNull();
@@ -348,32 +352,45 @@ it.each([false, true])("recovers a logs error with previously loaded rows: %s", 
   expect(page.query(".logs-refresh-status")).toBeNull();
   expectRetainedControls();
   if (loaded) {
+    input.value = "recovered";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    flush();
     page.expectRows(["recovered"], true);
     await poll();
+    expect(page.disabled("Export filtered")).toBe(true);
     page.expectRows([], false);
-    expect(page.text()).toContain("You don't have permission to view logs.");
+    expect(page.text()).toContain("Couldn’t view logs. Ask an admin to grant read access.");
   }
 });
 
 it("keeps text and level filters active as quiet polls append rows", async () => {
   const line = (message: string, level: string) =>
     JSON.stringify({ message, _meta: { logLevelName: level } });
+  const query = "  CAFE\u0301 οσ  ";
   const request = responding(
-    tail(1, [line("alpha info", "INFO"), line("alpha error", "ERROR"), line("beta", "INFO")]),
-    tail(2, [line("alpha next", "ERROR"), line("beta next", "ERROR")]),
+    tail(1, [line("Café ΟΣ info", "INFO"), line("Café ος error", "ERROR"), line("beta", "INFO")]),
+    tail(2, [line("Café οσ next", "ERROR"), line("beta next", "ERROR")]),
   );
   const { page } = await setup(request);
   const filter = page.container.querySelector<HTMLInputElement>(".settings-input")!;
-  filter.value = "alpha";
+  filter.value = query;
   filter.dispatchEvent(new Event("input", { bubbles: true }));
   flush();
-  page.expectRows(["alpha info", "alpha error"]);
-  page.query(".log-chip.info input")!.click();
+  page.expectRows(["Café ΟΣ info", "Café ος error"]);
+  page.query('[aria-controls="logs-levels:content"]')!.click();
   flush();
-  page.expectRows(["alpha error"]);
+  await vi.waitFor(() => {
+    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find(
+      (candidate) => candidate.textContent?.trim() === "info",
+    );
+    expect(item).toBeTruthy();
+    item!.click();
+  });
+  flush();
+  page.expectRows(["Café ος error"]);
   await poll();
-  expect(filter.value).toBe("alpha");
-  page.expectRows(["alpha error", "alpha next"]);
+  expect(filter.value).toBe(query);
+  page.expectRows(["Café ος error", "Café οσ next"]);
 });
 
 it("forces a scroll when auto-follow is re-enabled away from the bottom", async () => {

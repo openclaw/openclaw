@@ -75,6 +75,7 @@ export interface PluginInstanceHandle extends PluginInvocationInstance, PluginIn
     signal?: AbortSignal;
   }): Promise<PluginInstanceDisposalResult>;
   resume(): void;
+  onResume(wake: () => void): () => void;
 }
 
 export type PluginInvocationBinding = {
@@ -83,9 +84,11 @@ export type PluginInvocationBinding = {
 };
 
 export type PluginInvocationContext = {
+  readonly retainedInstances?: readonly PluginInstanceHandle[];
   readonly holdsPendingReplacement?: boolean;
   readonly pendingReplacementInstances?: readonly PluginInstanceHandle[];
   lookup: (instance: PluginInstanceHandle) => PluginInvocationBinding | undefined;
+  retainInvocation?: (instance: PluginInstanceHandle) => void;
 };
 
 export type PluginInstanceOwner = {
@@ -110,7 +113,28 @@ export const pluginInvocationContext = resolveGlobalSingleton(
   () => new AsyncLocalStorage<PluginInvocationContext>(),
 );
 
+/** Host-owned work admits a fresh plugin call without inheriting a finished turn's lease. */
+export function runOutsidePluginInvocationScope<T>(run: () => T): T {
+  return pluginInvocationContext.exit(() => pluginInstanceInvocation.exit(run));
+}
+
 /** Compatibility query for callers holding a published plugin invocation context. */
+/** A refused host caller may await replacement, but never if the reload may be awaiting it. */
+export function createPluginInstanceCallRefusal(
+  pluginId: string,
+  accepting: boolean,
+  settled: Promise<void> | undefined,
+): PluginInstanceUnavailableError {
+  const replacement =
+    settled &&
+    !accepting &&
+    !pluginInstanceInvocation.getStore() &&
+    !currentPluginWorkHoldsPendingReplacement()
+      ? settled
+      : undefined;
+  return new PluginInstanceUnavailableError(pluginId, replacement);
+}
+
 export function currentPluginWorkHoldsPendingReplacement(): boolean {
   return (
     currentPluginWorkPendingReplacements().length > 0 ||

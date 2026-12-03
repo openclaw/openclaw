@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { pnpmLockfileDocuments } from "../../scripts/lib/pnpm-lockfile-documents.mjs";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { evaluateWorkflow } from "./ci-workflow.test-support.js";
 
 type WorkflowStep = {
   name?: string;
@@ -29,6 +30,7 @@ type Workflow = {
   jobs: Record<
     string,
     {
+      name?: string;
       if?: string;
       needs?: string | string[];
       outputs?: Record<string, string>;
@@ -153,6 +155,17 @@ describe("security review workflow trust boundaries", () => {
     }
   });
 
+  it("keeps the review job names consumed by prior-CI admission", () => {
+    const name = readWorkflow("security-review").jobs.review!.name;
+    const matrix = { pr: 7, head: "a".repeat(40) };
+    expect(evaluateWorkflow(name, { matrix })).toBe(`review (7, ${matrix.head})`);
+    expect(
+      evaluateWorkflow(name, {
+        matrix: { ...matrix, ciRunId: 50, ciRunNumber: 9, ciRunAttempt: 2 },
+      }),
+    ).toBe(`review (7, ${matrix.head}, 50, 2)`);
+  });
+
   it("executes trusted scripts and limits comment writes to the serialized review job", () => {
     const workflow = readWorkflow("security-review");
     expect(workflow.permissions).toEqual({
@@ -175,6 +188,7 @@ describe("security review workflow trust boundaries", () => {
       OPENCLAW_SECURITY_REVIEW_PR_NUMBER: "${{ matrix.pr }}",
       OPENCLAW_SECURITY_REVIEW_HEAD_SHA: "${{ matrix.head }}",
       OPENCLAW_SECURITY_REVIEW_CI_RUN_ID: "${{ matrix.ciRunId }}",
+      OPENCLAW_SECURITY_REVIEW_CI_RUN_NUMBER: "${{ matrix.ciRunNumber }}",
       OPENCLAW_SECURITY_REVIEW_CI_RUN_ATTEMPT: "${{ matrix.ciRunAttempt }}",
     });
     for (const name of ["resolve", "review"]) {
@@ -530,6 +544,31 @@ describe("security review workflow trust boundaries", () => {
     expect(result.stdout).toContain("next scheduled pass continues from the same window");
   });
 
+  it("separates organization membership reads from repository writes", () => {
+    const steps = readWorkflow("security-review").jobs.review!.steps;
+    const membershipSteps = steps.filter((step) =>
+      ["membership-token", "membership-token-fallback"].includes(step.id ?? ""),
+    );
+    expect(membershipSteps.map((step) => step.with?.["client-id"])).toEqual([
+      "Iv23liqHwxPRQvijJgQH",
+      "Iv23ligq9c5OOL43NyqQ",
+    ]);
+    for (const step of membershipSteps) {
+      expect(step.with).not.toHaveProperty("app-id");
+      expect(step.uses).toMatch(/^actions\/create-github-app-token@[a-f0-9]{40}$/u);
+      expect(Object.entries(step.with!).filter(([key]) => key.startsWith("permission-"))).toEqual([
+        ["permission-members", "read"],
+      ]);
+    }
+    expect(membershipSteps[1]?.if).toBe("steps.membership-token.outcome == 'failure'");
+    for (const step of steps.filter((candidate) => candidate.env?.OPENCLAW_SECURITY_REVIEW_MODE)) {
+      expect(step.env?.GH_APP_TOKEN).toBe(
+        "${{ steps.membership-token.outputs.token || steps.membership-token-fallback.outputs.token }}",
+      );
+      expect(step.env?.GITHUB_TOKEN).toBe("${{ github.token }}");
+    }
+  });
+
   it("limits autoscrub writes to PR events and always enforces after failures", () => {
     const steps = readWorkflow("security-review").jobs.review!.steps;
     const commands = steps.filter((step) => step.env?.OPENCLAW_SECURITY_REVIEW_MODE);
@@ -575,7 +614,7 @@ describe("security review workflow trust boundaries", () => {
       ).toBe(allowed);
     }
     const tokenSteps = steps.filter((step) =>
-      step.uses?.startsWith("actions/create-github-app-token@"),
+      ["app-token", "app-token-fallback"].includes(step.id ?? ""),
     );
     expect(tokenSteps.map((step) => step.with?.["app-id"])).toEqual(["2729701", "2971289"]);
     for (const step of tokenSteps) {
@@ -649,8 +688,8 @@ describe("security review workflow trust boundaries", () => {
       writeFileSync(
         join(bin, "npm"),
         `#!${process.execPath}
-const fs = require("node:fs");
-const path = require("node:path");
+import fs from "node:fs";
+import path from "node:path";
 fs.writeFileSync(${JSON.stringify(installLog)}, JSON.stringify({
   args: process.argv.slice(2),
   cwd: process.cwd(),
@@ -786,8 +825,10 @@ describe("security review ownership", () => {
       "scripts/github/security-review.mjs",
       "scripts/github/security-review-rollout.mjs",
       "scripts/github/guard-review.mjs",
+      "scripts/github/dependency-manifests.mjs",
       "scripts/github/guard-shared.mjs",
       "scripts/lib/bounded-response.mjs",
+      "scripts/lib/release-version.mjs",
     ].map((path) => ({ path, owners: ["@openclaw/openclaw-secops"] })),
     ...[
       "src/gateway/auth.ts",

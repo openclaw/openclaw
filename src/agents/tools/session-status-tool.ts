@@ -298,7 +298,7 @@ export function createSessionStatusTool(opts?: {
       const requestedKeyParam = readToolStringParam(params, "sessionKey");
       const isImplicitRunSessionStatus =
         requestedKeyParam === undefined && Boolean(opts?.runSessionKey?.trim());
-      // No-arg status should prefer the live run session when available (#82669).
+      // No-arg status should prefer the live run session when available.
       let requestedKeyInput =
         (isImplicitRunSessionStatus
           ? opts?.runSessionKey
@@ -316,7 +316,7 @@ export function createSessionStatusTool(opts?: {
         isImplicitRunSessionStatus ||
         Boolean(currentSessionAlias);
 
-      // Resolve semantic "current" to the live run session key for lookup purposes (#76708).
+      // Resolve semantic "current" to the live run session key for lookup purposes.
       // In sandboxed channel runs there may be no separate runSessionKey because the sandbox
       // key already is the live requester; avoid probing literal "current" through the gateway.
       if (requestedKeyInput === "current" && (opts?.runSessionKey || opts?.sandboxed === true)) {
@@ -592,21 +592,21 @@ export function createSessionStatusTool(opts?: {
               cfg,
               scopedResolved.entry,
               agentId,
-              `${configured.provider}/${configured.model}`,
+              configured && `${configured.provider}/${configured.model}`,
             );
           const hasExplicitModelOverride = Boolean(
             !activeModelIdentity &&
             (scopedResolved.entry.providerOverride?.trim() ||
               scopedResolved.entry.modelOverride?.trim()),
           );
-          const runtimeProviderForCard = runtimeModelIdentity.provider?.trim();
-          const runtimeModelForCard = runtimeModelIdentity.model.trim();
+          const runtimeProviderForCard = runtimeModelIdentity?.provider?.trim();
+          const runtimeModelForCard = runtimeModelIdentity?.model.trim() ?? "";
           const defaultProviderForCard = hasExplicitModelOverride
-            ? configured.provider
+            ? (configured?.provider ?? "")
             : (runtimeProviderForCard ?? "");
           const defaultModelForCard = hasExplicitModelOverride
-            ? configured.model
-            : runtimeModelForCard || configured.model;
+            ? (configured?.model ?? "")
+            : runtimeModelForCard || (configured?.model ?? "");
           const statusSessionEntry = activeModelIdentity
             ? withActiveStatusModelIdentity(scopedResolved.entry, activeModelIdentity)
             : !hasExplicitModelOverride && !runtimeProviderForCard && runtimeModelForCard
@@ -684,7 +684,7 @@ export function createSessionStatusTool(opts?: {
           const routeContextText = Object.keys(routeDetails).length
             ? `Route context:
 \`\`\`json
-${JSON.stringify(routeDetails, null, 2)}
+${JSON.stringify(routeDetails)}
 \`\`\``
             : undefined;
           const stateVersion = await getSessionStateVersion(scopedResolved.key, agentId);

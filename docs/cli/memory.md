@@ -34,6 +34,11 @@ exclusive ownership through manager and worker cleanup. The provider health
 returned by `memory.status` RPC is different from the CLI's aggregate index,
 source, embedding, and dreaming diagnostics and repair options.
 
+For Memory Core, `memory.status` reports coverage from the stored index. A clean,
+complete or empty index can be ready before that request initializes embeddings.
+Dirty, incomplete, unverified, or known degraded state still produces a warning.
+Use `doctor.memory.status` with `probe: true` to check the live embedding provider.
+
 When another plugin owns the memory slot and `memory-core` runs only as the
 dreaming consolidation sidecar:
 
@@ -48,7 +53,9 @@ dreaming consolidation sidecar:
   searching the sidecar index.
 - `index`, `reset`, `forget`, `promote`, and the REM commands keep working on
   Memory Core's sidecar index and print a notice saying so (on stderr with
-  `--json`).
+  `--json`). `forget --json` also adds `"provider"` (the slot owner) and
+  `"memoryCore":"consolidation-sidecar"` to its report: the selected plugin's
+  memories were not deleted.
 
 Related: [Memory](/concepts/memory) concept, [Dreaming](/concepts/dreaming),
 [Memory config reference](/reference/memory-config), [Memory Wiki](/plugins/memory-wiki),
@@ -195,6 +202,10 @@ full rebuilds publish only a complete index.
 Interactive `memory_search` keeps three attempts and at most eight seconds of
 total retry sleep within the agent tool's 30-second deadline. A cancelled caller
 interrupts its retry wait.
+
+A tool-owned deadline allows an immediate `memory_search` retry. Genuine provider
+failures still pause memory-corpus searches for up to 60 seconds; wiki-only searches
+remain independent of that cooldown.
 
 After an OpenClaw index-format upgrade, the first search rebuilds the index before
 returning results. Rebuilding can take longer, and the search result discloses
@@ -599,10 +610,21 @@ cleared.
 keeping each bounded batch in its own transaction. Human and JSON output report
 per-batch progress plus total batches, candidates, and staged entries. A
 successful apply followed immediately by preview therefore reports zero new
-candidates. It writes only the session corpus under `memory/.dreams/`, short-term
+candidates. A retry reuses corpus lines that were written before an interruption
+and finishes importing the remaining messages. It writes only the session corpus under `memory/.dreams/`, short-term
 staging state, and reversible diary entries in `DREAMS.md`. It never writes
 `MEMORY.md` or `USER.md`; durable promotion remains a separate `memory promote`
 or dreaming decision. `--rem` and `--apply` are mutually exclusive.
+
+Backfill groups eligible lines from a SQLite session and its retained archives
+by session, entry ID, and rendered content. Distinct turns can have the same
+text and timestamp. An edit to a staged turn can contribute its corrected text.
+
+Imports from 2026.11.12 recorded transcript positions and text hashes without
+entry IDs. If a turn matches an older import and its identity is uncertain,
+backfill leaves it in the transcript and reports that it was left out. New
+messages can still be imported. Use `--json` to see the source and first
+matching line.
 
 Both writing modes record diary origins before publishing text, so a later
 apply failure does not leave untraceable diary quotations. REM keeps only the

@@ -1,26 +1,37 @@
 import assert from "node:assert/strict";
 import { serialize } from "node:v8";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
+import { captureSqliteWorkerCommitReceipt } from "../../infra/sqlite-worker-operation-settlement.js";
+import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { readTranscriptEventRows } from "./session-accessor.sqlite-read.js";
 import {
   appendTranscriptEventInTransaction,
   appendTranscriptEventsInTransaction,
 } from "./session-accessor.sqlite-transcript-store.js";
-import type { SessionActorHotState } from "./session-actor-contract.js";
+import type {
+  SessionActorHotState,
+  SessionActorPendingFinalDelivery,
+} from "./session-actor-contract.js";
 import {
   createSessionActorCommittedOutcome,
   projectSessionActorCommittedOutcome,
   restoreSessionActorCommittedOutcome,
+  type SessionActorEntryReference,
 } from "./session-actor-receipt.js";
+import { createSessionActorReplica } from "./session-actor-replica.js";
 import { withActor, type Fixture, type Mutation } from "./session-actor-worker.test-support.js";
 import { addSessionMember } from "./session-sharing-store.native.js";
 import { buildSessionTranscriptTurnExpectedState } from "./session-transcript-turn-state.js";
 
 // mock-isolation: Count real receipt encodings separately from residency/transport work.
 vi.mock("node:v8", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:v8")>();
-  return { ...actual, serialize: vi.fn(actual.serialize) };
+  const actual = await importOriginal<
+    typeof import("node:v8") & { default: typeof import("node:v8") }
+  >();
+  const overrides = { serialize: vi.fn(actual.serialize) };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
 });
 
 // mock-isolation: The fixture owns its database lifetime without background maintenance.
@@ -178,18 +189,91 @@ it("detaches complete append deltas and omits unavailable, incomplete, or replac
       after,
       payloads: supplied,
       applied: { value: undefined, reducers: [] },
-    }).receipt.transcript.appendedEvents;
+    });
   const complete = create(hot(2));
+  const captured = captureSqliteWorkerCommitReceipt(complete);
+  assert(captured.kind === "inline");
   payload.event.message.content = "changed after receipt";
-  expect(complete).toEqual([
-    { rawSeq: 2, event: { id: "entry", message: { content: "committed" } }, serializedBytes: 51 },
-  ]);
-  expect(create(hot(1))).toEqual([]);
-  expect(create(hot(2), new Map())).toBeUndefined();
-  expect(create(hot(3))).toBeUndefined();
-  expect(create(hot(2, "replacement"))).toBeUndefined();
-  expect(create(hot(0))).toBeUndefined();
+  expect(captured.facts).toMatchObject({
+    receipt: {
+      transcript: {
+        appendedEvents: [
+          {
+            rawSeq: 2,
+            event: { id: "entry", message: { content: "committed" } },
+            serializedBytes: 51,
+          },
+        ],
+      },
+    },
+  });
+  expect(create(hot(1)).receipt.transcript.appendedEvents).toEqual([]);
+  expect(create(hot(2), new Map()).receipt.transcript.appendedEvents).toBeUndefined();
+  expect(create(hot(3)).receipt.transcript.appendedEvents).toBeUndefined();
+  expect(create(hot(2, "replacement")).receipt.transcript.appendedEvents).toBeUndefined();
+  expect(create(hot(0)).receipt.transcript.appendedEvents).toBeUndefined();
 });
+
+it("captures a prepared append without cloning its message and restores the exact host body", () =>
+  withActor(async (f) => {
+    runSqliteImmediateTransactionSync(f.database.db, () =>
+      appendTranscriptEventsInTransaction(f.database, f.scope, [
+        {
+          type: "session",
+          id: f.scope.sessionId,
+          version: 3,
+          timestamp: "2026-01-01T00:00:00Z",
+          cwd: "/synthetic",
+        },
+        {
+          type: "message",
+          id: "question",
+          parentId: null,
+          timestamp: "2026-01-01T00:00:00Z",
+          message: { role: "user", content: "Run the tool", timestamp: 1 },
+        },
+      ]),
+    );
+    f.read();
+    const text = "Synthetic prepared tool output ".repeat(2300);
+    const message = {
+      role: "toolResult",
+      toolCallId: "prepared-tool",
+      toolName: "synthetic",
+      content: [{ type: "text", text }],
+      isError: false,
+      timestamp: 1,
+    };
+    const command: Mutation = {
+      type: "session.actor.appendToolResult",
+      input: {
+        target: f.target,
+        commandId: "prepared-tool-result",
+        phaseId: "turn",
+        reusePreparedAppendMessage: true,
+        append: {
+          kind: "message",
+          input: { scope: f.scope, cwd: "/synthetic", messageJson: JSON.stringify(message) },
+        },
+      },
+    };
+    await f.prepare(command);
+    using clones = vi.spyOn(globalThis, "structuredClone");
+    const outcome = f.mutate(command, message);
+    assert(outcome.kind === "committed");
+    expect(
+      clones.mock.calls.filter(
+        ([value]) =>
+          isRecord(value) &&
+          value.type === "message" &&
+          isRecord(value.message) &&
+          value.message.toolCallId === message.toolCallId,
+      ),
+    ).toHaveLength(0);
+    const event = outcome.receipt.transcript.appendedEvents?.[0]?.event;
+    assert(isRecord(event));
+    expect(event.message).toBe(message);
+  }));
 
 it("keeps append receipts independent of retained transcript length", async () => {
   const receiptBytes: number[] = [];
@@ -374,39 +458,54 @@ it("commits an append when deep historical JSON cannot cross the reload transpor
   });
 });
 
-it.each([false, true])("restores only an exact preimage (delta=%s)", (changed) => {
-  const before = hot(1);
-  before.entry = { sessionId: "session", updatedAt: 1, label: "removed", inputTokens: 3 };
-  const entry = changed
-    ? { sessionId: "session", updatedAt: 2, inputTokens: 3, outputTokens: 4 }
-    : before.entry;
-  const outcome = createSessionActorCommittedOutcome({
-    phase: changed ? "patch" : "appendTranscriptEvent",
-    command: { commandId: "append", phaseId: "turn" },
-    before,
-    after: { ...hot(2), entry },
-    applied: { value: { projectionNeedsReconcile: false }, reducers: [] },
-  });
-  const wire = projectSessionActorCommittedOutcome(outcome, before);
-  expect(wire.receipt.postimage.entry).toBeUndefined();
-  for (const reference of [undefined, { ...before, writeToken: "another-revision" }]) {
-    expect(() => restoreSessionActorCommittedOutcome(wire, reference)).toThrow(
+it.each([false, true])(
+  "restores the complete receipt from its admitted preimage (delta=%s)",
+  (changed) => {
+    const before = hot(1);
+    before.entry = { sessionId: "session", updatedAt: 1, label: "removed", inputTokens: 3 };
+    const entry = changed
+      ? { sessionId: "session", updatedAt: 2, inputTokens: 3, outputTokens: 4 }
+      : before.entry;
+    const outcome = createSessionActorCommittedOutcome({
+      phase: changed ? "patch" : "appendTranscriptEvent",
+      command: { commandId: "append", phaseId: "turn" },
+      before,
+      after: { ...hot(2), target: before.target, entry },
+      applied: { value: { projectionNeedsReconcile: false }, reducers: [] },
+    });
+    const wire = structuredClone(projectSessionActorCommittedOutcome(outcome, before));
+    expect(() => restoreSessionActorCommittedOutcome(wire, undefined)).toThrow(
       "Session actor receipt entry reference is unavailable",
     );
-    expect(wire.receipt.postimage.entry).toBeUndefined();
-  }
-  expect(restoreSessionActorCommittedOutcome(wire, before).receipt.postimage.entry).toEqual(entry);
-  expect(before.entry).toMatchObject({ label: "removed", updatedAt: 1 });
-});
+    const restored = restoreSessionActorCommittedOutcome(wire, before);
+    expect(restored).toStrictEqual(outcome);
+    expect(restored.receipt.postimage.target).toBe(before.target);
+    expect(before.entry).toMatchObject({ label: "removed", updatedAt: 1 });
+  },
+);
 
 it.each(["append", "tool", "patch", "adopt"] as const)(
-  "bounds receipts against the exact preimage held by a %s command",
+  "bounds receipts against the resident or admitted preimage of a %s command",
   (phase) =>
     withActor(async (f) => {
-      const prompt = "synthetic instructions ".repeat(1600);
+      f.participant({ identity: { type: "agent", id: "peer" }, promptedAt: 1 });
+      const prompt = "synthetic instructions ".repeat(12000);
       f.writeEntry({ ...f.nativeEntry()!, skillsSnapshot: { prompt, skills: [] } });
-      for (const mode of ["matching", "stale", "changed"] as const) {
+      assert(f.target.database.kind === "file");
+      const handle = createSessionActorReplica({
+        target: { ...f.target, database: f.target.database },
+        lifetime: { assertCurrent() {}, assertReadable() {} },
+        currentGeneration: () => readOpenClawAgentDatabaseIdentity(f.database).incarnation,
+      });
+      using replica = { ...handle, [Symbol.dispose]: () => handle.close() };
+      for (const mode of ["matching", "stale", "changed", "entry-only"] as const) {
         const before = f.read();
+        let reference: SessionActorEntryReference | undefined = before;
+        if (mode === "entry-only") {
+          expect(replica.beginRead()(before)).toBe(true);
+          f.writeEntry({ ...before.entry!, label: "published entry without actor snapshot" });
+          reference = replica.beginCommand().preimage;
+        }
         const updatedAt = mode === "changed" ? 20 : before.entry!.updatedAt;
         const input = {
           target: f.target,
@@ -415,7 +514,7 @@ it.each(["append", "tool", "patch", "adopt"] as const)(
           lifecycle: {},
           commandId: `resident-${phase}-${mode}`,
           phaseId: "turn",
-          entryReference: mode === "stale" ? "stale-token" : before.writeToken,
+          entryReference: mode === "stale" ? "stale-token" : reference?.writeToken,
           reducers: [{ kind: "activity" as const, updatedAt }],
         };
         const selected: Mutation =
@@ -457,16 +556,24 @@ it.each(["append", "tool", "patch", "adopt"] as const)(
                     }),
                   },
                 };
+        while (f.receipt() !== undefined) {
+          /* Drain preceding commands. */
+        }
         await f.prepare(selected);
         const outcome = f.mutate(selected);
+        let native: unknown;
+        while ((native = f.receipt()) !== undefined) {
+          if (isRecord(native) && native.kind === "native-commit" && isRecord(native.committed)) {
+            expect(serialize(native.committed.facts).byteLength).toBeLessThan(16 * 1024);
+          }
+        }
         assert(outcome.kind === "committed");
         if (mode !== "stale") {
           expect(serialize(outcome).byteLength).toBeLessThan(16 * 1024);
-          const restored = restoreSessionActorCommittedOutcome(outcome, before);
-
+          const restored = restoreSessionActorCommittedOutcome(outcome, reference);
           expect(restored.receipt.postimage).toEqual(f.read());
           expect(restored.receipt.postimage.entry?.skillsSnapshot).toBe(
-            before.entry?.skillsSnapshot,
+            reference?.entry?.skillsSnapshot,
           );
         } else {
           expect(outcome.receipt.postimage).toEqual(f.read());
@@ -476,6 +583,132 @@ it.each(["append", "tool", "patch", "adopt"] as const)(
         expect(f.read().entry?.skillsSnapshot?.prompt).toBe(prompt);
         expect(f.nativeEntry()?.skillsSnapshot?.prompt).toBe(prompt);
         expect(f.nativeEntry()?.updatedAt).toBe(updatedAt);
+      }
+    }),
+);
+
+it.each(["acceptInput", "adoptRun", "appendToolResult", "completeTurn"] as const)(
+  "preserves immutable entry fields through a native %s turn receipt",
+  (phase) =>
+    withActor(async (f) => {
+      const delivery: SessionActorPendingFinalDelivery = {
+        kind: "replayable",
+        text: "original response",
+        createdAt: 1,
+        intentId: "original-intent",
+        deliveries: [{ id: "original-payload", state: "prepared" }],
+      };
+      f.writeEntry({
+        ...f.nativeEntry()!,
+        skillsSnapshot: { prompt: "retained instructions", skills: [] },
+        toolOverrides: { mcpToolsDeny: { synthetic: ["unchanged-tool"] } },
+        pendingFinalDelivery: delivery,
+      });
+      assert(f.target.database.kind === "file");
+      const handle = createSessionActorReplica({
+        target: { ...f.target, database: f.target.database },
+        lifetime: { assertCurrent() {}, assertReadable() {} },
+        currentGeneration: () => readOpenClawAgentDatabaseIdentity(f.database).incarnation,
+      });
+      using replica = { ...handle, [Symbol.dispose]: () => handle.close() };
+      expect(replica.beginRead()(f.read())).toBe(true);
+      for (const replaceDelivery of [false, true]) {
+        const pending = replica.beginCommand();
+        const reference = pending.preimage;
+        assert(reference?.entry);
+        assert(reference.entry.pendingFinalDelivery?.kind === "replayable");
+        expect(Object.isFrozen(reference.entry.skillsSnapshot)).toBe(true);
+        expect(Object.isFrozen(reference.entry.pendingFinalDelivery?.deliveries)).toBe(true);
+        const replacement = { ...delivery, text: "replacement response" };
+        const expectedState = buildSessionTranscriptTurnExpectedState(reference.entry);
+        const updatedAt = replaceDelivery ? 30 : 20;
+        using clock = vi.spyOn(Date, "now");
+        clock.mockReturnValue(updatedAt);
+        const input = {
+          target: f.target,
+          commandId: `${phase}-${updatedAt}`,
+          phaseId: "turn",
+          entryReference: reference.writeToken,
+          reducers: [{ kind: "activity" as const, updatedAt }],
+          turn: {
+            agentId: "main",
+            sessionKey: f.target.sessionKey,
+            options: {
+              expectedSessionId: f.scope.sessionId,
+              expectedSessionState: expectedState,
+              sessionLifecyclePatch: replaceDelivery
+                ? { pendingFinalDelivery: replacement }
+                : undefined,
+              sessionFile: "synthetic.jsonl",
+              messages: [
+                {
+                  eventId: `${phase}-${updatedAt}`,
+                  message: { role: "assistant", content: `response ${updatedAt}` },
+                },
+              ],
+            },
+          },
+        };
+        const command: Mutation =
+          phase === "acceptInput"
+            ? {
+                type: "session.actor.acceptInput",
+                input: { ...input, expectedState, lifecycle: {} },
+              }
+            : phase === "adoptRun"
+              ? {
+                  type: "session.actor.adoptRun",
+                  input: { ...input, sessionId: f.scope.sessionId, expectedState, lifecycle: {} },
+                }
+              : { type: `session.actor.${phase}`, input };
+        await f.prepare(command);
+        const outcome = f.mutate(command);
+        assert(outcome.kind === "committed");
+        const metadata = (outcome.receipt.entryMetadata ?? []).flatMap((receipt) => {
+          const fact = receipt.facts.get(f.target.sessionKey);
+          return fact?.kind === "postimage"
+            ? [{ value: fact.value, serialized: JSON.stringify(fact.value.entry) }]
+            : [];
+        });
+        expect(metadata.length).toBeGreaterThan(0);
+        const restored = restoreSessionActorCommittedOutcome(outcome, reference);
+        const entry = restored.receipt.postimage.entry;
+        assert(entry);
+        assert(entry.pendingFinalDelivery?.kind === "replayable");
+        expect(entry.updatedAt).toBe(updatedAt);
+        expect.soft(entry.skillsSnapshot).toBe(reference.entry.skillsSnapshot);
+        for (const { value, serialized } of metadata) {
+          expect(JSON.stringify(value.entry)).toBe(serialized);
+          expect(value.entry).not.toHaveProperty("skillsSnapshot");
+          expect(value.fullEntry).toBe(entry);
+          expect.soft(value.entry.toolOverrides).toBe(entry.toolOverrides);
+          expect.soft(value.entry.pendingFinalDelivery).toBe(entry.pendingFinalDelivery);
+        }
+        if (replaceDelivery) {
+          expect(entry.pendingFinalDelivery).toEqual(replacement);
+          expect(reference.entry.pendingFinalDelivery?.text).toBe(delivery.text);
+        } else {
+          expect.soft(entry.pendingFinalDelivery).toBe(reference.entry.pendingFinalDelivery);
+        }
+        const value = restored.value;
+        const turn =
+          value && "kind" in value && value.kind === "session-turn"
+            ? value
+            : value && "turn" in value
+              ? value.turn
+              : undefined;
+        assert(turn?.result.sessionEntry?.skillsSnapshot);
+        assert(turn.result.sessionEntry.pendingFinalDelivery?.kind === "replayable");
+        expect(turn.result.appendedMessages).toMatchObject([{ appended: true }]);
+        expect(turn.result.sessionEntry).toEqual(entry);
+        expect(pending.settle(restored)).toBe(true);
+        turn.result.sessionEntry.skillsSnapshot.prompt = "caller edit";
+        turn.result.sessionEntry.pendingFinalDelivery!.text = "caller delivery edit";
+        expect(entry.skillsSnapshot?.prompt).toBe("retained instructions");
+        expect(entry.pendingFinalDelivery?.text).toBe(
+          replaceDelivery ? replacement.text : delivery.text,
+        );
+        expect(f.nativeEntry()).toEqual(entry);
       }
     }),
 );

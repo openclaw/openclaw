@@ -134,7 +134,7 @@ A separate WhatsApp number is recommended (setup and metadata are optimized for 
 - The gateway owns the WhatsApp socket and reconnect loop.
 - During reconnect or shutdown, pending last-route writes have up to 15 seconds to finish before connection teardown continues with a warning. The deadline does not cancel the writes.
 - A watchdog tracks two signals independently: raw WhatsApp Web transport activity and application-message activity. A quiet-but-connected session is not restarted just because no message arrived recently; it forces reconnect only when transport frames stop arriving for a fixed internal window (not user-configurable) or application messages stay silent past 4x the normal message timeout. Right after a reconnect for a recently active session, that first window uses the shorter normal message timeout instead of the 4x window. Established linked sessions can auto-reply to offline messages after startup or reconnect when they are at most 20 minutes old. The age cap also applies to later offline deliveries; completed message IDs are deduplicated across restarts, and normal DM/group access and mention rules still apply. Newly linked sessions keep the short stale-history guard until their next connection after the initial sync.
-- Outbound sends require an active WhatsApp listener for the target account; sends fail fast otherwise.
+- Outbound sends require an active WhatsApp listener for the target account. While the account's connection is reconnecting, a send waits up to 10 seconds for the replacement listener and goes out once it is ready; if the wait expires, the send fails with the same retryable not-dispatched error and a message that says the connection is reconnecting. An account that was never started fails immediately.
 - Group sends attach native mention metadata for `@+<digits>` and `@<digits>` tokens (in text and media captions) when the token matches current participant metadata, including LID-backed groups.
 - Status and broadcast chats (`@status`, `@broadcast`) are ignored.
 - Direct chats use DM session rules (`session.dmScope`; default `main` collapses DMs into the agent main session). With the default `session.groupScope: "per-group"`, group sessions are isolated per JID (`agent:<agentId>:whatsapp:group:<jid>`).
@@ -464,12 +464,14 @@ A liveness check sent to your own number can therefore become agent input with `
 
 `channels.whatsapp.replyToMode` controls native reply quoting (outbound replies visibly quote the inbound message):
 
-| Value             | Behavior                                                       |
-| ----------------- | -------------------------------------------------------------- |
-| `"off"` (default) | Never quote; send as a plain message                           |
-| `"first"`         | Quote only the first outbound reply chunk                      |
-| `"all"`           | Quote every outbound reply chunk                               |
-| `"batched"`       | Quote queued batched replies; leave immediate replies unquoted |
+| Value       | Behavior                                                       |
+| ----------- | -------------------------------------------------------------- |
+| `"off"`     | Never quote, even when the sender used Reply                   |
+| `"first"`   | Quote only the first outbound reply chunk                      |
+| `"all"`     | Quote every outbound reply chunk                               |
+| `"batched"` | Quote queued batched replies; leave immediate replies unquoted |
+
+When the setting is omitted, ordinary replies are plain. If the sender uses WhatsApp’s Reply action on an earlier message, a final text answer can quote the sender’s new message, not the older one. Set `"off"` explicitly to disable that quote too.
 
 If the original message text and media details are no longer cached, OpenClaw sends the reply as a plain message. The reply body is preserved, but its visual link to the original message is lost.
 
@@ -622,6 +624,21 @@ openclaw channels status
 
   </Accordion>
 
+  <Accordion title="Connection remains locked after a crash">
+    An interrupted lock acquisition can leave an empty or malformed `<authDir>.lock` next to the account's auth directory. WhatsApp reports `whatsapp_connection_owner_busy`; `openclaw doctor` identifies locks without a valid owner PID and prints recovery guidance.
+
+    Doctor leaves ambiguous locks in place, including with `--fix`: an empty file can still belong to a suspended live process. Its age and the absence of an open file handle do not prove that it is abandoned.
+
+    For offline recovery:
+
+    1. Stop every process using that auth directory, including Gateways, login commands, standalone lookups, and processes on other hosts sharing the directory. Disable automatic restarts while repairing it, and verify that no owner remains running or suspended.
+    2. Move only the exact `.lock` sidecar reported by Doctor to a backup location outside the auth directory. Keep the account directory and its credentials unchanged. If you cannot establish that all owners have stopped, leave the lock in place.
+    3. Start one Gateway and run `openclaw channels status --probe` to check reconnection. Re-linking is not required solely to clear an orphaned ownership lock.
+
+    This is an explicit offline repair; OpenClaw does not reclaim empty locks automatically or by age.
+
+  </Accordion>
+
   <Accordion title="QR login times out behind a proxy">
     Symptom: `openclaw channels login --channel whatsapp` fails before showing a usable QR with `status=408 Request Time-out` or a TLS socket disconnect.
 
@@ -630,7 +647,7 @@ openclaw channels status
   </Accordion>
 
   <Accordion title="No active listener when sending">
-    Outbound sends fail fast when no active gateway listener exists for the target account. Confirm the gateway is running and the account is linked.
+    Outbound sends fail immediately when no gateway listener is registered for the target account; confirm the gateway is running and the account is linked. During a reconnect, sends wait up to 10 seconds for the replacement listener, and a send that still fails after that wait reports a reconnecting connection, not a missing link: retry it.
   </Accordion>
 
   <Accordion title="Reply appears in transcript but not in WhatsApp">

@@ -45,6 +45,7 @@ import {
 } from "./managed-server.js";
 import { resolveLlamaCppMediaModels } from "./media-config.js";
 import { recommendLlamaCppModel, resolveLlamaCppModelCandidates } from "./model-catalog.js";
+import { MissingLlamaServerLibraryError } from "./runtime-error.js";
 
 const BYTES_PER_GB = 1_000_000_000;
 const BYTES_PER_MB = 1_000_000;
@@ -102,7 +103,7 @@ async function configuredCandidates(
     allowManifestNormalization: false,
     allowPluginNormalization: false,
   });
-  const primaryId = primary.provider === LLAMA_CPP_PROVIDER_ID ? primary.model : undefined;
+  const primaryId = primary?.provider === LLAMA_CPP_PROVIDER_ID ? primary.model : undefined;
   return candidates.toSorted(
     (a, b) => Number(b.model.id === primaryId) - Number(a.model.id === primaryId),
   );
@@ -511,7 +512,9 @@ export async function runLlamaCppSetup(ctx: LlamaCppSetupContext): Promise<Provi
     throw new Error(
       error instanceof UnsupportedLlamaServerHostError
         ? `Managed llama.cpp setup is unavailable on this host. ${detail}`
-        : `Managed llama.cpp setup failed. Run openclaw doctor, fix the reported runtime or model issue, then retry. ${detail}`,
+        : error instanceof MissingLlamaServerLibraryError
+          ? `Managed llama.cpp setup failed. ${detail}`
+          : `Managed llama.cpp setup failed. Run openclaw doctor, fix the reported runtime or model issue, then retry. ${detail}`,
       { cause: error },
     );
   }

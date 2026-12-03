@@ -5,7 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { encodePngRgba } from "rastermill";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { build } from "tsdown";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
@@ -71,7 +71,7 @@ describe("worker deploy build plugin", () => {
         path.resolve("node_modules/@openclaw/fs-safe/dist/native.js"),
       );
       expect(() =>
-        createWorkerDeployBuildPlugin().transform.call({ error: fail }, code, nativePath),
+        createWorkerDeployBuildPlugin().transform.handler.call({ error: fail }, code, nativePath),
       ).toThrow("fs-safe native manifest lookup changed");
     },
   );
@@ -163,6 +163,9 @@ describe("worker deploy build plugin", () => {
             transform(code, id) {
               if (id === entrySource) {
                 return `${code}
+export { getLogger, setLoggerOverride } from "../logging/logger.js";
+export { fileLogTransport } from "../logging/logger-file-transport.js";
+export { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 export { highlight, supportsLanguage } from "../agents/utils/syntax-highlight.js";
 export { createOwnedStdioProcess, closeOwnedStdioProcess } from "../process/owned-stdio.js";
 export { explainShellCommand } from "../infra/command-explainer/extract.js";
@@ -175,6 +178,7 @@ export { readStableSqliteFileGeneration } from "../infra/sqlite-file-generation.
 export { readOpenClawDatabaseQuarantineFailure } from "../state/openclaw-quarantine-store.js";
 export { seedOpenClawDatabaseQuarantine } from "../state/openclaw-quarantine-store.test-support.js";
 export { readSecretStoreExecEnvironment } from "../secrets/store/secret-store.js";
+export { createSessionTranscriptHistoryPool } from "../config/sessions/session-transcript-read-pools.js";
 export { rejectUnsafeExecControlShellCommand } from "../infra/exec-control-command-guard.js";
 export { WebSocket } from "../../packages/gateway-client/src/websocket.js";
 export { createComputerTool } from "../agents/tools/computer-tool.js";
@@ -228,12 +232,51 @@ export { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";`;
       }
     });
 
-    it("denies workspace exec without a Gateway transcript worker in the archive", async () => {
+    it("persists logs through the file worker in a relocated archive", async () => {
+      const root = tempDirs.make("openclaw-worker-file-log-");
+      const relocated = path.join(root, "bundle");
+      fs.mkdirSync(relocated);
+      await tar.extract({ file: preparedArchive, cwd: relocated });
+      const result = await runNodeScript(
+        [
+          "--input-type=module",
+          "--eval",
+          `
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+const entry = process.argv[1];
+process.argv = [process.execPath, entry, "--internal-worker-prewarm"];
+const { getLogger, setLoggerOverride, fileLogTransport, drainGlobalSingletonLifecycleState } = await import(pathToFileURL(entry).href);
+const file = path.join(process.cwd(), "portable.log");
+try {
+  setLoggerOverride({ level: "info", file });
+  getLogger().info("relocated file log persisted");
+  await fileLogTransport.flush();
+  assert.match(fs.readFileSync(file, "utf8"), /relocated file log persisted/);
+} finally {
+  await drainGlobalSingletonLifecycleState();
+}
+console.log("relocated file log persisted");
+`,
+          path.join(relocated, "worker.mjs"),
+        ],
+        workerEnv(root),
+        30_000,
+        { cwd: root },
+      );
+      expect(result.error, result.stderr).toBeUndefined();
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim()).toBe("relocated file log persisted");
+    });
+
+    it("denies workspace exec without the Gateway approval transport", async () => {
       const root = tempDirs.make("openclaw-worker-exec-permission-");
       const relocated = path.join(root, "bundle");
       fs.mkdirSync(relocated);
       await tar.extract({ file: preparedArchive, cwd: relocated });
-      expect(fs.existsSync(path.join(relocated, "session-transcript.worker.mjs"))).toBe(false);
+      expect(fs.existsSync(path.join(relocated, "session-transcript.worker.mjs"))).toBe(true);
       const result = await runNodeScript(
         [
           "--input-type=module",
@@ -261,7 +304,7 @@ try {
   // Without the Gateway approval transport, workers fail closed before review or execution.
   assert.match(JSON.stringify(result), /approval_required.*Worker exec approval is unavailable/is);
   assert.equal(result.details?.approvalReviewOutcome, "denied");
-  console.log("relocated worker exec permission denied without Gateway storage");
+  console.log("relocated worker exec permission denied without Gateway approval transport");
 } finally {
   await closeOpenClawStateDatabaseAsync();
 }
@@ -278,7 +321,7 @@ try {
       expect(result.error, result.stderr).toBeUndefined();
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout.trim()).toBe(
-        "relocated worker exec permission denied without Gateway storage",
+        "relocated worker exec permission denied without Gateway approval transport",
       );
     });
 
@@ -307,6 +350,7 @@ try {
                 "--eval",
                 `
 import assert from "node:assert/strict";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
 const entry = process.argv[1];
 process.argv = [process.execPath, entry, "--internal-worker-prewarm"];
@@ -316,6 +360,7 @@ const {
   updateExecApprovals,
   readExecApprovalsSnapshot,
   readSecretStoreExecEnvironment,
+  createSessionTranscriptHistoryPool,
   closeOpenClawStateDatabaseAsync,
   resolveOpenClawStateSqlitePath,
   readStableSqliteFileGeneration,
@@ -330,6 +375,19 @@ try {
   assert.deepEqual(loadOrCreateDeviceIdentity(), identity);
   await updateExecApprovals({ update: { kind: "replace", file: { version: 1, defaults: { security: "full", ask: "off" }, agents: { main: { allowlist: [match] } } } } });
   assert.deepEqual(await readSecretStoreExecEnvironment({ includeSecretSentinels: false }), {});
+  const transcriptPool = createSessionTranscriptHistoryPool(1);
+  const storePath = path.join(process.env.OPENCLAW_STATE_DIR, "transcript.sqlite");
+  try {
+    const reply = await transcriptPool.run(
+      { kind: "sqlite-target", storePath, env: process.env, registeredDatabases: [] },
+      { timeoutMs: 10_000 },
+      { storePaths: [storePath], admissionPaths: [storePath] },
+    );
+    assert.equal(reply.ok, true);
+    assert.equal(reply.value.target.path, storePath);
+  } finally {
+    await closeOpenClawStateDatabaseAsync();
+  }
   const assertCurrent = await commitExecAuthorizationLocked({
     agentId: "main", matches: [match], command, resolvedPath: process.execPath,
     authorization: { source: "current-policy", security: "full", ask: "off", allowlistSatisfied: true },
@@ -890,7 +948,7 @@ console.log("relocated worker WebSocket and transcription passed");
   it("replaces optional host-native modules with a failing virtual module", () => {
     const plugin = createWorkerDeployBuildPlugin();
 
-    expect(plugin.load(WORKER_DEPLOY_OPTIONAL_NATIVE_MODULE_ID)).toContain(
+    expect(plugin.load.handler(WORKER_DEPLOY_OPTIONAL_NATIVE_MODULE_ID)).toContain(
       "optional host-native dependency unavailable",
     );
   });
@@ -900,7 +958,7 @@ console.log("relocated worker WebSocket and transcription passed");
     const source = fs.readFileSync(bridgePath, "utf8");
     const plugin = createWorkerDeployBuildPlugin();
 
-    const transformed = plugin.transform.call({ error: fail }, source, bridgePath);
+    const transformed = plugin.transform.handler.call({ error: fail }, source, bridgePath);
     if (transformed === null) {
       throw new Error("Browser runtime source was not transformed");
     }
@@ -951,7 +1009,7 @@ export async function createAttachedBrowserToolRuntime(params) {
 
   it("embeds the Playwright package identity and browser registry", () => {
     const modulePath = path.resolve("node_modules/playwright-core/lib/coreBundle.js");
-    const transformed = createWorkerDeployBuildPlugin().transform.call(
+    const transformed = createWorkerDeployBuildPlugin().transform.handler.call(
       { error: fail },
       fs.readFileSync(modulePath, "utf8"),
       modulePath,
@@ -999,6 +1057,6 @@ export async function createAttachedBrowserToolRuntime(params) {
     const resolvedId = path.resolve(modulePath);
     const source = mutate(fs.readFileSync(resolvedId, "utf8"));
     const plugin = createWorkerDeployBuildPlugin();
-    expect(() => plugin.transform.call({ error: fail }, source, resolvedId)).toThrow(error);
+    expect(() => plugin.transform.handler.call({ error: fail }, source, resolvedId)).toThrow(error);
   });
 });

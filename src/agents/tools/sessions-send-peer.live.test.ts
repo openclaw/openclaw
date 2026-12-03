@@ -10,7 +10,6 @@ import {
   gateTask,
   history,
   runWithLiveSubagentGateway,
-  until,
 } from "../subagents/announce/subagent-challenges.live.test-support.js";
 
 const enabled = isLiveTestEnabled() && isTruthyEnvValue(process.env.OPENCLAW_LIVE_SUBAGENT_STRESS);
@@ -24,10 +23,11 @@ function isForwardedPeerMessage(message: Record<string, unknown>): boolean {
 describeLive("OpenAI independent peer coordination", () => {
   it(
     "delivers a delayed peer reply to the requester exactly once without automatic peer turns",
-    async () => {
+    async (context) => {
       await runWithLiveSubagentGateway(
+        context,
         { additionalTools: ["sessions_send"], peerSessions: true },
-        async ({ gateway, gates, start, record }) => {
+        async ({ until, gateway, gates, start, record }) => {
           const id = randomUUID().replaceAll("-", "");
           const parentKey = `agent:main:dashboard:live-peer-requester-${id}`;
           const peerKey = `agent:main:dashboard:live-peer-target-${id}`;

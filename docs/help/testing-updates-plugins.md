@@ -128,6 +128,26 @@ Collect the proof before stopping the remote lease. This scenario proves Linux
 behavior; it does not establish Windows or macOS activation coverage. See
 [Node auto-updates](/cli/node#automatic-updates) for the operator contract.
 
+## Saved system-event account upgrade proof
+
+On a disposable Linux test host, install the old release into a fresh npm prefix.
+The test **updates that prefix in place**. Supply the absolute path to the candidate
+tarball built from this checkout and reserve loopback ports 19780, 19880, and 19980:
+
+```bash
+work=$(mktemp -d)
+version=2026.10.34
+npm install --global --prefix "$work/prefix" "openclaw@$version"
+pnpm test:e2e:system-event-account "$work/prefix" "$work/proof" \
+  "$candidate" "$(git rev-parse HEAD)" "$version" literal 19780
+```
+
+The released CLI saves and runs a reminder. After the update, the test checks the
+installed commit, saved settings, run history, and which account reached the loopback
+model. Use a fresh prefix and proof directory for each run. The other account cases
+are `stored`, `env-ref`, and `no-model`. Like the node auto-update proof, this is an
+explicit E2E command, not part of the default test suite.
+
 ## Docker lanes
 
 The Docker lanes are the product-level proof. They install or update a real
@@ -411,8 +431,8 @@ updater-owned restart. Both modes require a clean `doctor --lint --json` report.
 
 Schema snapshots record both published `userVersion` and applied `contentVersion`
 in `schema-before.json` and `schema-after.json`. The lane compares applied content
-with the candidate package's schema constants. Since #141109, shared-state
-publication can lag completed migrations by the legacy updater's five-minute
+with the candidate package's schema constants. Shared-state publication
+can lag completed migrations by the legacy updater's five-minute
 terminal grace period; requiring the published number immediately would reject a
 healthy upgrade. Agent schemas still use their published version. The observer
 opens databases read-only and never triggers migrations or publication. See
@@ -690,7 +710,11 @@ Start with the artifact identity:
   config recipe coverage.
 
 The `legacy-operator-state` survivor installs a matching published companion
-through a moving tag (`latest`, `beta`, or `alpha`). If npm confirms that the
+through a moving tag (`latest`, `beta`, or `alpha`). A controlled ClawHub URL
+first serves the independently fetched published companion archive, then serves
+the sealed candidate plugin manifest and archives at that same URL. The recorded
+ClawHub source survives the upgrade; version, archive digests, integrity, and
+capability consent remain checked against the selected artifact. If npm confirms that the
 exact companion version was never published, the row records that companion as
 unavailable in `baselineCompanion` and continues the remaining operator-state
 and external-plugin migration checks. Registry errors still fail fixture setup.

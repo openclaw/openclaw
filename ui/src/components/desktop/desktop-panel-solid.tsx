@@ -7,7 +7,7 @@ import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-brid
 import { createDesktopFullscreen, type DesktopFullscreen } from "../desktop-fullscreen.ts";
 import { DockResizer } from "../dock-layout-solid.tsx";
 import { nativeDockPanelCss as dockStyles } from "../dock-panel-styles.ts";
-import { Icon } from "../solid/icon.tsx";
+import { IconButton } from "../solid/icon-button.tsx";
 import { StrokeIcon } from "../solid/stroke-icon.tsx";
 import "../tooltip.ts";
 import { createDesktopAppLauncher } from "./desktop-app-launcher.ts";
@@ -77,7 +77,11 @@ export const DesktopPanel = defineSolidBridge<DesktopPanelInputs, Methods>(
         <style>{`${dockStyles}\n${sessionPanelRailStyles}\n${desktopStyles}`}</style>
         {inputs.available &&
           (inputs.documentMode || inputs.embedded || state.read().dockLayout.open) && (
-            <DesktopPresentation view={state.read().view} presentation={inputs.presentation} />
+            <DesktopPresentation
+              view={state.read().view}
+              presentation={inputs.presentation}
+              client={inputs.client}
+            />
           )}
       </>
     );
@@ -133,20 +137,15 @@ function FullscreenButton(props: { controller: DesktopFullscreen }) {
           : "desktop.fullscreenUnavailable",
     );
   return (
-    <openclaw-tooltip prop:content={label()}>
-      <button
-        class="bp-icon desktop-fullscreen-button"
-        type="button"
-        aria-label={label()}
-        aria-pressed={props.controller.active() ? "true" : "false"}
-        aria-disabled={props.controller.supported() ? "false" : "true"}
-        onClick={(event) => void props.controller.toggle(event.currentTarget)}
-      >
-        <span class="desktop-fullscreen-icon" aria-hidden="true">
-          <Icon name={props.controller.active() ? "minimize" : "maximize"} />
-        </span>
-      </button>
-    </openclaw-tooltip>
+    <IconButton
+      size={28}
+      class="rail-header__action bp-icon desktop-fullscreen-button"
+      label={label()}
+      icon={props.controller.active() ? "minimize" : "maximize"}
+      pressed={props.controller.active()}
+      aria-disabled={props.controller.supported() ? "false" : "true"}
+      onClick={(event) => void props.controller.toggle(event.currentTarget)}
+    />
   );
 }
 
@@ -218,6 +217,7 @@ function DesktopActionNotice(props: {
 function DesktopPresentation(props: {
   view: DesktopPanelOwner["view"];
   presentation?: DesktopPanelPresentationContext | null;
+  client: DesktopPanelInputs["client"];
 }) {
   const platform = createMemo(() =>
     props.view.documentMode ? undefined : props.presentation?.platform,
@@ -228,7 +228,10 @@ function DesktopPresentation(props: {
       return props.view.content.state === "picker" &&
         props.view.content.loading &&
         props.view.content.automaticSource &&
-        props.view.content.hasTarget
+        props.view.content.hasTarget &&
+        (!props.view.content.picker.automatic ||
+          props.view.content.picker.knownTarget ||
+          Boolean(props.view.startup))
         ? "connecting"
         : props.view.content.state;
     },
@@ -278,6 +281,7 @@ function DesktopPresentation(props: {
       return (
         <DesktopPicker
           {...props.view.content.picker}
+          client={props.client}
           loading={props.view.content.loading}
           presentation={platform()}
           openWindowHref={desktop() ? props.presentation?.openWindowHref : undefined}

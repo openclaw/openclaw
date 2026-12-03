@@ -1,8 +1,6 @@
-import { expectDefined } from "@openclaw/normalization-core";
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
-import { onTestFinished, vi } from "vitest";
-import { registerMcpAppUnmountTarget } from "../../../components/mcp-app-unmount.ts";
+import { onTestFinished } from "vitest";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
@@ -15,10 +13,13 @@ import type { ChatTranscript } from "../components/chat-transcript-controller.ts
 import type { TranscriptRow } from "../components/chat-transcript-layout.ts";
 import { TranscriptSearch } from "../components/chat-transcript-search.tsx";
 import type { ChatTranscriptSession } from "../components/chat-transcript-session.ts";
+import { ChatSessionVirtualizerHost } from "../components/chat-transcript-virtualizer-host.ts";
 import {
   flushDeferredRowPrune,
   type TestContentRow,
 } from "../components/chat-transcript.test-support.ts";
+import { yieldChatTask } from "../yield-chat-task.ts";
+import { settleChatMount } from "./chat-mount-frames.ts";
 
 class NativeFixture {
   constructor(
@@ -37,7 +38,14 @@ function Content(props: { value: NativeContent }) {
   return (
     <>
       <Show when={fixture()?.search && fixture()}>
-        {(value) => <TranscriptSearch search={getTranscriptState(value().paneId).search} />}
+        {(value) => (
+          <TranscriptSearch
+            search={getTranscriptState(value().paneId).search}
+            chat={{
+              transcript: value().thread?.transcript ?? createTestTranscript(value().paneId),
+            }}
+          />
+        )}
       </Show>
       <Show when={fixture()?.thread}>
         {(value) => <ChatThread props={value().props} transcript={value().transcript} />}
@@ -72,7 +80,8 @@ export function render(value: NativeContent, container: HTMLElement): void {
   if (existing) {
     existing.update({ value });
   } else {
-    mounts.set(container, mountSolid(Content, { value }, container));
+    const mount = () => mountSolid(Content, { value }, container);
+    mounts.set(container, transcript ? settleChatMount(mount) : mount());
   }
   transcript?.update();
 }
@@ -189,8 +198,7 @@ export async function mountTestTranscript(
   });
   transcript.start();
   renderRows(initialRows);
-  await flushDeferredRowPrune();
-  return {
+  const mounted = {
     container,
     renderRows,
     transcript,
@@ -198,20 +206,18 @@ export async function mountTestTranscript(
       return currentSession;
     },
   };
-}
-
-export function stubMcpAppLifecycle(
-  container: ParentNode,
-  teardown: () => Promise<void> = () => Promise.resolve(),
-) {
-  const app = expectDefined(
-    container.querySelector<HTMLElement>("mcp-app-view"),
-    "mounted MCP app",
-  );
-  const lifecycle = { restartAfterTeardown: vi.fn(), teardown: vi.fn(teardown) };
-  const target = Object.assign(app, lifecycle);
-  onTestFinished(registerMcpAppUnmountTarget(target));
-  return { app: target, ...lifecycle };
+  // Fake-timer callers advance this zero-delay task right after starting the mount.
+  const pruned = flushDeferredRowPrune();
+  const { session } = mounted;
+  // Without rows, placement starts with the first rendered row instead.
+  if (initialRows.length && session instanceof ChatSessionVirtualizerHost) {
+    // A cold tail fills the viewport one posted task at a time; timers do not order with them.
+    while (session.initialRange.pending) {
+      await yieldChatTask();
+    }
+  }
+  await pruned;
+  return mounted;
 }
 
 export function numberedContentRows(
@@ -223,10 +229,6 @@ export function numberedContentRows(
     key: `row:${index}`,
     content: content(index),
   }));
-}
-
-export function mcpRangeRows(appContent: JSX.Element): TestContentRow[] {
-  return numberedContentRows(24, (index) => (index === 23 ? appContent : <div>row {index}</div>));
 }
 
 export const contact = (identifier: number, target: EventTarget): Touch => ({

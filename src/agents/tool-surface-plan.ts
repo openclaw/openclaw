@@ -8,21 +8,28 @@ import {
   resolveCodeModeConfig,
 } from "./code-mode.js";
 import { isLocalModelLeanEnabled } from "./local-model-lean.js";
+import { toolSearchDefaultsSchema } from "./model-profile.js";
+import { BASE_TOOL_SEARCH_PROFILE, resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
+import type { AgentRuntimePlan } from "./runtime-plan/types.js";
 import { normalizeToolPolicyName, readToolAllowlistIntersection } from "./tool-policy-shared.js";
-import type { ToolSearchConfig } from "./tool-search-types.js";
 import {
-  applyToolSchemaDirectoryCatalog,
-  applyToolSearchCatalog,
+  copyToolSearchConfig,
   resolveToolSearchConfig,
-} from "./tool-search.js";
+  type ToolSearchLimitAdjustment,
+} from "./tool-search-config.js";
+import type { ToolSearchConfig } from "./tool-search-protocol.js";
+import { applyToolSchemaDirectoryCatalog, applyToolSearchCatalog } from "./tool-search.js";
+
+const profileToolSearchDefaultsSchema = toolSearchDefaultsSchema.partial();
 
 export type AgentToolSurfacePlanParams = {
+  runtimePlan?: Pick<AgentRuntimePlan, "modelProfile">;
   config?: OpenClawConfig;
   agentId?: string;
   sessionKey?: string;
   forceDirectMessageTool: boolean;
-  model?: { api?: string; compat?: unknown; toolSearchMode?: "tools" | false };
+  model?: { id?: string; api?: string; compat?: unknown; toolSearchMode?: "tools" | false };
   modelProvider?: string;
   modelId?: string;
   codeModeOverride?: boolean | "auto";
@@ -72,14 +79,54 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
   // Apply restrictions after snapshot selection so config rebinding cannot
   // restore discovery for direct-tool or persistence-only turns.
   const isMemoryFlushRun = params.trigger === "memory";
-  const toolSearchRuntimeConfig =
-    params.disableToolSearch || isMemoryFlushRun
-      ? {
-          ...selectedToolConfig,
-          tools: { ...selectedToolConfig?.tools, toolSearch: false as const },
-        }
-      : selectedToolConfig;
-  const toolSearchConfig = resolveToolSearchConfig(toolSearchRuntimeConfig);
+  const disablesToolSearch = params.disableToolSearch || isMemoryFlushRun;
+  const toolSearchRuntimeConfig = disablesToolSearch
+    ? {
+        ...selectedToolConfig,
+        tools: { ...selectedToolConfig?.tools, toolSearch: false as const },
+      }
+    : selectedToolConfig;
+  // A supplied plan owns selection, including an intentionally unresolved native profile.
+  const modelProfile = params.runtimePlan
+    ? params.runtimePlan.modelProfile
+    : resolveBuiltInModelProfile({
+        providerId: params.modelProvider,
+        canonicalModelId: params.modelId,
+        wireModelId: params.model?.id,
+        runtime: "embedded",
+        task: "chat",
+      });
+  const toolSearch = modelProfile?.toolSearch ?? BASE_TOOL_SEARCH_PROFILE;
+  // SDK callers can supply structural profiles; validate and detach their defaults at intake.
+  const toolSearchDefaults =
+    params.runtimePlan && modelProfile?.toolSearch
+      ? Object.freeze(profileToolSearchDefaultsSchema.parse(toolSearch.defaults))
+      : toolSearch.defaults;
+  const toolSearchLimitAdjustments: ToolSearchLimitAdjustment[] = [];
+  const toolSearchConfig = resolveToolSearchConfig(
+    toolSearchRuntimeConfig,
+    toolSearchDefaults,
+    (adjustment) => toolSearchLimitAdjustments.push(adjustment),
+  );
+  const setting = toolSearchRuntimeConfig?.tools?.toolSearch;
+  const authored = typeof setting === "object" ? setting : undefined;
+  const settingOrigin = {
+    kind: disablesToolSearch
+      ? "runtime-override"
+      : selectedToolConfig !== runtimeConfig
+        ? "model-default"
+        : "configuration",
+  } as const;
+  const toolSearchOrigins = {
+    enabled: setting === undefined ? toolSearch.origins.enabled : settingOrigin,
+    mode: authored?.mode === undefined ? toolSearch.origins.mode : settingOrigin,
+    searchDefaultLimit:
+      authored?.searchDefaultLimit === undefined
+        ? toolSearch.origins.searchDefaultLimit
+        : settingOrigin,
+    maxSearchLimit:
+      authored?.maxSearchLimit === undefined ? toolSearch.origins.maxSearchLimit : settingOrigin,
+  };
   const toolsAvailable =
     params.toolsEnabled &&
     !isMemoryFlushRun &&
@@ -97,7 +144,10 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
     codeModeControlsEnabled,
     toolSearchControlsEnabled,
     toolSearchConfig,
+    toolSearchProfileDefaults: toolSearchDefaults,
     toolSearchRuntimeConfig,
+    toolSearchOrigins,
+    toolSearchLimitAdjustments,
   };
 }
 
@@ -108,8 +158,10 @@ export function prepareAgentToolSurfacePresentation(
   const plan = resolveAgentToolSurfacePlan(params);
   return {
     codeMode: { ...plan.codeModeConfig, enabled: plan.codeModeControlsEnabled },
-    toolSearch: { ...plan.toolSearchConfig, enabled: plan.toolSearchControlsEnabled },
-    toolSearchDirectoryLean: isLocalModelLeanEnabled(params),
+    toolSearch: {
+      ...copyToolSearchConfig(plan.toolSearchConfig),
+      enabled: plan.toolSearchControlsEnabled,
+    },
     forceDirectMessageTool: params.forceDirectMessageTool,
   };
 }
@@ -117,9 +169,7 @@ export function prepareAgentToolSurfacePresentation(
 type CodeModeCatalogParams = Parameters<typeof applyCodeModeCatalog>[0];
 type ApplyAgentToolSurfaceCatalogParams = Omit<CodeModeCatalogParams, "directToolNames"> & {
   model?: AgentToolSurfacePlanParams["model"];
-  /** Required key (may be undefined for a config-less run): the tool-search
-   * branches resolve their mode from this, so omitting it would silently
-   * downgrade the run to schema defaults. */
+  /** Keep the selected host configuration for Tool Search catalog hooks and gateway tool policy. */
   toolSearchRuntimeConfig: OpenClawConfig | undefined;
   codeModeControlsEnabled: boolean;
   toolSearchConfig: ToolSearchConfig;
@@ -139,15 +189,19 @@ export function applyAgentToolSurfaceCatalog({
     : toolSearchConfig.mode === "directory"
       ? applyToolSchemaDirectoryCatalog
       : applyToolSearchCatalog;
+  const directToolNames = ["message", "progress_card"];
+  if (
+    !codeModeControlsEnabled &&
+    catalogParams.config?.tools?.toolSearch === undefined &&
+    model?.api === "ollama" &&
+    model.toolSearchMode === "tools"
+  ) {
+    directToolNames.push("web_search", "web_fetch", "memory_search", "memory_get");
+  }
   return applyCatalog({
     ...catalogParams,
     config: codeModeControlsEnabled ? catalogParams.config : toolSearchRuntimeConfig,
-    directToolNames:
-      !codeModeControlsEnabled &&
-      catalogParams.config?.tools?.toolSearch === undefined &&
-      model?.api === "ollama" &&
-      model.toolSearchMode === "tools"
-        ? ["message", "web_search", "web_fetch", "memory_search", "memory_get"]
-        : ["message"],
+    toolSearchConfig,
+    directToolNames,
   });
 }

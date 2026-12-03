@@ -1,3 +1,4 @@
+import { parseCompactionDetails } from "../../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import {
   captureSessionActorStorageOwner,
   readCapturedSessionActorEntry,
@@ -18,7 +19,10 @@ import {
 } from "../../../context-engine/types.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
 import { acknowledgeReplySessionTransition } from "../../../sessions/session-controller.session-reader.js";
-import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
+import {
+  readRunOperatorAuthority,
+  resolveAdmittedRunActiveAssertion,
+} from "../../admitted-run-context.js";
 import { retireSessionMcpRuntime } from "../../agent-bundle-mcp-manager-api.js";
 import { listActiveProcessSessionReferences } from "../../bash-process-references.js";
 import { resolveProcessToolScopeKey } from "../../bash-process-scope.js";
@@ -38,6 +42,7 @@ import {
 import { resolveContextEngineCapabilities } from "../context-engine-capabilities.js";
 import { log } from "../logger.js";
 import { declarePromptHistoryRewrite } from "../prompt-cache-observability.js";
+import type { EmbeddedAgentCompactResult } from "../types.js";
 import { mergeUsageIntoAccumulator, type UsageAccumulator } from "../usage-accumulator.js";
 import { attachCompactionAccountingRecorder } from "./compaction-accounting-bridge.js";
 import type { resolveCompactionLiveModelSelection } from "./compaction-live-model-selection.js";
@@ -81,7 +86,6 @@ export type EmbeddedRunCompactionRecoveryInput = {
     target?: ContextEngineSessionTarget;
   };
   prepareCompactedTranscriptRetry: (assertActive: () => void) => Promise<void>;
-  armPostCompactionGuard: () => void;
   usageAccumulator: UsageAccumulator;
 } & ReturnType<typeof createEmbeddedRunCompactionRuntime>;
 
@@ -92,6 +96,8 @@ type RecoveryCompactionRequest = {
   attempt: number;
   maxAttempts: number;
   currentTokenCount?: number;
+  /** Prepare as `/compact` does with its minimum tail, so a rejected earlier row is summarized. */
+  manualPreparation?: true;
 };
 
 /** The host owns recovery progress even when the engine produces no hook notices. */
@@ -100,14 +106,13 @@ export async function compactEmbeddedRunForRecovery(
   recovery: RecoveryCompactionRequest,
 ) {
   const owner = input.prepareRecoveryOwner();
-  const emitProgress = (phase: "start" | "end", completed?: boolean) => {
+  const emitProgress = (
+    phase: "start" | "end",
+    end?: { completed: boolean; qualityDegraded?: true; summaryRefused?: true },
+  ) => {
     const event = {
       stream: "compaction" as const,
-      data: {
-        phase,
-        itemId: recovery.diagId,
-        ...(completed === undefined ? {} : { completed }),
-      },
+      data: { phase, itemId: recovery.diagId, ...end },
       ...(input.runParams.sessionKey ? { sessionKey: input.runParams.sessionKey } : {}),
     };
     emitAgentEvent({ runId: input.runParams.runId, ...event });
@@ -117,7 +122,7 @@ export async function compactEmbeddedRunForRecovery(
       callback: () => input.runParams.onAgentEvent?.(event),
     });
   };
-  let completed = false;
+  let end: Parameters<typeof emitProgress>[1] = { completed: false };
   emitProgress("start");
   try {
     if (recovery.trigger === "overflow") {
@@ -143,10 +148,18 @@ export async function compactEmbeddedRunForRecovery(
       log.info(`[memory-flush] overflow checkpoint ${outcome}`);
     }
     const result = await executeRecoveryCompaction(input, recovery, owner);
-    completed = result.result.ok && result.result.compacted;
+    if (result.result.ok && result.result.compacted) {
+      // Channel notices read the degraded/refused facts from this end event alone.
+      const details = parseCompactionDetails(result.result.result?.details);
+      end = {
+        completed: true,
+        ...(details?.qualityDegraded ? { qualityDegraded: true } : {}),
+        ...(details?.summaryRefused ? { summaryRefused: true } : {}),
+      };
+    }
     return result;
   } finally {
-    emitProgress("end", completed);
+    emitProgress("end", end);
   }
 }
 
@@ -158,6 +171,13 @@ async function executeRecoveryCompaction(
 ) {
   const { runParams } = input;
   const activeSession = owner.session;
+  const requestAdmission = runParams.userTurnTranscriptRecorder?.getAdmissionReceipt();
+  const requestFromEntryId =
+    requestAdmission?.agentId === input.sessionAgentId &&
+    requestAdmission.sessionKey === input.resolvedSessionKey &&
+    sameSessionTranscriptStorePath(requestAdmission.storePath, activeSession.target?.storePath)
+      ? requestAdmission.entryId
+      : undefined;
   const promptCacheIdentity = {
     ...runParams,
     sessionId: activeSession.id,
@@ -213,6 +233,7 @@ async function executeRecoveryCompaction(
     maxAttempts: recovery.maxAttempts,
   };
   let observedCompactions = 0;
+  let failure: EmbeddedAgentCompactResult["failure"];
   const runtimeSettings = input.buildRuntimeSettings({
     tokenBudget: recovery.tokenBudget,
     ...(recovery.trigger === "overflow" ? { degradedReason: "context_overflow" } : {}),
@@ -234,11 +255,12 @@ async function executeRecoveryCompaction(
       ? { currentTokenCount: recovery.currentTokenCount }
       : {}),
     force: true,
+    reason: recoveryKind,
     compactionTarget: "budget",
     runtimeContext,
     runtimeSettings,
   };
-  let result: CompactionResult;
+  let result: CompactionResult & Pick<EmbeddedAgentCompactResult, "failure">;
   try {
     result = await compactContextEngineWithSafetyTimeout(
       {
@@ -247,9 +269,14 @@ async function executeRecoveryCompaction(
           owner.withTranscriptWrites(backendParams.abortSignal, () => {
             if (backendParams.runtimeContext) {
               attachCompactionAccountingRecorder(backendParams.runtimeContext, {
+                operatorAuthority: readRunOperatorAuthority(runParams),
                 requestBudget: input.state.compactionRequestBudget,
+                requestFromEntryId,
                 pendingRequestState:
-                  recovery.trigger === "timeout_recovery" ? undefined : "unresolved",
+                  recovery.trigger === "timeout_recovery" || recovery.manualPreparation
+                    ? undefined
+                    : "unresolved",
+                ...(recovery.manualPreparation ? { manualPreparation: true } : {}),
                 memoryTranscript: owner.sessionManager
                   ? {
                       sessionManager: owner.sessionManager,
@@ -265,6 +292,9 @@ async function executeRecoveryCompaction(
                   declarePromptHistoryRewrite({ ...promptCacheIdentity, reason: "compaction" });
                   observedCompactions += 1;
                   input.state.observeContextAccounting({ kind: "compaction", tokensAfter });
+                },
+                recordFailure: (recorded) => {
+                  failure = recorded;
                 },
               });
             }
@@ -288,6 +318,8 @@ async function executeRecoveryCompaction(
     // Post-commit failure is not an unperformed compaction. Retry the observed
     // current context, but never adopt a failed backend's successor proposal.
     result = { ok: result.ok, compacted: true, reason: result.reason };
+  } else if (!result.compacted && failure) {
+    result = { ...result, failure };
   }
   const successor = resolveCompactionSuccessorTranscript(result);
   const target = result.result?.sessionTarget;
@@ -340,6 +372,7 @@ export function createEmbeddedRunCompactionRuntime(input: {
   hookRunner: PreparedEmbeddedRunInput["hookRunner"];
   hookContext: PreparedEmbeddedRunInput["hookContext"];
   sessionPromptState: SessionPromptState;
+  isTurnTainted?: () => boolean;
 }) {
   const { runParams: params, contextEngine, hookRunner, hookContext, sessionPromptState } = input;
   const abortSignal = params.abortSignal;
@@ -501,7 +534,7 @@ export function createEmbeddedRunCompactionRuntime(input: {
       },
     };
   };
-  const prepareRecoverySession = async (contextTokenBudget: number) => {
+  const prepareRecoverySession = async () => {
     const owner = prepareRecoveryOwner();
     const sessionManager =
       memoryManager ??
@@ -511,7 +544,7 @@ export function createEmbeddedRunCompactionRuntime(input: {
             SessionManager.openAsync(
               owner.session.target,
               params.workspaceDir,
-              resolveEmbeddedSessionContextLimits({ contextTokenBudget }),
+              resolveEmbeddedSessionContextLimits({}),
             ),
           ));
     owner.assertActive();
@@ -532,6 +565,7 @@ export function createEmbeddedRunCompactionRuntime(input: {
   const resolveActiveHookContext = () => ({
     ...hookContext,
     sessionId: sessionPromptState.sessionId,
+    ...(input.isTurnTainted ? { turnTainted: input.isTurnTainted() } : {}),
   });
   const adoptCompactionTranscript = async (
     compactResult: CompactionResult,

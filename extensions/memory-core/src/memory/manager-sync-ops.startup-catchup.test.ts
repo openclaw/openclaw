@@ -163,7 +163,7 @@ describe("session startup catch-up", () => {
       },
     });
     const harness = await Harness.create([], true);
-    const parse = vi.spyOn(memorySessions, "buildSessionEntries");
+    const parse = vi.spyOn(memorySessions, "streamSessionEntries");
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     try {
       await expect(harness.markStartupDirtyFiles(true)).resolves.toEqual([]);
@@ -186,6 +186,26 @@ describe("session startup catch-up", () => {
       expect(harness.indexedContents[0]).toContain("Remember my favorite fruit is mango.");
     } finally {
       parse.mockRestore();
+    }
+  });
+
+  it("compares transcript statistics only for indexed SQLite sessions", async () => {
+    const indexed = await writeSqliteSession({ sessionId: "indexed" });
+    const fresh = await writeSqliteSession({ sessionId: "fresh" });
+    const harness = await Harness.create([
+      { path: indexed.corpusPath, hash: "old-revision", mtime: 0, size: 1 },
+    ]);
+    const stats = vi.spyOn(cpuRuntime, "readMemoryTranscriptStatsInWorker");
+    try {
+      expect((await harness.markStartupDirtyFiles()).toSorted()).toEqual(
+        [fresh.sessionKey, indexed.sessionKey].toSorted(),
+      );
+      const measured = stats.mock.calls.flatMap(([scopes]) =>
+        scopes.map((scope) => scope.sessionId),
+      );
+      expect(measured).toEqual([indexed.sessionId]);
+    } finally {
+      stats.mockRestore();
     }
   });
 

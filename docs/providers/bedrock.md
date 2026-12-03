@@ -145,6 +145,18 @@ OpenClaw can automatically discover Bedrock models that support **streaming**
 and **text output**. Discovery uses `bedrock:ListFoundationModels` and
 `bedrock:ListInferenceProfiles`, and results are cached (default: 1 hour).
 
+A bare foundation-model ID is listed only when Bedrock reports `ON_DEMAND` in
+its `inferenceTypesSupported`. Models that Bedrock serves only through
+inference profiles (such as newer Claude, OpenAI, and Nova 2 models) or only
+through provisioned throughput (such as the `:24k` and `:300k` context
+variants) reject on-demand requests by bare ID, so OpenClaw lists their
+inference profiles (`global.`, `us.`, `eu.`, and so on) instead. Those profiles
+still inherit the hidden model's capabilities. Models with no reported
+inference types stay listed. OpenClaw never rewrites a bare ID to a profile,
+because global and regional profiles have different data-residency behavior.
+Explicit `models.providers["amazon-bedrock"].models` entries are never
+filtered, so you can still add a hidden ID by hand.
+
 Both lists, including every inference-profile page, must succeed before OpenClaw
 caches the result. A failed refresh reports unavailable or rejected catalog access
 and preserves compatible last-good models. Restore access to both list operations
@@ -288,6 +300,11 @@ openclaw models list
     or `anthropic.claude-opus-4-6-v1` (global). If the backing model is already
     in the discovery results, the profile inherits its full capability set;
     otherwise safe defaults apply.
+
+    For Amazon Ergo 1.0, select `amazon-bedrock/us.amazon.ergo-1.0` (US) or
+    `amazon-bedrock/global.amazon.ergo-1.0` (global), not the bare model ID.
+    Both are text-only and always reason. Choose `low`, `medium`, `high`,
+    `xhigh`, or `max`; the selected profile determines the token prices.
 
     No extra configuration is needed. As long as discovery is enabled and the IAM
     principal has `bedrock:ListInferenceProfiles`, profiles appear alongside

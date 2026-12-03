@@ -128,9 +128,12 @@ Other balance failures include guidance for checking the server or its access pe
     With `temperature: 0`, OpenClaw still normalizes `top_p` to `1` for greedy
     sampling after applying overrides.
     A few keys (`format`, `keep_alive`, `truncate`, `shift`) are forwarded as
-    top-level request fields instead of nested `options`. Local native chat
-    requests default to `truncate: false` and `shift: false`, so supporting
-    servers reject overflowing input instead of silently dropping history.
+    top-level request fields instead of nested `options`. Native requests omit
+    `format` when they offer tools so the model can emit tool calls. Without
+    tools, a supported per-request response format takes precedence over
+    `params.format`. Local native chat requests default to `truncate: false` and
+    `shift: false`, so supporting servers reject overflowing input instead of
+    silently dropping history.
     OpenClaw then attempts compaction and retries. If recovery cannot make the
     request fit, a replay-safe turn can use the configured model fallback chain,
     preferring candidates with known context headroom; otherwise it reports the failure.
@@ -266,13 +269,15 @@ Other balance failures include guidance for checking the server or its access pe
     and API key, calls `/api/embed`, and batches multiple memory chunks into
     one `input` request when possible.
 
-    For rootless Podman, a configured Ollama provider at
-    `http://host.containers.internal:11434` can resolve to a canonical IPv4
-    link-local host gateway such as `169.254.1.2`. Memory embeddings allow this
-    exact provider origin, including a remote override that matches it. Other
-    hostnames, cloud metadata addresses, and IPv6-encoded link-local addresses
-    keep their existing restrictions. These requests reject cross-origin
-    redirects, including changes to the scheme or port.
+    Embeddings trust the configured provider hostname with the same private-network
+    policy as chat, including hostnames that resolve to loopback or container
+    host-gateway addresses such as OrbStack's `host.docker.internal`. A remote
+    override that matches the provider host shares that trust; a separate remote
+    embedding host keeps the ordinary SSRF checks. Redirects to another hostname
+    cannot inherit the provider's private-network access.
+
+    Rootless Podman requests to a configured `http://host.containers.internal:11434`
+    also retain their exact-origin redirect restriction, including scheme and port.
 
     When `proxy.enabled=true`, embedding requests to the exact host-local
     loopback origin derived from the configured `baseUrl` use OpenClaw's

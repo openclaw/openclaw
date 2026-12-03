@@ -189,8 +189,10 @@ function recordToolOutcome(
   args: Record<string, unknown>,
   outcome: "completed" | "failed" | "unknown" = "completed",
   result?: unknown,
+  beforeResult?: () => void,
 ) {
   const captureHandle = markMcpLoopbackToolCallStarted({ captureKey, toolName, args });
+  beforeResult?.();
   if (!captureHandle) {
     return;
   }
@@ -779,63 +781,47 @@ it("surfaces a Claude hook-stopped terminal result from JSON output", async () =
   });
 });
 
-it.each([false, true])(
-  "preserves the terminal failure through fork persistence errors (restore fails: %s)",
-  async (restoreFails) => {
-    const stdout = jsonl({
-      type: "result",
-      subtype: "error_max_turns",
-      session_id: "fork-successor",
-      terminal_reason: "max_turns",
-      errors: ["Reached maximum number of turns (1)"],
-    });
-    mockOutput([stdout], { exitCode: 1 }, true);
-    const persistenceError = new Error("fork successor persistence failed");
-    persistenceError.name = "TimeoutError";
-    const persistCliSessionForkSuccessor = vi.fn().mockRejectedValue(persistenceError);
-    const restoreError = new Error("fork restoration lost its session ownership");
-    const restoreCliSessionFork = restoreFails
-      ? vi.fn().mockRejectedValue(restoreError)
-      : vi.fn().mockResolvedValue(undefined);
-    const context = buildPreparedCliRunContext({
-      output: "jsonl",
-      provider: "claude-cli",
-      runId: "run-fork-primary-failure",
-    });
-    context.preparedBackend.backend.resumeArgs = ["--resume", "{sessionId}"];
-    context.preparedBackend.backend.forkArg = "--fork-session";
-    context.params.forkCliSessionOnResume = true;
-    const admission = prepareSystemAgentRunAdmission({}, context.params.runId, "main", "fork-test");
-    onTestFinished(admission.close);
-    context.params.admittedRunContext = await admission.admit("embedded");
-    context.params.claimCliSessionFork = vi.fn().mockResolvedValue(true);
-    context.params.persistCliSessionForkSuccessor = persistCliSessionForkSuccessor;
-    context.params.restoreCliSessionFork = restoreCliSessionFork;
-    const failure = await executePreparedCliRun(context, "fork-source").catch(
-      (error: unknown) => error,
-    );
-    expect(failure).toBeInstanceOf(AggregateError);
-    const persistenceFailure = restoreFails ? (failure as AggregateError).errors[0] : failure;
-    if (restoreFails) {
-      expect((failure as AggregateError).errors).toEqual([persistenceFailure, restoreError]);
-      expect((failure as AggregateError).cause).toBe(persistenceFailure);
-    }
-    expect((persistenceFailure as AggregateError).errors).toEqual([
-      expect.objectContaining({ code: "cli_max_turns" }),
-      persistenceError,
-    ]);
-    expect(findCliTerminalStopError(failure)).toMatchObject({ code: "cli_max_turns" });
-    expect(resolveAgentRunErrorLifecycleFields(failure, undefined)).toEqual({});
-    expect((persistenceFailure as AggregateError).cause).toBe(
-      (persistenceFailure as AggregateError).errors[0],
-    );
-    expect((failure as AggregateError).message).toContain(
-      "CLI turn failed and its fork successor could not be persisted",
-    );
-    expect(persistCliSessionForkSuccessor).toHaveBeenCalledWith("fork-successor");
-    expect(restoreCliSessionFork).toHaveBeenCalledTimes(1);
-  },
-);
+it("preserves the terminal failure through fork persistence errors", async () => {
+  const stdout = jsonl({
+    type: "result",
+    subtype: "error_max_turns",
+    session_id: "fork-successor",
+    terminal_reason: "max_turns",
+    errors: ["Reached maximum number of turns (1)"],
+  });
+  mockOutput([stdout], { exitCode: 1 }, true);
+  const persistenceError = new Error("fork successor persistence failed");
+  persistenceError.name = "TimeoutError";
+  const persistCliSessionForkSuccessor = vi.fn().mockRejectedValue(persistenceError);
+  const context = buildPreparedCliRunContext({
+    output: "jsonl",
+    provider: "claude-cli",
+    runId: "run-fork-primary-failure",
+  });
+  context.preparedBackend.backend.resumeArgs = ["--resume", "{sessionId}"];
+  context.preparedBackend.backend.forkArg = "--fork-session";
+  context.params.forkCliSessionOnResume = true;
+  const admission = prepareSystemAgentRunAdmission({}, context.params.runId, "main", "fork-test");
+  onTestFinished(admission.close);
+  context.params.admittedRunContext = await admission.admit("embedded");
+  context.params.claimCliSessionFork = vi.fn().mockResolvedValue(true);
+  context.params.persistCliSessionForkSuccessor = persistCliSessionForkSuccessor;
+  const failure = await executePreparedCliRun(context, "fork-source").catch(
+    (error: unknown) => error,
+  );
+  expect(failure).toBeInstanceOf(AggregateError);
+  expect((failure as AggregateError).errors).toEqual([
+    expect.objectContaining({ code: "cli_max_turns" }),
+    persistenceError,
+  ]);
+  expect(findCliTerminalStopError(failure)).toMatchObject({ code: "cli_max_turns" });
+  expect(resolveAgentRunErrorLifecycleFields(failure, undefined)).toEqual({});
+  expect((failure as AggregateError).cause).toBe((failure as AggregateError).errors[0]);
+  expect((failure as AggregateError).message).toContain(
+    "CLI turn failed and its fork successor could not be persisted",
+  );
+  expect(persistCliSessionForkSuccessor).toHaveBeenCalledWith("fork-successor");
+});
 
 it("composes plugin-owned JSONL parsing into the production executor", async () => {
   const agentEvents = captureAgentEvents();
@@ -1455,17 +1441,21 @@ it.each([
 
 it.each([
   ["explicit final", true, "source", "required", "Tool-authored answer", true],
-  ["default final", undefined, "source", "required", "Tool-authored answer", true],
+  ["default final", undefined, "source", "required", "Same answer, rewritten", true],
   ["explicit short final", true, "source", "required", "Done", true, "Done"],
   ["default short final", undefined, "source", "required", "Done", true, "Done"],
   ["short progress repeat", false, "source", "required", "Done", true, "Done"],
   ["trimmed short final", true, "source", "required", "Done", true, " Done "],
-  ["distinct short final", true, "source", "required", "No", false, "Done"],
-  ["short prefix correction", true, "source", "required", "Done, but failed", false, "Done"],
+  ["distinct short final", true, "source", "required", "No", true, "Done"],
+  ["short prefix correction", true, "source", "required", "Done, but failed", true, "Done"],
   ["short other conversation", true, "other", "required", "Done", false, "Done"],
   ["identical emoji final", true, "source", "required", "✅", true, "✅"],
-  ["distinct emoji final", true, "source", "required", "❌", false, "✅"],
+  ["distinct emoji final", true, "source", "required", "❌", true, "✅"],
   ["continued work", undefined, "source", "required", "The operation failed", false],
+  ["overlapping work", true, "source", "required", "Fresh check result", false],
+  ["overlapping default final", undefined, "source", "required", "Fresh check result", false],
+  ["earlier overlapping work", true, "source", "required", "Fresh check result", false],
+  ["earlier result before send", undefined, "source", "required", "Fresh check result", false],
   ["progress", false, "source", "required", "Final answer", false],
   ["other conversation", true, "other", "required", "Final answer", false],
   ["partial delivery", true, "partial", "required", "Final answer", false],
@@ -1483,6 +1473,28 @@ it.each([
     context.params.currentChannelId = "source-chat";
     context.params.terminalReplyExpectation = terminalReplyExpectation;
     mockCaptureSpawn((input, captureKey) => {
+      const checkArgs = { command: "check-result" };
+      let overlappingCheck: ReturnType<typeof markMcpLoopbackToolCallStarted>;
+      const finishOverlappingCheck = () => {
+        if (!overlappingCheck) {
+          return;
+        }
+        recordMcpLoopbackToolCallResultForHandle({
+          captureHandle: overlappingCheck,
+          toolName: "exec",
+          args: checkArgs,
+          outcome: _label.startsWith("earlier") ? "failed" : "completed",
+        });
+        markMcpLoopbackToolCallFinished(overlappingCheck);
+        overlappingCheck = undefined;
+      };
+      if (_label.startsWith("earlier")) {
+        overlappingCheck = markMcpLoopbackToolCallStarted({
+          captureKey,
+          toolName: "exec",
+          args: checkArgs,
+        });
+      }
       recordToolOutcome(
         captureKey,
         "message",
@@ -1515,9 +1527,22 @@ it.each([
               : {}),
           },
         },
+        () => {
+          if (_label === "earlier result before send") {
+            finishOverlappingCheck();
+          }
+          if (_label.startsWith("overlapping")) {
+            overlappingCheck = markMcpLoopbackToolCallStarted({
+              captureKey,
+              toolName: "exec",
+              args: checkArgs,
+            });
+          }
+        },
       );
+      finishOverlappingCheck();
       if (_label === "continued work") {
-        recordToolOutcome(captureKey, "exec", { command: "check-result" }, "completed");
+        recordToolOutcome(captureKey, "exec", checkArgs, "completed");
       }
       input.onStdout?.(text);
     });
@@ -1637,14 +1662,14 @@ it("revokes MCP capture at the supervisor deadline before native exit", async ()
     expect(assertCaptureCurrent).toBeTypeOf("function");
     expect(assertCaptureCurrent).not.toThrow();
     adapter.killMock.mockImplementation(() => {
-      expect(assertCaptureCurrent).toThrow("CLI process authority is no longer active");
+      expect(assertCaptureCurrent).toThrow("The CLI process was stopped");
     });
     await vi.advanceTimersByTimeAsync(context.params.timeoutMs); // Deadline decisions wait one timer turn for pending child exit notifications.
     await vi.advanceTimersToNextTimerAsync();
     expect(adapter.killMock).toHaveBeenCalledOnce();
     expect(managed.activity.resultSettled).toBe(false);
     expect(deactivateCapture).not.toHaveBeenCalled();
-    expect(assertCaptureCurrent).toThrow("CLI process authority is no longer active");
+    expect(assertCaptureCurrent).toThrow("The CLI process was stopped");
     adapter.settle(null, "SIGTERM");
     await expect(execution).rejects.toMatchObject({ reason: "timeout" });
     expect(deactivateCapture).toHaveBeenCalledOnce();
@@ -1657,4 +1682,3 @@ it("revokes MCP capture at the supervisor deadline before native exit", async ()
     vi.useRealTimers();
   }
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

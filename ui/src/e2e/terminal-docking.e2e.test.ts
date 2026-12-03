@@ -69,8 +69,6 @@ suite.define(() => {
           "Diagnostic output",
         ]);
         await openChatSidePanelType(pane, "Terminal");
-        // Embedded desktop opens on Sessions; choose the already-owned session.
-        await embedded.locator(".tp-session.is-current").click();
         await typeInTerminal(page, embedded, "d\r");
         const sessionId = inputSession(await gateway.waitForRequest("terminal.input"));
         await dock(pane, "bottom");
@@ -177,8 +175,6 @@ suite.define(() => {
           await openChatSidePanelType(activePane, "Files");
           await selectChat("Docking check");
           await openChatSidePanelType(activePane, "Terminal");
-          // Embedded desktop opens on Sessions; choose the already-owned session.
-          await embedded.locator(".tp-session.is-current").click();
           await typeInTerminal(page, embedded, "i\r");
           const sessionId = inputSession(await gateway.waitForRequest("terminal.input"));
           await selectChat("Other conversation");
@@ -336,7 +332,7 @@ suite.define(() => {
           await expect.poll(() => embedded.isVisible()).toBe(false);
           await selectChat(destination);
           await terminalCanvas(embedded).waitFor();
-          await page.locator(".sidebar-rail .sidebar-new-session").click();
+          await page.locator(".sidebar-session-toolbar .sidebar-new-session").click();
           await expect.poll(() => new URL(page.url()).pathname).toBe("/new");
           await expect.poll(() => bottom.locator(".tp").count()).toBe(0);
         },

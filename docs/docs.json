@@ -3,6 +3,18 @@
   "description": "Self-hosted gateway that connects Discord, Google Chat, iMessage, Matrix, Microsoft Teams, Signal, Slack, Telegram, WhatsApp, Zalo, and more to AI coding agents. Run one Gateway process on your own machine and message your AI assistant from anywhere.",
   "redirects": [
     {
+      "source": "/providers/google-ai-ultra-plan",
+      "destination": "/providers/google"
+    },
+    {
+      "source": "/start/teams",
+      "destination": "/start/multiplayer"
+    },
+    {
+      "source": "/gateway/team-server",
+      "destination": "/start/multiplayer"
+    },
+    {
       "source": "/cli/claws",
       "destination": "/cli/templates"
     },
@@ -29,6 +41,10 @@
     {
       "source": "/plugins/reference/linux-canvas",
       "destination": "/platforms/linux#retired-linux-canvas"
+    },
+    {
+      "source": "/plugins/reference/openclaw-id-access",
+      "destination": "/concepts/experimental-features#managing-remote-access"
     },
     {
       "source": "/plugins/reference/open-prose",
@@ -1325,6 +1341,10 @@
     {
       "source": "/plugins/webhooks",
       "destination": "/automation#background-execution-and-workflows"
+    },
+    {
+      "source": "/providers/liquid-inference",
+      "destination": "/providers/architect-inference"
     }
   ],
   "navigation": {
@@ -1365,7 +1385,7 @@
                 "group": "Setup guides and reference",
                 "pages": [
                   "start/openclaw",
-                  "start/teams",
+                  "start/multiplayer",
                   "start/wizard-cli-reference",
                   "start/wizard-cli-automation"
                 ]
@@ -1443,6 +1463,7 @@
                   {
                     "group": "App platforms",
                     "pages": [
+                      "install/boat",
                       "install/cloudflare",
                       "install/daytona",
                       "install/exe-dev",
@@ -1666,6 +1687,7 @@
               {
                 "group": "Agent runtime",
                 "pages": [
+                  "concepts/agents-and-templates",
                   "concepts/architecture",
                   "concepts/agent",
                   "concepts/agent-loop",
@@ -2048,6 +2070,7 @@
                       "tools/llm-task",
                       "tools/lobster",
                       "tools/mcp",
+                      "tools/session-project",
                       "tools/tool-search"
                     ]
                   },
@@ -2104,6 +2127,7 @@
                     "group": "Web search",
                     "pages": [
                       "tools/web",
+                      "tools/deep-research",
                       "tools/brave-search",
                       "tools/duckduckgo-search",
                       "tools/exa-search",
@@ -2295,7 +2319,7 @@
                   },
                   {
                     "group": "Decision models",
-                    "pages": ["providers/liquid-ai"]
+                    "pages": ["providers/celeris", "providers/fastino", "providers/liquid-ai", "providers/nace", "providers/rerank"]
                   },
                   {
                     "group": "Speech and audio",
@@ -2323,12 +2347,12 @@
                   {
                     "group": "Gateways and routers",
                     "pages": [
+                      "providers/architect-inference",
                       "providers/bifrost",
                       "providers/claude-max-api-proxy",
                       "providers/clawrouter",
                       "providers/cloudflare-ai-gateway",
                       "providers/kilocode",
-                      "providers/liquid-inference",
                       "providers/litellm",
                       "providers/neon",
                       "providers/openrouter",
@@ -2340,6 +2364,7 @@
                     "group": "Local runtimes",
                     "pages": [
                       "providers/ds4",
+                      "providers/llama",
                       "providers/llmman",
                       "providers/lmstudio",
                       "providers/ollama",
@@ -2690,8 +2715,7 @@
                   "gateway/remote",
                   "gateway/stable-https-url",
                   "gateway/tailscale",
-                  "gateway/cloudflare-access",
-                  "gateway/team-server"
+                  "gateway/cloudflare-access"
                 ]
               },
               {
@@ -2889,6 +2913,7 @@
                       "cli/channels",
                       "cli/directory",
                       "cli/pairing",
+                      "cli/pair",
                       "cli/qr",
                       "cli/users",
                       "cli/voicecall"
@@ -2902,6 +2927,7 @@
                       "cli/cron",
                       "cli/connect",
                       "cli/devices",
+                      "cli/id",
                       "cli/node",
                       "cli/nodes",
                       "cli/sandbox",
@@ -3258,6 +3284,21 @@
                 "group": "Release notes",
                 "pages": [
                   "releases/index",
+                  "releases/2026.12.1",
+                  "releases/2026.11.13",
+                  "releases/2026.11.12",
+                  "releases/2026.11.11",
+                  "releases/2026.11.10",
+              "releases/2026.11.9",
+              "releases/2026.11.8",
+                  "releases/2026.11.7",
+                  "releases/2026.11.6",
+                  "releases/2026.11.5",
+                  "releases/2026.11.4",
+                  "releases/2026.11.3",
+                  "releases/2026.11.2",
+                  "releases/2026.11.1",
+                  "releases/2026.10.10",
                   "releases/2026.10.9",
                   "releases/2026.10.8",
                   "releases/2026.10.7",

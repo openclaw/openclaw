@@ -22,7 +22,7 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plug
 import * as gatewayWorkAdmission from "../process/gateway-work-admission.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { workshopPluginConfig } from "../skills/workshop/config.test-support.js";
+import { workshopPluginConfig } from "../skills/test-support/workshop-config.test-support.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
 import {
   createGatewaySchedulerClock,
@@ -153,7 +153,10 @@ it("recovers a watcher-owned update notice on its runtime state after ambient ro
     trigger: "chat",
     before: { version: "2026.9.4" },
     target: { version: "2026.9.5" },
-    origin: { sessionKey },
+    origin: {
+      sessionKey,
+      deliveryContext: { channel: "matrix", to: recipient, accountId: "default" },
+    },
   });
   recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" });
   const initiallyObserved = createDeferredCore();

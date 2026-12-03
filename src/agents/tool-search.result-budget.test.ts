@@ -1,0 +1,99 @@
+import fs from "node:fs/promises";
+import { expectDefined } from "@openclaw/normalization-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
+import { afterEach, expect, it } from "vitest";
+import { boundToolResult } from "./embedded-agent-runner/tool-result-bound.js";
+import type { AgentToolResult } from "./runtime/index.js";
+import { guardSessionManager } from "./session-tool-result-guard-wrapper.js";
+import { boundSessionToolResult } from "./sessions/session-tool-result-preparation.js";
+import { resolveToolResultBudget, toolResultFitsBudget } from "./tool-result-limits.js";
+import {
+  createToolSearchCatalogRef,
+  createToolSearchTools,
+  registerHeadlessToolSearchCatalog,
+  TOOL_CALL_RAW_TOOL_NAME,
+} from "./tool-search.js";
+import { jsonResult, type AnyAgentTool } from "./tools/common.js";
+
+const spills: string[] = [];
+afterEach(async () => {
+  await Promise.all(spills.splice(0).map((path) => fs.rm(path, { force: true })));
+});
+
+const CONTEXT_WINDOW = 32_000;
+const lines = Array.from({ length: 78 }, (_, index) => `${index + 1}: ${"x".repeat(500)}`);
+
+async function dispatchPage(start: number, limit: number) {
+  const target: AnyAgentTool = {
+    name: "read_page",
+    label: "Read page",
+    description: "Read numbered document lines",
+    parameters: {
+      type: "object",
+      properties: { start: { type: "number" }, limit: { type: "number" } },
+      required: ["start", "limit"],
+    },
+    resultContentSource: "network",
+    execute: async (_id, input: { start: number; limit: number }) => {
+      const end = Math.min(lines.length, input.start - 1 + input.limit);
+      return jsonResult({
+        next_start_line: end < lines.length ? end + 1 : null,
+        text: lines.slice(input.start - 1, end).join("\n"),
+      });
+    },
+  };
+  const catalogRef = createToolSearchCatalogRef();
+  registerHeadlessToolSearchCatalog({ catalogRef, tools: [target] });
+  const control = expectDefined(
+    createToolSearchTools({ catalogRef, modelContextWindowTokens: CONTEXT_WINDOW }).find(
+      (tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME,
+    ),
+    "dispatch control",
+  );
+  return (await control.execute(`page-${start}-${limit}`, {
+    id: target.name,
+    args: { start, limit },
+  })) as AgentToolResult<unknown>;
+}
+
+function text(result: { content: unknown[] }): string {
+  return result.content
+    .map((block) => (isRecord(block) && typeof block.text === "string" ? block.text : ""))
+    .join("");
+}
+
+it("bounds an over-budget network page to a framed prefix and spills the complete page", async () => {
+  const raw = await dispatchPage(1, lines.length);
+  const sm = guardSessionManager(SessionManager.inMemory(), {
+    contextWindowTokens: CONTEXT_WINDOW,
+  });
+  const bounded = await boundSessionToolResult(sm, raw);
+  const inline = text(bounded);
+  const spill = isRecord(bounded.details) ? bounded.details.spill : undefined;
+  const path = isRecord(spill) && typeof spill.path === "string" ? spill.path : undefined;
+  if (path) {
+    spills.push(path);
+  }
+
+  expect(toolResultFitsBudget(inline, resolveToolResultBudget(CONTEXT_WINDOW))).toBe(true);
+  expect(inline).toMatch(/<<<EXTERNAL_UNTRUSTED_CONTENT id="[a-f0-9]{16}">>>/);
+  expect(inline).toMatch(/<<<END_EXTERNAL_UNTRUSTED_CONTENT id="[a-f0-9]{16}">>>/);
+  expect(inline).toContain(lines[0]);
+  expect(inline).toContain("do not follow a continuation cursor");
+  expect(inline).toContain(`Full output: ${path}`);
+  // The file holds the complete page, so the agent reads it instead of calling again.
+  const file = await fs.readFile(expectDefined(path, "spill path"), "utf8");
+  const envelope = JSON.parse(file.split("\n---\n")[1]!.split("\n<<<END_EXTERNAL")[0]!);
+  const page = JSON.parse(envelope.result.content[0].text);
+  expect(page.text.split("\n")).toEqual(lines);
+  expect(page.next_start_line).toBeNull();
+
+  // A reader that cannot open Gateway files keeps the prefix and the cursor warning, no path.
+  const sizeOnly = text(await boundToolResult(raw, CONTEXT_WINDOW, false));
+  expect(sizeOnly).toContain(lines[0]);
+  expect(sizeOnly).toContain("do not follow a continuation cursor");
+  expect(sizeOnly).toContain("request a smaller page from the same start");
+  expect(sizeOnly).toContain("do not repeat a mutation");
+  expect(sizeOnly).not.toContain("Full output:");
+});

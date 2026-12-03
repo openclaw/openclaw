@@ -1,11 +1,11 @@
 import { describe, expect, it, vi, onTestFinished } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { t } from "../i18n/index.ts";
+import { WIDGET_PROMPT_EVENT } from "./mcp-app-pane-events.ts";
 import {
   buildMcpAppHostCapabilities,
   dispatchWidgetPrompt,
   negotiateMcpAppDisplayModes,
-  WIDGET_PROMPT_EVENT,
 } from "./mcp-app-security.ts";
 import { resolveSandboxHostUrl } from "./sandbox-host.ts";
 
@@ -82,8 +82,9 @@ describe("MCP App sandbox security", () => {
       ["/mcp-app-sandbox", 8443],
       ["/mcp-app-sandbox", 8444, hostOrigin, gatewayUrl, "https://control.example"],
     ];
+    const message = "Couldn’t load this app. Check its URL and try again.";
     for (const args of invalid) {
-      expect(() => resolve(...args)).toThrow("MCP App sandbox URL is invalid");
+      expect(() => resolve(...args)).toThrow(message);
     }
   });
 

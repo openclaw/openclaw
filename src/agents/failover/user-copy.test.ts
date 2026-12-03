@@ -44,8 +44,11 @@ describe("failover user copy", () => {
   });
 
   it("renders only the allowlisted selected-profile code", () => {
+    expect(codeCopy("model_chat_unsupported")).toBe(
+      "This model doesn't support chat; pick another model.",
+    );
     expect(codeCopy("selected_auth_profile_unavailable")).toBe(
-      "This saved login isn't available. Choose another login under Models in the Control UI or run `openclaw configure`.",
+      "This saved login isn't available. Choose another login under Models in the OpenClaw app or run `openclaw configure`.",
     );
     expect(codeCopy("plugin_selected_profile_unavailable")).toBeUndefined();
     expect(codeCopy({ code: "selected_auth_profile_unavailable" })).toBeUndefined();
@@ -67,12 +70,31 @@ describe("failover user copy", () => {
     }
   });
 
+  it.each([
+    [
+      "402 This request requires more credits, or fewer max_tokens. You requested up to 217003 tokens, but can only afford 134896.",
+      "Reduce the maximum output tokens",
+    ],
+    ["403 Key limit exceeded", "key has reached its spending limit"],
+    ["402 insufficient credits", "credit balance and usage limits"],
+  ])(
+    "retains distinct billing remedies through fallback and normalization: %s",
+    (error, expected) => {
+      const text = billingCopy({
+        attempts: [{ provider: "openrouter", model: "fixture", reason: "billing", error }],
+      });
+      expect(text).toContain(expected);
+      expect(sanitizedCopy(text, { errorContext: true })).toBe(text);
+      expect(text).not.toMatch(/ran out|zero balance/);
+    },
+  );
+
   it("renders provider-safe missing-key guidance", () => {
     expect(missingKeyCopy({ provider: "openai", providerGuidance: true })).toContain(
       "openclaw configure",
     );
     expect(missingKeyCopy({ provider: "provider-with-secret-name" })).toBe(
-      "⚠️ This AI service isn't set up yet. Sign in under Models in the Control UI or run `openclaw configure`.",
+      "⚠️ This AI service isn't set up yet. Sign in under Models in the OpenClaw app or run `openclaw configure`.",
     );
   });
 
@@ -168,7 +190,7 @@ describe("failover user copy", () => {
         },
       }),
     ).toBe(
-      "⚠️ The task took too long. Some work may have completed. Check its results before trying again. Try a smaller task, or increase the task time limit in the Control UI settings.",
+      "⚠️ The task took too long. Some work may have completed. Check its results before trying again. Try a smaller task, or increase the task time limit in the OpenClaw app settings.",
     );
   });
 
@@ -196,5 +218,23 @@ describe("failover user copy", () => {
     expect(aggregate.length).toBeGreaterThan(300);
     const copy = renderRateLimitOrOverloadedCopy({ reason: "rate_limit", raw: aggregate });
     expect(copy).toContain("resets 6:20pm (Europe/London)");
+  });
+
+  it("gives the provider's stated wait for an overload instead of 'in a moment'", () => {
+    const nowMs = Date.parse("2026-12-02T15:00:00Z");
+    const copy = renderRateLimitOrOverloadedCopy({
+      reason: "overloaded",
+      raw: "server_is_overloaded",
+      provider: "openai",
+      model: "gpt-fixture",
+      rateLimitResetAt: nowMs + 120_000,
+      nowMs,
+      locale: "en-US",
+      timeZone: "UTC",
+    });
+    expect(copy).toMatch(
+      /^⚠️ openai\/gpt-fixture is overloaded\. The provider says to retry in 2 minutes/,
+    );
+    expect(copy).not.toContain("in a moment");
   });
 });

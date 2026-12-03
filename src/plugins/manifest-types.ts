@@ -2,6 +2,7 @@ import type { ModelPricingProvider } from "@openclaw/model-catalog-core/model-ca
 import type { ModelCatalog } from "@openclaw/model-catalog-core/model-catalog-types";
 import type { ManifestModelIdNormalizationProvider } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import type { PluginUiCapability } from "../../packages/gateway-protocol/src/plugin-ui-capabilities.js";
+import type { MediaUnderstandingProviderMetadata } from "../../packages/media-understanding-common/src/types.js";
 import type { PluginCategorySlug } from "../../packages/plugin-package-contract/src/index.js";
 import type { ChannelConfigRuntimeSchema } from "../channels/plugins/types.config.js";
 import type { ChannelAccountKeyPolicy } from "../routing/account-lookup.js";
@@ -57,6 +58,7 @@ export type PluginDiagnosticCode =
   | "configured-plugin-path-unavailable"
   | "dashboard-declaration-invalid"
   | "explicit-config-plugin-selection"
+  | "plugin-install-path-missing"
   | "plugin-state-migration"
   | "plugin-source-snapshot-invalid"
   | "plugin-verification"
@@ -267,6 +269,8 @@ export type PluginManifestSetup = {
 };
 
 export type PluginManifestDoctorContract = {
+  /** Explicit recovery subtrees, beneath this plugin's declared CLI roots. */
+  recoveryCli?: string[][];
   configRepair?: boolean;
   resolveSessionStoreAgentIds?: boolean;
   /**
@@ -324,12 +328,30 @@ export type PluginManifestControlUi = {
   entry: string;
   /** Stylesheets in the same asset directory, loaded before activation. */
   styles?: string[];
+  /** SVG used for this plugin's side-panel picker entries and tabs, relative to its root. */
+  panelIcon?: string;
+  /** SVG used for this plugin's sidebar navigation entries, relative to its root. */
+  navigationIcon?: string;
   /** Omission retains ordinary runtime activation. */
   activation?: "settings-only";
-  settingsViews?: import("../../packages/gateway-protocol/src/plugin-control-ui-settings.js").ControlUiSettingsPlacement[];
+  settingsViews?: PluginManifestControlUiSettingsView[];
 };
 
-export type PluginManifestMcpServer = Record<string, unknown>;
+/** A host-owned Settings placement and the settings its packaged view draws. */
+export type PluginManifestControlUiSettingsView =
+  import("../../packages/gateway-protocol/src/plugin-control-ui-settings.js").ControlUiSettingsPlacement & {
+    /**
+     * Every setting ID the view draws, with the row's English title. IDs continue
+     * `channels.<owned channel>.`, `plugins.entries.<plugin id>.` or the UI-only
+     * `plugin.<plugin id>.`; a key ending in `.*` names one row per item.
+     */
+    settings: Readonly<Record<string, { readonly label: string }>>;
+  };
+
+export type PluginManifestMcpServer = Record<string, unknown> & {
+  /** Path inside this plugin's config that must be exactly true to activate this server. */
+  enabledByConfig?: string[];
+};
 
 export type PluginManifestConfigLiteral = string | number | boolean | null;
 
@@ -387,6 +409,7 @@ export type PluginManifestConfigContracts = {
 export type PluginManifestCatalog = {
   featured?: boolean;
   order?: number;
+  sidebar?: boolean;
 };
 
 export type PluginManifestTranscriptSource = {
@@ -401,6 +424,8 @@ export type PluginManifestBackupResource = {
   disposition: "include" | "regenerable";
   scope: "state" | "agent";
   relativePath: string;
+  /** Limit a regenerable exclusion to local restart checkpoints. */
+  profile?: "local-companion";
   /** Shared-state databases retained under this state-scoped resource. */
   databaseFamily?: "state";
 };
@@ -454,6 +479,12 @@ export type PluginManifest = {
   /** Provider ids that should auto-enable this plugin when referenced in auth/config/models. */
   autoEnableWhenConfiguredProviders?: string[];
   kind?: PluginKind | PluginKind[];
+  /**
+   * Memory slot owner opt-in: while this plugin owns `plugins.slots.memory`, every other
+   * enabled memory plugin loads as a passive backend it can open. Per-plugin
+   * `plugins.entries.<id>.memoryBackend: false` keeps one out.
+   */
+  memoryBackends?: boolean;
   /** Context engine registration IDs owned by this plugin before runtime loading. */
   contextEngineIds?: string[];
   /** How a reload of this plugin treats agent turns that are running when it starts. */
@@ -548,6 +579,8 @@ export type PluginManifest = {
   agentSkillsDir?: string;
   name?: string;
   description?: string;
+  /** Up to three author-written starter prompts; display and insertion preserve this text. */
+  recommendedPrompts?: string[];
   /** Optional presentation hints for plugin catalog surfaces. */
   catalog?: PluginManifestCatalog;
   version?: string;
@@ -563,10 +596,7 @@ export type PluginManifest = {
   /** Setup descriptors keyed by ids owned in contracts.transcriptSourceProviders. */
   transcriptSources?: Record<string, PluginManifestTranscriptSource>;
   /** Cheap media-understanding provider defaults without importing plugin runtime. */
-  mediaUnderstandingProviderMetadata?: Record<
-    string,
-    PluginManifestMediaUnderstandingProviderMetadata
-  >;
+  mediaUnderstandingProviderMetadata?: Record<string, MediaUnderstandingProviderMetadata>;
   /** Cheap image-generation provider auth metadata without importing plugin runtime. */
   imageGenerationProviderMetadata?: Record<string, PluginManifestCapabilityProviderMetadata>;
   /** Cheap video-generation provider auth metadata without importing plugin runtime. */
@@ -583,24 +613,6 @@ export type PluginManifest = {
 export type PluginManifestContracts = Partial<
   Record<(typeof PLUGIN_MANIFEST_CONTRACT_KEYS)[number], string[]>
 >;
-
-export type PluginManifestMediaUnderstandingCapability = "image" | "audio" | "video";
-
-export type PluginManifestMediaUnderstandingProviderMetadata = {
-  capabilities?: PluginManifestMediaUnderstandingCapability[];
-  defaultModels?: Partial<Record<PluginManifestMediaUnderstandingCapability, string>>;
-  autoPriority?: Partial<Record<PluginManifestMediaUnderstandingCapability, number>>;
-  nativeDocumentInputs?: Array<"pdf">;
-  documentModels?: Partial<
-    Record<
-      "pdf",
-      {
-        textExtraction?: string;
-        image?: string | false;
-      }
-    >
-  >;
-};
 
 export type PluginManifestProviderBaseUrlGuard = {
   provider: string;
@@ -645,6 +657,7 @@ export type PluginManifestToolMetadata = PluginManifestCapabilityProviderMetadat
   replaySafe?: boolean;
   /** Tool execution can change durable state and failed attempts must remain visible. */
   sideEffecting?: boolean;
+  readOnlyActions?: string[];
 };
 
 export type PluginManifestToolProfile = "minimal" | "coding" | "messaging" | "full";

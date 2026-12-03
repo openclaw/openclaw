@@ -1,10 +1,11 @@
 import { asNullableRecord as asConfigRecord } from "@openclaw/normalization-core/record-coerce";
-import { createMemo, For, Match, onSettled, Switch, untrack } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { createMemo, createSignal, For, Match, onSettled, Switch, untrack } from "solid-js";
 import { providerIdFromModelRef } from "../../components/provider-icon-data.ts";
+import { IconButton } from "../../components/solid/icon-button.tsx";
 import { ModelPicker } from "../../components/solid/model-picker.tsx";
 import {
   LearnMoreLink,
-  SettingsDefaultDescription,
   SettingsRow,
   SettingsSection,
   SettingsSegmented,
@@ -12,11 +13,13 @@ import {
 } from "../../components/solid/settings-ui.tsx";
 import { registerCronEnglish } from "../../i18n/locales/en-cron.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
+import { configSettingId } from "../../lib/config-setting-id.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { liveValue } from "../../lib/reactive/live-value.ts";
 import {
   curatedSettingsConfigPath,
   type CuratedSettingsDefault,
+  type CuratedSettingsDisclosure,
   type CuratedSettingsField,
   type CuratedSettingsPresentation,
 } from "./curated-settings-presentation.ts";
@@ -25,6 +28,8 @@ registerEnglishCatalog(registerSettingsEnglish);
 registerEnglishCatalog(registerCronEnglish);
 
 type CuratedSettingsProps = {
+  /** Config path of the section the fields are relative to. */
+  sectionPath: readonly string[];
   document: Record<string, unknown> | null;
   values: Record<string, unknown> | null;
   disabled: boolean;
@@ -71,7 +76,12 @@ function parseCuratedNumber(
   return bounds.max !== undefined && parsed > bounds.max ? null : parsed;
 }
 
-function CuratedField(props: { settings: CuratedSettingsProps; spec: CuratedSettingsField }) {
+function CuratedField(props: {
+  settings: CuratedSettingsProps;
+  spec: CuratedSettingsField;
+  /** A disclosure's switch speaks for the whole row instead of its own field. */
+  row?: { titleKey: string; descriptionKey: string; actions: JSX.Element };
+}) {
   const field = () => fieldAtPath(props.settings.values, props.spec.path);
   const fallbackValue = () => displayDefault(props.spec.displayDefault, props.settings);
   const defaultValue = () => {
@@ -84,15 +94,10 @@ function CuratedField(props: { settings: CuratedSettingsProps; spec: CuratedSett
       ? t(value ? "common.enabled" : "common.disabled")
       : String(value);
   };
-  const description = (
-    <>
-      {t(props.spec.helpKey)}{" "}
-      <SettingsDefaultDescription value={defaultValue()} overridden={field().overridden} />
-    </>
-  );
+  const setting = () => configSettingId([...props.settings.sectionPath, ...props.spec.path]);
   const row = {
-    title: <>{t(props.spec.labelKey)}</>,
-    description,
+    title: <>{t(props.row?.titleKey ?? props.spec.labelKey)}</>,
+    description: <>{t(props.row?.descriptionKey ?? props.spec.helpKey)}</>,
   };
   const checked = () => {
     const value = field().value;
@@ -116,14 +121,17 @@ function CuratedField(props: { settings: CuratedSettingsProps; spec: CuratedSett
       <Match when={props.spec.kind === "toggle"}>
         <SettingsToggleRow
           {...row}
+          setting={setting()}
           checked={checked()}
           disabled={props.settings.disabled}
+          actions={props.row?.actions}
           onChange={(enabled) => props.settings.onPatch(props.spec.path, enabled)}
         />
       </Match>
       <Match when={props.spec.kind === "model"}>
         <SettingsRow
           {...row}
+          setting={setting()}
           control={
             <ModelPicker
               label={t(props.spec.labelKey)}
@@ -154,6 +162,7 @@ function CuratedField(props: { settings: CuratedSettingsProps; spec: CuratedSett
       <Match when={props.spec.kind === "segmented"}>
         <SettingsRow
           {...row}
+          setting={setting()}
           stacked={true}
           control={
             <SettingsSegmented<string>
@@ -181,6 +190,7 @@ function CuratedField(props: { settings: CuratedSettingsProps; spec: CuratedSett
       <Match when={true}>
         <SettingsRow
           {...row}
+          setting={setting()}
           control={
             <input
               class="settings-input"
@@ -195,6 +205,11 @@ function CuratedField(props: { settings: CuratedSettingsProps; spec: CuratedSett
               placeholder={defaultValue()}
               onChange={(event) => {
                 const input = event.currentTarget;
+                if (input.validity.badInput) {
+                  // Browsers sanitize unfinished numbers to empty, not a deliberate clear.
+                  input.value = text();
+                  return;
+                }
                 const next = input.value.trim();
                 if (!next) {
                   props.settings.onPatch(props.spec.path, undefined);
@@ -221,7 +236,43 @@ function CuratedField(props: { settings: CuratedSettingsProps; spec: CuratedSett
   );
 }
 
+function CuratedDisclosureRow(props: {
+  settings: CuratedSettingsProps;
+  spec: CuratedSettingsDisclosure;
+}) {
+  const [open, setOpen] = createSignal(false);
+  const fields = () => props.spec.fields.slice(1);
+  return (
+    <>
+      <CuratedField
+        settings={props.settings}
+        spec={props.spec.fields[0]!}
+        row={{
+          titleKey: props.spec.titleKey,
+          descriptionKey: props.spec.descriptionKey,
+          actions: (
+            <IconButton
+              class="curated-settings__disclosure"
+              icon="chevronRight"
+              label={t(props.spec.titleKey)}
+              aria-expanded={open() ? "true" : "false"}
+              onClick={() => setOpen((value) => !value)}
+            />
+          ),
+        }}
+      />
+      {/* Stays mounted while closed so an unsaved draft survives closing the row. */}
+      <div class="curated-settings__details" hidden={!open()}>
+        <For each={fields()} keyed={(field) => field.path.join(".")}>
+          {(field) => <CuratedField settings={props.settings} spec={field()} />}
+        </For>
+      </div>
+    </>
+  );
+}
+
 function CuratedSections(props: {
+  intro: JSX.Element;
   presentation: CuratedSettingsPresentation;
   config: Record<string, unknown> | null;
   path: readonly string[];
@@ -238,6 +289,7 @@ function CuratedSections(props: {
     };
   });
   const settings: CuratedSettingsProps = {
+    sectionPath: initialSectionPath,
     get document() {
       return props.config;
     },
@@ -256,9 +308,21 @@ function CuratedSections(props: {
   return (
     <For each={props.presentation.sections} keyed={(section) => section.titleKey}>
       {(section) => (
-        <SettingsSection title={t(section().titleKey)} description={t(section().descriptionKey)}>
-          <For each={section().fields} keyed={(field) => field.path.join(".")}>
+        <SettingsSection
+          title={t(section().titleKey)}
+          description={
+            section() === props.presentation.sections[0]
+              ? props.intro
+              : section().descriptionKey
+                ? t(section().descriptionKey!)
+                : undefined
+          }
+        >
+          <For each={section().fields ?? []} keyed={(field) => field.path.join(".")}>
             {(field) => <CuratedField settings={settings} spec={field()} />}
+          </For>
+          <For each={section().disclosures ?? []} keyed={(spec) => spec.titleKey}>
+            {(spec) => <CuratedDisclosureRow settings={settings} spec={spec()} />}
           </For>
         </SettingsSection>
       )}
@@ -277,15 +341,18 @@ export function CuratedSettingsPanel(props: {
   onPatch: (sectionPath: readonly string[], path: readonly string[], value: unknown) => void;
 }) {
   const path = () => curatedSettingsConfigPath(props.presentation, props.parameters);
+  const intro = (
+    <>
+      {t(props.presentation.intro.messageKey, props.messageParameters)}{" "}
+      <LearnMoreLink url={props.presentation.intro.url} />
+    </>
+  );
   return (
     <>
-      <p class="settings-page__intro">
-        {t(props.presentation.intro.messageKey, props.messageParameters)}{" "}
-        <LearnMoreLink url={props.presentation.intro.url} />
-      </p>
       {props.support === "unsupported" ? (
-        <SettingsSection title={t(props.presentation.unsupported.titleKey)}>
+        <SettingsSection title={t(props.presentation.unsupported.titleKey)} description={intro}>
           <SettingsRow
+            info
             title={t(props.presentation.unsupported.rowTitleKey)}
             description={t(props.presentation.unsupported.descriptionKey, props.messageParameters)}
           />
@@ -294,6 +361,7 @@ export function CuratedSettingsPanel(props: {
         <For each={[path()]} keyed={(item) => item.join("\0")}>
           {(item) => (
             <CuratedSections
+              intro={intro}
               presentation={props.presentation}
               config={props.config}
               path={item()}

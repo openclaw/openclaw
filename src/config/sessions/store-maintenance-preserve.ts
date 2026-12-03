@@ -6,6 +6,7 @@ import {
   collectSessionControllerTargets,
   collectSessionMutationIdentities,
 } from "../../sessions/session-controller.lifecycle.js";
+import { prepareUnfinishedGitHubPublicationKeys } from "../../state/github-publication-session-lifecycles.js";
 import { resolveExplicitIncognitoAgentSqliteTarget } from "../../state/openclaw-agent-db.paths.js";
 import { preparePersonalSessionPins } from "../../state/user-preferences-session-pins.js";
 import { SqliteSessionMutationConflictError } from "./session-mutation-conflict-error.js";
@@ -19,6 +20,8 @@ import type { SessionEntry } from "./types.js";
 
 type PreparedSessionMaintenancePreserveKeys = {
   capture(): Iterable<string> | undefined;
+  /** True while the provider cannot yet name every key it protects. */
+  isPending?(): boolean;
   refreshCandidates?(sessionKeys: readonly string[]): Iterable<string> | undefined;
   /** Release prepared source custody; this must not throw. */
   dispose(): void;
@@ -26,6 +29,7 @@ type PreparedSessionMaintenancePreserveKeys = {
 
 type PrepareSessionMaintenancePreserveKeys = (options: {
   native?: boolean;
+  env?: NodeJS.ProcessEnv;
 }) => Promise<PreparedSessionMaintenancePreserveKeys>;
 
 export type PreparedSessionMaintenancePreservation = {
@@ -53,6 +57,20 @@ export function registerSessionMaintenancePreserveKeysProvider(
   };
 }
 
+// Read durable receipts for both Gateway maintenance and offline sessions cleanup.
+registerSessionMaintenancePreserveKeysProvider(async ({ env }) => {
+  const publication = await prepareUnfinishedGitHubPublicationKeys(env);
+  return {
+    capture() {
+      if (!publication.isCurrent()) {
+        throw new SqliteSessionMutationConflictError("unfinished GitHub publications changed");
+      }
+      return publication.sessionKeys;
+    },
+    dispose() {},
+  };
+});
+
 /** Resolves store keys owned by active work, including aliases sharing a backing session id. */
 export function collectActiveSessionWorkAdmissionKeys(params: {
   storePath: string;
@@ -70,7 +88,8 @@ export async function prepareSessionMaintenancePreservation(
   options: { native?: boolean; env?: NodeJS.ProcessEnv } = {},
 ): Promise<PreparedSessionMaintenancePreservation> {
   const target = resolveExplicitIncognitoAgentSqliteTarget(storePath, { env: options.env });
-  const personalPins = await preparePersonalSessionPins({ env: target?.env ?? options.env });
+  const env = target?.env ?? options.env;
+  const personalPins = await preparePersonalSessionPins({ env });
   const registrations = [...preserveKeysProviders];
   const prepared: PreparedSessionMaintenancePreserveKeys[] = [];
   let disposed = false;
@@ -96,7 +115,7 @@ export async function prepareSessionMaintenancePreservation(
   };
   try {
     for (const registration of registrations) {
-      prepared.push(await registration.prepare(options));
+      prepared.push(await registration.prepare({ ...options, env }));
       assertProvidersCurrent();
     }
     const capture = (
@@ -111,11 +130,13 @@ export async function prepareSessionMaintenancePreservation(
         personalPins.retainOperation(operation);
       }
       const keys = new Set<string>(personalPins.sessionKeys);
+      let archivingDeferred = false;
       addSessionMaintenancePreserveKeys(
         keys,
         iterateProjectedAgentRunSessionKeys(buildProjectedAgentRunIndex()),
       );
       for (const facts of prepared) {
+        archivingDeferred ||= facts.isPending?.() === true;
         const values =
           sessionKeys !== undefined && facts.refreshCandidates
             ? facts.refreshCandidates(sessionKeys)
@@ -129,6 +150,7 @@ export async function prepareSessionMaintenancePreservation(
           ...(collectSessionControllerTargets(undefined, storePath).get(storePath) ?? []),
         ].toSorted(),
         lifecycleIdentities: collectSessionMutationIdentities(storePath),
+        ...(archivingDeferred ? { archivingDeferred: true as const } : {}),
       };
     };
     return {
@@ -147,14 +169,15 @@ export async function collectSessionMaintenancePreserveKeysForStore(params: {
   storePath: string;
   store: Record<string, SessionEntry>;
   baseKeys?: Iterable<string | undefined>;
-}): Promise<Set<string> | undefined> {
+}): Promise<{ keys: Set<string> | undefined; deferArchiving: boolean }> {
   const prepared = await prepareSessionMaintenancePreservation(params.storePath);
   try {
-    const keys = resolveSessionMaintenancePreserveKeys({
-      ...params,
-      snapshot: prepared.capture(),
-    });
-    return keys.size > 0 ? keys : undefined;
+    const snapshot = prepared.capture();
+    const keys = resolveSessionMaintenancePreserveKeys({ ...params, snapshot });
+    return {
+      keys: keys.size > 0 ? keys : undefined,
+      deferArchiving: snapshot.archivingDeferred === true,
+    };
   } finally {
     prepared.dispose();
   }

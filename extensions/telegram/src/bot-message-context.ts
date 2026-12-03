@@ -40,6 +40,7 @@ import {
 } from "./bot/helpers.js";
 import {
   applyTelegramTargetSession,
+  hasTelegramDmThreadSession,
   resolveTelegramConversationRoute,
 } from "./conversation-route.js";
 import { enforceTelegramDmAccess } from "./dm-access.js";
@@ -108,6 +109,7 @@ export const buildTelegramMessageContext = async ({
   replyMedia = [],
   replyChain = [],
   promptContext = [],
+  resolveSenderMedia,
   storeAllowFrom,
   options,
   bot,
@@ -316,6 +318,10 @@ export const buildTelegramMessageContext = async ({
     topicName = topic.topicName;
   }
 
+  const botHasTopicsEnabled =
+    (threadSpec.scope === "dm" &&
+      (msg.is_topic_message === true || isTelegramForumTopicTitleUpdate(msg))) ||
+    resolveTelegramBotHasTopicsEnabled(primaryCtx.me);
   route = applyTelegramTargetSession({
     cfg,
     route,
@@ -324,10 +330,7 @@ export const buildTelegramMessageContext = async ({
     isGroup,
     senderId,
     dmThreadId,
-    botHasTopicsEnabled:
-      (threadSpec.scope === "dm" &&
-        (msg.is_topic_message === true || isTelegramForumTopicTitleUpdate(msg))) ||
-      resolveTelegramBotHasTopicsEnabled(primaryCtx.me),
+    botHasTopicsEnabled,
   });
   const { sessionKey } = route;
   const activationOverride = await resolveGroupActivation({
@@ -421,14 +424,24 @@ export const buildTelegramMessageContext = async ({
     }
   }
 
+  const senderMedia =
+    isGroup && requireMention && bodyResult.effectiveWasMentioned && !bodyResult.commandSource
+      ? await resolveSenderMedia?.()
+      : undefined;
   const { ctxPayload, skillFilter, turn } = await buildTelegramInboundContextPayload({
     ...inboundContext,
+    ...(senderMedia ? { allMedia: [...allMedia, ...senderMedia.media] } : {}),
     conversationAvatar: resolveDirectAvatar?.(primaryCtx, cfg),
     replyMedia,
     replyChain,
-    promptContext,
+    promptContext: senderMedia?.promptContext ?? promptContext,
     isForum,
     dmThreadId,
+    dmThreadHasOwnSession: hasTelegramDmThreadSession({
+      bindingMode,
+      dmThreadId,
+      botHasTopicsEnabled,
+    }),
     route,
     bodyResult,
     historyLimit,
@@ -438,6 +451,14 @@ export const buildTelegramMessageContext = async ({
     topicName,
     sessionRuntime,
   });
+  if (options?.cancelledQueuedCount) {
+    ctxPayload.CommandCancelledQueuedCount = options.cancelledQueuedCount;
+  }
+  if (options?.directUserMessage && ctxPayload.InboundEventKind === "user_request") {
+    const { markDirectChannelUserMessage } =
+      await import("openclaw/plugin-sdk/session-transcript-runtime");
+    markDirectChannelUserMessage(ctxPayload);
+  }
   const ackReaction = resolveAckReaction(cfg, route.agentId, {
     channel: "telegram",
     accountId: account.accountId,
