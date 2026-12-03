@@ -105,6 +105,8 @@ public enum ChatTranscriptExporter {
             return "[\(text)]"
         case .reset:
             return "[\(divider.label) — \(divider.description ?? "")]"
+        case .projectMove:
+            return "[\(divider.label)]"
         }
     }
 

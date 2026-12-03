@@ -40,6 +40,7 @@ enum ChatTranscriptRow: Hashable, Identifiable {
     enum HistoryDividerKind: Hashable {
         case compaction
         case reset
+        case projectMove(String)
     }
 
     struct HistoryDivider: Hashable {
@@ -54,6 +55,8 @@ enum ChatTranscriptRow: Hashable, Identifiable {
                 String(localized: "Compacted history")
             case .reset:
                 String(localized: "Session reset")
+            case let .projectMove(project):
+                String(format: String(localized: "Moved to the %@ project"), project)
             }
         }
 
@@ -66,7 +69,7 @@ enum ChatTranscriptRow: Hashable, Identifiable {
 
         var description: String? {
             switch self.kind {
-            case .compaction:
+            case .compaction, .projectMove:
                 nil
             case .reset:
                 String(localized: "The earlier conversation was cleared.")
@@ -79,7 +82,14 @@ enum ChatTranscriptRow: Hashable, Identifiable {
                 "rectangle.compress.vertical"
             case .reset:
                 "arrow.counterclockwise"
+            case .projectMove:
+                "folder"
             }
+        }
+
+        var keepsCase: Bool {
+            if case .projectMove = self.kind { return true }
+            return false
         }
     }
 
@@ -140,6 +150,18 @@ enum ChatTranscriptRow: Hashable, Identifiable {
             default:
                 return nil
             }
+            return
+        }
+
+        if role == "custom", message.customType == "openclaw.project-move",
+           let project = ChatPayloadDecoding.trimmedNonEmptyString(
+               message.details?.dictionaryValue?["projectName"]?.value as? String)
+        {
+            self = .historyDivider(HistoryDivider(
+                id: message.id,
+                kind: .projectMove(project),
+                savedTokens: nil,
+                timestamp: message.timestamp))
             return
         }
 

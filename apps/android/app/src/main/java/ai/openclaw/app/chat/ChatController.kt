@@ -8339,7 +8339,7 @@ class ChatController internal constructor(
         truncated == JsonPrimitive(true) ||
           (truncated == null && content.any { it.type == "text" && it.text?.length == maxChars + legacySuffix.length && it.text.endsWith(legacySuffix) }),
       provenance = parseChatMessageProvenance(obj["provenance"]),
-      transcriptMarker = parseChatTranscriptMarker(obj["__openclaw"]),
+      transcriptMarker = parseChatTranscriptMarker(obj, role),
       senderLabel = obj["senderLabel"].asJsonStringOrNull()?.trim()?.takeIf { role == "user" && it.isNotEmpty() },
       provider = obj["provider"].asJsonStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
       model = obj["model"].asJsonStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
@@ -8364,8 +8364,16 @@ class ChatController internal constructor(
     )
   }
 
-  private fun parseChatTranscriptMarker(element: JsonElement?): ChatTranscriptMarker? {
-    val obj = element.asObjectOrNull() ?: return null
+  private fun parseChatTranscriptMarker(
+    message: JsonObject,
+    role: String,
+  ): ChatTranscriptMarker? {
+    val obj = message["__openclaw"].asObjectOrNull()
+    if (role == "custom" && message["customType"].asStringOrNull() == "openclaw.project-move") {
+      val projectName = message["details"].asObjectOrNull()?.nonBlankString("projectName") ?: return null
+      return ChatTranscriptMarker(kind = "project-move", id = obj?.get("id").asJsonStringOrNull(), projectName = projectName)
+    }
+    if (obj == null) return null
     return ChatTranscriptMarker(
       kind = obj["kind"].asJsonStringOrNull() ?: return null,
       id = obj["id"].asJsonStringOrNull(),
