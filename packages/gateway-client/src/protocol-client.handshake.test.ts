@@ -295,6 +295,70 @@ it("spreads exponential retries through the cap and reset", async () => {
   await expectCountAfter(27, createSocket.mock.calls, delays.length + 1);
   await expectCountAfter(1, createSocket.mock.calls, delays.length + 2);
 });
+it("retains short-session retries until an accepted hello stays connected for ten seconds", async () => {
+  vi.mocked(Math.random).mockReturnValue(0.5);
+  const onReconnectScheduled = vi.fn<(delayMs: number, signal: AbortSignal) => void>();
+  const { client, connections } = createProtocolHarness({
+    onReconnectScheduled,
+    handshake: { mode: "require-challenge", timeoutMs: 30_000 },
+  });
+  client.start();
+  for (const [index, delay] of [11, 22, 44, 11].entries()) {
+    const connection = connections[index];
+    assert(connection);
+    // A slow first handshake is not a stable admitted connection.
+    if (index === 0) {
+      await vi.advanceTimersByTimeAsync(10_000);
+    }
+    receiveConnectChallenge(connection);
+    receiveHello(connection);
+    await vi.advanceTimersByTimeAsync(index === 2 ? 9_999 : index === 3 ? 10_000 : 0);
+    connection.close(1006, "transport lost");
+    expect(onReconnectScheduled).toHaveBeenLastCalledWith(delay, expect.any(AbortSignal));
+    await expectCountAfter(delay - 1, connections, index + 1);
+    await expectCountAfter(1, connections, index + 2);
+  }
+});
+
+it("keeps failed handshakes in the streak and lets explicit reset and stop own recovery", async () => {
+  const onReconnectScheduled = vi.fn<(delayMs: number, signal: AbortSignal) => void>();
+  const {
+    client,
+    connections,
+    connection: first,
+  } = startProtocolHarness({
+    onReconnectScheduled,
+    handshake: { mode: "require-challenge", timeoutMs: 30_000 },
+  });
+  first.handlers.open();
+  await vi.advanceTimersByTimeAsync(10_000);
+  first.close(1006, "no hello");
+  await expectCountAfter(10, connections, 2);
+  const second = connections[1];
+  assert(second);
+  receiveConnectChallenge(second);
+  receiveHello(second);
+  await vi.advanceTimersByTimeAsync(0);
+  second.close(1006, "short admitted session");
+  expect(onReconnectScheduled).toHaveBeenLastCalledWith(20, expect.any(AbortSignal));
+  const pending = onReconnectScheduled.mock.lastCall?.[1];
+  assert(pending);
+  client.resetReconnectBackoff(25);
+  expect(pending.aborted).toBe(true);
+  client.start();
+  const third = connections[2];
+  assert(third);
+  third.close(1006, "manual retry");
+  expect(onReconnectScheduled).toHaveBeenLastCalledWith(25, expect.any(AbortSignal));
+  client.stop();
+  await expectCountAfter(30_000, connections, 3);
+  client.start();
+  const fourth = connections[3];
+  assert(fourth);
+  fourth.close(1006, "fresh lifecycle");
+  expect(onReconnectScheduled).toHaveBeenLastCalledWith(10, expect.any(AbortSignal));
+});
+
 it.each([false, true])(
   "does not retry after an error callback takes ownership (restart=%s)",
   async (restart) => {
