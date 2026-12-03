@@ -121,7 +121,12 @@ async function expectSelfHostedCatalog(
   baseUrl: string,
   config: OpenClawConfig = {},
 ) {
-  discoverLocalModelsMock.mockResolvedValueOnce(structuredClone(models));
+  discoverLocalModelsMock.mockImplementationOnce(
+    async (call: { onDiscoveryResult?: (result: unknown) => void }) => {
+      call.onDiscoveryResult?.({ kind: "success", health: "unknown", rows: [], fetchedAt: 0 });
+      return structuredClone(models);
+    },
+  );
   await expect(runSelfHostedCatalog(provider, config)).resolves.toEqual({
     provider: {
       baseUrl,
@@ -129,12 +134,14 @@ async function expectSelfHostedCatalog(
       apiKey: provider.id.toUpperCase() + "_API_KEY",
       models,
     },
+    outcomes: [{ provider: provider.id, status: "ready" }],
   });
   expect(discoverLocalModelsMock).toHaveBeenCalledWith({
     apiKey: provider.id === "vllm" ? "env-vllm-key" : "env-sglang-key",
     baseUrl,
     label: provider.id === "vllm" ? "vLLM" : "SGLang",
     discoverRuntimeContext: false,
+    onDiscoveryResult: expect.any(Function),
   });
 }
 
@@ -336,6 +343,29 @@ function describeSelfHostedDiscoveryContract(
         ),
       ).resolves.toBeNull();
       expect(discoverLocalModelsMock).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["unreachable", { kind: "unreachable", error: new Error("connection refused") }],
+      ["HTTP 503", { kind: "http-error", path: "/v1/models", status: 503 }],
+      ["malformed", { kind: "invalid-response", path: "/v1/models", error: new Error("bad") }],
+    ] as const)("reports a %s listing as unavailable, not as an empty list", async (_, result) => {
+      discoverLocalModelsMock.mockImplementationOnce(
+        async (call: { onDiscoveryResult?: (listing: unknown) => void }) => {
+          call.onDiscoveryResult?.(result);
+          return [];
+        },
+      );
+
+      await expect(runSelfHostedCatalog(getProvider(id))).resolves.toEqual({
+        provider: {
+          baseUrl: defaultUrl,
+          api: "openai-completions",
+          apiKey: `${id.toUpperCase()}_API_KEY`,
+          models: [],
+        },
+        outcomes: [{ provider: id, status: "unavailable" }],
+      });
     });
   });
 }
