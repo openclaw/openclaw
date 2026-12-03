@@ -263,9 +263,9 @@ export function observeTranscriptOffset(
   const publishReaderIntent = (towardEnd?: boolean) => {
     owner.endAnchor.clear();
     owner.onReaderScroll(towardEnd);
-    // Downward input at the physical end need not emit another offset event.
+    // Native movement may precede wheel delivery; capture the return even without another offset.
     if (towardEnd && owner.canFollowEnd()) {
-      owner.endAnchor.capture(element);
+      owner.endAnchor.capture(element, CHAT_TRANSCRIPT_END_THRESHOLD_PX);
     }
   };
   const settleMessageReveal = () => {

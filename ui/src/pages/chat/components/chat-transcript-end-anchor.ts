@@ -208,8 +208,8 @@ export class TranscriptEndAnchor {
     this.offset = null;
   }
 
-  capture(element: HTMLDivElement | null): boolean {
-    const atEnd = this.recordViewport(element);
+  capture(element: HTMLDivElement | null, tolerance = 1): boolean {
+    const atEnd = this.recordViewport(element, tolerance);
     this.captureRecordedOffset(atEnd);
     return atEnd;
   }
