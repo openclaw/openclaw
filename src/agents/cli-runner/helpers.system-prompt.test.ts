@@ -8,7 +8,6 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SecretInput } from "../../config/types.secrets.js";
 import { clearPluginCommands, registerPluginCommand } from "../../plugins/commands.js";
 import { resolveSessionGitCoauthorPrompt } from "../git-coauthor-prompt.js";
-import * as preparedModelCatalog from "../prepared-model-catalog.js";
 import { withPreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
 import { preparedModelRuntimeConfigsMatch } from "../prepared-model-runtime.owner.js";
 import { prepareAgentPromptRepoRoot, withAgentPromptProjects } from "../prompt-projects.js";
@@ -115,36 +114,6 @@ describe("buildCliAgentSystemPrompt", () => {
     expect(await prepare()).toBe(systemPrompt);
     const otherConfig = { ...turnConfig, agents: { defaults: { model: "fixture/other" } } };
     expect(await prepare(otherConfig)).not.toContain("- Current: fixture/current");
-  });
-
-  it("keeps the model aliases on queued follow-ups, which run outside any generation", async () => {
-    const keyRef = { source: "env" as const, provider: "default", id: "FIXTURE_KEY" };
-    const turnConfig = (webKey: SecretInput, modelKey: SecretInput = keyRef): OpenClawConfig => ({
-      agents: { defaults: { model: "fixture/current" } },
-      plugins: { entries: { brave: { config: { webSearch: { apiKey: webKey } } } } },
-      models: {
-        providers: { fixture: { baseUrl: "https://fixture.test", models: [], apiKey: modelKey } },
-      },
-    });
-    vi.spyOn(preparedModelCatalog, "getPublishedPreparedModelCatalogOwnerSnapshot").mockReturnValue(
-      {
-        config: turnConfig(keyRef),
-        agentId: "main",
-        workspaceDir: "/tmp",
-        configuredModelAliases: [{ alias: "Current", provider: "fixture", model: "current" }],
-      } as never,
-    );
-    const prepare = (config: OpenClawConfig) =>
-      prepareCliSystemPrompt({
-        workspaceDir: "/tmp",
-        agentId: "main",
-        config,
-        tools: [],
-        modelDisplay: "claude-cli/sonnet",
-      });
-    expect(await prepare(turnConfig("resolved"))).toContain("- Current: fixture/current");
-    // Any other difference, such as a model key, still keeps the published owner's aliases out.
-    expect(await prepare(turnConfig("resolved", "literal"))).not.toContain("- Current:");
   });
 
   it.each([true, false])(

@@ -44,6 +44,7 @@ import { accountFollowupTurn } from "./agent-runner-result-accounting.js";
 import { resolveFollowupCurrentMessageId } from "./agent-runner-utils.js";
 import { createCompactionNoticePayload } from "./compaction-notice.js";
 import { deliverFollowupDecision, resolveFollowupDeliveryDecision } from "./followup-delivery.js";
+import { runFollowupInPluginGeneration } from "./followup-plugin-generation.js";
 import { settleQueuedFollowupPresentation } from "./followup-presentation.js";
 import { executeFollowupTurn } from "./followup-turn-execution.js";
 import { readCreatedGoalContinuationId } from "./goal-continuation-return.js";
@@ -145,10 +146,12 @@ export function createFollowupRunner(
           withPluginRuntimeGatewayContextResolver(
             resolveGatewayContext,
             () =>
-              executeFollowup(queued, {
-                ...runnerDefaults,
-                typing: createFollowupTyping(runnerDefaults.opts, queued),
-              }),
+              runFollowupInPluginGeneration(queued, () =>
+                executeFollowup(queued, {
+                  ...runnerDefaults,
+                  typing: createFollowupTyping(runnerDefaults.opts, queued),
+                }),
+              ),
             {
               inheritRequestScope: false,
             },
