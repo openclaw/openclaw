@@ -154,6 +154,12 @@ command reports the resolved workspace path and that nothing was indexed, and
 leaves the missing `memory/` directory for the first memory write to create.
 An index request that joins an active pass also processes newly observed
 memory-file changes before reporting completion.
+
+`memory index` and `memory status --index` report indexing failures and exit with
+code 1, including local embedding failures recorded during the sync. Successful
+indexing without semantic vectors remains successful; `memory index` warns that
+vector recall is degraded. Background keyword-search fallback is unchanged.
+
 Internal Active Memory recall, dreaming-narrative, cron, and heartbeat session transcripts are
 excluded from indexing, including retained compressed narrative archives whose
 original sessions are no longer active. Sessions previously selected by
