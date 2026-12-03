@@ -629,6 +629,7 @@ struct OpenClawApp: App {
             // A run that turned task progress off must not hide it from the next fixture.
             UserDefaults.standard.removeObject(forKey: OpenClawChatTaskProgress.showKey)
             UserDefaults.standard.removeObject(forKey: OpenClawPullRequestOpenTarget.defaultsKey)
+            UserDefaults.standard.removeObject(forKey: OpenClawPullRequestPills.showKey)
             appModel.enterScreenshotFixtureMode()
             if let state = Self.talkFixtureState {
                 appModel.talkMode.enterChatFixture(state)

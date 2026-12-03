@@ -20,6 +20,7 @@ struct ChatActivityDock: View {
     @State private var pendingChild: (key: String, name: String)?
     @State private var sheet: ChatActivitySheet?
     @AppStorage(OpenClawChatTaskProgress.showKey) private var showsTaskProgress = true
+    @AppStorage(OpenClawPullRequestPills.showKey) private var showsPullRequestPills = true
     #endif
     /// The approval card draws nothing without an approval, so its height says whether one waits.
     @State private var approvalShown = false
@@ -34,6 +35,18 @@ struct ChatActivityDock: View {
         self.accessory = accessory
         self.column = column
         self._dismissedProgressCards = dismissedProgressCards
+    }
+
+    /// Drops the PRs hidden in this chat, or every PR pill when Settings › Coding turns them off.
+    nonisolated static func visiblePills(
+        _ pills: [ChatActivityPill],
+        hidden: Set<String>,
+        showsPullRequests: Bool) -> [ChatActivityPill]
+    {
+        pills.filter { pill in
+            guard case let .pullRequest(id) = pill.kind else { return true }
+            return showsPullRequests && !hidden.contains(id.lowercased())
+        }
     }
 
     /// The Mac keeps its progress card; the phone shows the pills instead.
@@ -54,10 +67,10 @@ struct ChatActivityDock: View {
         let input = self.viewModel.activityInput(approvalPending: self.approvalShown, showsProgress: showsProgress)
         let scope = self.viewModel.prVisibilityScope
         let hidden = ChatPRVisibility.shared.hidden(in: scope)
-        let pills = ChatActivityRules.pills(input).filter { pill in
-            if case let .pullRequest(id) = pill.kind { return !hidden.contains(id.lowercased()) }
-            return true
-        }
+        let pills = Self.visiblePills(
+            ChatActivityRules.pills(input),
+            hidden: hidden,
+            showsPullRequests: self.showsPullRequestPills)
         // The connection's status strip opens the dock, above the pills and the approval card: it grows the
         // dock upward, so the pills and the card under it never move when it comes or goes. It keeps 8 pt
         // from the pills' faces (whose row starts 6 pt above them), the card, or the composer.

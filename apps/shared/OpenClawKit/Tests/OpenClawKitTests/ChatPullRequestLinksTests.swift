@@ -117,4 +117,27 @@ struct ChatPullRequestLinksTests {
         #expect(OpenClawPullRequestOpenTarget.gitHub.rawValue == "github")
         #expect(OpenClawPullRequestOpenTarget.allCases == [.openClaw, .gitHub])
     }
+
+    @Test func pullRequestPillsDefaultOnAndPersist() throws {
+        let suite = "ChatPullRequestLinksTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(OpenClawPullRequestPills.shows(in: defaults))
+        defaults.set(false, forKey: OpenClawPullRequestPills.showKey)
+        #expect(!OpenClawPullRequestPills.shows(in: defaults))
+        defaults.set(true, forKey: OpenClawPullRequestPills.showKey)
+        #expect(OpenClawPullRequestPills.shows(in: defaults))
+    }
+
+    @Test func pillsSwitchHidesOnlyPullRequestPills() {
+        func pill(_ kind: ChatActivityPill.Kind) -> ChatActivityPill {
+            ChatActivityPill(
+                kind: kind, symbol: nil, label: "", count: nil, badge: nil, labelTone: .neutral, accessibilityLabel: "")
+        }
+        let pills = [pill(.goal), pill(.pullRequest("openclaw/openclaw#1")), pill(.pullRequest("openclaw/openclaw#2"))]
+        let shown = ChatActivityDock.visiblePills(pills, hidden: ["openclaw/openclaw#2"], showsPullRequests: true)
+        #expect(shown.map(\.kind) == [.goal, .pullRequest("openclaw/openclaw#1")])
+        let off = ChatActivityDock.visiblePills(pills, hidden: [], showsPullRequests: false)
+        #expect(off.map(\.kind) == [.goal])
+    }
 }

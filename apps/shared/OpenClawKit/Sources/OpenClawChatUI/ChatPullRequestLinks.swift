@@ -35,6 +35,17 @@ public enum OpenClawPullRequestOpenTarget: RawRepresentable, CaseIterable, Senda
     }
 }
 
+/// The PR pills switch in Settings › Coding, kept on this device only. Off hides the pull request pills above the
+/// composer; links to pull requests in messages still open where "Open pull requests in" says.
+public enum OpenClawPullRequestPills {
+    public static let showKey = "openclaw.coding.showPullRequestPills"
+
+    /// On unless the switch was turned off.
+    public static func shows(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: self.showKey) as? Bool ?? true
+    }
+}
+
 /// The pull request a link in the chat names, keyed like the PR pills ("owner/repo#number").
 struct ChatPullRequestLink: Equatable {
     let id: String
