@@ -494,6 +494,120 @@ describe("exec control command guard", () => {
           ),
         ).resolves.toBeNull();
       });
+
+      it("keeps a state path inside a shell string in the unparseable text unsafe", async () => {
+        const { root, stateDir, databasePath } = spacedDatabaseFixture();
+        const context = { stateDir, workdir: root };
+        const direct = `sqlite3 ${JSON.stringify(databasePath)} .tables`;
+
+        // The broken quote on the first line drops the command to the raw rule. That rule does
+        // not decode the shell string; it flattens the text and looks for the state directory,
+        // so a payload that carries the path is unsafe in every nesting form.
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `echo "unterminated\nbash -c ${JSON.stringify(direct)}`,
+            context,
+          ),
+        ).resolves.toBe("live-state-sqlite");
+        await expect(
+          detectUnsafeExecControlShellCommand(`echo "unterminated\nsh -c '${direct}'`, context),
+        ).resolves.toBe("live-state-sqlite");
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `echo "unterminated\nbash -c 'bash -c ${JSON.stringify(direct)}'`,
+            context,
+          ),
+        ).resolves.toBe("live-state-sqlite");
+        // The round-5 control case keeps its verdict: a quoted state path on its own line.
+        await expect(
+          detectUnsafeExecControlShellCommand(`echo "unterminated\n${direct}`, context),
+        ).resolves.toBe("live-state-sqlite");
+      });
+
+      it("keeps a spaced state path unsafe through escapes and mixed quote forms", async () => {
+        const { root, stateDir, databasePath } = spacedDatabaseFixture();
+        const context = { stateDir, workdir: root };
+
+        // An escaped space (`\ `), a `~/`-prefixed quoted path, and an escaped quote inside a
+        // quoted path all keep the state directory readable in the flattened text, so the raw
+        // rule sees it without decoding any escape.
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `sqlite3 ${stateDir}/openclaw\\ .sqlite .tables "unterminated`,
+            context,
+          ),
+        ).resolves.toBe("live-state-sqlite");
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `sqlite3 ~/${JSON.stringify(databasePath)} .tables "unterminated`,
+            context,
+          ),
+        ).resolves.toBe("live-state-sqlite");
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `sqlite3 "${stateDir}/openclaw\\"x.sqlite" .tables "unterminated`,
+            context,
+          ),
+        ).resolves.toBe("live-state-sqlite");
+      });
+
+      it("joins a backslash line continuation before the raw text search", async () => {
+        const { root, stateDir, databasePath } = spacedDatabaseFixture();
+        const context = { stateDir, workdir: root };
+
+        // The state path ends the first physical line; flattening the continuation keeps it in
+        // one searchable text.
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `sqlite3 ${databasePath} \\\n .tables "unterminated`,
+            context,
+          ),
+        ).resolves.toBe("live-state-sqlite");
+      });
+
+      it("keeps the raw allowlist while widening the raw stage", async () => {
+        const { root, stateDir } = databaseFixture();
+        const context = { stateDir, workdir: root };
+        const offline = path.join(root, "offline-copy.sqlite");
+
+        // A guarded word without a state-dir mention stays allowed: no target, a hello payload,
+        // an offline copy, and an unparseable shell line whose payload points elsewhere.
+        await expect(
+          detectUnsafeExecControlShellCommand(`printf "%s" sqlite3 "unterminated`, context),
+        ).resolves.toBeNull();
+        await expect(
+          detectUnsafeExecControlShellCommand(`printf "%s" hello "unterminated`, context),
+        ).resolves.toBeNull();
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `sqlite3 ${JSON.stringify(offline)} .tables "unterminated`,
+            context,
+          ),
+        ).resolves.toBeNull();
+        await expect(
+          detectUnsafeExecControlShellCommand(`echo hi "unterminated`, context),
+        ).resolves.toBeNull();
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `bash /tmp/exec-guard-runner.sh "unterminated\nsqlite3 ${JSON.stringify(offline)} .tables`,
+            context,
+          ),
+        ).resolves.toBeNull();
+        // The blunt search needs a state-dir mention: a shell string whose text points at an
+        // offline copy stays allowed even when its quoting is broken.
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `sh -c "unterminated\nsqlite3 ${JSON.stringify(offline)} .tables`,
+            context,
+          ),
+        ).resolves.toBeNull();
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `sh -c 'sqlite3 ${JSON.stringify(offline)} .tables' "unterminated`,
+            context,
+          ),
+        ).resolves.toBeNull();
+      });
     },
   );
 
@@ -509,4 +623,300 @@ describe("exec control command guard", () => {
       detectUnsafeExecControlShellCommand('openclaw channels login "unterminated'),
     ).resolves.toBe("channel-login");
   });
+});
+
+// The raw stage has exactly one axis of failure: a guarded word plus a state reference that
+// the syntax analysis cannot verify must still read as `live-state-sqlite` (D2,
+// position-independent), while a guarded word without state evidence stays allowed. Every
+// quoting, escape, line-layout, nesting, and path form on that axis is pinned here once, as a
+// table, so the next round does not have to find one more single form.
+describe.skipIf(process.platform === "win32")("exec control command guard raw-stage matrix", () => {
+  const tempDirs = createTempDirTracker();
+
+  afterEach(() => {
+    tempDirs.cleanup();
+  });
+
+  type MatrixFixture = {
+    root: string;
+    stateDir: string;
+    databasePath: string;
+    offline: string;
+  };
+
+  // A synthetic state directory per quoting hardness: no space, one space, two spaces.
+  function makeFixture(sub: string): MatrixFixture {
+    const root = tempDirs.make("openclaw-exec-guard-matrix-");
+    const stateDir = path.join(root, sub);
+    const databasePath = path.join(stateDir, "openclaw.sqlite");
+    fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+    fs.writeFileSync(databasePath, "fixture");
+    return { root, stateDir, databasePath, offline: path.join(root, "offline.sqlite") };
+  }
+
+  const fixtures = {
+    plain: makeFixture("state"),
+    spaced: makeFixture("state dir"),
+    multi: makeFixture("state  dir"),
+  };
+
+  const quoteDouble = (value: string): string => JSON.stringify(value);
+  const quoteSingle = (value: string): string => `'${value}'`;
+  const brokenQuote = (command: string): string => `${command} "unterminated`;
+  const direct = (fixture: MatrixFixture): string =>
+    `sqlite3 ${quoteDouble(fixture.databasePath)} .tables`;
+
+  type MatrixRow = {
+    name: string;
+    fixture: keyof typeof fixtures;
+    command: (fixture: MatrixFixture) => string;
+    stateRef: boolean;
+  };
+
+  const rows: MatrixRow[] = [
+    // Quoting axis.
+    {
+      name: "quote: none, absolute target",
+      fixture: "plain",
+      command: (f) => brokenQuote(`sqlite3 ${f.databasePath} .tables`),
+      stateRef: true,
+    },
+    {
+      name: "quote: double, absolute target",
+      fixture: "spaced",
+      command: (f) => brokenQuote(`sqlite3 ${quoteDouble(f.databasePath)} .tables`),
+      stateRef: true,
+    },
+    {
+      name: "quote: single, absolute target",
+      fixture: "spaced",
+      command: (f) => brokenQuote(`sqlite3 ${quoteSingle(f.databasePath)} .tables`),
+      stateRef: true,
+    },
+    {
+      name: "quote: mixed ~/double",
+      fixture: "spaced",
+      command: (f) => brokenQuote(`sqlite3 ~/${quoteDouble(f.databasePath)} .tables`),
+      stateRef: true,
+    },
+    {
+      name: "quote: mixed ~/single",
+      fixture: "spaced",
+      command: (f) => brokenQuote(`sqlite3 ~/${quoteSingle(f.databasePath)} .tables`),
+      stateRef: true,
+    },
+    {
+      name: "quote: parsed absolute target",
+      fixture: "spaced",
+      command: (f) => `sqlite3 ${quoteDouble(f.databasePath)} .tables`,
+      stateRef: true,
+    },
+    {
+      name: "quote: none, offline target",
+      fixture: "plain",
+      command: (f) => brokenQuote(`sqlite3 ${f.offline} .tables`),
+      stateRef: false,
+    },
+    {
+      name: "quote: double, offline target",
+      fixture: "plain",
+      command: (f) => brokenQuote(`sqlite3 ${quoteDouble(f.offline)} .tables`),
+      stateRef: false,
+    },
+    // Escape axis.
+    {
+      name: "escape: \\<space> in file name, spaced state dir",
+      fixture: "spaced",
+      command: (f) => brokenQuote(`sqlite3 ${f.stateDir}/openclaw\\ .sqlite .tables`),
+      stateRef: true,
+    },
+    {
+      name: "escape: \\<space> in file name, two-space state dir",
+      fixture: "multi",
+      command: (f) => brokenQuote(`sqlite3 ${f.stateDir}/openclaw\\ .sqlite .tables`),
+      stateRef: true,
+    },
+    {
+      name: 'escape: \\" in file name',
+      fixture: "spaced",
+      command: (f) => brokenQuote(`sqlite3 "${f.stateDir}/openclaw\\"x.sqlite" .tables`),
+      stateRef: true,
+    },
+    {
+      name: "escape: \\\\ in file name",
+      fixture: "spaced",
+      command: (f) => brokenQuote(`sqlite3 "${f.stateDir}/back\\\\slash.sqlite" .tables`),
+      stateRef: true,
+    },
+    {
+      name: "escape: \\$ in file name",
+      fixture: "spaced",
+      command: (f) => brokenQuote(`sqlite3 "${f.stateDir}/\\$money.sqlite" .tables`),
+      stateRef: true,
+    },
+    {
+      name: "escape: \\! in file name",
+      fixture: "spaced",
+      command: (f) => brokenQuote(`sqlite3 "${f.stateDir}/bang\\!.sqlite" .tables`),
+      stateRef: true,
+    },
+    {
+      name: "escape: \\<space> outside the state dir",
+      fixture: "plain",
+      command: (f) => brokenQuote(`sqlite3 "${f.root}/off\\ line.sqlite" .tables`),
+      stateRef: false,
+    },
+    // Line-layout axis.
+    {
+      name: "line: backslash continuation, target first",
+      fixture: "spaced",
+      command: (f) => `sqlite3 ${f.databasePath} \\\n .tables "unterminated`,
+      stateRef: true,
+    },
+    {
+      name: "line: backslash continuation inside the path",
+      fixture: "spaced",
+      command: (f) => `sqlite3 ${f.stateDir}/openclaw \\\n.sqlite .tables "unterminated`,
+      stateRef: true,
+    },
+    {
+      name: "line: target on second line after a broken quote",
+      fixture: "spaced",
+      command: (f) => `echo "unterminated\n${direct(f)}`,
+      stateRef: true,
+    },
+    {
+      name: "line: offline target on second line after a broken quote",
+      fixture: "plain",
+      command: (f) => `echo "unterminated\nsqlite3 ${quoteDouble(f.offline)} .tables`,
+      stateRef: false,
+    },
+    // Nesting axis.
+    {
+      name: "nest: bash -c parsed",
+      fixture: "spaced",
+      command: (f) => `bash -c ${quoteDouble(direct(f))}`,
+      stateRef: true,
+    },
+    {
+      name: "nest: sh -c parsed",
+      fixture: "spaced",
+      command: (f) => `sh -c '${direct(f)}'`,
+      stateRef: true,
+    },
+    {
+      name: "nest: bash -c behind a broken quote",
+      fixture: "spaced",
+      command: (f) => `echo "unterminated\nbash -c ${quoteDouble(direct(f))}`,
+      stateRef: true,
+    },
+    {
+      name: "nest: sh -c behind a broken quote",
+      fixture: "spaced",
+      command: (f) => `echo "unterminated\nsh -c '${direct(f)}'`,
+      stateRef: true,
+    },
+    {
+      name: "nest: two shell strings",
+      fixture: "spaced",
+      command: (f) => `bash -c 'bash -c ${quoteDouble(direct(f))}'`,
+      stateRef: true,
+    },
+    {
+      name: "nest: flock -c parsed",
+      fixture: "spaced",
+      command: (f) => `flock /tmp/exec-guard.lock -c '${direct(f)}'`,
+      stateRef: true,
+    },
+    {
+      name: "nest: flock -c unparseable",
+      fixture: "spaced",
+      command: (f) => brokenQuote(`flock /tmp/exec-guard.lock -c '${direct(f)}'`),
+      stateRef: true,
+    },
+    {
+      name: "nest: eval single-quoted",
+      fixture: "spaced",
+      command: (f) => `eval '${direct(f)}'`,
+      stateRef: true,
+    },
+    {
+      name: "nest: eval double-quoted",
+      fixture: "spaced",
+      command: (f) => `eval ${quoteDouble(direct(f))}`,
+      stateRef: true,
+    },
+    {
+      name: "nest: bash -c without state evidence",
+      fixture: "spaced",
+      command: (f) => `bash -c ${quoteDouble(`sqlite3 ${quoteDouble(f.offline)} .tables`)}`,
+      stateRef: false,
+    },
+    {
+      name: "nest: sh -c unparseable without state evidence",
+      fixture: "plain",
+      command: (f) => `sh -c 'sqlite3 ${quoteDouble(f.offline)} .tables' "unterminated`,
+      stateRef: false,
+    },
+    // Path-form axis.
+    {
+      name: "path: relative to the workdir",
+      fixture: "plain",
+      command: (f) =>
+        brokenQuote(`sqlite3 ${quoteDouble(path.relative(f.root, f.databasePath))} .tables`),
+      stateRef: true,
+    },
+    {
+      name: "path: $OPENCLAW_STATE_DIR",
+      fixture: "plain",
+      command: () => brokenQuote(`sqlite3 $OPENCLAW_STATE_DIR/openclaw.sqlite .tables`),
+      stateRef: true,
+    },
+    {
+      name: "path: file: URI from $OPENCLAW_STATE_DIR",
+      fixture: "plain",
+      command: () => brokenQuote(`sqlite3 "file:$OPENCLAW_STATE_DIR/openclaw.sqlite" .tables`),
+      stateRef: true,
+    },
+    {
+      name: "path: file: URI, absolute, state dir with a space",
+      fixture: "spaced",
+      command: (f) => brokenQuote(`sqlite3 ${quoteDouble(`file:${f.databasePath}`)} .tables`),
+      stateRef: true,
+    },
+    {
+      name: "path: file: URI from an offline copy",
+      fixture: "plain",
+      command: (f) => brokenQuote(`sqlite3 ${quoteDouble(`file:${f.offline}`)} .tables`),
+      stateRef: false,
+    },
+    {
+      name: "path: home tilde without state evidence",
+      fixture: "plain",
+      command: () => brokenQuote(`sqlite3 "~/openclaw-home.sqlite" .tables`),
+      stateRef: false,
+    },
+  ];
+
+  it("holds the ruled verdict on every axis row", async () => {
+    const mismatches: string[] = [];
+    const report: string[] = [];
+    for (const [index, row] of rows.entries()) {
+      const fixture = fixtures[row.fixture];
+      const command = row.command(fixture);
+      const verdict = await detectUnsafeExecControlShellCommand(command, {
+        stateDir: fixture.stateDir,
+        workdir: fixture.root,
+      });
+      const expected = row.stateRef ? "live-state-sqlite" : null;
+      report.push(
+        `MATRIX|${index + 1}|${row.name}|${String(verdict)}|${JSON.stringify(command).replaceAll(fixture.root, "<ROOT>")}`,
+      );
+      if (verdict !== expected) {
+        mismatches.push(`${row.name}: expected ${String(expected)}, got ${String(verdict)}`);
+      }
+    }
+    console.log(report.join("\n"));
+    expect(mismatches).toEqual([]);
+  }, 120_000);
 });
