@@ -1,11 +1,12 @@
 import { createSignal } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { page } from "vitest/browser";
 import "../../styles.css";
 import { createMediaQueryList } from "../../test-helpers/media-query.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import { formatIsoDate } from "./helpers.ts";
+import { createUsagePageFixture } from "./usage-page.test-support.ts";
 import { usageState } from "./view-render.test-support.ts";
 import { projectUsageData, usageSession } from "./view.test-support.ts";
 import { renderUsage } from "./view.tsx";
@@ -78,6 +79,44 @@ describe("Usage at phone width", () => {
     flush();
     await expect.element(button).not.toBeInTheDocument();
     expect(positions()).toEqual(completePositions);
+  });
+
+  it("keeps the summary still when the agent picker arrives at enlarged text", async () => {
+    await page.viewport(320, 844);
+    const style = document.documentElement.style;
+    const previousScale = style.getPropertyValue("--control-ui-text-scale");
+    style.setProperty("--control-ui-text-scale", "1.4");
+    onTestFinished(() => style.setProperty("--control-ui-text-scale", previousScale));
+
+    const listeners = new Set<() => void>();
+    const { page: usage, context } = await createUsagePageFixture(
+      async () => ({ providers: [] }),
+      true,
+      (fixture) => {
+        fixture.agents.subscribe = (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        };
+      },
+    );
+    onTestFinished(() => usage.remove());
+    const agent = page.elementLocator(usage.element).locator(".agent-select__trigger");
+    await expect.element(agent).not.toBeInTheDocument();
+    const summary = usage.querySelector(".usage-summary-strip")!;
+    const initialTop = summary.getBoundingClientRect().top;
+
+    context.agents.state.agentsList = {
+      defaultId: "main",
+      mainKey: "main",
+      scope: "per-sender",
+      agents: [
+        { id: "main", name: "Studio assistant" },
+        { id: "research", name: "Research" },
+      ],
+    };
+    listeners.forEach((listener) => listener());
+    await expect.element(agent).toBeVisible();
+    expect(summary.getBoundingClientRect().top).toBe(initialTop);
   });
 
   it("keeps chart selections and query terms visible on the page", () => {
