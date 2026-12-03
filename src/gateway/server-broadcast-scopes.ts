@@ -48,7 +48,8 @@ const EVENT_SCOPE_GUARDS: Record<string, string[]> = {
   "exec.approval.resolved": [APPROVALS_SCOPE],
   "question.requested": [QUESTIONS_SCOPE],
   "question.resolved": [QUESTIONS_SCOPE],
-  heartbeat: [],
+  // Carries a proactive check's reply preview and delivery target; same scope as last-heartbeat.
+  heartbeat: [READ_SCOPE],
   "plugin.approval.requested": [APPROVALS_SCOPE],
   "plugin.approval.resolved": [APPROVALS_SCOPE],
   "openclaw.approval.requested": [APPROVALS_SCOPE],
