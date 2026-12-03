@@ -13,12 +13,14 @@ import {
   stageSessionPendingInput,
   type SessionPendingInputReceipt,
 } from "../config/sessions/session-accessor.pending-inputs.js";
+import { pendingSessionEntryPublications } from "../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { addSessionMember, removeSessionMember } from "../config/sessions/session-sharing-store.js";
 import { removeSessionMember as removeSessionMemberSync } from "../config/sessions/session-sharing-store.native.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
+import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import {
@@ -278,6 +280,40 @@ function invalidateSessionReadFacts(scope: { agentId: string; sessionKey: string
   });
 }
 
+/**
+ * Simulate the publication an admitted writer starts for its own row (as at the first transcript
+ * commit): the retained facts read sees it as pending until it settles.
+ */
+function stagePendingEntryPublication(
+  scope: { agentId: string; sessionKey: string },
+  entryPostimage: Parameters<typeof replaceSessionEntrySync>[1],
+) {
+  const identity = readDatabasePathIdentitySync(resolveOpenClawAgentSqlitePath(scope));
+  const owners = new Set([
+    {
+      superseded: new Set<string>(),
+      membershipInvalidated: new Set<string>(),
+      sharingUnchanged: new Set<string>(),
+      generationUnchanged: new Set<string>(),
+      settled: false,
+      completion: new Promise<void>(() => {}),
+      entryPostimages: new Map([[scope.sessionKey, entryPostimage]]),
+    },
+  ]);
+  const keys = [
+    `${identity.key}\u0000${scope.sessionKey}`,
+    `file:${identity.key}\u0000${scope.sessionKey}`,
+  ];
+  for (const key of keys) {
+    pendingSessionEntryPublications.set(key, owners as never);
+  }
+  return () => {
+    for (const key of keys) {
+      pendingSessionEntryPublications.delete(key);
+    }
+  };
+}
+
 it("names the prepared session-facts refusal on the sessions.send source path", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const cfg = rolePolicyConfig();
@@ -305,6 +341,109 @@ it("names the prepared session-facts refusal on the sessions.send source path", 
     authorization.assertCurrent();
     // The session row moved after admission, as in the live worker turn.
     replaceSessionEntrySync(scope, { ...entry, sessionId: "facts-refusal-session-moved" });
+    invalidateSessionReadFacts(scope);
+    expect(() => authorization.assertCurrent()).toThrow(
+      /session changed before sessions\.send; retry the request \[session facts unavailable\]/,
+    );
+  }));
+
+it("re-reads the retained binding instead of refusing when only this run's writer claim is pending", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = rolePolicyConfig();
+    const client = roleClient("write", "pending-writer");
+    const scope = session;
+    const entry = {
+      sessionId: "pending-writer-session",
+      lifecycleRevision: "before-pending-writer",
+      updatedAt: 1,
+      createdActor: createdActor(client.authenticatedUserProfile!.profileId),
+    };
+    replaceSessionEntrySync(scope, entry);
+    const context = { getRuntimeConfig: () => cfg } as GatewayRequestContext;
+    const result = await resolveSessionMutationAuthorizationAsync({
+      client,
+      method: "sessions.send",
+      requestParams: { key: scope.sessionKey, agentId: scope.agentId },
+      context,
+    });
+    expect(result.error).toBeNull();
+    const authorization = result.authorization!;
+    using _ = { [Symbol.dispose]: () => authorization.release?.() };
+    authorization.assertCurrent();
+    // The first transcript commit publishes this row while only the run-owned writer fields
+    // differ from the admitted facts; the target itself did not change.
+    const release = stagePendingEntryPublication(scope, {
+      ...entry,
+      activeWriterRunId: "run-pending-writer",
+    });
+    try {
+      expect(() => authorization.assertCurrent()).not.toThrow();
+    } finally {
+      release();
+    }
+  }));
+
+it("keeps refusing while a pending publication carries a real target change", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = rolePolicyConfig();
+    const client = roleClient("write", "pending-target");
+    const scope = session;
+    const entry = {
+      sessionId: "pending-target-session",
+      lifecycleRevision: "before-pending-target",
+      updatedAt: 1,
+      createdActor: createdActor(client.authenticatedUserProfile!.profileId),
+    };
+    replaceSessionEntrySync(scope, entry);
+    const context = { getRuntimeConfig: () => cfg } as GatewayRequestContext;
+    const result = await resolveSessionMutationAuthorizationAsync({
+      client,
+      method: "sessions.send",
+      requestParams: { key: scope.sessionKey, agentId: scope.agentId },
+      context,
+    });
+    expect(result.error).toBeNull();
+    const authorization = result.authorization!;
+    using _ = { [Symbol.dispose]: () => authorization.release?.() };
+    authorization.assertCurrent();
+    // A moved session id is not a writer-only difference: the re-read must not rescue it.
+    const release = stagePendingEntryPublication(scope, {
+      ...entry,
+      sessionId: "pending-target-session-moved",
+    });
+    try {
+      expect(() => authorization.assertCurrent()).toThrow(
+        /session changed before sessions\.send; retry the request \[session facts unavailable\]/,
+      );
+    } finally {
+      release();
+    }
+  }));
+
+it("refuses once the bounded re-read is exhausted", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = rolePolicyConfig();
+    const client = roleClient("write", "re-read-exhausted");
+    const scope = session;
+    const entry = {
+      sessionId: "re-read-exhausted-session",
+      lifecycleRevision: "before-exhaustion",
+      updatedAt: 1,
+      createdActor: createdActor(client.authenticatedUserProfile!.profileId),
+    };
+    replaceSessionEntrySync(scope, entry);
+    const context = { getRuntimeConfig: () => cfg } as GatewayRequestContext;
+    const result = await resolveSessionMutationAuthorizationAsync({
+      client,
+      method: "sessions.send",
+      requestParams: { key: scope.sessionKey, agentId: scope.agentId },
+      context,
+    });
+    expect(result.error).toBeNull();
+    const authorization = result.authorization!;
+    using _ = { [Symbol.dispose]: () => authorization.release?.() };
+    authorization.assertCurrent();
+    // Both scopes are unreadable: the budget is spent and the refusal stands.
     invalidateSessionReadFacts(scope);
     expect(() => authorization.assertCurrent()).toThrow(
       /session changed before sessions\.send; retry the request \[session facts unavailable\]/,
