@@ -157,7 +157,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   const assertTrajectoryCurrent = requireActiveAssertion(params.abortSignal);
   const trajectoryRecorder = await prepareEmbeddedHarnessTrajectory({
     attempt: params,
-    harnessId: runtime.agentHarness.id,
+    harness: runtime.agentHarness,
     model: effectiveModel,
     modelId,
     provider,
