@@ -692,12 +692,16 @@ openclaw templates release <agent-id>
 openclaw gateway start
 ```
 
-Release shows the agent's tool settings and asks for confirmation; pass `--yes`
-in scripts. It removes the Template consent and ownership records only. The
-agent, its workspace, sessions, plugins, MCP servers, and automations stay, and
-from then on it is an ordinary agent whose settings you manage with
-`openclaw config` and the agent commands. Release refuses to run while the
-Gateway is running.
+For a configured agent, release shows its tool settings before asking for
+confirmation. After release, it is an ordinary agent whose settings you manage
+with `openclaw config` and the agent commands.
+
+If you already removed an agent from the configuration, use the same command to
+clear its remaining Template ownership records. In both cases, release removes
+only the Template consent and ownership records. Any remaining workspace,
+sessions, plugins, MCP servers, and automations stay. Release requires
+confirmation. Pass `--yes` in scripts. Release refuses to run while the Gateway
+is running.
 
 ## Command reference
 
@@ -710,7 +714,7 @@ Gateway is running.
 | `templates build [path] --out <tgz>` | Build a deterministic package artifact.           |
 | `templates inspect <source>`         | Inspect a canonical package or `CLAW.md`.         |
 | `templates add <source>`             | Create a new agent and install its requirements.  |
-| `templates release <agent-id>`       | Make an earlier Template-managed agent ordinary.  |
+| `templates release <agent-id>`       | Remove legacy Template ownership records.         |
 
 Use `--json` for experimental machine-readable output. Validation errors,
 blocked requirements, and failed additions exit `1`.
