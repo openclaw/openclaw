@@ -349,18 +349,7 @@ export function prepareSessionRowSelection(
     partitions: retained ? selected.partitions : undefined,
     configuredAgentIds: selected.configuredAgentIds,
     involvementKeys: selected.involvementKeys,
-    candidateKeys(identities: ReadonlySet<string>) {
-      return new Set(
-        projection
-          .selectEntries(
-            { agentId: selectedScope.agentId, candidateSessionIdsOrKeys: identities, sortBy: null },
-            prepared?.metadataPrepared === true,
-          )
-          .map((row) =>
-            sentinel(row.key) && activeOnly ? JSON.stringify([row.key, row.agentId]) : row.key,
-          ),
-      );
-    },
+
     storePath: selectedScope.path,
     userProfileIdentityById: rowContext.userProfileIdentityById,
     getRowContext: () => rowContext,
@@ -460,7 +449,6 @@ export function prepareProjectedSessionList(params: {
       ? projectRun?.candidateSessionIdsOrKeys()
       : undefined,
   });
-  let executingCandidates: ReadonlySet<string> | undefined;
   const identity = gatewayClientSessionCreator(client ?? null)?.id;
   // Invitations can change without replacing the entry retained across yields.
   const visibility = presentation.sharing.sessionCap === "invited" ? undefined : params.visibility;
@@ -477,20 +465,21 @@ export function prepareProjectedSessionList(params: {
     restrictProfileReferences: client !== undefined,
     viewerProfileId: identity,
     projectActiveRun: context ? (key) => presentation.active(prepared.getTarget(key)!)! : undefined,
-    visibleDelegatedWork:
-      opts.includeOwnerSessionCounts &&
-      (opts.subagentView || (client !== undefined && presentation.sharing.entryFilter))
-        ? (key) => {
-            const target = prepared.getTarget(key)!;
-            return (
-              (sentinel(target.key) || projection.hasLogicalChildEntries(target)) &&
-              presentation.hasRunningChild(
-                target,
-                (executingCandidates ??= projectRun?.candidateSessionIdsOrKeys()),
-              )
-            );
+    mayHaveChildExecution: presentation.mayHaveChildExecution,
+    visibleDelegatedWork: opts.includeOwnerSessionCounts
+      ? (key, registryActive) => {
+          const target = prepared.getTarget(key)!;
+          if (registryActive && (client === undefined || !presentation.sharing.entryFilter)) {
+            return {
+              active: true,
+              expiresAt: presentation.rowContext.subagentRuns.nextChangeAt(target.key),
+            };
           }
-        : undefined,
+          return sentinel(target.key) || projection.hasLogicalChildEntries(target)
+            ? presentation.runningChildren(target)
+            : undefined;
+        }
+      : undefined,
     subagentViewFor: opts.subagentView
       ? (key, includeDisplayDeadline) => {
           const target = prepared.getTarget(key)!;
@@ -564,10 +553,7 @@ export function prepareProjectedSessionList(params: {
     prepared,
     presentation,
     filters,
-    activeRunCandidateKeys: () => {
-      const identities = projectRun?.candidateSessionIdsOrKeys();
-      return identities?.size ? prepared.candidateKeys(identities) : undefined;
-    },
+    activeRunCandidateKeys: presentation.executionCandidates,
   };
 }
 

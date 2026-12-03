@@ -183,6 +183,10 @@ export function prepareSessionRowPublication(
           recipient,
           runStates,
           subagentRuns,
+          (candidates) =>
+            projection
+              .selectEntries({ candidateSessionIdsOrKeys: candidates, sortBy: null }, true)
+              .some((row) => isSubagentSessionKey(row.key)),
         ));
       },
     };
@@ -217,6 +221,7 @@ export function prepareProjectedSessionPresentation(
   recipient = prepareSessionRowRecipient(projection, client),
   sharedActiveRuns?: ActiveRunStates,
   subagentRuns = recipient.rowContext.subagentRuns.atTime(now),
+  hasStoredSubagentCandidate?: (identities: ReadonlySet<string>) => boolean,
 ) {
   let activeRuns = sharedActiveRuns;
   const { cfg, policyConfig, rowContext, presentFastMode, publicationState, sharing } = recipient;
@@ -282,10 +287,52 @@ export function prepareProjectedSessionPresentation(
       storePath,
     );
   };
-  const hasRunningChild = (
-    record: Pick<records.SelectionRow, "key" | "agentId" | "storeTarget">,
-    executingCandidates: ReadonlySet<string> | undefined,
-  ) =>
+  let executingCandidates: ReadonlySet<string> | undefined;
+  const executionCandidates = () =>
+    (executingCandidates ??= projectRun?.candidateSessionIdsOrKeys?.());
+  let possibleChildExecution: boolean | undefined;
+  const mayHaveChildExecution = () => {
+    if (possibleChildExecution !== undefined) {
+      return possibleChildExecution;
+    }
+    const candidates = executionCandidates();
+    if (!candidates) {
+      return (possibleChildExecution = projectRun !== undefined);
+    }
+    for (const key of candidates) {
+      if (isSubagentSessionKey(key)) {
+        return (possibleChildExecution = true);
+      }
+    }
+    // A native operation can be indexed by session ID only. Resolve just the
+    // live identities before doing any work on unrelated historical families.
+    return (possibleChildExecution =
+      candidates.size > 0 && (hasStoredSubagentCandidate?.(candidates) ?? true));
+  };
+  const childExecution = (link: {
+    key: string;
+    entry: { sessionId: string };
+    agentId?: string;
+    storePath?: string;
+  }) => {
+    const candidates = executionCandidates();
+    if (
+      !projectRun ||
+      !isSubagentSessionKey(link.key) ||
+      (candidates && !candidates.has(link.key) && !candidates.has(link.entry.sessionId))
+    ) {
+      return undefined;
+    }
+    return projectRun({
+      requestedKey: link.key,
+      canonicalKey: link.key,
+      sessionId: link.entry.sessionId,
+      agentId: link.agentId,
+      storePath: link.storePath,
+      defaultAgentId: tryResolveSessionCompatibilityOwnerAgentId(cfg, link.key),
+    });
+  };
+  const runningChildren = (record: Pick<records.SelectionRow, "key" | "agentId" | "storeTarget">) =>
     projection.readLinkedSubagentWork(
       { key: record.key, agentId: record.agentId, storePath: record.storeTarget.storePath },
       preparedRowContext,
@@ -293,30 +340,16 @@ export function prepareProjectedSessionPresentation(
       entryFilter ? canReadLinkedEntry : undefined,
       undefined,
       (link, parent) => {
-        // Registration grace and follow-up execution are distinct from a yielded, finished turn.
         if (preparedRowContext.subagentRuns.retainsChildRun(parent, link.key)) {
           return true;
         }
-        if (!projectRun || !isSubagentSessionKey(link.key)) {
-          return false;
-        }
-        if (
-          !executingCandidates?.has(link.key) &&
-          !executingCandidates?.has(link.entry.sessionId)
-        ) {
-          return false;
-        }
-        const execution = projectRun({
-          requestedKey: link.key,
-          canonicalKey: link.key,
-          sessionId: link.entry.sessionId,
-          agentId: link.agentId,
-          storePath: link.storePath,
-          defaultAgentId: tryResolveSessionCompatibilityOwnerAgentId(cfg, link.key),
-        });
-        return execution.active && execution.status !== "queued";
+        const execution = childExecution(link);
+        return execution?.active === true && execution.status !== "queued";
       },
-    ).active;
+      true,
+    );
+  const activeChild = (link: Parameters<typeof childExecution>[0]) =>
+    childExecution(link)?.active === true;
   const subagentDescendants = (
     record: Pick<records.SelectionRow, "key" | "agentId" | "storeTarget">,
     hasChildren: boolean,
@@ -329,6 +362,7 @@ export function prepareProjectedSessionPresentation(
           now,
           entryFilter ? canReadLinkedEntry : undefined,
           publishedLinks,
+          mayHaveChildExecution() ? activeChild : undefined,
         )
       : undefined;
     return {
@@ -497,23 +531,29 @@ export function prepareProjectedSessionPresentation(
     // Writers replace materialized facts; only live run, placement and clock facts need
     // comparison here. These witnesses never grant disclosure to another recipient.
     let temporal = runState(record.key, record.materialized.source);
-    if (
-      entryFilter &&
-      !temporal.directActive &&
-      !childActivity.hasDirectlyWorkingChild &&
-      (temporal.fields.hasActiveSubagentRun || childActivity.hasActiveSubagentRun)
-    ) {
+    if (!temporal.directActive && !childActivity.hasDirectlyWorkingChild) {
+      const aggregate = temporal.fields.hasActiveSubagentRun || childActivity.hasActiveSubagentRun;
       const links = record.materialized.source.childLinks;
-      // A direct run or a readable child's direct run is already conclusive. Only
-      // delegated-only activity can depend on an unreadable intermediate worker.
-      const visible = subagentDescendants(
-        record,
-        Boolean(links?.length),
-        excludedChildKeys?.size ? links?.filter((link) => !excludedChildKeys.has(link.key)) : links,
-      ).active;
-      temporal = runState(record.key, record.materialized.source, visible);
-      if (childActivity.hasActiveSubagentRun !== visible) {
-        childActivity = { ...childActivity, hasActiveSubagentRun: visible };
+      const physical = !aggregate && Boolean(links?.length) && mayHaveChildExecution();
+      if ((entryFilter && aggregate) || physical) {
+        const admitted = excludedChildKeys?.size
+          ? links?.filter((link) => !excludedChildKeys.has(link.key))
+          : links;
+        const visible = physical
+          ? projection.readLinkedSubagentWork(
+              { key: record.key, agentId: record.agentId, storePath: record.storeTarget.storePath },
+              preparedRowContext,
+              now,
+              entryFilter ? canReadLinkedEntry : undefined,
+              admitted,
+              activeChild,
+              true,
+            ).active
+          : subagentDescendants(record, Boolean(links?.length), admitted).active;
+        temporal = runState(record.key, record.materialized.source, visible);
+        if (childActivity.hasActiveSubagentRun !== visible) {
+          childActivity = { ...childActivity, hasActiveSubagentRun: visible };
+        }
       }
     }
     let published = publicationRows?.get(record.materialized);
@@ -702,7 +742,9 @@ export function prepareProjectedSessionPresentation(
   };
   return {
     rowContext: preparedRowContext,
-    hasRunningChild,
+    executionCandidates,
+    mayHaveChildExecution,
+    runningChildren,
     subagentDescendants,
     active,
     sharing,

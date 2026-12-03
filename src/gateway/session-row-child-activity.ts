@@ -88,6 +88,7 @@ export function createSessionRowChildActivity(
     path: Set<string>,
     canRead?: CanReadChild,
     runningChild?: RunningChild,
+    executionOnly = false,
   ): Omit<Contribution, "link"> {
     const id = childId(link);
     if (path.has(id)) {
@@ -107,21 +108,30 @@ export function createSessionRowChildActivity(
     );
     let volatile = context.subagentRuns.hasUnendedRuns(link.key);
     for (const child of readableLinks(readChildren(link), canRead)) {
-      const descendant = projectChild(child, link.key, context, now, path, canRead, runningChild);
+      const descendant = projectChild(
+        child,
+        link.key,
+        context,
+        now,
+        path,
+        canRead,
+        runningChild,
+        executionOnly,
+      );
       activeDescendant ||= descendant.included && descendant.active === true;
       expires = Math.min(expires, descendant.expires);
       volatile ||= descendant.volatile;
     }
     path.delete(id);
-    const executing = runningChild?.(link, parentKey);
+    const executing = runningChild?.(link, parentKey) === true;
     return {
-      ...(executing === undefined
+      ...(!executionOnly
         ? projectPreparedSessionChild(
             link,
             parentKey,
             now,
             context,
-            activeDescendant,
+            activeDescendant || executing,
             Boolean(canRead),
           )
         : projectSessionChildContribution(
@@ -172,16 +182,26 @@ export function createSessionRowChildActivity(
       canRead?: CanReadChild,
       publishedLinks?: readonly Link[],
       runningChild?: RunningChild,
+      executionOnly = false,
     ) {
       let active = false;
       let expiresAt = Infinity;
       const path = new Set([childId(parent)]);
       // Publication supplies its already authorized direct links. Selection starts from metadata.
       for (const link of publishedLinks ?? readableLinks(readChildren(parent), canRead)) {
-        const child = projectChild(link, parent.key, context, now, path, canRead, runningChild);
+        const child = projectChild(
+          link,
+          parent.key,
+          context,
+          now,
+          path,
+          canRead,
+          runningChild,
+          executionOnly,
+        );
         active ||= child.included && child.active === true;
         expiresAt = Math.min(expiresAt, child.expires);
-        if (active && (publishedLinks || runningChild)) {
+        if (active && (publishedLinks || executionOnly)) {
           // Presentation consumes the work flag; only list selection schedules a deadline.
           break;
         }
