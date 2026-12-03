@@ -40,7 +40,7 @@ never supersedes anything automatically.
 The original keeps its content and evidence and gets a new revision with
 `lifecycle: superseded`, `superseded_by`, and `lifecycle_change: {reason, at,
 actor, request_id}`. The replacement is a new record at revision 1 with
-`supersedes`. Both changes publish in one journal entry with one receipt.
+`supersedes`. Both changes publish in one journal entry with one receipt. For example, when you explicitly lift a saved hold, the agent should correct that task’s hold using your all-clear as evidence. If the lift is already saved, supersede the hold by the existing lift instead. Other tasks’ holds stay active.
 
 Pages are not corrected this way. Edit page prose with a revision-fenced
 `knowledge_save_page` or `knowledge_edit_body`.
