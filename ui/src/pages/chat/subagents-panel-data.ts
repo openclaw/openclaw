@@ -25,6 +25,7 @@ import {
   parseSessionChangedEvent,
   sessionChangedSnapshots,
 } from "../../lib/sessions/session-row-reconcile.ts";
+import type { SessionConnectionScope } from "../../lib/sessions/session-types.ts";
 import { requestChatAbort } from "./chat-abort-request.ts";
 import { requestSharedHistory } from "./chat-history-request.ts";
 import { historySessionId, isHistoryCursor } from "./chat-history-snapshot.ts";
@@ -40,6 +41,7 @@ import {
 import {
   SubagentsPanelChildren,
   type SubagentsPanelChildrenSnapshot,
+  type SubagentsPanelDepths,
 } from "./subagents-panel-children.ts";
 import { buildToolStreamIdentity, toolStreamIdentityRunId } from "./tool-stream-identity.ts";
 
@@ -129,6 +131,7 @@ export class SubagentsPanelData {
   private input: SubagentsPanelInput | null = null;
   private scope: ReturnType<SessionCapability["captureConnectionScope"]> = null;
   private children: SubagentsPanelChildren | null = null;
+  private hiddenPages?: { scope: SessionConnectionScope; depths: SubagentsPanelDepths };
   private readonly placements = new Map<string, SubagentsPanelChildrenSnapshot["rows"][number]>();
   private generation = 0;
   private nativeRead: Promise<void> | null = null;
@@ -229,7 +232,7 @@ export class SubagentsPanelData {
     const visible = this.input?.presented && this.visibilityDocument?.visibilityState !== "hidden";
     const scope = visible ? this.context.sessions.captureConnectionScope() : null;
     if (!scope || !this.input?.sessionKey) {
-      this.retire();
+      this.retire(!visible);
       this.publish();
       return;
     }
@@ -244,7 +247,13 @@ export class SubagentsPanelData {
     this.loading = true;
     this.failure = null;
     this.syncReadCompletion();
+    const saved = this.hiddenPages;
+    this.hiddenPages = undefined;
     this.children = new SubagentsPanelChildren(this.context.sessions, {
+      revealedDepths:
+        saved && this.context.sessions.isConnectionScopeCurrent(saved.scope)
+          ? saved.depths
+          : undefined,
       query: this.childQuery(this.input),
       includeDescendants: this.input.includeDescendants === true,
       isCurrent: () => this.current(generation),
@@ -929,7 +938,21 @@ export class SubagentsPanelData {
     );
   }
 
-  private retire(): void {
+  private retire(hidden = false): void {
+    if (
+      hidden &&
+      this.scope &&
+      this.children &&
+      this.context.sessions.isConnectionScopeCurrent(this.scope)
+    ) {
+      const depths = this.children.revealedDepths();
+      this.hiddenPages = depths.size ? { scope: this.scope, depths } : undefined;
+    } else if (
+      !hidden ||
+      (this.hiddenPages && !this.context.sessions.isConnectionScopeCurrent(this.hiddenPages.scope))
+    ) {
+      this.hiddenPages = undefined;
+    }
     this.lifetime.resolve();
     this.lifetime = Promise.withResolvers<void>();
     this.readCompletion?.resolve();

@@ -3,6 +3,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { childSessionListQuery } from "../../lib/sessions/child-session-data.ts";
 import type { SessionCapability, SessionListSnapshot } from "../../lib/sessions/index.ts";
+import { isShallowEqualSessionRow } from "../../lib/sessions/session-row-equality.ts";
 import { isSubagentsPanelSession } from "./chat-spawned-subagent.ts";
 
 type ChildQuery = ReturnType<typeof childSessionListQuery> & { agentId?: string };
@@ -14,6 +15,7 @@ type ChildList = {
   error?: string;
   retryContinuation?: boolean;
   verifyThrough?: number;
+  requestedRows?: number;
 };
 type Branch = {
   key: string;
@@ -22,14 +24,71 @@ type Branch = {
   initialRows?: Partial<Record<ChildView, number>>;
   windows: Partial<Record<ChildView, ChildList>>;
   refreshing?: Promise<void>;
+  conflictingRows?: boolean;
   absence?: { confirmed: boolean };
 };
 
-function recoverablePage(list: ChildList) {
-  return (
-    list.snapshot?.retryableError &&
-    (list.query.subagentView === "finished" || Boolean(list.snapshot.result))
-  );
+type RevealedDepth = { sessionId?: string; limits: Partial<Record<ChildView, number>> };
+export type SubagentsPanelDepths = ReadonlyMap<string, RevealedDepth>;
+
+function rememberDepth(branch: Branch, saved: Map<string, RevealedDepth>): void {
+  const limits = { ...branch.initialRows };
+  for (const list of Object.values(branch.windows)) {
+    if (list.requestedRows !== undefined && list.requestedRows > list.query.limit) {
+      limits[list.query.subagentView] = Math.max(
+        limits[list.query.subagentView] ?? 0,
+        list.requestedRows,
+      );
+    }
+  }
+  if (Object.keys(limits).length) {
+    saved.set(branch.key, { sessionId: branch.sessionId, limits });
+  }
+}
+
+// Windows can publish opposite sides of a transition in either order. Never
+// merge run fields across session generations or draw Stop from an ambiguous row.
+function branchRows(branch: Branch): { rows: readonly GatewaySessionRow[]; conflict: boolean } {
+  const working = branch.windows.working?.snapshot?.result;
+  const finished = branch.windows.finished?.snapshot?.result;
+  if (!working?.sessions.length || !finished?.sessions.length) {
+    return {
+      rows: working?.sessions.length ? working.sessions : (finished?.sessions ?? []),
+      conflict: false,
+    };
+  }
+  const remaining = new Map(finished.sessions.map((row) => [row.key, row]));
+  const rows: GatewaySessionRow[] = [];
+  let conflict = false;
+  for (const row of working.sessions) {
+    const other = remaining.get(row.key);
+    if (!other) {
+      rows.push(row);
+      continue;
+    }
+    remaining.delete(row.key);
+    const at = row.snapshotAt ?? working.ts;
+    const otherAt = other.snapshotAt ?? finished.ts;
+    const sampleOrder = at - otherAt;
+    const order =
+      row.sessionId && row.sessionId === other.sessionId
+        ? Math.max(at, row.updatedAt ?? at) - Math.max(otherAt, other.updatedAt ?? otherAt) ||
+          sampleOrder ||
+          (row.updatedAt != null && other.updatedAt != null
+            ? row.updatedAt - other.updatedAt
+            : 0) ||
+          working.ts - finished.ts
+        : sampleOrder || working.ts - finished.ts;
+    if (order || row === other || isShallowEqualSessionRow(row, other)) {
+      rows.push(order < 0 ? other : row);
+    } else {
+      conflict = true;
+    }
+  }
+  for (const row of remaining.values()) {
+    rows.push(row);
+  }
+  return { rows, conflict };
 }
 
 export type SubagentsPanelChildrenSnapshot = {
@@ -70,10 +129,7 @@ function completeWindow(list: ChildList): boolean {
 export class SubagentsPanelChildren {
   private readonly branches = new Map<string, Branch>();
   // Only explicit page depth survives an off-page handoff; dormant rows keep no observers.
-  private readonly revealed = new Map<
-    string,
-    { sessionId?: string; limits: Partial<Record<ChildView, number>> }
-  >();
+  private readonly revealed: Map<string, RevealedDepth>;
   private presented = new Set<string>();
   private applying = false;
   private disposed = false;
@@ -86,10 +142,21 @@ export class SubagentsPanelChildren {
     private readonly options: {
       query: ChildQuery;
       includeDescendants: boolean;
+      revealedDepths?: SubagentsPanelDepths;
       isCurrent: () => boolean;
       changed: (snapshot: SubagentsPanelChildrenSnapshot) => void;
     },
-  ) {}
+  ) {
+    this.revealed = new Map(options.revealedDepths);
+  }
+
+  revealedDepths(): SubagentsPanelDepths {
+    const saved = new Map(this.revealed);
+    for (const branch of this.branches.values()) {
+      rememberDepth(branch, saved);
+    }
+    return saved;
+  }
 
   start(): void {
     this.publish();
@@ -102,6 +169,14 @@ export class SubagentsPanelChildren {
       (!list || this.branches.get(list.query.spawnedBy)?.windows[list.query.subagentView] === list)
     );
   }
+
+  private readonly recoverablePage = (list: ChildList) =>
+    Boolean(
+      list.snapshot?.retryableError &&
+      (list.query.spawnedBy !== this.options.query.spawnedBy ||
+        list.query.subagentView === "finished" ||
+        list.snapshot.result),
+    );
 
   private observe(query: ChildQuery, view: ChildView, branch: Branch): ChildList {
     const held = branch.windows[view];
@@ -250,6 +325,10 @@ export class SubagentsPanelChildren {
         }
         const before = list.snapshot?.pagination;
         const wanted = (before?.count ?? offset) + list.query.limit;
+        list.requestedRows = Math.max(
+          list.requestedRows ?? 0,
+          Math.min(wanted, before?.totalCount ?? wanted),
+        );
         // Equal counts can mask a replacement before the cursor. Read the last
         // requested window as one authoritative prefix before declaring it complete.
         if (
@@ -286,6 +365,7 @@ export class SubagentsPanelChildren {
     const rows: SubagentsPanelChildrenSnapshot["rows"] = [];
     const seen = new Set([this.options.query.spawnedBy]);
     const retained = new Set<string>();
+    let conflictingRows = false;
     const visit = (query: ChildQuery, depth: number, owner?: Branch, sessionId?: string) => {
       const parent = query.spawnedBy;
       retained.add(parent);
@@ -300,7 +380,7 @@ export class SubagentsPanelChildren {
         sessionId,
         windows: {},
         initialRows:
-          sessionId && depthReceipt?.sessionId === sessionId ? depthReceipt.limits : undefined,
+          depthReceipt && depthReceipt.sessionId === sessionId ? depthReceipt.limits : undefined,
       };
       this.revealed.delete(parent);
       branch.sessionId = sessionId;
@@ -312,26 +392,32 @@ export class SubagentsPanelChildren {
       if (working.snapshot?.result && !working.error) {
         this.observe(query, "finished", branch);
       }
-      if (Object.values(branch.windows).some((list) => list.error && !recoverablePage(list))) {
+      if (Object.values(branch.windows).some((list) => list.error && !this.recoverablePage(list))) {
         return;
       }
-      for (const list of Object.values(branch.windows)) {
-        for (const session of list.snapshot?.result?.sessions ?? []) {
-          if (!isSubagentsPanelSession(session) || seen.has(session.key)) {
-            continue;
-          }
-          // Accepted rows can settle before the working and finished windows revalidate.
-          seen.add(session.key);
-          rows.push({ session, depth, parentKey: parent });
-          // A live worker sets the activity flag for its own run. An idle
-          // coordinator can still announce a working child before links arrive.
-          if (
-            this.options.includeDescendants &&
-            (session.childSessions?.length ||
-              (session.hasActiveSubagentRun && !isSessionRunStateActive(session)))
-          ) {
-            visit(childSessionListQuery(session.key), depth + 1, branch, session.sessionId);
-          }
+      const children = branchRows(branch);
+      if (children.conflict && !branch.conflictingRows) {
+        branch.conflictingRows = true;
+        void this.refreshBranch(branch);
+      } else if (!children.conflict && !branch.refreshing) {
+        branch.conflictingRows = false;
+      }
+      conflictingRows ||= branch.conflictingRows === true;
+      for (const session of children.rows) {
+        if (!isSubagentsPanelSession(session) || seen.has(session.key)) {
+          continue;
+        }
+        // Accepted rows can settle before the working and finished windows revalidate.
+        seen.add(session.key);
+        rows.push({ session, depth, parentKey: parent });
+        // A live worker sets the activity flag for its own run. An idle
+        // coordinator can still announce a working child before links arrive.
+        if (
+          this.options.includeDescendants &&
+          (session.childSessions?.length ||
+            (session.hasActiveSubagentRun && !isSessionRunStateActive(session)))
+        ) {
+          visit(childSessionListQuery(session.key), depth + 1, branch, session.sessionId);
         }
       }
     };
@@ -356,14 +442,15 @@ export class SubagentsPanelChildren {
     );
     this.more = pageable.find((list) => list.query.subagentView === "working") ?? pageable[0];
     const failures = lists.filter((list) => list.error);
-    const failedRead = failures.find((list) => !recoverablePage(list));
-    this.retry = failures.find(recoverablePage);
+    const failedRead = failures.find((list) => !this.recoverablePage(list));
+    this.retry = failures.find(this.recoverablePage);
     const error = failedRead?.error ?? null;
     const pageError = this.retry?.error ?? null;
     const hasResult =
       Boolean(root.working?.snapshot?.result) &&
       (rows.length > 0 || Boolean(root.finished?.snapshot?.result) || Boolean(pageError));
     const complete =
+      !conflictingRows &&
       !error &&
       !pageError &&
       !this.more &&
@@ -395,10 +482,13 @@ export class SubagentsPanelChildren {
       parent = parent.parent;
     }
     if (parent) {
+      if (parent.conflictingRows) {
+        return;
+      }
       const windows = Object.values(parent.windows);
       const failed = windows.filter((list) => list.error);
       if (
-        (failed.length && failed.every(recoverablePage)) ||
+        (failed.length && failed.every(this.recoverablePage)) ||
         (!failed.length && windows.some((list) => list.snapshot?.readSucceeded === false))
       ) {
         return;
@@ -437,16 +527,7 @@ export class SubagentsPanelChildren {
       branch.sessionId &&
       Object.values(parent.windows).some((list) => !list.error && nextOffset(list) != null)
     ) {
-      const limits: Partial<Record<ChildView, number>> = {};
-      for (const list of Object.values(branch.windows)) {
-        const count = list.snapshot?.pagination?.count ?? 0;
-        if (count > list.query.limit) {
-          limits[list.query.subagentView] = count;
-        }
-      }
-      if (Object.keys(limits).length) {
-        this.revealed.set(branch.key, { sessionId: branch.sessionId, limits });
-      }
+      rememberDepth(branch, this.revealed);
     }
     this.release(branch);
   }

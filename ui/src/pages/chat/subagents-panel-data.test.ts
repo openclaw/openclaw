@@ -198,6 +198,112 @@ async function inspectMetrics(
 }
 
 describe("Subagents panel data ownership", () => {
+  it.each([true, false])(
+    "uses the newer sampled child across overlapping windows (completion newer: %s)",
+    async (finishedNewer) => {
+      const running = runningChild("transition", { snapshotAt: finishedNewer ? 100 : 200 });
+      const finished = child("transition", { snapshotAt: finishedNewer ? 200 : 100 });
+      const f = fixture(
+        ({ subagentView }) => page([subagentView === "working" ? running : finished]),
+        () => history(running),
+      );
+      f.open();
+      await f.when(() => f.data.hasCompleteRoster);
+      expect(f.data.rows).toHaveLength(1);
+      expect(view(f)?.session.status).toBe(finishedNewer ? "done" : "running");
+      expect(view(f)?.canStop).toBe(!finishedNewer);
+    },
+  );
+
+  it("waits for a covering read before admitting a child with equally fresh conflicting runs", async () => {
+    const sibling = runningChild("stable");
+    const old = runningChild("overlap", { snapshotAt: 100 });
+    const replacement = child("overlap", { sessionId: "replacement", snapshotAt: 100 });
+    const confirmation = createDeferred();
+    onTestFinished(() => confirmation.resolve());
+    const reads = { working: 0, finished: 0 };
+    const f = fixture(
+      async ({ subagentView }) => {
+        const bucket = subagentView === "working" ? "working" : "finished";
+        if (++reads[bucket] === 1) {
+          return page(bucket === "working" ? [sibling, old] : [replacement]);
+        }
+        await confirmation.promise;
+        return page(bucket === "working" ? [sibling] : [replacement], { ts: 201 });
+      },
+      () => history(old),
+    );
+    f.open();
+    await vi.waitFor(() => expect(reads).toEqual({ working: 2, finished: 2 }));
+    expect(f.data.hasCompleteRoster).toBe(false);
+    expect(f.data.rows.some((row) => row.session.key === old.key && row.canStop)).toBe(false);
+    expect(f.data.rows.find((row) => row.session.key === sibling.key)?.canStop).toBe(true);
+    confirmation.resolve();
+    await f.when(() => f.data.hasCompleteRoster);
+    expect(f.data.rows.map((row) => [row.session.key, row.session.sessionId, row.canStop])).toEqual(
+      [
+        [sibling.key, sibling.sessionId, true],
+        [replacement.key, replacement.sessionId, false],
+      ],
+    );
+    expect(reads).toEqual({ working: 2, finished: 2 });
+  });
+
+  it("keeps root controls available when a nested working window initially times out", async () => {
+    const reviewer = runningChild("reviewer", { spawnedBy: "agent:worker:subagent:coordinator" });
+    const parent = child("coordinator", {
+      childSessions: [reviewer.key],
+      hasActiveSubagentRun: true,
+    });
+    const sibling = runningChild("sibling");
+    let attempts = 0;
+    const f = fixture(
+      ({ spawnedBy, subagentView }) => {
+        if (subagentView !== "working") {
+          return page([]);
+        }
+        if (spawnedBy === parentKey) {
+          return page([parent, sibling]);
+        }
+        if (++attempts === 1) {
+          throw new GatewayRequestError({
+            code: "UNAVAILABLE",
+            message: "Child window unavailable",
+            retryable: true,
+          });
+        }
+        return page([reviewer]);
+      },
+      () => history(reviewer),
+    );
+    f.data.sync({
+      sessionKey: parentKey,
+      agentId: "main",
+      presented: true,
+      includeDescendants: true,
+    });
+    await f.when(() => Boolean(f.data.pageError || f.data.readError));
+    expect(f.data.pageError).toContain("Child window unavailable");
+    expect(f.data.readError).toBeNull();
+    expect(f.data.rows.find((row) => row.session.key === sibling.key)?.canStop).toBe(true);
+    expect(f.data.hasCompleteRoster).toBe(false);
+    f.request.mockClear();
+    await f.data.retryPage();
+    await f.when(() => f.data.hasCompleteRoster);
+    expect(f.data.rows.map((row) => row.session.key)).toEqual([
+      parent.key,
+      reviewer.key,
+      sibling.key,
+    ]);
+    expect(f.data.pageError).toBeNull();
+    expect(
+      f.request.mock.calls.filter(
+        ([method, params]) =>
+          method === "sessions.list" && asOptionalRecord(params)?.spawnedBy === parentKey,
+      ),
+    ).toHaveLength(0);
+  });
+
   it("keeps descendant reads, rows, and Stop within the visible tab tree", async () => {
     const reviewer = runningChild("reviewer", { spawnedBy: "agent:worker:subagent:coordinator" });
     let coordinator = child("coordinator", {
@@ -1276,6 +1382,49 @@ describe("Subagents panel data ownership", () => {
     expect(view(f)?.activity).toBeUndefined();
     expect(f.changed).toHaveBeenCalledOnce();
   });
+});
+
+it("restores requested page depth across hiding on the same session and connection", async () => {
+  const rows = Array.from({ length: 35 }, (_, i) => child(`finished-${i}`));
+  const f = fixture(
+    (params) => {
+      if (params.subagentView !== "finished" || params.spawnedBy !== parentKey) {
+        return page([]);
+      }
+      const offset = Number(params.offset ?? 0);
+      const limit = Number(params.limit);
+      return page(rows.slice(offset, offset + limit), {
+        offset,
+        totalCount: rows.length,
+        hasMore: offset + limit < rows.length,
+        nextOffset: offset + limit < rows.length ? offset + limit : null,
+      });
+    },
+    () => ({}),
+  );
+  await ready(f, () => f.data.rows.length === 10);
+  await f.data.loadMore();
+  await f.when(() => f.data.rows.length === 20);
+  const hide = () => f.data.sync({ sessionKey: parentKey, agentId: "main", presented: false });
+  hide();
+  expect(f.data.rows).toEqual([]);
+  f.request.mockClear();
+  f.open();
+  await vi.waitFor(() => expect(f.data.rows).toHaveLength(20));
+  const finishedReads = () =>
+    f.request.mock.calls.flatMap(([m, p]) =>
+      m === "sessions.list" && asOptionalRecord(p)?.subagentView === "finished"
+        ? [asOptionalRecord(p)?.limit]
+        : [],
+    );
+  expect(finishedReads()).toEqual([20]);
+  hide();
+  f.connection.publish({ phase: "reconnecting" });
+  f.connection.publish({ phase: "connected" });
+  f.request.mockClear();
+  f.open();
+  await vi.waitFor(() => expect(f.data.rows).toHaveLength(10));
+  expect(finishedReads()).toEqual([10]);
 });
 
 describe("native observations in the Subagents panel owner", () => {

@@ -562,13 +562,13 @@ a fallback wait indicator instead of named child activity, its clock measures
 the current idle interval from the parent’s latest recorded run end, independently
 of loaded handoff history. Active children alone do not invent a wait for a
 parent that has never run.
-The panel loads all child pages automatically and groups running and finished
-work, keeping children waiting on their own
-descendants under **Running**. It shows elapsed time and available tool activity,
-and opens each child's existing view-only transcript beside the parent. Running
-rows show public tool progress when available, otherwise the current tool step's
-purpose (such as an exec call's title) or the run's latest status summary, along
-with the call count. When only part of a long history is loaded, the count is a
+The panel requests working and finished children separately. Each parent initially
+shows up to 100 working children and ten finished children. Children waiting on
+their own descendants stay in the working group. Use **Show more working agents**
+or **Show more finished agents** to load another page. The count shows how many
+rows are loaded. Rows show elapsed time and available live activity. Selecting a
+child opens its view-only transcript beside the parent and loads its recent tool
+activity. When the loaded history covers only part of a run, the call count is a
 lower bound such as **40+ calls**. Avatar-free child transcripts do not reserve
 empty avatar columns, and narrow panes use compact horizontal insets while wide
 transcripts retain the reading-width limit. It does not add rows to the left

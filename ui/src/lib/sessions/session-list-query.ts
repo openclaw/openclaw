@@ -162,19 +162,33 @@ export function canApplySessionListSnapshot(
     ) {
       return false;
     }
+    // Excluding a worker row does not exclude its contribution to its owner's
+    // running count. A paused family can start executing without changing the parent flag.
     if (subagentExcluded) {
-      covered = true;
-      continue;
+      if (!countsOnly) {
+        covered = true;
+        continue;
+      }
+      if (
+        snapshot === payload &&
+        (event.phase === "start" ||
+          event.phase === "end" ||
+          info.reason === "agent.run.started" ||
+          info.reason === "agent.input.settled")
+      ) {
+        return false;
+      }
     }
     // Owner totals cover the full roster, not just this sampled page.
     // Without the prior row, exclusion cannot prove its contribution is unchanged.
     if (countsOnly && !existing) {
       return false;
     }
+    const previous = !existing && complete ? observedRow?.(info.key, info.agentId) : undefined;
     const excluded =
       !existing &&
       complete &&
-      reconcileParsedSessionChangedRow(observedRow?.(info.key, info.agentId), parsedSnapshot, {
+      reconcileParsedSessionChangedRow(previous, parsedSnapshot, {
         resultAgentId: options.agentId,
         archivedFilter: "all",
         admitSnapshot: true,
@@ -194,6 +208,22 @@ export function canApplySessionListSnapshot(
         !sessionMatchesArchivedFilter(excluded, options.archivedFilter ?? "active") ||
         (options.involvingMe === true && excluded.hiddenFromInvolvingMe === true))
     ) {
+      // An off-page child can leave a filtered view without changing any
+      // loaded row. A new exclusion alone cannot preserve its total or cursor.
+      if (
+        parent &&
+        options.subagentView &&
+        (result.hasMore === true || (result.totalCount ?? 0) > result.sessions.length) &&
+        !(
+          previous &&
+          previous.sessionId === excluded.sessionId &&
+          ((previous.childOwnerSessionKeys !== undefined &&
+            !previous.childOwnerSessionKeys.includes(parent)) ||
+            !sessionMatchesArchivedFilter(previous, options.archivedFilter ?? "active"))
+        )
+      ) {
+        return false;
+      }
       covered = true;
       continue;
     }
@@ -274,6 +304,7 @@ export function canApplySessionListSnapshot(
         (existing.hasActiveRun !== next.hasActiveRun ||
           existing.hasActiveSubagentRun !== next.hasActiveSubagentRun ||
           existing.status !== next.status ||
+          existing.subagentRunState !== next.subagentRunState ||
           existing.visibility !== next.visibility ||
           existing.sharingRole !== next.sharingRole ||
           existing.category !== next.category ||
