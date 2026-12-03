@@ -5,6 +5,7 @@ import { isSessionRouteId } from "../app-route-paths.ts";
 import { finishBootFrame } from "../app/boot-composer.ts";
 import type { NativeGatewaysSnapshot } from "../app/native-gateways.runtime.ts";
 import { beginNativeWindowDragFromTopInset } from "../app/native-window-drag.ts";
+import { connectedElementRef } from "../lib/reactive/element-ref.ts";
 import {
   buildCatalogSessionKey,
   catalogSessionKeyFromSearch,
@@ -110,6 +111,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       return this.updateComplete;
     },
   });
+  readonly sessionFilterButton = connectedElementRef<HTMLButtonElement>();
   readonly disposeMenus = this.sidebarMenus.dispose;
   readonly people = new SidebarPeoplePreferences(() => this.invalidate());
   peopleView?: ReturnType<typeof createSidebarPeople>;

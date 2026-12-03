@@ -3,6 +3,7 @@ import { createMemo, Show } from "solid-js";
 import { titleForRoute } from "../app-navigation.ts";
 import { beginNativeWindowDrag } from "../app/native-window-drag.ts";
 import { automationsFiltered } from "../lib/cron/automations-filter.ts";
+import { elementRef } from "../lib/reactive/element-ref.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { navigationSectionForPage } from "../plugins/navigation-sections.ts";
 import type { AppSidebarRenderHost } from "./app-sidebar-render.tsx";
@@ -82,10 +83,12 @@ export function SidebarPanelFilter<Menu extends SidebarFilterMenu>(props: {
   title: string;
   label?: string;
   description?: string;
+  bind?: (button: HTMLButtonElement) => () => void;
   class?: string;
 }) {
   return (
     <button
+      ref={[elementRef(props.bind)]}
       type="button"
       class={[
         "sidebar-session-toolbar__button sidebar-session-sort",

@@ -217,6 +217,7 @@ export function renderSessionSection(params: {
       </>
     ) : undefined,
   );
+  let heading: HTMLButtonElement | undefined;
   let personHeader: HTMLElement | undefined;
   onSettled(() => () => {
     if (host().presencePeople?.get(section().id) === personHeader) {
@@ -286,6 +287,7 @@ export function renderSessionSection(params: {
                 <>
                   <button
                     type="button"
+                    ref={(element) => (heading = element)}
                     class="sidebar-session-group-toggle sidebar-session-group-toggle--lead"
                     aria-expanded={collapsed() ? "false" : "true"}
                     aria-label={label()}
@@ -316,6 +318,7 @@ export function renderSessionSection(params: {
               ) : (
                 <button
                   type="button"
+                  ref={(element) => (heading = element)}
                   class="sidebar-session-group-toggle"
                   aria-expanded={collapsed() ? "false" : "true"}
                   aria-label={label()}
@@ -430,7 +433,12 @@ export function renderSessionSection(params: {
             }
           >
             <SidebarViewBoundary fallback={false}>
-              <SessionPagination host={host()} section={section()} label={label()} />
+              <SessionPagination
+                host={host()}
+                section={section()}
+                label={label()}
+                heading={() => heading}
+              />
             </SidebarViewBoundary>
           </Show>
         </>

@@ -12,6 +12,7 @@ export default function SessionPagination(params: {
   host: SidebarSessionListHost;
   section: RenderableSessionSection;
   label: string;
+  heading: () => HTMLButtonElement | undefined;
 }) {
   const host = createMemo(() => params.host),
     section = createMemo(() => params.section);
@@ -31,31 +32,20 @@ export default function SessionPagination(params: {
     ),
   );
   const showMore = () => host().loadMoreSidebarSessions(section());
+  let restoreFor: HTMLButtonElement | null = null;
   const activate = async (button: HTMLButtonElement) => {
-    if (document.activeElement !== button) {
-      await showMore();
-      return;
-    }
-    const sidebar = button.closest("openclaw-app-sidebar");
-    const heading = button
-      .closest("[data-session-section]")
-      ?.querySelector<HTMLElement>(".sidebar-session-group-toggle");
-    // A joined read may remove several controls. Only the last focused one restores focus.
-    let moved = false;
-    const onBlur = (event: FocusEvent) => {
-      moved = event.relatedTarget !== null;
-    };
-    button.addEventListener("blur", onBlur, { once: true });
+    restoreFor = document.activeElement === button ? button : null;
+    const heading = params.heading();
+    const filter = host().sessionFilterButton;
     await showMore();
     requestAnimationFrame(() => {
-      button.removeEventListener("blur", onBlur);
-      if (moved || button.isConnected || document.activeElement !== document.body) {
-        return;
+      if (
+        restoreFor === button &&
+        !button.isConnected &&
+        document.activeElement === document.body
+      ) {
+        (heading?.isConnected ? heading : filter?.read())?.focus({ preventScroll: true });
       }
-      (heading?.isConnected
-        ? heading
-        : sidebar?.querySelector<HTMLElement>(".sidebar-session-sort")
-      )?.focus({ preventScroll: true });
     });
   };
   const scroll = useContext(SidebarScrollContext);
@@ -109,6 +99,11 @@ export default function SessionPagination(params: {
           type="button"
           class="sidebar-session-pagination__button"
           aria-label={action()}
+          onBlur={(event) => {
+            if (event.relatedTarget) {
+              restoreFor = null;
+            }
+          }}
           onClick={(event) => void activate(event.currentTarget)}
         >
           {action()}
