@@ -601,9 +601,11 @@ export function runCronSchedulerInWorker(
       result.jobs.push(...requested.launches.map((entry) => entry.job));
       result.jobs.push(...requested.skipped.flatMap((entry) => (entry.job ? [entry.job] : [])));
     }
-    if (overflow.size > 0 && (actor.startupBatch || result.accepted.length > 0)) {
+    // Agent turns can run for many minutes, so overflow waits only for the other immediate runs.
+    const gating = result.accepted.filter((entry) => !isAgentWork(entry.job));
+    if (overflow.size > 0 && (actor.startupBatch || gating.length > 0)) {
       actor.startupBatch ??= { immediateReceiptIds: new Map(), overflow: new Map() };
-      for (const entry of result.accepted) {
+      for (const entry of gating) {
         actor.startupBatch.immediateReceiptIds.set(entry.runReceipt.receiptId, entry.job.id);
       }
       for (const [id, pending] of overflow) {

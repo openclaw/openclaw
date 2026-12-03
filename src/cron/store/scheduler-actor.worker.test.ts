@@ -476,6 +476,20 @@ it("defers missed isolated and main-session work for two minutes without blockin
   expect(jobIds(scheduler.tick(now + 125_000, 125_000).accepted)).toEqual(["main-session"]);
 });
 
+it("runs late-wake overflow after its stagger while an immediate agent turn is still running", () => {
+  const scheduler = storedScheduler("late-wake-agent-overflow", [
+    job("agent", now - 2 * minute, {
+      payload: { kind: "agentTurn", message: "synthetic long wake" },
+    }),
+    job("watch", now - minute),
+  ]);
+  expect(scheduler.start(now - 3 * minute, immediate(1)).accepted).toEqual([]);
+  // A failed tick leaves the wake late, so the next tick takes the catch-up path.
+  expect(jobIds(scheduler.tick(now, 3 * minute).accepted)).toEqual(["agent"]);
+  expect(scheduler.job("watch").state.nextRunAtMs).toBe(now + 5_000);
+  expect(jobIds(scheduler.tick(now + 5_000, 3 * minute + 5_000).accepted)).toEqual(["watch"]);
+});
+
 it("retains a persisted paced occurrence across actor and database restart", async () => {
   const pacedAtMs = now + 30 * minute;
   const scheduler = singleJobScheduler("paced", pacedAtMs, {
