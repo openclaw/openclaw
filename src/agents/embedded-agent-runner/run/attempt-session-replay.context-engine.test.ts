@@ -41,9 +41,13 @@ it("resends a turn a context engine imported during mid-turn compaction without 
           const [group] = await runWithSessionTranscriptReadFence(admission, () =>
             readSessionTranscriptReplayGroups({ ...fixture.target, entryIds: [admission.entryId] }),
           );
-          const restored = group
-            ? [{ ...imported, ...group.message, content: imported.content }, ...group.carriers]
-            : [imported];
+          const restored: AgentMessage[] =
+            group?.message.role === "user"
+              ? [
+                  { ...imported, ...group.message, content: imported.content },
+                  ...group.carriers.filter((carrier) => carrier.role === "custom"),
+                ]
+              : [imported];
           session.agent.state.messages = [
             ...restored,
             ...live
