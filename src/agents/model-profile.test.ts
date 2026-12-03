@@ -1,0 +1,401 @@
+import { readFileSync } from "node:fs";
+import {
+  parseAgentProfileV2Yaml,
+  prepareAgentProfileRegistryV2,
+  resolveAgentProfileV2,
+} from "agentprofiles";
+import { describe, expect, it } from "vitest";
+import { prepareOpenClawModelProfiles } from "./model-profile.js";
+import { BASE_MODEL_PROFILE_YAML } from "./model-profiles/base.generated.js";
+import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
+import { resolveToolSearchConfig } from "./tool-search-config.js";
+
+const baseProfileId = "openclaw/base";
+const selectedContext = {
+  runtime: "embedded",
+  task: "chat",
+  providerId: "synthetic",
+  canonicalModelId: "model",
+  wireModelId: "scoped/Model-01",
+} as const;
+
+function fixtureProfile(
+  name: string,
+  spec: Record<string, unknown>,
+  extra?: Record<string, unknown>,
+) {
+  return {
+    apiVersion: "agentprofiles.io/v2",
+    kind: "AgentProfile",
+    metadata: { namespace: "openclaw", name },
+    extends: baseProfileId,
+    spec,
+    ...extra,
+  };
+}
+
+function toolSearchOwner(toolSearch: Record<string, unknown>) {
+  return {
+    "openclaw.ai": {
+      schemaVersion: 1,
+      embedded: { chat: { defaults: { tools: { toolSearch } } } },
+    },
+  };
+}
+
+function fixtureRegistry(
+  profiles: Record<string, unknown>[],
+  bindings: Record<string, unknown>[] = [],
+) {
+  return {
+    schemaVersion: 2,
+    profiles: [parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML), ...profiles],
+    bindings,
+  };
+}
+
+function prepareFixture(
+  profiles: Record<string, unknown>[],
+  bindings: Record<string, unknown>[] = [],
+) {
+  return prepareOpenClawModelProfiles(fixtureRegistry(profiles, bindings), {
+    fallbackProfileId: baseProfileId,
+    packIdentities: { [baseProfileId]: "fixture-base" },
+  });
+}
+
+describe("OpenClaw model profiles", () => {
+  it("uses the authored base pack as the Tool Search defaults", () => {
+    expect(BASE_MODEL_PROFILE_YAML).toBe(
+      readFileSync(new URL("./model-profiles/base.yml", import.meta.url), "utf8"),
+    );
+    const { resolved, toolSearch } = resolveBuiltInModelProfile(selectedContext);
+    expect(resolved).toMatchObject({
+      profileId: baseProfileId,
+      context: selectedContext,
+      selection: { source: "baseline" },
+      requiredOwners: [],
+    });
+    expect(toolSearch.defaults).toEqual({
+      enabled: true,
+      mode: "tools",
+      searchDefaultLimit: 8,
+      maxSearchLimit: 20,
+    });
+    expect(toolSearch.origins.searchDefaultLimit).toMatchObject({
+      kind: "base",
+      profileId: baseProfileId,
+      inherited: false,
+    });
+    expect(resolveToolSearchConfig({ tools: { toolSearch: {} } }).enabled).toBe(false);
+  });
+
+  it("binds the authored Opus 5.5 default only to embedded Anthropic chat", () => {
+    const profileId = "openclaw/anthropic-opus-5-5";
+    const context = {
+      ...selectedContext,
+      providerId: "anthropic",
+      canonicalModelId: "claude-opus-5-5",
+      wireModelId: "claude-opus-5-5",
+      classes: ["openclaw:anthropic-opus-5-5"],
+    };
+    const { resolved } = resolveBuiltInModelProfile(context);
+    expect(resolved.profileId).toBe(profileId);
+    expect(resolved.selection.source).toBe("class");
+    expect(resolved.ancestry.map(({ profileId: ancestor }) => ancestor)).toEqual([
+      baseProfileId,
+      profileId,
+    ]);
+    expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "medium" });
+    expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+      profileId,
+      packIdentity: "openclaw/built-in",
+      inherited: false,
+    });
+    expect(
+      resolveBuiltInModelProfile({ ...context, runtime: "claude-cli" }).resolved.profileId,
+    ).toBe(baseProfileId);
+    expect(
+      resolveBuiltInModelProfile({ ...context, providerId: "amazon-bedrock" }).resolved.profileId,
+    ).toBe(baseProfileId);
+  });
+
+  it.each([
+    { family: "sonnet", level: "high" },
+    { family: "haiku", level: "medium" },
+  ])(
+    "binds $family 5.5 $level to embedded Anthropic chat and inherits Tool Search",
+    ({ family, level }) => {
+      const profileId = `openclaw/anthropic-${family}-5-5`;
+      const context = {
+        ...selectedContext,
+        providerId: "anthropic",
+        canonicalModelId: `claude-${family}-5-5`,
+        wireModelId: `claude-${family}-5-5`,
+        classes: [`openclaw:anthropic-${family}-5-5`],
+      };
+      const { resolved, toolSearch } = resolveBuiltInModelProfile(context);
+      expect(resolved.profileId).toBe(profileId);
+      expect(resolved.selection.source).toBe("class");
+      expect(resolved.ancestry.map(({ profileId: ancestor }) => ancestor)).toEqual([
+        baseProfileId,
+        profileId,
+      ]);
+      expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level });
+      expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+        profileId,
+        packIdentity: "openclaw/built-in",
+        inherited: false,
+      });
+      expect(toolSearch.defaults).toMatchObject({
+        enabled: true,
+        searchDefaultLimit: 8,
+        maxSearchLimit: 20,
+      });
+      expect(toolSearch.origins.searchDefaultLimit).toMatchObject({
+        profileId: baseProfileId,
+        kind: "base",
+        inherited: true,
+      });
+      for (const other of [
+        { ...context, runtime: "claude-cli" },
+        { ...context, providerId: "amazon-bedrock" },
+        { ...context, classes: [] },
+      ]) {
+        expect(resolveBuiltInModelProfile(other).resolved.profileId).toBe(baseProfileId);
+      }
+    },
+  );
+
+  it("binds the authored GLM 5.3 default only to its exact Z.AI model", () => {
+    const profileId = "openclaw/zai-glm-5-3";
+    const context = {
+      ...selectedContext,
+      providerId: "zai",
+      canonicalModelId: "glm-5.3",
+      wireModelId: "glm-5.3",
+    };
+    const { resolved } = resolveBuiltInModelProfile(context);
+    expect(resolved.profileId).toBe(profileId);
+    expect(resolved.selection.source).toBe("model");
+    expect(resolved.ancestry.map(({ profileId: ancestor }) => ancestor)).toEqual([
+      baseProfileId,
+      profileId,
+    ]);
+    expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "max" });
+    expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+      profileId,
+      packIdentity: "openclaw/built-in",
+      inherited: false,
+    });
+    for (const other of [
+      { ...context, canonicalModelId: "glm-5.3-flash" },
+      { ...context, canonicalModelId: "glm-5.3-preview" },
+      { ...context, canonicalModelId: "glm-5.4" },
+      { ...context, providerId: "openrouter" },
+      { ...context, runtime: "native-fixture" },
+    ]) {
+      expect(resolveBuiltInModelProfile(other).resolved.profileId).toBe(baseProfileId);
+    }
+  });
+
+  it("binds only the direct embedded MiniMax M3.1 Flash profile by canonical identity", () => {
+    const profileId = "openclaw/minimax-m31-flash";
+    const context = {
+      ...selectedContext,
+      providerId: "minimax",
+      canonicalModelId: "MiniMax-M3.1-Flash",
+      wireModelId: "proxy/selected-flash",
+    };
+    const { resolved, toolSearch } = resolveBuiltInModelProfile(context);
+    expect(resolved.profileId).toBe(profileId);
+    expect(resolved.selection.source).toBe("model");
+    expect(resolved.ancestry.map((ancestor) => ancestor.profileId)).toEqual([
+      baseProfileId,
+      profileId,
+    ]);
+    expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "max" });
+    expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+      profileId,
+      packIdentity: "openclaw/built-in",
+      inherited: false,
+    });
+    expect(toolSearch.defaults).toMatchObject({ searchDefaultLimit: 8, maxSearchLimit: 20 });
+    expect(toolSearch.origins.searchDefaultLimit).toMatchObject({
+      profileId: baseProfileId,
+      inherited: true,
+    });
+    for (const other of [
+      { ...context, providerId: "minimax-portal" },
+      { ...context, runtime: "codex" },
+      { ...context, canonicalModelId: "MiniMax-M3.1-Flash-Preview" },
+      { ...context, canonicalModelId: "MiniMax-M3" },
+      { ...context, canonicalModelId: "minimax-m3.1-flash" },
+    ]) {
+      expect(resolveBuiltInModelProfile(other).resolved.profileId).toBe(baseProfileId);
+    }
+  });
+
+  it("keeps explicit agent precedence and inherits untouched owner defaults with base origin", () => {
+    const leaf = fixtureProfile("leaf", toolSearchOwner({ searchDefaultLimit: 3 }), {
+      appliesTo: { modelIds: [{ prefix: "scoped/Model-" }] },
+    });
+    const other = fixtureProfile("other", toolSearchOwner({ maxSearchLimit: 6 }));
+    const resolve = prepareFixture(
+      [leaf, other],
+      [{ profileId: "openclaw/leaf", selector: { canonicalModelId: "model" } }],
+    );
+    const { resolved, toolSearch } = resolve(selectedContext, {
+      agent: "openclaw/leaf",
+      defaults: "openclaw/other",
+    });
+    expect(resolved.selection.source).toBe("agent-explicit");
+    expect(toolSearch.defaults).toMatchObject({ searchDefaultLimit: 3, maxSearchLimit: 20 });
+    expect(toolSearch.origins.searchDefaultLimit).toMatchObject({
+      profileId: "openclaw/leaf",
+      kind: "profile",
+      inherited: false,
+    });
+    expect(toolSearch.origins.maxSearchLimit).toMatchObject({
+      profileId: baseProfileId,
+      kind: "base",
+      inherited: true,
+      packIdentity: "fixture-base",
+    });
+    expect(
+      resolve(selectedContext, { agent: "auto", defaults: "openclaw/other" }).resolved,
+    ).toMatchObject({ profileId: "openclaw/leaf", selection: { source: "model" } });
+    expect(resolve({ ...selectedContext, wireModelId: "scoped/model-01" }).resolved.profileId).toBe(
+      baseProfileId,
+    );
+  });
+
+  it("keeps one inherited chat prompt usable across embedded, native, and foreign consumers", () => {
+    const profileId = "openclaw/shared-prompt";
+    const prompt = { instructions: { text: "Portable fixture guidance." } };
+    const leaf = fixtureProfile("shared-prompt", { common: { behavior: { chat: { prompt } } } });
+    const resolve = prepareFixture([leaf]);
+    const embedded = resolve(selectedContext, { agent: profileId });
+    expect(embedded.resolved.common?.behavior?.chat?.prompt).toEqual(prompt);
+    expect(embedded.toolSearch.defaults).toMatchObject({
+      searchDefaultLimit: 8,
+      maxSearchLimit: 20,
+    });
+    expect(embedded.toolSearch.origins.searchDefaultLimit).toMatchObject({
+      profileId: baseProfileId,
+      kind: "base",
+      inherited: true,
+    });
+    const native = resolve({ ...selectedContext, runtime: "native-fixture" }, { agent: profileId });
+    expect(native.resolved.common?.behavior?.chat?.prompt).toEqual(prompt);
+    expect(native).not.toHaveProperty("toolSearch");
+
+    const foreign = resolveAgentProfileV2(
+      prepareAgentProfileRegistryV2(fixtureRegistry([leaf])),
+      { ...selectedContext, runtime: "foreign" },
+      { fallbackProfileId: baseProfileId, explicit: { profileId, source: "agent-explicit" } },
+    );
+    expect(foreign.common?.behavior?.chat?.prompt).toEqual(prompt);
+    expect(foreign.ancestry.map(({ profileId: ancestorProfileId }) => ancestorProfileId)).toEqual([
+      baseProfileId,
+      profileId,
+    ]);
+    expect(foreign.requiredOwners).toEqual([]);
+    expect(foreign.ownerSections).toMatchObject([
+      { profileId: baseProfileId, namespace: "openclaw.ai", value: { schemaVersion: 1 } },
+    ]);
+  });
+
+  it.each([
+    { task: "decision", behavior: { decision: { reasoning: "off" } } },
+    { task: "speech-synthesis", behavior: { synthesis: { voice: "fixture" } } },
+    { task: "transcription", behavior: { transcription: { mode: "batch", language: "en" } } },
+    { task: "realtime", behavior: { realtime: { mode: "conversation", voice: "fixture" } } },
+  ] as const)(
+    "lets a $task profile inherit the base through the canonical resolver",
+    ({ task, behavior }) => {
+      const profileId = "openclaw/portable-task";
+      const leaf = fixtureProfile(
+        "portable-task",
+        { common: { behavior } },
+        {
+          appliesTo: { tasks: [task] },
+        },
+      );
+      const resolved = resolveAgentProfileV2(
+        prepareAgentProfileRegistryV2(fixtureRegistry([leaf])),
+        { runtime: "foreign", task },
+        { fallbackProfileId: baseProfileId, explicit: { profileId, source: "agent-explicit" } },
+      );
+      expect(
+        resolved.ancestry.map(({ profileId: ancestorProfileId }) => ancestorProfileId),
+      ).toEqual([baseProfileId, profileId]);
+      expect(resolved.common?.behavior).toEqual(behavior);
+      expect(resolved.requiredOwners).toEqual([]);
+    },
+  );
+
+  it("rejects an invalid optional OpenClaw owner section at preparation", () => {
+    expect(() =>
+      prepareFixture([fixtureProfile("typo", toolSearchOwner({ maxSearch: 2 }))]),
+    ).toThrow("Invalid openclaw.ai settings in model profile openclaw/typo.");
+  });
+
+  it("reports an unmet selected owner requirement without selecting the base", () => {
+    const leaf = fixtureProfile(
+      "unavailable",
+      { "external.example": { schemaVersion: 1 } },
+      { requiredOwners: [{ namespace: "external.example", schemaVersion: 1 }] },
+    );
+    const resolve = prepareFixture(
+      [leaf],
+      [{ profileId: "openclaw/unavailable", selector: { canonicalModelId: "model" } }],
+    );
+    expect(() => resolve(selectedContext)).toThrow(
+      "Model profile openclaw/unavailable requires unsupported owner external.example schema version 1.",
+    );
+  });
+
+  it("keeps an ancestor's explicit owner requirement mandatory for native chat", () => {
+    const requiredOwners = [{ namespace: "openclaw.ai", schemaVersion: 1 }];
+    const parent = fixtureProfile("embedded-required", toolSearchOwner({ searchDefaultLimit: 4 }), {
+      requiredOwners,
+    });
+    const leaf = fixtureProfile("required-leaf", {}, { extends: "openclaw/embedded-required" });
+    const resolve = prepareFixture([parent, leaf]);
+    const embedded = resolve(selectedContext, { agent: "openclaw/required-leaf" });
+    expect(embedded.resolved.requiredOwners).toEqual(requiredOwners);
+    expect(embedded.toolSearch.defaults.searchDefaultLimit).toBe(4);
+    expect(() =>
+      resolve(
+        { ...selectedContext, runtime: "native-fixture" },
+        { agent: "openclaw/required-leaf" },
+      ),
+    ).toThrow(
+      "Model profile openclaw/required-leaf requires unsupported owner openclaw.ai schema version 1.",
+    );
+  });
+
+  it.each(["embedded", "native-fixture"])("checks portable chat requirements for %s", (runtime) => {
+    const leaf = fixtureProfile("needs-capability", {
+      common: { behavior: { chat: { requirements: { capabilities: ["tool-calls"] } } } },
+    });
+    const resolve = prepareFixture(
+      [leaf],
+      [{ profileId: "openclaw/needs-capability", selector: { canonicalModelId: "model" } }],
+    );
+    expect(() => resolve({ ...selectedContext, runtime })).toThrow(
+      "The selected route does not satisfy model profile openclaw/needs-capability requirements.",
+    );
+    const supportedCapabilities = new Set(["tool-calls"]);
+    expect(
+      resolve(
+        { ...selectedContext, runtime },
+        {
+          supportsRequirements: ({ capabilities }) =>
+            capabilities?.every((capability) => supportedCapabilities.has(capability)) === true,
+        },
+      ).resolved.profileId,
+    ).toBe("openclaw/needs-capability");
+  });
+});

@@ -555,7 +555,7 @@ describe("processDiscordMessage draft streaming progress", () => {
   });
 
   // A message queued behind an active turn runs after its own dispatch has
-  // returned, and its final is routed outside deliverDiscordPayload (#149640).
+  // returned, and its final is routed outside deliverDiscordPayload.
   it("cleans up a late queued turn's progress draft after settlement", async () => {
     const elapseProgressDraftStartDelay = useProgressDraftStartDelay();
     const draftStream = createMockDraftStreamForTest();

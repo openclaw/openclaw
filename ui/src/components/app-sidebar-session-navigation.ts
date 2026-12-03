@@ -532,7 +532,9 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   }
 
   handleSessionRowClick(event: MouseEvent, session: SidebarRecentSession) {
-    handleSidebarSessionRowClick(event, session, this.sessionSelection, this.selectSession);
+    handleSidebarSessionRowClick(event, session, this.sessionSelection, (key) =>
+      this.selectSession(key, undefined, session),
+    );
   }
 
   /** Chip switching selects the agent for the application. */

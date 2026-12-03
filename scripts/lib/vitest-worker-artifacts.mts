@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { observeVitestWork } from "./vitest-work-progress.mts";
 import { vitestWorkerDeclarationEntries } from "./vitest-worker-declarations.mts";
 
 export type VitestWorkerManifest = {
@@ -43,28 +44,37 @@ export async function verifyVitestWorkerArtifacts(
   directory: string,
   manifest?: VitestWorkerManifest,
   // Keep the PR wrapper's call shape; byte-identical timestamp changes are best effort.
-  _options: { inputsChangedAfter?: number } = {},
+  options: { inputsChangedAfter?: number; onVerified?: () => void } = {},
 ) {
   const completed: VitestWorkerManifest =
     manifest ??
     JSON.parse(await fs.promises.readFile(path.join(directory, "manifest.json"), "utf8"));
-  await verifyVitestWorkerInputs(completed);
-  await verifyVitestWorkerOutputs(directory, completed);
+  await verifyVitestWorkerInputs(completed, options.onVerified);
+  await verifyVitestWorkerOutputs(directory, completed, options.onVerified);
 }
 
-export async function verifyVitestWorkerInputs(manifest: VitestWorkerManifest) {
+export async function verifyVitestWorkerInputs(
+  manifest: VitestWorkerManifest,
+  onVerified?: () => void,
+) {
   await verifyArtifactFiles(
     manifest.inputs,
     undefined,
     "Source changed during compiled subprocess invocation",
+    onVerified,
   );
 }
 
-export async function verifyVitestWorkerOutputs(directory: string, manifest: VitestWorkerManifest) {
+export async function verifyVitestWorkerOutputs(
+  directory: string,
+  manifest: VitestWorkerManifest,
+  onVerified?: () => void,
+) {
   await verifyArtifactFiles(
     manifest.outputs,
     path.join(directory, "dist"),
     "Compiled subprocess artifact changed",
+    onVerified,
   );
 }
 
@@ -72,6 +82,7 @@ async function verifyArtifactFiles(
   files: Record<string, string>,
   baseDir: string | undefined,
   changed: string,
+  onVerified?: () => void,
 ) {
   const concurrency = 32;
   const entries = Object.entries(files);
@@ -96,6 +107,7 @@ async function verifyArtifactFiles(
           if (hashVitestWorkerArtifact(await readArtifact(filename)) !== expected) {
             throw new Error(`${changed}: ${name}`);
           }
+          onVerified?.();
           // Ready reads can drain as microtasks without giving signals a turn.
           if ((index + 1) % concurrency === 0) {
             await nextTurn();
@@ -128,7 +140,10 @@ export function isVitestWorkerDeclaration(id: string): boolean {
 }
 
 /** One finite request over the already-owned Node IPC channel; never a path/build request. */
-export function requestVitestWorkerArtifacts(signal?: AbortSignal): Promise<void> {
+export function requestVitestWorkerArtifacts(
+  signal?: AbortSignal,
+  onProgress?: () => void,
+): Promise<void> {
   return new Promise((resolve, reject) => {
     if (!process.send || !process.connected) {
       reject(new Error("Compiled subprocess owner IPC is unavailable"));
@@ -147,7 +162,9 @@ export function requestVitestWorkerArtifacts(signal?: AbortSignal): Promise<void
     };
     const onAbort = () => finish(new Error("Compiled subprocess preparation request canceled"));
     const onDisconnect = () => finish(new Error("Compiled subprocess owner disconnected"));
+    const progress = onProgress && observeVitestWork(onProgress);
     const onMessage = (message: unknown) => {
+      progress?.(message);
       if (
         message &&
         typeof message === "object" &&

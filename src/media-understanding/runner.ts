@@ -312,9 +312,15 @@ async function activeModelSupportsNativeVision(
   return modelSupportsVision(entry);
 }
 
-async function* resolveAutoAudioEntries(
-  params: AutoModelSelectionParams & { language?: string },
-): AsyncGenerator<ResolvedMediaModelEntry> {
+/**
+ * The one automatic provider order for media understanding: the active chat provider (with its
+ * model), then providers that have a `models.providers` entry (config order), then providers by
+ * declared `autoPriority`. Advances lazily: unused providers must not refresh credentials, and an
+ * upload failure must not silently disclose the same input to another provider.
+ */
+async function* resolveAutoMediaProviderEntries(
+  params: AutoModelSelectionParams,
+): AsyncGenerator<MediaUnderstandingModelConfig> {
   const activeProvider = normalizeMediaExecutionProviderId(
     params.activeModel?.provider?.trim() ?? "",
   );
@@ -325,13 +331,23 @@ async function* resolveAutoAudioEntries(
       fallbackProviders: resolveAutoMediaKeyProvidersFromRegistry(params),
     }),
   ]);
-  // Advance lazily: unused providers must not refresh credentials, and an upload
-  // failure must not silently disclose the same recording to another provider.
   for (const providerId of providers) {
-    const entry = await resolveAutoProviderModelEntry(params, providerId);
+    const entry = await resolveAutoProviderModelEntry(
+      params,
+      providerId,
+      providerId === activeProvider ? params.activeModel?.model : undefined,
+    );
     if (entry) {
-      yield { entry };
+      yield entry;
     }
+  }
+}
+
+async function* resolveAutoAudioEntries(
+  params: AutoModelSelectionParams & { language?: string },
+): AsyncGenerator<ResolvedMediaModelEntry> {
+  for await (const entry of resolveAutoMediaProviderEntries(params)) {
+    yield { entry };
   }
   const localAudio = await inspectLocalAudioSelection(params.language);
   for (const entry of localAudio.entries) {
@@ -356,27 +372,8 @@ async function resolveAutoEntries(
     providerRegistry:
       params.providerRegistry ?? buildMediaUnderstandingRegistry(undefined, params.cfg),
   };
-  const activeProvider = normalizeMediaExecutionProviderId(prepared.activeModel?.provider ?? "");
-  if (activeProvider) {
-    const activeEntry = await resolveAutoProviderModelEntry(
-      prepared,
-      activeProvider,
-      prepared.activeModel?.model,
-    );
-    if (activeEntry) {
-      return [{ entry: activeEntry }];
-    }
-  }
-  for (const providerId of resolveConfiguredKeyProviderOrder({
-    ...prepared,
-    fallbackProviders: resolveAutoMediaKeyProvidersFromRegistry(prepared),
-  })) {
-    const entry = await resolveAutoProviderModelEntry(prepared, providerId);
-    if (entry) {
-      return [{ entry }];
-    }
-  }
-  return [];
+  const first = await resolveAutoMediaProviderEntries(prepared).next();
+  return first.done ? [] : [{ entry: first.value }];
 }
 
 export async function resolveAutoImageModel(params: {
@@ -487,7 +484,7 @@ export async function runCapability(
   // disposition — so explicit image models never pay a catalog lookup. A probe
   // failure yields "unknown" and never alters a decision outcome; unknown
   // suppresses image markers because a false skip claim beside a natively
-  // delivered image is worse than silence (#122101).
+  // delivered image is worse than silence.
   let nativeVisionProbe: Promise<boolean | undefined> | undefined;
   const resolveNativeVisionFlag = (): Promise<boolean | undefined> => {
     nativeVisionProbe ??= activeModelSupportsNativeVision(params).catch((err: unknown) => {

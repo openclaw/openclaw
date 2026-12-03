@@ -1,9 +1,15 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { createQaBusState } from "./bus-state.js";
-import { hasModelSwitchContinuitySignal } from "./model-switch-eval.js";
+import * as modelSwitchEval from "./model-switch-eval.js";
 import { normalizeModelRef, splitModelRef } from "./model-switch.test-support.js";
 import { runLoadedScenarioFlow } from "./scenario-flow-runner.test-support.js";
+import { createTempDirHarness } from "./temp-dir.test-helper.js";
+
+const { makeTempDir, cleanup } = createTempDirHarness();
+afterEach(cleanup);
 
 const continuity = "the model handoff preserved the QA mission after rereading the scenario pack";
 const richContinuity = continuity.replace("model handoff", "**model handoff**");
@@ -17,11 +23,15 @@ async function runToolContinuity(
     rerouted?: boolean;
     effective?: { provider?: string; model?: string };
     laterText?: string;
+    tools?: string[];
+    staleCode?: boolean;
   } = {},
 ) {
   const state = createQaBusState();
   const send = (text: string) =>
     state.addOutboundMessage({ accountId: "qa-channel", to: "dm:qa-operator", text });
+  const workspaceDir = await makeTempDir("qa-switch-");
+  let previousCode = "";
   let call = 0;
   const runAgentPrompt = async (_env: unknown, prompt: { provider?: string; model?: string }) => {
     call += 1;
@@ -30,10 +40,14 @@ async function runToolContinuity(
     const { provider = "openai", model = "primary-model" } = prompt;
     const effective = { provider, model, ...alternate.effective };
     const responseModel = alternate.responseModel ?? effective.model;
-    const replyText =
+    const mission = await readFile(path.join(workspaceDir, "QA_MODEL_SWITCH.md"), "utf8");
+    const code = mission.split("\n", 1)[0] ?? "";
+    const summary =
       call === 1
         ? "the QA scenario pack verifies source and docs"
         : (alternate.reply ?? continuity);
+    const replyText = `${summary} ${alternate.staleCode ? previousCode : code}`;
+    previousCode = code;
     send(alternate.outbound ?? replyText);
     if (alternate.laterText) {
       send(alternate.laterText);
@@ -50,7 +64,7 @@ async function runToolContinuity(
           turnId: `turn-${call}`,
           requested: { provider, model },
           effective: { ...effective, responseModel },
-          successfulToolNames: ["read"],
+          successfulToolNames: alternate.tools ?? ["read"],
           rerouted:
             alternate.rerouted ?? (effective.provider !== provider || responseModel !== model),
           terminalDisposition: "visible",
@@ -58,23 +72,24 @@ async function runToolContinuity(
       },
     };
   };
-  return runLoadedScenarioFlow("model-switch-tool-continuity", {
+  const result = await runLoadedScenarioFlow("model-switch-tool-continuity", {
     state,
     api: {
       env: {
         providerMode: "mock-openai",
         primaryModel: "openai/primary-model",
         alternateModel: "OPENAI/alternate-alias",
-        gateway: {},
+        gateway: { workspaceDir },
       },
       splitModelRef,
       normalizeModelRef,
       normalizeLowercaseStringOrEmpty,
       resolveQaLiveTurnTimeoutMs: (_env: unknown, timeoutMs: number) => timeoutMs,
-      hasModelSwitchContinuitySignal,
+      ...modelSwitchEval,
       runAgentPrompt,
     },
   });
+  return { ...result, alternateCode: previousCode };
 }
 
 describe("model-switch tool continuity terminal evidence", () => {
@@ -90,9 +105,17 @@ describe("model-switch tool continuity terminal evidence", () => {
     expect(result.modelSwitchEvidence).toMatchObject({
       primary: { runId: "run-1" },
       alternate: { runId: "run-2", successfulToolNames: ["read"] },
-      terminalReply: { disposition: "visible", text: richContinuity },
+      terminalReply: { disposition: "visible", text: `${richContinuity} ${result.alternateCode}` },
     });
-    expect(result.steps[0]?.details).toBe(richContinuity);
+    expect(result.steps[0]?.details).toBe(`${richContinuity} ${result.alternateCode}`);
+  });
+
+  it("requires both a fresh file read and a successful command from the alternate run", async () => {
+    expect((await runToolContinuity({ tools: ["bash"] })).status).toBe("pass");
+    await expect(runToolContinuity({ tools: ["bash"], staleCode: true })).rejects.toThrow(
+      readError,
+    );
+    await expect(runToolContinuity({ tools: [] })).rejects.toThrow(readError);
   });
 
   it.each([

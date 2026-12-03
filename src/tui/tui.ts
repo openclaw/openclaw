@@ -1125,17 +1125,17 @@ async function runTuiUnlocked(
     setSession,
     abortActive,
   } = sessionActions;
-  const loadHistory = async (reconcileReconnect = false) => {
+  const loadHistory = async (reason?: "reconnect" | "toggle-thinking") => {
     const activeRunAtStart = state.activeChatRunId;
     const reconcileMembership = captureHistoryRunMembership();
-    const result = await loadHistorySnapshot();
+    const result = await loadHistorySnapshot({ preserveBtw: reason === "toggle-thinking" });
     if (result.loaded) {
       reconcileMembership(result.activeRunIds);
       // History can adopt a newer run before returning; terminal outcomes
       // still belong only to the unchanged run captured before the request.
       const recoveredRunId =
         result.runOutcome.state === "active" ? result.runOutcome.runId : activeRunAtStart;
-      if (reconcileReconnect && recoveredRunId && recoveredRunId === state.activeChatRunId) {
+      if (reason === "reconnect" && recoveredRunId && recoveredRunId === state.activeChatRunId) {
         reconcileReconnectRun(result.runOutcome);
       }
       restoreConnectionNotices();
@@ -1397,7 +1397,7 @@ async function runTuiUnlocked(
   };
   editor.onCtrlT = () => {
     state.showThinking = !state.showThinking;
-    void loadHistory();
+    void loadHistory("toggle-thinking");
   };
 
   tui.addInputListener((data) => {
@@ -1488,7 +1488,7 @@ async function runTuiUnlocked(
           return refreshQuestions();
         },
         () => refreshPendingPrompts(ownsConnection),
-        () => loadHistory(reconnected),
+        () => loadHistory(reconnected ? "reconnect" : undefined),
       ]) {
         await initialize();
         if (!ownsConnection()) {
@@ -1629,4 +1629,3 @@ async function runTuiUnlocked(
   }
   return exitResult;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

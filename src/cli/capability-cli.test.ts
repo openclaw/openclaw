@@ -1964,5 +1964,42 @@ describe("capability cli", () => {
       }),
     ]);
   });
+
+  it("lists image providers in the runtime's order with the runtime's readiness", async () => {
+    mocks.listRuntimeImageGenerationProviders.mockReturnValueOnce([
+      { id: "alpha", defaultModel: "a-1", capabilities: {}, isConfiguredAsync: async () => false },
+      { id: "zeta", defaultModel: "z-1", capabilities: {}, isConfiguredAsync: async () => true },
+    ] as never);
+
+    await runCap("infer", "image", "providers", "--json");
+
+    // The generation runtime would try only zeta, so zeta is first, selected and available.
+    expect(firstJsonOutput()).toEqual([
+      expect.objectContaining({ id: "zeta", available: true, selected: true }),
+      expect.objectContaining({ id: "alpha", available: false, selected: false }),
+    ]);
+  });
+
+  it("marks a media model configured through a provider alias as the selected provider", async () => {
+    mocks.loadConfig.mockReturnValue({
+      agents: { defaults: { mediaModels: { image: { primary: "alias-a/fixture-model" } } } },
+    });
+    mocks.listRuntimeImageGenerationProviders.mockReturnValueOnce([
+      {
+        id: "alpha",
+        aliases: ["alias-a"],
+        defaultModel: "a-1",
+        capabilities: {},
+        isConfiguredAsync: async () => false,
+      },
+      { id: "zeta", defaultModel: "z-1", capabilities: {}, isConfiguredAsync: async () => true },
+    ] as never);
+
+    await runCap("infer", "image", "providers", "--json");
+
+    expect(firstJsonOutput()).toEqual([
+      expect.objectContaining({ id: "alpha", available: true, selected: true }),
+      expect.objectContaining({ id: "zeta", available: true, selected: false }),
+    ]);
+  });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

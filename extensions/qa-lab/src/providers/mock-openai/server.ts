@@ -978,6 +978,9 @@ async function buildResponsesPayload(
     if (model === "gpt-5.6-luna-alt" || model === "mock-visible-fallback") {
       return buildAssistantEvents("MODEL-FALLBACK-VISIBLE-OK");
     }
+    if (allInputText.includes("Mixed reasoning blank fallback QA check: provider failure")) {
+      return buildFailedResponseEvents();
+    }
     return buildReasoningAndAssistantEvents({
       reasoningId: `rs_mock_mixed_blank_${model.replaceAll(/[^a-z0-9]+/gi, "_")}`,
       answerText: " ",
@@ -1644,7 +1647,7 @@ async function buildResponsesPayload(
     return buildAssistantEvents(buildAssistantText(input, body));
   }
   if (/tool continuity check/i.test(prompt) && !hasCompletedToolOutput) {
-    return buildToolCallEventsWithArgs("read", { path: "QA_KICKOFF_TASK.md" });
+    return buildToolCallEventsWithArgs("read", { path: readTargetFromPrompt(prompt) });
   }
   if (/repo contract followthrough check/i.test(allInputText)) {
     const repoEvidenceText = extractFollowthroughEvidenceText(input);
@@ -2198,4 +2201,3 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     },
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

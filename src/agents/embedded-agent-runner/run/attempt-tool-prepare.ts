@@ -147,8 +147,12 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const isRawModelRun = attempt.modelRun === true || attempt.promptMode === "none";
   const toolSurfaceRuntime = createAgentHarnessToolSurfaceRuntimeCore(
     {
+      runtimePlan: attempt.runtimePlan,
       config: attempt.config,
       trigger: attempt.trigger,
+      // Only restore discovery for a pinned plugin plan. Its catalog is built after the
+      // ordinary flush policy projection, from that plan's writers and lookup tools alone.
+      memoryFlushToolSearch: attempt.memoryFlushPin?.needsDispatcher,
       agentId: params.setup.sessionAgentId,
       sessionKey: params.setup.sandboxSessionKey,
       forceMessageTool: forceDirectMessageTool,
@@ -183,15 +187,14 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const {
     codeModeControlsEnabled: codeModeControlsEnabledForRun,
     toolSearchConfig,
+    toolSearchProfileDefaults,
     toolSearchControlsEnabled: toolSearchControlsEnabledForRun,
     toolSearchRuntimeConfig,
   } = toolSurfaceRuntime.plan;
   // A run's allowlist refuses what it does not name instead of narrowing a fixed listing.
-  const fixedListing = listsFixedToolSet(
-    toolSearchConfig,
-    toolSearchControlsEnabledForRun,
-    attempt.sessionKey,
-  );
+  const fixedListing =
+    attempt.trigger !== "memory" &&
+    listsFixedToolSet(toolSearchConfig, toolSearchControlsEnabledForRun, attempt.sessionKey);
   const toolsAllowGated = attempt.toolsAllow !== undefined && fixedListing;
   const toolConstructionPlan = resolveEmbeddedAttemptToolConstructionPlan({
     disableTools: attempt.disableTools,
@@ -463,11 +466,13 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         githubPublicationConfigurationAware:
           !isRawModelRun && attempt.operation !== "settled-tool-finalization" ? true : undefined,
         abortSignal,
+        deferToolAbortWrapping: true,
         skillLibraryAuthoring: attempt.skillLibraryAuthoring,
         modelCompat: extractModelCompat(attempt.model),
         delegationCapability: attempt.delegationCapability,
         includeCoreTools: toolConstructionPlan.includeCoreTools,
-        includeToolSearchControls: toolSearchControlsEnabledForRun,
+        includeToolSearchControls: attempt.trigger !== "memory" && toolSearchControlsEnabledForRun,
+        toolSearchConfig,
         toolSearchCatalogExecutor: params.toolSearchCatalogExecutor,
         toolConstructionPlan: toolConstructionPlan.codingToolConstructionPlan,
         computerContextEpoch,
@@ -632,6 +637,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       toolSurfaceRuntime,
       fixedListing,
       toolSearchConfig,
+      toolSearchProfileDefaults,
       toolSearchControlsEnabledForRun,
       toolSearchRuntimeConfig,
       nestedToolActivityState,

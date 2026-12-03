@@ -961,7 +961,10 @@ extension OnboardingAISetupModel {
                     originalServerLease: lease)
             } else {
                 let failure = Self.failure(
-                    label: request.label, status: result.status, error: result.error, kind: request.kind,
+                    label: request.label,
+                    status: result.status,
+                    error: result.error,
+                    kind: request.kind,
                     recovery: result.activationRecovery)
                 await self.settleFailedActivation(
                     failure, request: request, context: context, activationOwner: activationOwner, serverLease: lease)
