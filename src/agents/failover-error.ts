@@ -545,6 +545,7 @@ export function describeFailoverError(err: unknown): {
   rawError?: string;
   rateLimitRetriesExhausted?: number;
   rateLimitResetAt?: number;
+  rateLimitAccounts?: FailoverError["rateLimitAccounts"];
   reason?: FailoverReason;
   status?: number;
   code?: string;
@@ -568,6 +569,7 @@ export function describeFailoverError(err: unknown): {
       rawError: err.rawError,
       rateLimitRetriesExhausted: err.rateLimitRetriesExhausted,
       rateLimitResetAt: err.rateLimitResetAt,
+      rateLimitAccounts: err.rateLimitAccounts,
       reason: err.reason,
       status: normalizeFailoverStatus(err.status, err.code),
       code: err.code,
@@ -591,6 +593,7 @@ export function describeFailoverError(err: unknown): {
 }
 
 type FailoverErrorContext = {
+  rateLimitAccounts?: FailoverError["rateLimitAccounts"];
   rateLimitRetriesExhausted?: number;
   provider?: string;
   model?: string;
@@ -621,6 +624,7 @@ export function coerceToFailoverError(
       !Object.is(status, err.status) ||
       (context?.authMode && !err.authMode) ||
       (context?.timeout && !err.timeout) ||
+      context?.rateLimitAccounts ||
       context?.rateLimitRetriesExhausted !== undefined
     ) {
       const message = typeof err.message === "string" ? err.message : String(err);
@@ -652,6 +656,7 @@ export function coerceToFailoverError(
           requested: err.requested,
           soonestCooldownExpiry: err.soonestCooldownExpiry,
           rateLimitResetAt: err.rateLimitResetAt,
+          rateLimitAccounts: context?.rateLimitAccounts ?? err.rateLimitAccounts,
         },
       );
       copyErrorDiagnostic(err, enriched);
@@ -712,7 +717,7 @@ export function resolveModelFallbackError(
     return { kind: "coordination", error: err };
   }
   // Prepared-owner publication is an OpenClaw runtime fact, not a provider
-  // failure. Changing models cannot republish the current owner (#156975).
+  // failure. Changing models cannot republish the current owner.
   if (hasPreparedModelRuntimeOwnerNotPublished(err)) {
     return { kind: "coordination", error: err };
   }

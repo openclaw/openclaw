@@ -1111,4 +1111,3 @@ describe("sessions_spawn tool", () => {
     expect(result.details).toMatchObject({ status: "accepted", owner });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

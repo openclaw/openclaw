@@ -4,7 +4,10 @@ import type { ChannelOutboundAdapter } from "../channels/plugins/types.public.js
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { captureDeliveryQueueStateContext } from "../infra/delivery-queue-sqlite.js";
-import { getDeliveryQueueEntryStatus } from "../infra/delivery-queue-sqlite.test-support.js";
+import {
+  getDeliveryQueueEntryStatus,
+  seedDeliveryQueueEntry,
+} from "../infra/delivery-queue-sqlite.test-support.js";
 import { runOutboundDeliveryInternal } from "../infra/outbound/deliver-queue.js";
 import { PlatformMessageNotDispatchedError } from "../infra/outbound/deliver-types.js";
 import { attachOutboundDeliveryCommitHook } from "../infra/outbound/delivery-commit-hooks.js";
@@ -178,14 +181,18 @@ describe("restart sentinel notice recovery", () => {
     });
   }
 
-  it.each(["owner", "non-owner", "no-owners", "control-ui"] as const)(
+  it.each(["owner", "owner-crash", "suppressed", "non-owner", "no-owners", "control-ui"] as const)(
     "sends the four update milestones only to a configured owner (%s)",
     async (destination) => {
       const { createUpdateRunNotifier } = await import("./update-run-notice.runtime.js");
+      const permitted = ["owner", "owner-crash", "suppressed"].includes(destination);
       useMatrixPlugin(async () => ({ channel: "matrix", messageId: "notice" }));
       sendBatch.mockImplementation(async (request) => {
         await markAttempt(request);
-        return { status: "sent", results: [{ channel: "matrix", messageId: "notice" }] };
+        return {
+          status: destination === "suppressed" ? "suppressed" : "sent",
+          results: [{ channel: "matrix", messageId: "notice" }],
+        };
       });
       const ownerAllowFrom = destination === "no-owners" ? [] : ["matrix:@owner:example.org"];
       const cfg = { commands: { ownerAllowFrom } };
@@ -199,7 +206,7 @@ describe("restart sentinel notice recovery", () => {
           delivery: normalizeSessionDeliveryState({
             context: {
               channel: "matrix",
-              to: destination === "owner" ? "@owner:example.org" : "@contact:example.org",
+              to: permitted ? "@owner:example.org" : "@contact:example.org",
             },
           }),
         },
@@ -230,17 +237,47 @@ describe("restart sentinel notice recovery", () => {
         status: "succeeded",
         after: { version: "2026.9.2" },
       });
-      await successor(run, "finished");
+      if (destination === "owner-crash") {
+        const writes = await import("../infra/update-run-write.async.js");
+        const receipt = vi
+          .spyOn(writes, "recordUpdateRunVerificationAsync")
+          .mockRejectedValueOnce(new Error("Gateway exited before history receipt"));
+        try {
+          await expect(successor(run, "finished")).rejects.toThrow(
+            "Gateway exited before history receipt",
+          );
+        } finally {
+          receipt.mockRestore();
+        }
+        const unreconciled = runs.getUpdateRun(run.runId)!;
+        expect(unreconciled.verification.noticeDelivered).not.toBe(true);
+        const recovered = await createUpdateRunNotifier(unreconciled, () => cfg, {});
+        expect(await recovered(unreconciled, "finished")).toEqual({
+          delivered: false,
+          owned: true,
+        });
+      } else {
+        await successor(run, "finished");
+      }
       await notify(run, "finished");
       // Wording belongs to infra/update-run-notice.test.ts; this boundary proves that
       // each milestone reaches only the configured recipient and is durable once.
-      expect(sendBatch).toHaveBeenCalledTimes(destination === "owner" ? 4 : 0);
+      expect(sendBatch).toHaveBeenCalledTimes(permitted ? 4 : 0);
       expect(runs.getUpdateRun(run.runId)?.verification.noticeDelivered).toBe(
-        destination === "owner",
+        destination === "owner" ? true : permitted ? undefined : false,
       );
+      if (permitted && destination !== "owner") {
+        expect(runs.getUpdateRun(run.runId)?.steps).toContainEqual(
+          expect.objectContaining({
+            step: "notice:finished",
+            status: "completed",
+            detail: "delivery intent settled without a confirmed send",
+          }),
+        );
+      }
       for (const kind of ["ack", "activating", "verifying", "finished"]) {
         const intent = await queue.findDeliveryIntentOwner(`update-run-${kind}:${run.runId}`);
-        if (destination === "owner") {
+        if (permitted) {
           expect(intent).toMatchObject({ status: "completed" });
         } else {
           expect(intent).toBeNull();
@@ -249,6 +286,80 @@ describe("restart sentinel notice recovery", () => {
       expect(recover).not.toHaveBeenCalled();
     },
   );
+
+  it.each([false, true])(
+    "settles exhausted completion custody (settlement pending=%s)",
+    async (settlementPending) => {
+      const { createUpdateRunNotifier } = await import("./update-run-notice.runtime.js");
+      const run = runs.createUpdateRun({ trigger: "chat" });
+      runs.recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" });
+      const finished = runs.finishUpdateRun(run.runId, { status: "succeeded" });
+      const id = `update-run-finished:${run.runId}`;
+      seedDeliveryQueueEntry({
+        queueName: OUTBOUND_DELIVERY_QUEUE_NAME,
+        stateDir,
+        status: "failed",
+        entry: {
+          id,
+          enqueuedAt: Date.now(),
+          retryCount: 3,
+          ...(settlementPending ? { recoveryState: "settlement_pending" } : {}),
+        },
+      });
+      const notify = await createUpdateRunNotifier(
+        finished,
+        () => ({}),
+        {},
+        {
+          kind: "none",
+          reason: "old route is unavailable",
+        },
+      );
+      expect(await notify(finished, "finished")).toEqual({ delivered: false, owned: true });
+      const settled = runs.getUpdateRun(run.runId)!;
+      expect(settled.steps).toContainEqual(
+        expect.objectContaining({
+          step: "notice:finished",
+          status: "skipped",
+          detail: "delivery intent failed; outcome retained in update history",
+        }),
+      );
+      expect(settled.verification.noticeDelivered).not.toBe(true);
+      expect(await runs.listUpdateRunsAsync({ pendingNotice: true })).toEqual([]);
+      expect(await notify(settled, "finished")).toEqual({ delivered: false, owned: true });
+      expect(sendBatch).not.toHaveBeenCalled();
+      expect(recover).not.toHaveBeenCalled();
+      expect(queueStatus(id)).toBe("failed");
+    },
+  );
+
+  it("does not acknowledge an exhausted queue entry", async () => {
+    const { createUpdateRunNotifier } = await import("./update-run-notice.runtime.js");
+    useMatrixPlugin(async () => ({ channel: "matrix", messageId: "notice" }));
+    const cfg = { commands: { ownerAllowFrom: ["matrix:@owner:example.org"] } };
+    const run = runs.createUpdateRun({
+      trigger: "chat",
+      origin: {
+        deliveryContext: {
+          channel: "matrix",
+          to: "@owner:example.org",
+          accountId: "default",
+        },
+      },
+    });
+    seedDeliveryQueueEntry({
+      queueName: OUTBOUND_DELIVERY_QUEUE_NAME,
+      stateDir,
+      status: "failed",
+      entry: { id: `update-run-ack:${run.runId}`, enqueuedAt: Date.now(), retryCount: 3 },
+    });
+    const notify = await createUpdateRunNotifier(run, () => cfg, {});
+    expect(await notify(run, "ack")).toEqual({ delivered: false, owned: false });
+    expect(runs.getUpdateRun(run.runId)?.steps).not.toContainEqual(
+      expect.objectContaining({ step: "notice:ack", status: "completed" }),
+    );
+    expect(sendBatch).not.toHaveBeenCalled();
+  });
 
   it.each(["sent", "suppressed", "failed", "throw", "ack-failed"] as const)(
     "reports %s lifecycle delivery without starting inline recovery",

@@ -97,6 +97,26 @@
   margin-block-start: var(--space-1);
 }
 
+/* Share the activity rhythm between retained runs and virtualized fragments. */
+:where(.chat:not(.chat--bubbles))
+  :is(.chat-agent-run-body, .chat-group--frame-fragment > .chat-group-messages) {
+  --chat-run-block-gap: var(--space-4);
+  --chat-prose-inset: var(--space-1);
+
+  > .chat-bubble:not(.chat-bubble--tool-shell) + .chat-activity-group--nested {
+    --chat-prose-inset: var(--space-2);
+  }
+
+  > .chat-working-indicator:not(:first-child) {
+    margin-block-start: calc(var(--chat-run-block-gap) - var(--chat-message-gap));
+  }
+  > .chat-bubble:not(.chat-bubble--tool-shell) + .chat-working-indicator {
+    margin-block-start: calc(
+      var(--chat-run-block-gap) - var(--chat-message-gap) - var(--chat-prose-inset)
+    );
+  }
+}
+
 :is(.chat-group > .chat-group-messages, .chat-agent-run-body)
   > :is(
     :is(.chat-bubble--tool-shell, .chat-tool-msg-collapse, .chat-activity-group)
@@ -106,7 +126,7 @@
     .chat-work-group + :is(.chat-bubble, .chat-activity-group),
     :is(.chat-bubble, .chat-activity-group) + .chat-work-group
   ) {
-  margin-block-start: calc(var(--chat-run-block-gap) - 2px);
+  margin-block-start: calc(var(--chat-run-block-gap) - 2px - var(--chat-prose-inset, 0px));
 }
 
 /* A collapsed work summary leads into its answer, not another activity block. */
@@ -125,10 +145,10 @@
     .chat-activity-group--step,
     .chat-activity-group:not(.is-open, .chat-activity-group--inline, .chat-activity-group--bubble)
   ):first-child {
-  margin-block: var(--chat-opening-activity-inset, 4px);
+  margin-block-start: var(--chat-opening-activity-inset, 4px);
 
   + .chat-bubble:not(.chat-bubble--tool-shell) {
-    margin-block-start: calc(-1 * var(--chat-message-gap));
+    margin-block-start: calc(var(--chat-opening-activity-inset, 4px) - var(--chat-message-gap));
   }
 }
 
@@ -1848,6 +1868,7 @@ button.chat-reply-attribution__target:disabled {
 .msg-meta__time,
 .msg-meta__duration,
 .msg-meta__tokens,
+.msg-meta__rate,
 .msg-meta__cache,
 .msg-meta__cost,
 .msg-meta__ctx,

@@ -126,6 +126,7 @@ export function resolveReplyFailureSummary(params: {
         : kind === "overloaded"
           ? // A host-authored refusal names its own cause; overload copy would blame the AI service.
             (code !== AUTH_PROFILE_COOLDOWN_ERROR_CODE && renderFailoverCodeUserCopy(code)) ||
+            facts.requestFailureText ||
             renderRateLimitOrOverloadedCopy({ reason: kind, raw: params.message })
           : renderRateLimitReplyCopy({
               message: params.message,

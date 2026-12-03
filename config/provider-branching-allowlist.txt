@@ -180,7 +180,7 @@ src/agents/models-config.providers.policy.lookup.ts	3
 src/agents/openai-completions-payload-policy.ts	3
 src/agents/openai-routing.ts	2
 src/agents/prepared-model-catalog.worker.ts	1
-src/agents/prepared-model-runtime.catalog-access.ts	6
+src/agents/prepared-model-runtime.catalog-access.ts	4
 src/agents/prepared-model-runtime.catalog-auth.ts	2
 src/agents/prepared-model-runtime.catalog-publication.ts	1
 src/agents/prepared-model-runtime.catalog-source.ts	3

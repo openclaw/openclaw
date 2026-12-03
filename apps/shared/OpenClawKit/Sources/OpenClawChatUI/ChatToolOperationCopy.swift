@@ -2,8 +2,8 @@ import Foundation
 import OpenClawKit
 
 /// What a tool row says, in the Control UI's words: `catalogToolOperation` (chat-tool-operation-copy.ts) and
-/// the named branches of `resolveToolOperationLabel` (chat-tool-row-presentation.ts), openclaw main
-/// `1b06bd7b898e`. The wording lives in `tool-operations.json`, generated from the web's catalogs.
+/// the named branches of `resolveToolOperationLabel` (chat-tool-row-presentation.ts).
+/// The wording lives in `tool-operations.json`, generated from the web's catalogs.
 enum ChatToolOperationCopy {
     enum Outcome {
         case running

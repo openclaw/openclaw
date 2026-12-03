@@ -494,7 +494,7 @@ export default defineSingleProviderPluginEntry({
       },
       buildReplayPolicy: ({ modelId }) => ({
         ...buildPassthroughGeminiSanitizingReplayPolicy(modelId),
-        // Mistral requires 9-character base62 tool-call ids even through OpenRouter (#58012).
+        // Mistral requires 9-character base62 tool-call ids even through OpenRouter.
         ...(isOpenRouterMistralModelId(modelId)
           ? { sanitizeToolCallIds: true, toolCallIdMode: "strict9" as const }
           : {}),

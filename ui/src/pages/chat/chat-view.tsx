@@ -231,7 +231,7 @@ function ChatComposerView(input: ChatViewInput) {
           activities={activities()}
         />
       }
-      pluginActionsPresented={input.presented}
+      composerPresented={input.presented}
       mobileActivityPills={activities()}
       mobileApprovalContent={
         <Show

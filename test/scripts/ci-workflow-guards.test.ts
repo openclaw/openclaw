@@ -2074,7 +2074,9 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
       ".artifacts/docker-tests/upgrade-survivor-baseline.123/failure.json",
       ".artifacts/docker-tests/upgrade-survivor-baseline.123/summary.json",
       ".artifacts/upgrade-survivor/release-update-survivor/healthy/summary.json",
+      ".artifacts/upgrade-survivor/release-update-survivor/healthy/public-dist-tags.json",
       ".artifacts/upgrade-survivor/release-update-survivor/crash/crash-after-migration.json",
+      ".artifacts/upgrade-survivor/release-update-survivor/crash/public-dist-tags.json",
       ".artifacts/upgrade-survivor/release-update-survivor/healthy/backward-read.json",
       ".artifacts/upgrade-survivor/release-update-survivor/migration-bulk-access.json",
       ".artifacts/upgrade-survivor/release-update-survivor/downgrade/downgrade-source.json",
@@ -3030,7 +3032,7 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
     }
   });
 
-  it("checks release fast lane test growth against the shallow pull request merge base", () => {
+  it("selects the shallow pull request merge base for security checks", () => {
     const securitySteps = readCiWorkflow().jobs["security-fast"].steps as WorkflowStep[];
     const checkoutIndex = securitySteps.findIndex((step) => step.name === "Checkout");
     const checkout = expectDefined(securitySteps[checkoutIndex], "security checkout");
@@ -3071,20 +3073,11 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
       ).trim();
     git(source, "init", "--initial-branch=main");
     writeFileSync(path.join(source, "base.txt"), "base\n");
-    for (const file of collectRuntimeImportClosure(process.cwd(), [
-      "scripts/check-test-lines-ratchet.mts",
-    ])) {
-      mkdirSync(path.dirname(path.join(source, file)), { recursive: true });
-      copyFileSync(file, path.join(source, file));
-    }
     git(source, "add", ".");
     git(source, "commit", "-m", "base");
     git(source, "checkout", "-b", "pull-request");
     for (let index = 0; index < 3; index++) {
-      writeFileSync(
-        path.join(source, "change.test.ts"),
-        `export const change = ${index};\n`.repeat(401),
-      );
+      writeFileSync(path.join(source, "change.test.ts"), `export const change = ${index};\n`);
       git(source, "add", ".");
       git(source, "commit", "-m", `change ${index}`);
     }
@@ -3124,51 +3117,6 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
     expect(result.status, result.stderr).toBe(0);
     expect(readFileSync(output, "utf8").trim()).toBe(`sha=${base}`);
     expect(git(selected, "diff", "--name-only", base, "HEAD")).toBe("change.test.ts");
-    const budget = expectDefined(
-      securitySteps.find((step) => step.name === "Check release fast lane test-line budget"),
-      "release fast lane budget check",
-    );
-    expect(budget["continue-on-error"]).not.toBe(true);
-    for (const [eventName, fastLane, outcome, admitted] of [
-      ["pull_request", "true", "success", true],
-      ["pull_request", "false", "success", false],
-      ["push", "true", "success", false],
-      ["pull_request", "true", "failure", false],
-    ] as const) {
-      expect(
-        Boolean(
-          evaluateWorkflowExpression(budget.if, {
-            eventName,
-            repository: "openclaw/openclaw",
-            runAttempt: 1,
-            preflightOutputs: { release_fast_lane: fastLane },
-            steps: { node_setup: { outcome, outputs: {} } },
-          }),
-        ),
-      ).toBe(admitted);
-    }
-    const check = () =>
-      runWorkflowShellScript(expectDefined(budget.run, "budget script"), {
-        cwd: selected,
-        env: {
-          ...process.env,
-          BASE_SHA: base,
-          OPENCLAW_RELEASE_CONTEXT_REF: "",
-          GITHUB_ACTIONS: "true",
-          GITHUB_EVENT_NAME: "pull_request",
-          GITHUB_BASE_REF: "main",
-          GITHUB_REF: "refs/pull/1/merge",
-        },
-      });
-    const unallocated = check();
-    expect(unallocated.status, unallocated.stdout + unallocated.stderr).toBe(1);
-    expect(unallocated.stderr).toContain("Net test lines: +401; allowance: 400;");
-    mkdirSync(path.join(selected, "config/test-lines-allocations"), { recursive: true });
-    writeFileSync(path.join(selected, "config/test-lines-allocations/regression.txt"), "1\n");
-    git(selected, "add", "config/test-lines-allocations/regression.txt");
-    const allocated = check();
-    expect(allocated.status, allocated.stdout + allocated.stderr).toBe(0);
-    expect(allocated.stdout).toContain("allocation credit: 1.");
   });
 
   it("keeps action manifests within the runner's anchor-free YAML grammar", () => {
@@ -4047,7 +3995,7 @@ server.listen(0, "127.0.0.1", () => {
     }
   });
 
-  it("retains and publishes source workers from hosted cache warming", () => {
+  it("retains and publishes full and runtime source workers from hosted cache warming", () => {
     const steps = readWorkflow(".github/workflows/vitest-cache-warm.yml").jobs.warm
       .steps as WorkflowStep[];
     const setup = requiredWorkflowStep(steps, "Setup Node environment");
@@ -4058,6 +4006,53 @@ server.listen(0, "127.0.0.1", () => {
     expect(steps.indexOf(save)).toBeGreaterThan(steps.indexOf(warm));
     expect(save.uses).toBe(CACHE_SAVE_V5);
     expect(save.with).toEqual(requiredWorkflowStep(steps, "Save compiled Vitest workers").with);
+    const prepareRuntime = requiredWorkflowStep(
+      steps,
+      "Prepare hosted runtime compiled Vitest workers",
+    );
+    const saveRuntime = requiredWorkflowStep(steps, "Save hosted runtime compiled Vitest workers");
+    expect(steps.indexOf(prepareRuntime)).toBeGreaterThan(steps.indexOf(warm));
+    expect(steps.indexOf(saveRuntime)).toBeGreaterThan(steps.indexOf(prepareRuntime));
+    expect(prepareRuntime.env).toEqual({
+      NODE_OPTIONS: "--max-old-space-size=8192",
+      OPENCLAW_VITEST_WORKER_CACHE: "1",
+    });
+    expect(prepareRuntime.run).toContain("await prepareVitestWorkerCache('runtime')");
+    expect(saveRuntime.uses).toBe(CACHE_SAVE_V5);
+    expect(saveRuntime.with).toEqual(
+      requiredWorkflowStep(steps, "Save runtime compiled Vitest workers").with,
+    );
+    for (const [platform, mode, outcome, prepared, prefix, shouldPrepare, shouldSave] of [
+      ["linux-hosted", "read-write", "success", "success", "worker-prefix", true, true],
+      ["linux", "read-write", "success", "success", "worker-prefix", false, false],
+      ["linux-hosted", "read-only", "success", "success", "worker-prefix", false, false],
+      ["linux-hosted", "read-write", "failure", "success", "worker-prefix", false, false],
+      ["linux-hosted", "read-write", "success", "failure", "worker-prefix", true, false],
+      ["linux-hosted", "read-write", "success", "success", "", false, false],
+    ] as const) {
+      const context = {
+        matrix: { platform },
+        steps: {
+          "setup-node-env": {
+            outputs: { "cache-mode": mode, "vitest-worker-cache-prefix": prefix },
+          },
+          "warm-caches": { outputs: {}, outcome },
+          "hosted-runtime-workers": { outputs: {}, outcome: prepared },
+        },
+      };
+      expect(
+        evaluateWorkflowExpression(
+          expectDefined(saveRuntime.if, "runtime worker publication"),
+          context,
+        ),
+      ).toBe(shouldSave);
+      expect(
+        evaluateWorkflowExpression(
+          expectDefined(prepareRuntime.if, "runtime worker preparation"),
+          context,
+        ),
+      ).toBe(shouldPrepare);
+    }
     for (const [platform, mode, outcome, expected] of [
       ["linux-hosted", "read-write", "success", true],
       ["linux", "read-write", "success", false],

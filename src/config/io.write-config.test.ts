@@ -54,7 +54,7 @@ import { withConfigWriteLock } from "./write-lock.js";
 
 const CONFIG_CLOBBER_SNAPSHOT_LIMIT = 32;
 
-// Synthetic schemas exercise AJV's write-back defaults (#56772).
+// Synthetic schemas exercise AJV's write-back defaults.
 const loadRegistry = vi.hoisted(() =>
   vi.fn((): PluginManifestRegistry => ({
     diagnostics: [],
@@ -2613,4 +2613,3 @@ itWithHome("journals offline edits before replacing the slot", async (home) => {
     { OPENCLAW_STATE_DIR: path.join(home, ".openclaw"), OPENCLAW_TEST_FAST: "1" },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

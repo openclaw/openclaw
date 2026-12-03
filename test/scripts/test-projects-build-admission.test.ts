@@ -1254,6 +1254,7 @@ describe("test-projects build admission", () => {
   it.each([
     "test/e2e/line-doctor-group-allowlist.built-cli.e2e.test.ts",
     "test/doctor-guest-session-upgrade.e2e.test.ts",
+    "test/doctor-legacy-whatsapp-ack-migration.e2e.test.ts",
   ])("prepares cold UI before admitting the real Doctor fixture %s", async (target) => {
     const runtime = createPreparationGate<NodeJS.ProcessEnv>(commands.prepareE2e);
     const ui = createPreparationGate<number>(commands.prepare);

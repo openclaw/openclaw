@@ -1974,5 +1974,3 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
     }
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

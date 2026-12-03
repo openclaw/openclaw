@@ -1,6 +1,8 @@
 import Foundation
 import OpenClawChatUI
 import OpenClawKit
+import OpenClawProtocol
+import Synchronization
 import Testing
 @testable import OpenClaw
 
@@ -13,6 +15,8 @@ struct RootSidebarRosterLoadingTests {
             let limit: Int
             let agentId: String
             let archived: Bool?
+            let search: String?
+            let includeDerivedTitles: Bool?
         }
 
         let id: String
@@ -86,6 +90,77 @@ struct RootSidebarRosterLoadingTests {
             #expect(model.cronJobs.map(\.id) == ["briefing"])
             #expect(await requests.methods.filter { $0 == "cron.list" }.count == 2)
         }
+    }
+
+    @Test func newSessionReadsOnlyItsOwnRosterRow() async throws {
+        let key = "agent:alpha:session-401"
+        let event = Self.createdSessionEvent(401)
+        let total = Mutex(401)
+        try await self.withGateway(
+            reply: { Self.page(offset: $0, total: total.withLock { $0 }, archived: false) },
+            searchReply: { _ in Self.page(offset: 0, total: 1, archived: false, start: 401) },
+            subscribeEvent: event,
+            run: { appModel, requests in
+                let model = RootSidebarModel()
+                await model.refresh(appModel: appModel)
+                try #require(model.sessions.count == 401 && model.isSessionRosterComplete)
+                let initial = await requests.values.count
+                total.withLock { $0 = 402 }
+                let events = Task { await model.observeSessionEvents(appModel: appModel) }
+                defer { events.cancel() }
+                try await TestWait.observed("new session in sidebar") { model.sessions.contains { $0.key == key } }
+                #expect(model.sessions.first { $0.key == key }?.label == "Session 401")
+                let reads = await requests.values.dropFirst(initial)
+                #expect(reads.map(\.params.limit) == [1])
+                #expect(reads.map(\.params.search) == [key])
+                #expect(reads.allSatisfy { $0.params.agentId == "alpha" && $0.params.includeDerivedTitles == true })
+            })
+    }
+
+    @Test func missingRowRequiresCurrentRosterMembership() async throws {
+        let requested = AsyncTestGate()
+        let release = AsyncTestGate()
+        try await self.withGateway(
+            reply: { Self.page(offset: $0, total: 1, archived: false) },
+            searchReply: { key in
+                // The first session was archived before the lookup. The second response is held across a viewer switch.
+                if key.hasSuffix(":session-1") { return Self.page(offset: 0, total: 0) }
+                requested.open()
+                await release.wait()
+                return Self.page(offset: 0, total: 1, archived: false, start: 2)
+            },
+            run: { appModel, requests in
+                let model = RootSidebarModel()
+                await model.refresh(appModel: appModel)
+                try #require(model.sessions.count == 1 && model.isSessionRosterComplete)
+                func deliver(_ index: Int) async throws {
+                    let frame = try JSONDecoder().decode(
+                        EventFrame.self,
+                        from: Data(Self.createdSessionEvent(index).utf8))
+                    _ = await model.handleSessionEvent(frame, appModel: appModel)
+                }
+                try await deliver(1)
+                #expect(model.sessions.map(\.key) == ["agent:alpha:session-0"])
+                let pending = Task { try await deliver(2) }
+                defer {
+                    release.open()
+                    pending.cancel()
+                }
+                try await requested.wait("second row lookup")
+                appModel.apply(.connected(.init(profileID: "other-viewer")), to: .operator, route: nil)
+                release.open()
+                try await TestWait.value(of: pending, "retired row response")
+                #expect(model.sessions.map(\.key) == ["agent:alpha:session-0"])
+                #expect(await requests.values.map(\.params.limit) == [200, 1, 1])
+            })
+    }
+
+    private nonisolated static func createdSessionEvent(_ index: Int) -> String {
+        let key = "agent:alpha:session-\(index)"
+        return #"""
+        {"type":"event","event":"sessions.changed","payload":{"sessionKey":"\#(key)","reason":"create",
+        "session":{"key":"\#(key)","sessionId":"id-\#(index)","kind":"direct"}}}
+        """#
     }
 
     @Test func `roster owner decodes all wire pages without changing request scope`() async throws {
@@ -168,10 +243,13 @@ struct RootSidebarRosterLoadingTests {
         }
     }
 
-    private nonisolated static func page(offset: Int, total: Int, archived: Bool = true) -> String {
+    private nonisolated static func page(offset: Int, total: Int, archived: Bool = true, start: Int = 0) -> String {
         let end = min(offset + 200, total)
-        let rows = (offset..<end).map {
-            #"{"key":"agent:alpha:session-\#($0)","agentId":"alpha","label":"Session \#($0)","archived":\#(archived)}"#
+        let rows = ((start + offset)..<(start + end)).map {
+            #"""
+            {"key":"agent:alpha:session-\#($0)","agentId":"alpha","kind":"direct",
+            "sessionId":"id-\#($0)","label":"Session \#($0)","archived":\#(archived)}
+            """#
         }.joined(separator: ",")
         return #"{"sessions":[\#(rows)],"totalCount":\#(total),"nextOffset":\#(end),"hasMore":\#(end < total)}"#
     }
@@ -179,6 +257,8 @@ struct RootSidebarRosterLoadingTests {
     private func withGateway(
         reply: @escaping @Sendable (Int) async -> String,
         cronReplies: [String] = [],
+        searchReply: (@Sendable (String) async -> String)? = nil,
+        subscribeEvent: String? = nil,
         run: @MainActor (NodeAppModel, Requests) async throws -> Void) async throws
     {
         let requests = Requests(cronReplies: cronReplies)
@@ -198,10 +278,17 @@ struct RootSidebarRosterLoadingTests {
                     }
                     socket.emitReceiveSuccess(.data(Data(
                         #"{"type":"res","id":"\#(id)","ok":true,"payload":\#(payload)}"#.utf8)))
+                    if method == "sessions.subscribe", let subscribeEvent {
+                        socket.emitReceiveSuccess(.string(subscribeEvent))
+                    }
                     return
                 }
                 let request = try await requests.record(message)
-                let payload = await reply(request.params.offset)
+                let payload = if let search = request.params.search, let searchReply {
+                    await searchReply(search)
+                } else {
+                    await reply(request.params.offset)
+                }
                 socket.emitReceiveSuccess(.data(Data(
                     #"{"type":"res","id":"\#(request.id)","ok":true,"payload":\#(payload)}"#.utf8)))
             })
@@ -223,7 +310,7 @@ struct RootSidebarRosterLoadingTests {
                 onConnected: {},
                 onDisconnected: { _ in },
                 onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
-            appModel.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+            appModel.apply(.connected(GatewaySessionInfo(profileID: "viewer")), to: .operator, route: nil)
             try #require(appModel.chatDeliveryAgentId == "alpha")
             try await run(appModel, requests)
             await gateway.disconnect()
