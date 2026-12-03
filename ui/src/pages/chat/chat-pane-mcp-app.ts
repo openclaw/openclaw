@@ -88,7 +88,7 @@ export type ChatPaneMcpAppOwner = {
   replaceAttachments: (attachments: ChatPaneMcpAppState["chatAttachments"]) => void;
   /** Captures this state; the workspace owner still owns file admission and rendering. */
   openFile: (path: string) => void | Promise<SessionWorkspacePreview | undefined>;
-  openAppPanel?: () => void;
+  openAppPanel?: (slot: "detail" | "workspace") => void;
 };
 
 /** Create inside the mounted pane's Solid owner. */
@@ -116,7 +116,7 @@ export function createChatPaneMcpApps(options: {
   }
 
   function openLaunch(owner: ChatPaneMcpAppOwner, launch: McpAppOpenDetail, fileSuffix = ""): void {
-    owner.state.handleOpenSidebar({
+    const slot = owner.state.handleOpenSidebar({
       kind: "mcp-app",
       title: launch.entrypoint.title,
       launch,
@@ -154,6 +154,9 @@ export function createChatPaneMcpApps(options: {
         label: launch.entrypoint.title,
       },
     });
+    if (slot) {
+      owner.openAppPanel?.(slot);
+    }
   }
 
   function presentedEventOwner(event: CustomEvent<{ sessionKey: string }>) {
