@@ -36,6 +36,11 @@ for (const [name, exportName, sourcePath] of [
     "ANTHROPIC_OPUS_55_MODEL_PROFILE",
     "../extensions/anthropic/model-profiles/opus-5-5.yml",
   ],
+  [
+    "anthropic-sonnet-5-5",
+    "ANTHROPIC_SONNET_55_MODEL_PROFILE",
+    "../extensions/anthropic/model-profiles/sonnet-5-5.yml",
+  ],
 ]) {
   const profileSource = new URL(sourcePath, import.meta.url);
   const profileTarget = new URL(

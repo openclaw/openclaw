@@ -311,6 +311,93 @@ describe("prepared status", () => {
     expect(result.text).toContain("think high");
   });
 
+  it.each([
+    {
+      reasoning: true,
+      restricted: false,
+      profileLevel: "medium",
+      requested: "medium",
+      effective: "medium",
+    },
+    {
+      reasoning: true,
+      restricted: true,
+      profileLevel: "high",
+      requested: "high",
+      effective: "medium",
+    },
+    {
+      reasoning: false,
+      restricted: false,
+      profileLevel: "high",
+      requested: "off",
+      effective: "off",
+    },
+    {
+      reasoning: false,
+      restricted: true,
+      profileLevel: "high",
+      requested: "off",
+      effective: "off",
+    },
+  ] as const)(
+    "keeps Sonnet profile intent and effective status distinct (reasoning=$reasoning, restricted=$restricted)",
+    async ({ reasoning, restricted, profileLevel, requested, effective }) => {
+      const provider = "anthropic";
+      const model = "claude-sonnet-5-5";
+      const policy = providerPolicySurface.resolveDirectBundledProviderPolicySurface(provider);
+      if (!policy?.resolveThinkingProfile) {
+        throw new Error("Missing Anthropic thinking policy artifact");
+      }
+      const row = {
+        provider,
+        id: model,
+        api: "anthropic-messages",
+        reasoning,
+        thinkingLevelMap: restricted ? { high: null } : undefined,
+        [PREPARED_THINKING_POLICY]: { resolve: policy.resolveThinkingProfile },
+      };
+      const preparedModelProfile = prepareThinkingProfileFixture({
+        provider,
+        modelId: model,
+        wireModelId: model,
+        level: profileLevel,
+      });
+      vi.spyOn(profileSelection, "prepareCandidateModelProfile").mockReturnValue(
+        preparedModelProfile,
+      );
+      const selection = resolveThinkingSelectionForModel({
+        provider,
+        model,
+        agentRuntime: "openclaw",
+        catalog: [row],
+        preparedModelProfile,
+      });
+      expect(selection).toMatchObject({ requestedLevel: requested, level: effective });
+      expect(selection.requestedProfileDefault).toBe(reasoning ? true : undefined);
+
+      const fallback = "claude-sonnet-4-6";
+      expect(
+        resolveThinkingSelectionForModel({
+          provider,
+          model: fallback,
+          agentRuntime: "openclaw",
+          level: selection.requestedLevel,
+          catalog: [{ ...row, id: fallback, reasoning: true, thinkingLevelMap: undefined }],
+        }).level,
+      ).toBe(requested);
+
+      const result = await prepared({
+        provider,
+        model,
+        thinkingCatalog: [row],
+        thinkingExplicit: false,
+        resolvedThinkLevel: selection.requestedLevel,
+      });
+      expect(result.text).toContain(`think ${effective}`);
+    },
+  );
+
   it("bounds catalog identity work per status reply and renews changed provider policies", async () => {
     const entries = Array.from({ length: 24 }, (_, index) => ({
       provider: "fixture",

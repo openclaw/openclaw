@@ -6,6 +6,7 @@ import {
   resolveClaudeModelIdentity,
   resolveClaudeMythos5ModelIdentity,
   resolveClaudeOpus55ModelIdentity,
+  resolveClaudeSonnet55ModelIdentity,
   resolveClaudeThinkingProfile,
 } from "openclaw/plugin-sdk/claude-model-runtime";
 import type { ProviderDefaultThinkingPolicyContext } from "openclaw/plugin-sdk/plugin-entry";
@@ -41,11 +42,12 @@ export function resolveThinkingProfile(params: ProviderDefaultThinkingPolicyCont
         includeNativeMax: true,
       });
       const defaultLevel = params.modelProfileDefaultThinkingLevel;
-      // Embedded Opus consumes the selected profile; the ladder and its wire mapping stay owned here.
+      // Embedded Opus and Sonnet consume selected defaults; their ladders and wire mappings stay here.
       return provider === "anthropic" &&
         params.agentRuntime === "openclaw" &&
         defaultLevel !== undefined &&
-        resolveClaudeOpus55ModelIdentity(modelRef) !== undefined
+        (resolveClaudeOpus55ModelIdentity(modelRef) !== undefined ||
+          resolveClaudeSonnet55ModelIdentity(modelRef) !== undefined)
         ? { ...profile, requestedDefaultLevel: defaultLevel }
         : profile;
     }
