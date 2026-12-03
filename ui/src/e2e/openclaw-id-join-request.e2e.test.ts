@@ -1,9 +1,10 @@
 import { mkdir } from "node:fs/promises";
-import path from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
-import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e.ts";
-import { installNativePluginMockGateway } from "../test-helpers/control-ui-plugin-e2e.ts";
+import {
+  defaultControlUiFeatureMethods,
+  installMockGateway,
+} from "../test-helpers/control-ui-e2e.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
@@ -14,14 +15,7 @@ const evidence = process.env.OCID_JOIN_REQUEST_EVIDENCE;
 
 async function openControlUi(page: Page) {
   const now = Math.floor(Date.now() / 1000);
-  const gateway = await installNativePluginMockGateway(page, {
-    nativePlugins: [
-      {
-        pluginId: "openclaw-id-access",
-        rootDir: path.resolve("extensions/openclaw-id-access"),
-        source: "./browser/index.tsx",
-      },
-    ],
+  const gateway = await installMockGateway(page, {
     sessionKey: "agent:main:join-request-proof",
     openclawIdEnabled: true,
     featureMethods: [...defaultControlUiFeatureMethods, "openclawId.status", "openclawId.people"],
