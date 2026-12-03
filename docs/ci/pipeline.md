@@ -1209,9 +1209,10 @@ startup asset set. Total JavaScript accounting includes ordinary, deferred, and
 startup assets for reporting while enforcement stays on the category-specific
 limits.
 
-CI builds the selected checkout and the exact preflight base with the same
-installed Node, Vite, and dependencies. The temporary base's CSS sidecars are
-normalized through the candidate's pinned compressor before comparison. The
+Hourly main CI builds the scheduled revision and enforces its absolute budgets.
+For differential checks, CI builds the selected checkout and the exact preflight
+base with the same installed Node, Vite, and dependencies. The temporary base's
+CSS sidecars are normalized through the candidate's pinned compressor before comparison. The
 report identifies both revisions and the toolchain. There is no manually updated
 CSS baseline, and the cumulative ceilings still bound a series of small changes.
 If a base already exceeds a size ceiling, the head may hold or reduce that

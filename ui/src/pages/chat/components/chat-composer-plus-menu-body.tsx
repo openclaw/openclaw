@@ -28,6 +28,7 @@ import type {
   ChatComposerPlusMenuContentProps,
   ChatComposerPlusMenuResolvedProps,
 } from "./chat-composer-plus-menu.types.ts";
+import { createComposerResourceMenu } from "./chat-composer-resource-menu.tsx";
 
 registerEnglishCatalog(registerChatComposerMenuEnglish);
 
@@ -44,6 +45,7 @@ function rootRenderInputs(menu: ChatComposerPlusMenuContentProps) {
     uploadsEnabled(menu.attachments.uploadConfig),
     menu.showCapabilities,
     Boolean(menu.capabilityMenu),
+    Boolean(menu.resourceCatalog),
   );
   for (const toggle of menu.rootToggles ?? []) {
     inputs.push(
@@ -87,6 +89,16 @@ function rootItems(menu: ChatComposerPlusMenuContentProps): MenuEntry[] {
         entries.push(menuDivider("plugin-actions-divider"));
       }
       entries.push(...plugins);
+    }
+    if (menu.resourceCatalog) {
+      entries.push({
+        id: "open-resources",
+        label: t("mcpApp.resources"),
+        icon: <Icon name="link" />,
+        details: menuChevron(),
+        class: "agent-chat__capability-menu-item",
+        closeOnSelect: false,
+      });
     }
     if (!entries.length) {
       return attachments;
@@ -225,6 +237,12 @@ export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProp
       }
       return;
     }
+    if (value === "open-resources") {
+      event.preventDefault();
+      resources()?.reopen();
+      changeView("resources");
+      return;
+    }
     if (value === "open-skills" || value === "open-connectors") {
       event.preventDefault();
       changeView(value === "open-skills" ? "skills" : "connectors");
@@ -300,9 +318,13 @@ export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProp
       props.menu.onLoadSkills();
     }
   });
+  const visitedResources = createMemo((visited = false) => visited || props.view === "resources");
+  const resources = createMemo(() =>
+    visitedResources() ? createComposerResourceMenu(props, changeView) : undefined,
+  );
   return (
     <Show
-      when={props.view === "root" || props.view.startsWith("plugin:")}
+      when={props.view === "root" || props.view.startsWith("plugin:") || props.view === "resources"}
       fallback={
         <Subview
           {...props}
@@ -319,7 +341,17 @@ export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProp
         />
       }
     >
-      <ChatComposerPlusMenuFrame {...props} items={items} select={select} />
+      <ChatComposerPlusMenuFrame
+        {...props}
+        items={() => (props.view === "resources" ? resources()!.items() : items())}
+        select={(item, event) => {
+          if (props.view === "resources") {
+            resources()?.select(item, event);
+          } else {
+            select(item, event);
+          }
+        }}
+      />
     </Show>
   );
 }

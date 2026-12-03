@@ -139,9 +139,6 @@ export function findMissingSkillFiles(
     for (const ref of findMarkdownFileReferences(content)) {
       if (isMissingReference(ref, skill.baseDir, dir, collection, roots, skillDirs)) {
         findings.push({ skill: skill.name, file, line: ref.line, target: ref.target });
-        if (mode === "status") {
-          break;
-        }
       }
     }
   }

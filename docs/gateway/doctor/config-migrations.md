@@ -57,6 +57,10 @@ Doctor keeps plugin repair and diagnostic contracts available through later heal
 checks and service finalization. It releases its private plugin resources when
 the flow ends, including failed runs.
 
+Contract preparation, authored-reference restoration, and config validation use
+the same deferred-plugin selection. Installing a replacement package does not
+release retained migration inputs before their repairs complete.
+
 Stale agent model-reference repair reads agent-local `models.json` with the same
 line-comment and trailing-comma support as model loading. It keeps references
 backed by those local providers and repairs references to unavailable providers.
@@ -106,6 +110,26 @@ During `openclaw update`, the candidate's Doctor step owns this backed-up repair
 including when the update was started by an older installed update driver.
 Stored A2UI rows do not prevent the update. Runtime readers accept only the
 current widget formats; they do not retain a compatibility renderer.
+
+## Retired Access plugin
+
+OpenClaw 2026.12.1 shipped the OpenClaw ID Access page as the bundled
+`openclaw-id-access` plugin, and turning OpenClaw ID on added it to a nonempty
+`plugins.allow`. The page is now part of the Control UI at `/access`, so that
+plugin no longer exists.
+
+Doctor removes `openclaw-id-access` from `plugins.allow` and `plugins.deny` and
+deletes its `plugins.entries` entry, matching the id case-insensitively. Other
+plugin policy is unchanged, including the order of the remaining entries.
+Gateway startup and the update-time Doctor pass apply the same repair through the
+normal backup and write flow. An allowlist that named only this plugin becomes
+empty, which allows all plugins.
+
+An explicit deny or disabled entry for the plugin used to hide the page. The page
+now follows OpenClaw ID alone: it is available to owners and members while
+OpenClaw ID is on. Links to the old `/plugin?plugin=openclaw-id-access&id=access`
+page, including their `p.member`, `p.device`, and `p.request` parameters, open
+`/access` with the same selection.
 
 ## Skill library tool split
 

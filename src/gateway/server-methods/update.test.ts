@@ -105,10 +105,12 @@ describe("update.run acknowledgement", () => {
     expect(response).toMatchObject({ ok: true, ackDelivered: false, ackQueued: false });
     expect(startHandoff).toHaveBeenCalledOnce();
     expect(sendNotice).not.toHaveBeenCalled();
-    expect(getUpdateRun(expectDefined(response, "update response").runId)).toMatchObject({
-      origin: { sessionKey: canonicalSessionKey },
-      verification: { noticeDelivered: false },
-    });
+    const run = expectDefined(getUpdateRun(response!.runId), "update run");
+    expect(run.origin.sessionKey).toBe(canonicalSessionKey);
+    expect(run.steps).toContainEqual(
+      expect.objectContaining({ step: "notice:ack", status: "skipped" }),
+    );
+    expect(run.verification.noticeDelivered).toBeUndefined();
   });
   it.each([
     ["channel disabled", false, undefined, "work", false],
@@ -150,9 +152,11 @@ describe("update.run acknowledgement", () => {
       expect(startHandoff).toHaveBeenCalledOnce();
       expect(sendNotice).toHaveBeenCalledTimes(allowed ? 1 : 0);
       if (!allowed) {
-        expect(getUpdateRun(expectDefined(response, "update response").runId)).toMatchObject({
-          verification: { noticeDelivered: false },
-        });
+        const run = expectDefined(getUpdateRun(response!.runId), "update run");
+        expect(run.steps).toContainEqual(
+          expect.objectContaining({ step: "notice:ack", status: "skipped" }),
+        );
+        expect(run.verification.noticeDelivered).toBeUndefined();
       }
     },
   );

@@ -44,14 +44,14 @@ pnpm ci:full-release -- \
   --sha "$CANDIDATE_SHA" --target-ref "$RELEASE_CONTEXT" \
   --trusted-workflow-ref candidate --workflow-sha "$QUALIFICATION_SHA" \
   --admission-workflow-sha "$PUBLISHER_SHA" --admission-workflow-ref main \
-  --pin-admission-workflow --request-file "$NEW_REQUEST_FILE" \
+  --dry-run --pin-admission-workflow --request-file "$NEW_REQUEST_FILE" \
   -f validation_purpose=publish \
   -f publication_selection_json="$PUBLICATION_SELECTION" \
   -f release_profile="$RELEASE_PROFILE" -f rerun_group=all \
   -f run_release_soak="$EFFECTIVE_SOAK" -f fail_fast=false
 ```
 
-5. Let the helper create Q transport and obtain immutable P admission. Never hand-construct either or select moving main.
+5. After checking the preview, dispatch within the existing authority by omitting `--dry-run`. Let the helper create Q transport and obtain immutable P admission. Never hand-construct either or select moving main.
 6. Reuse the exact successful parent through `pnpm release:candidate -- --full-release-validation-run-id <run> --skip-dispatch`, retaining original tag, P, route, scope, and other options. Checklist `--workflow-sha` means **P**; its fresh dispatch defaults Q=C. Avoid a second Q=C qualification.
 7. Reconciliation preserves original Q. Changing Q needs a new request, never an edited record.
 8. Reuse is neither automatic nor automatically invalid: preserve producer Q/run/attempt and authenticated receipt; require authenticated producer tooling, exact C/inputs/candidate bindings, current artifacts, and acceptance under current Q grants. Tooling changes alone do not invalidate execution; deliberately opt out of reuse when the new harness must run. Rerun invalid or unwaived failed work and reverify retained package/image payloads; never relabel a failed parent green.

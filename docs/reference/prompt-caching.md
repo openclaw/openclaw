@@ -85,6 +85,14 @@ disabled for a run (Code Mode, memory flush, and runs that disable Tool Search),
 surfaces a later turn can still add a tool to the pinned list mid-session, for
 example `skills_read` or `skills_search`, by design.
 
+A tool already in the pinned list keeps its pinned definition on every surface,
+including these. A turn that builds it with a different description or schema
+(for example, a `message` tool shaped by the current client) is sent the pinned
+definition, its calls are validated against that definition, and the Gateway
+logs `tool definition differs from the session pin` once per session and tool,
+naming the tool and the differing fields. The new definition applies after
+compaction, `/new` or `/reset`, a model or route change, or a tool policy change.
+
 Within an embedded run, bounded transcript reloads retain the admitted history
 boundary even when its compaction summary falls outside the loaded window.
 Actual compaction or reset starts a new prompt series. Permission changes still

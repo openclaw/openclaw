@@ -165,14 +165,14 @@ it(
 type StallCase = { stage: "memory flush" | "compaction" };
 
 it.each([{ stage: "memory flush" }, { stage: "compaction" }] satisfies StallCase[])(
-  "continues a Control UI turn promptly when its $stage stalls without output",
+  "cancels a stalled $stage on time and delivers the Control UI reply",
   { timeout: 180_000 },
   async ({ stage }) => {
     const silenceSeconds = 5;
     const requests: string[] = [];
     const held: ServerResponse[] = [];
     const chatEvents: Array<Record<string, unknown>> = [];
-    let lastOutputAt = 0;
+    let closedAfterMs: number | undefined;
     const fixture = createChatFixture("preflight-stall", {
       onEvent: ({ event, payload }) => {
         if (event === "chat" && payload && typeof payload === "object") {
@@ -198,7 +198,10 @@ it.each([{ stage: "memory flush" }, { stage: "compaction" }] satisfies StallCase
           // Accept the request, emit one delta, then go silent while keeping the socket open.
           openMessageStream(response, "msg_stall");
           writeDelta(response, "msg_stall", "Partial");
-          lastOutputAt = performance.now();
+          const lastOutputAt = performance.now();
+          response.once("close", () => {
+            closedAfterMs = performance.now() - lastOutputAt;
+          });
           held.push(response);
           return undefined;
         }
@@ -220,11 +223,11 @@ it.each([{ stage: "memory flush" }, { stage: "compaction" }] satisfies StallCase
         { runId, timeoutMs: 60_000 },
         { timeoutMs: 65_000 },
       );
-      const failedAfterMs = performance.now() - lastOutputAt;
       const delivered = JSON.stringify(chatEvents.filter((event) => event.runId === runId));
-      // Bounded by the configured silence window, far below the 360s reply watchdog.
-      expect(failedAfterMs).toBeGreaterThanOrEqual(silenceSeconds * 1000 - 250);
-      expect(failedAfterMs).toBeLessThan(silenceSeconds * 1000 + 15_000);
+      // Bound the stalled request, not the work that delivers the foreground reply.
+      await expect.poll(() => closedAfterMs).toBeDefined();
+      expect(closedAfterMs).toBeGreaterThanOrEqual(silenceSeconds * 1000 - 250);
+      expect(closedAfterMs).toBeLessThan(silenceSeconds * 1000 + 15_000);
       expect(delivered).not.toContain("stopped making progress");
       // A silent flush is abandoned as an ordinary flush failure; compaction then proceeds.
       // A silent compaction reports its own timeout before the reply watchdog's backstop, and a
