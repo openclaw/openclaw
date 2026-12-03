@@ -1,6 +1,9 @@
 // Dotted providers cannot collide with Tailscale's email-ish, non-domain provider suffixes.
 export const openClawIdProfileProvider = "openclaw.id";
 
+/** Marks an unlinked profile created for an invitee; its subject is the profile's own ID. */
+export const openClawIdInvitePlaceholderProvider = "openclaw.id.invite";
+
 /** Authenticated OCID account key plus optional, non-authorizing display metadata. */
 export type OpenClawIdUserProfileInput = {
   accountId: string;

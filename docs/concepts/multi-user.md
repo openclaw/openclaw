@@ -260,6 +260,30 @@ A message that starts with a selected person is addressed to them, not to the ag
 
 Mentions work for ordinary messages, queued or steered input, and the first message of a new session, including a remotely placed session. They are unavailable in incognito, Goal, catalog, suggestion-only, command-send, or terminal-launch modes. If selected mentions remain after switching to an unsupported mode, the composer blocks the send. It asks you to remove them, or to return to a normal chat. It does not silently discard selected recipients.
 
+### Invite someone new from a mention
+
+When OpenClaw ID is on and you administer the claw, the `@` picker ends with
+**Invite someone new…**. It opens a dialog: enter the person's email and a role
+that can join sessions, then choose **Create invite link**. Only an owner browser
+(one holding this claw's owner key) can create the link. Copy the link and send it
+privately. Choose **Mention them** to put `@<email>` in the composer as a real
+mention with **Can send** access, or the most access the role allows.
+
+The Gateway binds the invite to a placeholder profile named by that email, so the
+mention, session access and Inbox entry exist before the person joins. The picker
+labels the placeholder **Invited · pending**. Nobody can sign in as a placeholder,
+and its email, channel and merge links are refused until you approve the invite.
+When you approve their request on the Access page, their account becomes that
+profile, and they open OpenClaw to the session and the mention in their Inbox. If
+their OpenClaw ID account already belongs to a person here, the placeholder merges
+into that person instead.
+
+A placeholder is deleted after its last open invite is denied, revoked or swept
+after expiry. Its earlier mentions then show as plain `@email` text, and the
+access it was given stays unusable. Another invite to the same email while one is
+still open reuses its placeholder. The Gateway sends the **Invited · pending** label
+only to clients that advertise the `invite-pending-profiles` capability.
+
 <a id="temporary-mentions-inbox" />
 
 ## Mentions Inbox
