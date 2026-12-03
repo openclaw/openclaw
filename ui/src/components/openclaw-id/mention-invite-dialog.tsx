@@ -54,7 +54,11 @@ export function showMentionInviteDialog(params: {
       }>();
       let emailInput: HTMLInputElement | undefined;
       const roles = () => sessionRoles(link()?.roles ?? []);
-      const role = () => roles().find((entry) => entry.name === selected()) ?? roles()[0];
+      // Default to a role that sees only the sessions it is invited into, when one exists.
+      const role = () =>
+        roles().find((entry) => entry.name === selected()) ??
+        roles().find((entry) => entry.defined && entry.sessions === "invited") ??
+        roles()[0];
       const request = <T,>(method: string, body: Record<string, unknown> = {}) =>
         params.client.request<T>(method, body);
       onSettled(() => {
