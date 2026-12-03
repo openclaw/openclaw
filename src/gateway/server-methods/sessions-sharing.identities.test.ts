@@ -150,7 +150,7 @@ it("admits current profiles and non-human creators, rejecting orphan human prove
         ).toBeNull();
       }
       expect(await invoke("session.members.remove", { identityId })).toEqual([
-        [true, { ok: true, sessionKey, identityId }, undefined],
+        [true, { ok: true, sessionKey, identityId, workStop: "stopped" }, undefined],
       ]);
     }
     // Listing historical rows is cleanup evidence, never admission authority.

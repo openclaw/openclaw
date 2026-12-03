@@ -330,7 +330,7 @@ function createSessionMemberMutationHandler(
       const managed = access.target;
       let addActor: SharingActorFacts | undefined;
       let refused = false;
-      let stopped: Promise<void> | undefined;
+      let stopped: ReturnType<typeof stopWorkLosingSessionWrite> | undefined;
       if (action === "add") {
         const projection = requireSessionRowProjection(context);
         do {
@@ -435,10 +435,15 @@ function createSessionMemberMutationHandler(
       if (refused) {
         return;
       }
-      await stopped;
+      const workStop = (await stopped)?.status;
       respond(
         true,
-        { ok: true, sessionKey: managed.canonicalKey, identityId: params.identityId },
+        {
+          ok: true,
+          sessionKey: managed.canonicalKey,
+          identityId: params.identityId,
+          ...(workStop ? { workStop } : {}),
+        },
         undefined,
       );
     },
@@ -640,7 +645,7 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
     async ({ params: rawParams, respond, client, context }, access) => {
       const params = { ...rawParams, identityId: rawParams.identityId.trim() };
       let refused = false;
-      let stopped: Promise<void> | undefined;
+      let stopped: ReturnType<typeof stopWorkLosingSessionWrite> | undefined;
       await runExclusiveSharingMutation(access.target, access.lifecycleStorePath, async () => {
         const { target } = access.current();
         const readGrant = () =>
@@ -709,12 +714,13 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
           });
         }
       });
-      await stopped;
+      const workStop = (await stopped)?.status;
       if (!refused) {
         respond(true, {
           ok: true,
           sessionKey: access.target.canonicalKey,
           identityId: params.identityId,
+          ...(workStop ? { workStop } : {}),
         });
       }
     },

@@ -126,7 +126,7 @@ export async function stopWorkLosingSessionWrite(
       authorizeSessionAgentRun({ cfg, client: null, target }, { policy: next.policy }) !== null
     );
   };
-  await stopWorkStartedBy(context, {
+  return stopWorkStartedBy(context, {
     profileId: identityId,
     session: sharingStopTarget(target),
     stopReason: remainingAccess === undefined ? "access-removed" : "access-reduced",
