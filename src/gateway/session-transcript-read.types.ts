@@ -1,3 +1,4 @@
+import type { ChatHistoryOrigin } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { TranscriptDisplayPosition } from "../chat/transcript-display-position.js";
 import type {
   SessionTranscriptRawDeltaLimits,
@@ -105,6 +106,7 @@ export type SessionTranscriptSourcePageOptions = SessionTranscriptReadOptions & 
 };
 
 export type ReadSessionMessagesAroundIdResult = ReadRecentSessionMessagesResult & {
+  historyOrigin?: ChatHistoryOrigin;
   found: boolean;
   hasOverreadContext: boolean;
   offset: number;

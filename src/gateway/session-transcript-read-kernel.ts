@@ -222,6 +222,7 @@ function selectSessionTranscriptProjection(
             }
           : {}),
         found: true,
+        ...(page.historyOrigin ? { historyOrigin: page.historyOrigin } : {}),
         ...(page.windowReset ? { windowReset: true } : {}),
         ...(page.readWindow ? { readWindow: page.readWindow } : {}),
         displaySource: page.displaySource,

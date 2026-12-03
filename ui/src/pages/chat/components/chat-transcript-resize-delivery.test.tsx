@@ -289,10 +289,7 @@ it.each([
       const before = bubble.getBoundingClientRect().top;
       prepend.messageKeys = new Set(["reader"]);
       prepend.capture(scroller, false);
-      prepend.restoreBookmark(
-        { messageKey: "reader", rowKey: "row:2", offset: before - 100 },
-        scroller,
-      );
+      prepend.restoreBookmark({ messageKey: "reader", rowKey: "row:2", offset: before - 100 });
       // The saved target becomes a real prefix handoff, not a warm replacement.
       prepend.messageKeys = new Set(["older", "reader"]);
       prepend.capture(scroller, false);

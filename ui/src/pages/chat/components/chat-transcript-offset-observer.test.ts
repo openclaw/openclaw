@@ -17,7 +17,10 @@ import {
   scrollTranscriptToEnd,
   TranscriptOffsetState,
 } from "./chat-transcript-offset-observer.ts";
-import type { TranscriptNativeScroll } from "./chat-transcript-scroll-events.ts";
+import {
+  CHAT_TRANSCRIPT_END_THRESHOLD_PX,
+  type TranscriptNativeScroll,
+} from "./chat-transcript-scroll-events.ts";
 import { clampedMeasurements, offsetOwner } from "./chat-transcript.test-support.ts";
 
 it("waits for measured rows before renewing a growing end destination", () => {
@@ -701,7 +704,10 @@ it.each(["native publication", "reader policy"] as const)(
     expect(state.scrollCommand).toBeNull();
     expect(successorNative).toHaveBeenCalledExactlyOnceWith(readerScroll(800, 0));
     expect(successorReader).toHaveBeenCalledExactlyOnceWith(true);
-    expect(successorCapture).toHaveBeenCalledExactlyOnceWith(element);
+    expect(successorCapture).toHaveBeenCalledExactlyOnceWith(
+      element,
+      CHAT_TRANSCRIPT_END_THRESHOLD_PX,
+    );
     expect(oldNative).toHaveBeenCalledExactlyOnceWith(readerScroll(800, 0));
     expect(previousCapture).not.toHaveBeenCalled();
     expect(oldReader.mock.calls).toEqual(boundary === "reader policy" ? [[true]] : []);

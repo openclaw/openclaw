@@ -222,7 +222,15 @@ it("refuses continuity into a retained physical session while preserving ordinar
     const selector = { sessionId: "physical-old", messageId: "physical-old-message" };
     expectHistoryPayload(await request("chat.history", selector), {
       messages: [expect.objectContaining({ content: "retained old history" })],
+      historyOrigin: "historical",
     });
+    expectHistoryPayload(
+      await request("chat.history", {
+        sessionId: "physical-new",
+        messageId: "physical-new-message",
+      }),
+      { historyOrigin: "current" },
+    );
     expectHistoryError(
       await request("chat.history", {
         ...selector,

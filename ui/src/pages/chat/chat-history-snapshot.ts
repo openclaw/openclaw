@@ -4,6 +4,7 @@ import { normalizeNullableString } from "@openclaw/normalization-core/string-coe
 import type {
   ChatInputReceipts,
   ChatHistoryParams,
+  ChatHistoryOrigin,
   ChatPendingInputsPage,
   ChatHistoryActivity,
   ChatHistoryDeltaResult as ProtocolChatHistoryDeltaResult,
@@ -30,6 +31,7 @@ import {
 import type { AgentEventPayload } from "./tool-stream-contract.ts";
 
 export type ChatHistoryResult = {
+  historyOrigin?: ChatHistoryOrigin;
   // Prepared locally by the response owner, never reconstructed from warm rows.
   packet?: ChatHistorySegment;
   stateRevision?: ChatHistoryState["stateRevision"];

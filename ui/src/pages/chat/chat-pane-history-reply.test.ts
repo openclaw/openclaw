@@ -2,6 +2,7 @@
 
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, onTestFinished, vi } from "vitest";
+import type { ChatHistoryOrigin } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
@@ -151,6 +152,7 @@ it("invalidates retired reply facts while preserving them across a connection ep
   expect(restored.revision).toBe(retired.revision + 1);
 });
 const page = (messages: unknown[], totalMessages = 4, hasMore = false, nextOffset?: number) => ({
+  historyOrigin: "current" as ChatHistoryOrigin,
   messages,
   totalMessages,
   hasMore,
@@ -208,6 +210,7 @@ it.each([true, false])(
     const request = vi.fn();
     request.mockResolvedValueOnce({
       messages: found ? [target] : [],
+      historyOrigin: "current",
       sessionId: "reply-session",
       ...(found ? {} : { windowReset: true }),
     });
@@ -250,21 +253,69 @@ it.each([true, false])(
   },
 );
 
+it.each(["historical", undefined, "unrecognized"])(
+  "reads an out-of-window reply without admission when origin is %s",
+  async (historyOrigin) => {
+    const target = {
+      ...nativeHistoryMessage(1, "Earlier answer"),
+      __openclaw: { id: sourceId, seq: 1 },
+    };
+    const request = vi.fn().mockResolvedValue({
+      ...page([target]),
+      historyOrigin,
+      sessionId: "reply-session",
+    });
+    const { pane, state } = fixture(request);
+    const messages = state.chatMessages;
+    const pagination = state.chatHistoryPagination;
+    const cache = [...state.chatMessagesBySession];
+    const open = vi.spyOn(state, "handleOpenSidebar");
+    const reveal = vi.spyOn(pane.transcript, "revealMessage");
+    await pane.openReplyMessage(sourceId);
+    expect(open).toHaveBeenCalledExactlyOnceWith({ kind: "markdown", content: "Earlier answer" });
+    expect(state.chatMessages).toBe(messages);
+    expect(state.chatHistoryPagination).toBe(pagination);
+    expect([...state.chatMessagesBySession]).toEqual(cache);
+    expect(reveal).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      "chat.history",
+      expect.objectContaining({ messageId: sourceId, sessionId: "reply-session", limit: 1 }),
+      { signal: expect.any(AbortSignal) },
+    );
+  },
+);
+
+it("rejects an unclassified reply from a different physical session", async () => {
+  const request = vi
+    .fn()
+    .mockResolvedValue({ ...page([message]), historyOrigin: undefined, sessionId: "old-session" });
+  const { pane, state } = fixture(request);
+  const messages = state.chatMessages;
+  const open = vi.spyOn(state, "handleOpenSidebar");
+  await pane.openReplyMessage(sourceId);
+  expect(state.lastError).toBe("The original message is unavailable.");
+  expect(state.chatMessages).toBe(messages);
+  expect(open).not.toHaveBeenCalled();
+  expect(request).toHaveBeenCalledOnce();
+});
+
 it("abandons reply navigation when the pane switches sessions", async () => {
   const deferred = createDeferred<ReturnType<typeof page>>();
   const request = vi.fn(() => deferred.promise);
   const { pane, state } = fixture(request);
   const revealMessage = vi.spyOn(pane.transcript, "revealMessage");
+  const open = vi.spyOn(state, "handleOpenSidebar");
   const navigation = pane.openReplyMessage(sourceId);
   await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
   state.sessionKey = "agent:main:other";
   pane.resetOlderMessagesViewport();
-  deferred.resolve(page([]));
+  deferred.resolve({ ...page([message]), historyOrigin: "historical" });
   await navigation;
   await flushDeferredRowPrune();
   expect(pane.currentReplyNavigationId(state.sessionKey)).toBeNull();
   expect(revealMessage).not.toHaveBeenCalled();
   expect(request).toHaveBeenCalledOnce();
+  expect(open).not.toHaveBeenCalled();
 });
 
 it.each(["session", "agent", "connection"])(
@@ -273,7 +324,7 @@ it.each(["session", "agent", "connection"])(
     const deferred = createDeferred<ReturnType<typeof page>>();
     const request = vi
       .fn()
-      .mockResolvedValueOnce({ messages: [], windowReset: true })
+      .mockResolvedValueOnce({ messages: [], windowReset: true, historyOrigin: "current" })
       .mockImplementationOnce(() => deferred.promise);
     const { pane, state } = fixture(request);
     const reveal = vi.spyOn(pane.transcript, "revealMessage");
@@ -359,3 +410,68 @@ it.each([true, false])(
     }
   },
 );
+
+it.each([true, false])("keeps only a current historical search passage (%s)", async (sameEntry) => {
+  const deferred = createDeferred<ReturnType<typeof page> & { sessionId: string }>();
+  const request = vi.fn(() => deferred.promise);
+  const { pane, state } = fixture(request);
+  const messages = state.chatMessages;
+  pane.active = true;
+  pane.presented = true;
+  pane.routeMessageId = sourceId;
+  const previousUrl = window.location.href;
+  const route = new URL(previousUrl);
+  route.searchParams.set("message", sourceId);
+  route.searchParams.set("transcript", "reply-session");
+  route.hash = "hit=first&line=0";
+  window.history.replaceState(null, "", route);
+  onTestFinished(() => window.history.replaceState(null, "", previousUrl));
+  const open = vi.spyOn(state, "handleOpenSidebar");
+  const reveal = vi.spyOn(pane.transcript, "revealMessage");
+  const navigation = pane.openReplyMessage(sourceId, route);
+  await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+  const next = new URL(route);
+  next.hash = "hit=second&line=1";
+  if (!sameEntry) {
+    next.searchParams.set("message", "other-entry");
+  }
+  window.history.replaceState(null, "", next);
+  const parts = ["First passage", "Second passage"].map((content, index) => ({
+    role: "assistant",
+    content,
+    __openclaw: { id: sourceId, seq: 1 },
+    openclawStreamFallback: {
+      source: "segment",
+      itemId: `passage-${index}`,
+      replacementText: content,
+      startLine: index,
+      endLine: index + 1,
+    },
+  }));
+  deferred.resolve({ ...page(parts), historyOrigin: "historical", sessionId: "reply-session" });
+  await navigation;
+  if (sameEntry) {
+    expect(open).toHaveBeenCalledExactlyOnceWith({ kind: "markdown", content: "Second passage" });
+  } else {
+    expect(open).not.toHaveBeenCalled();
+  }
+  expect(state.chatMessages).toBe(messages);
+  expect(reveal).not.toHaveBeenCalled();
+  expect(request).toHaveBeenCalledOnce();
+});
+
+it("reports a historical original with no display text as unavailable", async () => {
+  const request = vi.fn().mockResolvedValue({
+    ...page([{ ...message, content: "  " }]),
+    historyOrigin: "historical",
+    sessionId: "reply-session",
+  });
+  const { pane, state } = fixture(request);
+  const open = vi.spyOn(state, "handleOpenSidebar");
+  const messages = state.chatMessages;
+  await pane.openReplyMessage(sourceId);
+  expect(state.lastError).toBe("The original message is unavailable.");
+  expect(open).not.toHaveBeenCalled();
+  expect(state.chatMessages).toBe(messages);
+  expect(request).toHaveBeenCalledOnce();
+});

@@ -522,7 +522,13 @@ describe("SQLite transcript history events", () => {
       ["first-reset", 1, [3, 4], 0, true],
     ] as const) {
       const page = readSessionTranscriptHistoryAnchorPage(scope, { messageId, maxMessages });
-      expect(page).toMatchObject({ found: true, totalMessages: 4, offset, hasOverreadContext });
+      expect(page).toMatchObject({
+        found: true,
+        historyOrigin: "historical",
+        totalMessages: 4,
+        offset,
+        hasOverreadContext,
+      });
       expectEvents(
         page.events,
         seqs.map((seq) => firstIds[seq - 1]!),
@@ -532,12 +538,16 @@ describe("SQLite transcript history events", () => {
     expectEvents(anchor("first-reset").events, firstIds);
 
     const middleWindow = anchor("middle-user");
+    expect(middleWindow.historyOrigin).toBe("historical");
     expect(middleWindow.events.map(historyEventId)).toEqual(["middle-user", "second-reset"]);
 
     const currentWindow = anchor("fresh-user");
+    expect(currentWindow.historyOrigin).toBe("current");
     expect(currentWindow.events.map(historyEventId)).toEqual(["second-reset", "fresh-user"]);
 
-    expect(anchor("missing-anchor")).toMatchObject({
+    const missing = anchor("missing-anchor");
+    expect(missing.historyOrigin).toBeUndefined();
+    expect(missing).toMatchObject({
       found: false,
       events: [],
       totalMessages: 2,
@@ -581,7 +591,7 @@ describe("SQLite transcript history events", () => {
       corruptPayload(id, assignments);
       const page = closedPage();
       expectEvents(page.events, ["fitting-newer"]);
-      expect(page).toMatchObject({ found: true, totalMessages: 2 });
+      expect(page).toMatchObject({ found: true, historyOrigin: "historical", totalMessages: 2 });
     }
   });
 });

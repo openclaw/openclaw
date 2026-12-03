@@ -34,6 +34,7 @@ import {
 import type {
   ReadRecentSessionMessagesOptions,
   ReadSessionMessageByIdResult,
+  ReadSessionMessagesAroundIdResult,
   ReadSessionMessagesResult,
   SessionTranscriptSourcePageOptions,
   SessionTranscriptSourceSnapshot,
@@ -438,13 +439,9 @@ export class ArchivedTranscriptReader {
     };
   }
 
-  async readAroundId(opts: TranscriptAnchorPageOptions): Promise<
-    ReadRecentSessionMessagesResult & {
-      found: boolean;
-      hasOverreadContext: boolean;
-      offset: number;
-    }
-  > {
+  async readAroundId(
+    opts: TranscriptAnchorPageOptions,
+  ): Promise<ReadSessionMessagesAroundIdResult> {
     let displaySource: string | undefined;
     for await (const { filePath, index } of this.readableIndexes()) {
       displaySource ??= index.displaySource;
@@ -462,6 +459,7 @@ export class ArchivedTranscriptReader {
       return {
         displaySource: index.displaySource,
         found: true,
+        historyOrigin: "historical",
         hasOverreadContext: range.hasOverreadContext,
         messages: entries.flatMap(indexedTranscriptEntryToMessages),
         offset: range.offset,

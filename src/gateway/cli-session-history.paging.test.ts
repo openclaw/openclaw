@@ -190,6 +190,10 @@ it("pages past native interrupts without consuming an identical canonical human 
           { content: text, __openclaw: { id: "human", externalId: "native-human" } },
         ]);
         expect([...older.messages, ...latest.messages].map(cli.sequence)).toEqual([1, 2, 3, 4]);
+        const anchored = await readPreparedPage({ ...params, messageId: "human", max: 1 }, cli);
+        expect(anchored.anchor).toBeDefined();
+        expect(anchored.historyOrigin).toBe("current");
+        expect(anchored.messages.map(readChatHistoryMessageId)).toContain("human");
         const raw = await cli.readers.readRecentSessionMessagesWithStatsAsync(scope, {
           maxMessages: 10,
         });
@@ -401,6 +405,13 @@ it("observes newly available reset archives and refuses changed archive bodies u
     await fixture.owner.run(fixture.target.database, async () => {
       const revision = readers.readHistoryRevision();
       expect((await read()).messages.map(readChatHistoryMessageId)).toEqual(["native-only"]);
+      const beforeArchive = await readNativePage(
+        { ...params, messageId: "native-only", max: 1 },
+        readers,
+      );
+      expect(beforeArchive.anchor).toBeDefined();
+      expect(beforeArchive.messages.map(readChatHistoryMessageId)).toContain("native-only");
+      expect(beforeArchive.historyOrigin).toBeUndefined();
       const legacyPath = path.join(fixture.state.sessionsDir(), `${scope.sessionId}.jsonl`);
       await fs.mkdir(path.dirname(legacyPath), { recursive: true });
       await fs.writeFile(legacyPath, archive("retained", "Retained body"));
@@ -419,6 +430,13 @@ it("observes newly available reset archives and refuses changed archive bodies u
         "retained",
         "native-only",
       ]);
+      // The fallback index is uncached, but both indexed targets belong to its archived source.
+      for (const messageId of ["retained", "native-only"]) {
+        const anchored = await readNativePage({ ...params, messageId, max: 1 }, readers);
+        expect(anchored.anchor).toBeDefined();
+        expect(anchored.historyOrigin).toBe("historical");
+        expect(anchored.messages.map(readChatHistoryMessageId)).toContain(messageId);
+      }
 
       await withCliReader(params, readers, async (cli) => {
         const replacement = `${archived.archivedPath}.replacement`;

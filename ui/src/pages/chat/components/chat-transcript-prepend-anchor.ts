@@ -47,18 +47,15 @@ export class TranscriptPrependAnchor {
       ? {
           messageKey: anchor.messageKey,
           rowKey: anchor.rowKey,
-          offset: anchor.top - element.getBoundingClientRect().top,
+          offset: anchor.top,
         }
       : null;
   }
 
-  restoreBookmark(
-    bookmark: { messageKey: string; rowKey: string | null; offset: number },
-    element: HTMLDivElement,
-  ): void {
+  restoreBookmark(bookmark: { messageKey: string; rowKey: string | null; offset: number }): void {
     this.#pending = {
       ...bookmark,
-      top: element.getBoundingClientRect().top + bookmark.offset,
+      top: bookmark.offset,
       measured: false,
       rebased: false,
       fixed: false,

@@ -256,7 +256,7 @@ export function completeTranscriptLayout(owner: TranscriptLayoutRestoreHost): vo
         // alone cannot identify a reader in a different resident window.
         owner.offsetState.pendingScrollOffset = null;
         owner.initialRange.finish();
-        owner.prependAnchor.restoreBookmark(bookmark, owner.scrollElement);
+        owner.prependAnchor.restoreBookmark(bookmark);
         owner.virtualizer.scrollToIndex(index, { align: "start", behavior: "instant" });
         // A saved reader owns follow policy even while the initial range is clamped.
         owner.callbacks.onReaderScroll?.(false, "bookmark");

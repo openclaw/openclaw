@@ -2,6 +2,7 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 // Claude's native transcript augments display history, never canonical model context.
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import type { ChatHistoryOrigin } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type {
   ChatHistoryPage,
   ChatHistoryPageParams,
@@ -60,6 +61,7 @@ type CachedIndex = {
   release: () => void;
   readWindow?: TranscriptReadWindow;
   displaySource?: string;
+  historyOrigin?: ChatHistoryOrigin;
   leafEventId: string | null;
 };
 const indexes = new Map<string, CachedIndex>();
@@ -167,7 +169,7 @@ export async function prepareCliSessionHistoryReader(
       let beforeSeq: number | undefined;
       let readWindow: TranscriptReadWindow | undefined;
       let displaySource: string | undefined;
-      let activeSource = false;
+      let historyOrigin: ChatHistoryOrigin | undefined;
       let leafEventId = revision?.leafEventId ?? null;
       let boundaryMessage: unknown;
       const localRow = (message: unknown) => {
@@ -196,7 +198,12 @@ export async function prepareCliSessionHistoryReader(
         if (beforeSeq === undefined) {
           readWindow = page.readWindow;
           displaySource = page.displaySource;
-          activeSource = page.transcriptSource === "active";
+          historyOrigin =
+            page.transcriptSource === "active"
+              ? "current"
+              : page.transcriptSource === "reset-archive"
+                ? "historical"
+                : undefined;
           leafEventId = page.activeLeafEntryId ?? null;
         } else if (page.displaySource !== displaySource) {
           throw new SessionTranscriptProjectionUnavailableError(params.sessionId, "window-changed");
@@ -228,13 +235,14 @@ export async function prepareCliSessionHistoryReader(
       const currentSource = await resolveClaudeCliHistorySource(native);
       await assertCurrent();
       index.finish();
-      if (activeSource && revision?.database && currentSource?.[1] === source[1]) {
+      if (historyOrigin === "current" && revision?.database && currentSource?.[1] === source[1]) {
         cached = {
           database: revision?.database,
           key,
           index,
           readWindow,
           displaySource,
+          historyOrigin,
           leafEventId,
           release: registerNodeSqliteDisposeCallback(sqlPublicationAnchor(revision.database), () =>
             retire(identity),
@@ -245,7 +253,15 @@ export async function prepareCliSessionHistoryReader(
           retire(indexes.keys().next().value!);
         }
       } else {
-        cached = { key, index, readWindow, displaySource, leafEventId, release: () => {} };
+        cached = {
+          key,
+          index,
+          readWindow,
+          displaySource,
+          historyOrigin,
+          leafEventId,
+          release: () => {},
+        };
       }
     } catch (error) {
       index.close();
@@ -416,8 +432,8 @@ export async function prepareCliSessionHistoryReader(
         options: Parameters<Readers["readSessionMessagesAroundIdWithStatsAsync"]>[1],
       ) => {
         const ordinal = index.ordinal(options.messageId);
-        // The index covers only the latest reset window, and reset clears CLI bindings.
-        // Closed reset intervals and archives keep the canonical anchor contract; rows
+        // Reset normally clears CLI bindings, but an uncached index can use an archive.
+        // Keep its recorded origin; closed intervals retain the canonical anchor contract. Rows
         // indexed here stay subject to merge and display filtering. Cursors stay on the
         // source that issued them, because a closed interval shares its retained rows
         // and closing reset marker with the index.
@@ -434,6 +450,7 @@ export async function prepareCliSessionHistoryReader(
           messages: await readRange(range.readStart, range.endExclusive, options.maxBytes),
           totalMessages: index.count,
           found: true,
+          ...(cached.historyOrigin ? { historyOrigin: cached.historyOrigin } : {}),
           offset: range.offset,
           hasOverreadContext: range.hasOverreadContext,
           displaySource: key,

@@ -13,9 +13,10 @@ import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import { getPaneTestRuntime } from "./chat-pane.test-support.ts";
 import { openSlot } from "./sidebar-layout.ts";
 
-// mock-isolation: keep the real Files owner/catalog; the view stops observing
+// Keep the real Files owner/catalog; the view stops observing
 // the workspace memo when hidden, as a retained panel's inactive subtree can.
-vi.mock("./components/chat-files-panel.tsx", () => ({
+vi.mock("./components/chat-files-panel.tsx", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./components/chat-files-panel.tsx")>()),
   ChatFilesPanel: (props: {
     browserPresented: () => boolean;
     workspace?: { transcriptAttachments?: { entries: { label: string }[] } };

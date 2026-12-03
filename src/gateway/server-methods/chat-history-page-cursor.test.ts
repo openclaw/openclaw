@@ -55,8 +55,8 @@ async function seedHistory(
   const request = historyRpc(context, scope.sessionKey);
   const send = (params: Record<string, unknown>) =>
     request("chat.history", params, { acceptsSerializedJson: true });
-  const read = async (params: Record<string, unknown>) => {
-    const response = await request("chat.history", params, { acceptsSerializedJson: true });
+  const read = async (params: Record<string, unknown>, acceptsSerializedJson = true) => {
+    const response = await request("chat.history", params, { acceptsSerializedJson });
     const payload = historyPayload(response);
     const frame = serializeGatewayFrame({ type: "res", payload }).toString();
     expect(Buffer.byteLength(frame)).toBeLessThan(1_000_000);
@@ -449,6 +449,43 @@ it.each([
     });
   },
 );
+
+it("preserves anchor origin through ordinary and encoded one-source pages", async () => {
+  await withHistoryState(async () => {
+    const { read } = await seedHistory([
+      makeMessage("Earlier", { role: "user" }),
+      makeMessage("Original answer"),
+      makeMessage("Later", { role: "user" }),
+    ]);
+    for (const encoded of [false, true]) {
+      const current = await read({ messageId: "message-1", limit: 1 }, encoded);
+      expect(current.historyOrigin).toBe("current");
+      expect(messageIds(current)).toEqual(["message-1"]);
+      expect(
+        (await read({ messageId: "missing", limit: 1 }, encoded)).historyOrigin,
+      ).toBeUndefined();
+    }
+    await appendTranscriptEvent(scope, {
+      type: "reset",
+      id: "origin-reset",
+      parentId: "message-2",
+      timestamp: "2026-09-30T00:00:00.000Z",
+      reason: "new",
+    });
+    await appendTranscriptMessage(scope, {
+      eventId: "current-message",
+      message: { role: "user", content: "New current window" },
+    });
+    for (const encoded of [false, true]) {
+      const historical = await read({ messageId: "message-1", limit: 1 }, encoded);
+      expect(historical.historyOrigin).toBe("historical");
+      expect(messageIds(historical)).toEqual(["message-1"]);
+      expect((await read({ messageId: "current-message", limit: 1 }, encoded)).historyOrigin).toBe(
+        "current",
+      );
+    }
+  });
+});
 
 it("stays in the retained reset interval after the live session advances", async () => {
   await withHistoryState(async () => {

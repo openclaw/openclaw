@@ -203,6 +203,7 @@ describe("session transcript reader facade", () => {
         continuity,
       });
       expect(page.found).toBe(messageId === "root");
+      expect(page.historyOrigin).toBe(messageId === "root" ? "current" : undefined);
       expect(page.continuity).toEqual({ ...continuity, accepted: true });
       expect(page.activeLeafEntryId).toBe("appended");
       expect(page.deltaCursor).toEqual(expect.any(String));
@@ -221,6 +222,7 @@ describe("session transcript reader facade", () => {
     });
     const sibling = await readAround(scope, { messageId: "root", maxMessages: 80, continuity });
     expect(sibling.found).toBe(true);
+    expect(sibling.historyOrigin).toBe("current");
     expect(sibling.continuity).toEqual({ ...continuity, accepted: false });
     expect(sibling.activeLeafEntryId).toBe("sibling");
     expect(sibling.messages).not.toContainEqual(expect.objectContaining({ content: "old branch" }));
@@ -234,13 +236,17 @@ describe("session transcript reader facade", () => {
       reason: "new",
       timestamp: "2026-10-31T00:00:00.000Z",
     });
-    expect((await readAround(scope, { messageId: "root", maxMessages: 80 })).found).toBe(true);
+    expect(await readAround(scope, { messageId: "root", maxMessages: 80 })).toMatchObject({
+      found: true,
+      historyOrigin: "historical",
+    });
     const reset = await readAround(scope, {
       messageId: "root",
       maxMessages: 80,
       continuity: beforeReset,
     });
     expect(reset.found).toBe(false);
+    expect(reset.historyOrigin).toBeUndefined();
     expect(reset.messages).toEqual([]);
     expect(reset.continuity).toEqual({ ...beforeReset, accepted: false });
     expect(reset.activeLeafEntryId).toBe("reset");
@@ -728,7 +734,7 @@ describe("session transcript reader facade", () => {
           maxMessages: 1,
           maxBytes: 256 * 1024,
         }),
-      ).resolves.toMatchObject({ found: true });
+      ).resolves.toMatchObject({ found: true, historyOrigin: "historical" });
       expect(
         fs.existsSync(resolveSessionArchiveReadPath(archivePath, fs.statSync(archivePath))),
       ).toBe(false);

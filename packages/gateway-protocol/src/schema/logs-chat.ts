@@ -35,6 +35,8 @@ export const LogsTailResultSchema = closedObject({
   skippedBytes: Type.Optional(Type.Integer({ minimum: 0 })),
 });
 
+export type ChatHistoryOrigin = "current" | "historical";
+
 /** Session-scoped history request used by WebChat and native WebSocket clients. */
 export const ChatHistoryParamsSchema = closedObject({
   sessionKey: NonEmptyString,

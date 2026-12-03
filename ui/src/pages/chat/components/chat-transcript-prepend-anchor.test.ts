@@ -554,18 +554,22 @@ it("measures a retired prefix before restoring an unmeasured retained reader", (
 it("restores the same message offset after its cached window and row geometry change", () => {
   const { scroller, bubble, messageElements, instance, measureRows } = fixture(2400);
   let contentTop = 275;
-  bubble.getBoundingClientRect = () => rect(contentTop - scroller.scrollTop, 180);
+  let viewportTop = 100;
+  scroller.getBoundingClientRect = () => rect(viewportTop, 500);
+  bubble.getBoundingClientRect = () =>
+    rect(viewportTop - 100 + contentTop - scroller.scrollTop, 180);
   scroller.scrollTop = 200;
   const original = new TranscriptPrependAnchor(messageElements, vi.fn(), measureRows);
   original.messageKeys = messages("visible");
   const bookmark = original.bookmark(scroller)!;
   expect(bookmark.offset).toBe(-25);
-  // A fresh owner sees a trimmed/reloaded window with different preceding height.
+  // A fresh owner sees a relocated viewport and different preceding height.
+  viewportTop = 240;
   contentTop = 900;
   scroller.scrollTop = 420;
   const restored = new TranscriptPrependAnchor(messageElements, vi.fn(), measureRows);
   restored.messageKeys = messages("visible");
-  restored.restoreBookmark(bookmark, scroller);
+  restored.restoreBookmark(bookmark);
   expect(restored.update(instance, unmeasuredRows)).toBe(false);
   expect(restored.messageKey).toBe("visible");
   expect(scroller.scrollTop).toBe(420);

@@ -451,6 +451,7 @@ export function readSessionActorMemoryProjection(
           }),
           windowReset: true,
           found: true,
+          historyOrigin: "current",
           hasOverreadContext: false,
           offset: 0,
         };
@@ -482,6 +483,7 @@ export function readSessionActorMemoryProjection(
           offset: 0,
         };
       }
+      const historyOrigin = closed || rows !== history ? "historical" : "current";
       let anchor = rows.indexOf(row);
       if (closed) {
         rows = rows.slice(0, anchor);
@@ -513,6 +515,7 @@ export function readSessionActorMemoryProjection(
       return {
         ...currentRead,
         found: true,
+        historyOrigin,
         messages: messages(selected, start, standInAboveBytes),
         totalMessages: rows.length,
         hasOverreadContext: range.hasOverreadContext && start === range.readStart,

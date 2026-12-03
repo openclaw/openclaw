@@ -635,6 +635,7 @@ export function readSessionTranscriptHistoryAnchorPageFromProjection(
       }),
       windowReset: true,
       found: true,
+      historyOrigin: "current",
       hasOverreadContext: false,
       offset: 0,
     };
@@ -707,6 +708,7 @@ export function readSessionTranscriptHistoryAnchorPageFromProjection(
       ? { readWindow: captureHistoryReadWindow(history, events) }
       : {}),
     found: true,
+    historyOrigin: "current",
     hasOverreadContext: range.hasOverreadContext && start === range.readStart,
     offset: history.total - endExclusive,
     displaySource: history.displaySource,

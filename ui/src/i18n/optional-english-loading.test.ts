@@ -522,6 +522,7 @@ it("keeps update receipts readable before the optional action catalog and preser
   const coldCatalog = vi.fn(() => {
     throw new Error("optional update actions are not available");
   });
+  // mock-isolation: hold the optional catalog unavailable until this test explicitly releases it.
   vi.doMock("./locales/en-update-actions.ts", coldCatalog);
   try {
     const { en, manager } = await loadI18n({

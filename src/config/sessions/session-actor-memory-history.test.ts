@@ -171,6 +171,7 @@ describe("memory actor history", () => {
         options: { messageId, maxMessages: 80, maxBytes: 256 * 1024, continuity },
       });
       expect(page.found).toBe(messageId === "root");
+      expect(page.historyOrigin).toBe(messageId === "root" ? "current" : undefined);
       expect(page.continuity).toEqual({ ...continuity, accepted: true });
       expect(page.activeLeafEntryId).toBe("appended");
       expect(page.deltaCursor).toEqual(expect.any(String));
@@ -181,6 +182,7 @@ describe("memory actor history", () => {
       options: { messageId: "root", maxMessages: 80, continuity },
     });
     expect(sibling.found).toBe(true);
+    expect(sibling.historyOrigin).toBe("current");
     expect(sibling.continuity).toEqual({ ...continuity, accepted: false });
     expect(sibling.activeLeafEntryId).toBe("sibling");
     expect(messageIds(sibling.messages)).toEqual(["root", "sibling"]);
@@ -206,6 +208,7 @@ describe("memory actor history", () => {
       options: { messageId: "root", maxMessages: 80, continuity: beforeReset },
     });
     expect(page.found).toBe(false);
+    expect(page.historyOrigin).toBeUndefined();
     expect(page.messages).toEqual([]);
     expect(page.continuity).toEqual({ ...beforeReset, accepted: false });
     expect(page.activeLeafEntryId).toBe("reset");
@@ -307,6 +310,7 @@ describe("memory actor history", () => {
         maxMessages: 10,
       },
     });
+    expect(historical.historyOrigin).toBe("historical");
     expect(messageIds(historical.messages)).toEqual(["old-user", "old-answer"]);
     expect(historical.messages[1]).toMatchObject({
       __openclaw: { truncated: true, reason: "oversized" },
@@ -314,6 +318,7 @@ describe("memory actor history", () => {
     const anchored = await read("around-id", {
       options: { messageId: "old-answer", direction: "older", maxMessages: 10 },
     });
+    expect(anchored.historyOrigin).toBe("historical");
     expect(messageIds(anchored.messages)).toEqual(["old-user", "old-answer"]);
     expect(anchored.messages[1]).toMatchObject({
       __openclaw: { truncated: true, reason: "oversized" },

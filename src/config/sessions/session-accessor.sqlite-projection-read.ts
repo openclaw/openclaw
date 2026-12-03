@@ -1,5 +1,6 @@
 import { sql, type InferResult, type RawBuilder } from "kysely";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import type { ChatHistoryOrigin } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { TranscriptDisplayPosition } from "../../chat/transcript-display-position.js";
 import { jsonArrayElements, jsonPathValue } from "../../infra/database-engine/json-values.js";
 import {
@@ -106,6 +107,7 @@ export type SessionTranscriptMessageEventPage = {
 };
 
 export type SessionTranscriptMessageAnchorPage = SessionTranscriptMessageEventPage & {
+  historyOrigin?: ChatHistoryOrigin;
   found: boolean;
   hasOverreadContext: boolean;
   offset: number;
