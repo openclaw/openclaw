@@ -139,7 +139,7 @@ async function runGatewayCronFailureRepair(
       throw error;
     });
     // A turn that ran handled the notice whatever it concluded; the next run verifies it. A turn
-    // that failed before telling anyone (its models are out of quota too) did not (#208152).
+    // that failed before telling anyone (its models are out of quota too) did not.
     if (
       outcome.status === "cancelled" ||
       !outcome.executionStarted ||

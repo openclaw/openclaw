@@ -9,6 +9,40 @@ final class CatalogInstallDeepLinkTests: XCTestCase {
             string: "openclaw://plugins/install?name=openclaw-hello-world"))))
         XCTAssertEqual(link.packageName, "openclaw-hello-world")
         XCTAssertEqual(link.dashboardPath, "/plugins/ch_b3BlbmNsYXctaGVsbG8td29ybGQ")
+        XCTAssertNil(link.dashboardSearch)
+    }
+
+    func testTryLinkForwardsOnlyTheExampleDigestToTheMatchingPluginPage() throws {
+        let digest = "65e617d9bbb01bf29fb1b55ecda1d03a731f697403019020d587c445c5069dbb"
+        let url = try XCTUnwrap(URL(
+            string: "openclaw://plugins/try?name=%40owner%2Fscoped-plugin&example=\(digest)"))
+        let link = try XCTUnwrap(CatalogInstallDeepLink(url: url))
+        XCTAssertEqual(link.dashboardPath, "/plugins/ch_QG93bmVyL3Njb3BlZC1wbHVnaW4")
+        XCTAssertEqual(link.dashboardSearch, "?tryPrompt=\(digest)")
+        let gateway = try XCTUnwrap(URL(string: "https://gateway.example.test/control/#token=fixture-token"))
+        let destination = try XCTUnwrap(DashboardRouteMap.dashboardURL(
+            byAppendingSameAppPath: link.dashboardPath, search: link.dashboardSearch, to: gateway))
+        XCTAssertEqual(
+            destination.absoluteString,
+            "https://gateway.example.test/control/plugins/ch_QG93bmVyL3Njb3BlZC1wbHVnaW4"
+                + "?tryPrompt=\(digest)#token=fixture-token")
+    }
+
+    func testTryLinkWithMissingOrInvalidSelectorOnlyOpensThePlugin() throws {
+        let digest = String(repeating: "a", count: 64)
+        for query in [
+            "",
+            "&example=Write+something",
+            "&example=\(digest)&example=\(digest)",
+            "&example=\(digest)&action=install",
+        ] {
+            let url = try XCTUnwrap(URL(string: "openclaw://plugins/try?name=example-plugin\(query)"))
+            let link = try XCTUnwrap(CatalogInstallDeepLink(url: url))
+            XCTAssertEqual(link.packageName, "example-plugin")
+            XCTAssertNil(link.dashboardSearch)
+        }
+        let skill = try XCTUnwrap(URL(string: "openclaw://skills/try?name=example-plugin&example=\(digest)"))
+        XCTAssertNil(CatalogInstallDeepLink(url: skill))
     }
 
     func testScopedPackageNameSurvivesURLSearchParamsEncoding() throws {

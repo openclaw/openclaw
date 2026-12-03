@@ -95,7 +95,7 @@ type AssistantErrorTextOptions = {
   provider?: string;
   providerOwner?: PreparedProviderFailoverOwner;
   model?: string;
-  /** Credential auth mode; OAuth/token billing copy omits API-key language (#80877). */
+  /** Credential auth mode; OAuth/token billing copy omits API-key language. */
   authMode?: string;
   sandboxRuntime?: ReturnType<typeof resolveSandboxRuntimeStatus>;
 };
@@ -272,7 +272,7 @@ export function formatAssistantErrorText(
   }
 
   // Provider finished the stream with finish_reason/stop-reason `error` — not a hang.
-  // Keep the raw reason in the message so operators still see the provider signal (#109218).
+  // Keep the raw reason in the message so operators still see the provider signal.
   if (isProviderCompletedErrorFinishReasonMessage(raw)) {
     return formatRawAssistantErrorForUi(raw);
   }

@@ -1118,7 +1118,7 @@ describe("runReplyAgent active steering", () => {
 
   it("steers against the session's registered run owner, not a source-keyed reservation", async () => {
     // A native command continuation whose target-slot adoption was skipped
-    // (#104844) still carries its slash-source reservation; steering must
+    // still carries its slash-source reservation; steering must
     // target the operation that owns this session's run slot.
     state.backendQueueMessageMock.mockReturnValueOnce(true);
     const targetOwner = createReplyOperation({

@@ -3,7 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createTestAcpEventLedger } from "./event-ledger.test-support.js";
-import { createLoadSessionRequest, createPromptRequest } from "./translator.bridge-test-helpers.js";
+import { createPromptRequest } from "./translator.bridge-test-helpers.js";
 import type { AcpAgentWaitResult } from "./translator.prompt-state.js";
 import { createPromptScenario } from "./translator.scenario.test-support.js";
 
@@ -411,10 +411,9 @@ async function recoveryHarness(
   };
 }
 
-async function reloadMessages(h: ReturnType<typeof harness>) {
-  const fresh = createPromptScenario({ sessions: [], eventLedger: h.eventLedger });
-  await fresh.agent.loadSession(createLoadSessionRequest(sessionId));
-  return fresh.sessionUpdate.mock.calls.flatMap(([{ update }]) =>
+async function recordedMessages(h: ReturnType<typeof harness>) {
+  const replay = await h.eventLedger.readReplay({ sessionId, sessionKey });
+  return replay.events.flatMap(({ update }) =>
     (update.sessionUpdate === "user_message_chunk" ||
       update.sessionUpdate === "agent_message_chunk") &&
     update.content.type === "text"
@@ -458,7 +457,7 @@ it.each([
       const second = await h.active(sessionId, "Q2");
       release.resolve();
       await h.finish(second, { message: { content: [{ type: "text", text: "A2" }] } });
-      expect({ beforeFollowUp, replay: await reloadMessages(h) }).toEqual({
+      expect({ beforeFollowUp, replay: await recordedMessages(h) }).toEqual({
         beforeFollowUp: outcome,
         replay: [
           ["user_message_chunk", "Q1"],
@@ -473,7 +472,7 @@ it.each([
   },
 );
 
-it("replays only the confirmed question when Stop wins during reconnect history lookup", async () => {
+it("records only the confirmed question when Stop wins during reconnect history lookup", async () => {
   const reading = createDeferred();
   const release = createDeferred();
   const h = harness({
@@ -498,11 +497,11 @@ it("replays only the confirmed question when Stop wins during reconnect history 
     release.resolve();
   }
   await h.agent.shutdown();
-  expect(await reloadMessages(h)).toEqual([["user_message_chunk", "Q1"]]);
+  expect(await recordedMessages(h)).toEqual([["user_message_chunk", "Q1"]]);
 });
 
 it.each(["reconciled", "live final", "history unavailable"] as const)(
-  "replays the question and outcome after a lost acknowledgement (%s)",
+  "records the question and outcome after a lost acknowledgement (%s)",
   async (completion) => {
     const text = "Saved answer";
     const h = harness({
@@ -530,7 +529,7 @@ it.each(["reconciled", "live final", "history unavailable"] as const)(
     } else {
       await expect(prompt.result).resolves.toEqual({ stopReason: "end_turn" });
     }
-    expect(await reloadMessages(h)).toEqual([
+    expect(await recordedMessages(h)).toEqual([
       ["user_message_chunk", "hello"],
       [
         "agent_message_chunk",

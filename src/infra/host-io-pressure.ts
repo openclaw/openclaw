@@ -3,7 +3,7 @@ import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path
 
 // Optional cleanup should yield before second-long metadata commits compound.
 const SLOW_COMMIT_MS = 1_000;
-// 2026-11-20: #202197's paced unlink still reached 100 GiB with fast commits.
+// Even with paced unlinks and fast commits, Btrfs metadata reservations reached 100 GiB.
 const RESERVATION_HIGH = 40 * 1024 ** 3;
 const RESERVATION_LOW = 20 * 1024 ** 3;
 
