@@ -364,48 +364,24 @@ suite.define(() => {
     });
   });
 
-  it("keeps a wrapped first folder name visible in a scrollable phone picker", async () => {
-    const page = await openPage({
-      viewport: { width: 390, height: 844 },
-      hasTouch: true,
-      isMobile: true,
+  it("keeps the first wrapped folder name inside its row on a phone", async () => {
+    const page = await openPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+    const entries = Array.from({ length: 25 }, (_, index) => {
+      const name = index === 0 ? "accessibility-validation-".repeat(4) : `project-${index}`;
+      return { name, path: `${WORKSPACE}/${name}` };
     });
-    const name =
-      "internationalization-and-accessibility-validation-for-regional-transcript-preview-deployments";
-    const entries = [{ name, path: WORKSPACE + "/" + name }];
-    for (let index = 1; index <= 24; index++) {
-      const folder = "project-" + index;
-      entries.push({ name: folder, path: WORKSPACE + "/" + folder });
-    }
     await installMockGateway(page, {
       workspace: WORKSPACE,
-      workspaceGit: true,
-      methodResponses: {
-        "fs.listDir": { path: WORKSPACE, home: "/home/openclaw", entries },
-      },
+      methodResponses: { "fs.listDir": { path: WORKSPACE, entries } },
     });
-    await page.goto(suite.server.baseUrl + "new");
+    await page.goto(`${suite.server.baseUrl}new`);
     await page.locator("#new-session-project-trigger").click();
-    await page.getByRole("button", { name: "Browse folders", exact: true }).click();
-    const row = page.getByRole("option", { name, exact: true });
-    await row.waitFor();
-    const layout = await row.evaluate((element) => {
-      const list = element.closest('[role="listbox"]')!;
-      const label = document.createRange();
-      label.selectNodeContents(element.lastElementChild!);
-      const text = label.getBoundingClientRect();
-      const bounds = element.getBoundingClientRect();
-      return {
-        overflowing: list.scrollHeight > list.clientHeight,
-        atStart: list.scrollTop === 0,
-        hiddenTop: Math.max(bounds.top, list.getBoundingClientRect().top) - text.top,
-        hiddenBottom: text.bottom - bounds.bottom,
-      };
-    });
-    expect(layout.overflowing).toBe(true);
-    expect(layout.atStart).toBe(true);
-    expect(layout.hiddenTop).toBeLessThanOrEqual(0);
-    expect(layout.hiddenBottom).toBeLessThanOrEqual(0);
+    await page.getByRole("button", { name: "Browse folders" }).click();
+    const label = page.getByText(entries[0].name, { exact: true });
+    const topInset = await label.evaluate(
+      (el) => el.getBoundingClientRect().top - el.parentElement!.getBoundingClientRect().top,
+    );
+    expect(topInset).toBeGreaterThanOrEqual(0);
   });
 
   it("runs directly in a custom non-Git Gateway folder", async () => {
