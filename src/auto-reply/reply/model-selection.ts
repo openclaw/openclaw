@@ -660,24 +660,31 @@ export async function createModelSelectionState(params: {
     selection: ThinkingDefaultSelection,
     previous?: PreparedCandidateModelProfile,
   ): Promise<ResolvedReplyThinkingDefault> => {
+    const previousContext = previous?.modelProfile.resolved.context;
+    // A filtered primary probe keeps its requested route while the allowed model supplies defaults.
+    const selectedProfile =
+      previousContext?.providerId === selection.provider &&
+      previousContext.canonicalModelId === selection.model
+        ? previous
+        : undefined;
     const thinkingSelection = resolveThinkingSelection(selection);
     const thinkingParams = { cfg, agentId: params.agentId, ...thinkingSelection };
     const configured = resolveConfiguredThinkingDefault(thinkingParams);
     if (configured !== undefined) {
-      return { level: configured, preparedModelProfile: previous };
+      return { level: configured, preparedModelProfile: selectedProfile };
     }
     const catalog = await resolveThinkingCatalog(thinkingSelection);
     // Reply inference and its ladder must use the same runtime-scoped row.
-    const row = previous ? findSelectedCatalogEntry({ ...selection, catalog }) : undefined;
-    const preparedModelProfile = previous
+    const row = selectedProfile ? findSelectedCatalogEntry({ ...selection, catalog }) : undefined;
+    const preparedModelProfile = selectedProfile
       ? prepareCandidateModelProfile({
           provider: selection.provider,
           modelId: selection.model,
           wireModelId: row?.id,
           modelParams: row?.params,
           runtime: thinkingSelection.agentRuntime,
-          policy: previous.policy,
-          previous,
+          policy: selectedProfile.policy,
+          previous: selectedProfile,
         })
       : undefined;
     const profile = preparedModelProfile?.modelProfile.resolved;

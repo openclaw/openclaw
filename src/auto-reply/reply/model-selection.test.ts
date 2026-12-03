@@ -343,6 +343,44 @@ describe("catalog and thinking selection", () => {
     expect(resolve).toHaveBeenCalledTimes(3);
   });
 
+  it.each([
+    ["probe-provider", "fallback-model"],
+    ["fixture-provider", "probe-model"],
+  ])(
+    "keeps defaults separate from a probe carrier for %s/%s",
+    async (probeProvider, probeModel) => {
+      const provider = "fixture-provider";
+      const model = "fallback-model";
+      const row = { provider, id: model, name: "Fallback", reasoning: false };
+      const state = await createInitialState({}, provider, model, {
+        hasModelDirective: true,
+        preparedModelCatalog: preparedCatalog([row]),
+      });
+      const resolveModelProfileClasses = vi.fn(() => []);
+      const probeProfile = {
+        ...prepareThinkingProfileFixture({
+          provider: probeProvider,
+          modelId: probeModel,
+          wireModelId: probeModel,
+          level: "high",
+        }),
+        policy: { resolveModelProfileClasses },
+      };
+
+      const defaults = await state.resolvePreparedThinkingDefault(
+        { provider, model, agentRuntime: "openclaw" },
+        probeProfile,
+      );
+
+      expect(defaults).toEqual({
+        level: "off",
+        preparedModelProfile: undefined,
+        preparedThinkingCatalog: undefined,
+      });
+      expect(resolveModelProfileClasses).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["high", undefined] as const)(
     "keeps the hydrated scope when its profile default is %s",
     async (runtimeLevel) => {
@@ -392,6 +430,11 @@ describe("catalog and thinking selection", () => {
       expect(admitted.level).toBe(runtimeLevel ?? "medium");
       expect(admitted.preparedModelProfile?.catalogCanonicalModelId).toBe("runtime-B");
       expect(admitted.preparedModelProfile?.modelProfile).toBe(final);
+      expect(admitted.preparedModelProfile?.modelProfile.resolved.context).toMatchObject({
+        providerId: provider,
+        canonicalModelId: model,
+        wireModelId: hydrated.id,
+      });
       expect(admitted.preparedThinkingCatalog?.[0]?.params).toEqual(hydrated.params);
       expect(select).toHaveBeenCalledWith(
         expect.objectContaining({ catalogCanonicalModelId: "runtime-B" }),
