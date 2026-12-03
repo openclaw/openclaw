@@ -81,6 +81,36 @@ trial, and observed Gateway separately. An unavailable or remote Gateway is
 not treated as a verified local release. Saved update results are historical,
 not a current health check.
 
+<a id="startup-tuning-blocks-updates" />
+
+**Update never finishes, or rolls back after 20 minutes:** on affected builds,
+`OPENCLAW_NO_RESPAWN=1` can restart the old Gateway in the same process instead of
+starting the prepared release. An inherited `NODE_COMPILE_CACHE` can also make
+a new Gateway lose the launcher's readiness connection. A healthy Gateway alone
+does not mean that the update completed.
+The same symptom and recovery also apply when updating to an older release.
+
+Remove both variables from the Gateway service environment, including any
+drop-ins or service-manager environment. For the usual systemd user service, run
+`systemctl --user edit openclaw-gateway.service` and add:
+
+```ini
+[Service]
+UnsetEnvironment=NODE_COMPILE_CACHE OPENCLAW_NO_RESPAWN
+```
+
+Then run:
+
+```bash
+systemctl --user unset-environment NODE_COMPILE_CACHE OPENCLAW_NO_RESPAWN
+systemctl --user daemon-reload
+systemctl --user restart openclaw-gateway.service
+```
+
+Use your actual unit name and service scope if they differ. Retry the same
+`openclaw update` command, including any `--tag` or `--channel` you selected.
+Keep your state and the prepared release; no package reinstall is needed.
+
 An older npm package does not silently downgrade a newer managed Gateway.
 Managed start/restart keeps the selected release. Use
 `openclaw update --tag <version>` for an explicit downgrade. An explicit
