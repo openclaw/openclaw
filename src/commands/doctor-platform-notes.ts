@@ -264,7 +264,6 @@ export function noteStartupOptimizationHints(env: NodeJS.ProcessEnv = process.en
 
   const compileCache = normalizeOptionalString(env.NODE_COMPILE_CACHE) ?? "";
   const disableCompileCache = normalizeOptionalString(env.NODE_DISABLE_COMPILE_CACHE) ?? "";
-  const noRespawn = normalizeOptionalString(env.OPENCLAW_NO_RESPAWN) ?? "";
   const lines: string[] = [];
 
   if (!compileCache) {
@@ -281,21 +280,14 @@ export function noteStartupOptimizationHints(env: NodeJS.ProcessEnv = process.en
     lines.push("- NODE_DISABLE_COMPILE_CACHE is set; startup compile cache is disabled.");
   }
 
-  if (noRespawn !== "1") {
-    lines.push(
-      "- OPENCLAW_NO_RESPAWN is not set to 1; set it when you want routine gateway restarts to stay in-process instead of handing off to a managed supervisor.",
-    );
-  }
-
   if (lines.length === 0) {
     return;
   }
 
   const suggestions = [
-    "- Suggested env for low-power hosts:",
+    "- Optional cache for CLI commands only (not Gateway services):",
     "  export NODE_COMPILE_CACHE=/var/tmp/openclaw-compile-cache",
     "  mkdir -p /var/tmp/openclaw-compile-cache",
-    "  export OPENCLAW_NO_RESPAWN=1",
     disableCompileCache ? "  unset NODE_DISABLE_COMPILE_CACHE" : undefined,
   ].filter((line): line is string => Boolean(line));
 
