@@ -11,6 +11,7 @@ import { resolveInitialThinkLevel } from "./embedded-agent-runner/run/runtime-re
 import { configFor, modelDefinition } from "./model-auth.fixtures.test-support.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { prepareCandidateModelProfile } from "./model-profile-selection.js";
+import { prepareThinkingProfileFixture } from "./model-profile-thinking.test-support.js";
 import { resolveThinkingDefault, resolveThinkingSelection } from "./model-thinking-default.js";
 
 const metadataSnapshot = createPluginMetadataSnapshotFixture({ plugins: [] });
@@ -500,4 +501,136 @@ it("keeps the Meta owner's Muse Spark default and existing precedence", async ()
       await disposePluginRegistryInstances(registry);
     }
   });
+});
+
+describe("GLM 5.2 profile default", () => {
+  const modelId = "glm-5.2";
+  const resolveThinkingProfile =
+    resolveDirectBundledProviderPolicySurface("zai")?.resolveThinkingProfile;
+  if (!resolveThinkingProfile) {
+    throw new Error("Missing Z.AI thinking policy");
+  }
+  const providerPolicySource = {
+    providers: [{ provider: { id: "zai", resolveThinkingProfile } }],
+  };
+  const cases: Array<{
+    name: string;
+    row?: Partial<ModelCatalogEntry>;
+    cfg?: OpenClawConfig;
+    explicit?: ThinkLevel;
+    profileLevel?: "low";
+    wireModelId?: string;
+    runtime?: string;
+    requested: ThinkLevel;
+    effective: ThinkLevel;
+    accepted?: true;
+  }> = [
+    { name: "authored off", requested: "off", effective: "off", accepted: true },
+    {
+      name: "alternate low profile",
+      profileLevel: "low",
+      requested: "low",
+      effective: "low",
+      accepted: true,
+    },
+    { name: "explicit high", explicit: "high", requested: "high", effective: "high" },
+    {
+      name: "configured thinking false",
+      cfg: config({ models: modelThinking("zai/glm-5.2", false) }),
+      requested: "off",
+      effective: "off",
+    },
+    { name: "reasoning disabled", row: { reasoning: false }, requested: "off", effective: "off" },
+    {
+      name: "off unavailable",
+      row: { thinkingLevelMap: { off: null } },
+      requested: "off",
+      effective: "low",
+      accepted: true,
+    },
+    {
+      name: "catalog-owned default",
+      row: {
+        compat: { defaultThinkingLevel: "high", thinkingLevels: ["off", "low", "high", "max"] },
+      },
+      requested: "high",
+      effective: "high",
+    },
+    {
+      name: "selected alternate wire ID",
+      row: { id: "proxy/glm-selected" },
+      wireModelId: "proxy/glm-selected",
+      requested: "off",
+      effective: "off",
+      accepted: true,
+    },
+    {
+      name: "stale captured wire ID",
+      wireModelId: "proxy/stale-glm",
+      requested: "off",
+      effective: "off",
+    },
+    {
+      name: "stale captured backing ID",
+      row: { params: { canonicalModelId: "other-model" } },
+      requested: "off",
+      effective: "off",
+    },
+    { name: "native runtime", runtime: "codex", requested: "off", effective: "off" },
+  ];
+
+  it.each(cases)(
+    "resolves $name through the selected owner",
+    ({
+      row,
+      cfg = {},
+      explicit,
+      profileLevel,
+      wireModelId,
+      runtime = "openclaw",
+      requested,
+      effective,
+      accepted,
+    }) => {
+      const model: ModelCatalogEntry = {
+        provider: "zai",
+        id: modelId,
+        name: "GLM-5.2",
+        api: "openai-completions",
+        baseUrl: "https://api.z.ai/api/paas/v4",
+        reasoning: true,
+        ...row,
+      };
+      const preparedModelProfile = profileLevel
+        ? prepareThinkingProfileFixture({
+            provider: "zai",
+            modelId,
+            wireModelId: wireModelId ?? model.id,
+            level: profileLevel,
+          })
+        : prepareCandidateModelProfile({
+            provider: "zai",
+            modelId,
+            wireModelId: wireModelId ?? model.id,
+            runtime,
+          });
+      expect(
+        resolveThinkingSelection({
+          cfg,
+          provider: "zai",
+          model: modelId,
+          catalogResolver: () => model,
+          agentRuntime: runtime,
+          providerPolicySource,
+          preparedModelProfile,
+          level: explicit,
+        }),
+      ).toEqual({
+        requestedLevel: requested,
+        level: effective,
+        supported: requested === effective,
+        ...(accepted ? { requestedProfileDefault: true } : {}),
+      });
+    },
+  );
 });

@@ -63,6 +63,10 @@ export function resolveThinkingProfile(
     };
   }
   if (version === "5.2") {
+    const requestedDefaultLevel =
+      ctx.modelId.trim().toLowerCase() === "glm-5.2"
+        ? ctx.modelProfileDefaultThinkingLevel
+        : undefined;
     return {
       levels: [
         { id: "off", label: "off" },
@@ -71,6 +75,7 @@ export function resolveThinkingProfile(
         { id: "max", label: "max" },
       ],
       defaultLevel: "off",
+      ...(requestedDefaultLevel !== undefined ? { requestedDefaultLevel } : {}),
     };
   }
   return {

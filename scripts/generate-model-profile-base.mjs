@@ -51,6 +51,7 @@ for (const [name, exportName, sourcePath] of [
     "MINIMAX_M31_FLASH_MODEL_PROFILE",
     "../extensions/minimax/model-profiles/m31-flash.yml",
   ],
+  ["zai-glm-5-2", "ZAI_GLM_52_MODEL_PROFILE", "../extensions/zai/model-profiles/glm-5-2.yml"],
   ["zai-glm-5-3", "ZAI_GLM_53_MODEL_PROFILE", "../extensions/zai/model-profiles/glm-5-3.yml"],
   [
     "meta-muse-spark-1-3",
