@@ -53,8 +53,8 @@ function automationByline(job: CronCompactJob, group: AutomationGroup): string {
   return [next, cadence].filter(Boolean).join(" · ");
 }
 
-/** Every automation in the filter's agent scope, read live from the Gateway's cron inventory. */
-export function createScopedAutomations() {
+/** Every automation of one agent, or of all agents when unset, read live from the cron inventory. */
+export function createCronInventory(agentId: () => string | null = () => null) {
   const app = useApplication();
   const gateway = projectGateway(app.gateway);
   const [revision, setRevision] = createSignal(0);
@@ -70,6 +70,7 @@ export function createScopedAutomations() {
   const inventory = createMemo(async (previous?: Inventory): Promise<Inventory> => {
     revision();
     gateway.revision();
+    const scope = agentId();
     const snapshot = app.gateway.snapshot;
     if (!snapshot.client || !canCallGatewayMethod(snapshot, "cron.list", "operator.read")) {
       return { jobs: [], error: null };
@@ -90,6 +91,7 @@ export function createScopedAutomations() {
           offset,
           sortBy: "name",
           sortDir: "asc",
+          ...(scope ? { agentId: scope } : {}),
         });
         rows.push(...page.jobs);
         if (!page.hasMore || !page.nextOffset || page.nextOffset <= offset) {
@@ -106,6 +108,15 @@ export function createScopedAutomations() {
       return { jobs: [], error: formatUiError(error) };
     }
   });
+  return { app, inventory, retry: () => setRevision((value) => value + 1) };
+}
+
+/** The Automations sidebar also serves as the list in the native embed. */
+export function SidebarAutomations(props: {
+  host: Pick<AppSidebarRenderHost, "basePath" | "activeRouteId" | "onNavigate">;
+}): JSX.Element {
+  const { app, inventory, retry } = createCronInventory();
+  const gateway = projectGateway(app.gateway);
   // The automations of the filter's agent. Unset follows the agent selected now; automations
   // without one run on the default agent.
   const scoped = createMemo(() => {
@@ -120,15 +131,6 @@ export function createScopedAutomations() {
         agentId === null || normalizeAgentId(job.agentId ?? defaultAgentId ?? agentId) === agentId,
     );
   });
-  return { app, inventory, scoped, retry: () => setRevision((value) => value + 1) };
-}
-
-/** The Automations sidebar also serves as the list in the native embed. */
-export function SidebarAutomations(props: {
-  host: Pick<AppSidebarRenderHost, "basePath" | "activeRouteId" | "onNavigate">;
-}): JSX.Element {
-  const { app, inventory, scoped, retry } = createScopedAutomations();
-  const gateway = projectGateway(app.gateway);
   // With no automation in its agent's scope the section shows only the rail and the page's empty
   // state. An agent picked in the filter keeps the sidebar, so the filter stays in reach.
   const listed = createMemo(

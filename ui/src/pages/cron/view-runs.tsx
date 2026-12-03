@@ -264,7 +264,14 @@ export function RunsSection(
     props.runsSortDir === "asc" ? t("cron.runs.oldestFirst") : t("cron.runs.newestFirst");
   const failure = () => (props.runsState === "failed" ? props.runsError : null);
   // Filters only match recorded runs.
-  const inProgress = () => (hasRunFilters() ? [] : (props.runsInProgress ?? []));
+  const inProgress = () => {
+    const direction = props.runsSortDir === "asc" ? 1 : -1;
+    return hasRunFilters()
+      ? []
+      : (props.runsInProgress ?? []).toSorted(
+          (left, right) => direction * ((left.runningAtMs ?? 0) - (right.runningAtMs ?? 0)),
+        );
+  };
   const runningRows = () => (
     <For each={inProgress()} keyed={(job) => job.id}>
       {(job) => (
