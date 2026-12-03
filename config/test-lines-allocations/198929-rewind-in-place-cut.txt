@@ -1,4 +1,4 @@
-# Exact net growth beyond the 400-line allowance for #198929, the in-place history cut.
+# Exact net growth beyond the 400-line allowance for the in-place history cut.
 # Six review rounds each mandated one regression at an owning boundary, and these are the
 # two whose harnesses cannot shrink further: the usage cache-upgrade rebuild (seed a rollup
 # published at the previous semantic version over an unchanged navigated transcript, run the

@@ -415,8 +415,8 @@ export function migrateRetiredAgentStateLeaseSchema(
   if (targetVersion < 17 || !hasRetiredAgentStateLeaseSchema(db)) {
     return;
   }
-  // The 2026-08-10 tenant audit found no agent-DB lease writers after #121113;
-  // #121615 removed the unreachable routing arm, so v17 retires this table.
+  // The 2026-08-10 tenant audit found no agent-DB lease writers;
+  // the unreachable routing arm was removed, so v17 retires this table.
   assertSqliteSchemaContains(db, pathname, RETIRED_AGENT_STATE_LEASE_SCHEMA_SQL);
   // DROP TABLE also removes the retired indexes and sqlite_stat rows atomically.
   db.exec("DROP TABLE state_leases;");

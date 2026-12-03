@@ -7,6 +7,7 @@ export const SYSTEM_AGENT_WIZARD_CANCEL = "openclaw-chat-wizard-cancel";
 export const GATEWAY_SERVER_CAPS = {
   AGENT_SESSION_ID_CREATE: "agent-session-id-create-v1",
   BOARD_WIDGET_PUT_CANVAS_DOC,
+  CHAT_HISTORY_RANGE_RESTORE: "chat-history-range-restore-v1",
   /** Queue modes and exact input receipts, not active-backend injection availability. */
   CHAT_INPUT_CUSTODY: "chat-input-custody-v1",
   CHAT_SEND_ROUTING_CONTRACT: "chat-send-routing-contract",

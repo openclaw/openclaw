@@ -56,10 +56,17 @@ const STATUS_TABS: Array<{ id: SkillsStatusFilter; labelKey: string }> = [
   { id: "ready", labelKey: "skillsPage.tabs.ready" },
   { id: "needs-setup", labelKey: "skillsPage.tabs.needsSetup" },
   { id: "disabled", labelKey: "skillsPage.tabs.disabled" },
+  { id: "broken-links", labelKey: "skillsPage.brokenLinks" },
 ];
 
 function skillStatus(skill: SkillStatusEntry): Exclude<SkillsStatusFilter, "all"> {
-  return skill.disabled ? "disabled" : isSkillAvailable(skill) ? "ready" : "needs-setup";
+  return skill.disabled
+    ? "disabled"
+    : !isSkillAvailable(skill)
+      ? "needs-setup"
+      : skill.missingFiles
+        ? "broken-links"
+        : "ready";
 }
 
 function skillControlsLocked(view: SkillsProps): boolean {
@@ -102,6 +109,7 @@ export function Skills(props: SkillsProps) {
       ready: 0,
       "needs-setup": 0,
       disabled: 0,
+      "broken-links": 0,
     };
     for (const skill of skills()) {
       counts[skillStatus(skill)]++;

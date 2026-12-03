@@ -4,9 +4,8 @@ import {
   iterateSqliteQuerySync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
-import { compareValidSemver } from "../../infra/semver.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
-import { captureSqliteNativeRuntimeAdmission } from "../../infra/sqlite-native-runtime.js";
+import { supportsSqliteSubqueryOrderReuse } from "../../infra/sqlite-native-runtime.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
@@ -154,13 +153,9 @@ function selectSessionColdCleanupSessions(
   cursor?: SessionColdCleanupCursor,
 ): { cleanupSessionIds: string[]; cleanupCursor?: SessionColdCleanupCursor } {
   const db = getNodeSqliteKysely<DB>(database.db);
-  const sqliteVersion = isPostgresSqlConnection(database.db)
-    ? undefined
-    : captureSqliteNativeRuntimeAdmission()?.version;
-  // Before SQLite 3.47 the outer ORDER BY can sort the full page before the first hit.
-  // PostgreSQL already buffers the page in one bridge request, including its physical row count.
+  // PostgreSQL buffers the full page through the bridge before iteration.
   const filterStrippedEvents =
-    sqliteVersion !== undefined && (compareValidSemver(sqliteVersion, "3.47.0") ?? -1) >= 0;
+    !isPostgresSqlConnection(database.db) && supportsSqliteSubqueryOrderReuse();
   const pending: string[] = [];
   let remainingRows = 65_536;
   let cleanupCursor: SessionColdCleanupCursor | undefined;

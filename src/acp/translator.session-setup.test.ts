@@ -10,7 +10,6 @@ import {
   createToolEvent,
   createChatFinalEvent,
   expectConfigOption,
-  sessionUpdatePayloads,
   expectSessionUpdate,
 } from "./translator.bridge-test-helpers.js";
 import type { GatewaySessionPresentationRow } from "./translator.presentation.js";
@@ -141,17 +140,17 @@ it("replays transcript text and thinking with current session controls and usage
   });
 });
 
-it("loads controls with an empty transcript when sessions.get fails", async () => {
+it("reports a failed history read instead of loading an empty chat", async () => {
   const { agent, sessionUpdate } = harness({
-    row: { ...row, derivedTitle: undefined, thinkingLevel: "adaptive" },
     transcript: () => {
       throw new Error("sessions.get unavailable");
     },
   });
-  const result = await agent.loadSession(createLoadSessionRequest(sessionId));
-  expect(result.modes?.currentModeId).toBe("adaptive");
-  expectSessionUpdate(sessionUpdate, sessionId, "available_commands_update");
-  expect(sessionUpdatePayloads(sessionUpdate, "user_message_chunk")).toEqual([]);
+  await expect(agent.loadSession(createLoadSessionRequest(sessionId))).rejects.toMatchObject({
+    code: -32603,
+    message: expect.stringMatching(/Gateway history.*Reconnect.*reload/i),
+  });
+  expect(sessionUpdate).not.toHaveBeenCalled();
 });
 
 it("rate limits new IDs, not load refreshes, across wall-clock steps", async () => {

@@ -1202,8 +1202,7 @@ select.settings-select:not([multiple]) {
         margin: 0;
         padding: 0;
         background: var(--text-tertiary);
-        mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='m6 9 6 6 6-6'/></svg>")
-          center / contain no-repeat;
+        mask: var(--select-chevron-mask);
         transition: none;
       }
 
@@ -1279,20 +1278,18 @@ select.settings-select:not([multiple]) {
       & option:disabled {
         opacity: 0.5;
       }
-    }
 
-    @starting-style {
-      .field select:not([multiple], [size]):open::picker(select),
-      select.settings-select:not([multiple], [size]):open::picker(select) {
-        opacity: 0;
-        scale: 0.95;
+      @starting-style {
+        &:open::picker(select) {
+          opacity: 0;
+          scale: 0.95;
+        }
       }
-    }
 
-    @media (prefers-reduced-motion: reduce) {
-      .field select:not([multiple], [size])::picker(select),
-      select.settings-select:not([multiple], [size])::picker(select) {
-        transition: none;
+      @media (prefers-reduced-motion: reduce) {
+        &::picker(select) {
+          transition: none;
+        }
       }
     }
   }
@@ -2525,16 +2522,6 @@ select.data-table-pagination__size {
   --settings-control-height: 30px;
 
   width: auto;
-}
-
-.shell--chat .chat {
-  flex: 1;
-}
-
-/* Reading indicator bubble sizing; dot styles live in chat/tool-cards.css. */
-.chat-bubble.chat-reading-indicator {
-  width: fit-content;
-  padding: 10px 16px;
 }
 
 .exec-approval-card {
