@@ -293,6 +293,18 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     expect(readAgentRunTerminalOutcome(result)).toBe("aborted");
   });
 
+  it("records a run the user stops mid-turn as aborted", async () => {
+    const replyResolver: ReplyResolver = async (_ctx, options) => {
+      options?.onAgentRunStart?.("stopped-run");
+      expect(options?.replyOperation?.abortByUser()).toBe(true);
+      return undefined;
+    };
+
+    const result = await dispatchReplyFromConfig(createVisibleDispatchParams(replyResolver));
+
+    expect(readAgentRunTerminalOutcome(result)).toBe("aborted");
+  });
+
   it.each([
     ["group", true, true, "slack", true],
     ["group", false, false, "slack", false],
