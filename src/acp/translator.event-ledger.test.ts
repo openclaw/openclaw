@@ -10,12 +10,20 @@ import { createPromptScenario } from "./translator.scenario.test-support.js";
 
 async function createHarness(
   eventLedger: AcpEventLedger,
-  options: { load?: string; rejectSend?: boolean; messages?: unknown[] } = {},
+  options: { load?: string; rejectSend?: boolean; key?: string; messages?: unknown[] } = {},
 ) {
   const h = createPromptScenario({
     eventLedger,
     sessions: [],
-    request: (method) => (method === "sessions.get" ? { messages: options.messages ?? [] } : {}),
+    request: (method, params) => {
+      const messages = options.messages ?? [];
+      if (method === "chat.history" && params?.sessionKey === options.key) {
+        return params?.cursor === "earlier"
+          ? { messages: messages.slice(0, 2) }
+          : { messages: messages.slice(2), olderCursor: "earlier" };
+      }
+      return method === "sessions.get" ? { messages: messages.slice(2) } : {};
+    },
     send: () => {
       if (options.rejectSend) {
         throw new Error("send failed before acceptance");
@@ -37,7 +45,6 @@ async function createHarness(
     h.event(name, { sessionKey: ref.sessionKey, ...payload });
   return {
     ref,
-    request: h.request,
     event,
     updates: () => h.sessionUpdate.mock.calls.map(([n]) => n.update),
     start: (text: string) => h.start(sessionId, text),
@@ -53,7 +60,7 @@ async function userPrompts(ledger: AcpEventLedger, ref: { sessionId: string; ses
 }
 
 function expectReplay(harness: Awaited<ReturnType<typeof createHarness>>) {
-  expect(harness.request.mock.calls.map(([method]) => method)).not.toContain("sessions.get");
+  expect(harness.request.mock.calls.map(([method]) => method)).not.toContain("chat.history");
   expect(harness.updates()).toMatchObject([
     { sessionUpdate: "session_info_update" },
     { sessionUpdate: "available_commands_update" },
@@ -139,7 +146,11 @@ it("reloads the Gateway conversation by ACP ID in a fresh bridge and by Gateway 
     { role: "user", content: "After detach" },
   ];
   const reopen = async (handle: string) => {
-    const loaded = await createHarness(ledger, { load: handle, messages });
+    const loaded = await createHarness(ledger, {
+      load: handle,
+      key: first.ref.sessionKey,
+      messages,
+    });
     expect(
       loaded
         .updates()
@@ -151,10 +162,6 @@ it("reloads the Gateway conversation by ACP ID in a fresh bridge and by Gateway 
             : [],
         ),
     ).toEqual(["Before attach", "Question", "Answer", "After detach"]);
-    expect(loaded.request).toHaveBeenCalledWith("sessions.get", {
-      key: first.ref.sessionKey,
-      limit: 1_000_000,
-    });
     return loaded;
   };
   await reopen(first.ref.sessionId);

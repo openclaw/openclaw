@@ -38,12 +38,11 @@ import { parseSessionMeta } from "./session-mapper.js";
 import type { SessionSnapshot } from "./translator.presentation.js";
 import type { AcpPendingApprovalRelay } from "./translator.prompt-state.js";
 import { AcpTranslatorPromptStream } from "./translator.prompt-stream.js";
-import { extractReplayChunks, type GatewayTranscriptMessage } from "./translator.replay.js";
+import { readSessionReplayChunks } from "./translator.replay.js";
 import { AcpTranslatorSessionState } from "./translator.session-state.js";
 import { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
 import { ACP_AGENT_INFO } from "./types.js";
 
-const ACP_LOAD_SESSION_REPLAY_LIMIT = 1_000_000;
 const ACP_LIST_SESSIONS_MAX_PAGE_SIZE = 100;
 const ACP_LIST_SESSIONS_MAX_CURSOR_OFFSET = 10_000;
 
@@ -275,17 +274,18 @@ export class AcpGatewayAgent {
     const ledgerReplay = ledgerSessionId
       ? await this.sessionUpdates.readLedgerReplay({ sessionId: ledgerSessionId, sessionKey })
       : { complete: false, events: [] };
-    const [sessionSnapshot, transcript] = await Promise.all([
+    const [sessionSnapshot, chunks] = await Promise.all([
       this.sessionState.getSnapshot(sessionKey),
-      (ledgerReplay.complete ? Promise.resolve([]) : this.getSessionTranscript(sessionKey)).catch(
-        async (err: unknown) => {
-          this.log(`session transcript read failed for ${sessionKey}: ${String(err)}`);
-          throw (await loadAcpSdkModule()).RequestError.internalError(
-            undefined,
-            "Could not load this session's Gateway history. Reconnect to the Gateway and reload the session.",
-          );
-        },
-      ),
+      (ledgerReplay.complete
+        ? Promise.resolve([])
+        : readSessionReplayChunks(this.gateway, sessionKey)
+      ).catch(async (err: unknown) => {
+        this.log(`session transcript read failed for ${sessionKey}: ${String(err)}`);
+        throw (await loadAcpSdkModule()).RequestError.internalError(
+          undefined,
+          "Could not load this session's Gateway history. Reconnect to the Gateway and reload the session.",
+        );
+      }),
     ]);
     const session = this.sessionStore.createSession({
       sessionId: params.sessionId,
@@ -308,16 +308,14 @@ export class AcpGatewayAgent {
         });
       }
     } else {
-      for (const message of transcript) {
-        for (const chunk of extractReplayChunks(message)) {
-          await this.sessionUpdates.emit({
-            sessionId: replaySessionId,
-            update: {
-              sessionUpdate: chunk.sessionUpdate,
-              content: { type: "text", text: chunk.text },
-            },
-          });
-        }
+      for (const chunk of chunks) {
+        await this.sessionUpdates.emit({
+          sessionId: replaySessionId,
+          update: {
+            sessionUpdate: chunk.sessionUpdate,
+            content: { type: "text", text: chunk.text },
+          },
+        });
       }
     }
     return await this.publishSessionSnapshot(session, sessionSnapshot, false);
@@ -564,20 +562,6 @@ export class AcpGatewayAgent {
       await this.gateway.request("sessions.reset", { key: sessionKey });
     }
     return sessionKey;
-  }
-
-  private async getSessionTranscript(sessionKey: string): Promise<GatewayTranscriptMessage[]> {
-    const result = await this.gateway.request<{ messages?: GatewayTranscriptMessage[] }>(
-      "sessions.get",
-      {
-        key: sessionKey,
-        limit: ACP_LOAD_SESSION_REPLAY_LIMIT,
-      },
-    );
-    if (!Array.isArray(result.messages)) {
-      return [];
-    }
-    return result.messages;
   }
 
   private assertSupportedSessionSetup(mcpServers: ReadonlyArray<unknown>): void {
