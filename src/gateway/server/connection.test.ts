@@ -81,7 +81,12 @@ it("publishes capabilities and retires a non-WebSocket transport before session 
   try {
     expect(JSON.parse(String(socket.send.mock.calls[0]?.[0]))).toMatchObject({
       event: "connect.challenge",
-      payload: { capabilities: [GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT] },
+      payload: {
+        capabilities: [
+          GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT,
+          GATEWAY_SERVER_CAPS.CLIENT_PROCESS_PROVENANCE,
+        ],
+      },
     });
     expect([...clients]).toEqual([client]);
     expect(client.connectionSignal?.aborted).toBe(false);
