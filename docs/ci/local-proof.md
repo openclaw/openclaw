@@ -497,9 +497,9 @@ deadline override.
 Sanitized AWS runs set `CRABBOX_ENV_ALLOW=CI`, pass
 `--no-hydrate`, and use a fresh temporary remote `HOME`; this prevents the repo
 `OPENCLAW_*` allowlist and existing auth profiles from reaching untrusted code.
-They use a newly warmed lease dedicated to that untrusted source, never a
-trusted or previously hydrated lease. Launch an installed trusted Crabbox
-binary from a clean trusted `main` checkout and fetch only the remote PR with
+Follow the [untrusted AWS build warmup](/reference/test/remote-proof#untrusted-aws-builds)
+for a lease dedicated to that source, never a trusted or previously hydrated lease.
+Run the installed trusted Crabbox binary from clean `main` to fetch the remote PR with
 `--fresh-pr`; never execute the untrusted checkout's wrapper or config locally.
 Unset `CRABBOX_AWS_INSTANCE_PROFILE` and stop unless resolved
 `aws.instanceProfile` is empty. Before any install/test, use trusted
@@ -732,8 +732,8 @@ mismatched tree, or silently switch providers.
 Untrusted contributor/fork code must use
 `CRABBOX_ENV_ALLOW=CI`, `--provider aws --no-hydrate`, and a fresh
 temporary remote `HOME` for every command; install dependencies inside that
-sanitized command before testing. Reuse only a newly warmed lease dedicated to
-the same untrusted source; never a trusted or previously hydrated lease. Never
+sanitized command before testing. Follow the [AWS build warmup](/reference/test/remote-proof#untrusted-aws-builds);
+reuse only its dedicated lease for the same untrusted source. Never
 execute the untrusted checkout's wrapper or config locally: launch the installed
 trusted Crabbox binary from clean trusted `main` and pass `--fresh-pr` on every
 run. Keep `CRABBOX_AWS_INSTANCE_PROFILE` unset, reject a non-empty resolved

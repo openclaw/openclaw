@@ -4,7 +4,6 @@ import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { PassThrough } from "node:stream";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
@@ -67,18 +66,12 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import { runExec } from "../process/exec.js";
-import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import * as workerTranscriptRuntime from "./embedded-agent-transcript.runtime.js";
 import { parseWorkerLaunchDescriptor, type WorkerLaunchDescriptor } from "./launch-descriptor.js";
-import { runWorkerCommand } from "./worker-command.runtime.js";
 import { WorkerAdmissionDeadlineExceededError } from "./worker-connection-contract.js";
 import type { createWorkerConnection } from "./worker-connection.js";
-import {
-  buildWorkerProcessTurn,
-  parseWorkerProcessMessage,
-  type WorkerProcessResult,
-} from "./worker-process-protocol.js";
+import { createManagedWorkerCommandForTest } from "./worker-managed-command.test-support.js";
 import { createWorkerLaunchDescriptorForTest } from "./worker-process.test-support.js";
 import { WorkerInferenceProxyClient } from "./worker-rpc-inference-client.js";
 import { WorkerLiveEventClient } from "./worker-rpc-live-event-client.js";
@@ -851,51 +844,7 @@ function nextTurn(launch: WorkerLaunchDescriptor, gateway: FakeWorkerGateway, in
   return next;
 }
 
-function managedCommand() {
-  const input = new PassThrough();
-  const output = new PassThrough();
-  const results: WorkerProcessResult[] = [];
-  const idleReady = createDeferred<string>();
-  output.on("data", (chunk: Buffer) => {
-    const message = parseWorkerProcessMessage(JSON.parse(chunk.toString("utf8")));
-    if (message?.type === "result") {
-      results.push(message);
-    } else if (message?.type === "idle-ready") {
-      idleReady.resolve(message.turnId);
-    }
-  });
-  const command = runWorkerCommand({ managed: true, input, output });
-  const settled = vi.fn();
-  void command.then(settled, settled);
-  const scopeKey = `worker:${SESSION_ID}`;
-  const supervisor = getProcessSupervisor();
-  return {
-    results,
-    idleReady,
-    command,
-    settled,
-    scopeKey,
-    send(this: void, launch: WorkerLaunchDescriptor, idleRetention = false) {
-      input.write(`${JSON.stringify(buildWorkerProcessTurn(launch, idleRetention))}\n`);
-      return launch.assignment.turnId;
-    },
-    cancel(this: void, turnId: string) {
-      input.write(`${JSON.stringify({ type: "cancel", turnId })}\n`);
-    },
-    waitResults(this: void, count: number) {
-      return waitForFast(() => expect(results).toHaveLength(count), { timeout: 30_000 });
-    },
-    async close(this: void) {
-      input.end();
-      try {
-        await command;
-      } finally {
-        supervisor.cancelScope(scopeKey, "manual-cancel");
-        await waitForExecScope(scopeKey);
-      }
-    },
-  };
-}
+const managedCommand = () => createManagedWorkerCommandForTest(SESSION_ID);
 
 registerWorkerBackgroundExecLifecycleTests({
   setup,

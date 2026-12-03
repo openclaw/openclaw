@@ -197,6 +197,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
           sessionEntry: initialEntry,
         }
       : await admitReplyTurn({
+          operatorAuthority,
           mailboxClaim,
           rotationEvidence: params.rotationEvidence,
           runId: params.queued.controllerInput?.protocolRunId,

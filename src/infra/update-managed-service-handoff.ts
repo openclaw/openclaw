@@ -1221,6 +1221,7 @@ async function spawnManagedServiceUpdateHandoff(
       kind: "managed-update-handoff" as const,
       installRoot: rootIdentity,
       handoffId: owner.handoffId,
+      ...(owner.updateRunId ? { updateRunId: owner.updateRunId } : {}),
     };
     const isCurrentOwner = async () => {
       try {
@@ -1402,6 +1403,7 @@ export async function startManagedServiceUpdateHandoff(
   }
   const owner: ActiveManagedServiceUpdateHandoff = {
     handoffId: params.handoffId ?? randomUUID(),
+    ...(params.runId ? { updateRunId: params.runId } : {}),
     operatorRestartWarning,
     recoveryTimeoutMs: params.recoveryTimeoutMs ?? params.timeoutMs ?? 30 * 60_000,
     parentExitTimeoutMs: Math.min(
