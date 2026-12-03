@@ -14,6 +14,7 @@ import { GPT5_MODEL_PROFILE } from "./gpt-5.generated.js";
 import { META_MUSE_SPARK_1_3_MODEL_PROFILE } from "./meta-muse-spark-1-3.generated.js";
 import { MINIMAX_M31_FLASH_MODEL_PROFILE } from "./minimax-m31-flash.generated.js";
 import { OPENAI_GPT5_MODEL_PROFILE } from "./openai-gpt-5.generated.js";
+import { ZAI_GLM_52_MODEL_PROFILE } from "./zai-glm-5-2.generated.js";
 import { ZAI_GLM_53_MODEL_PROFILE } from "./zai-glm-5-3.generated.js";
 
 const BASE_PROFILE_ID = "openclaw/base";
@@ -27,6 +28,7 @@ const profiles = [
   ANTHROPIC_SONNET_55_MODEL_PROFILE,
   ANTHROPIC_HAIKU_55_MODEL_PROFILE,
   MINIMAX_M31_FLASH_MODEL_PROFILE,
+  ZAI_GLM_52_MODEL_PROFILE,
   ZAI_GLM_53_MODEL_PROFILE,
   META_MUSE_SPARK_1_3_MODEL_PROFILE,
 ];
@@ -69,6 +71,7 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
         selector: { canonicalModelId: "MiniMax-M3.1-Flash" },
         profileId: "openclaw/minimax-m31-flash",
       },
+      { selector: { canonicalModelId: "glm-5.2" }, profileId: "openclaw/zai-glm-5-2" },
       { selector: { canonicalModelId: "glm-5.3" }, profileId: "openclaw/zai-glm-5-3" },
       {
         selector: { canonicalModelId: "muse-spark-1.3" },
@@ -88,6 +91,7 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
       "openclaw/anthropic-sonnet-5-5": "openclaw/built-in",
       "openclaw/anthropic-haiku-5-5": "openclaw/built-in",
       "openclaw/minimax-m31-flash": "openclaw/built-in",
+      "openclaw/zai-glm-5-2": "openclaw/built-in",
       "openclaw/zai-glm-5-3": "openclaw/built-in",
       "openclaw/meta-muse-spark-1-3": "openclaw/built-in",
     },

@@ -167,37 +167,42 @@ describe("OpenClaw model profiles", () => {
     },
   );
 
-  it("binds the authored GLM 5.3 default only to its exact Z.AI model", () => {
-    const profileId = "openclaw/zai-glm-5-3";
-    const context = {
-      ...selectedContext,
-      providerId: "zai",
-      canonicalModelId: "glm-5.3",
-      wireModelId: "glm-5.3",
-    };
-    const { resolved } = resolveBuiltInModelProfile(context);
-    expect(resolved.profileId).toBe(profileId);
-    expect(resolved.selection.source).toBe("model");
-    expect(resolved.ancestry.map(({ profileId: ancestor }) => ancestor)).toEqual([
-      baseProfileId,
-      profileId,
-    ]);
-    expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "max" });
-    expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
-      profileId,
-      packIdentity: "openclaw/built-in",
-      inherited: false,
-    });
-    for (const other of [
-      { ...context, canonicalModelId: "glm-5.3-flash" },
-      { ...context, canonicalModelId: "glm-5.3-preview" },
-      { ...context, canonicalModelId: "glm-5.4" },
-      { ...context, providerId: "openrouter" },
-      { ...context, runtime: "native-fixture" },
-    ]) {
-      expect(resolveBuiltInModelProfile(other).resolved.profileId).toBe(baseProfileId);
-    }
-  });
+  it.each([
+    { modelId: "glm-5.2", profileId: "openclaw/zai-glm-5-2", level: "off" },
+    { modelId: "glm-5.3", profileId: "openclaw/zai-glm-5-3", level: "max" },
+  ])(
+    "binds the authored $modelId default only to its exact Z.AI model",
+    ({ modelId, profileId, level }) => {
+      const context = {
+        ...selectedContext,
+        providerId: "zai",
+        canonicalModelId: modelId,
+        wireModelId: "proxy/selected-glm",
+      };
+      const { resolved } = resolveBuiltInModelProfile(context);
+      expect(resolved.profileId).toBe(profileId);
+      expect(resolved.selection.source).toBe("model");
+      expect(resolved.ancestry.map(({ profileId: ancestor }) => ancestor)).toEqual([
+        baseProfileId,
+        profileId,
+      ]);
+      expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level });
+      expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+        profileId,
+        packIdentity: "openclaw/built-in",
+        inherited: false,
+      });
+      for (const other of [
+        { ...context, canonicalModelId: `${modelId}-flash` },
+        { ...context, canonicalModelId: `${modelId}-preview` },
+        { ...context, canonicalModelId: "glm-5.4" },
+        { ...context, providerId: "openrouter" },
+        { ...context, runtime: "native-fixture" },
+      ]) {
+        expect(resolveBuiltInModelProfile(other).resolved.profileId).toBe(baseProfileId);
+      }
+    },
+  );
 
   it("binds only the direct embedded MiniMax M3.1 Flash profile by canonical identity", () => {
     const profileId = "openclaw/minimax-m31-flash";
