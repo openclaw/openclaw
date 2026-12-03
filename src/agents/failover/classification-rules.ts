@@ -336,6 +336,13 @@ export function classifyFailoverReasonFromCode(raw: string | undefined): Failove
     (isTransientNetworkError({ code: normalized }) ? "timeout" : null)
   );
 }
+export function isRetryableRefusedOllamaRoute(
+  provider: string | undefined,
+  code: string | undefined,
+  reason: FailoverReason | "output_limit" | null | undefined,
+): boolean {
+  return provider === "ollama" && code === "ECONNREFUSED" && reason === "route_unavailable";
+}
 const FAILOVER_ERROR_TYPE_REASONS = new Map<string, FailoverReason>([
   ["invalid_request_error", "format"],
   ["server_error", "server_error"],

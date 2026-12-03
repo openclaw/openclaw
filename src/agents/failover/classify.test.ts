@@ -35,6 +35,16 @@ const validationError = {
 };
 
 describe("failover classification", () => {
+  it("keeps a confirmed refused Ollama route retryable without calling it a timeout", () => {
+    const signal = { provider: "ollama", code: "ECONNREFUSED" };
+    const classification = classifyFailoverSignal(signal, {
+      providerPlugin: { id: "ollama", classifyFailoverReason: () => "route_unavailable" },
+    });
+    expect(classification).toEqual({ kind: "reason", reason: "route_unavailable" });
+    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
+    expect(classifyFailoverSignal(signal, noPlugin)).toEqual({ kind: "reason", reason: "timeout" });
+  });
+
   it.each([400, 503])("does not retry an unavailable provider route on HTTP %i", (status) => {
     const signal = { status, message: "Upstream service unavailable; try again later" };
     const classification = classifyFailoverSignal(signal, {

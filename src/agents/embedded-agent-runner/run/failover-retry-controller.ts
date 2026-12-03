@@ -14,6 +14,7 @@ import {
   resolveFailoverReasonFromError,
   resolveFailoverStatus,
 } from "../../failover-error.js";
+import { isRetryableRefusedOllamaRoute } from "../../failover/classification-rules.js";
 import {
   hasLongWindowRateLimitEvidence,
   hasOrganizationTpmRateLimitEvidence,
@@ -366,7 +367,8 @@ export function createEmbeddedRunFailoverRetryController(input: {
         retry.reason !== "overloaded" &&
         retry.reason !== "server_error" &&
         retry.reason !== "timeout" &&
-        retry.reason !== "output_limit"
+        retry.reason !== "output_limit" &&
+        !isRetryableRefusedOllamaRoute(provider, retry.code, retry.reason)
       ) {
         recordDecision("rejected", "non_transient");
         return false;

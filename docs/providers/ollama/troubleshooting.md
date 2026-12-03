@@ -77,6 +77,8 @@ sidebarTitle: "Troubleshooting"
   </Accordion>
 
   <Accordion title="Connection refused">
+    If `openclaw agent --local` says Ollama isn't responding, check that Ollama is listening on the configured local port. The CLI reports when it's retrying.
+
     ```bash
     # Check if Ollama is running
     ps aux | grep ollama

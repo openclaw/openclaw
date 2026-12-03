@@ -12,7 +12,10 @@ import {
   extractProviderWrappedHttpStatus,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
-import { classifyFailoverReasonFromCode } from "./classification-rules.js";
+import {
+  classifyFailoverReasonFromCode,
+  isRetryableRefusedOllamaRoute,
+} from "./classification-rules.js";
 import {
   INCOMPLETE_ASSISTANT_STREAM_RE,
   MALFORMED_SSE_MESSAGE_RE,
@@ -175,17 +178,17 @@ export function classifyRateLimitWindow(
 /** Apply the intra-attempt replay policy to one already-classified failover signal. */
 export function shouldRetryFailoverSignal(params: {
   classification: FailoverClassification | null;
-  signal: Pick<FailoverSignal, "code" | "message" | "status">;
+  signal: Pick<FailoverSignal, "provider" | "code" | "message" | "status">;
 }): boolean {
+  const reason =
+    params.classification?.kind === "reason" ? params.classification.reason : undefined;
   if (
-    (params.classification?.kind === "reason" &&
-      params.classification.reason === "route_unavailable") ||
+    (reason === "route_unavailable" &&
+      !isRetryableRefusedOllamaRoute(params.signal.provider, params.signal.code, reason)) ||
     !hasTransientRetryEvidence(params.signal)
   ) {
     return false;
   }
-  const reason =
-    params.classification?.kind === "reason" ? params.classification.reason : undefined;
   const status = resolveRetrySignalStatus(params.signal);
   // Preserve 4xx server-error retries unless a validation code proves rejection.
   if (

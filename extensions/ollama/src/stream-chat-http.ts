@@ -1,12 +1,14 @@
 import { redactProviderResponseErrorText } from "openclaw/plugin-sdk/provider-http";
 import { readResponseTextPrefix } from "openclaw/plugin-sdk/response-limit-runtime";
-import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
+import { fetchWithSsrFGuard, isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
+import { OLLAMA_LOCAL_REFUSAL_MESSAGE, OLLAMA_LOCAL_REFUSAL_TYPE } from "./stream-contract.js";
 
 export async function openOllamaChatResponse(params: {
   request: Parameters<typeof fetchWithSsrFGuard>[0];
   body: string;
+  localDaemon: boolean;
   exactModel: string;
   shortcutModel: string;
   onResponse: (response: Response) => Promise<void>;
@@ -14,9 +16,38 @@ export async function openOllamaChatResponse(params: {
   let body = params.body;
   let shortcut = params.shortcutModel !== params.exactModel ? params.shortcutModel : undefined;
   for (;;) {
+    let receivedHeaders = false;
     const result = await fetchWithSsrFGuard({
       ...params.request,
       init: { ...params.request.init, body },
+      onResponse: (status) => {
+        receivedHeaders = true;
+        params.request.onResponse?.(status);
+      },
+    }).catch((error: unknown) => {
+      const cause = error instanceof TypeError ? error.cause : error;
+      const sockets = cause instanceof AggregateError ? cause.errors : [cause];
+      if (
+        params.localDaemon &&
+        !receivedHeaders &&
+        !params.request.signal?.aborted &&
+        isLoopbackHost(URL.parse(params.request.url)?.hostname ?? "") &&
+        sockets.length > 0 &&
+        sockets.every(
+          (socket: unknown) =>
+            isRecord(socket) &&
+            socket.code === "ECONNREFUSED" &&
+            socket.syscall === "connect" &&
+            typeof socket.address === "string" &&
+            isLoopbackHost(socket.address),
+        )
+      ) {
+        throw Object.assign(new Error(OLLAMA_LOCAL_REFUSAL_MESSAGE), {
+          code: "ECONNREFUSED",
+          type: OLLAMA_LOCAL_REFUSAL_TYPE,
+        });
+      }
+      throw error;
     });
     try {
       const { response } = result;

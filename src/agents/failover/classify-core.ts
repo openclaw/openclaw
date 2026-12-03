@@ -30,6 +30,7 @@ import {
   isExactUnknownNoDetailsError,
   isGenericUnknownStreamErrorMessage,
   isReplayInvalidErrorMessage,
+  isRetryableRefusedOllamaRoute,
   isUnsupportedImageInputErrorMessage,
   toPluginClassification,
   toReasonClassification,
@@ -303,6 +304,12 @@ export function classifyFailoverSignalCore(
         }
       }
     }
+  }
+  if (
+    inferredStatus === undefined &&
+    isRetryableRefusedOllamaRoute(signal.provider, signal.code, providerPluginReason)
+  ) {
+    return toReasonClassification("route_unavailable");
   }
   const tlsCertificateError = inspectTlsCertificateError(signal);
   if (!providerPluginReason && tlsCertificateError && inferredStatus === undefined) {
