@@ -29,22 +29,23 @@ export function formatCalendarResetTime(resetsAtMs: number, nowMs: number): stri
 
 export function formatRelativeDuration(durationMs: number): string {
   const safeMs = Math.max(ONE_SECOND_MS, durationMs);
-  // Round to the nearest unit and carry into the next one, so 60m05s reads
+  // Round each unit directly from the original duration, so 60m05s reads
   // "1 hour" rather than "2 hours" and 23h59m reads "1 day" rather than
-  // "24 hours". Rounding up overshot a whole unit at every boundary.
+  // "24 hours". Rounding an already rounded smaller unit compounds the error:
+  // 1h29m30s would become 90 minutes and then "2 hours".
   const seconds = Math.round(safeMs / ONE_SECOND_MS);
   if (seconds < 60) {
     return `${seconds} ${seconds === 1 ? "second" : "seconds"}`;
   }
-  const minutes = Math.round(seconds / 60);
+  const minutes = Math.round(safeMs / ONE_MINUTE_MS);
   if (minutes < 60) {
     return `${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
   }
-  const hours = Math.round(minutes / 60);
+  const hours = Math.round(safeMs / ONE_HOUR_MS);
   if (hours < 24) {
     return `${hours} ${hours === 1 ? "hour" : "hours"}`;
   }
-  const days = Math.round(hours / 24);
+  const days = Math.round(safeMs / ONE_DAY_MS);
   return `${days} ${days === 1 ? "day" : "days"}`;
 }
 

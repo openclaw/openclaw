@@ -30,4 +30,18 @@ describe("formatRelativeDuration", () => {
     expect(formatRelativeDuration(90 * 60_000)).toBe("2 hours");
     expect(formatRelativeDuration(20 * 60_000)).toBe("20 minutes");
   });
+
+  it("keeps an hour and a half below the half-hour boundary at one hour", () => {
+    expect(formatRelativeDuration(60 * 60_000 + 29 * 60_000 + 30_000)).toBe("1 hour");
+    expect(formatRelativeDuration(60 * 60_000 + 30 * 60_000 + 1_000)).toBe("2 hours");
+  });
+
+  it("does not compound rounding from minutes into hours", () => {
+    expect(formatRelativeDuration(23 * 60 * 60_000 + 29 * 60_000)).toBe("23 hours");
+  });
+
+  it("keeps a day and a half below the half-day boundary at one day", () => {
+    expect(formatRelativeDuration(35 * 60 * 60_000 + 30 * 60_000)).toBe("1 day");
+    expect(formatRelativeDuration(36 * 60 * 60_000 + 30 * 60_000)).toBe("2 days");
+  });
 });
