@@ -785,11 +785,11 @@ export async function runAuthProbes(
                 const { settle } = target.recovery;
                 await work.run(() =>
                   withTargetedRateLimitProbe(async () => {
-                    const result = await complete();
+                    const reply = await complete();
                     if (
-                      !result.text.trim() ||
-                      result.provider !== model.provider ||
-                      result.model !== model.model
+                      !reply.text.trim() ||
+                      reply.provider !== model.provider ||
+                      reply.model !== model.model
                     ) {
                       throw new FailoverError("The requested model did not return visible text.", {
                         reason: "format",
