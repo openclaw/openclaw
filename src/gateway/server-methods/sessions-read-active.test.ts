@@ -312,7 +312,7 @@ it("pages working child agents ahead of newer finished sessions within the paren
       using walks = vi.spyOn(getSessionRowProjection(context)!, "readLinkedSubagentWork");
       const idle = await list({ spawnedBy: other, rowMode: "sidebar", limit: 1 });
       expect(idle.sessions.map((row) => row.key)).toEqual([unrelated]);
-      expect(walks.mock.calls.map(([parent]) => parent.key)).not.toContain(unrelated);
+      expect(walks.mock.calls.map(([root]) => root.key)).not.toContain(unrelated);
       expect(open.sessions.find((row) => row.key === coordinator)?.hasActiveSubagentRun).toBe(true);
       const plain = await list({ ...query, limit: 5 });
       expect(plain.sessions.find((row) => row.key === coordinator)?.hasActiveSubagentRun).toBe(
