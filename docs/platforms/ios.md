@@ -231,6 +231,9 @@ complete browser sign-in; open OpenClaw to review changed trust or use Access.
 The share extension shows **Sent** only after the Gateway explicitly accepts the
 request for agent dispatch, not after the agent finishes. Rejected messages and
 attachments leave the draft in the sheet with an error so you can correct it.
+If a recent chat was deleted on another device, it disappears from the open sheet
+when you try to send. Choose another chat or **+** to send the same draft. Older Gateways that
+cannot check a recent chat reject the share rather than create a replacement.
 The Gateway limits share message text to 20,000 UTF-16 code units.
 
 A paired node can attach PDF, plain text, Markdown, HTML, CSV, or JSON files to

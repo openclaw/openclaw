@@ -2972,6 +2972,8 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatMessageReactions.kt","kind":"ui-call","surface":"android","id":"native.android.4c17cd13be8a9008","source":"Type or paste an emoji."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatMessageReactions.kt","kind":"ui-call","surface":"android","id":"native.android.f3486faa8e0fcae0","source":"You"},
     {"path":"apps/ios/Sources/RootSidebarModel.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.2ed765fc3442164e","source":"Couldn’t load some sessions. Try again."},
+    {"path":"apps/ios/ShareExtension/ShareComposeState.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.83cd2585ac826d1e","source":"This chat is gone. Choose another chat."},
+    {"path":"apps/ios/ShareExtension/ShareComposeState.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.e991ea1e74f5fad4","source":"To share to a recent chat, update OpenClaw on the computer you connect to."},
     {"path":"apps/ios/WatchApp/Sources/WatchSpeechPlayback.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.d45ae0bafb4079af","source":"Couldn't speak the reply. Read it in Chat."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/AppLanguage.kt","kind":"ui-call","surface":"android","id":"native.android.e993cd00c7a9580d","source":"Follow Android · $systemLanguageTag"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/AppLanguage.kt","kind":"ui-call","surface":"android","id":"native.android.0331b7089ed9735e","source":"OpenClaw translations · $languageTag"},

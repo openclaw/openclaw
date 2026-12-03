@@ -655,6 +655,17 @@ describe("notifications changed events", () => {
 });
 
 describe("agent request events", () => {
+  it("keeps a missing recent share destination deleted without dispatching the share", async () => {
+    const sessionKey = "agent:main:deleted-share";
+    lookupSession.mockReturnValueOnce({ ...buildSessionLookup(sessionKey), entry: undefined });
+    const result = await nodeFixture().emit("agent.request.existing", {
+      sessionKey,
+      message: "link",
+    });
+    expect(result).toEqual(eventResult("agent.request.existing", "session_missing"));
+    expectNoCalls(touchSession, dispatch);
+  });
+
   beforeEach(() => {
     parseAttachments.mockReset();
     persistImages.mockReset();

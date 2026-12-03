@@ -13,6 +13,7 @@ import { createOutboundSendDeps } from "../cli/outbound-send-deps.js";
 import { agentCommandFromGatewayIngress } from "../commands/agent.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { updatePairedDevicePresence } from "../infra/device-pairing.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { buildOutboundSessionContext } from "../infra/outbound/session-context.js";
@@ -384,7 +385,8 @@ async function handlePreparedNodeEvent(
       source?.pending.push(voiceWork);
       return undefined;
     }
-    case "agent.request": {
+    case "agent.request":
+    case "agent.request.existing": {
       if (!evt.payloadJSON) {
         return { ok: true, event: evt.event, handled: false, reason: "invalid_payload" };
       }
@@ -424,6 +426,10 @@ async function handlePreparedNodeEvent(
           key: sessionKey,
           excludeInternalEffects: true,
         }));
+      const existingOnly = evt.event === "agent.request.existing";
+      if (existingOnly && (!sessionKeyRaw || !entry)) {
+        return { ok: true, event: evt.event, handled: false, reason: "session_missing" };
+      }
       if (resolveAgentHarnessSessionContextError(canonicalKey, entry)) {
         return { ok: true, event: evt.event, handled: false, reason: "session_unavailable" };
       }
@@ -460,13 +466,25 @@ async function handlePreparedNodeEvent(
         await cleanupNodeEventMedia(offloadedRefs ?? [], ctx);
         return pairingChangedResult(evt.event);
       }
-      await touchSessionStore({
-        storePath,
-        canonicalKey,
-        sessionId,
-        now,
-        assertCurrent: source?.assertCurrent,
-      });
+      if (existingOnly) {
+        const touched = await applySessionEntryOperation(
+          { sessionKey: canonicalKey, storePath },
+          { kind: "fields", expected: { sessionId }, patch: { updatedAt: now } },
+          { workerGuard: { assertCurrent: source?.assertCurrent } },
+        );
+        if (touched?.sessionId !== sessionId) {
+          await cleanupNodeEventMedia(offloadedRefs ?? [], ctx);
+          return { ok: true, event: evt.event, handled: false, reason: "session_missing" };
+        }
+      } else {
+        await touchSessionStore({
+          storePath,
+          canonicalKey,
+          sessionId,
+          now,
+          assertCurrent: source?.assertCurrent,
+        });
+      }
       if (!(await isNodeEventConnectionCurrent(opts))) {
         await cleanupNodeEventMedia(offloadedRefs ?? [], ctx);
         return pairingChangedResult(evt.event);
@@ -582,6 +600,7 @@ async function handlePreparedNodeEvent(
       return admitNodeAgentRequest({
         ctx,
         nodeId,
+        event: evt.event,
         input: nodeAgentInput,
         isConnectionCurrent: opts?.isConnectionCurrent,
         pending: source?.pending,

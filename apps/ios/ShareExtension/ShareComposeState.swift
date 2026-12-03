@@ -7,9 +7,9 @@ enum ShareSendAdmissionError: LocalizedError, Equatable {
     case unconfirmed
     case rejected(String?)
 
-    static func requireAccepted(_ data: Data) throws {
+    static func requireAccepted(_ data: Data, event: String = "agent.request") throws {
         guard let result = try? JSONDecoder().decode(NodeEventResult.self, from: data),
-              result.event == "agent.request"
+              result.event == event
         else {
             throw unconfirmed
         }
@@ -24,6 +24,10 @@ enum ShareSendAdmissionError: LocalizedError, Equatable {
             NSLocalizedString(
                 "Gateway admission could not be confirmed. Check OpenClaw before retrying, and update your Gateway.",
                 comment: "Share extension legacy or unknown admission result")
+        case .rejected("session_missing"):
+            String(localized: "This chat is gone. Choose another chat.")
+        case .rejected("unsupported_event"):
+            String(localized: "To share to a recent chat, update OpenClaw on the computer you connect to.")
         case .rejected("message_too_large"):
             NSLocalizedString(
                 "The message is too long. Shorten it and try again.",
@@ -55,6 +59,7 @@ enum ShareComposeStatus: Equatable {
     case ready
     case sending
     case sent
+    case missingDestination(String)
     case blocked(String)
     case failed(String)
 }
@@ -74,7 +79,7 @@ struct ShareComposeControlState: Equatable {
             Self(isSendEnabled: false, isCancelEnabled: true, isEditable: false)
         case .ready, .failed:
             Self(isSendEnabled: hasDraftText || hasAttachments, isCancelEnabled: true, isEditable: true)
-        case .blocked:
+        case .blocked, .missingDestination:
             Self(isSendEnabled: false, isCancelEnabled: true, isEditable: true)
         case .sending, .sent:
             Self(isSendEnabled: false, isCancelEnabled: false, isEditable: false)

@@ -71,9 +71,12 @@ export async function withNodeEventSessionSource(
     source?: NodeEventSessionSource,
   ) => Promise<NodeEventHandleResult | undefined>,
 ): Promise<NodeEventHandleResult | undefined> {
-  const requestedKey = ["voice.transcript", "agent.request", "notifications.changed"].includes(
-    evt.event,
-  )
+  const requestedKey = [
+    "voice.transcript",
+    "agent.request",
+    "agent.request.existing",
+    "notifications.changed",
+  ].includes(evt.event)
     ? normalizeOptionalString(parseNodeEventPayload(evt.payloadJSON)?.sessionKey)
     : undefined;
   const namespace = requestedKey

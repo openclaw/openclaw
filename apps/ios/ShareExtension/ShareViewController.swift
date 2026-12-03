@@ -40,8 +40,6 @@ final class ShareViewController: UIViewController {
     private var isSending = false
     private var pendingAttachments: [ShareAttachment] = []
     private var sharedPayload = SharedContentPayload(title: nil, url: nil, text: nil)
-    /// nil while "New Session" is chosen.
-    private var selectedSessionKey: String?
     private var homeSessionKey: String?
     private var homeAgentID: String?
     private lazy var newSessionKey = ShareDestinationPlan.newSessionKey(agentID: self.homeAgentID)
@@ -59,9 +57,6 @@ final class ShareViewController: UIViewController {
         self.composeView.onCancel = { [weak self] in
             self?.linkMetadataProvider?.cancel()
             self?.extensionContext?.completeRequest(returningItems: nil)
-        }
-        self.composeView.onSelectDestination = { [weak self] key in
-            self?.selectedSessionKey = key
         }
     }
 
@@ -129,7 +124,6 @@ final class ShareViewController: UIViewController {
             return
         }
         self.homeSessionKey = homeKey
-        self.selectedSessionKey = homeKey
         let recent = ShareGatewayRelaySettings.loadRecentDestinations(gatewayStableID: config?.gatewayStableID)
         let recentAgent = ShareDestinationPlan.sharesAgent(homeKey: homeKey, recent: recent) ? recent : nil
         self.homeAgentID = ShareDestinationPlan.homeAgentID(homeKey: homeKey, recent: recent)
@@ -182,11 +176,11 @@ final class ShareViewController: UIViewController {
     }
 
     private func handleSendTap() {
-        guard !self.isSending else { return }
         Task { await self.sendCurrentDraft() }
     }
 
     private func sendCurrentDraft() async {
+        guard !self.isSending else { return }
         if let blockReason = self.attachmentBlockReason {
             self.applyAttachmentBlockReason(blockReason)
             return
@@ -204,10 +198,7 @@ final class ShareViewController: UIViewController {
         self.composeView.apply(.sending)
         ShareGatewayRelaySettings.saveLastEvent("Sending to gateway…")
         do {
-            try await self.sendMessageToGateway(
-                trimmed,
-                attachments: self.pendingAttachments,
-                sessionKey: self.selectedSessionKey ?? self.newSessionKey)
+            try await self.sendMessageToGateway(trimmed, attachments: self.pendingAttachments)
             ShareGatewayRelaySettings.saveLastEvent(
                 "Sent to gateway (\(trimmed.count) chars, \(self.pendingAttachments.count) attachment(s)).")
             self.composeView.apply(.sent)
@@ -219,17 +210,23 @@ final class ShareViewController: UIViewController {
             self.logger.error("share send failed reason=\(error.localizedDescription, privacy: .public)")
             ShareGatewayRelaySettings.saveLastEvent("Send failed: \(error.localizedDescription)")
             self.isSending = false
+            if error as? ShareSendAdmissionError == .rejected("session_missing"),
+               let selectedKey = self.composeView.selectedKey, selectedKey != self.homeSessionKey
+            {
+                self.composeView.apply(.missingDestination(error.localizedDescription))
+                return
+            }
             self.composeView.apply(.failed(String(
                 format: NSLocalizedString("Send failed: %@", comment: "Share extension failure status"),
                 error.localizedDescription)))
         }
     }
 
-    private func sendMessageToGateway(
-        _ message: String,
-        attachments: [ShareAttachment],
-        sessionKey: String) async throws
-    {
+    private func sendMessageToGateway(_ message: String, attachments: [ShareAttachment]) async throws {
+        let selectedKey = self.composeView.selectedKey
+        let sessionKey = selectedKey ?? self.newSessionKey
+        let event = selectedKey != nil && sessionKey != self.homeSessionKey
+            ? "agent.request.existing" : "agent.request"
         guard let config = ShareGatewayRelaySettings.loadConfigDiscardingUnscopedDeviceAuth() else {
             throw Self.gatewayError(10, message: NSLocalizedString(
                 "OpenClaw is not connected to a gateway yet.",
@@ -309,10 +306,10 @@ final class ShareViewController: UIViewController {
             key: UUID().uuidString)
         let data = try JSONEncoder().encode(params)
         let json = String(bytes: data, encoding: .utf8)!
-        let eventData = try JSONEncoder().encode(NodeEventParams(event: "agent.request", payloadjson: json))
+        let eventData = try JSONEncoder().encode(NodeEventParams(event: event, payloadjson: json))
         let nodeEventParams = String(bytes: eventData, encoding: .utf8)!
         let result = try await gateway.request(method: "node.event", paramsJSON: nodeEventParams, timeoutSeconds: 25)
-        try ShareSendAdmissionError.requireAccepted(result)
+        try ShareSendAdmissionError.requireAccepted(result, event: event)
         // Share suggestions point to the main chat, so only sends to that chat are donated to iOS.
         if let addressed {
             if sessionKey == addressed.contact.sessionKey { addressed.donate() }

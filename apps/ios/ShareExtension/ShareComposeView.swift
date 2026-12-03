@@ -28,8 +28,6 @@ final class ShareComposeView: UIView, UITextViewDelegate {
 
     var onSend: (() -> Void)?
     var onCancel: (() -> Void)?
-    /// nil selects a new session.
-    var onSelectDestination: ((String?) -> Void)?
 
     var draftText: String {
         self.textView.text ?? ""
@@ -62,7 +60,8 @@ final class ShareComposeView: UIView, UITextViewDelegate {
     private var acceptsEdits = false
     private var choices: [ShareDestinationChoice] = []
     private var chipButtons: [(ShareChipButton, String?)] = []
-    private var selectedKey: String?
+    /// nil is an explicit new chat; a removed key stays unselected until another chip is tapped.
+    private(set) var selectedKey: String?
     private var textTopToAttachment: NSLayoutConstraint?
     private var textTopToRow: NSLayoutConstraint?
     private var rowHeight: NSLayoutConstraint?
@@ -207,7 +206,11 @@ final class ShareComposeView: UIView, UITextViewDelegate {
             UIAccessibility.post(
                 notification: .announcement,
                 argument: NSLocalizedString("Sent", comment: "Share extension success announcement"))
-        case let .blocked(message), let .failed(message):
+        case let .missingDestination(message), let .blocked(message), let .failed(message):
+            if case .missingDestination = status {
+                self.choices.removeAll { $0.sessionKey == self.selectedKey }
+                self.rebuildChips()
+            }
             self.sendButton.phase = .idle
             self.showStatus(message)
         }
@@ -344,14 +347,14 @@ final class ShareComposeView: UIView, UITextViewDelegate {
         }
         button.accessibilityIdentifier = key.map { "share-compose.destination.\($0)" } ?? "share-compose.new-session"
         button.addAction(UIAction { [weak self] _ in
-            guard let self, self.selectedKey != key || (key == nil && self.selectedKey != nil) else { return }
+            guard let self, self.selectedKey != key else { return }
             self.selectedKey = key
+            if case .missingDestination = self.status { self.apply(.ready) }
             UIView.performWithoutAnimation {
                 self.styleChips()
                 self.layoutIfNeeded()
             }
             self.revealSelectedChip()
-            self.onSelectDestination?(key)
         }, for: .touchUpInside)
         return button
     }

@@ -14,6 +14,7 @@ import { formatForLog } from "./ws-log.js";
 export async function admitNodeAgentRequest(params: {
   ctx: Pick<NodeEventContext, "deps" | "logGateway">;
   nodeId: string;
+  event: string;
   input: Parameters<typeof agentCommandFromGatewayIngress>[0];
   isConnectionCurrent?: NodeEventHandlerOptions["isConnectionCurrent"];
   pending?: Promise<unknown>[];
@@ -37,6 +38,6 @@ export async function admitNodeAgentRequest(params: {
   params.pending?.push(work);
   // This receipt confirms dispatch, not completion of the agent run.
   return (await admission.promise)
-    ? { ok: true, event: "agent.request", handled: true, reason: "accepted" }
-    : pairingChangedResult("agent.request");
+    ? { ok: true, event: params.event, handled: true, reason: "accepted" }
+    : pairingChangedResult(params.event);
 }
