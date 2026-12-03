@@ -150,7 +150,6 @@ private struct SessionRowWorkingRing: View {
 
 struct RootSidebarApprovalLabel: ViewModifier {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .caption2) private var badgeInset: CGFloat = 7
     let isVisible: Bool
 
     func body(content: Content) -> some View {
@@ -161,17 +160,27 @@ struct RootSidebarApprovalLabel: ViewModifier {
                 : AnyLayout(HStackLayout(spacing: 6))
             layout {
                 title
-                self.badge.layoutPriority(1)
+                // AX2 is the largest full badge that fits in the Main chat title column.
+                RootSidebarApprovalBadge()
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                    .layoutPriority(1)
             }
         } else {
             title
         }
     }
+}
 
-    private var badge: some View {
+private struct RootSidebarApprovalBadge: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption2) private var badgeInset: CGFloat = 7
+
+    var body: some View {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(self.dynamicTypeSize))
         Text("Needs approval")
-            .font(OpenClawType.caption2Medium)
+            .font(OpenClawType.caption2Medium(compatibleWith: traits))
             .lineLimit(1)
+            .minimumScaleFactor(0.5)
             .padding(.horizontal, self.dynamicTypeSize.isAccessibilitySize ? self.badgeInset : 7)
             .padding(.vertical, 3)
             .foregroundStyle(OpenClawSidebarPalette.text)
