@@ -154,6 +154,22 @@ describe("local model recommendation", () => {
     );
   });
 
+  it.each([7.7, 7.96, 8 - 1 / GIB])(
+    "shows the detected total below the floor without rounding up (%s GiB)",
+    (ram) => {
+      const result = recommendLlamaCppModel(hardware(ram), "cpu");
+
+      expect(result.kind).toBe("unavailable");
+      expect(result.reason).toContain(`Host memory: ${ram} GiB total`);
+      expect(result.reason).toContain("at least 8 GiB total required");
+      expect(result.reason).toContain(
+        "The operating system reports usable memory, which can be less than the installed RAM.",
+      );
+      expect(result.reason).toContain("Freeing memory cannot");
+      expect(result.reason).not.toContain("Close other applications");
+    },
+  );
+
   it("does not suggest freeing host memory alone will fix a CUDA budget shortfall", () => {
     const host = hardware(64);
     host.accelerator = {

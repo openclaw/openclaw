@@ -304,9 +304,18 @@ export function recommendLlamaCppModel(
   const smallestRecipe = LLAMA_CPP_MODEL_RECIPES.filter(
     (recipe) => hardware.totalMemoryBytes >= recipe.minimumSystemMemoryBytes,
   ).toSorted((a, b) => a.memoryBytes - b.memoryBytes)[0];
+  const minimumSystemMemoryBytes = Math.min(
+    ...LLAMA_CPP_MODEL_RECIPES.map((recipe) => recipe.minimumSystemMemoryBytes),
+  );
+  const roundedTotalMemory = formatLlamaCppMemory(hardware.totalMemoryBytes);
+  // Do not round a rejected total up to the very floor the refusal explains.
+  const totalMemory =
+    !smallestRecipe && roundedTotalMemory === formatLlamaCppMemory(minimumSystemMemoryBytes)
+      ? `${hardware.totalMemoryBytes / GIB} GiB`
+      : roundedTotalMemory;
   const explanation = [
     `No recommended model fits the current ${formatLlamaCppMemory(memoryBudgetBytes)} memory budget.`,
-    `Host memory: ${formatLlamaCppMemory(hardware.totalMemoryBytes)} total, ${formatLlamaCppMemory(hardware.availableMemoryBytes)} available now.`,
+    `Host memory: ${totalMemory} total, ${formatLlamaCppMemory(hardware.availableMemoryBytes)} available now.`,
   ];
   if (smallestRecipe) {
     explanation.push(
@@ -323,11 +332,8 @@ export function recommendLlamaCppModel(
       );
     }
   } else {
-    const minimumSystemMemoryBytes = Math.min(
-      ...LLAMA_CPP_MODEL_RECIPES.map((recipe) => recipe.minimumSystemMemoryBytes),
-    );
     explanation.push(
-      `This host is below every recommended recipe's minimum system memory (at least ${formatLlamaCppMemory(minimumSystemMemoryBytes)} total required). Freeing memory cannot make a recommended model fit.`,
+      `This host is below every recommended recipe's minimum system memory (at least ${formatLlamaCppMemory(minimumSystemMemoryBytes)} total required). The operating system reports usable memory, which can be less than the installed RAM. Freeing memory cannot make a recommended model fit.`,
     );
   }
   explanation.push(
