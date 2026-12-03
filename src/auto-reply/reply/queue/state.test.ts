@@ -284,7 +284,7 @@ describe("refreshQueuedFollowupSession", () => {
     { requested: "high", stored: "low", expected: ["high", "high", "high"] },
     { requested: "off", stored: "high", expected: ["off", "off", "off"] },
     { requested: "ultra", stored: "off", expected: ["ultra", "ultra", "ultra"] },
-    { requested: "default", stored: "off", expected: ["high", "off", "low"] },
+    { requested: "default", stored: "off", expected: ["high", undefined, "low"] },
     { requested: undefined, stored: "low", expected: ["low", "low", "low"] },
   ] as const)(
     "retains requested thinking $requested across repeated queued model switches",
@@ -309,6 +309,7 @@ describe("refreshQueuedFollowupSession", () => {
             authProfileIdSource: undefined,
           });
           expect(run.thinkLevel).toBe(expected[index]);
+          expect(run.thinkingExplicit).toBe(expected[index] !== undefined);
           expect(run.thinkLevelOverride).toBe(requested);
           expect(run.thinkingCatalog?.[0]?.id).toBe(model);
         }

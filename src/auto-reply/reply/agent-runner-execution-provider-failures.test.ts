@@ -24,6 +24,7 @@ import {
   GENERIC_RUN_FAILURE_TEXT,
   getExecuteAgentTurnForTest,
   initialFallbackAttemptOptions,
+  runFallbackCandidate,
   createMockReplyOperation,
   createMinimalRunAgentTurnParams,
   createFollowupRun,
@@ -193,6 +194,60 @@ describe("executeAgentTurn: provider failures", () => {
         profiles.get(fallback),
       ]);
       expect(followupRun.run.preparedModelProfile).toBe(initial);
+    },
+  );
+
+  it.each([
+    { explicit: undefined, expected: ["off", "off"] },
+    { explicit: "high", expected: ["off", "high"] },
+  ] as const)(
+    "preserves queued thinking through a non-reasoning candidate ($explicit)",
+    async ({ explicit, expected }) => {
+      const provider = "openai";
+      const primary = "non-reasoner";
+      const fallback = "reasoner";
+      const followupRun = createFollowupRun({
+        provider,
+        model: primary,
+        thinkLevel: explicit,
+        thinkingExplicit: explicit !== undefined,
+        thinkLevelOverride: explicit ?? "default",
+        thinkingCatalog: [primary, fallback].map((id) => ({
+          provider,
+          id,
+          input: ["text"] as const,
+          reasoning: id === fallback,
+        })),
+      });
+      const seen: RunEmbeddedAgentInternalParams[] = [];
+      state.runEmbeddedAgentMock.mockImplementation(
+        async (params: RunEmbeddedAgentInternalParams) => {
+          seen.push(params);
+          if (params.model === primary) {
+            throw new FailoverError("fixture overload", { reason: "overloaded" });
+          }
+          return { payloads: [{ text: "fallback answer" }], meta: {} };
+        },
+      );
+      state.runWithModelFallbackMock.mockImplementationOnce(
+        async (params: FallbackRunnerParams) => {
+          const options = initialFallbackAttemptOptions(params);
+          await expect(params.run(provider, primary, options)).rejects.toThrow("fixture overload");
+          return runFallbackCandidate(params, provider, fallback, options);
+        },
+      );
+
+      await executeTestTurn({ followupRun });
+
+      expect(seen.map(({ model }) => model)).toEqual([primary, fallback]);
+      expect(seen.map(({ thinkLevel }) => thinkLevel)).toEqual(expected);
+      expect(
+        seen.map(
+          ({ preparedModelProfile }) =>
+            expectDefined(preparedModelProfile).modelProfile.resolved.common?.behavior?.chat
+              ?.defaults?.reasoning?.level,
+        ),
+      ).toEqual([undefined, undefined]);
     },
   );
 
@@ -453,7 +508,10 @@ describe("executeAgentTurn: provider failures", () => {
         }),
       }),
     );
-    expect(payload.text).toContain("dans 2 heures (26 nov. 2026, 11:00 UTC+9)");
+    // ICU versions use different connectors between the localized date and time.
+    expect(payload.text).toContain("dans 2 heures (");
+    expect(payload.text).toContain("26 nov. 2026");
+    expect(payload.text).toContain("11:00 UTC+9)");
     expect(payload.text).toContain("fixture/first");
     const agentEvents = await import("../../infra/agent-events.js");
     expect(vi.mocked(agentEvents.emitAgentEvent)).toHaveBeenCalledWith(
