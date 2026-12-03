@@ -118,6 +118,30 @@ it("shows how long the current step has run on its row", async () => {
   expect(titles.at(-1)).toBe("Waiting for the long build.");
 });
 
+it("turns the work-summary row into the first commentary row instead of leaving it behind", async () => {
+  await dispatchCardsScenario({
+    progress: DEFAULT_PROGRESS,
+    events: [
+      toolStart({ command: "pnpm build" }, { itemId: "tool-1" }),
+      settle,
+      { kind: "checkpoint", run: () => vi.advanceTimersByTimeAsync(2_000) },
+      preamble("The build passed; running the tests next.", "p-1"),
+      settle,
+      toolEnd(1),
+      preamble("Tests passed.", "p-2"),
+      settle,
+    ],
+  });
+
+  const messages = expectStreamMessages(1);
+  const rows = lastRowStates(messages);
+  expect([...rows.values()].map((row) => [row.title, row.status])).toEqual([
+    ["The build passed; running the tests next.", "complete"],
+    ["Tests passed.", "complete"],
+  ]);
+  expect(rows.has("openclaw_summary")).toBe(true);
+});
+
 it("keeps today's tool rows when toolProgress is explicitly true", async () => {
   await dispatchCardsScenario({
     progress: { toolProgress: true },

@@ -28,6 +28,8 @@ const SLACK_PROGRESS_PLAN_FALLBACK_TITLE = "Thinking";
 const SLACK_PROGRESS_LINE_DELTA_RE = /(?:^|\s)\+(\d+)\s+[−-](\d+)(?=\s|$)/u;
 // Work IDs cannot contain hyphens; this namespace marks transient attention.
 const SLACK_ATTENTION_TASK_PREFIX = "openclaw-attention-";
+/** The quiet card's one work-summary row. */
+export const SLACK_SUMMARY_TASK_ID = "openclaw_summary";
 
 type SlackPlanTaskStatus = TaskUpdateChunk["status"];
 type SlackPlanTask = Pick<TaskUpdateChunk, "id" | "title" | "status" | "details" | "output">;
@@ -278,6 +280,11 @@ export function buildSlackProgressStreamChunks(params: {
   summaryRow?: boolean;
   /** Running quiet card: the summary row shows this instead of the headline. */
   summaryActivity?: SlackSummaryActivity;
+  /**
+   * The message already shows the quiet card's summary row. Slack cannot
+   * remove a row, so the first commentary row takes it over by its id.
+   */
+  summaryRowShown?: boolean;
   /** Terminal status applied to rows still in progress when the turn finishes. */
   finalInProgressStatus?: SlackProgressFinalStatus;
   diffStat?: SlackProgressDiffStat;
@@ -384,6 +391,10 @@ export function buildSlackProgressStreamChunks(params: {
       SLACK_PROGRESS_REASONING_TITLE_MAX,
     );
   }
+  const firstCommentary = tasks.find((task) => task.id === commentaryTaskIds[0]);
+  if (firstCommentary && params.summaryRow && params.summaryRowShown) {
+    firstCommentary.id = SLACK_SUMMARY_TASK_ID;
+  }
   const diffOutput =
     params.diffStat && (params.diffStat.added > 0 || params.diffStat.removed > 0)
       ? `+${params.diffStat.added} −${params.diffStat.removed}`
@@ -396,7 +407,7 @@ export function buildSlackProgressStreamChunks(params: {
     // summary row for the whole turn, above its reasoning rows; detailed cards
     // add it only as a receipt.
     tasks.unshift({
-      id: "openclaw_summary",
+      id: SLACK_SUMMARY_TASK_ID,
       title: params.summaryRow
         ? params.summaryActivity && !params.finalInProgressStatus
           ? formatSlackSummaryActivity(params.summaryActivity, maxLineChars)

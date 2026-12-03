@@ -1474,7 +1474,14 @@ describe("channel progress presentation through an isolated Gateway", () => {
       expect(progressText).toContain(HEADLINE);
       const slackCard = channel === "slack" && !native && !compact;
       const expectedToolRow = slackCard ? slackCardToolRow : toolRow;
-      if (!tools) {
+      if (!tools && channel === "slack" && native) {
+        // The quiet native card's one work-summary row names the current
+        // activity; tool calls get no rows of their own.
+        const ownRows = progressWrites
+          .flatMap(({ body }) => readChunks(body.chunks))
+          .filter((chunk) => chunk.type === "task_update" && chunk.id !== "openclaw_summary");
+        expect(JSON.stringify(ownRows)).not.toMatch(expectedToolRow);
+      } else if (!tools) {
         expect(progressText).not.toMatch(expectedToolRow);
       } else if (channel !== "slack" || !native) {
         expect(progressText).toMatch(expectedToolRow);
