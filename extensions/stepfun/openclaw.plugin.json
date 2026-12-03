@@ -53,6 +53,44 @@
         "family": "stepfun",
         "models": [
           {
+            "id": "step-5",
+            "name": "Step 5",
+            "reasoning": true,
+            "input": ["text", "image"],
+            "thinkingLevelMap": {
+              "off": "low",
+              "minimal": "low"
+            },
+            "contextWindow": 1048576,
+            "maxTokens": 65536,
+            "cost": {
+              "input": 1.05,
+              "output": 3,
+              "cacheRead": 0.11,
+              "cacheWrite": 0
+            },
+            "compat": {
+              "supportsStore": false,
+              "supportsDeveloperRole": false,
+              "supportsUsageInStreaming": false,
+              "supportsReasoningEffort": true,
+              "supportsStrictMode": false,
+              "supportedReasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
+              "maxTokensField": "max_tokens",
+              "reasoningEffortMap": {
+                "off": "low",
+                "none": "low",
+                "minimal": "low",
+                "low": "low",
+                "medium": "medium",
+                "high": "high",
+                "xhigh": "xhigh",
+                "adaptive": "high",
+                "max": "max"
+              }
+            }
+          },
+          {
             "id": "step-5-preview",
             "name": "Step 5 Preview",
             "reasoning": true,
@@ -153,6 +191,44 @@
         "api": "openai-completions",
         "family": "stepfun",
         "models": [
+          {
+            "id": "step-5",
+            "name": "Step 5",
+            "reasoning": true,
+            "input": ["text", "image"],
+            "thinkingLevelMap": {
+              "off": "low",
+              "minimal": "low"
+            },
+            "contextWindow": 1048576,
+            "maxTokens": 65536,
+            "cost": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "compat": {
+              "supportsStore": false,
+              "supportsDeveloperRole": false,
+              "supportsUsageInStreaming": false,
+              "supportsReasoningEffort": true,
+              "supportsStrictMode": false,
+              "supportedReasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
+              "maxTokensField": "max_tokens",
+              "reasoningEffortMap": {
+                "off": "low",
+                "none": "low",
+                "minimal": "low",
+                "low": "low",
+                "medium": "medium",
+                "high": "high",
+                "xhigh": "xhigh",
+                "adaptive": "high",
+                "max": "max"
+              }
+            }
+          },
           {
             "id": "step-5-preview",
             "name": "Step 5 Preview",

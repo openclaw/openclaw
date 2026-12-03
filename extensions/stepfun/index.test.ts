@@ -28,7 +28,7 @@ async function applyConfig(providerId: string, methodId: string, config: OpenCla
   return result;
 }
 
-const catalogModels = ["step-5-preview", "step-3.7-flash", "step-3.5-flash"];
+const catalogModels = ["step-5", "step-5-preview", "step-3.7-flash", "step-3.5-flash"];
 describe.each([
   ["stepfun", "standard-api-key-intl", undefined, catalogModels],
   ["stepfun-plan", "plan-api-key-cn", "merge", [...catalogModels, "step-3.5-flash-2603"]],
@@ -40,7 +40,7 @@ describe.each([
 
     expect(config.models?.providers?.[providerId]?.models).toEqual([]);
     expect(config.agents?.defaults?.models?.[`${providerId}/step-3.7-flash`]).toEqual({});
-    const alias = config.agents?.defaults?.models?.[`${providerId}/step-5-preview`]?.alias;
+    const alias = config.agents?.defaults?.models?.[`${providerId}/step-5`]?.alias;
     expect(alias).toEqual(expect.any(String));
     expect(await apply(config)).toEqual(config);
   });
@@ -51,7 +51,7 @@ describe.each([
   });
 });
 
-it("ships Step 5 Preview as the default and keeps Step 3.7 Flash facts", async () => {
+it("ships Step 5 as the default and keeps Step 3.7 Flash facts", async () => {
   const { providers } = await registerStepFun();
   async function catalog(providerId: string) {
     const registration = plugins.requireRegisteredProvider(providers, providerId);
@@ -62,7 +62,7 @@ it("ships Step 5 Preview as the default and keeps Step 3.7 Flash facts", async (
       resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
     });
     assert(result && "provider" in result, `Missing ${providerId} catalog`);
-    expect(registration.auth[0]?.starterModel).toBe(`${providerId}/step-5-preview`);
+    expect(registration.auth[0]?.starterModel).toBe(`${providerId}/step-5`);
     return result.provider;
   }
   const standard = await catalog("stepfun");
@@ -70,6 +70,26 @@ it("ships Step 5 Preview as the default and keeps Step 3.7 Flash facts", async (
   const standard35 = standard.models?.find((model) => model.id === "step-3.5-flash");
   expect(standard35?.compat?.supportsReasoningEffort).not.toBe(true);
   expect(standard35?.cost).toEqual({ input: 0.1, output: 0.3, cacheRead: 0.02, cacheWrite: 0 });
+  for (const [provider, cost] of [
+    [standard, { input: 1.05, output: 3, cacheRead: 0.11, cacheWrite: 0 }],
+    [plan, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }],
+  ] as const) {
+    const model = provider.models?.find((entry) => entry.id === "step-5");
+    assert(model, "Missing Step 5");
+    expect(model).toMatchObject({
+      cost,
+      reasoning: true,
+      input: ["text", "image"],
+      thinkingLevelMap: { off: "low", minimal: "low" },
+      contextWindow: 1048576,
+      maxTokens: 65536,
+      compat: {
+        supportsReasoningEffort: true,
+        supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+        maxTokensField: "max_tokens",
+      },
+    });
+  }
   for (const [provider, cost] of [
     [standard, { input: 1, output: 2.7, cacheRead: 0.1, cacheWrite: 0 }],
     [plan, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }],
@@ -158,7 +178,7 @@ it.each([
   const defaults = result.agents?.defaults;
   expect(defaults?.model).toEqual(model);
   expect(defaults?.models?.[primary]).toEqual(models[primary]);
-  expect(defaults?.models?.[`${providerId}/step-5-preview`]).toMatchObject({
+  expect(defaults?.models?.[`${providerId}/step-5`]).toMatchObject({
     alias: expect.any(String),
   });
   expect(result.models?.providers?.[providerId]).toBeDefined();
@@ -181,7 +201,7 @@ it.each([
       });
       const models = result.agents?.defaults?.models ?? {};
       expect(models[priorRef]?.alias).toBe(priorAlias);
-      expect(models[`${providerId}/step-5-preview`]?.alias).toBeUndefined();
+      expect(models[`${providerId}/step-5`]?.alias).toBeUndefined();
       expect(result.agents?.defaults?.model).toBe(priorRef);
     }
   },
