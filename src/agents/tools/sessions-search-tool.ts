@@ -240,20 +240,21 @@ export function createSessionsSearchTool(opts?: {
           effectiveRequesterKey,
           mainSessionKey,
           restrictToSpawned,
-          sessionVisibility: visibility,
+          resolveSessionVisibility,
           a2aPolicy,
         } = resolveSessionToolContext(opts);
+        const requesterAgentId = resolveSessionAgentId({
+          sessionKey: effectiveRequesterKey,
+          config: cfg,
+          agentId: opts?.agentId,
+        });
+        const visibility = resolveSessionVisibility(requesterAgentId);
         // Host-bound and self scopes already identify the complete search universe.
         // Reuse targeted authorization instead of enumerating unrelated sessions.
         const requestedSessionKey =
           readToolStringParam(params, "sessionKey") ||
           opts?.sessionReadScopeKey ||
           (visibility === "self" ? "current" : undefined);
-        const requesterAgentId = resolveSessionAgentId({
-          sessionKey: effectiveRequesterKey,
-          config: cfg,
-          agentId: opts?.agentId,
-        });
 
         let sessionTarget:
           | {

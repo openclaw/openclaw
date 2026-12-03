@@ -123,9 +123,14 @@ export function resolveSessionToolContext(opts?: {
     a2aPolicy: createAgentToAgentPolicy(cfg, { sandboxed: opts?.sandboxed }),
     // Only read-tool constructors accept this host-bound scope. The temporary
     // auxiliary run keeps its execution identity but can read just the observed session.
-    sessionVisibility: opts?.sessionReadScopeKey
-      ? ("self" as const)
-      : resolveEffectiveSessionToolsVisibility({ cfg, sandboxed: opts?.sandboxed === true }),
+    resolveSessionVisibility: (requesterAgentId: string) =>
+      opts?.sessionReadScopeKey
+        ? ("self" as const)
+        : resolveEffectiveSessionToolsVisibility({
+            cfg,
+            sandboxed: opts?.sandboxed === true,
+            requesterAgentId,
+          }),
     ...resolveSandboxedSessionToolContext({
       cfg,
       agentSessionKey: opts?.sessionReadScopeKey ?? opts?.agentSessionKey,

@@ -131,7 +131,11 @@ export function resolveSandboxWorkspaceAuthority(params: {
     } else if (
       !confinementError &&
       ["agent", "all"].includes(
-        resolveEffectiveSessionToolsVisibility({ cfg: params.config, sandboxed: true }),
+        resolveEffectiveSessionToolsVisibility({
+          cfg: params.config,
+          sandboxed: true,
+          requesterAgentId: runtime.agentId,
+        }),
       )
     ) {
       confinementError = "target sandbox allows access to host-wide sessions.";
