@@ -59,10 +59,23 @@ Schema changes are additive by default. The `schema-reader-floor` CI check
 - A change to either agent reader-floor constant, in either direction.
 - A new compatibility allowance for an existing table, column, or index.
 - An edit to a guarded classifier, publisher, or check file, except verified ordinary comments in the agent schema helper.
+- A fresh PostgreSQL agent floor (`agentEngineSchema.minReader`) other than the policy's.
+- Agent PostgreSQL step SQL that names `min_reader` or writes `openclaw_schema_meta`, or a
+  released step whose SQL changes.
+- A `getOpenClawAgentMigrationSchema` result that changes for a released version, or a current
+  version that differs from `openclaw-agent-schema.sql`.
+- An agent port descriptor that does not publish floors through `readAgentPortMinReader` and
+  `writeAgentSqliteMinReader` (`src/infra/database-engine/agent-port-floor.ts`).
+
+An additive agent bump edits only content-checked files: the SQL, the version constant, a step
+in `src/state/openclaw-agent-postgres-migrations.ts`, a new branch in
+`src/state/openclaw-agent-schema-history.ts` and the port descriptor's version pin. It passes
+when those checks and the simulation pass.
 
 The check also opens temporary SQLite stores through head's real agent admission path.
 It covers fresh stores, the base version with and without a recorded floor, schema 42,
-schema 43 with floor 43, and head's predecessor with its own version as the floor.
+schema 43 with floor 43, and head's predecessor with its own version as the floor. Released
+versions are seeded from the base migration-schema history.
 Each result must match the base constants' floor policy and pass the base classifier
 at its published floor. This catches floor changes that an adjacent-catalog comparison misses.
 The simulation uses no network or PostgreSQL server and reports its runtime.

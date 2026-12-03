@@ -1350,6 +1350,8 @@ const schemaReaderFloorPaths = [
   "src/infra/database-engine/port.worker.ts",
   "src/infra/database-engine/port-descriptor.ts",
   "src/infra/database-engine/agent-port-descriptor.ts",
+  "src/infra/database-engine/agent-port-floor.ts",
+  "src/state/openclaw-agent-postgres-migrations.ts",
   "src/infra/state-migrations.agent-database-plan.ts",
   "src/state/state-upgrade-databases.ts",
   "src/state/openclaw-agent-schema-history.ts",
