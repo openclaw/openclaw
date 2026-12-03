@@ -110,6 +110,13 @@ it("removes only the audit-proven generic fallback quartet", () => {
   expect(result.warnings).toEqual([]);
 });
 
+it("keeps overrides when preflight changes the route of a proven model", () => {
+  const plannedConfig = corruptedConfig();
+  const provider = expectDefined(plannedConfig.models?.providers?.openai, "provider fixture");
+  provider.baseUrl = "https://proxy.example.test/v1";
+  expect(repair(corruptedConfig(), { plannedConfig }).config).toEqual(corruptedConfig());
+});
+
 it.each(["failed write", "unrelated paths", "custom route", "included models"])(
   "leaves an exact fingerprint unchanged with %s",
   (scenario) => {

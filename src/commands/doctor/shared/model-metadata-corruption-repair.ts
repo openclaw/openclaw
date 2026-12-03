@@ -66,9 +66,14 @@ function hasAuditProvenance(params: {
 }
 
 /** Repairs audit-proven model metadata written by the historical runtime-materialization bug. */
-export function repairSnapshotModelMetadata(config: OpenClawConfig, snapshot: ConfigFileSnapshot) {
+export function repairSnapshotModelMetadata(
+  config: OpenClawConfig,
+  snapshot: ConfigFileSnapshot,
+  plannedConfig?: OpenClawConfig,
+) {
   return repairGeneratedModelMetadataCorruption({
     config,
+    plannedConfig,
     authoredRoot: snapshot.parsed,
     configPath: snapshot.path,
     currentHash: hashConfigRaw(snapshot.raw),
@@ -79,6 +84,7 @@ export function repairSnapshotModelMetadata(config: OpenClawConfig, snapshot: Co
 
 export function repairGeneratedModelMetadataCorruption(params: {
   config: OpenClawConfig;
+  plannedConfig?: OpenClawConfig;
   authoredRoot: unknown;
   configPath: string;
   currentHash: string | null;
@@ -88,6 +94,7 @@ export function repairGeneratedModelMetadataCorruption(params: {
   let auditRecords: readonly ConfigAuditRecord[] | undefined;
   const changes: string[] = [];
   const warnings: string[] = [];
+  const authoredProviders = getRecord(getRecord(getRecord(params.authoredRoot)?.models)?.providers);
   for (const { providerId, provider, modelIndex, model } of providerModelEntries(
     params.config.models?.providers,
   )) {
@@ -95,14 +102,26 @@ export function repairGeneratedModelMetadataCorruption(params: {
     if (!modelId || !hasGeneratedFallbackFingerprint(model)) {
       continue;
     }
-    const authoredProvider = getRecord(
-      getRecord(getRecord(params.authoredRoot)?.models)?.providers,
-    )?.[providerId];
-    const authoredModels = getRecord(authoredProvider)?.models;
+    const authoredProvider = getRecord(authoredProviders?.[providerId]);
+    const authoredModels = authoredProvider?.models;
     const authoredCandidate = Array.isArray(authoredModels)
       ? getRecord(authoredModels[modelIndex])
       : undefined;
     const authoredModel = authoredCandidate?.id === modelId ? authoredCandidate : undefined;
+    if (params.plannedConfig && authoredModel) {
+      const targetProvider = params.plannedConfig.models?.providers?.[providerId];
+      const target = getRecord(targetProvider?.models?.[modelIndex]);
+      if (
+        !target ||
+        target.id !== modelId ||
+        !hasGeneratedFallbackFingerprint(target) ||
+        (target.api ?? targetProvider?.api) !== (authoredModel.api ?? authoredProvider?.api) ||
+        (target.baseUrl ?? targetProvider?.baseUrl) !==
+          (authoredModel.baseUrl ?? authoredProvider?.baseUrl)
+      ) {
+        continue;
+      }
+    }
     const catalog = resolveConfiguredModelCatalogOwnership({ providerId, provider, model });
     if (
       !catalog ||
