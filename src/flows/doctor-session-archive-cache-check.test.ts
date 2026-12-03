@@ -13,11 +13,17 @@ vi.mock("../infra/tmp-openclaw-dir.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/tmp-openclaw-dir.js")>()),
   resolveExistingPreferredOpenClawTmpDir: vi.fn(),
 }));
-const ctx = { mode: "fix" as const, cfg: {}, runtime: { log() {}, error() {}, exit() {} } };
+const ctx = {
+  mode: "fix" as const,
+  cfg: {},
+  env: { OPENCLAW_STATE_DIR: "" },
+  runtime: { log() {}, error() {}, exit() {} },
+};
 const name = "0123456789abcdef0123456789abcdef-10-1700000000000.jsonl";
 let root: string;
 let cache: string;
 beforeEach(async () => {
+  vi.stubEnv("OPENCLAW_STATE_DIR", "");
   root = await fs.mkdtemp(path.join(tmpdir(), "archive-cache-"));
   cache = path.join(root, "session-archive-read-cache");
   vi.mocked(resolveExistingPreferredOpenClawTmpDir).mockReturnValue(root);
@@ -26,6 +32,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   await fs.rm(root, { recursive: true, force: true });
 });
 it("reports without deleting, repairs, and stays clean on a second run", async () => {
@@ -41,6 +48,15 @@ it("reports without deleting, repairs, and stays clean on a second run", async (
   await check.repair!(ctx, []);
   await expect(fs.stat(cache)).rejects.toMatchObject({ code: "ENOENT" });
   expect(await check.detect(ctx)).toEqual([]);
+});
+it("leaves the shared cache alone for an explicitly scoped state directory", async () => {
+  const scopedCtx = {
+    ...ctx,
+    env: { ...ctx.env, OPENCLAW_STATE_DIR: path.join(root, "isolated-state") },
+  };
+  expect(await check.detect(scopedCtx)).toEqual([]);
+  expect(await check.repair!(scopedCtx, [])).toEqual({ changes: [] });
+  expect(await fs.readFile(path.join(cache, name), "utf8")).toBe("plaintext");
 });
 it("leaves unrelated files, directories, and file symlinks alone", async () => {
   await fs.writeFile(path.join(cache, "notes.txt"), "keep");

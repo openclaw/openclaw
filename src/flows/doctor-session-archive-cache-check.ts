@@ -9,7 +9,12 @@ const CHECK_ID = "core/doctor/session-archive-read-cache";
 const CACHE_FILE =
   /^[a-f0-9]{32}-\d+-\d+\.jsonl(?:\.\d+\.[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.tmp)?$/;
 
-function inspectCache() {
+function inspectCache(env?: NodeJS.ProcessEnv) {
+  // The preferred temp root is shared by same-user state dirs. A Doctor run
+  // with an explicit state scope cannot safely attribute its cache entries.
+  if (env?.OPENCLAW_STATE_DIR?.trim() || process.env.OPENCLAW_STATE_DIR?.trim()) {
+    return undefined;
+  }
   const tmp = resolveExistingPreferredOpenClawTmpDir();
   if (!tmp) {
     return undefined;
@@ -48,9 +53,9 @@ export const sessionArchiveCacheCheck: HealthCheck = {
   kind: "core",
   source: "doctor",
   description: "Plaintext read-cache files from older versions have been removed.",
-  async detect() {
+  async detect(ctx) {
     try {
-      const cache = inspectCache();
+      const cache = inspectCache(ctx.env);
       return cache?.stat
         ? [
             {
@@ -74,7 +79,7 @@ export const sessionArchiveCacheCheck: HealthCheck = {
       return { changes };
     }
     try {
-      const cache = inspectCache();
+      const cache = inspectCache(ctx.env);
       if (!cache?.stat) {
         return { changes };
       }
