@@ -1,20 +1,12 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { normalizeControlUiBuildInfo } from "../build-info-normalizers.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import {
-  installMockGateway,
-  startBuiltControlUiE2eServer,
-} from "../test-helpers/control-ui-e2e.ts";
+import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
-const shellRoot = process.env.OPENCLAW_MEMBER_DEVICES_UI_ROOT;
-const suite = createControlUiE2eSuite({
-  name: "People member devices",
-  ...(shellRoot ? { startServer: () => startBuiltControlUiE2eServer(shellRoot) } : {}),
-});
+const suite = createControlUiE2eSuite({ name: "People member devices" });
 const peers = [1, 2, 3, 4].map((index) => `iroh:${String(index).repeat(64)}`);
 const fingerprints = [1, 2, 3, 4].map((index) => `fp:${String(index).repeat(64)}`);
 
@@ -23,14 +15,7 @@ suite.define(() => {
     await suite.withPage(
       { viewport: { width: 1280, height: 1000 }, reducedMotion: "reduce", serviceWorkers: "block" },
       async ({ page }) => {
-        const shell = shellRoot
-          ? normalizeControlUiBuildInfo(
-              JSON.parse(readFileSync(path.join(shellRoot, "..", "build-info.json"), "utf8")),
-            )
-          : undefined;
         const gateway = await installMockGateway(page, {
-          serverBuildId: shell?.buildId,
-          serverVersion: shell?.version ?? undefined,
           openclawIdEnabled: true,
           operatorScopes: ["operator.admin", "operator.read", "operator.write"],
           methodResponses: {

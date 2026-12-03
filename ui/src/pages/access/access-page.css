@@ -255,7 +255,7 @@
   border-radius: 8px;
   font: inherit;
   font-size: calc(12.5px * var(--control-ui-text-scale));
-  cursor: pointer;
+  cursor: var(--cursor-action);
   background: transparent;
   color: var(--muted);
   transition:
@@ -624,7 +624,7 @@
 
 .ocid-access__details summary {
   width: fit-content;
-  cursor: pointer;
+  cursor: var(--cursor-action);
 }
 
 .ocid-access__details code {
@@ -655,7 +655,6 @@
 
 .ocid-access__notice {
   padding: var(--space-3) var(--space-3) var(--space-3) 54px;
-  color: var(--success);
   overflow-wrap: anywhere;
 }
 
