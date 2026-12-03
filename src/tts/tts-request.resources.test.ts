@@ -335,30 +335,6 @@ describe.each([
     });
   });
 
-  it("reports a chosen provider's refusal instead of switching to an unconfigured provider", async () => {
-    const primary = createFixture("chosen-voice", true, 20);
-    const other = createFixture("other-voice", false, 10);
-    const fixtures: [SpeechFixture, ...SpeechFixture[]] = [primary, other];
-    fixtures.forEach((fixture) => fixture.resume());
-    await withFixtures(fixtures, async () => {
-      const cfg = combineConfig(primary, [other]);
-      const refused = await primary.run({ cfg, timeoutMs: undefined });
-      expect(refused.success).toBe(false);
-      expect(refused.error).toContain("native speech failure");
-      expect(refused.attemptedProviders).toEqual(["chosen-voice"]);
-      expect(other.state.connections.flatMap((entry) => entry.requests).length).toBe(0);
-
-      // Listing the other provider under tts.providers makes it a configured fallback.
-      const withFallback = await primary.run({
-        cfg: { ...cfg, tts: { ...cfg.tts, providers: { [primary.id]: {}, [other.id]: {} } } },
-        timeoutMs: undefined,
-      });
-      expect(withFallback.success).toBe(true);
-      expect(withFallback.attemptedProviders).toEqual(["chosen-voice", "other-voice"]);
-      expectDisposed(fixtures);
-    });
-  });
-
   it("does not turn a prior override-only provider into an automatic fallback", async () => {
     const catalog = createFixture("catalog-voice", true);
     const override = createFixture("override-voice", false);

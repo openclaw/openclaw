@@ -197,7 +197,8 @@ export async function acquireTtsRequest(
         : resolveTtsProviderCandidates(provider, cfg, providerRegistry);
       // A provider the user chose is not swapped silently for one the user never configured:
       // its refusal reaches the caller. The documented fallbacks stay: other providers with a
-      // `tts.providers` entry, and `agents.defaults.voiceModel` fallbacks.
+      // `tts.providers` or active persona `providers` entry, and `agents.defaults.voiceModel`
+      // fallbacks.
       const userChosen = Boolean(
         overrideProvider ||
         preferredProvider ||
@@ -205,9 +206,10 @@ export async function acquireTtsRequest(
         config.providerSource === "config",
       );
       const configuredProviders = new Set(
-        Object.keys(config.rawConfig?.providers ?? {}).map(
-          (id) => providerRegistry.canonicalizeSpeechProviderId(id, cfg) ?? id,
-        ),
+        [
+          ...Object.keys(config.rawConfig?.providers ?? {}),
+          ...Object.keys(persona?.providers ?? {}),
+        ].map((id) => providerRegistry.canonicalizeSpeechProviderId(id, cfg) ?? id),
       );
       return {
         cfg,
