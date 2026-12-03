@@ -160,6 +160,30 @@ describe("gateway tool defaults", () => {
     expect(resolveGatewayOptions({ gatewayUrl: "wss://gateway.example" }).token).toBeUndefined();
   });
 
+  it.each([undefined, "explicit-token"])(
+    "routes the configured remote through its connection policy with token %s",
+    async (gatewayToken) => {
+      vi.stubEnv("OPENCLAW_GATEWAY_URL", "wss://env.example");
+      mocks.config = {
+        gateway: {
+          mode: "remote",
+          remote: {
+            url: "wss://gateway.example",
+            token: "remote-token",
+            tlsFingerprint: "AB".repeat(32),
+          },
+        },
+      };
+      await callGatewayTool("health", { gatewayUrl: "wss://gateway.example", gatewayToken }, {});
+      // The configured connection resolves its own URL and TLS pin, and auth when not explicit.
+      expect(capturedGatewayCall()).toMatchObject({
+        url: undefined,
+        token: gatewayToken,
+        ignoreEnvUrlOverride: true,
+      });
+    },
+  );
+
   it("replays approvals with the persisted device", async () => {
     mocks.deviceIdentityError = new Error("must not create identity during replay");
     await invokeSystemRun(
