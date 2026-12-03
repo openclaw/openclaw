@@ -429,8 +429,8 @@ jobs:
           sparse-checkout: |
             package.json
             apps/android/version.json
-            CHANGELOG.md
-            CHANGELOG/
+            /CHANGELOG.md
+            /CHANGELOG/
           sparse-checkout-cone-mode: false
           persist-credentials: false
 

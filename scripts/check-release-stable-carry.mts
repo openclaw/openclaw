@@ -1,13 +1,9 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { isRecord } from "./lib/record-shared.mjs";
-import { validateStableCarry } from "./lib/release-stable-carry.mts";
+import { frozenStableBaseline, validateStableCarry } from "./lib/release-stable-carry.mts";
 import { classifyReleaseTrain, parseReleaseVersion } from "./lib/release-version.mjs";
-import {
-  loadReleaseNotesForTag,
-  parseContributionRecordProvenance,
-  parseShippedBaselineExclusions,
-} from "./render-github-release-notes.mts";
+import { loadReleaseNotesForTag } from "./render-github-release-notes.mts";
 
 // The caller has authenticated the publication manifest for this target. Recovery after
 // promotion has no selector to move; never substitute the candidate as its own predecessor.
@@ -48,11 +44,7 @@ export function checkPublishedStableCarry(
   }
   const notes = loadReleaseNotesForTag({ rootDir: process.cwd(), tag, ref: targetSha });
   const record = notes.record ?? notes.section;
-  const frozen = [
-    parseContributionRecordProvenance(record)?.base,
-    ...parseShippedBaselineExclusions(record).map(({ ref }) => ref),
-  ];
-  if (!frozen.includes(previous)) {
+  if (frozenStableBaseline(tag, record) !== previous) {
     throw new Error(
       `The contribution record does not name ${previous}, the stable observed at publication. Refresh the record before promotion.`,
     );

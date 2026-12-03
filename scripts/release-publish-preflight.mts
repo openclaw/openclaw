@@ -4,7 +4,6 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { checkPublishedStableCarry } from "./check-release-stable-carry.mts";
 import { normalizePublicationIntent } from "./full-release-publication-contract.mjs";
 import {
   fetchNpmRegistryPackumentWithRetry,
@@ -541,6 +540,8 @@ export async function runReleasePublishPreflight(
               throw new Error(`openclaw@${options.npmDistTag} is missing.`);
             }
             if (options.publishOpenclawNpm !== false && options.npmDistTag === "latest") {
+              const { checkPublishedStableCarry } =
+                await import("./check-release-stable-carry.mts");
               checkPublishedStableCarry(manifest, options.tag, sourceSha, `v${version}`);
             }
             return validatePublishPreflightNpm(
