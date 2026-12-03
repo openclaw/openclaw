@@ -1,7 +1,7 @@
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 // Host side of the query reader pool: two lazily created workers that own the
-// whole-vault scans (search and lookup) for wiki queries. Single-page reads stay
-// on the calling thread (query.ts) so they never wait behind a scan.
+// whole-vault scans for wiki queries and entity identity resolution. Single-page
+// reads stay on the calling thread (query.ts/apply.ts) so they never wait behind a scan.
 import {
   createPluginRuntimeProcessEntrypoint,
   resolveRuntimeWorkerUrl,
@@ -14,6 +14,7 @@ import {
   excludeWikiPagePaths,
   readWikiPagesTask,
   WIKI_SCAN_YIELD,
+  type WikiEntityIdentity,
   type WikiPageKey,
   type WikiPageReadResult,
   type WikiPageReadScope,
@@ -53,11 +54,13 @@ export type WikiPageScanTask = WikiPageReadScope &
   (
     | { select: "search"; query: string; mode: WikiSearchMode; maxResults: number }
     | { select: "lookup"; lookup: string }
+    | { select: "entity-identities" }
   );
 
 export type WikiPageScanResult =
   | { select: "search"; results: WikiSearchResult[] }
-  | { select: "lookup"; page: QueryableWikiPage | null };
+  | { select: "lookup"; page: QueryableWikiPage | null }
+  | { select: "entity-identities"; identities: WikiEntityIdentity[] };
 
 /** What the pool runs: the listing and the scan reads; one-page reads stay in-thread. */
 type WikiPagePoolTask = Exclude<WikiPageReadTask, { select: "page" }>;
@@ -93,6 +96,9 @@ function estimateWikiPageReadBytes(task: WikiPagePoolTask): number {
   if (task.select === "search") {
     chars += task.query.length;
   }
+  if (task.select === "list" && task.pageKind) {
+    chars += task.pageKind.length;
+  }
   return chars * 2;
 }
 
@@ -126,7 +132,7 @@ export async function readMemoryWikiPages<Task extends WikiPageScanTask>(
   task: Task,
   options: { signal?: AbortSignal } = {},
 ): Promise<Extract<WikiPageScanResult, { select: Task["select"] }>> {
-  const { rootDir, visibility } = task;
+  const { rootDir, visibility, pageKind } = task;
   const { signal } = options;
   const relativePaths = task.relativePaths
     ? excludeWikiPagePaths(task.relativePaths, task.excludePaths)
@@ -136,6 +142,7 @@ export async function readMemoryWikiPages<Task extends WikiPageScanTask>(
             select: "list",
             rootDir,
             ...(task.excludePaths ? { excludePaths: task.excludePaths } : {}),
+            ...(pageKind ? { pageKind } : {}),
           },
           signal,
         )
@@ -166,6 +173,24 @@ export async function readMemoryWikiPages<Task extends WikiPageScanTask>(
     } while (offset < relativePaths.length);
     // SAFETY: This branch handles the search task, so the reply is its variant.
     return { select: "search", results } as Selection;
+  }
+  if (task.select === "entity-identities") {
+    const identities: WikiEntityIdentity[] = [];
+    let offset = 0;
+    do {
+      const read = await runPoolTask(
+        {
+          select: "entity-identities",
+          rootDir,
+          visibility,
+          relativePaths: rest(offset),
+        },
+        signal,
+      );
+      identities.push(...read.identities);
+      offset += read.readPages;
+    } while (offset < relativePaths.length);
+    return { select: "entity-identities", identities } as Selection;
   }
   const keys: WikiPageKey[] = [];
   let offset = 0;

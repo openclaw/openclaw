@@ -193,6 +193,36 @@ describe("applyMemoryWikiMutation", () => {
     expect(await fs.readdir(path.join(rootDir, "entities"))).toEqual(["alpha-labs.md", "index.md"]);
   });
 
+  it("keeps title replacement out of handwritten Notes when the page heading is customized", async () => {
+    const { config, page, read } = await createVault();
+    const target = "entities/alpha.md";
+    await page(
+      target,
+      {
+        pageType: "entity",
+        id: "entity.alpha",
+        title: "Alpha",
+        entityType: "organization",
+        canonicalId: "organization.alpha",
+      },
+      "# Profile\n\n## Notes\n<!-- openclaw:human:start -->\n# Alpha\nKeep this note.\n<!-- openclaw:human:end -->\n",
+    );
+
+    const updated = await mutate(config, {
+      op: "entity",
+      title: "Beta",
+      entityType: "organization",
+      canonicalId: "organization.alpha",
+    });
+
+    expect(updated).toMatchObject({ pagePath: target, pageId: "entity.alpha" });
+    const parsed = parseWikiMarkdown(await read(target));
+    expect(parsed.frontmatter.title).toBe("Beta");
+    expect(parsed.body).toContain("# Profile");
+    expect(parsed.body).toContain("<!-- openclaw:human:start -->\n# Alpha\nKeep this note.");
+    expect(parsed.body).not.toContain("# Beta");
+  });
+
   it("rejects invalid entity relationship confidence before writing", async () => {
     const { rootDir } = await createVault({ prefix: "memory-wiki-entity-invalid-" });
 

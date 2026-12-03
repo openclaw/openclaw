@@ -172,6 +172,34 @@ function extractTitleFromMarkdown(body: string): string | undefined {
   return undefined;
 }
 
+export function replaceWikiPageTitleHeading(params: {
+  body: string;
+  originalTitle: string;
+  title: string;
+}): string {
+  const notesBlock =
+    params.body.includes(HUMAN_START_MARKER) || params.body.includes(HUMAN_END_MARKER)
+      ? findNotesHumanBlock(params.body)
+      : null;
+  const originalHeading = `# ${escapeWikiTitle(params.originalTitle)}`;
+  for (const heading of maskMarkdownCode(params.body).matchAll(/^#[ \t].*$/gm)) {
+    const start = heading.index;
+    if (notesBlock && start >= notesBlock.start && start < notesBlock.end) {
+      continue;
+    }
+    const currentHeading = params.body.slice(start, start + heading[0].length);
+    if (currentHeading.trim() !== originalHeading) {
+      return params.body;
+    }
+    return (
+      params.body.slice(0, start) +
+      `# ${escapeWikiTitle(params.title)}` +
+      params.body.slice(start + heading[0].length)
+    );
+  }
+  return params.body;
+}
+
 function normalizeOptionalStringFields<K extends string>(
   record: Record<string, unknown>,
   keys: readonly K[],

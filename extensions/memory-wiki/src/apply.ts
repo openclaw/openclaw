@@ -1,5 +1,4 @@
 import path from "node:path";
-import { runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime";
 import {
   replaceManagedMarkdownBlock,
   withTrailingNewline,
@@ -12,7 +11,6 @@ import {
   normalizeStringEntries,
   uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { listMemoryWikiPagePaths } from "./bounded-walk.js";
 import { compileMemoryWikiVault, type CompileMemoryWikiResult } from "./compile.js";
 import type { ResolvedMemoryWikiConfig } from "./config.js";
 import {
@@ -23,6 +21,7 @@ import {
   HUMAN_START_MARKER,
   HUMAN_END_MARKER,
   parseWikiMarkdown,
+  replaceWikiPageTitleHeading,
   renderWikiMarkdown,
   escapeWikiTitle,
   slugifyWikiPageStem,
@@ -31,8 +30,8 @@ import {
   type WikiClaim,
 } from "./markdown.js";
 import { withMemoryWikiVaultMutation } from "./mutation-coordinator.js";
-import { readWikiPagesTask } from "./query-pages.js";
-import type { QueryableWikiPage } from "./query-scoring.js";
+import type { WikiEntityIdentity } from "./query-pages.js";
+import { readMemoryWikiPages } from "./query-reader.js";
 import { readMemoryWikiPageByLookup } from "./query.js";
 import { isMissingWikiPageError, readExistingWikiPage } from "./vault-page-write.js";
 import { initializeMemoryWikiVault } from "./vault.js";
@@ -257,13 +256,11 @@ function buildEntityBody(params: {
     ? params.originalBody
     : `# ${title}\n\n## Notes\n${HUMAN_START_MARKER}\n${HUMAN_END_MARKER}\n`;
   if (params.originalTitle && params.originalTitle !== params.title) {
-    const lines = base.split("\n");
-    const originalHeading = `# ${escapeWikiTitle(params.originalTitle)}`;
-    const headingIndex = lines.findIndex((line) => line.trim() === originalHeading);
-    if (headingIndex >= 0) {
-      lines[headingIndex] = `# ${title}`;
-      base = lines.join("\n");
-    }
+    base = replaceWikiPageTitleHeading({
+      body: base,
+      originalTitle: params.originalTitle,
+      title: params.title,
+    });
   }
   if (!params.generatedBody) {
     return ensureHumanNotesBlock(base);
@@ -302,28 +299,6 @@ async function writeWikiPage(params: {
   }
   await root.write(params.relativePath, rendered);
   return true;
-}
-
-async function readEntityPages(
-  rootDir: string,
-  signal?: AbortSignal,
-): Promise<QueryableWikiPage[]> {
-  signal?.throwIfAborted();
-  const relativePaths = await listMemoryWikiPagePaths(rootDir, "entities");
-  const { results } = await runTasksWithConcurrency({
-    tasks: relativePaths.map((relativePath) => async () => {
-      signal?.throwIfAborted();
-      const { page } = await readWikiPagesTask(
-        { select: "page", rootDir, relativePaths: [relativePath], visibility: null },
-        signal,
-      );
-      return page?.kind === "entity" ? page : null;
-    }),
-    limit: 16,
-    errorMode: "stop",
-    throwOnError: true,
-  });
-  return results.filter((page): page is QueryableWikiPage => page !== null);
 }
 
 async function applyCreateSynthesisMutation(params: {
@@ -414,7 +389,15 @@ async function applyUpsertEntityMutation(params: {
   mutation: UpsertEntityMemoryWikiMutation;
   signal?: AbortSignal;
 }): Promise<{ changed: boolean; pagePath: string; pageId: string }> {
-  const pages = await readEntityPages(params.config.vault.path, params.signal);
+  const { identities: pages } = await readMemoryWikiPages(
+    {
+      select: "entity-identities",
+      rootDir: params.config.vault.path,
+      pageKind: "entity",
+      visibility: null,
+    },
+    params.signal ? { signal: params.signal } : {},
+  );
   const canonicalMatches = pages.filter((page) => page.canonicalId === params.mutation.canonicalId);
   if (canonicalMatches.length > 1) {
     throw new Error(
@@ -432,7 +415,7 @@ async function applyUpsertEntityMutation(params: {
   const pathMatch = pages.find((page) => page.relativePath === defaultPagePath);
   const canonicalMatch = canonicalMatches[0];
   const reservedMatches = [idMatch, pathMatch].filter(
-    (page, index, matches): page is QueryableWikiPage => {
+    (page, index, matches): page is WikiEntityIdentity => {
       if (!page) {
         return false;
       }
@@ -465,10 +448,8 @@ async function applyUpsertEntityMutation(params: {
   const pagePath = existing?.relativePath ?? defaultPagePath;
   const pageId = existing?.id ?? defaultPageId;
   const root = await fsRoot(params.config.vault.path);
-  const raw =
-    existing?.raw ??
-    (await readExistingWikiPage(() => root.readText(pagePath), isMissingWikiPageError));
-  const parsed = existing?.parsed ?? parseWikiMarkdown(raw);
+  const raw = await readExistingWikiPage(() => root.readText(pagePath), isMissingWikiPageError);
+  const parsed = parseWikiMarkdown(raw);
   const frontmatter = buildMutationMetadataFrontmatter({
     original: parsed.frontmatter,
     mutation: params.mutation,
