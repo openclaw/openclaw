@@ -37,8 +37,6 @@ const SENTENCES = {
     "I did not start this request. The sign-in used to make this copy is no longer valid. Choose Clone from the menu to run a new copy with your permissions.",
   "automation-script-source-unsupported":
     "I did not start this request. This script runs outside a chat and cannot use the restricted environment your session requires. Use a conversation automation that supports these restrictions instead.",
-  "automation-run-ends-with-turn":
-    "I did not start this request. This automation run ends when this turn ends, so nothing could continue it with the result. Ask for it in a chat session instead.",
   "automation-channel-settings":
     "I did not start this request. An agent created this automation in a conversation, so it cannot change channel settings. Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
   "automation-account-unrecorded":

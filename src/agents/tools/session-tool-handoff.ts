@@ -9,7 +9,6 @@ import {
   assertSessionEventSettingsCurrent,
   prepareSessionEventTargetForHost,
 } from "../../auto-reply/reply/session-event-target.js";
-import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import {
   captureOperatorToolGatewayContinuationContext,
   captureOperatorToolGatewayRequestContinuationContext,
@@ -92,9 +91,9 @@ export async function handoffSessionTool(
   const operation = params.operation;
   // A one-shot automation run ends with this turn: no later turn could receive the result.
   if (isCronRunSessionKey(caller?.sessionKey)) {
-    throw new OperatorRefusalError("automation-run-ends-with-turn", {
-      action: `start the ${params.name.toLowerCase()}`,
-    });
+    throw new ToolInputError(
+      `${params.name} did not start. This automation run ends when this turn ends, so nothing could continue it with the result. Ask for it in a chat session instead.`,
+    );
   }
   if (
     !caller ||

@@ -100,7 +100,7 @@ it.each([
   ["same-ID unmatched run", ""],
   ["permission denied", "operator.admin"],
   ["personal permission denied", "operator.admin"],
-  ["cron run", "I did not start the plugin reload. This automation run ends when this turn ends"],
+  ["cron run", "Plugin reload did not start. This automation run ends when this turn ends"],
 ])("ends the turn before reload and resumes once: %s", async (outcome, expectedText) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const sessionKey = outcome === "cron run" ? "agent:main:cron:j:run:s" : "agent:main:reload";

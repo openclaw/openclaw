@@ -83,10 +83,6 @@ const refusalCauses = {
     why: "This script runs outside a chat and cannot use the restricted environment your session requires.",
     nextStep: "Use a conversation automation that supports these restrictions instead.",
   },
-  "automation-run-ends-with-turn": {
-    why: "This automation run ends when this turn ends, so nothing could continue it with the result.",
-    nextStep: "Ask for it in a chat session instead.",
-  },
   "automation-channel-settings": {
     why: "An agent created this automation in a conversation, so it cannot change channel settings.",
     nextStep: "Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
