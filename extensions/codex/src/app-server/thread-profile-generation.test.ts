@@ -1,5 +1,5 @@
 import { buildAgentRuntimePlan } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CodexConfigReadResponse, JsonObject } from "./protocol.js";
 import type { CodexThreadConfigurationOptions } from "./thread-configuration-options.js";
 import { fingerprintCodexThreadConfig } from "./thread-fingerprints.js";
@@ -28,7 +28,9 @@ const origin = {
 let prepared: ReturnType<typeof prepareCodexThreadPrompt>;
 let outer: ReturnType<typeof buildAgentRuntimePlan>;
 
-beforeAll(() => {
+// The shared setup retires plugin instances after each case. Reuse profile data
+// within a case, without retaining its live provider prompt across that boundary.
+beforeEach(() => {
   outer = buildAgentRuntimePlan({
     config: {},
     provider: "openai",
