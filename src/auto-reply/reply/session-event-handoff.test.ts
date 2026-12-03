@@ -171,7 +171,9 @@ describe("session event target custody", () => {
               : [],
           resolveByConversation: () => null,
         };
-        if (bound) registerSessionBindingAdapter(adapter);
+        if (bound) {
+          registerSessionBindingAdapter(adapter);
+        }
         try {
           writeSessionEntry(openOpenClawAgentDatabase({ agentId: "main", env }), childKey, {
             sessionId: "child-session",
@@ -183,7 +185,9 @@ describe("session event target custody", () => {
           expect(target.deliveryContext).toEqual(route);
           expect(target.deliver).toBe(deliver);
         } finally {
-          if (bound) unregisterSessionBindingAdapter({ ...adapter, adapter });
+          if (bound) {
+            unregisterSessionBindingAdapter({ ...adapter, adapter });
+          }
         }
       });
     },

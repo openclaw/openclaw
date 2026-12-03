@@ -343,6 +343,7 @@ export async function createAgentAccountingPersistenceFixture({
               // without creating another pending delivery intent.
               completedSourceReplyDelivery: true,
               guardedReplyPayloads: [],
+              reminderNoteAppended: false,
               responseUsageLine: undefined,
             },
           });

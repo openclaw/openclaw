@@ -237,8 +237,10 @@ describe("runEmbeddedAttempt tool boundaries", () => {
       }
       const abortController = new AbortController();
       let catalogRef: ToolSearchCatalogRef | undefined;
-      const logDiagnostics = vi.fn((tools: AgentTool[]) => {
-        expect(gemini.inspectToolSchemas({ tools, provider: "google" })).toEqual([]);
+      const logDiagnostics = vi.fn((normalizedTools: AgentTool[]) => {
+        expect(gemini.inspectToolSchemas({ tools: normalizedTools, provider: "google" })).toEqual(
+          [],
+        );
         catalogRef = requireAttemptCatalogRef();
         expect(catalogRef.current?.entries).toContainEqual(
           expect.objectContaining({ name: "cataloged_probe_tool" }),
@@ -271,8 +273,8 @@ describe("runEmbeddedAttempt tool boundaries", () => {
           config: { tools },
           runtimePlan: {
             tools: {
-              normalize: (tools: AgentTool[]) =>
-                gemini.normalizeToolSchemas({ tools, provider: "google" }),
+              normalize: (catalogTools: AgentTool[]) =>
+                gemini.normalizeToolSchemas({ tools: catalogTools, provider: "google" }),
               logDiagnostics,
             },
           } as never,

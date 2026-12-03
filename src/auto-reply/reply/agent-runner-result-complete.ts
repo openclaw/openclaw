@@ -200,7 +200,9 @@ export async function completeReplyAgentRun(input: {
     // A committed internal reply is already recoverable from chat history. Only
     // remaining parts should enter the restart delivery owner.
     const recoveryPayloads =
-      isInternalSourceReplyChannel(sessionCtx) && !prepared.reminderNoteAppended
+      isInternalSourceReplyChannel(sessionCtx) &&
+      !prepared.reminderNoteAppended &&
+      !responseUsageLine
         ? finalPayloads.filter((payload) => {
             const metadata = getReplyPayloadMetadata(payload);
             return (
@@ -216,8 +218,7 @@ export async function completeReplyAgentRun(input: {
                 payload.btw ||
                 payload.spokenText ||
                 payload.ttsSupplement ||
-                metadata.responsePrefix ||
-                metadata.responseUsageLine,
+                metadata.responsePrefix,
               )
             );
           })

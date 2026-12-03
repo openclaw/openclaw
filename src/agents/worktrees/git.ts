@@ -327,7 +327,7 @@ export async function requireGitInventory(cwd: string, args: string[]): Promise<
       maxOutputBytes: { stdout: 1 },
       terminateOnOutputLimit: false,
     });
-    if (size.termination !== "exit" || size.code !== 0 || size.error) {
+    if (size.termination !== "exit" || size.code !== 0) {
       throw createGitCommandError(`git ${args[0]}`, { ...size, stdout: "" });
     }
     const required = 1 + (size.stdoutTruncatedBytes ?? 0);

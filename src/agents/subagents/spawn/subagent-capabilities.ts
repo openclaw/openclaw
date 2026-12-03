@@ -11,6 +11,7 @@ import {
   isSubagentSpawnDepthAllowed,
 } from "../../../config/agent-limits.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions.js";
+import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
   isAcpSessionKey,
@@ -235,7 +236,7 @@ function isStoredSubagentEnvelopeSession(
 /** A dashboard key alone does not make a spawned session visible. */
 export function isVisibleSpawnedSession(
   sessionKey: string,
-  opts: { cfg?: OpenClawConfig; entry?: SessionCapabilityEntry },
+  opts: { cfg?: OpenClawConfig; entry?: SessionCapabilityEntry & Pick<SessionEntry, "createdVia"> },
 ): boolean {
   return (
     isDashboardSessionKey(sessionKey) &&

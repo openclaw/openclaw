@@ -191,7 +191,9 @@ describe("progress narration through reply options", () => {
       let closed = false;
       const { narrator, generate } = createNarratorHarness({
         isProgressDraftVisible: () => {
-          if (closed) throw new Error("Plugin invocation scope is closed");
+          if (closed) {
+            throw new Error("Plugin invocation scope is closed");
+          }
           return visible;
         },
       });
