@@ -190,8 +190,17 @@ it("uses the same accepted Muse profile default for status and the bound MSP ses
             host.close();
           }
         });
-      expect(await run(explicit.level, "hello")).toMatchObject({ terminal: { kind: "ok" } });
-      expect(await run(implicit.level, "next")).toMatchObject({ terminal: { kind: "ok" } });
+      for (const [level, prompt] of [
+        [explicit.level, "hello"],
+        [implicit.level, "next"],
+      ] as const) {
+        const result = await run(level, prompt);
+        const terminal = "terminal" in result ? result.terminal : undefined;
+        expect(
+          terminal?.kind,
+          terminal?.kind === "failed" ? `${prompt}: ${String(terminal.error)}` : prompt,
+        ).toBe("ok");
+      }
       const requests: Array<{
         method?: string;
         params?: { sessionId?: string; reasoningEffort?: string };
