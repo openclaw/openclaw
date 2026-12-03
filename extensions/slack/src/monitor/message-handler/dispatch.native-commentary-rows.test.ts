@@ -179,6 +179,22 @@ it("shows the first commentary row on the continuation when Slack rejected it on
   expect(later).toContain("The build passed; running the tests next.");
 });
 
+it("keeps the whole text of a long note in its row's details", async () => {
+  const note = `${"The migration touches many files. ".repeat(10)}Running the checks now.`;
+  await dispatchCardsScenario({
+    progress: DEFAULT_PROGRESS,
+    events: [
+      preamble(note, "p-1"),
+      toolStart({ command: "pnpm check" }, { itemId: "tool-1" }),
+      settle,
+    ],
+  });
+
+  const row = [...lastRowStates(expectStreamMessages()).values()][0];
+  expect(String(row?.title)).toMatch(/…$/u);
+  expect(row?.details).toBe(note.trim());
+});
+
 it("keeps today's tool rows when toolProgress is explicitly true", async () => {
   await dispatchCardsScenario({
     progress: { toolProgress: true },

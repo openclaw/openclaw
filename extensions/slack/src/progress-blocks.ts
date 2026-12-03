@@ -325,6 +325,10 @@ export function buildSlackProgressStreamChunks(params: {
     }
     if (isSlackCommentaryLine(line)) {
       commentaryTaskIds.push(id);
+      // A long note keeps its whole text in the row's details.
+      if (task.title !== line.text) {
+        task.details = line.text;
+      }
     }
     // Native tasks append details/output; keep details stable and put results in
     // output so a status change cannot repeat the command.
