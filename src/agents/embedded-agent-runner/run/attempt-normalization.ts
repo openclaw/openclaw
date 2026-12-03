@@ -26,6 +26,7 @@ import {
 import type { createUsageAccumulator } from "../usage-accumulator.js";
 import {
   mergeAttemptRunStatsIntoAccumulator,
+  mergeAttemptToolSummaryIntoAccumulator,
   mergeUsageIntoAccumulator,
 } from "../usage-accumulator.js";
 import { resolveCurrentAttemptAssistant } from "./attempt-terminal-evidence.js";
@@ -47,6 +48,7 @@ import { resolveReplayInvalidFlag } from "./incomplete-turn-resolution.js";
 import { handleRetryLimitExhaustion } from "./retry-limit.js";
 import type { prepareAndDispatchEmbeddedRunAttempt } from "./run-attempt-dispatch.js";
 import {
+  buildTraceToolSummary,
   hasCompletedModelProgressForIdleBreaker,
   normalizeEmbeddedRunAttemptResult,
 } from "./run-attempt-result.js";
@@ -313,6 +315,7 @@ export async function normalizeEmbeddedRunAttempt(input: {
   const attemptUsage = attempt.attemptUsage ?? callUsage.currentAttempt;
   mergeUsageIntoAccumulator(input.usageAccumulator, attemptUsage);
   mergeAttemptRunStatsIntoAccumulator(input.usageAccumulator, attempt);
+  mergeAttemptToolSummaryIntoAccumulator(input.usageAccumulator, buildTraceToolSummary(attempt));
   if (isSqliteTranscriptMutationConflict(promptError)) {
     // Never rebase this answer onto a newer user turn. The completion owner may
     // readmit its original input only when the entire failed run had no effects.

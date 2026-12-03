@@ -310,7 +310,7 @@ suite.define(() => {
       bounds(page.locator(".agent-chat__composer-shell")),
     ]);
     expect(Math.abs(typingModelBox.x - idleModelBox.x)).toBeLessThanOrEqual(0.5);
-    // The #122809 regression shifted the picker by a full indicator row
+    // Showing the typing indicator previously shifted the picker by a full indicator row
     // (~20px); allow subpixel/rounding jitter seen on CI renderers (2.41px).
     expect(Math.abs(typingModelBox.y - idleModelBox.y)).toBeLessThanOrEqual(4);
     expect(typingRowBox.y + typingRowBox.height).toBeLessThanOrEqual(composerShellBox.y + 1);

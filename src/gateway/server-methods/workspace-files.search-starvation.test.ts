@@ -5,15 +5,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import { searchWorkspaceEntries } from "./workspace-files.js";
 
 /**
- * Regression coverage for #207397.
+ * The Control UI resolves a bare filename by searching the session workspace. In the old
+ * depth-first walk, a large early subtree could exhaust the shared visited-entry budget
+ * before the search reached a later root-level file. The breadth-first walk gives each
+ * search its own MAX_SEARCH_VISITED_ENTRIES budget.
  *
- * The Control UI resolves a bare filename by searching the session workspace. The
- * search walks the tree depth-first and awaits every directory before it moves on
- * to the next sibling, while all searches share one visited-entry budget
- * (MAX_SEARCH_VISITED_ENTRIES). A large early subtree therefore consumes the
- * whole budget, and a root-level file that sorts later is never visited.
- *
- * These cases distinguish the failure modes the review asked for:
+ * Keep these cases distinct:
  *   - early-subtree starvation (a deep, alphabetically early subtree wins the budget)
  *   - skipped content directories (a directory that is never entered at all)
  *   - ignored VCS metadata (.git/.hg are excluded from the walk)

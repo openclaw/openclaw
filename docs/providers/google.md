@@ -597,6 +597,76 @@ providers can also run through the generic Gateway relay transport, which
 keeps provider credentials on the Gateway.
 </Note>
 
+### Gemini 4 Live: optional proactive video
+
+With a Google API key configured for [Talk](/nodes/talk), select `gemini-4-live`
+for a conversation. To let Gemini speak when it sees a change, opt in with
+`proactiveVideo`:
+
+```json5
+{
+  talk: {
+    realtime: {
+      provider: "google",
+      model: "gemini-4-live",
+      transport: "provider-websocket",
+      providers: { google: { proactiveVideo: true } },
+    },
+  },
+}
+```
+
+Start Video Talk and enable the camera. The setting does **not** open a camera,
+start screen sharing, or override browser permission. Only the existing camera
+stream can supply frames; turn the camera off to stop sending them. Gateway
+relay, Phone and Meet audio bridges do not send camera frames. Without
+`proactiveVideo`, video remains available on demand. Proactive video can increase
+usage and requires `turnCoverage` to include all video (the default or
+`all-input`). See [Google's proactive video guide](https://aistudio.google.com/docs/live-api/capabilities#proactive-video).
+
+For fast replies, leave `thinkingLevel` unset or use `minimal`. With `low`,
+`medium` or `high`, tools are non-blocking and OpenClaw sends one final result
+without scheduling or interim consult responses. Spoken progress does not end the
+interaction. This model does not use `thinkingBudget`. The default Google Talk
+model remains `gemini-3.1-flash-live-preview`.
+
+### Gemini 4 Live Translate: audio interpreter
+
+To interpret incoming speech into Spanish rather than have an assistant answer
+it, select the translation model and start an **audio** Talk session:
+
+```json5
+{
+  talk: {
+    realtime: {
+      provider: "google",
+      model: "gemini-4-live-translate",
+      providers: {
+        google: {
+          targetLanguageCode: "es",
+          echoTargetLanguage: false,
+          translationInstruction: "Keep product names untranslated.",
+        },
+      },
+    },
+  },
+}
+```
+
+Use a [supported BCP-47 target language](https://aistudio.google.com/docs/live-api/live-translate#supported-languages).
+The default is English (`en`); by default speech already in the target language
+produces no audio. Set `echoTargetLanguage: true` to repeat it instead. Leave
+`speakerVoice` unset to mirror each speaker, or set a Google preset such as
+`Kore` for one voice throughout. Custom voice IDs are not supported. Get each
+speaker's consent before streaming their speech or using voice replication.
+
+Translate takes audio only: no camera frames, text, greetings, agent persona or
+function calls. `translationInstruction` is optional and applies only at session
+setup; use it for a glossary or register, not assistant tasks. Start a new
+session to change the target, instruction or voice. On the direct browser path,
+the Gateway locks the setup into a single-use v1beta token; the Google key stays
+on the Gateway. The audio relay uses the same translation settings.
+
 For maintainer live verification, run
 `OPENAI_API_KEY=... GEMINI_API_KEY=... node --import tsx scripts/dev/realtime-talk-live-smoke.ts`.
 The smoke also covers OpenAI backend/WebRTC paths; the Google leg mints the same

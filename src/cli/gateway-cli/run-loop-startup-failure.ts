@@ -98,7 +98,7 @@ export async function settleGatewayStartupFailure({
     await exitReplacedInstallation(replacement);
     return "stop";
   }
-  // Keep TCC recovery after clean restart failures (#35862), but never reuse a
+  // Keep TCC recovery after clean restart failures, but never reuse a
   // generation whose startup cleanup failed. The outer CLI exits nonzero.
   if (startupFailureEndsLoop() || err instanceof GatewayStartupCleanupError) {
     // A signal during close can turn deferred prerequisite recovery into terminal cleanup.
@@ -126,7 +126,7 @@ export async function settleGatewayStartupFailure({
   }
   markFailedWithoutServerHandle();
   if (!hasPendingStartupRequest()) {
-    // A failed listener must release its lock for daemon restart/stop (#35862).
+    // A failed listener must release its lock for daemon restart/stop.
     if (!canWaitForTailscaleServe) {
       await releaseLockIfHeld();
     }

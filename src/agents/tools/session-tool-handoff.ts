@@ -32,6 +32,7 @@ import {
 } from "../../sessions/session-controller.identity.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { waitForReplyRunSuccessorAdmission } from "../../sessions/session-controller.wait.js";
+import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { isInternalRouteContext } from "../../utils/delivery-context.shared.js";
@@ -88,6 +89,12 @@ export async function handoffSessionTool(
   }
   const caller = getGatewayToolCallerIdentity();
   const operation = params.operation;
+  // A one-shot automation run ends with this turn: no later turn could receive the result.
+  if (isCronRunSessionKey(caller?.sessionKey)) {
+    throw new ToolInputError(
+      `${params.name} did not start. This automation run ends when this turn ends, so nothing could continue it with the result. Ask for it in a chat session instead.`,
+    );
+  }
   if (
     !caller ||
     !params.onYield ||
@@ -221,6 +228,7 @@ export async function handoffSessionTool(
                 sessionId: params.sessionId,
                 sessionKey: caller.sessionKey,
                 agentId: caller.agentId,
+                storePath,
               },
               owners: params.requestOwners,
             },

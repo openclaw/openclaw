@@ -160,7 +160,7 @@ When `tools.media.<capability>.enabled` is not `false` and no models are configu
     The active reply model, when its provider supports the capability.
   </Step>
   <Step title="Provider auth (audio only, before local CLIs)">
-    Configured `models.providers.*` entries that support audio are tried before local CLIs. Bundled provider priority order (ties break alphabetically by provider id): Groq/OpenAI &rarr; xAI &rarr; Deepgram &rarr; OpenRouter &rarr; Google/SenseAudio &rarr; Deepinfra/ElevenLabs &rarr; Mistral.
+    Audio providers with auth available are tried before local CLIs. Providers listed under `models.providers` come first, in config order. Other providers whose plugin declares an audio auto-detection priority follow, lowest priority first; ties break alphabetically by provider id. Bundled and installed plugins both count. `openclaw capability audio providers` lists the audio providers on this host; the [provider support matrix](#provider-support-matrix) lists the bundled ones.
   </Step>
   <Step title="Local CLIs (audio only)">
     Ready local binaries become an ordered fallback list:
@@ -174,11 +174,7 @@ When `tools.media.<capability>.enabled` is not `false` and no models are configu
 
   </Step>
   <Step title="Provider auth (image/video)">
-    Configured `models.providers.*` entries that support the capability are tried before the bundled fallback order. Image-only config providers with an image-capable model auto-register for media understanding even when they are not a bundled vendor plugin.
-
-    Bundled provider priority order (ties break alphabetically by provider id):
-    - Image: Anthropic/OpenAI &rarr; Google &rarr; MiniMax &rarr; Deepinfra &rarr; MiniMax Portal &rarr; Z.AI
-    - Video: Google &rarr; Qwen &rarr; Moonshot
+    Providers listed under `models.providers` that support the capability come first, in config order. Other providers whose plugin declares an auto-detection priority for that capability follow, lowest priority first; ties break alphabetically by provider id. Image-only config providers with an image-capable model auto-register for media understanding even when they are not a bundled vendor plugin. `openclaw capability video providers` lists the video description providers on this host; the [provider support matrix](#provider-support-matrix) lists the bundled image and video providers.
 
   </Step>
 </Steps>
@@ -227,10 +223,12 @@ CLI entries require explicit `capabilities`; entries without valid capability ta
 
 ## Provider support matrix
 
+The matrix lists the bundled plugins. Installed plugins can add providers for any capability. To see the providers on a host, run `openclaw capability audio providers` or `openclaw capability video providers`.
+
 | Capability | Providers                                                                                                                                               | Notes                                                                                                                                                                                   |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Image      | Anthropic, Codex app-server, Deepinfra, Google, MiniMax, MiniMax Portal, Moonshot, OpenAI, OpenAI Codex OAuth, OpenRouter, Qwen, Z.AI, config providers | Vendor plugins register image support; `openai/*` can use API-key or Codex OAuth routing; `codex/*` uses a bounded Codex app-server turn; image-capable config providers auto-register. |
-| Audio      | Deepgram, Deepinfra, ElevenLabs, Google, Groq, Mistral, OpenAI, OpenRouter, SenseAudio, xAI                                                             | Provider transcription (Whisper/Groq/xAI/Deepgram/OpenRouter STT/Gemini/SenseAudio/Scribe/Voxtral).                                                                                     |
+| Audio      | ClawRouter, Deepgram, Deepinfra, ElevenLabs, Google, Groq, Mistral, OpenAI, OpenRouter, SenseAudio, xAI                                                 | Provider transcription (Whisper/Groq/xAI/Deepgram/OpenRouter STT/Gemini/SenseAudio/Scribe/Voxtral). ClawRouter has no auto-detection priority; list it under `models.providers`.        |
 | Video      | Google, Moonshot, Qwen                                                                                                                                  | Provider video understanding via vendor plugins; Qwen video understanding uses the standard DashScope endpoints.                                                                        |
 
 <Note>

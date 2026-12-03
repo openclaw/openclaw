@@ -121,7 +121,7 @@ export function mergeServicePath(
   };
   if (platform === "darwin") {
     // LaunchAgents keep only regenerated entries, but the installed order among them
-    // survives so the preservation audit accepts the refresh (#204735).
+    // survives so the preservation audit accepts the refresh.
     const rank = new Map<string, number>();
     for (const segment of existingPath?.split(path.delimiter) ?? []) {
       const key = normalizeOrderEntry(segment.trim());

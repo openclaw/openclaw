@@ -10,7 +10,10 @@ import {
 } from "../../../config/sessions/session-accessor.js";
 import { throwCollectedErrors } from "../../../infra/error-graph-internal.js";
 import { resolvePreferredOpenClawTmpDir } from "../../../infra/tmp-openclaw-dir.js";
-import { getActiveGatewayRootWorkCount } from "../../../process/gateway-work-admission.js";
+import {
+  getActiveGatewayRootWorkCount,
+  waitForGatewayRootWorkIdle,
+} from "../../../process/gateway-work-admission.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../../state/openclaw-agent-db.js";
 import * as stateDb from "../../../state/openclaw-state-db.js";
 import { captureEnv, setTestEnvValue } from "../../../test-utils/env.js";
@@ -130,7 +133,7 @@ it("does not replay an announcement settled in requester history", async ({ sign
   try {
     await complete(true);
     await withinTest(reported.promise, signal);
-    await settle();
+    await settle(() => waitForGatewayRootWorkIdle({ signal }));
     const stored = loadSubagentRegistryFromSqlite().get(input.subagent.runId)!;
     expect(stored.execution).toMatchObject({ status: "terminal", outcome: { status: "ok" } });
     expect(stored.delivery).toMatchObject(expectedDelivery);

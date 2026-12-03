@@ -492,7 +492,7 @@ export function resolveProviderRequestCapabilities(
   const promptCacheKeySupport = readCompatBoolean(input.compat, "supportsPromptCacheKey");
   // Default strip behavior (proxy-like endpoints with responses APIs) is
   // preserved as a safety net for providers that reject prompt_cache_key,
-  // see #48155 (Volcano Engine DeepSeek). Operators running their payload
+  // such as Volcano Engine DeepSeek. Operators running their payload
   // through an OpenAI-compatible proxy known to forward the field
   // (CLIProxy, LiteLLM, etc.) can opt out via compat.supportsPromptCacheKey
   // to recover prompt caching; providers known to reject the field can

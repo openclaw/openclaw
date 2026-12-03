@@ -232,6 +232,7 @@ function finishedPollResult(
     attachInternalToolResultAcknowledgement(
       textResult(text, {
         ...finishedSessionDetails(sessionId, finished),
+        output: text,
         aggregated: finished.aggregated,
       }),
       () => {
@@ -492,6 +493,7 @@ export function createProcessTool(
             textResult(text, {
               status: "running",
               sessionId,
+              output: text,
               aggregated: scopedSession.aggregated,
               name: deriveSessionName(scopedSession.command),
               ...runtime,
@@ -582,9 +584,12 @@ export function createProcessTool(
               hex: params.hex,
               literal: params.literal,
             };
-            if (scopedSession.cursorKeyMode === "unknown" && hasCursorModeSensitiveKeys(request)) {
-              // Arrow/keypad encodings depend on cursor key mode. Wait for startup output
-              // to identify the mode before sending potentially wrong bytes.
+            if (
+              scopedSession.cursorKeyMode === "unknown" &&
+              scopedSession.totalOutputChars === 0 &&
+              hasCursorModeSensitiveKeys(request)
+            ) {
+              // A starting TUI may still request application mode before its first output.
               return failText(
                 `Session ${sessionId} cursor key mode is not known yet. Poll or log until startup output appears, then retry send-keys.`,
               );
@@ -601,14 +606,16 @@ export function createProcessTool(
               (warnings.length ? `\nWarnings:\n- ${warnings.join("\n- ")}` : "");
             return runningSessionResult(scopedSession, text);
           }
-          const payload =
-            inputAction === "paste"
-              ? encodePaste(params.text ?? "", params.bracketed !== false)
-              : inputAction === "submit"
-                ? "\r"
-                : (params.data ?? "");
-          if (inputAction === "paste" && !payload) {
-            return failText("No paste text provided.");
+          let payload = inputAction === "submit" ? "\r" : (params.data ?? "");
+          if (inputAction === "paste") {
+            const text = params.text ?? "";
+            // A shell can interpret newlines and other control characters as keystrokes.
+            const bracketed =
+              params.bracketed ?? (scopedSession.bracketedPasteEnabled || /\p{Cc}/u.test(text));
+            payload = encodePaste(text, bracketed);
+            if (!payload) {
+              return failText("No paste text provided.");
+            }
           }
           await writeProcessStdin(stdin, payload);
           if (inputAction === "write" && params.eof) {

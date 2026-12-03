@@ -48,7 +48,14 @@ describe("managed llama.cpp non-interactive onboarding", () => {
     async (consent) => {
       const ctx = setupContext();
       ctx.opts.llamaCppEmbeddingOnly = consent;
-      await expect(setup(ctx)).rejects.toThrow("--llama-cpp-embedding-only");
+      await assert.rejects(setup(ctx), (error: unknown) => {
+        assert(error instanceof Error);
+        expect(error.message).toContain("--llama-cpp-embedding-only");
+        expect(error.message).toContain("setup is embedding-only");
+        expect(error.message).toContain("openclaw onboard");
+        expect(error.message).toContain("--auth-choice llama-cpp-existing-server");
+        return true;
+      });
       expect(mocks.ensureServerInstalled).not.toHaveBeenCalled();
       expect(mocks.ensureModel).not.toHaveBeenCalled();
     },

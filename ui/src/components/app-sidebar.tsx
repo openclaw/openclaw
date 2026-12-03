@@ -122,7 +122,7 @@ function AppSidebarContent(
         return;
       }
       previousSelection = selection;
-      const view = sidebarViewForPage(route, pluginKey, section);
+      const view = sidebarViewForPage(route, section);
       if (view && owner.navigationView !== view) {
         owner.navigationView = view;
         owner.invalidate();

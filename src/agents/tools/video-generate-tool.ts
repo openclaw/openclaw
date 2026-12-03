@@ -46,7 +46,10 @@ import {
   buildVideoGenerationGeometryDetails,
   buildSavedMediaAttachment,
 } from "./media-generate-result-shared.js";
-import { createMediaGenerateExecute } from "./media-generate-tool-actions-shared.js";
+import {
+  createMediaGenerateExecute,
+  MEDIA_GENERATE_MODEL_CHOICE_GUIDANCE,
+} from "./media-generate-tool-actions-shared.js";
 import { acquireMediaGenerationToolProviders } from "./media-generation-tool-providers.js";
 import {
   buildMediaReferenceDetails,
@@ -318,7 +321,9 @@ export function createVideoGenerateTool(
     description:
       "Create video, incl. image-to-video: image refs take first_frame/last_frame/reference_image roles; video refs condition style" +
       (includeAudioReferences ? "; audio refs condition sound" : "") +
-      ". resolution up to 4K; audio/watermark toggles. action=list discovers providers/models. Session chat background: call once/request; result returns as a later turn that sends the media. This turn: short ack at most, then end; no poll/yield. status checks active task. Duration may round to provider value.",
+      ". resolution up to 4K; audio/watermark toggles. " +
+      MEDIA_GENERATE_MODEL_CHOICE_GUIDANCE +
+      " Session chat background: call once/request; result returns as a later turn that sends the media. This turn: short ack at most, then end; no poll/yield. status checks active task. Duration may round to provider value.",
     parameters: includeAudioReferences
       ? VideoGenerateToolSchema
       : VideoGenerateWithoutAudioToolSchema,

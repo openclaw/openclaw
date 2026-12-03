@@ -129,7 +129,7 @@ function shouldSuppressExecDeniedFollowup(sessionKey: string | undefined): boole
  * Direct/denied followups bypass the gateway agent dispatch, so the gateway
  * rebind guard never sees them. Resolve the session key's current sessionId and
  * report whether it was rebound away from the approval-time session by `/new`
- * or `/reset` (#59349). Failure to resolve is treated as "not rebound" so a
+ * or `/reset`. Failure to resolve is treated as "not rebound" so a
  * real result is never suppressed by accident.
  */
 async function isExecApprovalFollowupDirectDeliveryStale(params: {

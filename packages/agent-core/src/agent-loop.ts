@@ -882,5 +882,3 @@ async function validateToolCall(
 
   return prepareResolvedToolCall(tool, toolCall);
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

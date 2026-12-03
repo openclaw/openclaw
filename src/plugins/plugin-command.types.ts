@@ -88,6 +88,10 @@ export type PluginCommandContext = {
     subagents?: import("./runtime/types-native-subagent.js").NativeSubagentRuntime;
     /** Bounded native schedules admitted by this external requester invocation only. */
     scheduledTurns?: import("./runtime/types-scheduled-turns.js").PluginCommandScheduledTurns;
+    /** Change only this conversation through the Gateway permission owner. */
+    setPermissionModeV1?: (request: {
+      permissionMode: "read-only" | "guarded" | "workspace" | "full" | null;
+    }) => Promise<void>;
     compactCurrent?: () => Promise<{
       compacted: boolean;
       reason?: string;
@@ -183,6 +187,8 @@ export type OpenClawPluginCommandDefinition = {
   };
   /** Whether only authorized senders can use this command (default: true) */
   requireAuth?: boolean;
+  /** Handler can resolve beside an active session run; continued agent work still acquires a turn. */
+  activeRunSafe?: true | ((args: string) => boolean);
   /** Operator scopes required by gateway clients; command owners may satisfy this on chat surfaces. */
   requiredScopes?: OperatorScope[];
   /** Optional invocation capabilities; subagents requires a manifest contract and requireAuth: true. */

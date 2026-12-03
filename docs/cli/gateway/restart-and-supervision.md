@@ -112,9 +112,9 @@ the database path and read error instead of reporting a config read failure.
 Stop OpenClaw processes, then restore that file from a verified backup, as
 `openclaw doctor` also advises.
 
-An in-process restart requested with `OPENCLAW_NO_RESPAWN=1` cannot reuse a runtime
-that still owns resources. The process exits instead, allowing its supervisor to
-start a fresh Gateway.
+Outside the resident launcher, an in-process restart requested with
+`OPENCLAW_NO_RESPAWN=1` cannot reuse a runtime that still owns resources. The
+process exits instead, allowing its supervisor to start a fresh Gateway.
 
 `--force` begins restart immediately and closes new admissions. It skips active-work
 deferral, then follows the same marker, abort, persistence, and bounded-cleanup

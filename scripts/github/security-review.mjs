@@ -27,6 +27,8 @@ function ciRunState(run) {
   if (
     !Number.isSafeInteger(run.id) ||
     run.id <= 0 ||
+    !Number.isSafeInteger(run.run_number) ||
+    run.run_number <= 0 ||
     !Number.isSafeInteger(run.run_attempt) ||
     run.run_attempt <= 0
   ) {
@@ -49,6 +51,7 @@ function ciRunState(run) {
 function assertCiRunIdentity(current, expected) {
   if (
     current.id !== expected.id ||
+    current.run_number !== expected.run_number ||
     current.head_sha !== expected.head_sha ||
     current.head_branch !== expected.head_branch ||
     current.path !== expected.path ||
@@ -63,10 +66,14 @@ function assertCiRunIdentity(current, expected) {
 async function ciState(review) {
   const { api, owner, repo, pullRequest } = review;
   const completedRunId = Number(process.env.OPENCLAW_SECURITY_REVIEW_CI_RUN_ID || 0);
+  const completedRunNumber = Number(process.env.OPENCLAW_SECURITY_REVIEW_CI_RUN_NUMBER || 0);
   const completedAttempt = Number(process.env.OPENCLAW_SECURITY_REVIEW_CI_RUN_ATTEMPT || 0);
   if (
     !Number.isSafeInteger(completedRunId) ||
     completedRunId < 0 ||
+    !Number.isSafeInteger(completedRunNumber) ||
+    completedRunNumber < 0 ||
+    Boolean(completedRunId) !== Boolean(completedRunNumber) ||
     !Number.isSafeInteger(completedAttempt) ||
     completedAttempt < 0 ||
     Boolean(completedRunId) !== Boolean(completedAttempt)
@@ -77,10 +84,11 @@ async function ciState(review) {
     if (
       completedRunId &&
       (!observed ||
-        observed.id < completedRunId ||
-        (observed.id === completedRunId &&
-          (observed.run_attempt < completedAttempt ||
-            (observed.run_attempt === completedAttempt && observed.status !== "completed"))))
+        (observed.id === completedRunId
+          ? observed.run_number !== completedRunNumber ||
+            observed.run_attempt < completedAttempt ||
+            (observed.run_attempt === completedAttempt && observed.status !== "completed")
+          : observed.run_number <= completedRunNumber))
     ) {
       // A successful scheduled pass advances its window; do not strand this completed run.
       throw new GitHubDiffDataError(
@@ -107,13 +115,15 @@ async function ciState(review) {
       candidate.head_branch === pullRequest.head.ref &&
       candidate.repository?.id === pullRequest.base.repo.id,
   );
-  // Invalid IDs make latest-run ordering untrustworthy, even if an older run passed.
+  // GitHub increments the workflow run number for each new run. Database IDs can arrive out of order.
   for (const candidate of candidates) {
     ciRunState(candidate);
   }
   // Delayed draft events can create wholly skipped PR runs after runnable CI.
   let run;
-  for (const candidate of candidates.toSorted((left, right) => right.id - left.id)) {
+  for (const candidate of candidates.toSorted(
+    (left, right) => right.run_number - left.run_number,
+  )) {
     if (
       candidate.status === "completed" &&
       (candidate.event !== "pull_request" || candidate.conclusion !== "skipped")

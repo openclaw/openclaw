@@ -191,8 +191,9 @@ export async function resolveModelAsync(
       readCapturedPreparedModelRuntimeCatalog(preparedModelRuntime)?.entries.find(
         (entry) => matchesSelectedModel(entry) && modelTransportRoutesMatch(entry, declared ?? {}),
       );
-    // Typed-only veto (#184996). Accepted edge: a main/nightly catalog saved under #198288 can refuse a
-    // listed model until the first restart after upgrading; releases never saved that value.
+    // Only inference.chat === false vetoes chat. Accepted upgrade edge: a main/nightly catalog
+    // that stored a stale false for a listed model can refuse it until the first restart after
+    // upgrading. No stable release wrote that stale value.
     assertModelSupportsChat(captured?.inference?.chat ?? declared?.inference?.chat, normalizedRef);
     const runtimeHooks = resolveRuntimeHooks(options);
     let staticCatalogResolved = false;
@@ -387,7 +388,6 @@ export async function resolveModelAsync(
 }
 
 // Providers registered by setup/auth can explain an otherwise opaque model miss.
-// See https://github.com/openclaw/openclaw/issues/17328.
 function buildUnknownModelError(params: {
   provider: string;
   modelId: string;

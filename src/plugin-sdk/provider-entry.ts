@@ -1,4 +1,3 @@
-import type { UnifiedModelCatalogEntry } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   normalizeStringEntries,
@@ -13,7 +12,6 @@ import type {
   PluginManifestSetupProvider,
 } from "../plugins/manifest-types.js";
 import { createProviderApiKeyAuthMethod } from "../plugins/provider-api-key-auth.js";
-import { readProviderCatalogResultEntries } from "../plugins/provider-catalog-result.js";
 import {
   buildManifestModelProviderConfig,
   buildSingleProviderApiKeyCatalog,
@@ -25,7 +23,6 @@ import type {
   ProviderCatalogResult,
   ProviderAuthMethod,
   ProviderPluginCatalog,
-  UnifiedModelCatalogProviderContext,
   ProviderPluginWizardSetup,
 } from "../plugins/types.js";
 import { createLazyRuntimeMethod, createLazyRuntimeModule } from "./lazy-runtime.js";
@@ -345,31 +342,6 @@ function resolveEnvVars(params: {
   return combined.length > 0 ? uniqueStrings(combined) : undefined;
 }
 
-async function runUnifiedTextCatalog(params: {
-  providerId: string;
-  catalog: ProviderPluginCatalog;
-  ctx: UnifiedModelCatalogProviderContext;
-  source: UnifiedModelCatalogEntry["source"];
-}): Promise<UnifiedModelCatalogEntry[]> {
-  const result = await params.catalog.run(params.ctx);
-  const rows: UnifiedModelCatalogEntry[] = [];
-  for (const [providerId, providerConfig] of readProviderCatalogResultEntries({
-    providerId: params.providerId,
-    result,
-  })) {
-    for (const model of providerConfig.models) {
-      rows.push({
-        kind: "text",
-        provider: providerId,
-        model: model.id,
-        ...(model.name ? { label: model.name } : {}),
-        source: params.source,
-      });
-    }
-  }
-  return rows;
-}
-
 /**
  * Builds a plugin entry for providers whose runtime exports exactly one primary model provider.
  */
@@ -523,28 +495,6 @@ export function defineSingleProviderPluginEntry(options: SingleProviderPluginOpt
                 ].includes(key),
             ),
           ),
-        });
-        api.registerModelCatalogProvider({
-          provider: providerId,
-          kinds: ["text"],
-          ...(staticCatalog
-            ? {
-                staticCatalog: (ctx: UnifiedModelCatalogProviderContext) =>
-                  runUnifiedTextCatalog({
-                    providerId,
-                    catalog: staticCatalog,
-                    ctx,
-                    source: "static",
-                  }),
-              }
-            : {}),
-          liveCatalog: (ctx: UnifiedModelCatalogProviderContext) =>
-            runUnifiedTextCatalog({
-              providerId,
-              catalog,
-              ctx,
-              source: "live",
-            }),
         });
       }
       options.register?.(api);

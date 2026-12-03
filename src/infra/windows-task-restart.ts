@@ -111,7 +111,7 @@ export function relaunchGatewayScheduledTask(env: NodeJS.ProcessEnv = process.en
       'del "%~f0" >nul 2>&1',
     );
     // The script embeds host paths and the task name; cmd.exe decodes it with
-    // the console code page, so plain UTF-8 garbles CJK content (#107416).
+    // the console code page, so plain UTF-8 garbles CJK content.
     fs.writeFileSync(
       scriptPath,
       encodeWindowsLauncherScript({

@@ -9,7 +9,7 @@ import {
   applySkillEnvOverrides,
   applySkillEnvOverridesFromSnapshot,
 } from "../../skills/runtime/env-overrides.js";
-import { resolveSkillResourceCandidates } from "../../skills/runtime/resource-candidates.js";
+import { prepareSkillReadResources } from "../../skills/runtime/skill-read-index.js";
 import { hasAgentRosterProperty, resolveAgentWorkspaceDir } from "../agent-scope-config.js";
 import { prepareInstalledSkillCatalog } from "../installed-skill-runtime.js";
 import type { SandboxContext } from "../sandbox/types.js";
@@ -145,7 +145,7 @@ export async function prepareEmbeddedSkills(params: {
     // Sandboxes keep their existing materialized paths; never resolve host library pins there.
     const skillReadResources = params.sandbox?.enabled
       ? undefined
-      : resolveSkillResourceCandidates(skillsSnapshot, libraryEntries);
+      : prepareSkillReadResources(skillsSnapshot, libraryEntries);
     return {
       restoreSkillEnv,
       skillReadResources,

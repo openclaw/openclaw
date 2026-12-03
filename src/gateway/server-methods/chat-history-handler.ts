@@ -226,7 +226,6 @@ export async function handleChatHistoryRequest({
           offset,
           messageId,
           ...(pageCursor ? { pageCursor } : {}),
-          ...(params.restoreRange ? { restoreRange: params.restoreRange } : {}),
           ...(continuity ? { continuity } : {}),
         },
         { cfg, method, respond, signal, deltaCursor, projectMentions },
@@ -571,6 +570,12 @@ export async function handleChatHistoryRequest({
         ...(inputReceipts ? { inputReceipts, inputConsumptions } : {}),
         ...(historyPage.deltaCursor ? { deltaCursor: historyPage.deltaCursor } : {}),
         ...(historyPage.continuity ? { continuity: historyPage.continuity } : {}),
+        ...(historyPage.historyOrigin
+          ? {
+              historyOrigin:
+                !isCurrentSession || retainedTranscript ? "historical" : historyPage.historyOrigin,
+            }
+          : {}),
         ...(historyPage.windowReset ? { windowReset: true } : {}),
         ...(historyPage.responseOffset !== undefined ? { offset: historyPage.responseOffset } : {}),
         defaults,

@@ -979,4 +979,61 @@ describe("recoverEmbeddedRunOverflow", () => {
       assertActive: expect.any(Function),
     });
   });
+
+  describe("earlier-history rejection", () => {
+    const rejection = (rejectedEarlierItem?: string): AssistantMessage => ({
+      ...makeAssistantMessage({
+        stopReason: "error",
+        errorMessage:
+          "400 messages.1.content.0.tool_result: all content must be type `text` if `is_error` is true",
+      }),
+      ...(rejectedEarlierItem ? { rejectedEarlierItem } : {}),
+    });
+
+    it("compacts once, tells the person, and retries; a second rejection stays terminal", async () => {
+      const input = makeInput({
+        promptError: null,
+        assistantOverflowCandidate: rejection("messages.1"),
+      });
+      const first = await recoverEmbeddedRunOverflow(input);
+      const second = await recoverEmbeddedRunOverflow(input);
+
+      expect([first, second]).toEqual([{ action: "retry" }, { action: "none" }]);
+      expect(mocks.compact).toHaveBeenCalledOnce();
+      // The same preparation `/compact` uses: no pending-request hold, so its minimum tail applies.
+      expect(
+        readCompactionAccountingRecorder(mocks.compact.mock.calls[0]?.[0]?.runtimeContext),
+      ).toMatchObject({ manualPreparation: true, pendingRequestState: undefined });
+      expect(input.onCompactionHookMessages).toHaveBeenCalledExactlyOnceWith({
+        phase: "after",
+        messages: [expect.stringContaining("including the recent turns")],
+      });
+      expect(input.prepareCompactedTranscriptRetry).toHaveBeenCalledOnce();
+      expect(mocks.warn).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /^\[rejected-history-recovery\] .* earlier item messages\.1;.*error=400 messages\.1/u,
+        ),
+      );
+    });
+
+    it("does not compact a rejection the transport did not attribute to earlier history", async () => {
+      const input = makeInput({ promptError: null, assistantOverflowCandidate: rejection() });
+      expect(await recoverEmbeddedRunOverflow(input)).toEqual({ action: "none" });
+      expect(mocks.compact).not.toHaveBeenCalled();
+    });
+
+    it("stays terminal when compaction cannot remove anything", async () => {
+      mocks.compact.mockResolvedValueOnce({
+        ok: true,
+        compacted: false,
+        reason: "Nothing to compact (session too small)",
+      });
+      const input = makeInput({
+        promptError: null,
+        assistantOverflowCandidate: rejection("messages.1"),
+      });
+      expect(await recoverEmbeddedRunOverflow(input)).toEqual({ action: "none" });
+      expect(input.onCompactionHookMessages).not.toHaveBeenCalled();
+    });
+  });
 });

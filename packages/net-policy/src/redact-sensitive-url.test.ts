@@ -46,6 +46,7 @@ it.each([
     "https://example.com/cb#access_token%3D***%26keep%3Dvisible",
   ],
   [exampleUrl("?keep=1&keep=2&token=a&token=b"), exampleUrl("?keep=1&keep=2&token=***")],
+  [exampleUrl("?a=%20b&c&token=x&d=e+f"), exampleUrl("?a=+b&c=&token=***&d=e+f")],
 ])("redacts secrets without changing safe URL components: %s", (value, expected) => {
   expect(redactSensitiveUrl(value)).toBe(expected);
 });
@@ -81,6 +82,11 @@ it.each([
     "fatal: retry https://***:***@one.example then https://***:***@two.example",
   ],
   ["https://outer.example/#access_token%3Dmalformed-secret%ZZ", "https://outer.example/#***"],
+  [
+    "retry http:proxy then https://user:pass/part@inner.example/x",
+    "retry http:proxy then https://***:***@inner.example/x",
+  ],
+  ["failed /cb?next?retry&token=secret&keep=1", "failed /cb?next?retry&token=***&keep=1"],
 ])("redacts malformed, diagnostic, or over-encoded URL %s", (value, expected) => {
   expect(redactSensitiveUrlLikeString(value)).toBe(expected);
 });
@@ -183,4 +189,29 @@ it("redacts repeatedly encoded sensitive query parameter names", () => {
   for (const layers of [0, 1, 8, 20]) {
     expectRedacted(exampleUrl(`?${encodeRepeatedly("%74oken", layers)}=SECRET`), ["SECRET"]);
   }
+});
+
+function expectFastRedaction(redact: (value: string) => string, value: string, expected = value) {
+  const started = performance.now();
+  expect(redact(value)).toBe(expected);
+  // Repeating the scan per occurrence takes seconds here; one pass takes milliseconds.
+  expect(performance.now() - started).toBeLessThan(1_000);
+}
+
+it.each([
+  ["special schemes", "http:".repeat(40_000)],
+  ["special scheme words after a percent escape", `%41 ${"http: ".repeat(60_000)}`],
+  ["query delimiters", "?".repeat(80_000)],
+  ["host labels after a percent escape", `%41 //x/@${"a.".repeat(40_000)} `],
+])("redacts long text with repeated %s in linear time", (_name, repeated) => {
+  expectFastRedaction(redactSensitiveUrlLikeString, `MCP error -32000: ${repeated}`);
+});
+
+it("redacts a URL with many sensitive query parameters in linear time", () => {
+  const names = Array.from({ length: 6_000 }, (_, index) => `t${index}_token`);
+  expectFastRedaction(
+    redactSensitiveUrl,
+    exampleUrl(`?${names.map((name) => `${name}=1`).join("&")}`),
+    exampleUrl(`?${names.map((name) => `${name}=***`).join("&")}`),
+  );
 });

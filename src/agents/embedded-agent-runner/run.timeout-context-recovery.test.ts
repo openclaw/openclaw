@@ -254,7 +254,7 @@ describe("timeout recovery", () => {
     });
     abandonRun("other-store-timeout", otherTarget);
     abandon("run-timeout");
-    // Delivery is recorded once and never retried (c6ecb5f9f2a), so a recovering requester
+    // Delivery is recorded once and never retried, so a recovering requester
     // receives the completion through one dispatch that waits in its mailbox.
     dispatchGatewayMethodInProcess.mockResolvedValueOnce({
       status: "ok",

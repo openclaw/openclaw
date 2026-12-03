@@ -440,9 +440,6 @@ paired-device image is provisioned.
 
 Eligible core-source and core-test PRs use targeted type checks when every selected compiler input exists in the checkout. Deleted Markdown files and UI stylesheets do not prevent narrowing for accompanying code changes. GitHub and hybrid profiles distribute the selected consumers across their existing core stripes; the Blacksmith profile checks them in the central row. Ambiguous ownership and deleted compiler inputs keep the full type-check coverage.
 
-Numeric test-budget records retain full guard coverage without widening an
-otherwise scoped source/test compiler and lint selection.
-
 Qualified source and root-test edits lint the changed files and their transitive
 consumers. Configuration inputs, missing files, and ambient declarations retain the
 full lint fallback. The central row keeps the complete test and root-file

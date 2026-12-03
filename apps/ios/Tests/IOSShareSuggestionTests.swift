@@ -1,4 +1,5 @@
 import Intents
+import OpenClawChatUI
 import OpenClawKit
 import XCTest
 @testable import OpenClaw
@@ -42,5 +43,92 @@ final class IOSShareSuggestionTests: XCTestCase {
         XCTAssertNil(IOSShareSuggestion(intent: intent, config: config("gateway-a", "agent:raven:home")))
         XCTAssertNil(IOSShareSuggestion(intent: intent, config: config("gateway-a", "agent:robin:home", access: true)))
         XCTAssertNil(IOSShareSuggestion(intent: intent, config: nil))
+    }
+
+    @MainActor
+    func testShareRecentSessionsKeepNamedConversationsNewestFirst() throws {
+        let json = #"""
+        [
+          {"key":"agent:molty:ios-old","label":"Lisbon trip","updatedAt":10},
+          {"key":"agent:molty:main","updatedAt":30},
+          {"key":"agent:molty:subagent:worker","label":"Worker","updatedAt":40},
+          {"key":"agent:molty:ios-unnamed","updatedAt":35},
+          {"key":"agent:molty:dashboard:child","label":"Child research","parentSessionKey":"agent:molty:ios-new","updatedAt":50},
+          {"key":"agent:molty:ios-spawned","label":"Spawned helper","spawnedBy":"agent:molty:main","updatedAt":45},
+          {"key":"agent:molty:ios-new","label":"Balcony garden","updatedAt":20}
+        ]
+        """#
+        let entries = try JSONDecoder().decode([OpenClawChatSessionEntry].self, from: Data(json.utf8))
+        let sessions = NodeAppModel.shareRecentSessions(from: entries, mainSessionKey: "main", agentID: "molty")
+        XCTAssertEqual(sessions.map(\.title), ["Main chat", "Balcony garden", "Lisbon trip"])
+        // Home keeps the relay's key form so the sheet shows it once.
+        XCTAssertEqual(sessions.first?.sessionKey, "main")
+    }
+
+    @MainActor
+    func testShareRecentSessionsOfferConversationsTitledOnlyByTheGateway() throws {
+        let json = #"""
+        [
+          {"key":"agent:molty:ios-derived","derivedTitle":"Plan the Lisbon trip","updatedAt":20},
+          {"key":"agent:molty:ios-untitled","updatedAt":30}
+        ]
+        """#
+        let entries = try JSONDecoder().decode([OpenClawChatSessionEntry].self, from: Data(json.utf8))
+        let sessions = NodeAppModel.shareRecentSessions(from: entries, mainSessionKey: "main", agentID: "molty")
+        XCTAssertEqual(sessions.map(\.title), ["Plan the Lisbon trip"])
+    }
+
+    @MainActor
+    func testShareDestinationsFollowRenameAndArchiveButNotActivity() throws {
+        func rows(_ rows: [(key: String, label: String, archived: Bool, updatedAt: Int)]) throws
+        -> [ShareRecentSession] {
+            let json = rows.map { row in
+                #"{"key":"\#(row.key)","label":"\#(row.label)","archived":\#(row.archived),"updatedAt":\#(row.updatedAt)}"#
+            }
+            let data = Data("[\(json.joined(separator: ","))]".utf8)
+            let entries = try JSONDecoder().decode([OpenClawChatSessionEntry].self, from: data)
+            return NodeAppModel.shareRecentSessions(from: entries, mainSessionKey: "main", agentID: "molty")
+        }
+        func destinations(_ sessions: [ShareRecentSession]) -> ShareRecentDestinations {
+            ShareRecentDestinations(
+                gatewayStableID: "gw",
+                homeSessionKey: "main",
+                agentID: "molty",
+                agentName: "Molty",
+                agentAvatar: nil,
+                sessions: sessions)
+        }
+        let garden = (key: "agent:molty:ios-2", label: "Balcony garden", archived: false, updatedAt: 5)
+        let before = try rows([("agent:molty:ios-1", "Lisbon trip", false, 10), garden])
+        let renamed = try rows([("agent:molty:ios-1", "Porto trip", false, 10), garden])
+        let archived = try rows([("agent:molty:ios-1", "Lisbon trip", true, 10), garden])
+        let replied = try rows([("agent:molty:ios-1", "Lisbon trip", false, 99), garden])
+
+        XCTAssertEqual(renamed.map(\.title), ["Porto trip", "Balcony garden"])
+        XCTAssertEqual(archived.map(\.title), ["Balcony garden"])
+        XCTAssertFalse(NodeAppModel.shareDestinationsLookAlike(destinations(before), destinations(renamed)))
+        XCTAssertFalse(NodeAppModel.shareDestinationsLookAlike(destinations(before), destinations(archived)))
+        // A reply only moves timestamps: no new write.
+        XCTAssertTrue(NodeAppModel.shareDestinationsLookAlike(destinations(before), destinations(replied)))
+    }
+
+    @MainActor
+    func testClearingTheChatCacheClearsTheShareDestinations() {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("share-destinations-\(UUID().uuidString)", isDirectory: true)
+        let store = ShareDestinationStore(directoryURL: directory)
+        store.save(ShareRecentDestinations(
+            gatewayStableID: "gw",
+            homeSessionKey: "main",
+            agentID: "molty",
+            agentName: "Molty",
+            agentAvatar: nil,
+            sessions: [ShareRecentSession(sessionKey: "agent:molty:ios-1", title: "Lisbon trip", updatedAtMs: 1)]))
+        let appModel = NodeAppModel()
+        appModel.shareDestinationStore = store
+
+        appModel.clearShareDestinations()
+
+        XCTAssertNil(store.load(gatewayStableID: "gw"))
     }
 }

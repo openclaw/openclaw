@@ -1841,4 +1841,3 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expectOk(rerun.sendInvokeResult, "safe-builtin-ok");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

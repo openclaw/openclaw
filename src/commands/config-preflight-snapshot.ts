@@ -467,13 +467,15 @@ export async function readAdmittedConfigSnapshot(params: {
           const { getGatewayStartGuardErrors, publishGatewayRunConfigMigration } =
             await import("../cli/gateway-cli/pre-bootstrap.js");
           const { upgradeStateOnGatewayStart } = await import("../state/state-upgrade-startup.js");
-          const upgrade = await upgradeStateOnGatewayStart(
-            env,
-            () =>
-              getGatewayStartGuardErrors({
-                configExists: admitted.snapshot.exists,
-                mode: admitted.snapshot.config.gateway?.mode,
-              }).length === 0,
+          const upgrade = await measureDoctorConfigPreflightStep("state-upgrade", () =>
+            upgradeStateOnGatewayStart(
+              env,
+              () =>
+                getGatewayStartGuardErrors({
+                  configExists: admitted.snapshot.exists,
+                  mode: admitted.snapshot.config.gateway?.mode,
+                }).length === 0,
+            ),
           );
           if (upgrade?.status === "upgraded") {
             // The migration owner changed the live file after admission read it.

@@ -1230,4 +1230,3 @@ export class ExtensionRelayBridge {
     this.tabs.clear();
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

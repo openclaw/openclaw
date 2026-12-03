@@ -454,7 +454,7 @@ export async function fetchWithTimeoutGuarded(
 ): Promise<GuardedFetchResult> {
   // Proxy-only networks cannot resolve targets locally. Preserve explicit transport
   // policy; the proxy owner excludes ALL_PROXY-only and NO_PROXY direct routes so
-  // those requests retain DNS pinning (#64974).
+  // those requests retain DNS pinning.
   const resolvedMode =
     options?.mode ??
     (!options?.dispatcherPolicy && shouldUseEnvHttpProxyForUrl(url)

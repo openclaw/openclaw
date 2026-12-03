@@ -17,8 +17,9 @@ host; expensive checks and busy or unqualified local hosts can use remote proof.
 Never execute untrusted repository tooling locally; use
 secretless fork CI or sanitized direct AWS, never credential-hydrated Testbox.
 
-Acquire only when the command is ready; reuse task-owned leases and stop them
-before handoff. Finish commands and cleanup before syncing or reusing a lease.
+Prefer a task-owned warm lease that meets the build’s memory and source-isolation
+requirements. Acquire only when the command is ready; stop the lease before
+handoff. Finish commands and cleanup before syncing or reusing a lease.
 
 Routine Linux proof defaults to Boat. The OpenClaw wrapper selects `class: fast`
 (8 vCPU / 16 GB) for new Boat leases unless sizing is explicit. The repository
@@ -157,7 +158,15 @@ check.
 
 See [local commands](/reference/test/local) for focused development proof.
 
-For untrusted proof, lazily warm with `--provider aws`. Every run must set
+## Untrusted AWS builds
+
+For untrusted OpenClaw builds and tests, acquire the dedicated lease from clean,
+trusted `main` with `node scripts/crabbox-wrapper.mjs warmup --provider aws`
+and the public-network isolation flags below. The wrapper requests at least
+16 GiB at creation, including for Pond-tagged leases. If using the installed
+native client directly, pass `--min-memory-mib 16384` (or the higher required
+minimum) on `warmup`, **not** on the subsequent `run --id`. A Pond tag is not
+a size request. Every run must set
 `CRABBOX_ENV_ALLOW=CI`, pass `--provider aws --no-hydrate`, and use
 a fresh temporary remote `HOME` before installing dependencies or running
 tests. Use a newly warmed lease dedicated to that untrusted source; never reuse

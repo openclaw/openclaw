@@ -27,7 +27,10 @@ import {
   buildMediaGenerationDurationDetails,
   buildSavedMediaAttachment,
 } from "./media-generate-result-shared.js";
-import { createMediaGenerateExecute } from "./media-generate-tool-actions-shared.js";
+import {
+  createMediaGenerateExecute,
+  MEDIA_GENERATE_MODEL_CHOICE_GUIDANCE,
+} from "./media-generate-tool-actions-shared.js";
 import { acquireMediaGenerationToolProviders } from "./media-generation-tool-providers.js";
 import {
   buildMediaReferenceDetails,
@@ -127,7 +130,9 @@ export function createMusicGenerateTool(
     name: "music_generate",
     displaySummary: "Generate music",
     description:
-      "Create song/jingle/beat/loop/soundtrack/anthem/instrumental. Make/generate music => call; lyrics-only request => text only. prompt: style/genre/mood/tempo/instruments/purpose; lyrics: exact sung words; image/images condition on reference image(s). action=list discovers providers/models. Session chat background: call once/request; result returns as a later turn that sends the media. This turn: short ack at most, then end; no poll/yield. status checks active task.",
+      "Create song/jingle/beat/loop/soundtrack/anthem/instrumental. Make/generate music => call; lyrics-only request => text only. prompt: style/genre/mood/tempo/instruments/purpose; lyrics: exact sung words; image/images condition on reference image(s). " +
+      MEDIA_GENERATE_MODEL_CHOICE_GUIDANCE +
+      " Session chat background: call once/request; result returns as a later turn that sends the media. This turn: short ack at most, then end; no poll/yield. status checks active task.",
     parameters: MusicGenerateToolSchema,
     execute: createMediaGenerateExecute({
       options,

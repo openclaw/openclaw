@@ -65,7 +65,7 @@ export type OpenAIRealtimeVoiceBridgeConfig = RealtimeVoiceBridgeCreateRequest &
     callId?: string;
     gaSessionPolicy?: RealtimeGaSessionPolicy;
     voice?: OpenAIRealtimeVoice;
-    logger: Pick<import("openclaw/plugin-sdk/plugin-entry").PluginLogger, "warn">;
+    logger: Pick<import("openclaw/plugin-sdk/plugin-entry").PluginLogger, "debug" | "warn">;
   };
 
 export const OPENAI_REALTIME_DEFAULT_MODEL = "gpt-realtime-2.1";

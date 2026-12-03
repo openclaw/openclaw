@@ -351,7 +351,7 @@ function buildApprovalReactionPromptText(params: {
   const allowedDecisions = listDecisionActions(view.actions);
   const sections: string[] = [];
   if (view.approvalKind === "exec") {
-    // Bold headers and field labels (#85954). Channels that render markdown
+    // Bold headers and field labels. Channels that render markdown
     // translate these into native styling — iMessage into attributed-body
     // ranges — and channels that downgrade drop the markers cleanly.
     const header = ["**Exec approval required**", `**ID:** ${view.approvalId}`];
@@ -578,7 +578,7 @@ export function buildApprovalReactionPendingContent(params: {
 /**
  * Prompt copy for channels whose native controls (Apple Messages polls, inline
  * buttons) own the decision surface. Same bold headers and labels as the
- * reaction prompt (#85954) minus the tapback hint, which would advertise a
+ * reaction prompt minus the tapback hint, which would advertise a
  * second, redundant control path next to the native one.
  */
 export function buildApprovalNativeControlsPromptText(params: {

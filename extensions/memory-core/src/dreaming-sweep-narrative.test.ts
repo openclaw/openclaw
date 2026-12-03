@@ -356,7 +356,9 @@ describe("dreaming sweep diary publication", () => {
   it("publishes prepared Light material when REM report publication fails", async () => {
     const sweep = await createSweep({ failRemReport: true });
     await sweep.run();
-    expect(logText(sweep.logger.error)).toContain("rem dreaming failed");
+    const error = logText(sweep.logger.error);
+    expect(error).toContain("rem dreaming failed");
+    expect(error).toContain("(while writing the phase report)");
     expect(logText(sweep.logger.warn)).toContain("failed=1, degraded=0, narrativesPending=0");
     expectNarrative(sweep, "anthropic/claude-haiku-4-5");
     expect(diaryEntryCount(await sweep.readDreams())).toBe(1);

@@ -384,7 +384,7 @@ function isDisplayHiddenProjectedMessage(message: Record<string, unknown>): bool
   return isOpenClawRuntimeContextCustomMessage(message);
 }
 
-export function isDisplayHeartbeatAcknowledgement(
+function isDisplayHeartbeatAcknowledgement(
   message: RoleContentMessage,
   allowTruncated = false,
 ): boolean {
@@ -486,7 +486,7 @@ function canCarryProjectedTurnBoundary(message: RoleContentMessage | null): bool
   return Boolean(message && message.role !== "system" && message.role !== "custom");
 }
 
-export function openclawAssistantModel(message: Record<string, unknown>): string | undefined {
+function openclawAssistantModel(message: Record<string, unknown>): string | undefined {
   return message.role === "assistant" &&
     message.provider === "openclaw" &&
     typeof message.model === "string"

@@ -100,13 +100,15 @@ it.each([
   ["same-ID unmatched run", ""],
   ["permission denied", "operator.admin"],
   ["personal permission denied", "operator.admin"],
+  ["cron run", "Plugin reload did not start. This automation run ends when this turn ends"],
 ])("ends the turn before reload and resumes once: %s", async (outcome, expectedText) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const sessionKey = "agent:main:reload";
+    const sessionKey = outcome === "cron run" ? "agent:main:cron:j:run:s" : "agent:main:reload";
     const sessionId = "reload-session";
     const runId = "reload-run";
     const withoutRunId = outcome === "same-ID without run ID";
     const refusesHandoff =
+      outcome === "cron run" ||
       outcome === "same-ID unmatched run" ||
       outcome === "same-ID without run ID" ||
       outcome === "permission denied" ||
@@ -204,11 +206,11 @@ it.each([
             : tool.execute("handoff", request);
         };
         if (refusesHandoff) {
-          await expect(execute()).rejects.toThrow(
-            outcome.includes("permission denied") ? "operator.admin" : callerRequired,
-          );
+          await expect(execute()).rejects.toThrow(expectedText || callerRequired);
+          // Refused before anything yields, fences or reloads; the turn keeps running.
           expect(order).toEqual([]);
           expectNoHandoff();
+          expect(runAbort.signal.aborted).toBe(false);
           expect(operation.result).toBeNull();
           if (other) {
             expect(other).toMatchObject({ result: null, abortSignal: { aborted: false } });

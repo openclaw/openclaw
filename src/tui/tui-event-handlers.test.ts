@@ -1397,4 +1397,3 @@ describe("tui-event-handlers: streaming watchdog", () => {
     expect(h.log.dismissPendingSystem).toHaveBeenCalledWith("run-old");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

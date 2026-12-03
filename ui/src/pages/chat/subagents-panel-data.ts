@@ -7,6 +7,7 @@ import { createStandaloneSidebarNarration } from "../../components/app-sidebar-s
 import { readSidebarToolActivity } from "../../components/sidebar-tool-activity.ts";
 import { resolveToolDisplayIdentity } from "../../lib/chat/tool-display-identity.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { compactModelName } from "../../lib/model-compact-name.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import type { SessionMethodAccess } from "../../lib/session-method-access.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
@@ -42,6 +43,8 @@ const MAX_RETAINED_CALLS = 1024;
 export type SubagentsPanelRow = {
   session: GatewaySessionRow;
   modelLabel?: string;
+  /** Visible beside the provider's mark; `modelLabel` stays the title and accessible name. */
+  modelCompactLabel?: string;
   modelProvider?: string;
   depth?: number;
   callCount?: { count: number; exact: boolean };
@@ -570,14 +573,24 @@ export class SubagentsPanelData {
       }).abort;
       const activeModel = session.activeModel?.trim();
       const selectedModel = session.model?.trim();
+      const fallback =
+        activeModel &&
+        (activeModel !== selectedModel || session.activeModelProvider !== session.modelProvider);
+      const modelLabel = fallback
+        ? activeModel
+        : session.modelDisplayName?.trim() || selectedModel || undefined;
+      const modelProvider = activeModel ? session.activeModelProvider : session.modelProvider;
       return {
         session,
-        modelLabel:
-          activeModel &&
-          (activeModel !== selectedModel || session.activeModelProvider !== session.modelProvider)
-            ? activeModel
-            : session.modelDisplayName?.trim() || selectedModel || undefined,
-        modelProvider: activeModel ? session.activeModelProvider : session.modelProvider,
+        modelLabel,
+        modelCompactLabel:
+          modelLabel &&
+          compactModelName(
+            modelLabel,
+            (fallback ? activeModel : selectedModel) ?? "",
+            modelProvider,
+          ),
+        modelProvider,
         depth: this.depths.get(session.key) ?? 0,
         callCount: metrics ? subagentToolCallCount(metrics) : undefined,
         activity:

@@ -257,7 +257,7 @@ private func assertConfigLookupCannotRecreateRoute(
         var dropCounts: [Int] = []
         for _ in 0..<250 {
             dropCounts = await connection._test_handlePush(
-                .event(EventFrame(type: "event", event: "presence")), socketGeneration: 1)
+                .event(EventFrame(type: "event", event: "cron")), socketGeneration: 1)
         }
         // The chat queue lost its initial snapshot, the lifecycle queue lost nothing,
         // and the unfiltered queue lost one buffered delivery for every server event.
@@ -274,7 +274,7 @@ private func assertConfigLookupCannotRecreateRoute(
         #expect(gatewayGenerationSnapshotVersion(lifecycleDelivery) == "filtered")
         let allDelivery = await allIterator.next()
         if case let .event(frame) = allDelivery?.push {
-            #expect(frame.event == "presence")
+            #expect(frame.event == "cron")
         } else {
             Issue.record("The unfiltered subscriber must still receive unrelated events")
         }

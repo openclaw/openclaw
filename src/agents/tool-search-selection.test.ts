@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { ToolSearchConfig as AuthoredToolSearchConfig } from "../config/types.tools.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { bindAgentToolAvailability } from "./agent-tool-availability.js";
 import { createAgentHarnessPromptToolPolicy } from "./harness/prompt-tool-policy.js";
@@ -52,7 +53,12 @@ function tool(name: string, source: "core" | "plugin" | "mcp" = "core"): AnyAgen
   return result;
 }
 
-function catalog(selection: ToolSearchSelection, mode?: "tools" | "directory") {
+type AuthoredToolSearchSelection = Pick<
+  Exclude<AuthoredToolSearchConfig, boolean>,
+  "include" | "exclude"
+>;
+
+function catalog(selection: AuthoredToolSearchSelection, mode?: "tools" | "directory") {
   const config: OpenClawConfig = {
     tools: { toolSearch: { ...selection, ...(mode ? { mode } : {}) } },
   };
@@ -222,7 +228,7 @@ describe("Tool Search selectors", () => {
     using cleanup = catalog({});
     const { catalogRef } = cleanup;
     const targets = [tool("allowed_lookup"), tool("denied_lookup"), tool("other_lookup")];
-    const apply = (selection: ToolSearchSelection) => {
+    const apply = (selection: AuthoredToolSearchSelection) => {
       const config: OpenClawConfig = { tools: { toolSearch: { mode: "tools", ...selection } } };
       const ctx = { config, catalogRef };
       const surface = applyCatalog(ctx, filterToolsByPolicy(targets, { deny: ["denied_lookup"] }));

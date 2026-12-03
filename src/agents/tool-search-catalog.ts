@@ -168,25 +168,40 @@ export function prepareToolSearchCatalogExecutionTool(
   entry: ToolSearchCatalogEntry,
   options: { prepareInput?: boolean; validateInput?: boolean },
 ): CatalogTool {
-  const prepareInput =
-    options.prepareInput &&
-    entry.source === "openclaw" &&
-    "prepareBeforeToolCallParams" in entry.tool &&
-    typeof entry.tool.prepareBeforeToolCallParams === "function";
-  const validateInput = options.validateInput && entry.source === "openclaw";
-  if (!prepareInput && !validateInput) {
+  if (entry.source !== "openclaw") {
     return entry.tool;
   }
-  // SAFETY: both gates above restrict wrapper execution to OpenClaw-owned catalog tools.
+  // SAFETY: Only OpenClaw-owned catalog tools reach this point.
   const tool = entry.tool as AnyAgentTool;
-  const wrapperOptions = options.prepareInput ? { protectNetworkErrors: false } : undefined;
-  if (!isToolWrappedWithBeforeToolCallHook(tool)) {
-    return wrapToolWithBeforeToolCallHook(tool, undefined, wrapperOptions);
+  if (
+    !options.validateInput &&
+    !(options.prepareInput && typeof tool.prepareBeforeToolCallParams === "function")
+  ) {
+    return tool;
   }
-  if (!wrapperOptions || getBeforeToolCallDiagnosticOptions(tool)?.protectNetworkErrors === false) {
-    return entry.tool;
+  const wrapped = isToolWrappedWithBeforeToolCallHook(tool);
+  if (wrapped) {
+    if (!options.prepareInput) {
+      return tool;
+    }
+    const source = getBeforeToolCallSourceTool(tool);
+    // The catalog already bound the run context. The error override only affects network tools.
+    if (
+      (source &&
+        source.parameters === tool.parameters &&
+        source.resultContentSource === tool.resultContentSource &&
+        tool.resultContentSource !== "network") ||
+      getBeforeToolCallDiagnosticOptions(tool)?.protectNetworkErrors === false
+    ) {
+      return tool;
+    }
   }
-  return rewrapToolWithBeforeToolCallHook(tool, undefined, wrapperOptions);
+  const bindHook = wrapped ? rewrapToolWithBeforeToolCallHook : wrapToolWithBeforeToolCallHook;
+  return bindHook(
+    tool,
+    undefined,
+    options.prepareInput ? { protectNetworkErrors: false } : undefined,
+  );
 }
 
 function toCatalogEntry(tool: CatalogTool, sourceOverride?: CatalogSource): ToolSearchCatalogEntry {

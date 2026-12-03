@@ -48,7 +48,7 @@ describe("Codex dynamic-tool results go through the one tool-result bound", () =
     expect(text).toContain("LAST-ROW");
     expect(estimateToolResultTextChars(text)).toBeLessThanOrEqual(32_000);
     // Codex reads with its own native tools, which cannot open a Gateway temp file.
-    expect(text).toMatch(/\[\.\.\. \d+ chars omitted\]/u);
+    expect(text).toMatch(/\[\.\.\. \d+ chars omitted\. Incomplete result[^\]]*\]/u);
     expect(text).not.toContain("Full output:");
   });
 

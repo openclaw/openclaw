@@ -2603,4 +2603,3 @@ describe("createTelegramBot", () => {
     expect(sendMessageSpy.mock.calls.at(0)?.[1]).toContain("plugin bind approval");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

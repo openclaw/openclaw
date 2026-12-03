@@ -2,6 +2,7 @@ import type { AgentMessage, StreamFn } from "../../packages/agent-core/src/types
 import type { AuthProfileCredential, OAuthCredential } from "../agents/auth-profiles/types.js";
 import type { FailoverReason } from "../agents/failover/signal.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
+import type { ProviderModelProfilePolicy } from "../agents/model-profile.types.js";
 import type { ProviderSystemPromptContribution } from "../agents/system-prompt-contribution.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { ModelProviderConfig } from "../config/types.js";
@@ -94,7 +95,7 @@ import type {
   ProviderReconcileLocalServiceContext,
 } from "./provider-transport.types.js";
 
-export type ProviderPlugin = {
+export type ProviderPlugin = ProviderModelProfilePolicy & {
   id: string;
   pluginId?: string;
   /** Loader-owned dependency root, shared by lightweight and full registration. */

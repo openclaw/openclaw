@@ -11,6 +11,12 @@ record its CI state. Use a clean worktree and the canonical
 it. A handoff adopts the recorded cut instead of choosing another. Never absorb
 unrelated dirty files.
 
+When a new line diverges from the previous stable, check the fixes that users already have.
+Carry missing patches, or explain each omission in the contribution record as
+`Not carried from vYYYY.M.PATCH <#PR or full commit SHA>: reason`. Changes that
+cannot be verified by origin or content are listed separately for review, not counted
+as missing. At promotion use the publication observation of npm `latest`, not local tags.
+
 The release branch is the active queue. Moving main is a workflow/provenance
 source, not an invitation to add fixes. Follow
 [backports and new fixes](../SKILL.md#backports-and-new-fixes): apply existing
@@ -62,7 +68,7 @@ Before freezing **Code SHA** on every release track, update
 `extensions/codex/package.json` to the exact latest stable `@openai/codex`
 version (`npm view @openai/codex dist-tags.latest`). Backport the complete main
 update when available, including matching lockfile, protocol, and version pins;
-run the affected Codex checks. See [PR #200784](https://github.com/openclaw/openclaw/pull/200784).
+run the affected Codex checks.
 If already current, record the check. New versions after freeze do not reopen intake.
 
 ## Selected changes and compatibility

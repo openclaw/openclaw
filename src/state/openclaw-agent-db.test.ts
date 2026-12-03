@@ -2481,5 +2481,3 @@ it("closes cached handles on normal process exit so no stale WAL remains", () =>
   const walBytesAfterExit = fs.existsSync(walPath) ? fs.statSync(walPath).size : 0;
   expect(walBytesAfterExit).toBe(0);
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

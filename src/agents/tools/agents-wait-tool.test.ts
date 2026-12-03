@@ -58,6 +58,18 @@ vi.mock("../subagents/registry/subagent-registry-publication.js", async (importO
   };
 });
 
+const agentsWaitWarn = vi.hoisted(() => vi.fn());
+vi.mock("../../logging/subsystem.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../logging/subsystem.js")>();
+  return {
+    ...original,
+    createSubsystemLogger: (name: string) => ({
+      ...original.createSubsystemLogger(name),
+      ...(name === "agents/agents-wait" ? { warn: agentsWaitWarn } : {}),
+    }),
+  };
+});
+
 import { isToolResultError } from "../tool-result-error.js";
 import { createAgentsWaitTool, waitForCollectorCompletion } from "./agents-wait-tool.js";
 import {
@@ -470,6 +482,44 @@ describe("agents_wait", () => {
       ],
     });
     expect(isToolResultError(mixed)).toBe(false);
+  });
+
+  it("logs a failed final-answer read and returns the preview with the unavailable notice", async () => {
+    const announceOutput = await import("../subagents/announce/subagent-announce-output.js");
+    vi.spyOn(announceOutput, "readSubagentRunFinalAnswerEvidence").mockRejectedValueOnce(
+      new Error("Session stores for agent worker are unavailable"),
+    );
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+    });
+    agentsWaitWarn.mockClear();
+    const preview = `${"finding\n".repeat(10)}…`;
+    addRun(
+      "read-failed",
+      { status: "done" },
+      {
+        execution: { status: "terminal", outcome: { status: "ok" } },
+        completion: {
+          required: false,
+          terminalReply: { disposition: "visible", text: preview },
+        },
+      },
+    );
+
+    const result = await executeWait(["read-failed"]);
+
+    expect(result.details).toMatchObject({
+      completed: [
+        {
+          runId: "read-failed",
+          resultTruncated: true,
+          result: `${preview}\n\n[truncated: the complete child answer is unavailable; this is its 4,096-character preview]`,
+        },
+      ],
+    });
+    expect(agentsWaitWarn).toHaveBeenCalledExactlyOnceWith(
+      "collector final answer read failed (run read-failed, child agent:worker:subagent:read-failed): Error: Session stores for agent worker are unavailable",
+    );
   });
 
   it("is idempotent and returns per-id ownership and unknown errors", async () => {

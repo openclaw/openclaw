@@ -354,6 +354,9 @@ describe("sessions view", () => {
       ],
     });
     expectTexts(selector, ["z", "a", "rail", "archived"]);
+    expect(
+      Array.from(queryAll(".session-data-row"), (row) => row.textContent.includes("Pinned")),
+    ).toEqual([true, true, false, false]);
     await renderSettled(rows, {
       personalSidebarEntries: ["session:a", "session:z"],
       sortColumn: "key",

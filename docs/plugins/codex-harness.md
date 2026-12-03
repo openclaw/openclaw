@@ -59,7 +59,9 @@ native resume fails, OpenClaw refuses the acknowledgment before creating or savi
 a replacement. Restore the original tools and runtime configuration and retry
 from the original conversation. The review remains pending until Codex accepts
 the continuation; acknowledgment does not bypass the review checks or repair a
-binding that was already replaced by an earlier failed attempt.
+binding that was already replaced by an earlier failed attempt. When the stored
+binding no longer points at the reviewed thread, the acknowledgment fails with
+that cause before any native request; reset the chat or start a new one.
 
 ## Shared output projection
 

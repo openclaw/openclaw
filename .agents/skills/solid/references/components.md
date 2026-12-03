@@ -82,6 +82,5 @@ identities out of store proxies; preserve existing WeakMap caches.
 ## Size
 
 Preserve behavior with the simplest code that keeps the contract. Add no wrapper
-layers or helpers unless two callers need them. Refactors should reduce
-production LOC; explain necessary growth. Formatter-expanded JSX is a common
-source of growth: extract a subcomponent instead of nesting ternaries.
+layers or helpers unless two callers need them. If nested ternaries obscure
+what a view renders, extract a subcomponent.

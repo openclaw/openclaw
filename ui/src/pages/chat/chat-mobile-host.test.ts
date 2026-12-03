@@ -1,9 +1,33 @@
 /* @vitest-environment jsdom */
 
-import { expect, it } from "vitest";
+import { createRoot } from "solid-js";
+import { expect, it, onTestFinished } from "vitest";
+import { requestMcpAppOpen } from "../../components/mcp-app-launch.ts";
 import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import { getPaneTestRuntime } from "./chat-pane.test-support.ts";
 import { isSidebarSlotVisible, openSlot, promoteSidebarPanel } from "./sidebar-layout.ts";
+
+it("reveals the app's workspace tab when opened from a mobile conversation", () => {
+  const { pane, state } = createMountedPanes([]);
+  const runtime = getPaneTestRuntime(pane);
+  runtime.viewport = { mergedChrome: true };
+  createRoot((dispose) => {
+    onTestFinished(dispose);
+    runtime.mountPanelActions();
+  });
+  requestMcpAppOpen(pane.element, {
+    sessionKey: state.sessionKey,
+    owner: state.client,
+    serverName: "parts",
+    entrypoint: {
+      toolName: "tray",
+      title: "Parts tray",
+      resourceUri: "ui://parts/tray",
+      entrypoint: { type: "thread" },
+    },
+  });
+  expect(isSidebarSlotVisible(pane.render().layout!.region.layout, "workspace")).toBe(true);
+});
 
 it("hides a mobile host without closing resources, losing its origin, or changing the desktop layout", () => {
   const { pane, state } = createMountedPanes([]);

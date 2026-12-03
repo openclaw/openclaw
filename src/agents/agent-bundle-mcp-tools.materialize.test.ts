@@ -384,7 +384,7 @@ describe("createBundleMcpToolRuntime", () => {
   it("coerces resource, audio, and malformed image blocks while preserving text and images", async () => {
     // resource_link/resource/audio blocks have no base64 image source; if they
     // leaked into the provider image branch Anthropic would 400 on an image with
-    // undefined data/media_type and poison the whole session history (#90710).
+    // undefined data/media_type and poison the whole session history.
     const result = await executeMcpToolResult({
       content: [
         { type: "text", text: "intro" },

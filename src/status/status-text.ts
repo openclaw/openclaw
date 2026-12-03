@@ -10,6 +10,7 @@ import {
 } from "../agents/agent-scope.js";
 import { CLAUDE_CLI_PROFILE_ID } from "../agents/auth-profiles/profile-ids.js";
 import { ensureAuthProfileStoreAsync } from "../agents/auth-profiles/store-runtime.js";
+import { resolveExtraParams } from "../agents/embedded-agent-runner/extra-params.js";
 import { readLastPromptCacheKeyFact } from "../agents/embedded-agent-runner/prompt-cache-observability.js";
 import { resolveFastModeState } from "../agents/fast-mode.js";
 import { resolveAgentHarnessAutoSelectionHint } from "../agents/harness/auto-selection.js";
@@ -17,12 +18,18 @@ import { resolveAgentHarnessPolicy } from "../agents/harness/policy.js";
 import { listRegisteredAgentHarnesses } from "../agents/harness/registry.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { createModelCatalogView } from "../agents/model-catalog-view.js";
+import { prepareCandidateModelProfile } from "../agents/model-profile-selection.js";
+import {
+  hasBuiltInReasoningDefault,
+  resolveBuiltInModelProfile,
+} from "../agents/model-profiles/built-in.js";
 import {
   areRuntimeModelRefsEquivalent,
   shouldPreferActiveRuntimeAliasAuthLabel,
 } from "../agents/model-runtime-aliases.js";
 import { resolveDefaultModelForAgent } from "../agents/model-selection.js";
 import { resolveConfiguredThinkingDefault } from "../agents/model-thinking-default.js";
+import { resolveOpenAITextVerbosity } from "../agents/openai-text-verbosity.js";
 import { resolveSandboxRuntimeStatusAsync } from "../agents/sandbox/runtime-status.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../agents/session-runtime-compat.js";
 import {
@@ -49,6 +56,7 @@ import {
 import { formatMissingCostEntries } from "../infra/session-cost-usage-totals.js";
 import { loadSessionCostSummariesFromCache } from "../infra/session-cost-usage.js";
 import { resolveModelCostConfig } from "../model-catalog/usage-pricing.js";
+import { resolveProviderModelProfilePolicy } from "../plugins/provider-model-profiles.js";
 import { resolveActiveProviderThinkingProfile } from "../plugins/provider-thinking-active.js";
 import { normalizeAccountId } from "../routing/account-id.js";
 import { resolveNormalizedAccountEntry } from "../routing/account-lookup.js";
@@ -565,9 +573,38 @@ export async function buildStatusReplyParts(
     activeProvider,
     modelRefs.active.model || model,
   );
+  const sessionThinkingLevel = normalizeThinkLevel(sessionEntry?.thinkingLevel);
+  const statusProfile =
+    (resolvedThinkLevel === undefined || params.thinkingExplicit === false) &&
+    sessionThinkingLevel === undefined &&
+    configuredThinkingDefault === undefined &&
+    selectedCatalogEntry &&
+    effectiveHarness === "openclaw" &&
+    hasBuiltInReasoningDefault(selectedLookupProvider)
+      ? prepareCandidateModelProfile({
+          provider: selectedLookupProvider,
+          modelId: selectedLookupModel,
+          wireModelId: selectedCatalogEntry.id,
+          modelParams: selectedCatalogEntry.params,
+          runtime: effectiveHarness,
+          policy: resolveProviderModelProfilePolicy({ provider: selectedLookupProvider }),
+        })
+      : undefined;
+  const profileThinkingSelection =
+    statusProfile?.modelProfile.resolved.common?.behavior?.chat?.defaults?.reasoning?.level !==
+    undefined
+      ? (await loadThinkingLevelRuntime()).resolveThinkingSelectionForModel({
+          provider: selectedLookupProvider,
+          model: selectedLookupModel,
+          catalogResolver: () => selectedCatalogEntry,
+          agentRuntime: effectiveHarness,
+          preparedModelProfile: statusProfile,
+        })
+      : undefined;
   const requestedThinkLevel =
+    profileThinkingSelection?.requestedLevel ??
     resolvedThinkLevel ??
-    normalizeThinkLevel(sessionEntry?.thinkingLevel) ??
+    sessionThinkingLevel ??
     configuredThinkingDefault ??
     (await resolveDefaultThinkingLevel({
       provider: selectedLookupProvider,
@@ -578,7 +615,7 @@ export async function buildStatusReplyParts(
   // Active profiles can forbid `off` (for example, always-thinking models). Absence means
   // there is no prepared policy fact, so status must not fall back to manifest discovery.
   const activeThinkingProfile =
-    requestedThinkLevel === "off"
+    !profileThinkingSelection && requestedThinkLevel === "off"
       ? resolveActiveProviderThinkingProfile({
           provider: selectedLookupProvider,
           context: {
@@ -592,7 +629,8 @@ export async function buildStatusReplyParts(
     (level) => level.id === "off",
   );
   const effectiveThinkLevel =
-    requestedThinkLevel === "off" &&
+    profileThinkingSelection?.level ??
+    (requestedThinkLevel === "off" &&
     (activeThinkingProfile == null || activeProfileSupportsOff === true)
       ? "off"
       : (await loadThinkingLevelRuntime()).resolveSupportedThinkingLevel({
@@ -609,7 +647,7 @@ export async function buildStatusReplyParts(
             )
               ? "active-or-bundled"
               : "active",
-        });
+        }));
   const hasCommittedUsage =
     resolveFreshSessionTotalTokens(sessionEntry) !== undefined &&
     [
@@ -726,5 +764,38 @@ export async function buildStatusReplyParts(
           allowPluginNormalization: false,
         }),
     }));
-  return buildStatusMessageParts({ ...statusArgs, preparedUsage, estimatedCostUsd });
+  // Status keeps its established trimmed display identity. It uses the same pure
+  // profile and owner lowering as requests without constructing a runtime plan.
+  const verbosityProvider = preparedUsage.activeProvider?.trim();
+  const verbosityModel = preparedUsage.activeModel?.trim();
+  let preparedTextVerbosity: ReturnType<typeof resolveOpenAITextVerbosity>;
+  if (verbosityProvider === "openai" && verbosityModel) {
+    const profilePolicy = resolveProviderModelProfilePolicy({ provider: verbosityProvider });
+    const modelProfile = resolveBuiltInModelProfile(
+      {
+        providerId: verbosityProvider,
+        canonicalModelId: verbosityModel,
+        runtime: effectiveHarness === "openclaw" ? "embedded" : (effectiveHarness ?? "embedded"),
+        task: "chat",
+      },
+      undefined,
+      profilePolicy,
+    );
+    preparedTextVerbosity = resolveOpenAITextVerbosity(
+      resolveExtraParams({
+        cfg,
+        provider: verbosityProvider,
+        modelId: verbosityModel,
+        agentId: statusAgentId,
+        modelProfile,
+        profilePolicy,
+      }),
+    );
+  }
+  return buildStatusMessageParts({
+    ...statusArgs,
+    preparedUsage,
+    estimatedCostUsd,
+    preparedTextVerbosity,
+  });
 }

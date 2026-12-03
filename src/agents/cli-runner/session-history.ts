@@ -571,7 +571,7 @@ export async function loadCliSessionPromptContext(
     params.admittedRunContext
       ? resolveAdmittedRunActiveAssertion(params.admittedRunContext, params.abortSignal)
       : undefined;
-  // e20b56c0b26 (#140294) still blocks raw content across accounts. Metadata
+  // Raw transcript content cannot cross accounts. Metadata
   // can point an admitted fresh session to on-demand, policy-controlled history.
   const contentBlocked =
     params.rawTranscriptReseedReason === "auth-profile" ||

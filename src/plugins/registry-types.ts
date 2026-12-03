@@ -74,6 +74,7 @@ type PluginRegistrationOwner = {
 /** Agent tool factory registered by one plugin runtime. */
 export type PluginToolRegistration = PluginRegistrationOwner & {
   factory: import("./types.js").OpenClawPluginToolFactory;
+  verifyRead?: import("./tool-types.js").OpenClawPluginToolOptions["verifyRead"];
   /** Explicitly registered required-authority context, never inferred from plugin identity. */
   contextVersion?: 2;
   names: string[];

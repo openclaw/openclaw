@@ -28,6 +28,8 @@ const SLACK_PROGRESS_PLAN_FALLBACK_TITLE = "Thinking";
 const SLACK_PROGRESS_LINE_DELTA_RE = /(?:^|\s)\+(\d+)\s+[−-](\d+)(?=\s|$)/u;
 // Work IDs cannot contain hyphens; this namespace marks transient attention.
 const SLACK_ATTENTION_TASK_PREFIX = "openclaw-attention-";
+/** The quiet card's one work-summary row. */
+export const SLACK_SUMMARY_TASK_ID = "openclaw_summary";
 
 type SlackPlanTaskStatus = TaskUpdateChunk["status"];
 type SlackPlanTask = Pick<TaskUpdateChunk, "id" | "title" | "status" | "details" | "output">;
@@ -110,8 +112,13 @@ function lineDetailParts(line: ChannelProgressDraftLine): string[] {
     .filter((part): part is string => Boolean(part));
 }
 
+function isSlackCommentaryLine(line: Pick<ChannelProgressDraftLine, "id">): boolean {
+  return line.id?.startsWith("commentary:") === true;
+}
+
 function lineTaskTitle(line: ChannelProgressDraftLine): string {
-  if (isSlackReasoningCardLine(line)) {
+  // Authored text is the row itself: reasoning cards and quiet-card commentary.
+  if (isSlackReasoningCardLine(line) || isSlackCommentaryLine(line)) {
     return compactTitle(line.text, SLACK_PROGRESS_REASONING_TITLE_MAX);
   }
   const label = line.label.replace(/\s+/g, " ").trim() || line.toolName || line.kind || "Update";
@@ -198,9 +205,16 @@ function resolveLineTaskIdentity(
   return `${id}_${occurrence}`;
 }
 
+/**
+ * How a finished turn closes its card. `stopped` (a user stop) closes open
+ * rows like `complete`, since Slack has no stopped row state, but never marks
+ * failed rows recovered and titles the card "Stopped".
+ */
+export type SlackProgressFinalStatus = "complete" | "error" | "stopped";
+
 function formatProgressAttentionTitle(
   line: ChannelProgressDraftLine,
-  finalStatus: "complete" | "error" | undefined,
+  finalStatus: SlackProgressFinalStatus | undefined,
 ): string | undefined {
   if (line.kind === "approval") {
     return line.status === "requested" && finalStatus === undefined
@@ -214,6 +228,49 @@ function formatProgressAttentionTitle(
   return compactTitle(finalStatus === "complete" ? `Recovered: ${title}` : title);
 }
 
+/** What the quiet card is doing now and since when: a running tool's line, else thinking. */
+export type SlackSummaryActivity = { line?: ChannelProgressDraftLine; elapsedMs: number };
+
+// Elapsed shows once an activity runs this long, in steps the liveness tick
+// crosses, so a tick only sends when the visible text changes.
+const SLACK_ACTIVITY_ELAPSED_MIN_MS = 30_000;
+const SLACK_ACTIVITY_ELAPSED_STEP_SECONDS = 15;
+
+function formatSlackActivityElapsed(elapsedMs: number): string {
+  const seconds =
+    Math.floor(elapsedMs / 1000 / SLACK_ACTIVITY_ELAPSED_STEP_SECONDS) *
+    SLACK_ACTIVITY_ELAPSED_STEP_SECONDS;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes === 0) {
+    return `${seconds}s`;
+  }
+  if (minutes < 60) {
+    return seconds % 60 ? `${minutes}m ${seconds % 60}s` : `${minutes}m`;
+  }
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+/** A row title plus the activity's elapsed time, once it runs long. */
+function withSlackActivityElapsed(title: string, elapsedMs: number, maxChars: number): string {
+  if (elapsedMs < SLACK_ACTIVITY_ELAPSED_MIN_MS) {
+    return compactTitle(title, maxChars);
+  }
+  const suffix = ` · ${formatSlackActivityElapsed(elapsedMs)}`;
+  return `${compactTitle(title, maxChars - suffix.length)}${suffix}`;
+}
+
+/** Summary row title: the current activity, plus its own elapsed time once it runs long. */
+function formatSlackSummaryActivity(activity: SlackSummaryActivity, maxLineChars: number): string {
+  const { line } = activity;
+  const detail = line?.detail ? compactDetail(line.detail, maxLineChars) : undefined;
+  const label = line
+    ? detail
+      ? `${lineTaskTitle(line)} — ${detail}`
+      : lineTaskTitle(line)
+    : SLACK_PROGRESS_PLAN_FALLBACK_TITLE;
+  return withSlackActivityElapsed(label, activity.elapsedMs, SLACK_PROGRESS_TASK_TITLE_MAX);
+}
+
 export function buildSlackProgressStreamChunks(params: {
   title?: string;
   lines: readonly ChannelProgressDraftLine[];
@@ -221,18 +278,27 @@ export function buildSlackProgressStreamChunks(params: {
   maxLineChars?: number;
   /** Quiet cards keep one stable work row instead of a task per tool call. */
   summaryRow?: boolean;
+  /** Running quiet card: the summary row shows this instead of the headline. */
+  summaryActivity?: SlackSummaryActivity;
+  /**
+   * Own task id of the commentary row that takes over the quiet card's
+   * summary row the message already shows: Slack cannot remove a row.
+   */
+  summaryAliasTaskId?: string;
   /** Terminal status applied to rows still in progress when the turn finishes. */
-  finalInProgressStatus?: "complete" | "error";
+  finalInProgressStatus?: SlackProgressFinalStatus;
   diffStat?: SlackProgressDiffStat;
   sessionLinks?: readonly SlackProgressSessionLink[];
   /** Plan title when neither a headline nor a work row supplies one. */
   fallbackTitle?: string;
 }): AnyChunk[] | undefined {
   const approvals = params.lines.filter((line) => line.kind === "approval");
-  // The quiet card shows no tool rows, but the reasoning it was asked to show
-  // still renders as rows below its summary row.
+  // The quiet card shows no tool rows. Reasoning it was asked to show and the
+  // model's commentary render as rows; with neither, one summary row.
   const taskLines = params.lines.filter(
-    (line) => line.kind !== "approval" && (!params.summaryRow || isSlackReasoningCardLine(line)),
+    (line) =>
+      line.kind !== "approval" &&
+      (!params.summaryRow || isSlackReasoningCardLine(line) || isSlackCommentaryLine(line)),
   );
   // Native tasks follow the full plan or compositor window. Block Kit's block
   // limit does not apply here: truncation hides late failures and shifts plan IDs.
@@ -248,13 +314,21 @@ export function buildSlackProgressStreamChunks(params: {
     DEFAULT_SLACK_PROGRESS_TASK_DETAIL_MAX_CHARS,
   );
   const taskContentIdOccurrences = new Map<string, number>();
-  // Reasoning cards never lend their text to the plan headline.
+  // Reasoning cards and commentary never lend their text to the plan headline.
   const reasoningTaskIds = new Set<string>();
+  const commentaryTaskIds: string[] = [];
   for (const line of taskLines) {
     const id = resolveLineTaskIdentity(line, taskContentIdOccurrences);
     const task: SlackPlanTask = { id, title: lineTaskTitle(line), status: lineTaskStatus(line) };
     if (isSlackReasoningCardLine(line)) {
       reasoningTaskIds.add(id);
+    }
+    if (isSlackCommentaryLine(line)) {
+      commentaryTaskIds.push(id);
+      // A long note keeps its whole text in the row's details.
+      if (task.title !== line.text) {
+        task.details = line.text;
+      }
     }
     // Native tasks append details/output; keep details stable and put results in
     // output so a status change cannot repeat the command.
@@ -289,10 +363,20 @@ export function buildSlackProgressStreamChunks(params: {
   const summaryTitle =
     params.finalInProgressStatus === "error"
       ? "Failed"
-      : params.finalInProgressStatus === "complete" || !params.summaryRow
-        ? "Completed"
-        : "Working";
-  const newest = tasks.findLast((task) => !reasoningTaskIds.has(task.id));
+      : params.finalInProgressStatus === "stopped"
+        ? "Stopped"
+        : params.finalInProgressStatus === "complete" || !params.summaryRow
+          ? "Completed"
+          : "Working";
+  const closedTaskStatus =
+    params.finalInProgressStatus === "stopped" ? "complete" : params.finalInProgressStatus;
+  // A finished quiet card says how the turn ended, whatever row came last.
+  const newest =
+    params.summaryRow && params.finalInProgressStatus
+      ? undefined
+      : tasks.findLast(
+          (task) => !reasoningTaskIds.has(task.id) && !commentaryTaskIds.includes(task.id),
+        );
   const title = compactTitle(
     headline ||
       (newest?.details ? `${newest.title} — ${newest.details}` : newest?.title) ||
@@ -301,6 +385,20 @@ export function buildSlackProgressStreamChunks(params: {
       SLACK_PROGRESS_PLAN_FALLBACK_TITLE,
     SLACK_PROGRESS_CHUNK_TEXT_MAX,
   );
+  // The newest commentary row is the current step: it shows how long the
+  // current activity has run, refreshed by the liveness tick.
+  const currentCommentary = tasks.find((task) => task.id === commentaryTaskIds.at(-1));
+  if (currentCommentary?.status === "in_progress" && params.summaryActivity) {
+    currentCommentary.title = withSlackActivityElapsed(
+      currentCommentary.title,
+      params.summaryActivity.elapsedMs,
+      SLACK_PROGRESS_REASONING_TITLE_MAX,
+    );
+  }
+  const summaryAlias = tasks.find((task) => task.id === params.summaryAliasTaskId);
+  if (summaryAlias && params.summaryRow) {
+    summaryAlias.id = SLACK_SUMMARY_TASK_ID;
+  }
   const diffOutput =
     params.diffStat && (params.diffStat.added > 0 || params.diffStat.removed > 0)
       ? `+${params.diffStat.added} −${params.diffStat.removed}`
@@ -313,9 +411,13 @@ export function buildSlackProgressStreamChunks(params: {
     // summary row for the whole turn, above its reasoning rows; detailed cards
     // add it only as a receipt.
     tasks.unshift({
-      id: "openclaw_summary",
-      title: params.summaryRow ? compactTitle(title) : summaryTitle,
-      status: params.finalInProgressStatus ?? (params.summaryRow ? "in_progress" : "complete"),
+      id: SLACK_SUMMARY_TASK_ID,
+      title: params.summaryRow
+        ? params.summaryActivity && !params.finalInProgressStatus
+          ? formatSlackSummaryActivity(params.summaryActivity, maxLineChars)
+          : compactTitle(title)
+        : summaryTitle,
+      status: closedTaskStatus ?? (params.summaryRow ? "in_progress" : "complete"),
     });
   }
   tasks.push(...attention);
@@ -336,7 +438,7 @@ export function buildSlackProgressStreamChunks(params: {
     chunk.status = recovered
       ? "complete"
       : task.status === "in_progress"
-        ? (params.finalInProgressStatus ?? task.status)
+        ? (closedTaskStatus ?? task.status)
         : task.status;
     if (index === finalTaskIndex && diffOutput) {
       chunk.output = [task.output, diffOutput].filter(Boolean).join(" · ");
@@ -444,7 +546,9 @@ export function buildSlackProgressCardBlocks(params: {
         .slice(-SLACK_MAX_BLOCKS)
         .map((line) => {
           if (line.kind === "item" && !line.toolName) {
-            return `_${renderProgressCardText(compactDetail(line.text, maxLineChars), "italic")}_`;
+            // Commentary arrives already wrapped in the lane's italics.
+            const text = line.text.replace(/^_(.*)_$/su, "$1");
+            return `_${renderProgressCardText(compactDetail(text, maxLineChars), "italic")}_`;
           }
           const detail = compactDetail(lineDetailParts(line).join(" · "), maxLineChars);
           return escapeSlackMrkdwn(detail ? `${line.label} — ${detail}` : line.label);
@@ -533,7 +637,7 @@ function resolveTaskFieldDelta(
 export function reconcileSlackNativeTaskChunks(params: {
   previous: SlackNativeStreamSnapshot;
   chunks: AnyChunk[] | undefined;
-  finalStatus?: "complete" | "error";
+  finalStatus?: SlackProgressFinalStatus;
 }): { chunks: AnyChunk[] | undefined; snapshot: SlackNativeStreamSnapshot } {
   const nextTasks = new Map<string, SlackNativeTaskRow>();
   let planTitle = params.previous.planTitle;

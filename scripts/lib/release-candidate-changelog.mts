@@ -7,6 +7,8 @@ import {
   CHANGELOG_ATTRIBUTION_NEXT_STEP,
   findChangelogAttributionViolations,
 } from "../check-changelog-attributions.mts";
+import { classifyFinalReleaseDelta } from "../full-release-validation-policy.mjs";
+import { MACOS_INFO_PLIST, stampMacosInfoPlist } from "../release-version.ts";
 import {
   dedicatedSectionVersionForTag,
   extractChangelogSection,
@@ -22,6 +24,7 @@ import {
   loadChangelogShippedBaseline,
   loadShippedBaselineEvidencePullRequests,
 } from "./release-changelog-baseline.mts";
+import { frozenStableBaseline, validateStableCarry } from "./release-stable-carry.mts";
 
 type StringFields<K extends string> = Record<K, string>;
 
@@ -236,19 +239,20 @@ function validateCandidateChangelogLints(
   return files.map((file) => file.path);
 }
 
-// Describe commits after the audited record only when assembling final candidate evidence.
 export function inspectCandidateChangelogRange({
   rootDir,
   repository,
   recordedTarget,
   targetSha,
   changelogPaths,
+  publication,
 }: StringFields<"rootDir" | "repository" | "recordedTarget" | "targetSha"> & {
   changelogPaths: string[];
+  publication?: { version: string; release: Parameters<typeof stampMacosInfoPlist>[1] };
 }) {
   const range = `${recordedTarget}..${targetSha}`;
-  const revList = (...args: string[]) =>
-    execFileSync("git", ["rev-list", ...args], { cwd: rootDir, encoding: "utf8" }).trim();
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: rootDir, encoding: "utf8" });
+  const revList = (...args: string[]) => git("rev-list", ...args).trim();
   const commitCount = recordedTarget === targetSha ? 0 : Number(revList("--count", range));
   // Walk the commits, including merged branches. A tip-to-tip diff hides reverted changes.
   const excludedPaths = ["CHANGELOG.md", ...changelogPaths].map(
@@ -258,6 +262,51 @@ export function inspectCandidateChangelogRange({
     ? revList("--full-history", "--max-count=1", range, "--", ".", ...excludedPaths) || null
     : null;
   const compareUrl = `https://github.com/${repository}/compare/${recordedTarget}...${targetSha}`;
+  if (publication && commitCount) {
+    const { release: finalRelease, version } = publication;
+    const entries = git("diff", "--raw", "--no-renames", "-z", recordedTarget, targetSha).split(
+      "\0",
+    );
+    const files = [];
+    const readSourceFile = (sha: string, path: string) => git("show", sha + ":" + path);
+    try {
+      for (let i = 0; i < entries.length - 1; i += 2) {
+        const [, beforeMode, afterMode, status] =
+          /^:(\d+) (\d+) \w+ \w+ (\w+)$/u.exec(entries[i]!) ?? [];
+        const path = entries[i + 1]!;
+        if (
+          afterMode !== "100644" ||
+          (status !== "A" && (status !== "M" || beforeMode !== afterMode))
+        ) {
+          throw new Error("not an added or modified regular file: " + path);
+        }
+        if (path === MACOS_INFO_PLIST) {
+          if (
+            status !== "M" ||
+            stampMacosInfoPlist(readSourceFile(recordedTarget, path), finalRelease) !==
+              readSourceFile(targetSha, path)
+          ) {
+            throw new Error("non-version change: " + path);
+          }
+        } else {
+          files.push({ filename: path, status: status === "A" ? "added" : "modified" });
+        }
+      }
+      classifyFinalReleaseDelta(files, {
+        baseSha: recordedTarget,
+        headSha: targetSha,
+        version,
+        packageVersion: finalRelease.baseVersion,
+        selectedEntry: changelogPaths[0]!,
+        readSourceFile,
+      });
+    } catch (cause) {
+      throw new Error(
+        `The release notes do not cover the final code: ${compareUrl}. Refresh the notes and contribution record at the final code SHA. ${cause instanceof Error ? cause.message : String(cause)}`,
+        { cause },
+      );
+    }
+  }
   const count = `${commitCount} commit${commitCount === 1 ? "" : "s"} after the audited record`;
   const summary =
     commitCount === 0
@@ -276,6 +325,13 @@ export function validateCandidateChangelog({
 }: StringFields<"rootDir" | "repository" | "tag" | "targetSha">) {
   const version = releaseNotesVersionForTag(tag);
   const releaseChangelog = loadReleaseNotesForTag({ rootDir, ref: targetSha, tag, version });
+  const record = releaseChangelog.record ?? releaseChangelog.section;
+  const previous = frozenStableBaseline(tag, record);
+  if (previous) {
+    for (const diagnostic of validateStableCarry({ rootDir, tag, targetSha, previous, record })) {
+      console.warn(diagnostic);
+    }
+  }
   const changelogPaths = validateCandidateChangelogLints(releaseChangelog);
   return {
     releaseNotesText: releaseChangelog.section,

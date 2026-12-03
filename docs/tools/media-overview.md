@@ -71,10 +71,13 @@ access outside the sandbox.
 ## Provider capability matrix
 
 <Note>
-This table covers the dedicated media-generation, TTS, and STT plugins. Many
-chat-model providers (Anthropic, Google, OpenAI, and others) also understand
-inbound media through their reply model; see the full provider list in
+This table covers the dedicated media-generation, TTS, and STT plugins that ship
+with OpenClaw. Installed plugins can add providers. Many chat-model providers
+(Anthropic, Google, OpenAI, and others) also understand inbound media through
+their reply model; see the bundled provider list in
 [Media understanding](/nodes/media-understanding#provider-support-matrix).
+To see the providers on a host, run `openclaw capability <kind> providers`
+with `image`, `video`, `audio`, or `tts`.
 </Note>
 
 | Provider          | Image | Video | Music | TTS | STT | Realtime voice | Media understanding |
@@ -89,6 +92,7 @@ inbound media through their reply model; see the full provider list in
 | fal               |   ✓   |   ✓   |   ✓   |     |     |                |                     |
 | Google            |   ✓   |   ✓   |   ✓   |  ✓  |  ✓  |       ✓        |          ✓          |
 | Gradium           |       |       |       |  ✓  |     |                |                     |
+| Groq              |       |       |       |     |  ✓  |                |                     |
 | Inworld           |       |       |       |  ✓  |     |                |                     |
 | LiteLLM           |   ✓   |       |       |     |     |                |                     |
 | Local CLI         |       |       |       |  ✓  |     |                |                     |
@@ -149,9 +153,11 @@ not guaranteed. The local history notice does not resend media to the channel.
 
 ## Speech-to-text and Voice Call
 
-Deepgram, DeepInfra, ElevenLabs, Google, Groq, Mistral, OpenAI, OpenRouter,
-SenseAudio, and xAI can all transcribe inbound audio through the batch
-`tools.media.audio` path when configured. Channel plugins that preflight a
+Every configured provider whose plugin supports audio transcription can
+transcribe inbound audio through the batch `tools.media.audio` path. The
+[media-understanding provider matrix](/nodes/media-understanding#provider-support-matrix)
+lists the bundled ones; `openclaw capability audio providers` lists the ones
+on a host. Channel plugins that preflight a
 voice note for mention gating or command parsing mark the transcribed
 attachment on the inbound context, so the shared media-understanding pass
 reuses that transcript instead of making a second STT call for the same

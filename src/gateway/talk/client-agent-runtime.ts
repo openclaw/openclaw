@@ -201,7 +201,7 @@ export function createTalkClientAgentRuntime(params: {
                     extraSystemPrompt: runParams.extraSystemPrompt,
                     // Per-run only: `thinking`/`verbose` would persist onto the chat session.
                     thinkingOnce: runParams.thinkLevel,
-                    // Talk settings are machine preferences, as in chat-backed Talk (#194184).
+                    // Talk settings are machine preferences, as in chat-backed Talk.
                     normalizeThinkingLevelOverride: runParams.thinkLevel !== undefined,
                     fastMode: runParams.fastMode,
                     timeout: String(Math.max(1, Math.ceil(runParams.timeoutMs / 1000))),

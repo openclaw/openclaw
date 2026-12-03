@@ -28,7 +28,7 @@ struct CatalogInstallDeepLink: Sendable, Equatable {
         switch components.percentEncodedPath {
         case "/install" where items.count == 1:
             self.example = nil
-        case "/try" where family == .plugins && items.filter({ $0.name == "name" }).count == 1:
+        case "/try" where family == .plugins && items.filter { $0.name == "name" }.count == 1:
             // An unusable selector still opens the package, but never starts the prompt flow.
             let selector = items.first(where: { $0.name == "example" })?.value
             self.example = if items.count == 2, let selector,

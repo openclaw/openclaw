@@ -10,7 +10,11 @@ import { projectPluginMessageDeliveryFact } from "./embedded-agent-message-deliv
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import { extractToolErrorMessage } from "./embedded-agent-tool-results.js";
 import { isToolCallDispatcherName, unwrapToolCallForDisplay } from "./tool-display-call.js";
-import { buildToolEffectReceipt, readToolEffectReceipt } from "./tool-effect-receipt.js";
+import {
+  buildToolEffectReceipt,
+  consumeToolReadReceipt,
+  readToolEffectReceipt,
+} from "./tool-effect-receipt.js";
 import type { ToolErrorSummary } from "./tool-error-summary.js";
 import { buildToolMutationState, isReplaySafeToolCall } from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy-shared.js";
@@ -70,7 +74,18 @@ export function createToolTerminalObserver(
         })
       : (observation.nativeMutation ??
         buildToolMutationState(observation.toolName, executedArguments));
-    const replaySafe = observation.replaySafe ?? mutation.replaySafe;
+    const readCompleted =
+      observation.toolCallId !== undefined &&
+      consumeToolReadReceipt(observation.result, {
+        runId,
+        toolName: observation.toolName,
+        toolCallId: observation.toolCallId,
+        arguments: executedArguments,
+      }) &&
+      executionStarted &&
+      observation.outcome === "success" &&
+      !mutation.mutatingAction;
+    const replaySafe = readCompleted || (observation.replaySafe ?? mutation.replaySafe);
     const details = readToolResultDetails(observation.result);
     // Steering skips and handled message omissions neither fail nor recover earlier work.
     const preservesFailure =

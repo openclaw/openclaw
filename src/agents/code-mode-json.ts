@@ -272,7 +272,7 @@ export class CodeModeOutputState {
           networkContent,
           { budget: this.modelBudget },
         );
-        return !rendered.truncated && toolResultFitsBudget(rendered.text, this.modelBudget);
+        return !rendered.overBudget && toolResultFitsBudget(rendered.text, this.modelBudget);
       };
       // Small results need their decoded channels anyway; reject large sources before decoding.
       const projection =

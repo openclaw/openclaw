@@ -114,7 +114,7 @@ describe("native collector requester ownership", () => {
 });
 
 describe("agents_wait collection receipts", () => {
-  it("settles done collection on the admitted run's receipts for every harness", async () => {
+  it("settles every terminal collection on the admitted run's receipts for every harness", async () => {
     await withOpenClawTestState(
       {
         label: "native-collector-receipts",
@@ -126,12 +126,19 @@ describe("agents_wait collection receipts", () => {
           collectorCompletion: { status: "done" as const },
           completion: { required: false, resultText: "reviewed" },
         });
+        const ended = (id: "failed" | "timeout") => ({
+          ...record(id),
+          collectorCompletion: { status: id },
+        });
         persistRegistryFixture(
           new Map(
             [
               done("done"),
-              { ...record("failed"), collectorCompletion: { status: "failed" as const } },
+              ended("failed"),
+              ended("timeout"),
               done("cancelled"),
+              record("pending"),
+              record("uncollected"),
             ].map((entry) => [entry.runId, entry]),
           ),
         );
@@ -148,24 +155,35 @@ describe("agents_wait collection receipts", () => {
         });
         // sessions_spawn records each receipt on the admitted run when it executes.
         mergeAcceptedSessionSpawnsForRun(run, [receipt("done"), receipt("cancelled", true)]);
-        mergeAcceptedSessionSpawnsForRun(run, [receipt("failed")]);
+        mergeAcceptedSessionSpawnsForRun(run, [
+          receipt("failed"),
+          receipt("timeout"),
+          receipt("pending"),
+          receipt("uncollected"),
+        ]);
         retireAcceptedSessionSpawnCompletionForRun(run, receipt("cancelled"));
         const tool = createAgentsWaitTool({ agentSessionKey: key, agentId: "main" });
         await withGatewayToolCallerIdentity(
           { agentId: "main", sessionKey: key, operationalRunInstance: run },
-          () => tool.execute("wait", { ids: ["done", "failed", "cancelled"], timeoutSeconds: 0 }),
+          () =>
+            tool.execute("wait", {
+              ids: ["done", "failed", "timeout", "cancelled", "pending"],
+              timeoutSeconds: 0,
+            }),
         );
 
         // Harnesses that only project sessions_spawn receipts (Copilot) settle through the run.
         const settled = mergeAcceptedSessionSpawnsForRun(run, [receipt("done")]);
+        // A child still running, or never passed to agents_wait, is still owed.
         expect(settled).toEqual([
           settledReceipt("done"),
           settledReceipt("cancelled"),
-          receipt("failed"),
+          settledReceipt("failed"),
+          settledReceipt("timeout"),
+          receipt("pending"),
+          receipt("uncollected"),
         ]);
-        expect(hasOwedSessionSpawn(settled.filter((spawn) => spawn.runId !== "failed"))).toBe(
-          false,
-        );
+        expect(hasOwedSessionSpawn(settled.slice(0, 4))).toBe(false);
         expect(hasOwedSessionSpawn(settled)).toBe(true);
       },
     );

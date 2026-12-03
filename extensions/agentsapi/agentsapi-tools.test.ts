@@ -120,7 +120,7 @@ it("bounds oversized output with head, tail and a size-only notice", async () =>
     expect(result.output.length).toBeLessThan(full.length);
     expect(result.output).toContain("row 0\n");
     expect(result.output).toMatch(/LAST-ROW$/u);
-    expect(result.output).toMatch(/\[\.\.\. \d+ chars omitted\]/u);
+    expect(result.output).toMatch(/\[\.\.\. \d+ chars omitted\. Incomplete result[^\]]*\]/u);
     expect(result.output).not.toContain("Full output:");
   });
 });
@@ -147,23 +147,32 @@ it("keeps both untrusted-content markers when an image precedes the envelope", a
       details: {},
     }),
   };
-  await withFixtureTool(tool, async (surface) => {
-    const result = await execute(surface, tool.name, "envelope", {});
-    assert(result.success);
-    const placeholder = "[Image result omitted from Agents API function output]\n";
-    expect(result.output.startsWith(placeholder)).toBe(true);
-    expect(result.output).toContain(`<<<EXTERNAL_UNTRUSTED_CONTENT id="${id}">>>`);
-    // The closed frame, then the trusted notice outside it, last.
-    const end = `<<<END_EXTERNAL_UNTRUSTED_CONTENT id="${id}">>>\n\n`;
-    const notice = /\[\.\.\. (\d+) chars omitted\]$/u.exec(result.output);
-    assert(notice);
-    expect(result.output.slice(0, notice.index).endsWith(end)).toBe(true);
-    // The notice reports what this one cut removed (a second pass once reported a few chars):
-    // every other char sent is the page's, except the placeholder, the blank line and the
-    // `\n…\n` between the body's kept head and tail.
-    const kept = notice.index - placeholder.length - 2 - "\n…\n".length;
-    expect(Number(notice[1])).toBe(wrapped.length - kept);
-  });
+  // At a 1k-token window the frame shell and the incomplete-result notice no longer fit
+  // together, so the bound drops the frame whole; 4k keeps the case this test covers.
+  await withFixtureTool(
+    tool,
+    async (surface) => {
+      const result = await execute(surface, tool.name, "envelope", {});
+      assert(result.success);
+      const placeholder = "[Image result omitted from Agents API function output]\n";
+      expect(result.output.startsWith(placeholder)).toBe(true);
+      expect(result.output).toContain(`<<<EXTERNAL_UNTRUSTED_CONTENT id="${id}">>>`);
+      // The closed frame, then the trusted notice outside it, last.
+      const end = `<<<END_EXTERNAL_UNTRUSTED_CONTENT id="${id}">>>\n\n`;
+      const notice = /\[\.\.\. (\d+) chars omitted\. Incomplete result[^\]]*\]$/u.exec(
+        result.output,
+      );
+      assert(notice);
+      expect(result.output.slice(0, notice.index).endsWith(end)).toBe(true);
+      // The notice reports what this one cut removed (a second pass once reported a few chars):
+      // every other char sent is the page's, except the placeholder, the blank line and the
+      // `\n…\n` between the body's kept head and tail.
+      const kept = notice.index - placeholder.length - 2 - "\n…\n".length;
+      expect(Number(notice[1])).toBe(wrapped.length - kept);
+    },
+    undefined,
+    4_000,
+  );
 });
 
 // The blocks fit the 32,000-char budget (128k window) by one char; the two joining newlines

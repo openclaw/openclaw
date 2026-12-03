@@ -30,6 +30,7 @@ export async function attachInitialGatewayLifetimeSidecars(params: {
   gatewayRequestContext: GatewayRequestContext;
   flushPendingSessionsChangedEvents: (context?: object) => Promise<void>;
   minimalTestGateway: boolean;
+  canStartUsageBackfill?: Promise<boolean>;
   logWarning: (message: string) => void;
   reconcileGitHubPublications?: () => Promise<void>;
   publishSidecars: GatewaySidecarStopOwner["publish"];
@@ -52,6 +53,7 @@ export async function attachInitialGatewayLifetimeSidecars(params: {
     params.publishSidecars(
       startSessionCostUsageProjectionLifetime({
         getConfig: params.gatewayRequestContext.getRuntimeConfig,
+        canStartBackfill: params.canStartUsageBackfill,
         warn: params.logWarning,
       }),
     );

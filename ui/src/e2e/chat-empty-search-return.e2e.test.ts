@@ -233,12 +233,16 @@ suite.define(() => {
     "close",
     "escape with a match",
     "close while streaming",
+    "clear with Find open",
     "clear after reading results",
     "close from latest",
   ] as const)(
     "restores the last reading position when closing or clearing transcript search (%s)",
     async (action) => {
       await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+        if (action === "clear with Find open") {
+          await page.setViewportSize({ width: 390, height: 844 });
+        }
         const gateway = await installMockGateway(page, { historyMessages });
         await page.goto(suite.server.baseUrl + "chat");
         const pane = page.locator(".chat-pane-cache__pane--active");
@@ -270,6 +274,11 @@ suite.define(() => {
 
         await composer.press("ControlOrMeta+f");
         const search = pane.getByRole("textbox", { name: "Search loaded messages" });
+        if (action === "clear with Find open") {
+          await search.waitFor();
+          await waitForTranscriptScrollIdle(thread);
+          mark = await firstVisibleMessage(thread);
+        }
         if (action === "clear after reading results" || following) {
           await search.fill("orchard");
           await waitForTranscriptScrollIdle(thread);
@@ -304,7 +313,7 @@ suite.define(() => {
         } else {
           await thread.getByText("No matches in the messages loaded so far.").waitFor();
         }
-        if (action === "clear after reading results") {
+        if (action === "clear with Find open" || action === "clear after reading results") {
           await search.fill("");
         } else if (matching) {
           await search.press("Escape");

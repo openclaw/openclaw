@@ -83,8 +83,7 @@ retrospective PR. Implement skill and tooling fixes on `main`; release-process
 changes then reach the active release branch per the shared release boundaries.
 
 Unresolved follow-ups do not require a separate release-wide tracking issue.
-Do not duplicate the ledger in an umbrella issue, as happened with the
-[beta.2 duplicate tracker](https://github.com/openclaw/tideclaw/issues/32).
+Do not duplicate the ledger in an umbrella issue.
 
 ## Track in-flight fixes per agent
 

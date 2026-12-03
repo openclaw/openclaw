@@ -53,6 +53,7 @@ describe("runtime config plugin activation", () => {
     });
     request.mockResolvedValueOnce({ ...schema, version: "active" });
     publish(true, undefined, undefined, { generation: 1 });
+    expect(runtimeConfig.state.configLoading).toBe(false);
     await refreshed.promise;
     stop();
     expect(runtimeConfig.state.configSnapshot?.sourceConfig).toEqual(config);

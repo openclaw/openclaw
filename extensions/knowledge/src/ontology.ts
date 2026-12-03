@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { Type, type Static } from "typebox";
 import { Check, Errors } from "typebox/value";
 import { parseYaml, readText } from "./files.js";
@@ -114,12 +115,17 @@ export function parseOntology(path: string, raw: string, issues: Issue[]): Ontol
 export async function bundledOntology(issues: Issue[]) {
   const source = "bundled:knowledge-default.yaml";
   try {
-    return parseOntology(source, await readText(ontologyRoot(), "knowledge-default.yaml"), issues);
-  } catch {
+    // The package manager can hardlink this shipped file into its store. Vault reads stay strict.
+    const raw = await readText(ontologyRoot(), "knowledge-default.yaml", { hardlinks: "allow" });
+    return parseOntology(source, raw, issues);
+  } catch (error) {
     issues.push({
       path: source,
       code: "invalid-ontology",
-      message: "Bundled default ontology is unavailable.",
+      message:
+        error instanceof FsSafeError
+          ? `Bundled default ontology is unavailable (${error.code}).`
+          : "Bundled default ontology is unavailable.",
     });
     return { path: source, raw: "", valid: false, manifest: null };
   }

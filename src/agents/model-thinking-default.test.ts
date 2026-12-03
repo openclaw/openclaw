@@ -38,7 +38,7 @@ function policyResolver(provider: string, model: string, agentId?: string, agent
   return resolveFor(provider, model, {
     agentId,
     agentRuntime,
-    catalog: [{ provider, id: model, name: model, reasoning: true }],
+    catalog: [{ provider, id: model, reasoning: true }],
     providerPolicySource: { providers: [{ provider: { id: provider, resolveThinkingProfile } }] },
   });
 }

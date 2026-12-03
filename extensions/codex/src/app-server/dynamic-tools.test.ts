@@ -1515,7 +1515,7 @@ describe("Codex tool operator hints", () => {
       );
       const response = await bridge.handleToolCall(call, { onAgentToolResult });
       const hint = "workspace-contained by configuration";
-      // Host root escapes carry model-visible worker binding guidance (#184901).
+      // Host root escapes carry model-visible worker binding guidance.
       const message = `Path escapes sandbox root (${root}): ${outside}. Keep file paths within the bound root. For an authorized task in another repository, when session and sender policy permit, use a worker bound to that repository; when starting one with sessions_spawn, set cwd to that repository. Changing exec workdir does not rebind file tools.`;
       expect(toCodexDynamicToolProtocolResponse(response)).toEqual({
         contentItems: inputText(message),
@@ -1533,4 +1533,3 @@ describe("Codex tool operator hints", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

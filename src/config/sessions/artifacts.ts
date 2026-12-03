@@ -63,7 +63,7 @@ function sessionStoreTempPattern(storeBasename: string): RegExp {
 
 // Atomic writes of the session store stage into `<store>.<pid>.<uuid>.tmp`
 // (legacy: `<store>.<uuid>.tmp`) and rename into place. A crash between write and
-// rename orphans the temp; these accumulate and waste disk (#56827). They are
+// rename orphans the temp; these accumulate and waste disk. They are
 // never the live store, so a stale one is safe to reclaim. `storeBasename` is the
 // store filename (the atomic write's temp prefix, e.g. `sessions.json`), so a
 // custom-named `session.store` is matched too.

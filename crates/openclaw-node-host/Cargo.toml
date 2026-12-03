@@ -33,8 +33,9 @@ zeroize = "1.9.1"
 unsafe_code = "forbid"
 
 [lints.clippy]
-all = "warn"
-pedantic = "warn"
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+too_many_lines = "allow"
 
 [[bin]]
 name = "openclaw-node"

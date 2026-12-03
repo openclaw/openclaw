@@ -244,7 +244,7 @@ describe("Dockerfile", () => {
   it("keeps the home traversable for custom UIDs and named-volume mount points private", async () => {
     const dockerfile = await readDockerfile();
     const runtime = dockerfile.slice(dockerfile.lastIndexOf("FROM base-runtime"));
-    // #85968: the node-owned parent must precede the private leaf directories.
+    // The node-owned parent must precede the private leaf directories.
     expectInOrder(
       runtime,
       "FROM base-runtime",

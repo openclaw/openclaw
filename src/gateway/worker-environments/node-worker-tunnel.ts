@@ -385,6 +385,10 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
         const node = await options.getTransport()?.getCurrentNode(entry.deviceId);
         return node?.workerHost.localMcp === true && canInvokeNodeMcpLocally(node.commands);
       },
+      supportsRequesterProcessStop: async () => {
+        const node = await options.getTransport()?.getCurrentNode(entry.deviceId);
+        return node?.workerHost.requesterProcessStop === 1;
+      },
       readLaunchToolNames: async () => {
         const node = await options.getTransport()?.getCurrentNode(entry.deviceId);
         return resolveNodeWorkerLaunchToolNames(node?.workerHost);

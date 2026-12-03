@@ -8,6 +8,7 @@ import { toClientToolDefinitions, toToolDefinitions } from "../../agent-tool-def
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
 import { isCodeModeExecTool } from "../../code-mode-control-tools.js";
 import { isCoreToolResultMediaTrustedName } from "../../embedded-agent-tool-media.js";
+import type { ModelProfileToolSearchDefaults } from "../../model-profile.types.js";
 import type { AgentTool } from "../../runtime/index.js";
 import {
   createToolDefinitionFromAgentTool,
@@ -20,7 +21,9 @@ import {
   isAgentToolReplaySafe,
 } from "../../tool-replay-safety.js";
 import { addClientToolsToToolCatalog } from "../../tool-search-catalog.js";
-import { resolveToolSearchConfig, type ToolSearchCatalogRef } from "../../tool-search.js";
+import { resolveToolSearchConfig } from "../../tool-search-config.js";
+import type { ToolSearchConfig } from "../../tool-search-protocol.js";
+import type { ToolSearchCatalogRef } from "../../tool-search.js";
 import { bindToolUsageIds } from "../../tool-usage-bindings.js";
 import { isToolUsageRecordingEnabled } from "../../tool-usage-recorder.js";
 import {
@@ -49,6 +52,8 @@ export function prepareEmbeddedAttemptClientTools(params: {
   sandboxSessionKey?: string;
   sessionAgentId: string;
   toolSearchCatalogRef?: ToolSearchCatalogRef;
+  toolSearchConfig: ToolSearchConfig;
+  toolSearchProfileDefaults?: Readonly<Partial<ModelProfileToolSearchDefaults>>;
   toolSearchRuntimeConfig: EmbeddedRunAttemptParams["config"];
   uncompactedEffectiveTools: AgentTool[];
   clientTools: EmbeddedRunAttemptParams["clientTools"];
@@ -100,7 +105,7 @@ export function prepareEmbeddedAttemptClientTools(params: {
         },
       )
     : [];
-  const buildSurface = () => {
+  const buildSurface = (search: ToolSearchConfig) => {
     const effectiveTools = params.pinTools?.(params.effectiveTools) ?? params.effectiveTools;
     // Raw names gate trusted local media passthrough; normalized aliases are insufficient.
     const builtinToolNames = new Set<string>();
@@ -170,7 +175,6 @@ export function prepareEmbeddedAttemptClientTools(params: {
           ),
       },
     );
-    const search = resolveToolSearchConfig(params.toolSearchRuntimeConfig);
     const clientToolSearch = addClientToolsToToolCatalog({
       tools: clientToolDefs,
       enabled:
@@ -217,11 +221,14 @@ export function prepareEmbeddedAttemptClientTools(params: {
       trustedLocalMediaToolNames,
     };
   };
-  const current = buildSurface();
+  const current = buildSurface(params.toolSearchConfig);
   return {
     ...current,
     refreshTools: () => {
-      const next = buildSurface();
+      // A refresh may change authored settings, while the selected model profile is run-owned.
+      const next = buildSurface(
+        resolveToolSearchConfig(params.toolSearchRuntimeConfig, params.toolSearchProfileDefaults),
+      );
       const replaceItems = <T>(target: T[], source: T[]) =>
         target.splice(0, target.length, ...source);
       replaceItems(current.allCustomTools, next.allCustomTools);

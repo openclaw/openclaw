@@ -10,7 +10,7 @@ import {
 } from "../../../../packages/gateway-protocol/src/schema/users.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
-import { hasOperatorAdminAccess, hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
+import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 
 /** Preference key the Gateway reads for chat app notification settings. */
@@ -97,11 +97,12 @@ export class ChatAppNotificationsState {
     const connectionId = snapshot.hello?.server?.connId ?? null;
     const auth = snapshot.hello?.auth ?? null;
     // The shared owner profile cannot own channel links; people sign in with their own profile.
+    // Listing linked accounts starts with channels.status, which needs operator.read.
     const available =
       snapshot.phase === "connected" &&
       Boolean(profileId) &&
       profileId !== GATEWAY_OWNER_PROFILE_ID &&
-      hasOperatorSelfReadAccess(auth);
+      hasOperatorReadAccess(auth);
     if (
       this.client === snapshot.client &&
       this.profileId === profileId &&

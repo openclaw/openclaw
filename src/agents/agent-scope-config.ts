@@ -374,7 +374,7 @@ export function resolveAgentEntry(cfg: OpenClawConfig, agentId: string): AgentEn
   const facts = readAgentRosterFacts(cfg);
   if (facts) {
     // Point lookups inside a batch reuse one first-match index instead of
-    // re-traversing the roster per model ref (#135743).
+    // re-traversing the roster per model ref.
     const byId = (facts.entryByNormalizedId ??= buildAgentEntryIndex(cfg));
     const found = byId.get(id);
     return found ? (found.clone ? { ...found.entry } : found.entry) : undefined;
@@ -578,7 +578,7 @@ export type AgentWorkspaceProvisioning = "standard" | "runtime-managed-implicit"
  *   the resolved workspace is not distinct.
  *
  * Such agents must not get a scaffolded default workspace with bootstrap
- * files and `git init` (#92015). Every other shape — explicit workspaces,
+ * files and `git init`. Every other shape — explicit workspaces,
  * ACP agents that fall back to their workspace as cwd, and embedded agents —
  * keeps standard provisioning.
  */

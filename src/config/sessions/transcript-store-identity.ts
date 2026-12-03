@@ -32,3 +32,19 @@ export function sameSessionTranscriptStorePath(
     leftIdentity.key === rightIdentity.key && leftIdentity.birthtime === rightIdentity.birthtime
   );
 }
+
+/** Match the exact physical transcript captured by a session-scoped lifecycle writer. */
+export function matchesSessionTranscriptAddress(
+  source:
+    | { agentId?: string; sessionKey?: string; sessionId?: string; storePath?: string }
+    | undefined,
+  target: { agentId: string; sessionKey: string; sessionId: string; storePath: string },
+): boolean {
+  return Boolean(
+    source &&
+    source.agentId === target.agentId &&
+    source.sessionKey === target.sessionKey &&
+    source.sessionId === target.sessionId &&
+    sameSessionTranscriptStorePath(source.storePath, target.storePath),
+  );
+}

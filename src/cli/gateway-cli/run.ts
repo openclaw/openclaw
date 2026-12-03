@@ -475,7 +475,7 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
       );
       // A repeated stale-kill on a managed host can be the symptom of two
       // supervisors (a user-scope + a system-scope systemd unit) evicting each
-      // other in a restart loop (issue #79375). Surface the dueling condition
+      // other in a restart loop. Surface the dueling condition
       // with concrete remediation instead of letting it look like routine
       // cleanup. Gated on an actual eviction so clean starts pay no cost.
       if (process.platform === "linux") {
@@ -882,4 +882,3 @@ const testing = {
 if (process.env.VITEST || process.env.NODE_ENV === "test") {
   (globalThis as Record<PropertyKey, unknown>)[Symbol.for("openclaw.gatewayRunTestApi")] = testing;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

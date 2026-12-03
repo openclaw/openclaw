@@ -342,7 +342,7 @@ it.each([
   ["0.5ms", 1],
   ["0.001ms", null],
   ["abc", null],
-  // A finite mantissa can overflow when multiplied by a unit factor (#83906).
+  // A finite mantissa can overflow when multiplied by a unit factor.
   [`1${"0".repeat(302)}d`, null],
   ["8640000000000000ms", 8_640_000_000_000_000],
   ["8640000000000001ms", null],

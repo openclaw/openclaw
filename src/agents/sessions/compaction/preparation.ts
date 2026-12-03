@@ -204,10 +204,6 @@ function prepareAgentCompactionSource<
         options.settings.maxSummaryChars,
       )
     : undefined;
-  const requestTokenLimit =
-    requestBudget && retention
-      ? requestBudget.fixedTokens + requestBudget.pendingTokens + retention.maxTokens
-      : undefined;
   const requestBoundaryEntryId = options.requestFromEntryId ?? pathEntries[pendingEntryIndex]?.id;
   let preparation: P | undefined;
   if (
@@ -254,8 +250,11 @@ function prepareAgentCompactionSource<
     assertCompactionRequestCanFitFromTokens(historyTokens, requestBudget, false);
     return { status: "skipped", reason: "Nothing to compact (session too small)" };
   }
-  if (requestBudget && requestTokenLimit !== undefined) {
-    const remaining = requestTokenLimit - source.emptyReplacementTokens(preparation, requestBudget);
+  let requestTokenLimit: number | undefined;
+  if (requestBudget && retention) {
+    const emptyRequestTokens = source.emptyReplacementTokens(preparation, requestBudget);
+    requestTokenLimit = retention.replacementLimit(emptyRequestTokens);
+    const remaining = requestTokenLimit - emptyRequestTokens;
     // Leave one token for independent summary and complete-request rounding.
     preparation.summaryTokenBudget = Math.floor(remaining / SAFETY_MARGIN) - 1;
   }

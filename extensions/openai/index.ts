@@ -35,7 +35,7 @@ export default definePluginEntry({
         const pluginConfig =
           runtimePluginConfig ??
           (ctx.config ? undefined : (api.pluginConfig as Record<string, unknown>));
-        return resolveGpt5SystemPromptContribution({
+        const contribution = resolveGpt5SystemPromptContribution({
           config: ctx.config,
           legacyPluginConfig: {
             personality: resolveGpt5PromptOverlayMode(undefined, pluginConfig),
@@ -43,6 +43,20 @@ export default definePluginEntry({
           modelId: ctx.modelId,
           trigger: ctx.trigger,
         });
+        if (!contribution || !ctx.profilePromptOrigins) {
+          return contribution;
+        }
+        // These legacy defaults may complete the shared GPT-5 profile, but must not
+        // replace another profile's authored text or resurrect an explicit null.
+        return {
+          ...(ctx.profilePromptOrigins.instructions === "openclaw/gpt-5"
+            ? { stablePrefix: contribution.stablePrefix }
+            : {}),
+          sectionOverrides:
+            ctx.profilePromptOrigins.sectionReplacements?.interaction_style === "openclaw/gpt-5"
+              ? contribution.sectionOverrides
+              : {},
+        };
       },
     });
     api.registerEmbeddingProvider(openAiMemoryEmbeddingProviderAdapter);

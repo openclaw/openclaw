@@ -150,7 +150,7 @@ describe("tsdown config", () => {
       "package-update-activation-recovery",
       "native-hook-relay/entry",
       "infra/sqlite-readonly-location.worker",
-      // Regression: the transcript reader moved out of the shared graph (#182259).
+      // Regression: the transcript reader moved out of the shared graph.
       "config/sessions/session-transcript.worker",
     ]) {
       const inlinePlugins = (await resolvePluginNames(runtimeGraph(entry).plugins)).filter(

@@ -19,6 +19,8 @@ import { createMcpJsonSchemaValidator } from "./mcp-json-schema-validator.js";
 import { normalizeMcpToolCatalog } from "./mcp-tool-metadata.js";
 import { fakeTool } from "./test-helpers/fake-tool.js";
 import { addClientToolsToToolCatalog } from "./tool-search-catalog.js";
+import { ToolSearchRuntime } from "./tool-search-runtime.js";
+import { resolveToolSearchConfig } from "./tool-search.js";
 import { jsonResult, type AnyAgentTool } from "./tools/common.js";
 import {
   getGatewayToolCallerIdentity,
@@ -27,6 +29,43 @@ import {
 
 describe("catalog reuse across run lifetimes", () => {
   afterEach(resetCodeModeTestState);
+
+  it("reuses the published hook wrapper across repeated Code Mode calls", async () => {
+    const config = { tools: { codeMode: { enabled: true } } };
+    const hookContext = { config, runId: "catalog-execution" };
+    const target = fakeTool("catalog_execution", "Read a synthetic record.");
+    target.prepareBeforeToolCallParams = vi.fn((input) => input);
+    const prepared = wrapToolWithBeforeToolCallHook(target, hookContext);
+    const surface = createAgentHarnessToolSurfaceRuntimeCore({ config, modelToolsEnabled: true });
+    try {
+      surface.compactTools([prepared], { hookContext });
+      const ref = expectDefined(surface.toolSearchCatalogRef, "Code Mode catalog ref");
+      const entry = expectDefined(ref.current?.entries[0], "Code Mode target");
+      let replacements = 0;
+      const runtime = new ToolSearchRuntime(
+        {
+          catalogRef: ref,
+          async executeTool({ tool, toolCallId, input, signal, acceptResultBeforeProjection }) {
+            replacements += Number(tool !== entry.tool);
+            // SAFETY: This catalog registers only the native fixture tool.
+            const executor = tool as AnyAgentTool;
+            return await acceptResultBeforeProjection(
+              await executor.execute(toolCallId, input, signal),
+            );
+          },
+        },
+        resolveToolSearchConfig(config),
+        { prepareInput: true, validateInput: true },
+      );
+      for (let call = 0; call < 4; call++) {
+        await runtime.callExactValue(entry.id, {});
+      }
+      expect(target.prepareBeforeToolCallParams).toHaveBeenCalledTimes(4);
+      expect(replacements).toBe(0);
+    } finally {
+      surface.cleanup();
+    }
+  });
 
   it.each([false, true])(
     "keeps the prepared executor when Code Mode compacts an already bound tool (deployment policy: %s)",

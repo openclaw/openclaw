@@ -205,7 +205,7 @@ describe.skipIf(!connection)("database port client credential continuity", () =>
           );
           expect(saved.state).toBe("complete");
           if (failure === "legacy receipt") {
-            // Reconstruct the v1 artifact layout published by #178005. Its payload and
+            // Reconstruct the v1 artifact layout written by the legacy worker. Its payload and
             // target identities are unchanged; the historical writer used the operation root.
             const binding = saved.artifacts.find(
               (artifact) => path.basename(artifact.path) === "client-credential-binding.json",

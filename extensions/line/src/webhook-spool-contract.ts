@@ -49,7 +49,7 @@ export function eventIdFor(event: unknown): string {
   throw new LineWebhookPayloadError("LINE webhook event is missing a stable delivery id.");
 }
 
-/** Pre-drain (#109655) rows were keyed by the raw webhookEventId, before the
+/** Pre-drain rows were keyed by the raw webhookEventId, before the
  *  message:/event: keyspace. The upgrade migration uses this prior derivation as its
  *  identity fence so a genuinely changed event still dead-letters. */
 export function legacyEventIdFor(event: unknown): string | null {

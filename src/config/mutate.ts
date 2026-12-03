@@ -1056,4 +1056,3 @@ export async function mutateConfigFileWithRetry<T = void>(
 ): Promise<ConfigMutationResult<T>> {
   return await transformConfigFileWithRetry<T>(configMutationTransform(params));
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

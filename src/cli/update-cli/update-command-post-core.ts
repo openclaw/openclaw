@@ -397,7 +397,7 @@ export async function continuePostCoreUpdateInFreshProcess(params: {
     await writePostCoreSourceConfigFile(sourceConfigPath, params.preUpdateConfig);
     await writeJson(path.join(resultDir, "handoff.json"), handoff, { dirMode: 0o700 });
     const jsonMode = params.opts.json === true;
-    // Windows descendants must not retain console handles after the updater exits (#78445).
+    // Windows descendants must not retain console handles after the updater exits.
     const childStdio = process.platform === "win32" || jsonMode ? "pipe" : "inherit";
     const handoffEnv = mergeProcessEnv([
       baseEnv,

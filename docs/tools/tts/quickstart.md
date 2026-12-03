@@ -73,6 +73,9 @@ audio as a file attachment; the WhatsApp send fails. See
 | **xAI**           | `XAI_API_KEY`                                                                                                    | xAI batch TTS. Native Opus voice-note is **not** supported.                              |
 | **Xiaomi MiMo**   | `XIAOMI_API_KEY`                                                                                                 | MiMo TTS through Xiaomi chat completions.                                                |
 
+The table lists bundled plugins. Installed plugins can add providers;
+`openclaw capability tts providers` lists the providers on this host.
+
 If multiple providers are configured, the selected one is used first and the
 others are fallback options. Auto-summary uses `summaryModel` (or
 `agents.defaults.model.primary`), so that provider must also be authenticated

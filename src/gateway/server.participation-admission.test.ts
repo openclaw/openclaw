@@ -379,7 +379,7 @@ it("readmits pending native child and scheduled work under current invitation bo
           .spyOn(sessionEvents, "enqueueSessionEventForHost")
           .mockImplementation((...args) => {
             const receipt = enqueue(...args);
-            // The failure alert's turn is a hidden repair turn too (#207226): match it first.
+            // The failure alert's turn is a hidden repair turn too: match it first.
             if (args[1].contextKey === `cron:${job.id}:failure-alert`) {
               fallback.resolve(receipt.settled);
             } else if (args[1].source === "cron_failure_repair") {

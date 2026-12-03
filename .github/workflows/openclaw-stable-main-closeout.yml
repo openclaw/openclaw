@@ -455,6 +455,7 @@ jobs:
         run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Verify release workflow evidence
+        id: publication-evidence
         env:
           CLOSEOUT_TOOLING_SHA: ${{ github.workflow_sha }}
           RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
@@ -656,6 +657,18 @@ jobs:
           }
           NODE
 
+          publisher_sha="$(jq -er '.headSha | select(test("^[0-9a-f]{40}$"))' "$RUNNER_TEMP/release-publish-run.json")"
+          echo "publisher_sha=$publisher_sha" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout notes from the verified publisher run
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.publication-evidence.outputs.publisher_sha }}
+          path: .publication-notes
+          sparse-checkout: CHANGELOG
+          fetch-depth: 1
+          persist-credentials: false
+
       - name: Verify stable state and write closeout manifest
         env:
           GH_TOKEN: ${{ github.token }}
@@ -717,6 +730,7 @@ jobs:
             --tag "$RELEASE_TAG" \
             --main-dir "$GITHUB_WORKSPACE" \
             --tag-dir "$GITHUB_WORKSPACE/release-tag" \
+            --publication-tooling-root "$GITHUB_WORKSPACE/.publication-notes" \
             --release-json "$CLOSEOUT_DIR/github-release.json" \
             --full-release-validation-run-id "$FULL_RELEASE_VALIDATION_RUN_ID" \
             --full-release-validation-run-attempt "$FULL_RELEASE_VALIDATION_RUN_ATTEMPT" \

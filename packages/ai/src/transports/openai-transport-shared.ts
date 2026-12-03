@@ -339,9 +339,9 @@ export function detachPartialSnapshot<TEvent>(event: TEvent): TEvent {
       // its own partial and is replaced wholesale). The other block kinds are
       // identity-owned by their consumers and must stay referenced:
       // thinking blocks record append facts in a WeakMap keyed by the
-      // original object (#123120 — copying would force quadratic prefix
+      // original object (copying would force quadratic prefix
       // rescans), and tool blocks are normalized in place by consumers
-      // against the transport-owned output (#170751).
+      // against the transport-owned output.
       content: partial.content.map((block) =>
         block.type === "text" ? Object.assign({}, block) : block,
       ),

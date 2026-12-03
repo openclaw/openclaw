@@ -90,7 +90,7 @@ afterEach(async () => {
 
 describe.skipIf(process.platform === "win32")("a switch from a Git release to npm", () => {
   // Keyed by the Git install, the reservation refused with "Occupied slot does not resolve to
-  // its original installation." (forwarding package, #200578) or `ENOENT: realpath` (no copy).
+  // its original installation." (forwarding package) or `ENOENT: realpath` (no copy).
   it.each([
     { layout: "forwarding package", managed: false },
     { layout: "no npm copy", managed: false },

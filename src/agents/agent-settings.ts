@@ -78,7 +78,7 @@ export function resolveEffectiveCompactionMode(cfg?: OpenClawConfig): AgentCompa
   return compaction?.mode ?? "default";
 }
 
-// z.ai-style silent overflow can compact a successful turn before our provider call (#75799).
+// z.ai-style silent overflow can compact a successful turn before our provider call.
 // Bare GLM names cover relabeled gateways; other providers' namespaced GLM models
 // retain their own overflow accounting and must not receive this guard.
 export function isSilentOverflowProneModel(model: {

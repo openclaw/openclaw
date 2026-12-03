@@ -8,7 +8,6 @@ import path from "node:path";
 import {
   hasAgentsInstructionInput,
   hasConfigDocInput,
-  hasLineCapRatchetInput,
   hasNativeI18nInput,
   isDocsMarkdownLintPath,
 } from "../changed-lanes.mts";
@@ -25,11 +24,8 @@ type FreshnessCheck = {
   fix: string;
   /** Staged paths that select the check. A trigger list, not the check's full input set. */
   selects: (paths: string[]) => boolean;
-  /**
-   * Which unstaged edits can change the verdict: "index" checks read staged bytes only;
-   * "tree" checks import the working-tree code graph, so any unstaged edit skips them.
-   */
-  unstagedInputs: "index" | "tree" | ((paths: string[]) => boolean);
+  /** "tree" checks read the whole working tree; other checks name the inputs they read. */
+  unstagedInputs: "tree" | ((paths: string[]) => boolean);
 };
 
 /** Selects freshness checks for staged paths; an empty list means the hook adds no work. */
@@ -79,14 +75,6 @@ export function selectStagedFreshnessChecks(paths: string[]): FreshnessCheck[] {
       fix: "pnpm config:docs:gen",
       selects: hasConfigDocInput,
       unstagedInputs: "tree",
-    },
-    {
-      name: "line-cap growth ratchet",
-      script: "check:line-cap-ratchet",
-      args: ["--staged", "--base", "HEAD"],
-      fix: "move new code or tests to a sibling file",
-      selects: hasLineCapRatchetInput,
-      unstagedInputs: "index",
     },
   ];
   return checks.filter((check) => check.selects(paths));
@@ -181,10 +169,7 @@ if (import.meta.main && !replayingCommits()) {
   const unstaged = selected.length ? gitPaths(["diff", "--name-only", "--no-renames"]) : [];
   const checks = selected.filter((check) => {
     const { unstagedInputs } = check;
-    const dirty =
-      unstagedInputs === "tree"
-        ? unstaged.length > 0
-        : unstagedInputs !== "index" && unstagedInputs(unstaged);
+    const dirty = unstagedInputs === "tree" ? unstaged.length > 0 : unstagedInputs(unstaged);
     if (dirty) {
       process.stdout.write(
         `[pre-commit] ${check.name} skipped: its inputs have unstaged changes.\n`,

@@ -184,7 +184,7 @@ it.each([3, 480])(
 it.each([true, false])(
   "anchors lint after a slow snapshot and Doctor (snapshot receipt: %s)",
   async (snapshotReceipt) => {
-    // #170333: snapshot 122s + candidate-doctor 153s before lint started. The
+    // The snapshot took 122 s and candidate Doctor took 153 s before lint started. The
     // copied ledger has no candidate-doctor-lint step; it ends at the snapshot.
     const result = await runLintFixture(3, {}, { snapshotReceipt, validationElapsedMs: 280_000 });
     const { budgetResolvedAt, deferred } = result;

@@ -197,6 +197,7 @@ extension NodeAppModel {
             }
         }
         guard !Task.isCancelled, request == self.agentAvatarRequest else { return }
+        self.refreshShareRecentAgentLook()
         if request.isConnected, route != nil, !request.entries.isEmpty, let store = self.makeChatOfflineStore(),
            GatewayStableIdentifier.matches(store.gatewayID, gatewayID)
         {

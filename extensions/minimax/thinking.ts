@@ -15,6 +15,10 @@ export function isMinimaxM31ModelId(modelId: string): boolean {
   );
 }
 
+export function isMinimaxLegacyThinkingModel(id: string): boolean {
+  return /^minimax-m[23](?:[.-]|$)/iu.test(id);
+}
+
 export function resolveMinimaxThinkingProfile(
   modelId: string,
 ): ProviderThinkingProfile | undefined {

@@ -194,7 +194,7 @@ export function openclawIdTunnelUser(principal: OpenClawIdTunnelPrincipal): stri
 
 /** Owner devices bypass profile roles; nodes never receive operator scopes. */
 export function openclawIdTunnelRolePolicy(
-  principal: OpenClawIdTunnelPrincipal | undefined,
+  principal: OpenClawIdTunnelPrincipal | Pick<OpenClawIdTunnelPrincipal, "kind"> | undefined,
 ): GatewayOperatorRoleDefinition | undefined {
   return principal?.kind === "node"
     ? { scopes: [], agents: [], sessions: { others: "none" } }
@@ -208,7 +208,7 @@ export function openclawIdTunnelRolePolicy(
  * profile decides who it is, its certificate what it may do. Others follow their profile's role.
  */
 export function openclawIdSubjectRolePolicy(
-  principal: OpenClawIdTunnelPrincipal | undefined,
+  principal: OpenClawIdTunnelPrincipal | Pick<OpenClawIdTunnelPrincipal, "kind"> | undefined,
   resolveProfileRole: () => GatewayOperatorRoleDefinition | undefined,
 ): GatewayOperatorRoleDefinition | undefined {
   if (principal?.kind === "owner") {

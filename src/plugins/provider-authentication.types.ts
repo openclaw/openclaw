@@ -349,6 +349,13 @@ export type ProviderSystemPromptContributionContext = {
   runtimeChannel?: string;
   runtimeCapabilities?: string[];
   agentId?: string;
+  /** Present for an authoritative profile, including fields explicitly cleared with null. */
+  profilePromptOrigins?: Readonly<{
+    instructions?: string;
+    sectionReplacements?: Readonly<
+      Partial<Record<"interaction_style" | "tool_call_style" | "execution_bias", string>>
+    >;
+  }>;
   trigger?: "cron" | "event" | "heartbeat" | "manual" | "memory" | "overflow" | "user";
 };
 

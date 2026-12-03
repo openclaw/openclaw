@@ -1,5 +1,5 @@
 // Built Gateway shutdown must not first-import modules: an in-place update replaces
-// hashed dist chunks under the running process (#160674, #185730).
+// hashed dist chunks under the running process.
 import { once } from "node:events";
 import { existsSync, writeFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";

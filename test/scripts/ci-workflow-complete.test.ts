@@ -270,7 +270,7 @@ function runChecks(job: string, name: string, env: Record<string, string> = {}) 
         CHECKOUT_BASE_SHA: "",
         CI_CORE_TYPE_GRAPHS_JSON: "",
         CI_TYPE_GRAPHS_JSON: "",
-        FAIL_COMMAND: "check:max-lines-ratchet",
+        FAIL_COMMAND: "check:env-var-count",
         FAIL_SCRIPT: "",
         HAS_BASELINE_RATCHETS: "false",
         ...env,
@@ -356,7 +356,8 @@ describe("CI check failure collection", () => {
       RATCHET_PR_HEAD_SHA: "",
     });
     expect(result.status, result.stderr).toBe(1);
-    expect(result.stdout).toContain("CHECK check:max-lines-ratchet --base base");
+    expect(result.stdout).toContain("CHECK check:env-var-count --base base");
+    expect(result.stdout).toContain("CHECK check:lint-disables");
     expect(result.stdout).toContain("CHECK plugins:inventory:check");
     expect(result.stdout.match(/^CHECK /gm)).toHaveLength(9);
   });

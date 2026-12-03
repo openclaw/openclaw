@@ -166,7 +166,7 @@ export async function handleFeishuMessage(params: {
     }
     // Feishu also offers a broad other-bot event scope, so delivery alone does not prove this
     // bot was addressed. Re-read mismatched mentions with this app's token because open_ids are
-    // app-scoped (#40768); names are not stable recipient identities.
+    // app-scoped; names are not stable recipient identities.
     if (isGroup && !ctx.mentionedBot) {
       let verifiedBotMention:
         | NonNullable<FeishuMessageEvent["message"]["mentions"]>[number]
@@ -876,7 +876,7 @@ export async function handleFeishuMessage(params: {
     });
     const envelopeFrom = isGroup ? `${ctx.chatId}:${ctx.senderOpenId}` : ctx.senderOpenId;
     if (permissionErrorForAgent) {
-      // Keep the notice in a single dispatch to avoid duplicate replies (#27372).
+      // Keep the notice in a single dispatch to avoid duplicate replies.
       log(`feishu[${account.accountId}]: appending permission error notice to message body`);
     }
 
@@ -1185,7 +1185,7 @@ export async function handleFeishuMessage(params: {
     //   stays in the thread the user expects.
     // - Normal groups (auto-detected threadReply from root_id): reply to the
     //   triggering message itself. Using rootId here would silently push the
-    //   reply into a topic thread invisible in the main chat view (#32980).
+    //   reply into a topic thread invisible in the main chat view.
     const configReplyInThread =
       isGroup &&
       (groupConfig?.replyInThread ?? feishuCfg?.replyInThread ?? "disabled") === "enabled";
@@ -1594,4 +1594,3 @@ export async function handleFeishuMessage(params: {
     error(`feishu[${account.accountId}]: failed to dispatch message: ${String(err)}`);
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

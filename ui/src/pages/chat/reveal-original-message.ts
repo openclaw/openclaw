@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { t } from "../../i18n/index.ts";
+import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { loadOlderChatHistoryPage, readChatHistoryPageRuntime } from "./chat-history-request.ts";
 import { formatChatHistoryLoadError } from "./chat-history-retry.ts";
 import { reloadChatHistoryWindow } from "./chat-history.ts";
@@ -11,8 +12,10 @@ import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 
 // Search identifies lines in the saved entry, not words to search for again. A line
 // outside the projected commentary belongs to the remaining answer.
-function selectedSearchKeys(parts: unknown[], match: URLSearchParams): Set<string> {
-  const items = buildMessageItems(parts);
+function selectedSearchKeys(
+  items: ReturnType<typeof buildMessageItems>,
+  match: URLSearchParams,
+): Set<string> {
   const lines = new Set(
     match
       .getAll("line")
@@ -88,9 +91,10 @@ export async function revealOriginalMessage(
         return;
       }
     }
-    const readParts = () =>
-      state.chatMessages.filter((m) => persistedMessageEntryId(m) === messageId);
+    const isOriginal = (message: unknown) => persistedMessageEntryId(message) === messageId;
+    const readParts = () => state.chatMessages.filter(isOriginal);
     let parts = readParts();
+    let outsideWindow = false;
     if (!parts.length) {
       // A reply or search hit can be beyond either resident edge. Reopen its
       // producer-owned group directly instead of scanning every older page.
@@ -100,9 +104,10 @@ export async function revealOriginalMessage(
       if (!currentPassage() || !state.currentSessionId) {
         return;
       }
+      const requestedSessionId = state.currentSessionId;
       const result = await loadOlderChatHistoryPage(
         state,
-        { messageId, sessionId: state.currentSessionId, limit: 1 },
+        { messageId, sessionId: requestedSessionId, limit: 1 },
         signal,
         currentPassage,
       );
@@ -113,17 +118,30 @@ export async function revealOriginalMessage(
         state.lastError = t("chat.thread.earlierInterrupted");
         return;
       }
-      // A successful page read has loaded the shared navigation runtime.
-      const runtime = readChatHistoryPageRuntime()!;
-      if (runtime.requiresChatHistoryReload(result, state.currentSessionId)) {
-        await reloadChatHistoryWindow(state);
+      if (result.historyOrigin === "current") {
+        // Only the source owner can certify membership in the live transcript.
+        const runtime = readChatHistoryPageRuntime()!;
+        if (runtime.requiresChatHistoryReload(result, state.currentSessionId)) {
+          await reloadChatHistoryWindow(state);
+        } else {
+          runtime.admitChatHistoryPages(state, [result], "around");
+        }
+        if (!currentPassage()) {
+          return;
+        }
+        parts = readParts();
       } else {
-        runtime.admitChatHistoryPages(state, [result], "around");
+        // Historical and unclassified reads remain detached from resident state.
+        if (
+          result.sessionId !== requestedSessionId ||
+          state.currentSessionId !== requestedSessionId
+        ) {
+          state.lastError = t("chat.messages.originalUnavailable");
+          return;
+        }
+        parts = result.messages?.filter(isOriginal) ?? [];
+        outsideWindow = true;
       }
-      if (!currentPassage()) {
-        return;
-      }
-      parts = readParts();
       if (!parts.length) {
         state.lastError = t("chat.messages.originalUnavailable");
         return;
@@ -137,11 +155,27 @@ export async function revealOriginalMessage(
       }
     }
     const match = route && new URLSearchParams(route.hash.slice(1));
+    const items = buildMessageItems(parts);
     const matchedKeys = match?.has("hit")
-      ? selectedSearchKeys(parts, match)
+      ? selectedSearchKeys(items, match)
       : parts.length === 1 && isKeyedAssistantStreamFallbackMessage(parts[0])
-        ? new Set(buildMessageItems(parts).map((item) => item.key))
+        ? new Set(items.map((item) => item.key))
         : undefined;
+    if (outsideWindow) {
+      const content = items
+        .filter((item) => !matchedKeys || matchedKeys.has(item.key))
+        .map(({ message }) => prepareChatMessageRender(message).displayMarkdown)
+        .join("\n\n");
+      if (content.trim()) {
+        const slot = state.handleOpenSidebar({ kind: "markdown", content });
+        if (slot) {
+          pane.onSidebarPanelOpened(slot);
+        }
+      } else {
+        state.lastError = t("chat.messages.originalUnavailable");
+      }
+      return;
+    }
     const firstKey = matchedKeys?.values().next().value;
     pane.revealedMessage =
       matchedKeys && state.currentSessionId

@@ -208,8 +208,8 @@ it.each([
   scenario({ cooldownUntil: now - 1_000 }, checks([], [undefined])),
   scenario({ cooldownUntil: now - 1_000, ...billingDisable }, checks([undefined])),
   scenario(cooldown("rate_limit", sonnet), copilotChecks, copilot),
-  scenario(cooldown("timeout", gemini), geminiChecks, google), // #87462
-  scenario(cooldown("model_not_found", sonnet), copilotChecks, copilot), // #116464
+  scenario(cooldown("timeout", gemini), geminiChecks, google),
+  scenario(cooldown("model_not_found", sonnet), copilotChecks, copilot),
   scenario(cooldown("rate_limit", sonnet, longerDisable), checks(["gpt-4.1"]), copilot),
   scenario(cooldown("timeout", gemini, longerBlock), checks([gemini], [geminiLite]), google),
   scenario({ blockedUntil: later, blockedModel: gemini }, checks([geminiLite]), google),

@@ -52,7 +52,7 @@ test-only exports together. Keep an adapter only while `git grep` shows real
 callers. Tests assert public behavior and cleanup, not controller internals.
 
 Keep routes, keyboard/focus behavior, tags, selectors, and lazy boundaries.
-Keep each PR focused and reduce production LOC. When refactoring lifecycles,
+Keep each PR focused. When refactoring lifecycles,
 report before/after controller-pattern references, `createEffect`, `untrack`,
 native listener registrations, and LOC for touched production files.
 

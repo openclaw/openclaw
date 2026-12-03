@@ -141,19 +141,16 @@ Run a persistent, always-on OpenClaw Gateway on a Raspberry Pi. Since the Pi is 
 
 **Use a USB SSD** -- SD cards are slow and wear out. A USB SSD dramatically improves performance and survives more write cycles; use it for `OPENCLAW_STATE_DIR` if you keep the OS on SD. See the [Pi USB boot guide](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#usb-mass-storage-boot).
 
-**Enable module compile cache** -- Speeds up repeated CLI invocations on lower-power Pi hosts. `OPENCLAW_NO_RESPAWN=1` keeps routine Gateway restarts in-process, avoiding extra process handoffs and keeping PID tracking simple on small hosts:
+**Optional CLI-only compile cache** -- For repeated packaged CLI commands on
+lower-power Pi hosts, scope the cache to that command, not the Gateway service:
 
 ```bash
-grep -q 'NODE_COMPILE_CACHE=/var/tmp/openclaw-compile-cache' ~/.bashrc || cat >> ~/.bashrc <<'EOF'
-export NODE_COMPILE_CACHE=/var/tmp/openclaw-compile-cache
 mkdir -p /var/tmp/openclaw-compile-cache
-export OPENCLAW_NO_RESPAWN=1
-EOF
-source ~/.bashrc
+NODE_COMPILE_CACHE=/var/tmp/openclaw-compile-cache openclaw status
 ```
 
 Use `/var/tmp`, not `/tmp` -- some distros clear `/tmp` on boot, which drops the warmed cache.
-The Gateway main thread stays uncached to avoid synchronous cache writes delaying startup or shutdown. Workers retain the cache; see the [Gateway cache policy](/gateway#module-compile-cache).
+The managed Gateway's default environment keeps its main thread uncached. Workers retain the cache; see the [Gateway cache policy](/gateway#module-compile-cache).
 
 **Reduce memory usage** -- For headless setups, free GPU memory and disable unused services:
 
@@ -170,12 +167,17 @@ systemctl --user edit openclaw-gateway.service
 
 ```ini
 [Service]
-Environment=OPENCLAW_NO_RESPAWN=1
-Environment=NODE_COMPILE_CACHE=/var/tmp/openclaw-compile-cache
 TimeoutStartSec=90
 ```
 
 Then `systemctl --user daemon-reload && systemctl --user restart openclaw-gateway.service`. On a headless Pi, also enable lingering once so the user service survives logout: `sudo loginctl enable-linger "$(whoami)"`.
+
+Keep `OPENCLAW_NO_RESPAWN` and `NODE_COMPILE_CACHE` out of a launcher-managed
+Gateway service environment. On affected builds, these settings can leave an
+update unfinished or make it roll back after 20 minutes. If you added them
+earlier, remove their exports from shell startup files and follow
+[the update recovery steps](/install/updating#startup-tuning-blocks-updates)
+to clear the service environment, restart, and retry the update.
 
 ## Recommended model setup
 

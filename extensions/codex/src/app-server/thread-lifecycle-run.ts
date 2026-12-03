@@ -58,7 +58,7 @@ import {
   throwIfCodexThreadLifecycleAborted,
   tryReuseCodexLiveThread,
 } from "./thread-lifecycle-warm.js";
-import { assertCodexNativeContextFallbackAllowed } from "./thread-policy.js";
+import { assertCodexNativeContextFallbackAllowed, assertReviewedThread } from "./thread-policy.js";
 import { splitCodexExtraSystemPrompt } from "./thread-prompt.js";
 import { matchCodexRemoteResumeRuntimeFingerprint } from "./thread-remote-runtime.js";
 import { isTransientCodexRestrictedTurn } from "./thread-restricted-resume.js";
@@ -78,7 +78,7 @@ export async function startOrResumeThread(
     const assert = authority.assertCurrent;
     const params: CodexStartOrResumeThreadParams = { ...input, assertCurrent: assert, authority };
     const expectedOwnership = params.params.expectedSessionRuntimeOwnership;
-    let binding = saved;
+    let binding = assertReviewedThread(params.params.providerReviewAcknowledgment, saved);
     let selectionBinding = binding;
     const assertReplacementAllowed = (operation: string) => {
       // Review validation runs after preparation; never replace its native history first.

@@ -11,7 +11,7 @@ it("lets the session owner restore its removed worktree and refuses other member
     const owner = (await connect("creator", [...memberScopes])).client;
     // A member whose role may write other people's sessions is still not this session's owner.
     const other = (await connect("team-write", [...memberScopes])).client;
-    const created = await owner.request<{ worktree: { id: string; path: string } }>(
+    const created = await owner.request<{ key: string; worktree: { id: string; path: string } }>(
       "sessions.create",
       { worktree: true, worktreeSource: "empty" },
     );
@@ -30,6 +30,18 @@ it("lets the session owner restore its removed worktree and refuses other member
     await fs.access(path);
 
     await removeByCleanup();
+    expect(await admin.request("worktrees.restore", { id })).toMatchObject({ id, path });
+    await fs.access(path);
+
+    await removeByCleanup();
+    await admin.request("sessions.delete", { key: created.key });
+    for (const caller of [other, owner]) {
+      await expect(caller.request("worktrees.restore", { id })).rejects.toThrow(
+        "Ask an administrator to restore this workspace, or start a new conversation.",
+      );
+    }
+    await expect(other.request("worktrees.restore", { id: "unknown-worktree" })).rejects.toThrow();
+    await expect(fs.access(path)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await admin.request("worktrees.restore", { id })).toMatchObject({ id, path });
     await fs.access(path);
   });

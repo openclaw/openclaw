@@ -104,7 +104,7 @@ describe("tool-result bounds", () => {
     expect(text(bounded)).toContain(`Full output: ${producerFile}`);
     // A reader that cannot open Gateway files (Codex, Agents API) gets no producer path either.
     const sizeOnly = await boundToolResult(raw, 200_000, false);
-    expect(text(sizeOnly)).toMatch(/\[\.\.\. \d+ chars omitted\]/u);
+    expect(text(sizeOnly)).toMatch(/\[\.\.\. \d+ chars omitted\. Incomplete result[^\]]*\]/u);
     expect(text(sizeOnly)).not.toContain(producerFile);
   });
 
@@ -156,7 +156,7 @@ describe("tool-result bounds", () => {
     expect(stored).toBe(text(bounded));
     expect(stored.length).toBeLessThanOrEqual(64_000);
     expect(stored).toMatch(/LAST-ROW$/u);
-    expect(stored).toMatch(/\[\.\.\. \d+ chars omitted\]/u);
+    expect(stored).toMatch(/\[\.\.\. \d+ chars omitted\. Incomplete result[^\]]*\]/u);
     expect(stored).not.toContain("Full output:");
   });
 

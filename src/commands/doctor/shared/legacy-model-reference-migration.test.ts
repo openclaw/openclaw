@@ -324,7 +324,7 @@ describe("canonical model-reference migration", () => {
   it("canonicalizes a seeded legacy Claude CLI allowlist in one doctor pass", async () => {
     vi.stubEnv("ANTHROPIC_API_KEY", "");
     vi.stubEnv("ANTHROPIC_OAUTH_TOKEN", "");
-    // #124952: the seeded allowlist and its model map must migrate in one pass.
+    // The seeded allowlist and its model map must migrate in one pass.
     const raw = defaults({
       model: { primary: "anthropic/claude-opus-4-7" },
       models: { "claude-cli/claude-opus-4-7": {}, "claude-cli/claude-sonnet-4-6": {} },

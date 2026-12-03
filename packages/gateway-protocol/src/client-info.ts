@@ -113,6 +113,7 @@ export const GATEWAY_CLIENT_CAPS = {
   SESSION_SEARCH_MATCH_LINES: "session-search-match-lines",
   SESSION_ROW_DELTAS: "session-row-deltas",
   SESSION_EVENT_FIELD_REFS: "session-event-field-refs",
+  SHUTDOWN_UPDATE_RUN_ID: "shutdown-update-run-id",
   PLUGIN_APPROVALS: "plugin-approvals",
   PRESENCE_DELTAS: "presence-deltas",
   TASK_SUGGESTIONS: "task-suggestions",

@@ -51,14 +51,6 @@ export function isPluginsHubRoute(routeId: NavigationRouteId): boolean {
   );
 }
 
-/**
- * Plugin pages the Users section lists under Activity instead of the "more" menu: OpenClaw
- * ID remote access manages who can reach this claw.
- */
-export const USERS_SECTION_PLUGIN_PAGES: ReadonlySet<string> = new Set([
-  "openclaw-id-access/access",
-]);
-
 /** Every view the sidebar beside the rail can show; its boot snapshot saves each of them. */
 export const SIDEBAR_NAVIGATION_VIEWS = [
   "dashboards",
@@ -78,27 +70,21 @@ export function sidebarSectionForRoute(
     ? "automations"
     : isPluginsHubRoute(route)
       ? "customize"
-      : route === "activity"
+      : route === "activity" || route === "access"
         ? "online"
         : undefined;
 }
 
 /**
  * The sidebar a page shows, decided by the page alone: its section's list, the Sessions list
- * beside conversations, or none, leaving only the rail. The open plugin page's key places
- * plugin pages that belong to a section; a plugin page whose navigation item has children
- * (Workboard and its boards) lists them in a plugin sidebar.
+ * beside conversations, or none, leaving only the rail. A plugin page whose navigation item
+ * has children (Workboard and its boards) lists them in a plugin sidebar.
  */
 export function sidebarViewForPage(
   route: NavigationRouteId,
-  pluginKey?: string,
   pluginSection = false,
 ): ReturnType<typeof sidebarSectionForRoute> | "sessions" | "plugin" {
-  const section =
-    sidebarSectionForRoute(route) ??
-    (route === "plugin" && pluginKey && USERS_SECTION_PLUGIN_PAGES.has(pluginKey)
-      ? "online"
-      : undefined);
+  const section = sidebarSectionForRoute(route);
   if (section) {
     return section;
   }
@@ -384,6 +370,7 @@ const NAVIGATION_PRESENTATION: Record<NavigationRouteId, NavigationPresentation>
   templates: navigationPresentation("blobster", "templates"),
   agents: navigationPresentation("bot", "agents"),
   activity: navigationPresentation("activity", "activity"),
+  access: navigationPresentation("access", "access"),
   meetings: navigationPresentation("meetings", "meetings"),
   apps: navigationPresentation("layoutGrid", "apps"),
   portals: navigationPresentation("portals", "portals"),

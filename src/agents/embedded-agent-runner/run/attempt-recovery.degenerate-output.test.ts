@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { sleepWithAbort } from "../../../infra/backoff.js";
-import { buildChildCompletionFindings } from "../../subagents/announce/subagent-announce-result.js";
+import { prepareChildCompletionFindings } from "../../subagents/announce/subagent-announce-result.js";
 import { resolveRunEntryTerminalOutcome } from "../run-entry-terminal.js";
 import {
   handleAssistantFailureAfterRecovery,
@@ -85,14 +85,14 @@ it.each([
   });
   expect(outcome).toMatchObject({ status: "error" });
   // What the parent model reads about its child.
-  const findings = buildChildCompletionFindings([
+  const findings = prepareChildCompletionFindings([
     {
       childSessionKey: "agent:main:subagent:runaway",
       task: "Fix the failing test",
       createdAt: 1,
       execution: { endedAt: 2, outcome: { status: "error", error: outcome.error } },
     },
-  ]);
+  ])?.text;
   expect(findings).toContain("status: error: ⚠️ The model returned only blank output");
   expect(findings).toContain("ask it to continue, or choose another model.");
 });

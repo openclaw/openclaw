@@ -223,7 +223,6 @@ it.each([
 ])(
   "reveals loaded replies and owns their flash lifetime: $name",
   async ({ reducedMotion, textless }) => {
-    const flushFrames = stubAnimationFrames();
     vi.stubGlobal("matchMedia", (query: string) => ({
       matches: query.includes("prefers-reduced-motion") && reducedMotion,
       addEventListener: vi.fn(),
@@ -245,7 +244,7 @@ it.each([
     props.replyMessageAccess = access;
     const { transcript, container, rerender } = threadView(props);
     rerender(true);
-    await flushDeferredRowPrune();
+    await waitForSolid(() => expect(transcript.isPositionSettled).toBe(true));
 
     const preview = await waitForSolid(() =>
       expectDefined(container.querySelector<HTMLButtonElement>(inlineReply), "reply preview"),
@@ -256,6 +255,7 @@ it.each([
     expect(preview?.textContent).not.toContain("source");
 
     const sourceBubble = requireElement(container, ".chat-bubble[data-entry-id='source']");
+    const flushFrames = stubAnimationFrames();
     const clickReply = async () => {
       preview?.click();
       await Promise.resolve();

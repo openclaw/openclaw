@@ -2136,7 +2136,6 @@ describe("gateway/node-registry", () => {
     expect(registry.get("node-1")?.nodeSkills).toEqual([]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 describe("node registry presence", () => {
   it("recomputes active context when a same-id connection replaces reported presence", () => {

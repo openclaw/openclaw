@@ -320,7 +320,7 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
       }
       const json = serializeMessage(message);
       // Settle from the write callback so async EPIPE rejects instead of
-      // escaping to uncaughtException. (#75438)
+      // escaping to uncaughtException.
       stdin.write(json, (err) => {
         if (err) {
           reject(err);

@@ -1001,4 +1001,3 @@ export async function exportTrajectoryBundle(params: BuildTrajectoryBundleParams
     files: writtenFiles.map((file) => file.path),
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

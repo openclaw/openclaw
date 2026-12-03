@@ -10,6 +10,7 @@ import {
   resolveMemoryDreamingPluginConfig,
   resolveSessionTranscriptsDirForAgent,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
+import { readMemoryHostEvents } from "openclaw/plugin-sdk/memory-host-events";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -320,6 +321,20 @@ async function seedRemRecallSources(
 }
 
 describe("memory-core dreaming phases", () => {
+  it("identifies a signal ingestion failure in the log and the workspace's dreaming history", async () => {
+    const { sweep, logger } = createHarness(INLINE_CONFIG);
+    provenanceMock.mockRejectedValueOnce(new Error("worker task timed out"));
+
+    const result = await sweep();
+
+    const error = "worker task timed out (while ingesting signals)";
+    expect(result).toEqual({ narratives: [], failed: true });
+    expect(logger.error).toHaveBeenCalledWith(`memory-core: light dreaming failed: ${error}`);
+    expect(await readMemoryHostEvents({ workspaceDir })).toMatchObject([
+      { type: "memory.dream.completed", phase: "light", outcome: "failed", error },
+    ]);
+  });
+
   it("ranks a valid duplicate ahead of an invalid dreaming timestamp", async () => {
     const now = new Date("2026-04-15T12:00:00.000Z");
     const snippet = "Use bounded retries for provider requests.";
@@ -1238,7 +1253,7 @@ describe("memory-core dreaming phases", () => {
   });
 
   it("checkpoints daily notes once per dreaming day without refreshing recall timestamps", async () => {
-    // #67091: unchanged notes must contribute again on the next ingestion day.
+    // Unchanged notes must contribute again on the next ingestion day.
     await write(
       "memory/2026-04-03.md",
       "# 2026-04-03\n\n- Move backups to S3 Glacier.\n- Keep retention at 365 days.",
@@ -1333,4 +1348,3 @@ describe("previewRemHarness", () => {
     expect(preview.deep.candidates[0]?.snippet).toContain("Always check weather");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

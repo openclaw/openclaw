@@ -211,7 +211,7 @@ const catalog: ModelCatalogEntry[] = [
     reasoning: true,
   },
 ];
-// Synthetic vocabulary classes from #185426, not captured user search strings.
+// Synthetic vocabulary classes, not captured user search strings.
 const queries = [
   undefined,
   "investigation 123",

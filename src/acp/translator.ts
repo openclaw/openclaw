@@ -38,12 +38,11 @@ import { parseSessionMeta } from "./session-mapper.js";
 import type { SessionSnapshot } from "./translator.presentation.js";
 import type { AcpPendingApprovalRelay } from "./translator.prompt-state.js";
 import { AcpTranslatorPromptStream } from "./translator.prompt-stream.js";
-import { extractReplayChunks, type GatewayTranscriptMessage } from "./translator.replay.js";
+import { readSessionReplayChunks } from "./translator.replay.js";
 import { AcpTranslatorSessionState } from "./translator.session-state.js";
 import { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
 import { ACP_AGENT_INFO } from "./types.js";
 
-const ACP_LOAD_SESSION_REPLAY_LIMIT = 1_000_000;
 const ACP_LIST_SESSIONS_MAX_PAGE_SIZE = 100;
 const ACP_LIST_SESSIONS_MAX_CURSOR_OFFSET = 10_000;
 
@@ -271,9 +270,9 @@ export class AcpGatewayAgent {
     });
     const boundKey = binding?.sessionKey ?? params.sessionId;
     const sessionKey = await this.resolveSessionKeyFromMeta({ meta, fallbackKey: boundKey });
-    const [sessionSnapshot, transcript] = await Promise.all([
+    const [sessionSnapshot, chunks] = await Promise.all([
       this.sessionState.getSnapshot(sessionKey),
-      this.getSessionTranscript(sessionKey).catch(async (err: unknown) => {
+      readSessionReplayChunks(this.gateway, sessionKey).catch(async (err: unknown) => {
         this.log(`session transcript read failed for ${sessionKey}: ${String(err)}`);
         throw (await loadAcpSdkModule()).RequestError.internalError(
           undefined,
@@ -293,16 +292,14 @@ export class AcpGatewayAgent {
     }
     this.log(`loadSession: ${session.sessionId} -> ${session.sessionKey}`);
     // The Gateway transcript holds every client's turns; controls come from the current snapshot.
-    for (const message of transcript) {
-      for (const chunk of extractReplayChunks(message)) {
-        await this.sessionUpdates.emit({
-          sessionId: session.sessionId,
-          update: {
-            sessionUpdate: chunk.sessionUpdate,
-            content: { type: "text", text: chunk.text },
-          },
-        });
-      }
+    for (const chunk of chunks) {
+      await this.sessionUpdates.emit({
+        sessionId: session.sessionId,
+        update: {
+          sessionUpdate: chunk.sessionUpdate,
+          content: { type: "text", text: chunk.text },
+        },
+      });
     }
     return await this.publishSessionSnapshot(session, sessionSnapshot, false);
   };
@@ -548,20 +545,6 @@ export class AcpGatewayAgent {
       await this.gateway.request("sessions.reset", { key: sessionKey });
     }
     return sessionKey;
-  }
-
-  private async getSessionTranscript(sessionKey: string): Promise<GatewayTranscriptMessage[]> {
-    const result = await this.gateway.request<{ messages?: GatewayTranscriptMessage[] }>(
-      "sessions.get",
-      {
-        key: sessionKey,
-        limit: ACP_LOAD_SESSION_REPLAY_LIMIT,
-      },
-    );
-    if (!Array.isArray(result.messages)) {
-      return [];
-    }
-    return result.messages;
   }
 
   private assertSupportedSessionSetup(mcpServers: ReadonlyArray<unknown>): void {

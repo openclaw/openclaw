@@ -1,3 +1,4 @@
+import * as cjk from "@openclaw/normalization-core/cjk-chars";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "../../../../packages/ai/src/host.js";
@@ -6,11 +7,13 @@ import type { ContextEngine } from "../../../context-engine/types.js";
 import type { Context } from "../../../llm/types.js";
 import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
 import { createDiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
+import { freezeTrustedJsonSnapshot } from "../../../shared/immutable-data.js";
 import {
   clearBoundaryMaintenance,
   clearBoundaryMaintenanceDeferral,
 } from "../../context-pressure.js";
 import { createEmbeddedModelState } from "../../embedded-agent-subscribe.model-state.js";
+import type { AgentMessage } from "../../runtime/index.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -19,7 +22,10 @@ import {
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { agentSessionDeferThresholdCompaction } from "../../sessions/agent-session-types.js";
-import { createFixedRequestTokenEstimator } from "../../sessions/context-token-pressure.js";
+import {
+  createFixedRequestTokenEstimator,
+  createFreshLlmBoundaryTokenEstimator,
+} from "../../sessions/context-token-pressure.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
@@ -28,8 +34,15 @@ import { clearPromptCacheObservations } from "../prompt-cache-observability.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { submitEmbeddedAttemptPrompt } from "./attempt-prompt-submit.js";
 import { createBaseInput } from "./attempt-prompt-submit.test-support.js";
+import { createBoundaryInputDefaults } from "./attempt-session-boundary.test-support.js";
+import { prepareEmbeddedAttemptSessionBoundary } from "./attempt-session-prepare.js";
 import { installEmbeddedAttemptContextGuards } from "./attempt-setup.js";
 import { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
+
+vi.mock("@openclaw/normalization-core/cjk-chars", async (importOriginal) => {
+  const actual = await importOriginal<typeof cjk>();
+  return { ...actual, estimateStringTokenPressure: vi.fn(actual.estimateStringTokenPressure) };
+});
 
 // Admission cases change the system prompt or tool definitions between requests on purpose;
 // they exercise request admission, not the session prefix invariant.
@@ -67,6 +80,133 @@ type AdmissionOptions = Partial<{
 }>;
 
 describe("provider request admission", () => {
+  it("estimates only the newly appended message when projected history is unchanged", async () => {
+    const fixture = await createFixture({ exerciseTerminalMerges: false });
+    const model = { ...testModel, contextWindow: 40_000 };
+    const { session, sessionManager } = await createTestSession({ model });
+    const boundary = createBoundaryInputDefaults();
+    const attempt = {
+      ...fixture.input.attempt,
+      config: { agents: { defaults: { userTimezone: "UTC" } } },
+      contextTokenBudget: model.contextWindow,
+      model,
+      modelId: model.id,
+      provider: model.provider,
+      sessionId: session.sessionId,
+    };
+    await prepareEmbeddedAttemptSessionBoundary({
+      ...boundary,
+      activeSession: session,
+      attempt,
+      getUserTranscriptContexts: () => undefined,
+    });
+    const guards = installEmbeddedAttemptContextGuards({
+      activeContextEngine: undefined,
+      activeSession: session,
+      agentDir: "/fixture/agent",
+      attempt,
+      computerContextEpoch: { value: 0 },
+      dropThinkingBlocksForEstimate: false,
+      effectiveCwd: "/fixture",
+      effectiveFsWorkspaceOnly: true,
+      effectiveWorkspace: "/fixture",
+      getPrePromptMessageCount: () => 0,
+      getPromptCache: () => undefined,
+      getPromptCacheRetention: () => "none",
+      getCompactionReplayEnabled: () => false,
+      getServerToolClearingEnabled: () => false,
+      toolResultPromptProjectionState: createToolResultPromptProjectionState(),
+      getSystemPrompt: () => session.agent.state.systemPrompt,
+      isOpenAIResponsesApi: false,
+      repairToolUseResultPairing: false,
+      sessionAgentId: "main",
+      sessionManager,
+      settingsManager: session.settingsManager,
+    });
+    onTestFinished(() => guards.remove());
+
+    const messages: AgentMessage[] = [
+      { role: "user" as const, content: "历史请求", timestamp: 1 },
+      {
+        role: "user" as const,
+        content: "original user text",
+        timestamp: 2,
+        __openclaw: {
+          senderName: "Ada",
+          modelPromptProjection: { version: 1, text: "记录的请求" },
+        },
+      },
+    ].map(freezeTrustedJsonSnapshot);
+    const estimate = createFixedRequestTokenEstimator();
+    const tool = {
+      name: "read",
+      description: "Read source evidence",
+      parameters: freezeTrustedJsonSnapshot(Type.Object({})),
+    };
+    const check = async () => {
+      const context = {
+        messages: await session.agent.convertToLlm(messages),
+        tools: [tool],
+      };
+      const fixedTokenPressure = estimate(context);
+      return { context, total: await guards.checkMidTurnPrecheck({ context, fixedTokenPressure }) };
+    };
+    const first = await check();
+    messages.push(freezeTrustedJsonSnapshot({ role: "user", content: "追加消息", timestamp: 3 }));
+    const scans = vi.mocked(cjk.estimateStringTokenPressure);
+    scans.mockClear();
+    const second = await check();
+    expect(scans.mock.calls.map(([text]) => text).filter(Boolean)).toEqual([
+      expect.stringContaining("追加消息"),
+    ]);
+    expect(second.context.messages.slice(0, 2)).toEqual(first.context.messages);
+
+    const fullEstimate = ({ context }: typeof second) =>
+      createFreshLlmBoundaryTokenEstimator({
+        tools: context.tools,
+        safetyMargin: 1,
+        retainCompletionUsage: true,
+      })({ messages: structuredClone(context.messages), prompt: "" });
+    expect(second.total).toBe(fullEstimate(second));
+    let seed = 2840;
+    for (let index = 0; index < 12; index++) {
+      seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+      const text = "中A𠀀 한국어 カタカナ ".repeat(1 + (seed % 64));
+      const id = `tool-${index}`;
+      const timestamp = 10 + index;
+      const appended: AgentMessage[] = [
+        {
+          role: "user",
+          content:
+            seed % 3 === 0
+              ? [
+                  { type: "text", text },
+                  { type: "image", mimeType: "image/png", data: "AA==" },
+                ]
+              : text,
+          timestamp,
+        },
+        createAssistant(
+          model,
+          [{ type: "toolCall", id, name: "read", arguments: { text } }],
+          "toolUse",
+          0,
+        ),
+        {
+          role: "toolResult",
+          toolCallId: id,
+          toolName: "read",
+          content: [{ type: "text", text }],
+          isError: false,
+          timestamp,
+        },
+      ];
+      messages.push(...appended.map(freezeTrustedJsonSnapshot));
+      const observed = await check();
+      expect(observed.total).toBe(fullEstimate(observed));
+    }
+  });
+
   it("compacts instead of trimming already-sent results at the request guard", async () => {
     const fixture = await createFixture({ exerciseTerminalMerges: false });
     const model = { ...testModel, contextWindow: 40_000 };

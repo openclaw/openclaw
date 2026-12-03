@@ -3032,7 +3032,7 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
     }
   });
 
-  it("checks release fast lane test growth against the shallow pull request merge base", () => {
+  it("selects the shallow pull request merge base for security checks", () => {
     const securitySteps = readCiWorkflow().jobs["security-fast"].steps as WorkflowStep[];
     const checkoutIndex = securitySteps.findIndex((step) => step.name === "Checkout");
     const checkout = expectDefined(securitySteps[checkoutIndex], "security checkout");
@@ -3073,20 +3073,11 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
       ).trim();
     git(source, "init", "--initial-branch=main");
     writeFileSync(path.join(source, "base.txt"), "base\n");
-    for (const file of collectRuntimeImportClosure(process.cwd(), [
-      "scripts/check-test-lines-ratchet.mts",
-    ])) {
-      mkdirSync(path.dirname(path.join(source, file)), { recursive: true });
-      copyFileSync(file, path.join(source, file));
-    }
     git(source, "add", ".");
     git(source, "commit", "-m", "base");
     git(source, "checkout", "-b", "pull-request");
     for (let index = 0; index < 3; index++) {
-      writeFileSync(
-        path.join(source, "change.test.ts"),
-        `export const change = ${index};\n`.repeat(401),
-      );
+      writeFileSync(path.join(source, "change.test.ts"), `export const change = ${index};\n`);
       git(source, "add", ".");
       git(source, "commit", "-m", `change ${index}`);
     }
@@ -3126,51 +3117,6 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
     expect(result.status, result.stderr).toBe(0);
     expect(readFileSync(output, "utf8").trim()).toBe(`sha=${base}`);
     expect(git(selected, "diff", "--name-only", base, "HEAD")).toBe("change.test.ts");
-    const budget = expectDefined(
-      securitySteps.find((step) => step.name === "Check release fast lane test-line budget"),
-      "release fast lane budget check",
-    );
-    expect(budget["continue-on-error"]).not.toBe(true);
-    for (const [eventName, fastLane, outcome, admitted] of [
-      ["pull_request", "true", "success", true],
-      ["pull_request", "false", "success", false],
-      ["push", "true", "success", false],
-      ["pull_request", "true", "failure", false],
-    ] as const) {
-      expect(
-        Boolean(
-          evaluateWorkflowExpression(budget.if, {
-            eventName,
-            repository: "openclaw/openclaw",
-            runAttempt: 1,
-            preflightOutputs: { release_fast_lane: fastLane },
-            steps: { node_setup: { outcome, outputs: {} } },
-          }),
-        ),
-      ).toBe(admitted);
-    }
-    const check = () =>
-      runWorkflowShellScript(expectDefined(budget.run, "budget script"), {
-        cwd: selected,
-        env: {
-          ...process.env,
-          BASE_SHA: base,
-          OPENCLAW_RELEASE_CONTEXT_REF: "",
-          GITHUB_ACTIONS: "true",
-          GITHUB_EVENT_NAME: "pull_request",
-          GITHUB_BASE_REF: "main",
-          GITHUB_REF: "refs/pull/1/merge",
-        },
-      });
-    const unallocated = check();
-    expect(unallocated.status, unallocated.stdout + unallocated.stderr).toBe(1);
-    expect(unallocated.stderr).toContain("Net test lines: +401; allowance: 400;");
-    mkdirSync(path.join(selected, "config/test-lines-allocations"), { recursive: true });
-    writeFileSync(path.join(selected, "config/test-lines-allocations/regression.txt"), "1\n");
-    git(selected, "add", "config/test-lines-allocations/regression.txt");
-    const allocated = check();
-    expect(allocated.status, allocated.stdout + allocated.stderr).toBe(0);
-    expect(allocated.stdout).toContain("allocation credit: 1.");
   });
 
   it("keeps action manifests within the runner's anchor-free YAML grammar", () => {

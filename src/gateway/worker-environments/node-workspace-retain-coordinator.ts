@@ -34,7 +34,9 @@ const RETAIN_COMMAND_TIMEOUT_MS = 10 * 60_000;
 
 export type NodeWorkerBundleRetention = {
   currentBuild: () => Promise<
-    Readonly<Pick<WorkerAdmissionHandshake, "bundleHash" | "openclawVersion">>
+    Readonly<Pick<WorkerAdmissionHandshake, "bundleHash" | "openclawVersion">> & {
+      readonly protocolFeatures?: readonly string[];
+    }
   >;
   isEnvironmentOwnedNode: (nodeId: string) => boolean;
   prefetch?: (
@@ -379,6 +381,7 @@ export function createNodeWorkspaceRetainCoordinator(
           ) {
             currentTransport.acceptBundleStatus?.(node, {
               bundleHash: bundleStatusTarget.bundleHash,
+              protocolFeatures: bundleStatusTarget.protocolFeatures,
               status:
                 bundleStatus.status === "installed"
                   ? { status: "installed", version: bundleStatusTarget.openclawVersion }

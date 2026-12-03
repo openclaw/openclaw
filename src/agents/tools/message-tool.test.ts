@@ -2245,4 +2245,3 @@ it.each([false, true])(
     expect(call?.toolContext).toMatchObject({ ...routing, skipCrossContextDecoration: true });
   },
 );
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

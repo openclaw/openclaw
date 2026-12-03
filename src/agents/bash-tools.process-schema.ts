@@ -67,22 +67,19 @@ const ProcessListOutputSchema = Type.Union([
     closed,
   ),
 ]);
+const pollProperties = { ...sessionProperties, output: Type.String(), aggregated: Type.String() };
 const ProcessPollOutputSchema = Type.Union([
   ProcessFailureSchema,
   Type.Object(
     {
       status: Type.Literal("running"),
-      ...sessionProperties,
+      ...pollProperties,
       ...inputProperties,
-      aggregated: Type.String(),
       retryInMs: Type.Optional(Type.Number()),
     },
     closed,
   ),
-  Type.Object(
-    { status: terminalStatus, ...sessionProperties, ...exitProperties, aggregated: Type.String() },
-    closed,
-  ),
+  Type.Object({ status: terminalStatus, ...pollProperties, ...exitProperties }, closed),
 ]);
 const logProperties = {
   ...sessionProperties,

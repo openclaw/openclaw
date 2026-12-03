@@ -1221,5 +1221,3 @@ export async function runRuntimeParityScenario(params: {
     ...(drift.driftDetails ? { driftDetails: drift.driftDetails } : {}),
   };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

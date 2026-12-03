@@ -331,9 +331,10 @@ describe("without the skill-workshop plugin", () => {
     expect(document.activeElement).toBe(enable);
     expect(enable.textContent).toBe("Turning on…");
     enable.click();
-    flush();
-    expect(request.mock.calls.filter(([method]) => method === "plugins.setEnabled")).toHaveLength(
-      1,
+    await waitForSolid(() =>
+      expect(request.mock.calls.filter(([method]) => method === "plugins.setEnabled")).toHaveLength(
+        1,
+      ),
     );
     expect(workshopCalls(request)).toEqual([]);
   });

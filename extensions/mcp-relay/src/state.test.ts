@@ -63,6 +63,54 @@ it.each(["code", "approval"] as const)("revokes pending %s on restart", async (s
   expect(() => restarted.assertGrantCurrent("pending-grant")).toThrow("revoked");
 });
 
+it("ends a revoked grant at once and keeps it listed until its row is deleted", async () => {
+  await state.issue("busy-code", 1_000, 0);
+  await create("busy", "busy-code");
+  const held = Promise.withResolvers<void>();
+  f.effects.beforeWrite = () => held.promise;
+  for (let now = 1; now <= 100; now++) {
+    state.authorize("busy", now);
+  }
+  f.effects.failure = new Error("Storage unavailable");
+  const revoking = state.revoke("busy");
+  expect(() => state.assertGrantCurrent("busy")).toThrow("revoked");
+  expect(state.getGrant("busy")).toBeUndefined();
+  held.resolve();
+  await expect(revoking).rejects.toThrow("Storage unavailable");
+  f.effects.failure = undefined;
+  expect(state.authorize("busy", 101)).toBeUndefined();
+  await expect(state.grants()).resolves.toMatchObject([{ grantId: "busy" }]);
+
+  await expect(state.revoke("busy")).resolves.toBe(true);
+  const restarted = f.open();
+  await restarted.initialize();
+  await expect(restarted.grants()).resolves.toEqual([]);
+});
+
+it("records last use without queueing a write per request", async () => {
+  for (const id of ["busy", "idle"]) {
+    await state.issue(`${id}-code`, 1_000, 0);
+    await create(id, `${id}-code`);
+  }
+  const held = Promise.withResolvers<void>();
+  let writes = 0;
+  f.effects.beforeWrite = async () => {
+    writes += 1;
+    await held.promise;
+  };
+  for (let now = 1; now <= 1_000; now++) {
+    state.authorize("busy", now);
+  }
+  const revoking = state.revoke("idle");
+  held.resolve();
+  await expect(revoking).resolves.toBe(true);
+  expect(writes).toBeLessThanOrEqual(2);
+
+  const restarted = f.open();
+  await restarted.initialize();
+  await expect(restarted.grants()).resolves.toMatchObject([{ grantId: "busy", lastUsedAt: 1_000 }]);
+});
+
 it("preserves identity across restart and refuses a different relay", async () => {
   const restarted = await f.open().initialize();
   expect(restarted).toMatchObject({ publicKey: identity.publicKey, gatewayId: identity.gatewayId });

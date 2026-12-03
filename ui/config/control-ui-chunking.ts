@@ -219,6 +219,8 @@ export function controlUiStableChunkName(id: string): string | undefined {
       return "deferred-ui-support";
     case "ui/src/components/mcp-app-catalog.tsx":
     case "ui/src/lib/mcp-app-catalog.ts":
+      // Apps and discovery-enabled composers share the catalog without loading each other.
+      return "mcp-app-catalog";
     case "ui/src/components/mcp-app-pane-events.ts":
     case "ui/src/lib/mcp-app-message-content.ts":
     case "ui/src/lib/protocol-validators.generated/board.js":

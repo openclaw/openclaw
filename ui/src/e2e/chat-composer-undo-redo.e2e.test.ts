@@ -1,6 +1,6 @@
 // Composer native undo/redo regression: the controlled `.value` binding must
 // not re-apply the textarea value after native input, which clobbers the
-// browser's undo/redo bookkeeping (#131708).
+// browser's undo/redo bookkeeping.
 import type { Page } from "playwright";
 import { beforeAll, expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";

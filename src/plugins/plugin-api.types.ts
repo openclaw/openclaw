@@ -23,7 +23,10 @@ import type {
 } from "./capability-provider.types.js";
 import type { CliBackendPlugin } from "./cli-backend.types.js";
 import type { PluginConversationBindingResolvedEvent } from "./conversation-binding.types.js";
-import type { PluginGatewayAccessPolicy } from "./gateway-access-policy.types.js";
+import type {
+  PluginGatewayAccessPolicy,
+  PluginGatewayAccessPolicyV2,
+} from "./gateway-access-policy.types.js";
 import type {
   PluginHookHandlerMap,
   PluginHookName,
@@ -299,7 +302,9 @@ export type OpenClawPluginApi = {
     integration: import("./repository-integration.types.js").RepositoryIntegration,
   ) => void;
   /** Add a plugin-owned lifetime requirement to authenticated person admission. */
-  registerGatewayAccessPolicy: (policy: PluginGatewayAccessPolicy) => void;
+  registerGatewayAccessPolicy: (
+    policy: PluginGatewayAccessPolicy | PluginGatewayAccessPolicyV2,
+  ) => void;
   /** Register a sandboxed board widget source kind owned by this plugin. */
   /** Register a read-only external-session catalog with optional native adoption actions. */
   registerSessionCatalog: (provider: SessionCatalogProvider) => void;

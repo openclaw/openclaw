@@ -4,6 +4,7 @@ import type { AgentRunTerminalOutcome } from "../agents/agent-run-terminal-outco
 import type { ExecutionIdentityAdmissionToken } from "../audit/execution-identity-admission.js";
 import type { OutboundReplyFacts } from "../channels/message/types.js";
 import type { AgentPlanStep } from "../channels/streaming.js";
+import type { AgentRunTerminalOutcome as RecordedAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
 import type {
   AsyncSessionSourceCheck,
   SessionSourceCheck,
@@ -238,7 +239,7 @@ export type GetReplyOptions = {
     transcriptStart?: PreparedReplyTranscriptStart | null,
   ) => unknown;
   /** Reports the terminal agent-run classification to the shared dispatch owner. */
-  onAgentRunTerminalOutcome?: (outcome: "completed" | "failed") => void;
+  onAgentRunTerminalOutcome?: (outcome: RecordedAgentRunTerminalOutcome) => void;
   /** Retains source-owned delivery when this turn is queued behind an active run. */
   onQueuedFollowupReplyBatch?: QueuedFollowupReplyDelivery;
   /** Source-owned implicit target for queued answers, never for a host notice. */

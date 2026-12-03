@@ -124,11 +124,15 @@ of failing the task if local persistence rejects an oversized file.
 | xAI                   | `grok-imagine-video`            |  ✓   | Classic: 1 first frame or 7 references; 1.5: 1 frame | Classic: 1 video                                | `XAI_API_KEY`                            |
 | Z.AI                  | `cogvideox-3`                   |  ✓   | 1 image (URL or local file)                          | -                                               | `ZAI_API_KEY`                            |
 
+The table lists bundled plugins. Installed plugins can add providers;
+`openclaw capability video providers` lists the providers on this host.
+
 Some providers accept additional or alternate API key env vars. See
 individual [provider pages](#related) for details.
 
 Run `video_generate action=list` to inspect available providers, models, and
-runtime modes at runtime.
+runtime modes at runtime. The models it prints are examples, not the provider's
+full catalog: pass any model id the provider serves as `<provider>/<model id>`.
 
 ### Capability matrix
 

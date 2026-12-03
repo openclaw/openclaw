@@ -874,7 +874,7 @@ it("keeps stored header bytes, event limits and admitted-turn fences in the cove
 
 it("charges conversation, not the saved system-prompt checkpoint, as active transcript bytes", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    // Issue #202172: a large tool surface made the checkpoint most of the measured size.
+    // A large tool surface made the checkpoint most of the measured size.
     const checkpoint = {
       type: "custom",
       id: "sp",

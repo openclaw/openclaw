@@ -687,8 +687,17 @@ per-member migration marker prevents later starts or admissions from restoring a
 cleared assignment. Removing and inviting a member again assigns the new invite's
 role. Role changes immediately disconnect the person's connections, including
 tunnels, and revoke their active runs, queued input, child runs, and resumed runs.
-An individual request already admitted may finish. Automations and other fresh
-starts recheck their saved source before running. Owner-device authority is unchanged.
+An individual request already admitted may finish, including a pending history
+or file read. An open history stream can receive later canonical messages, and a
+previously issued connection-bound file ticket may start a later HTTP read within
+its resource, ingress, visibility, and expiry limits. A session membership change
+stops selected work only in the original agent, physical session store, and session
+incarnation; the same person may keep working in another conversation. General
+config reloads and role-policy edits apply to the next request. An admitted request
+may issue an assistant-media ticket after credential rotation, or replace a newer
+Gateway authentication credential using the current config revision. Fresh requests
+must authenticate again and satisfy their method scopes. Automations and other fresh starts
+recheck their saved source before running. Owner-device authority is unchanged.
 
 Enabling OpenClaw ID, or starting a Gateway with it enabled, installs missing
 `admin`, `operator`, `viewer`, and `guest` presets. Existing definitions, defaults, and assignments
@@ -1034,6 +1043,12 @@ invocation, ordinary node command relay, and other write-scoped control-plane
 actions. Session restrictions do not turn that scope into a per-person
 isolation boundary. Use separate Gateways when mutually untrusted people must
 not share diagnostics or control-plane write authority.
+
+A linked channel sender always runs under its role. When that role has no scopes,
+or its access policy refuses the person, a message that would start a turn (a
+mention, a direct message or a command) gets one refusal and runs nothing; other
+group messages get no reply. A sender in `commands.ownerAllowFrom` keeps owner
+authority.
 
 ## Identity scope grants
 

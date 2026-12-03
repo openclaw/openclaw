@@ -81,6 +81,10 @@ describe("recovered access policy", () => {
           }
           expectCurrent(restored.authority);
           if (change === "replaced") {
+            await expect(fixture.restore()).rejects.toThrow(
+              "Your access to this Gateway has ended",
+            );
+            grantId = "original-accepted-grant";
             using next = await restoreFixture(fixture);
             expect(next.authority.gatewayAccessGrant).toEqual({ pluginId, grantId });
           } else {

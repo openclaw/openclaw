@@ -1509,8 +1509,14 @@ span.new-session-page__select {
   }
 
   .new-session-page__catalog-unavailable,
-  .new-session-page__runtime {
+  .new-session-page__runtime,
+  .new-session-page__triggers > .new-session-page__menu-field {
     flex: 1 0 100%;
+  }
+
+  .new-session-page__triggers > .new-session-page__menu-field {
+    min-width: 0;
+    flex-wrap: wrap;
   }
 
   .new-session-page__trigger-label {
@@ -2014,6 +2020,8 @@ span.new-session-page__select {
 }
 
 .new-session-page__picker-popover .new-session-page__browser-entry {
+  /* Scroll the list instead of shrinking rows below their wrapped labels. */
+  flex-shrink: 0;
   min-height: var(--picker-row-height);
   padding: 4px var(--picker-row-inset);
 }

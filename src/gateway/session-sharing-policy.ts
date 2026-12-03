@@ -74,7 +74,9 @@ export const admittedSessionSend = Symbol.for("openclaw.gateway.admittedSessionS
 
 export function wasSessionSendAdmitted(
   initiator: AdmittedRunOperatorAuthority,
-  target: SessionSharingTarget,
+  target: Pick<SessionSharingTarget, "agentId" | "canonicalKey"> & {
+    entry: Pick<SessionEntry, "sessionId">;
+  },
 ): boolean {
   const invocation:
     | (object & { [admittedSessionSend]?: SessionMutationAuthorization["admittedTarget"] })

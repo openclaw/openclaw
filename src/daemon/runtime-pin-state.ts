@@ -54,7 +54,7 @@ export function readDaemonRuntimePinMigrationPending(
     const receipt = readDaemonRuntimePinMigrationReceipt(env);
     migrationPending.set(
       source,
-      receipt?.phase !== "complete" ||
+      !receipt ||
         (receipt.source_state !== "none/unshipped" &&
           !daemonRuntimePinMigrationSourcesMatch(receipt.source_state, source)),
     );
@@ -62,7 +62,11 @@ export function readDaemonRuntimePinMigrationPending(
   return migrationPending.get(source) ?? false;
 }
 
-/** Admit migration under native service custody. Local startup can supply the pin source engine before resolving connection secrets. */
+/**
+ * Copy legacy pins under native service custody, without shared-state custody: a serving
+ * Gateway may own that database. Local startup can supply the pin source engine before
+ * resolving connection secrets.
+ */
 export function withDaemonRuntimePinMigration<T>(
   env: NodeJS.ProcessEnv,
   read: () => T,
@@ -70,12 +74,9 @@ export function withDaemonRuntimePinMigration<T>(
 ): Promise<T> {
   return withGatewayServiceOperationLock(env, async () => {
     if (readDaemonRuntimePinMigrationPending(env, stateEngine)) {
-      const { migrateDaemonRuntimePins } =
+      const { copyDaemonRuntimePins } =
         await import("../infra/state-migrations.daemon-runtime-pins.js");
-      const result = await migrateDaemonRuntimePins(env);
-      if (result.warnings.length) {
-        throw new Error(result.warnings.join("\n"));
-      }
+      copyDaemonRuntimePins(env);
       migrationPending.set(resolveOpenClawStateSqlitePath(env), false);
     }
     return read();

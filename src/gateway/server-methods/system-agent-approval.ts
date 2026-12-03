@@ -276,7 +276,7 @@ export async function prepareDelegatedSystemAgentApproval(params: {
       );
       if (!approvalReason && callerIdentity?.assertAutoApproveChangesCurrent) {
         try {
-          callerIdentity.assertAutoApproveChangesCurrent();
+          await callerIdentity.assertAutoApproveChangesCurrent();
           automatic = callerIdentity.fullPermission !== false;
         } catch (error) {
           if (error instanceof DelegatedChangeApprovalRequiredError) {

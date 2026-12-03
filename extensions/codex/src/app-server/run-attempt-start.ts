@@ -86,6 +86,7 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
       callerOwnedAttemptClient,
       bindingStore,
       runtime: connection.options.runtime,
+      preparedRuntimePrompt: runtime.preparedRuntimePrompt,
       appServer: pluginAppServer,
       pluginConfig,
       computerUseConfig,

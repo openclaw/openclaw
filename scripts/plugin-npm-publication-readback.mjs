@@ -376,6 +376,7 @@ export async function createPluginNpmPublicationReadback(options) {
     "Plugin npm planned candidate has no successful publisher job.",
   );
   const skipped = new Set(plan.skippedPublished.map((entry) => entry.packageName));
+  const candidates = new Set(plan.candidates.map((entry) => entry.packageName));
   for (const job of publishers.values()) {
     const skippedAfterFailure =
       job.conclusion === "failure" &&
@@ -390,6 +391,21 @@ export async function createPluginNpmPublicationReadback(options) {
   const publisherPolicies = new Map();
   return {
     evidence,
+    // The pre-core gate independently verifies the original qualified bytes and
+    // registry. It only needs the authenticated disposition from this child.
+    async readDeferredAuth(packageName, version, publishTag) {
+      const name = `${JOB_PREFIX}${packageName})`;
+      const entry = byJob.get(name);
+      const job = publishers.get(name);
+      if (
+        candidates.has(packageName) &&
+        entry?.version === version &&
+        job?.conclusion === "success"
+      ) {
+        return await readDeferredAuthCheckpoint(job, entry, publishTag);
+      }
+      return undefined;
+    },
     /**
      * @returns {Promise<{ disposition: "published" | "deferred-auth"; note?: string }>}
      */

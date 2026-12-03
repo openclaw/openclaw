@@ -76,7 +76,7 @@ const EXTENSION_TEST_COST_MULTIPLIERS: Record<string, number> = {
   // oxlint-disable-next-line oxc/approx-constant -- measured seconds per file, not Euler's constant.
   "test/vitest/vitest.extension-acpx.config.ts": 2.718,
   "test/vitest/vitest.extension-browser.config.ts": 0.478,
-  // Refreshed after #153539: median wrapper seconds/file in successful PR runs
+  // Median wrapper seconds/file in successful PR runs
   // 35537834254, 35537743091 and 35537672782 (two CPUs, two-worker budget).
   "test/vitest/vitest.extension-codex.config.ts": 2.49,
   // Same refreshed cohort: 114 envelopes, including the Codex native fixtures.
@@ -112,7 +112,7 @@ const EXTENSION_TEST_SERIAL_REFERENCE_COST_MULTIPLIERS: Record<string, number> =
 // Two-worker Slack measured 171.941 -> 134.990s; matched two-CPU Telegram measured
 // 41.447 -> 31.686s. Use a conservative 1.2x estimate only for multi-file work.
 const CONSERVATIVE_EXTENSION_PARALLEL_SPEEDUP = 1.2;
-// Isolated Codex workers retire each mocked graph instead of accumulating it (#125839).
+// Isolated Codex workers retire each mocked graph instead of accumulating it.
 // Bound cold imports per envelope while sharing startup across parallel files.
 const CODEX_EXTENSION_TEST_PROCESS_FILE_LIMIT = 24;
 // Native app-server files already run in isolated forks. Preserve their measured
@@ -331,7 +331,7 @@ export function splitExtensionTestProcessTargets(config: string, targets: string
       targets.filter((file) => !isSharedVitestExcludedPath(file, BUNDLED_PLUGIN_ROOT_DIR)),
       (originalConfig, files) =>
         // The Telegram thread proof does not cover its native fork-owned files.
-        // Retain their one-file process lifetime from #123576.
+        // Retain their one-file process lifetime.
         originalConfig === "test/vitest/vitest.extension-telegram.config.ts"
           ? files.map((file) => [file])
           : splitExtensionTestProcessTargets(originalConfig, files),
@@ -489,7 +489,7 @@ export function estimateExtensionTestCost(
         (serialReference === undefined
           ? 1
           : serialReference / CONSERVATIVE_EXTENSION_PARALLEL_SPEEDUP));
-  // After #153539, the slowest pure app-server envelope in PR runs 35537834254,
+  // The slowest pure app-server envelope in PR runs 35537834254,
   // 35537743091 and 35537672782 took 190.394s / 11 files on two workers.
   // Preserve its rounded-up wrapper wall/file floor over the mixed config median.
   const appServerFiles =

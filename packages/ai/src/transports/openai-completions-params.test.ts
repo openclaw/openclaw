@@ -1,8 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { measuredRequestPressure, type OpenAICompletionsOptions } from "../provider-options.js";
 import { FAILED_ASSISTANT_REPLAY_TEXT } from "../replay-turn-classification.js";
 import type { Context, Model, Tool } from "../types.js";
+import * as unicode from "../utils/sanitize-unicode.js";
+import {
+  prepareSystemPrompt,
+  SYSTEM_PROMPT_CACHE_BOUNDARY,
+  SYSTEM_PROMPT_RELOCATABLE_BOUNDARY,
+  SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END,
+} from "../utils/system-prompt-cache-boundary.js";
 import { resolveOpenAICompletionsCompat } from "./openai-completions-compat.js";
 import {
   buildOpenAICompletionsParams,
@@ -83,6 +90,35 @@ function expectBudget(
     field === "max_tokens" ? "max_completion_tokens" : "max_tokens",
   );
 }
+
+it("derives relocated instructions once for repeated requests using one prompt revision", () => {
+  const stable = "Stable system instructions 🦞";
+  const systemPrompt = `${stable}\ud800${SYSTEM_PROMPT_CACHE_BOUNDARY}Dynamic${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY}Runtime${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END}`;
+  const preparedSystemPrompt = prepareSystemPrompt(systemPrompt);
+  const sanitize = vi.spyOn(unicode, "sanitizeSurrogates");
+  try {
+    for (let step = 0; step < 10; step++) {
+      const body = buildOpenAICompletionsParams(
+        { ...proxy, contextWindow: 128_000, maxTokens: 512 },
+        {
+          systemPrompt,
+          preparedSystemPrompt,
+          messages: [{ role: "user", content: `Call ${step}`, timestamp: 1 }],
+        },
+        undefined,
+      );
+      expect(body.messages).toEqual([
+        { role: "system", content: `${stable}\nDynamic` },
+        { role: "user", content: `Call ${step}\n\nRuntime` },
+      ]);
+    }
+    expect(
+      sanitize.mock.calls.filter(([text]) => text === `${stable}\ud800\nDynamic`),
+    ).toHaveLength(1);
+  } finally {
+    sanitize.mockRestore();
+  }
+});
 
 describe("OpenAI completions output budgets", () => {
   it.each([

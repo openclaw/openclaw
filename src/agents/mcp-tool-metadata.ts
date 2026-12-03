@@ -73,7 +73,7 @@ export function normalizeMcpToolCatalog(
   const outputSchemas = new Map<string, NonNullable<Tool["outputSchema"]>>();
   const inputSchemas = new Map<string, Tool["inputSchema"] | null>();
   // Compiled on first call: most listed tools are never called, and every
-  // session runtime normalizes its own catalog (#199327).
+  // session runtime normalizes its own catalog.
   const resultValidators = new Map<string, McpToolResultValidator>();
   const validatorForCall = (toolName: string): McpToolResultValidator | undefined => {
     const cached = resultValidators.get(toolName);

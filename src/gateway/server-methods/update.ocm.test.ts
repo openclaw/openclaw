@@ -1,19 +1,69 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as configEnv from "../../config/config-env-vars.js";
 import { prepareConfigRuntimeEnv } from "../../config/config-env-vars.js";
 import { resolveConfigPath, resolveStateDir } from "../../config/paths.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveOcmUpdateManager } from "../../infra/ocm-update-client.js";
+import {
+  createGatewayUpdateLifecycle,
+  type UpdateCheckLifecycle,
+} from "../../infra/update-check-lifecycle.js";
 import { createUpdateRun, finishUpdateRun, listUpdateRuns } from "../../infra/update-run-ledger.js";
 import type { UpdateRunRecord } from "../../infra/update-run-record.js";
 import { captureFullEnv, deleteTestEnvValue, setTestEnvValue } from "../../test-utils/env.js";
-import {
-  invokeUpdateRun,
-  normalizeUpdateChannelMock,
-  startManagedServiceUpdateHandoffMock,
-} from "./update.test-harness.js";
+import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { createTempHomeEnv, type TempHomeEnv } from "../../test-utils/temp-home.js";
+import type { GatewayRequestHandlerOptions } from "./types.js";
+import { routedUpdateHandlers } from "./update-run.js";
+
+// mock-isolation: OCM owns the update; native discovery only supplies the admission identity.
+vi.mock("../../infra/update-install-status.js", () => ({
+  resolveStartupInstallStatus: async () => ({
+    root: null,
+    status: { root: null, installKind: "unknown", packageManager: "unknown" },
+    installReceipt: null,
+  }),
+}));
+
+let home: TempHomeEnv;
+let lifecycle: UpdateCheckLifecycle;
+beforeEach(async () => {
+  home = await createTempHomeEnv("openclaw-update-ocm-");
+  lifecycle = createGatewayUpdateLifecycle(createTestGatewayScheduler());
+});
+afterEach(async () => {
+  await lifecycle.stop();
+  clearRuntimeConfigSnapshot();
+  await home.restore();
+});
+
+async function invokeUpdateRun(
+  params: Record<string, unknown>,
+  respond = vi.fn(),
+  runtimeConfig: OpenClawConfig = {},
+  contextOverrides: Record<string, unknown> = {},
+  authority: Partial<
+    Pick<GatewayRequestHandlerOptions, "sessionMutationCommitGuard" | "signal" | "client">
+  > = {},
+) {
+  setRuntimeConfigSnapshot(runtimeConfig);
+  await expectDefined(
+    routedUpdateHandlers["update.run"],
+    "update.run handler",
+  )({
+    params,
+    ...authority,
+    respond,
+    context: { getRuntimeConfig: () => runtimeConfig, ...contextOverrides },
+  } as never);
+}
 
 const exec = vi.fn<typeof import("../../process/exec.js").runExec>();
 
@@ -119,7 +169,6 @@ it.each([
         job.state = "succeeded";
         job.result = result;
       }
-      normalizeUpdateChannelMock.mockReturnValue("beta");
       const respond = vi.fn();
       await invokeUpdateRun({}, respond, { update: { channel: "beta" } });
       expect(respond).toHaveBeenCalledWith(
@@ -151,14 +200,12 @@ it.each([
           ],
         ]);
       }
-      expect(startManagedServiceUpdateHandoffMock).not.toHaveBeenCalled();
       expect(listUpdateRuns()).toEqual([]);
       job.state = "succeeded";
       job.updatedAt = "2026-09-26T00:00:01Z";
       job.result = result;
-      const { updateHandlers } = await import("./update.js");
       await expectDefined(
-        updateHandlers["update.runs.get"],
+        routedUpdateHandlers["update.runs.get"],
         "update.runs.get handler",
       )({
         params: { runId: `ocm:${job.id}` },
@@ -185,7 +232,6 @@ it("keeps accepted source jobs readable when another source update is unavailabl
     capability.operations = ["source-upgrade"];
     await invokeUpdateRun({});
     capability.operations = [];
-    const { updateHandlers } = await import("./update.js");
     const context = { getRuntimeConfig: () => ({ update: { channel: "dev" } }) };
     for (const [state, field] of [
       ["running", "activeRun"],
@@ -195,7 +241,7 @@ it("keeps accepted source jobs readable when another source update is unavailabl
       job.error = state === "failed" ? "Source recovery requires the operator" : null;
       const respond = vi.fn();
       await expectDefined(
-        updateHandlers["update.status"],
+        routedUpdateHandlers["update.status"],
         "update.status handler",
       )({
         params: {},
@@ -214,7 +260,7 @@ it("keeps accepted source jobs readable when another source update is unavailabl
       );
       respond.mockClear();
       await expectDefined(
-        updateHandlers["update.runs.get"],
+        routedUpdateHandlers["update.runs.get"],
         "update.runs.get handler",
       )({
         params: { runId: `ocm:${job.id}` },
@@ -245,7 +291,6 @@ it("hands legacy-supervised source updates to the injected OCM manager", async (
     capability.operations = ["source-upgrade"];
     deleteTestEnvValue("OPENCLAW_SUPERVISOR_MODE");
     setTestEnvValue("OPENCLAW_NO_RESPAWN", "1");
-    normalizeUpdateChannelMock.mockReturnValue("beta");
     const respond = vi.fn();
     await invokeUpdateRun({}, respond, { update: { channel: "beta" } });
     expect(respond).toHaveBeenCalledWith(
@@ -277,11 +322,10 @@ it.each(["launcher", "none", "unbound", "external-chat"])(
       }));
       const run = createUpdateRun({ trigger: "cli" });
       finishUpdateRun(run.runId, { status: "succeeded" });
-      const { updateHandlers } = await import("./update.js");
       const respond = vi.fn();
       if (bindingKind !== "external-chat") {
         await expectDefined(
-          updateHandlers["update.status"],
+          routedUpdateHandlers["update.status"],
           "update.status handler",
         )({
           params: {},
@@ -355,7 +399,7 @@ it.each(["authority", "stop", "scope", "git-target", "consent"])(
   "refuses an invalid %s before submitting to OCM",
   async (refusal) => {
     await withManager(async ({ capability, job }) => {
-      // Stop is the one mid-request refusal left after one-time admission (#203488).
+      // Stop is the one mid-request refusal left after one-time admission.
       const stop = new AbortController();
       if (refusal === "stop") {
         exec.mockImplementation(async (_command, args) => {
@@ -412,7 +456,6 @@ it.each(["authority", "stop", "scope", "git-target", "consent"])(
         );
       }
       expect(exec.mock.calls.some(([, args]) => args[2] === "start")).toBe(false);
-      expect(startManagedServiceUpdateHandoffMock).not.toHaveBeenCalled();
     });
   },
 );
@@ -494,7 +537,6 @@ it.each(["home-only", "self-only", "env-exec", "incomplete"])(
 
 it("preserves native read-only history with an older manager while refusing managed writes and reads", async () => {
   await withManager(async () => {
-    normalizeUpdateChannelMock.mockReturnValue("dev");
     exec.mockRejectedValue(
       Object.assign(new Error("Command exited with code 1"), {
         failed: true,
@@ -506,11 +548,10 @@ it("preserves native read-only history with an older manager while refusing mana
     );
     const run = createUpdateRun({ trigger: "cli" });
     finishUpdateRun(run.runId, { status: "succeeded" });
-    const { updateHandlers } = await import("./update.js");
     const respond = vi.fn();
     const context = { getRuntimeConfig: () => ({ update: { channel: "dev" } }) };
     await expectDefined(
-      updateHandlers["update.status"],
+      routedUpdateHandlers["update.status"],
       "update.status handler",
     )({
       params: {},
@@ -525,7 +566,7 @@ it("preserves native read-only history with an older manager while refusing mana
       }),
     );
     await expectDefined(
-      updateHandlers["update.runs.list"],
+      routedUpdateHandlers["update.runs.list"],
       "update.runs.list handler",
     )({
       params: {},
@@ -534,7 +575,7 @@ it("preserves native read-only history with an older manager while refusing mana
     expect(respond).toHaveBeenLastCalledWith(true, {
       runs: [expect.objectContaining({ runId: run.runId })],
     });
-    const get = expectDefined(updateHandlers["update.runs.get"], "update.runs.get handler");
+    const get = expectDefined(routedUpdateHandlers["update.runs.get"], "update.runs.get handler");
     await get({ params: { runId: run.runId }, respond } as never);
     expect(respond).toHaveBeenLastCalledWith(true, {
       run: expect.objectContaining({ runId: run.runId }),
@@ -545,7 +586,6 @@ it("preserves native read-only history with an older manager while refusing mana
     await expect(invokeUpdateRun({})).rejects.toThrow("OCM update capabilities");
     expect(exec.mock.calls.every(([, args]) => args[2] === "capabilities")).toBe(true);
     expect(listUpdateRuns()).toHaveLength(1);
-    expect(startManagedServiceUpdateHandoffMock).not.toHaveBeenCalled();
   });
 });
 
@@ -576,11 +616,10 @@ it.each(["timeout", "authentication", "malformed", "binding", "identity", "job-r
           });
         });
       }
-      const { updateHandlers } = await import("./update.js");
       const respond = vi.fn();
       await expect(
         expectDefined(
-          updateHandlers["update.status"],
+          routedUpdateHandlers["update.status"],
           "update.status handler",
         )({
           params: {},
@@ -598,10 +637,9 @@ it("redacts manager diagnostics before RPC/UI projection and probe errors", asyn
     const diagnostic = `Package fetch failed: https://example.invalid/pkg?token=${secret}`;
     job.state = "failed";
     job.error = diagnostic;
-    const { updateHandlers } = await import("./update.js");
     const respond = vi.fn<(ok: boolean, value?: { run: UpdateRunRecord }) => void>();
     await expectDefined(
-      updateHandlers["update.runs.get"],
+      routedUpdateHandlers["update.runs.get"],
       "update.runs.get handler",
     )({ params: { runId: `ocm:${job.id}` }, respond } as never);
     const response = expectDefined(respond.mock.calls[0]?.[1], "managed update response");

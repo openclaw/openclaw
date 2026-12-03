@@ -98,7 +98,7 @@ suite.define(() => {
         const providerPage = await popup;
         await providerPage.getByRole("button", { name: "Approve sign-in" }).click();
 
-        // The ready dialog offers the signed-in provider's models; choosing picks its first one (#203379).
+        // The ready dialog offers the signed-in provider's models; choosing picks its first one.
         await modal
           .getByRole("heading", { name: `${loginLabel} connected`, exact: true })
           .waitFor();

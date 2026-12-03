@@ -1118,4 +1118,3 @@ export function resolveLegacyInteractiveTextFallback(params: {
 }
 /** @deprecated Use renderMessagePresentationFallbackText with MessagePresentation. */
 export const resolveInteractiveTextFallback = resolveLegacyInteractiveTextFallback;
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

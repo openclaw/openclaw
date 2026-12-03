@@ -1474,4 +1474,3 @@ export function chunkMarkdownIR(ir: MarkdownIR, limit: number): MarkdownIR[] {
     return slice;
   });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

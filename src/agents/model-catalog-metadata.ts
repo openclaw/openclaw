@@ -39,6 +39,7 @@ function clearRouteBoundCatalogMetadata(
     contextWindows: _contextWindows,
     contextWindowDefault: _contextWindowDefault,
     contextTokens: _contextTokens,
+    servingContextLimit: _servingContextLimit,
     parameterCount: _parameterCount,
     family: _family,
     reasoning: _reasoning,

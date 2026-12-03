@@ -126,7 +126,7 @@ export type ChatGoalDraft = { sessionId?: string } & (
   | { action: "edit"; goalId: string; objective: string }
 );
 
-export type ChatGoalAction = "pause" | "resume" | "clear";
+type ChatGoalAction = "pause" | "resume" | "clear";
 export type ChatGoalActionHandler = (goalId: string, action: ChatGoalAction, note?: string) => void;
 
 export type ChatGoalRecovery = {
@@ -254,6 +254,7 @@ export type ChatItem =
       icon?: IconName;
       label?: string;
       modelChange?: { from: string; to: string };
+      sentenceCase?: true;
       startsTurn?: true;
       boundaryId?: string;
       tone?: "danger";

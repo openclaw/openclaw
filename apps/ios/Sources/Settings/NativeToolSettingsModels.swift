@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 import OpenClawKit
-import OpenClawProtocol
 
 /// One word for where a plugin or skill stands, with the tone its list row draws it in.
 struct NativeToolStatus: Equatable {

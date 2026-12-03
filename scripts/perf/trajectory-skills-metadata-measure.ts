@@ -1,5 +1,5 @@
 /**
- * Owner proof alongside the canonical Gateway campaign (#183101):
+ * Owner proof alongside the canonical Gateway campaign:
  * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/trajectory-skills-metadata-measure.ts \
  *   --state-dir "$PWD/.local/skills-metadata-candidate" --mode timing --iterations 1000
  * Repeat with --mode allocation and a fresh state directory; compare five alternating

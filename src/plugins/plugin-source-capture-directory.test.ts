@@ -312,7 +312,7 @@ const childCapture = `
   fs.writeSync(1, artifact.boundaryRoot + "\\n" + capturedFile + "\\n");
 `;
 
-// eb377ac59e6c captures held an empty MEMORY-journal database for their process lifetime.
+// Legacy captures held an empty MEMORY-journal database for their process lifetime.
 const legacyChildCapture = `
   import fs from "node:fs";
   import path from "node:path";

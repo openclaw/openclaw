@@ -620,6 +620,39 @@ describe("VisitorAccessService", () => {
     },
   );
 
+  it("joins definitive grant termination without ending renewals, other grants, or service retirement", async () => {
+    const grant = visitorGrant(EMAIL);
+    const other = visitorGrant("unrelated@example.com", { expiresAt: null });
+    const fixture = visitorFixture({ grants: [grant, other], emails: [grant.email, other.email] });
+    await fixture.service.initialize();
+    await fixture.invite({ email: EMAIL, days: 30 });
+    expect(fixture.terminateGrant).not.toHaveBeenCalled();
+    const gate = visitorGate();
+    fixture.terminateGrant.mockImplementationOnce(async () => {
+      await gate.wait();
+      return { status: "stopped" };
+    });
+    let settled = false;
+    const revoke = fixture.revoke({ email: EMAIL }).then(() => {
+      settled = true;
+    });
+    await Promise.race([gate.entered, revoke]);
+    expect(fixture.terminateGrant).toHaveBeenCalledWith(grant.grantId);
+    expect(fixture.authorize([EMAIL])).toBeUndefined();
+    expect(fixture.authorize([other.email])?.grantId).toBe(other.grantId);
+    expect(settled).toBe(false);
+    gate.release();
+    await revoke;
+    expect(settled).toBe(true);
+    await fixture.invite({ email: EMAIL, days: 1 });
+    const replacement = fixture.authorize([EMAIL])?.grantId;
+    expect(replacement).not.toBe(grant.grantId);
+    await vi.advanceTimersByTimeAsync(DAY_MS);
+    expect(fixture.terminateGrant).toHaveBeenCalledWith(replacement);
+    fixture.service.close();
+    expect(fixture.terminateGrant).not.toHaveBeenCalledWith(other.grantId);
+  });
+
   it("preserves an account grant UUID through login changes, renewal and restart, but never resumes its expired authority", async () => {
     const grant = visitorGrant(42, { githubLogin: "original-login" });
     const other = visitorGrant("other@example.com", { expiresAt: null });

@@ -48,7 +48,7 @@ describe("maybeConfigureDmPolicies", () => {
 });
 
 const linkMessage =
-  "Also link discord:123456789012345678 to your profile (Ada) so OpenClaw knows this chat account is you?";
+  "Also link account:discord:team-bot:123456789012345678 to your profile (Ada) so OpenClaw knows this chat account is you?";
 
 it.each([
   ["accepted", true],
@@ -71,7 +71,7 @@ it.each([
       operatorProfile: { label: "Ada", onLink },
     });
 
-    expect(next.commands?.ownerAllowFrom).toEqual(["discord:123456789012345678"]);
+    expect(next.commands?.ownerAllowFrom).toEqual(["account:discord:team-bot:123456789012345678"]);
     expect(prompter.confirm).toHaveBeenCalledWith({ message: linkMessage, initialValue: true });
     expect(onLink.mock.calls).toEqual(
       acceptLink

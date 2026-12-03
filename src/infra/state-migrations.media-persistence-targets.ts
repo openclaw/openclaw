@@ -274,7 +274,7 @@ export function discoverAgentDatabaseMigrationTargets(params: {
       }
       // A partial upgrade shadow may deliberately omit a registered database.
       if (candidate.source === "registry") {
-        // Only explicit deletion removes the registration (#203130); name it for retired agents.
+        // Only explicit deletion removes the registration; name it for retired agents.
         const retirable =
           !isReservedSystemAgentId(candidate.agentId) &&
           !params.configuredAgentDatabaseTargets.some(

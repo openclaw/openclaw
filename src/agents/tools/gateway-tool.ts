@@ -150,6 +150,7 @@ export function createGatewayTool(options?: {
         if (!ownerEligible && !(operatorSchedule && !operatorAuthority)) {
           const hint = formatCommandOwnerHint({
             channel: caller?.turnSourceChannel,
+            accountId: caller?.turnSourceAccountId,
             id: options?.requesterSenderId,
           });
           return jsonResult({
@@ -260,9 +261,6 @@ export function createGatewayTool(options?: {
         throw new ToolInputError(`Action not available: ${action}`);
       }
       if (action === "users.getRole" || action === "users.setRole") {
-        if (params.gatewayUrl != null || params.gatewayToken != null) {
-          throw new ToolInputError("Profile roles can only be managed on the current Gateway.");
-        }
         if (!readOperatorToolRunAuthority()) {
           throw new ToolInputError("Profile roles require an authenticated Gateway operator.");
         }

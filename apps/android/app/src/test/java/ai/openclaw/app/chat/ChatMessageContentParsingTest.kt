@@ -711,7 +711,7 @@ class ChatMessageContentParsingTest {
 
   @Test
   fun legacyAndCanonicalVoiceFactsDoNotDuplicateTheVoiceRow() {
-    // Fails on 797dc1f: the legacy row won the overlap and dropped the canonical duration and size.
+    // The legacy row won the overlap and dropped the canonical duration and size.
     val message =
       Json
         .parseToJsonElement(
@@ -778,7 +778,7 @@ class ChatMessageContentParsingTest {
 
   @Test
   fun canonicalAudioKindWithoutAMimeTypeKeepsTheVoiceRow() {
-    // Fails on 797dc1f: a bare `kind: "audio"` fact was discarded because contentType was absent.
+    // A bare `kind: "audio"` fact was discarded because contentType was absent.
     val message =
       Json
         .parseToJsonElement(
@@ -799,7 +799,7 @@ class ChatMessageContentParsingTest {
 
   @Test
   fun bareCanonicalAudioFactIsNotDedupedAgainstTheTextPart() {
-    // Fails on 9a45be72: the text part's null MIME/filename matched the bare audio fact and dropped it.
+    // The text part's null MIME/filename matched the bare audio fact and dropped it.
     val message =
       Json
         .parseToJsonElement(

@@ -532,6 +532,17 @@ export class ChatLog extends Container {
     return component;
   }
 
+  captureBtw() {
+    const component = this.btwMessage;
+    if (!component) {
+      return undefined;
+    }
+    return () => {
+      this.btwMessage = component;
+      this.appendNonSystem(component);
+    };
+  }
+
   dismissBtw() {
     if (!this.btwMessage) {
       return;

@@ -298,7 +298,7 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
 
     it("keeps listing releases built under node_modules after the link moves out", async () => {
       const { prefix } = await setup();
-      // A release built before #201874 keeps its package at lib/node_modules/openclaw.
+      // A legacy Git release keeps its package at lib/node_modules/openclaw.
       const old = path.join(prefix, "releases", "git-old", "lib", "node_modules", "openclaw");
       await fs.mkdir(old, { recursive: true });
       await fs.writeFile(

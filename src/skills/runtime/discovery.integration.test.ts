@@ -665,8 +665,11 @@ it("invalidates an evicted workspace before accepting its next snapshot", async 
   expect(await descriptions(input)).toEqual(["Changed while evicted"]);
 });
 
-it("discovers new agent-plugin children during the passive worker pass", async () => {
-  const pluginRoot = path.join(workspace, "plugin");
+it("discovers new agent-plugin children before the safety rescan", async () => {
+  const watches = vi
+    .spyOn(directoryWatch, "watchDirectory")
+    .mockReturnValue({ close() {}, on() {} });
+  const pluginRoot = temporary.make("external-agent-plugin-");
   const skillRoot = path.join(pluginRoot, "skills");
   await write("First", skillRoot, "first");
   const input = request();
@@ -695,6 +698,12 @@ it("discovers new agent-plugin children during the passive worker pass", async (
   expect(await names()).toContain("first");
   expect(await names()).not.toContain("second");
   await write("Second", skillRoot, "second");
-  await completePassiveScan();
+  const child = path.join(skillRoot, "second");
+  for (const [dir, notify, recursive] of watches.mock.calls) {
+    if (dir === skillRoot || (recursive && child.startsWith(dir + path.sep))) {
+      notify("rename", path.relative(dir, child));
+    }
+  }
+  await completePassiveScan(50);
   expect(await names()).toContain("second");
 });

@@ -89,7 +89,7 @@ it.each(["code", "approval", "legacy", "delegated-code", "delegated-approval"] a
     await reloaded.approveGrant(grantFixture({ grantId: "unrelated" }), () => {});
     const unrelated = await owner.resume("unrelated");
     assert(unrelated);
-    await reloaded.authorize("continuation", 101);
+    reloaded.authorize("continuation", 101);
     expect(recovered.signal.aborted).toBe(false);
     await reloaded.revoke("continuation");
     expect(recovered.signal.aborted).toBe(true);

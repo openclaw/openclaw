@@ -34,7 +34,7 @@ export type NodeListNode = NodeIdentityMetadata & {
   computerUse?: ComputerUseCapabilityDescriptor;
   /** Node has explicitly enabled session hosting; live slots own current capacity. */
   sessionHost?: boolean;
-  workerHost?: { deviceFolders?: true };
+  workerHost?: { deviceFolders?: true; requesterProcessStop?: boolean };
   workerSlots?: WorkerSlotSummary;
   hostStats?: NodeHostStats;
   workerBundle?: NodeWorkerBundleStatus;

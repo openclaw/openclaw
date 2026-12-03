@@ -112,7 +112,7 @@ beforeEach(() => {
         config: storedConfig,
         hash: storedHash,
         queueFollowUp: vi.fn(),
-        reply: replyWithBillingRouteWarnings(respond, [], undefined),
+        reply: replyWithBillingRouteWarnings(respond, []),
       };
     },
   );

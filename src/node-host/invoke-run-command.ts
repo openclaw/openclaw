@@ -8,7 +8,7 @@ import type { RunResult } from "./invoke-types.js";
 const OUTPUT_CAP = 200_000;
 
 // libuv reports a failed pre-exec `chdir(cwd)` as `spawn <argv0> ENOENT`, which
-// blames the shell/command instead of the missing working directory (#85202).
+// blames the shell/command instead of the missing working directory.
 // When the spawn cwd is set but is not a usable directory, name the real cause.
 // Diagnostic only: the run still fails closed — the cwd is never dropped to fall
 // back to the node's default directory.

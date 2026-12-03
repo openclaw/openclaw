@@ -157,7 +157,6 @@ struct GatewayConnection: Equatable {
 
 @MainActor
 @Observable
-// swiftlint:disable type_body_length file_length
 final class NodeAppModel {
     struct AgentDeepLinkPrompt: Identifiable, Equatable {
         let id: String
@@ -510,6 +509,11 @@ final class NodeAppModel {
     static let execApprovalUnreachableMessage = "OpenClaw couldn't connect to the gateway operator session."
 
     private var mainSessionBaseKey: String = "main"
+    /// The sidebar roster the share sheet's destinations come from, and the pending coalesced write.
+    var shareDestinationRows: [OpenClawChatSessionEntry] = []
+    var shareDestinationsPublishTask: Task<Void, Never>?
+    var lastPublishedShareDestinations: ShareRecentDestinations?
+    var shareDestinationStore: ShareDestinationStore? = ShareDestinationStore.shared
     private var gatewaySessionScope: String?
     var gatewayAccentColorHex: String?
     private var focusedChatSessionKey: String?
@@ -1014,6 +1018,7 @@ final class NodeAppModel {
 
     func clearLocalChatCache() async throws -> OpenClawClientDatabases.GatewayCacheUsage {
         let usage = try await self.requireChatCacheDatabases().clearGatewayCache()
+        self.clearShareDestinations()
         self.settingsAccountDiskMemo = nil
         self.liveSettingsAccount = nil
         return usage
@@ -2027,19 +2032,18 @@ final class NodeAppModel {
     {
         guard shouldContinue(), let payload = evt.payload else { return }
         switch evt.event {
-        case "config.changed", "users.prefs.changed":
-            if evt.event == "users.prefs.changed" {
-                struct Changed: Decodable { let keys: [String] }
-                if (try? GatewayPayloadDecoding.decode(payload, as: Changed.self))?.keys
-                    .contains(IOSSidebarPins.preferenceKey) == true
-                {
-                    await self.refreshPersonalSidebarPins()
-                }
-            }
-            // Persisted config writes (accent, session routing) must reach an
-            // already-connected app; the protocol directs clients to re-read via
-            // config.get, which the guarded branding refresh already does.
+        case "config.changed":
             await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
+        case "users.prefs.changed":
+            struct Changed: Decodable { let keys: [String] }
+            let keys = (try? GatewayPayloadDecoding.decode(payload, as: Changed.self))?.keys
+            if keys?.contains(IOSSidebarPins.preferenceKey) == true {
+                await self.refreshPersonalSidebarPins()
+            }
+            // An event without readable keys does not tell us which preference changed.
+            if keys?.contains("ui.accent") != false {
+                await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
+            }
         case "voicewake.changed":
             struct Payload: Decodable { var triggers: [String] }
             guard let decoded = try? GatewayPayloadDecoding.decode(payload, as: Payload.self) else { return }
@@ -5377,6 +5381,130 @@ extension NodeAppModel {
         }
     }
 
+    /// The sidebar roster changed: publish the share sheet's destinations once it settles, so a burst
+    /// of roster updates (a reply streaming in, a reload) costs one small write.
+    func scheduleShareDestinationsPublish(_ rows: [OpenClawChatSessionEntry]? = nil) {
+        if let rows { self.shareDestinationRows = rows }
+        self.shareDestinationsPublishTask?.cancel()
+        self.shareDestinationsPublishTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(750))
+            guard !Task.isCancelled else { return }
+            self?.publishShareDestinations()
+        }
+    }
+
+    /// The share sheet cannot list sessions itself; it offers what the app's roster shows for this agent.
+    func publishShareDestinations() {
+        guard let relay = ShareGatewayRelaySettings.loadConfig(),
+              let gatewayID = self.chatTranscriptCacheGatewayID,
+              GatewayStableIdentifier.matches(relay.gatewayStableID, gatewayID)
+        else { return }
+        let agentID = Self.trimmedOrNil(self.chatDeliveryAgentId)
+        let mainSessionKey = self.mainSessionKey
+        let look = agentID.map { self.shareAgentLook(for: $0) }
+        let destinations = ShareRecentDestinations(
+            gatewayStableID: relay.gatewayStableID,
+            homeSessionKey: mainSessionKey,
+            agentID: agentID,
+            agentName: agentID.map { self.chatAgentDisplayName(for: $0) },
+            agentAvatar: look?.avatar,
+            agentBadge: look?.badge,
+            sessions: Self.shareRecentSessions(
+                from: self.shareDestinationRows,
+                mainSessionKey: mainSessionKey,
+                agentID: agentID))
+        // Ordering by activity reshuffles timestamps on every reply; only a change the sheet shows is written.
+        guard !Self.shareDestinationsLookAlike(destinations, self.lastPublishedShareDestinations) else { return }
+        self.lastPublishedShareDestinations = destinations
+        ShareGatewayRelaySettings.saveRecentDestinations(destinations, store: self.shareDestinationStore)
+    }
+
+    static func shareDestinationsLookAlike(_ lhs: ShareRecentDestinations?, _ rhs: ShareRecentDestinations?) -> Bool {
+        guard let lhs, let rhs else { return lhs == nil && rhs == nil }
+        return lhs.gatewayStableID == rhs.gatewayStableID && lhs.homeSessionKey == rhs.homeSessionKey &&
+            lhs.agentID == rhs.agentID && lhs.agentName == rhs.agentName && lhs.agentAvatar == rhs.agentAvatar &&
+            lhs.agentBadge == rhs.agentBadge &&
+            lhs.sessions.map(\.sessionKey) == rhs.sessions.map(\.sessionKey) &&
+            lhs.sessions.map(\.title) == rhs.sessions.map(\.title)
+    }
+
+    /// The share sheet draws the agent as the app does: its avatar image, or the emoji or initials
+    /// once the app knows there is no image. Before that, neither, and the sheet shows the app.
+    private func shareAgentLook(for agentID: String) -> (avatar: Data?, badge: String?) {
+        if let image = self.agentAvatarImage(for: agentID) {
+            return (Self.shareAvatarData(image), nil)
+        }
+        guard self.knowsAgentAvatar(for: agentID) else { return (nil, nil) }
+        let agent = self.displayAgents.first { $0.id == agentID }
+        let badge = AgentIdentityPresentation.badge(
+            avatarText: agent?.identity?["emoji"]?.value as? String,
+            displayName: self.chatAgentDisplayName(for: agentID))
+        return (nil, badge)
+    }
+
+    /// Avatars resolve after the roster; publish again so the sheet's title picks them up.
+    func refreshShareRecentAgentLook() {
+        self.scheduleShareDestinationsPublish()
+    }
+
+    /// Clearing the local chat cache also clears what the share sheet can read from it.
+    func clearShareDestinations() {
+        self.shareDestinationsPublishTask?.cancel()
+        self.lastPublishedShareDestinations = nil
+        ShareGatewayRelaySettings.saveRecentDestinations(nil, store: self.shareDestinationStore)
+    }
+
+    static func shareRecentSessions(
+        from entries: [OpenClawChatSessionEntry],
+        mainSessionKey: String,
+        agentID: String?,
+        limit: Int = 5) -> [ShareRecentSession]
+    {
+        // The list names the main chat "agent:<id>:main" while the relay may hold the bare "main".
+        var homeKeys: Set<String> = [mainSessionKey]
+        if let agentID { homeKeys.insert("agent:\(agentID):\(mainSessionKey)") }
+        // Only the agent's top-level conversations: child sessions (with a parent or a spawner),
+        // subagents and scheduled (cron) sessions are not share destinations.
+        let candidates = entries
+            .filter { !$0.isArchived }
+            .filter { entry in
+                // The roster belongs to one agent; a row naming another agent is not reachable from its main chat.
+                guard let agentID, let rowAgent = OpenClawChatSessionKey.agentID(from: entry.key) else { return true }
+                return rowAgent.lowercased() == agentID.lowercased()
+            }
+            .filter { $0.parentSessionKey?.trimmedNonEmpty == nil && $0.spawnedBy?.trimmedNonEmpty == nil }
+            .filter { !$0.key.contains(":subagent:") && !$0.key.contains(":cron:") }
+            .sorted { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) }
+        let sessions = candidates.compactMap { entry -> ShareRecentSession? in
+            // Untitled sessions would all read the same; only the main chat keeps its fallback name.
+            let isHome = homeKeys.contains(entry.key)
+            let title = isHome
+                ? SessionPresentation.title(entry)
+                : SessionPresentation.title(entry, includesRoutingFallback: false)
+            guard let title else { return nil }
+            return ShareRecentSession(
+                sessionKey: isHome ? mainSessionKey : entry.key,
+                title: title,
+                updatedAtMs: entry.updatedAt)
+        }
+        return Array(sessions.prefix(limit))
+    }
+
+    private static func shareAvatarData(_ image: UIImage) -> Data? {
+        let side: CGFloat = 96
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let scale = max(side / max(image.size.width, 1), side / max(image.size.height, 1))
+        let drawn = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).pngData { _ in
+            image.draw(in: CGRect(
+                x: (side - drawn.width) / 2,
+                y: (side - drawn.height) / 2,
+                width: drawn.width,
+                height: drawn.height))
+        }
+    }
+
     /// Start with the default agent's Home; global sessions have no unique agent destination.
     private var defaultShareContact: ShareAgentContact? {
         guard self.gatewaySessionScope == "per-sender", let id = self.gatewayDefaultAgentId,
@@ -7698,7 +7826,7 @@ extension NodeAppModel {
             wakeId: wakeId,
             trigger: .silentPush)
         let chat = await self.drainChatOutboxForBackgroundWake(wakeId: wakeId, startedAt: wakeStartedAt)
-        // A throttled beacon mutates nothing and reports no data (#129026); delivered chat
+        // A throttled beacon mutates nothing and reports no data; delivered chat
         // sends and their history refresh are new data for that same wake.
         let disposition: SilentPushWakeResult = result.disposition == .noData && chat == .delivered
             ? .newData
@@ -10287,5 +10415,3 @@ extension NodeAppModel {
     }
 }
 #endif
-
-// swiftlint:enable type_body_length file_length

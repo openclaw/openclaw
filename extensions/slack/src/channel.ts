@@ -731,4 +731,3 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
   },
   outbound: slackChannelOutbound,
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

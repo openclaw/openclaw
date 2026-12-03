@@ -11,6 +11,7 @@ import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PairingChannel } from "../pairing/pairing-store.types.js";
 import { PluginSetupPreparationRequiredError } from "../plugins/plugin-setup-module.js";
+import { normalizeAccountId } from "../routing/account-id.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 
 /** Resolve installed setup contracts without activating channel runtimes during Doctor. */
@@ -88,6 +89,7 @@ export function hasConfiguredCommandOwners(cfg: OpenClawConfig): boolean {
 /** Formats a channel sender id into the commands.ownerAllowFrom entry shape. */
 export function formatCommandOwnerFromChannelSender(params: {
   channel: PairingChannel;
+  accountId?: string | null;
   id: string;
 }): string | null {
   const id = normalizeOptionalString(params.id);
@@ -98,16 +100,21 @@ export function formatCommandOwnerFromChannelSender(params: {
   if (separatorIndex > 0) {
     const prefix = id.slice(0, separatorIndex);
     if (prefix.toLowerCase() === String(params.channel).toLowerCase()) {
-      return id;
+      return params.accountId == null
+        ? id
+        : `account:${params.channel}:${normalizeAccountId(params.accountId)}:${id.slice(separatorIndex + 1)}`;
     }
   }
-  return `${params.channel}:${id}`;
+  return params.accountId == null
+    ? `${params.channel}:${id}`
+    : `account:${params.channel}:${normalizeAccountId(params.accountId)}:${id}`;
 }
 
 /** Gives admitted senders an operator-run command without granting owner authority. */
 export function formatCommandOwnerHint(params: {
   cfg?: OpenClawConfig;
   channel?: string | null;
+  accountId?: string | null;
   id?: string | null;
 }): string {
   if (params.channel === INTERNAL_MESSAGE_CHANNEL) {
@@ -115,7 +122,11 @@ export function formatCommandOwnerHint(params: {
   }
   const owner =
     params.channel && params.id
-      ? formatCommandOwnerFromChannelSender({ channel: params.channel, id: params.id })
+      ? formatCommandOwnerFromChannelSender({
+          channel: params.channel,
+          accountId: params.accountId,
+          id: params.id,
+        })
       : null;
   if (!owner) {
     return "Ask the operator to set commands.ownerAllowFrom to your channel user id.";

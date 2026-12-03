@@ -11,6 +11,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { queuePluginSessionsChanged } from "../plugins/gateway-events.js";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { isGatewayAuthPolicyCurrent } from "./auth-policy.js";
+import { GATEWAY_EVENT_UPDATE_RUN_CHANGED } from "./events.js";
 import { projectHealthSummary } from "./health/presentation.js";
 import type { HealthSummary } from "./health/types.js";
 import { ADMIN_SCOPE, READ_SCOPE, WRITE_SCOPE } from "./operator-scopes.js";
@@ -126,6 +127,7 @@ type PreparedFrames = {
   fields?: FrameFields;
   snapshot?: FrameBase;
   healthSummary?: FrameBase;
+  shutdownWithoutUpdate?: FrameBase;
   inlineQuestion?: FrameBase;
   toolNarration?: FrameBase;
   delta?: FrameBase;
@@ -265,6 +267,8 @@ export function createGatewayBroadcaster(params: {
       payload.state === "status" &&
       payload.phase === "waiting_for_model";
     const toolNarrationPayload = narration.prepareToolPayload(event, payload);
+    const isUpdateShutdown =
+      event === "shutdown" && isPlainEventPayload(payload) && Object.hasOwn(payload, "updateRunId");
     let sessionReadContext: boolean | undefined;
     const hasSessionReadContext = () =>
       (sessionReadContext ??=
@@ -535,6 +539,18 @@ export function createGatewayBroadcaster(params: {
       const useDelta = delivery.canSendDelta(state, live, publication);
       const projection = live?.projection;
       const getDeliveryFrameBase = () => {
+        if (
+          isUpdateShutdown &&
+          (!hasGatewayClientCap(c.connect.caps, GATEWAY_CLIENT_CAPS.SHUTDOWN_UPDATE_RUN_ID) ||
+            !hasEventScope(c, GATEWAY_EVENT_UPDATE_RUN_CHANGED))
+        ) {
+          // Keep the ordinary transport notice compatible and the ID admin-only.
+          if (!frames.shutdownWithoutUpdate) {
+            const { updateRunId: _updateRunId, ...notice } = payload;
+            frames.shutdownWithoutUpdate = frameBaseFor(notice);
+          }
+          return frames.shutdownWithoutUpdate;
+        }
         if (
           event === "question.requested" &&
           !hasGatewayClientCap(c.connect.caps, GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE)

@@ -160,7 +160,7 @@ function coerceMiddlewareContentBlocks(value: unknown, depth: number): Middlewar
   ];
 }
 
-/** Older native runtimes wrap content in toolResult blocks (issue #82912). */
+/** Older native runtimes wrap content in toolResult blocks. */
 function normalizeNativeToolResult(value: OpenClawAgentToolResult): OpenClawAgentToolResult {
   if (
     !Array.isArray(value.content) ||

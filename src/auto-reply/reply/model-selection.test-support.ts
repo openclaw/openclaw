@@ -28,6 +28,10 @@ export function createModelSelectionStateFixture(params: {
     modelPolicyRepairConfigPath: undefined,
     resolveThinkingCatalog: async () => [],
     resolveDefaultThinkingLevel: async () => params.agentCfg?.thinkingDefault as ThinkLevel,
+    resolvePreparedThinkingDefault: async (_selection, preparedModelProfile) => ({
+      level: params.agentCfg?.thinkingDefault ?? "off",
+      preparedModelProfile,
+    }),
     hasConfiguredThinkingDefault: params.agentCfg?.thinkingDefault !== undefined,
     resolveDefaultReasoningLevel: async () => "off",
     modelContextWindow: undefined,

@@ -932,4 +932,3 @@ export async function setupChannels(
     operatorProfile: options?.operatorProfile,
   });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

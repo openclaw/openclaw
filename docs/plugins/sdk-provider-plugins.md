@@ -696,6 +696,24 @@ conversations, or transfer refresh grants to a transport.
 
 ## Provider stream decorators
 
+Provider model-profile policy has two optional synchronous hooks, also available
+from the existing `provider-policy-api` artifact:
+
+- `resolveModelProfileClasses` receives the selected provider and original model
+  ID, runtime, task, and existing classes. Return replacement classes or
+  `undefined` to preserve them. Preserve unrelated classes. This runs before one
+  profile selection; it does not select a provider, model, or credential.
+- `prepareModelProfileExtraParams` receives validated common chat defaults and
+  configured params after alias normalization. Return the full params object.
+  Lower defaults only when neither accepted spelling is an own property;
+  explicit `undefined`, `null`, and `false` retain their existing meaning.
+  Per-call overrides are applied afterward. This hook must not perform I/O.
+
+The host binds these hooks during selected-owner preparation and carries the
+resolved profile into request preparation. Status uses the same lightweight
+policy and profile resolver without starting a harness. A native prompt profile
+does not replace the original transport profile or provider owner.
+
 `wrapStreamFn` receives optional request context for provider-owned behavior:
 
 - `modelParams` contains only per-model params, with the current agent's model

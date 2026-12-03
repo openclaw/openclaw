@@ -200,7 +200,7 @@ describe("runDaemonInstall integration", () => {
     await writeConfig({}, 2);
   });
 
-  it("migrates legacy runtime intent before planning and preserves a malformed pin", async () => {
+  it("copies legacy runtime intent before planning and preserves a malformed pin", async () => {
     await writeConfig({ gateway: { mode: "local" } });
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");
     const identity = ["gateway", "linux", resolveSystemdServiceName(process.env), configPath];
@@ -209,7 +209,8 @@ describe("runDaemonInstall integration", () => {
     const command = { programArguments: [process.execPath, "/fixture/openclaw.mjs", "gateway"] };
     serviceMock.readCommand.mockResolvedValue(command);
     await expect(runDaemonInstall({ json: true, force: true })).rejects.toThrow("__exit__:1");
-    expect(readConfigMachineState(key)).toBeUndefined();
+    // The copy needs no shared-state custody; Doctor retires the source row.
+    expect(readConfigMachineState(key)).toEqual({ version: 99 });
     expect(() =>
       runtimePinState.readDaemonRuntimePin({ kind: "gateway", env: process.env }, command),
     ).toThrow();
@@ -440,11 +441,7 @@ describe("runDaemonInstall integration", () => {
     );
     const before = await preparedSnapshotConfig();
     await expectPreservedConfig(before, "SERVICE_DEFINITION_SEALED");
-    expect((await fs.readdir(plannedState)).toSorted()).toEqual([
-      "control",
-      "gateway.systemd.env",
-      "tmp",
-    ]);
+    expect((await fs.readdir(plannedState)).toSorted()).toEqual(["control", "gateway.systemd.env"]);
     expect(await fs.readdir(path.join(plannedState, "control"))).toEqual(["services.sqlite"]);
     expect(await fs.readdir(effectiveState)).toEqual(["gateway.systemd.env"]);
   });
@@ -498,7 +495,7 @@ describe("runDaemonInstall integration", () => {
     const secret = "direct-install-capability-secret-canary";
     serviceMock.readDefinitionMutationCapability.mockRejectedValueOnce(new Error(secret));
     await expect(runDaemonInstall({ json: true, force: false })).rejects.toThrow("__exit__:1");
-    expect((await fs.readdir(tempHome)).toSorted()).toEqual(["control", "tmp"]);
+    expect((await fs.readdir(tempHome)).toSorted()).toEqual(["control"]);
     expect(await fs.readdir(path.join(tempHome, "control"))).toEqual(["services.sqlite"]);
     await expect(fs.access(configPath)).rejects.toMatchObject({ code: "ENOENT" });
     expect(serviceMock.readCommand).toHaveBeenCalledOnce();

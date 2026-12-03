@@ -66,6 +66,7 @@ const RETAINED_STEP_NAMES = [
   "notice:ack",
   "notice:activating",
   "notice:verifying",
+  "notice:finished",
   "previous generation restoration",
   "post-update verification",
   "diagnostic:database snapshot",

@@ -11,7 +11,8 @@ const mocks = vi.hoisted(() => ({
   finalize: vi.fn(async (_opts: unknown) => {}),
   status: vi.fn(async (_opts: unknown) => {}),
   wizard: vi.fn(async (_opts: unknown) => {}),
-  defaultRuntime: { error: vi.fn(), exit: vi.fn() },
+  checkRelease: vi.fn(async () => ({ ok: true, surfaces: [] })),
+  defaultRuntime: { error: vi.fn(), exit: vi.fn(), writeJson: vi.fn() },
 }));
 
 // mock-isolation: test real CLI parsing without update, repair, or wizard effects.
@@ -33,6 +34,8 @@ vi.mock("./update-cli/update-command-immutable.js", () => ({
 vi.mock("./update-cli/status.js", () => ({ updateStatusCommand: mocks.status }));
 // mock-isolation: CLI parsing must not enter the interactive update wizard.
 vi.mock("./update-cli/wizard.js", () => ({ updateWizardCommand: mocks.wizard }));
+// mock-isolation: control check completion without opening configured stores.
+vi.mock("../update/check-release.js", () => ({ checkRelease: mocks.checkRelease }));
 vi.mock("../runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../runtime.js")>()),
   defaultRuntime: mocks.defaultRuntime,
@@ -64,6 +67,54 @@ const sha = "a".repeat(40);
 type Invocation = { args: string | string[]; expected: unknown };
 type ForwardedInvocation = Invocation & { target: typeof mocks.update };
 beforeEach(() => vi.clearAllMocks());
+
+it.each([
+  { args: [], elapsedMs: 180_000, expires: true },
+  { args: ["--timeout", "600"], elapsedMs: 180_001, expires: false },
+  { args: ["--timeout", "1"], elapsedMs: 1_000, expires: true },
+])("applies the release-check deadline for $args", async ({ args, elapsedMs, expires }) => {
+  const result = { ok: true, surfaces: [] };
+  const started = Promise.withResolvers<void>();
+  const completion = Promise.withResolvers<typeof result>();
+  mocks.checkRelease.mockImplementationOnce(() => {
+    started.resolve();
+    return completion.promise;
+  });
+  const exitCode = process.exitCode;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const running = run([...args, "check-release", "--json"]);
+  try {
+    await Promise.race([started.promise, running]);
+    expect(mocks.checkRelease).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(elapsedMs);
+    if (expires) {
+      expect(mocks.defaultRuntime.exit).toHaveBeenCalledWith(1);
+      expect(mocks.defaultRuntime.writeJson).toHaveBeenCalledWith(
+        { ok: false, reason: "check-release-timeout", surfaces: [] },
+        0,
+      );
+    } else {
+      expect(mocks.defaultRuntime.exit).not.toHaveBeenCalled();
+      expect(mocks.defaultRuntime.writeJson).not.toHaveBeenCalled();
+    }
+  } finally {
+    completion.resolve(result);
+    try {
+      await running;
+    } finally {
+      vi.useRealTimers();
+      process.exitCode = exitCode;
+    }
+  }
+  expect(mocks.defaultRuntime.writeJson).toHaveBeenLastCalledWith(result, 0);
+});
+
+it("rejects an invalid inherited release-check timeout before checking the release", async () => {
+  await expect(run("--timeout 0 check-release --json")).rejects.toThrow(
+    "--timeout must be a positive integer (seconds)",
+  );
+  expect(mocks.checkRelease).not.toHaveBeenCalled();
+});
 
 it("describes the shared status deadline in rendered timeout help", async () => {
   const program = new Command();

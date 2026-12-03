@@ -813,4 +813,3 @@ async function deliverReplyPlan(
     ...(sender.parts.length ? { receipt: buildDeliveryReceipt() } : {}),
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

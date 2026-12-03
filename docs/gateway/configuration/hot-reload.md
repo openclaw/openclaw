@@ -211,6 +211,11 @@ superseding an earlier publication does not itself require a Gateway restart.
 Auth-profile edits refresh credential facts without replacing unchanged plugin
 instances.
 
+Every hot reload recomputes which plugins the Gateway startup plan loads for the
+new config. When that set changes, for example after selecting a web search
+provider whose plugin was enabled but not loaded, the reload replaces plugins and
+the next agent turn uses the new provider without a restart.
+
 Configuration edits apply to the next turn. A session event that has started
 (a hook, model request, or delivery may have performed work), including a
 subagent turn or a scheduled run, finishes under the configuration it started

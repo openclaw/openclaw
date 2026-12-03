@@ -832,7 +832,7 @@ describe("Anthropic provider", () => {
 
   it("terminates the stream when the thrown error is a circular structure", async () => {
     // Socket/HTTP layers raise self-referential error objects; a bare
-    // JSON.stringify in stream teardown throws and strands the run (#106568).
+    // JSON.stringify in stream teardown throws and strands the run.
     const circular: Record<string, unknown> = { code: "ECONNRESET" };
     circular.self = circular;
     // Transport layers reject with plain objects, not Error instances, which is

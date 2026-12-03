@@ -154,6 +154,15 @@ mixed Gateway/node versions: update either side first, and older node hosts
 continue to use status polling. A newer node advertises `workerHost.statusWait: 1`
 only to a Gateway that announces the capability. Reconnects renegotiate support.
 
+Requester-scoped background-process Stop is optional and negotiated against both
+the connected node supervisor and its installed worker bundle. An older node
+can still run an admitted turn with the same permission mode, approval policy,
+sandbox, containment root, and placement fences. Foreground Stop still works.
+After access is reduced, fresh work is refused, but termination of background
+commands retained by an older or unreachable node may be unconfirmed. Devices
+shows when the node needs an update; run `openclaw update`, reconnect it, and
+install the current worker bundle to restore requester-scoped Stop.
+
 Hosted turns use the same prepared tool surface and agent/session policy as
 Gateway-local turns. Workspace file and process tools execute on the node;
 Gateway-owned tools, including web search, memory, and session discovery, execute

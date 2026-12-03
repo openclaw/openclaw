@@ -91,14 +91,13 @@ async function admitTurn(
       getRuntimeConfig,
     );
     const operator = prepared.operatorAuthority;
-    return (
-      operator &&
-      captureChannelOperatorRunAuthority({
-        ...operator.operatorProfile,
-        recoveryReference: operator.recoveryReference,
-        getRuntimeConfig,
-      })
-    );
+    return operator?.state === "linked"
+      ? captureChannelOperatorRunAuthority({
+          ...operator.operatorProfile,
+          recoveryReference: operator.recoveryReference,
+          getRuntimeConfig,
+        })
+      : undefined;
   }
   const client = createOperatorWsClient({
     connId: profileId,

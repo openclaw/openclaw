@@ -12,7 +12,6 @@ import { resolveIsConfigReadOnly } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveClawHubBaseUrl } from "../infra/clawhub-client.js";
 import { fetchClawHubPluginDetail } from "../infra/clawhub-plugin-catalog.js";
-import { idFeatureVisible } from "../shared/openclaw-id-policy.js";
 import { resolvePluginActivationSourceConfig } from "./activation-source-config.js";
 import { resolvePendingPluginCapabilityReview } from "./capability-consent.js";
 import {
@@ -192,8 +191,6 @@ export const listManagedPlugins = withManagedPluginCache(
     metadata?: PluginMetadataSnapshot;
     /** Serve prepared remote presentation facts without waiting for enrichment. */
     cachedCatalogOnly?: boolean;
-    /** Lifecycle confirmations need inventory even when presentation hides a plugin. */
-    view?: "catalog" | "inventory";
   }): Promise<PluginsListResult> => {
     // Manifest schemas describe authored SecretRefs, not resolved runtime strings.
     // Retain the paired source before hosted catalog I/O can publish another generation.
@@ -527,10 +524,7 @@ export const listManagedPlugins = withManagedPluginCache(
       });
     }
     return {
-      plugins: (params.view === "inventory"
-        ? plugins
-        : plugins.filter(idFeatureVisible(params.config))
-      ).toSorted(compareCatalogEntries),
+      plugins: plugins.toSorted(compareCatalogEntries),
       diagnostics,
       mutationAllowed: !resolveIsConfigReadOnly(env),
     };

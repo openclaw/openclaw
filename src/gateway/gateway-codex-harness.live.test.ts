@@ -2547,7 +2547,7 @@ describeLive("gateway live (Codex harness)", () => {
               logCodexLiveStep("second-turn", { secondText });
 
               // `/new` deliberately retains the physical OpenClaw session id. Prove the
-              // retired Codex thread does not poison the next app-server turn (#116022).
+              // retired Codex thread does not poison the next app-server turn.
               const preResetSessionId = await readCodexHarnessSessionId({
                 client: activeClient,
                 sessionKey,
@@ -2931,4 +2931,3 @@ describeDisabled("gateway live (Codex harness disabled)", () => {
     expect(CODEX_HARNESS_LIVE).toBe(false);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -10,10 +10,14 @@ import { withDiagnosticsTimelineObserver } from "../../../infra/diagnostics-time
 import * as mediaLocalRoots from "../../../media/local-roots.js";
 import { attachRuntimePromptMediaFacts } from "../../../media/media-facts.js";
 import type { ProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
+import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
+import type { SandboxContext } from "../../sandbox/types.js";
 import { castAgentMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
+import { createUnsafeMountedSandbox } from "../../test-helpers/unsafe-mounted-sandbox.js";
 import { resolveAttemptWorkspaceSandbox } from "../../workspace-sandbox.js";
+import { log } from "../logger.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { prepareEmbeddedSkills } from "../skill-runtime.js";
 import { buildEmbeddedForegroundPromptContext } from "./agent-end-context.js";
@@ -261,6 +265,194 @@ describe("prepareEmbeddedAttemptSetup", () => {
     } finally {
       guards.remove();
     }
+  });
+
+  describe("history replay of a session running in a worktree (#209867)", () => {
+    const describeMessage = (media: Record<string, unknown>) =>
+      castAgentMessage({
+        role: "user",
+        content: [{ type: "text", text: "describe" }],
+        __openclaw: { media: [media] },
+      });
+
+    async function replayStagedImage(params: {
+      effectiveWorkspace: string;
+      canonicalWorkspace: string;
+      imagePath: string;
+      factWorkspaceDir: string;
+      sandbox?: SandboxContext | null;
+    }) {
+      const agent = {} as {
+        transformContext?: (messages: unknown[], signal?: AbortSignal) => Promise<unknown[]>;
+      };
+      const settingsManager = { getBlockImages: () => false };
+      using warn = vi.spyOn(log, "warn").mockImplementation(() => {});
+      const guards = installEmbeddedAttemptContextGuards({
+        activeSession: { agent, settingsManager } as never,
+        agentDir: params.effectiveWorkspace,
+        attempt: {
+          config: { agents: { entries: { main: { workspace: params.canonicalWorkspace } } } },
+          contextTokenBudget: 32_000,
+          model: { input: ["text", "image"] },
+          modelId: "gpt-5.4",
+          provider: "openai",
+          workspaceDir: params.effectiveWorkspace,
+        } as unknown as EmbeddedRunAttemptParams,
+        computerContextEpoch: { value: 0 },
+        dropThinkingBlocksForEstimate: false,
+        effectiveCwd: params.effectiveWorkspace,
+        effectiveFsWorkspaceOnly: false,
+        effectiveWorkspace: params.effectiveWorkspace,
+        getPrePromptMessageCount: () => 0,
+        getPromptCache: () => undefined,
+        getPromptCacheRetention: () => undefined,
+        getCompactionReplayEnabled: () => false,
+        getServerToolClearingEnabled: () => false,
+        toolResultPromptProjectionState: createToolResultPromptProjectionState(),
+        getSystemPrompt: () => "",
+        isOpenAIResponsesApi: false,
+        repairToolUseResultPairing: false,
+        sessionAgentId: "main",
+        sessionManager: {} as never,
+        settingsManager: settingsManager as never,
+        sandbox: params.sandbox,
+      });
+      try {
+        if (!agent.transformContext) {
+          throw new Error("expected installed history transform");
+        }
+        // A later turn replays the persisted fact exactly as staging recorded it.
+        const [replayed] = await agent.transformContext([
+          describeMessage({
+            path: params.imagePath,
+            url: `media://inbound/${path.basename(params.imagePath)}`,
+            contentType: "image/png",
+            workspaceDir: params.factWorkspaceDir,
+            staged: true,
+          }),
+        ]);
+        const content = (replayed as { content?: Array<{ type: string }> }).content ?? [];
+        return {
+          images: content.filter((block) => block.type === "image"),
+          warnings: warn.mock.calls.map(([line]) => line),
+        };
+      } finally {
+        guards.remove();
+      }
+    }
+
+    async function withWorktreeWorld(
+      run: (world: {
+        stateDir: string;
+        canonicalWorkspace: string;
+        worktree: string;
+        siblingWorktree: string;
+        worktreesParent: string;
+        stage: (dir: string, name: string) => Promise<string>;
+      }) => Promise<void>,
+    ) {
+      await withOpenClawTestState({ label: "worktree-replay" }, async (state) => {
+        const worktreesParent = path.join(state.stateDir, "worktrees", "repo-fingerprint");
+        const stage = async (dir: string, name: string) => {
+          const file = path.join(dir, "media", "inbound", name);
+          await fs.mkdir(path.dirname(file), { recursive: true });
+          await fs.writeFile(file, Buffer.from(TINY_PNG_BASE64, "base64"));
+          return file;
+        };
+        await run({
+          stateDir: state.stateDir,
+          canonicalWorkspace: path.join(state.stateDir, "workspace"),
+          worktree: path.join(worktreesParent, "session-a"),
+          siblingWorktree: path.join(worktreesParent, "session-b"),
+          worktreesParent,
+          stage,
+        });
+      });
+    }
+
+    const image = { type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" };
+    const loaded = { images: [image], warnings: [] };
+    // Refused by the host allowlist itself, not by a missing file or a sandbox check.
+    const refused = {
+      images: [],
+      warnings: ["Native image: failed to load (reason=path-not-allowed, ref=path)"],
+    };
+
+    it("replays an image staged inside the session's own worktree", async () => {
+      await withWorktreeWorld(async ({ canonicalWorkspace, worktree, stage }) => {
+        const imagePath = await stage(worktree, "own.png");
+        expect(
+          await replayStagedImage({
+            effectiveWorkspace: worktree,
+            canonicalWorkspace,
+            imagePath,
+            factWorkspaceDir: worktree,
+          }),
+        ).toEqual(loaded);
+      });
+    });
+
+    it("keeps replaying canonical-workspace history after the session moves into a worktree", async () => {
+      await withWorktreeWorld(async ({ canonicalWorkspace, worktree, stage }) => {
+        const imagePath = await stage(canonicalWorkspace, "before-worktree.png");
+        expect(
+          await replayStagedImage({
+            effectiveWorkspace: worktree,
+            canonicalWorkspace,
+            imagePath,
+            factWorkspaceDir: canonicalWorkspace,
+          }),
+        ).toEqual(loaded);
+      });
+    });
+
+    it.each(["sibling worktree", "shared worktrees parent", "worktrees root"] as const)(
+      "refuses an image in a %s even when the persisted fact names it",
+      async (where) => {
+        await withWorktreeWorld(
+          async ({ stateDir, canonicalWorkspace, worktree, siblingWorktree, worktreesParent }) => {
+            const dir =
+              where === "sibling worktree"
+                ? path.join(siblingWorktree, "media", "inbound")
+                : where === "shared worktrees parent"
+                  ? worktreesParent
+                  : path.join(stateDir, "worktrees");
+            await fs.mkdir(dir, { recursive: true });
+            const imagePath = path.join(dir, "foreign.png");
+            await fs.writeFile(imagePath, Buffer.from(TINY_PNG_BASE64, "base64"));
+            expect(
+              await replayStagedImage({
+                effectiveWorkspace: worktree,
+                canonicalWorkspace,
+                imagePath,
+                factWorkspaceDir: where === "sibling worktree" ? siblingWorktree : dir,
+              }),
+            ).toEqual(refused);
+          },
+        );
+      },
+    );
+
+    it("does not widen host roots for a sandbox session without a bridge", async () => {
+      await withWorktreeWorld(async ({ stateDir, canonicalWorkspace, stage }) => {
+        const sandboxRoot = path.join(stateDir, "sandboxes", "session-a");
+        const imagePath = await stage(sandboxRoot, "sandboxed.png");
+        const sandbox = {
+          ...createUnsafeMountedSandbox({ sandboxRoot, agentRoot: canonicalWorkspace }),
+          fsBridge: undefined,
+        };
+        // Host roots apply here, and they must not gain this session's sandbox directory.
+        expect(
+          await replayStagedImage({
+            effectiveWorkspace: sandboxRoot,
+            canonicalWorkspace,
+            imagePath,
+            factWorkspaceDir: sandboxRoot,
+            sandbox,
+          }),
+        ).toEqual(refused);
+      });
+    });
   });
 
   it("prepares one closed session permission policy", async () => {

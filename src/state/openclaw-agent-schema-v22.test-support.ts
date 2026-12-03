@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 
-// Exact deployed DDL from 00caa84ce72c0b4edd584cfa225bd262cd10ba49 (#153834).
+// Exact deployed DDL from 00caa84ce72c0b4edd584cfa225bd262cd10ba49.
 export const OPENCLAW_AGENT_SCHEMA_V22_SQL = fs
   .readFileSync(
     new URL("../../test/fixtures/sqlite/openclaw-agent-schema-v21.sql", import.meta.url),

@@ -1,5 +1,8 @@
 import type { SessionPublicShareSetResult } from "../../../../packages/gateway-protocol/src/index.js";
-import type { SessionMemberPermissionLevel } from "../../../../packages/gateway-protocol/src/schema/sessions-sharing.js";
+import type {
+  SessionMemberMutationResult,
+  SessionMemberPermissionLevel,
+} from "../../../../packages/gateway-protocol/src/schema/sessions-sharing.js";
 import type { GatewaySessionRow, SessionVisibility } from "../../api/types.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { t } from "../../i18n/index.ts";
@@ -117,9 +120,15 @@ export async function mutateSessionSharing(
     return { status: "unavailable" };
   }
   const agentId = callbacks.agentId;
-  await scope.client.request(method, params);
+  const result = await scope.client.request<Partial<SessionMemberMutationResult>>(method, params);
   if (!callbacks.isCurrent()) {
     return { status: "stale" };
+  }
+  if (result.workStop === "unconfirmed") {
+    showToast({
+      severity: "warning",
+      message: t("chat.sessionSharing.workStopUnconfirmed"),
+    });
   }
   const visibilityChanged = callbacks.visibilityChanged;
   if (!visibilityChanged) {

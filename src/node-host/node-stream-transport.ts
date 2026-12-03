@@ -6,7 +6,10 @@ import {
   buildCloudflareAccessHeaders,
   type CloudflareAccessCredentials,
 } from "../../packages/gateway-client/src/cloudflare-access.js";
-import { parseUnixGatewayUrl } from "../../packages/gateway-client/src/unix-target.js";
+import {
+  parseUnixGatewayUrl,
+  unixWebSocketOptions,
+} from "../../packages/gateway-client/src/unix-target.js";
 import { applyGatewayWebSocketTlsPin } from "../../packages/gateway-client/src/websocket-transport.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createLoopbackConnectOptions } from "../infra/loopback-connect.js";
@@ -104,6 +107,7 @@ export async function runNodeStreamTransport(params: {
     const cloudflareAccess = params.gatewayCloudflareAccess;
     const options: ClientOptions = {
       maxPayload: MAX_PAYLOAD_BYTES,
+      ...(unix ? unixWebSocketOptions(unix.socketPath) : {}),
       ...(cloudflareAccess ? { headers: buildCloudflareAccessHeaders(cloudflareAccess) } : {}),
     };
     if (tlsFingerprint?.trim()) {

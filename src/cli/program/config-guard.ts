@@ -299,13 +299,6 @@ export async function ensureConfigReady(params: {
     params.runtime.error(
       `${muted("Inspect:")} ${commandText(formatCliCommand("openclaw config validate"))}`,
     );
-    params.runtime.error(
-      muted(
-        readFailure
-          ? "Audit, status, health, logs, and doctor commands still run when config cannot be read."
-          : "Audit, status, health, logs, and doctor commands still run with invalid config.",
-      ),
-    );
   }
   if (
     mustBlockInvalid &&

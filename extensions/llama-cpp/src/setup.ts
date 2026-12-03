@@ -45,6 +45,7 @@ import {
 } from "./managed-server.js";
 import { resolveLlamaCppMediaModels } from "./media-config.js";
 import { recommendLlamaCppModel, resolveLlamaCppModelCandidates } from "./model-catalog.js";
+import { MissingLlamaServerLibraryError } from "./runtime-error.js";
 
 const BYTES_PER_GB = 1_000_000_000;
 const BYTES_PER_MB = 1_000_000;
@@ -511,7 +512,9 @@ export async function runLlamaCppSetup(ctx: LlamaCppSetupContext): Promise<Provi
     throw new Error(
       error instanceof UnsupportedLlamaServerHostError
         ? `Managed llama.cpp setup is unavailable on this host. ${detail}`
-        : `Managed llama.cpp setup failed. Run openclaw doctor, fix the reported runtime or model issue, then retry. ${detail}`,
+        : error instanceof MissingLlamaServerLibraryError
+          ? `Managed llama.cpp setup failed. ${detail}`
+          : `Managed llama.cpp setup failed. Run openclaw doctor, fix the reported runtime or model issue, then retry. ${detail}`,
       { cause: error },
     );
   }
@@ -522,7 +525,7 @@ export async function configureLlamaCppNonInteractive(
 ) {
   if (ctx.opts.llamaCppEmbeddingOnly !== true) {
     throw new Error(
-      "Managed llama.cpp non-interactive setup requires --llama-cpp-embedding-only to consent to downloading the embedding model and verified server runtime.",
+      "Non-interactive managed llama.cpp setup is embedding-only and requires --llama-cpp-embedding-only to consent to downloading the embedding model and verified server runtime. For chat models, try interactive managed setup with openclaw onboard or connect to your own llama-server with --auth-choice llama-cpp-existing-server.",
     );
   }
   const result = await runLlamaCppSetup({

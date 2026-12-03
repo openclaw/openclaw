@@ -325,7 +325,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       await clearPendingFinalDeliveryAfterSuccess(pendingFinalDeliveryIdentity);
     }
     // Register any remaining cleanup before honoring a late abort. The outer
-    // settle owner still runs it from finally (#89115).
+    // settle owner still runs it from finally.
     throwIfDispatchOperationAborted();
   }
   if (

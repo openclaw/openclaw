@@ -64,6 +64,7 @@ export function nodeCatalogState(): ReturnType<typeof collectNodeCatalogRuntimeS
     issuesByNodeId: new Map(),
     workerSlotsByNodeId: new Map(),
     workerBundleByNodeId: new Map(),
+    requesterProcessStopByNodeId: new Map(),
   };
 }
 

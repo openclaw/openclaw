@@ -251,9 +251,10 @@ a missing runtime and is never used for this recovery.
 The Gateway stays up in report-only mode if the service Node is also unusable,
 the command or recent restart history cannot be verified, or runtime recovery
 was the most recent shutdown within five minutes. Unmanaged foreground and
-embedded Gateways, external supervisors without a verifiable native service
-command, and `OPENCLAW_NO_RESPAWN=1` also remain report-only. Repair the service
-runtime, then use `openclaw gateway restart` (or your process owner's restart).
+embedded Gateways and external supervisors without a verifiable native service
+command also remain report-only. Outside the resident launcher,
+`OPENCLAW_NO_RESPAWN=1` also remains report-only. Repair the service runtime,
+then use `openclaw gateway restart` (or your process owner's restart).
 
 The existing `childRuntime.available: false` health field and `child-runtime`
 readiness reason remain visible. The runtime log records `restart-requested` or

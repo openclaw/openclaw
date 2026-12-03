@@ -59,6 +59,8 @@ type CompactionAccountingRecorder = CompactionRequestConstraints & {
   hostOwnsCompactionLifecycle?: boolean;
   /** A precheck can require budget recovery while its user request is still pending. */
   pendingRequestState?: "unresolved";
+  /** Recovery that prepares as `/compact` does and keeps only the minimum tail (keepRecentTokens 0). */
+  manualPreparation?: true;
   preparedSession?: PreparedCompactionSession;
   withCompactionPersistenceAsync?: CompactionAppendPersistenceAsync;
   /** The caller's buffer owns recovery; its portable identity grants no durable access. */

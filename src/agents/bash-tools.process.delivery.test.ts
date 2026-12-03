@@ -300,7 +300,7 @@ test("a terminal retry retains stderr when stdout fills its own window", async (
   h.session.maxOutputChars = 200_000;
   h.guard();
   appendOutput(h.session, "stderr", "WARN-KEEP\n");
-  appendOutput(h.session, "stdout", "A".repeat(30_000));
+  appendOutput(h.session, "stdout", "A".repeat(210_000));
   await h.poll("interrupted");
   const final = "B".repeat(30_000);
   appendOutput(h.session, "stdout", final);
@@ -311,6 +311,10 @@ test("a terminal retry retains stderr when stdout fills its own window", async (
   expect(text).toContain("earlier output is omitted");
   expect(text.endsWith(`WARN-KEEP\n${final}\n\nProcess exited with code 0.`)).toBe(true);
   expect(text.includes("AA")).toBe(false);
+  expect(retry.details).toMatchObject({
+    output: expect.stringContaining("WARN-KEEP"),
+    aggregated: expect.not.stringContaining("WARN-KEEP"),
+  });
   h.appendTurn("retry");
   h.persist("retry", retry);
   expect(resultText(await h.poll("observed"))).toContain("(no new output)");

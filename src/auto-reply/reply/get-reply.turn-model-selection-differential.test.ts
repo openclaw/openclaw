@@ -1,6 +1,7 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import * as profileSelection from "../../agents/model-profile-selection.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../../config/sessions/session-sqlite-target-paths.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -91,6 +92,11 @@ async function observeReplySelection(
     vi.mocked(runPreparedReplyMock).mock.calls[0]?.[0],
     `reply path did not prepare a run for ${fixture.name}`,
   );
+  expect(selected.preparedModelProfile?.modelProfile.resolved.context).toMatchObject({
+    providerId: selected.provider,
+    canonicalModelId: selected.model,
+    task: "chat",
+  });
   return turn.turnModelVerdict(
     { provider: selected.provider, model: selected.model },
     fixture.locked ? "locked" : undefined,
@@ -166,7 +172,57 @@ beforeEach(async () => {
   vi.mocked(runPreparedReplyMock).mockResolvedValue({ text: "ok" });
 });
 
-afterEach(() => state.cleanup());
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await state.cleanup();
+});
+
+it("prepares the final reply candidate before requesting its thinking defaults", async () => {
+  const prepareProfile = vi.spyOn(profileSelection, "prepareCandidateModelProfile");
+  const resolveDirectives = expectDefined(
+    mocks.resolveReplyDirectives.getMockImplementation(),
+    "directive fixture",
+  );
+  mocks.resolveReplyDirectives.mockImplementation(async (...args) => {
+    const directives = await resolveDirectives(...args);
+    const resolveLevels = directives.result.resolveModelLevels;
+    directives.result.resolveModelLevels = async () => {
+      expect(prepareProfile).toHaveBeenCalledOnce();
+      return resolveLevels();
+    };
+    return directives;
+  });
+  await observeReplySelection(
+    { name: "default thinking", child: turn.createTurnModelEntry({}), ctx: {} },
+    "agent:main:reply-profile-order",
+  );
+});
+
+it("keeps command-only replies outside profile preparation", async () => {
+  const prepareProfile = vi.spyOn(profileSelection, "prepareCandidateModelProfile");
+  vi.mocked(runPreparedReplyMock).mockClear();
+  mocks.initSessionState.mockResolvedValue(
+    replyFixtures.createGetReplySessionState({
+      sessionCtx: {},
+      sessionEntry: turn.createTurnModelEntry({}),
+      sessionStore: {},
+      sessionKey: "agent:main:profile-status",
+      sessionId: "child-session",
+      storePath: path.join(state.sessionsDir("main"), "sessions.json"),
+      triggerBodyNormalized: "/status",
+      bodyStripped: "/status",
+      isGroup: false,
+    }),
+  );
+  mocks.handleInlineActions.mockResolvedValue({ kind: "reply", reply: { text: "status" } });
+  await getReplyFromConfig(
+    replyFixtures.buildGetReplyCtx({ Body: "/status", SessionKey: "agent:main:profile-status" }),
+    undefined,
+    markCompleteReplyConfig({ agents: { defaults: { workspace: state.workspaceDir } } }),
+  );
+  expect(prepareProfile).not.toHaveBeenCalled();
+  expect(runPreparedReplyMock).not.toHaveBeenCalled();
+});
 
 it("selects the live channel exact conversation", async () => {
   const fixture = {

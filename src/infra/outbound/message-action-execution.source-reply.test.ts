@@ -141,7 +141,7 @@ describe("runMessageAction core send routing", () => {
     },
   );
 
-  // #157277: the transport reports a bare chat ID; the receipt supplies its topic.
+  // The transport reports a bare chat ID; the receipt supplies its topic.
   it("marks a Telegram topic reply as current-source when the receipt reports the topic", async () => {
     const topicTarget = "telegram:-100123:topic:77";
     const normalizeTarget = (target: string) => target.replace(/^telegram:/i, "");

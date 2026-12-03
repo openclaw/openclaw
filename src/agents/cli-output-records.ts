@@ -580,7 +580,7 @@ export function parseClaudeCliJsonlResult(params: {
 
 // A tool-split turn streams pre-tool answer text the terminal result envelope
 // omits (it carries only the final message). Prefer the fuller streamed text so
-// final delivery cannot erase already-streamed content (#106760). The result
+// final delivery cannot erase already-streamed content. The result
 // must match the complete final streamed message: a bare suffix match inside a
 // single divergent message defers to the authoritative result envelope.
 export function preferStreamedClaudeTextOverResult(params: {

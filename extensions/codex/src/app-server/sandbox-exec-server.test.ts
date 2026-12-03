@@ -370,6 +370,16 @@ it("rejects WebSocket clients that do not know the exec-server capability path",
   await expect(waitForSocketClose(socket)).resolves.toEqual({ code: 1008 });
 });
 
+it("rejects WebSocket request targets that do not parse as a URL", async () => {
+  const client = createClient();
+  await register(createSandboxContext({}), client);
+  const origin = new URL(execServerUrlFromClient(client)).origin;
+  for (const target of ["//", "///", "//:80"]) {
+    const socket = await openSocket(`${origin}${target}`);
+    await expect(waitForSocketClose(socket)).resolves.toEqual({ code: 1008 });
+  }
+});
+
 it.runIf(process.platform !== "win32")(
   "reaps TERM-resistant process groups on socket loss and turn environment release",
   async () => {

@@ -8,7 +8,8 @@ import {
 } from "../admitted-run-context.js";
 import { withPreparedEmbeddedRunToolAuthority } from "./tool-authority.runtime.js";
 
-// Shared regression contract with #165122: compare actual admitted attempt and reply owners.
+// The admitted attempt and reply owners must produce matching fingerprints for the same
+// execution restrictions. Narrowing the reply's permissions must change its fingerprint.
 it.each([{ level: "off" }, { level: "on" }, { level: "ask" }, { level: "full" }] as const)(
   "captures the admitted $level execution restrictions",
   async ({ level }) => {

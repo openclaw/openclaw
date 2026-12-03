@@ -458,7 +458,6 @@ describe("TUI PTY harness", { concurrent: false }, () => {
     TEST_TIMEOUT_MS,
   );
 
-  // Keep these producer-matched cases data-driven because this harness is at its line budget.
   // prettier-ignore
   const terminalSafetyCases = [
     ["renders long Unicode output and copy-safe URLs in narrow real PTY frames", () => exerciseNarrowTerminalRendering(startTuiFixture, STARTUP_TIMEOUT_MS)],

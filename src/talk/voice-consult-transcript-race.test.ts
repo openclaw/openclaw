@@ -63,7 +63,7 @@ afterEach(async () => {
   envSnapshot.restore();
 });
 
-// openclaw#150204 family: the live call keeps transcribing while the consult runs.
+// The live call keeps transcribing while the consult runs.
 it("keeps the voice transcript from failing an in-flight agent consult", async () => {
   const { appendConsultReply, scope, sessionKey, storePath } =
     await prepareConsultTurn("voice-consult-relay");

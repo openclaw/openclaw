@@ -243,7 +243,11 @@ it.each(["notification", "command-owner"])(
       ...target,
       pairingAdapter: pairingPlugin.pairing,
     });
-    expect(mocks.bootstrapOwner).toHaveBeenCalledWith({ channel: "whatsapp", id });
+    expect(mocks.bootstrapOwner).toHaveBeenCalledWith({
+      channel: "whatsapp",
+      accountId: "personal",
+      id,
+    });
     if (notify) {
       expect(mocks.notify).toHaveBeenCalledWith({
         channelId: "whatsapp",

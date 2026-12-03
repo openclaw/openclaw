@@ -1,4 +1,5 @@
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
+import { resolveSessionThreadInfo } from "../../channels/plugins/session-conversation.js";
 import { extractDeliveryInfoBatch } from "../../config/sessions/delivery-info.js";
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -6,11 +7,19 @@ import { readSessionEntriesFromStoreInWorker } from "../../config/sessions/sessi
 import { foldedSessionKeyAliasCandidates } from "../../config/sessions/store-entry.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
+import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
+import {
+  hasDeliveryTargetFields,
+  normalizeSessionDeliveryState,
+} from "../../utils/delivery-context.shared.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { resolveCronAgentSessionKey } from "./session-key.js";
 
-export type CronDeliveryContextRequest = { agentId: string; sessionKey?: string };
+export type CronDeliveryContextRequest = {
+  agentId: string;
+  sessionKey?: string;
+  boundConversationKey?: string;
+};
 
 export type CronDeliveryTargetContext = {
   mainSessionKey: string;
@@ -18,11 +27,16 @@ export type CronDeliveryTargetContext = {
   threadSessionKey?: string;
   main?: SessionEntry;
   usedSharedMainFallback: boolean;
+  boundThreadRoute?: { id: string; fromParent: boolean };
 };
 
-type CronDeliveryReadPlan = Omit<CronDeliveryTargetContext, "main" | "usedSharedMainFallback"> & {
+type CronDeliveryReadPlan = Pick<
+  CronDeliveryTargetContext,
+  "mainSessionKey" | "rawSessionKey" | "threadSessionKey"
+> & {
   agentId: string;
   storePath: string;
+  boundThread?: ReturnType<typeof resolveSessionThreadInfo>;
 };
 
 /** Prepare owned delivery facts through the session worker; no borrowed view survives the read. */
@@ -31,26 +45,32 @@ export async function readCronDeliveryTargetContexts(
   requests: readonly CronDeliveryContextRequest[],
 ): Promise<Array<Result<CronDeliveryTargetContext, unknown>>> {
   const readPlans = new Map<string, CronDeliveryReadPlan>();
-  const planned = requests.map(({ agentId, sessionKey }): Result<CronDeliveryReadPlan, unknown> => {
+  const planned = requests.map((request): Result<CronDeliveryReadPlan, unknown> => {
     try {
+      const { agentId, sessionKey, boundConversationKey } = request;
       const rawSessionKey = sessionKey?.trim();
       // Identical targets share preparation only within this request, never across route changes.
-      const key = JSON.stringify([agentId, rawSessionKey]);
+      const key = JSON.stringify([agentId, rawSessionKey, boundConversationKey]);
       let plan = readPlans.get(key);
       if (!plan) {
         plan = {
           agentId,
           rawSessionKey,
+          boundThread: boundConversationKey
+            ? resolveSessionThreadInfo(boundConversationKey)
+            : undefined,
           mainSessionKey: resolveAgentMainSessionKey({ cfg, agentId }),
           storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId }),
-          threadSessionKey: rawSessionKey
-            ? resolveCronAgentSessionKey({
-                sessionKey: rawSessionKey,
-                agentId,
-                mainKey: cfg.session?.mainKey,
-                cfg,
-              })
-            : undefined,
+          threadSessionKey:
+            boundConversationKey ??
+            (rawSessionKey
+              ? resolveCronAgentSessionKey({
+                  sessionKey: rawSessionKey,
+                  agentId,
+                  mainKey: cfg.session?.mainKey,
+                  cfg,
+                })
+              : undefined),
         };
         readPlans.set(key, plan);
       }
@@ -61,7 +81,9 @@ export async function readCronDeliveryTargetContexts(
   });
   const recovered = await extractDeliveryInfoBatch(
     planned.map((item) =>
-      item.ok ? { sessionKey: item.value.threadSessionKey, agentId: item.value.agentId } : {},
+      item.ok && !item.value.boundThread
+        ? { sessionKey: item.value.threadSessionKey, agentId: item.value.agentId }
+        : {},
     ),
     { cfg },
   );
@@ -92,11 +114,16 @@ export async function readCronDeliveryTargetContexts(
         snapshotFields: [],
         sessionKeys: [
           ...new Set(
-            plans.flatMap(({ threadSessionKey, mainSessionKey }) =>
-              [threadSessionKey, mainSessionKey].flatMap((key) =>
+            plans.flatMap(({ threadSessionKey, mainSessionKey, boundThread }) => {
+              // A captured address and its thread parent refer to stored rows. Resolving
+              // either as a current alias can select a different conversation's recipient.
+              if (boundThread && threadSessionKey) {
+                return [threadSessionKey, boundThread.baseSessionKey ?? threadSessionKey];
+              }
+              return [threadSessionKey, mainSessionKey].flatMap((key) =>
                 key ? [key].concat(foldedSessionKeyAliasCandidates(key)) : [],
-              ),
-            ),
+              );
+            }),
           ),
         ],
       });
@@ -121,20 +148,35 @@ export async function readCronDeliveryTargetContexts(
     if (!item.ok) {
       return item;
     }
-    const { mainSessionKey, rawSessionKey, threadSessionKey } = item.value;
+    const { mainSessionKey, rawSessionKey, threadSessionKey, boundThread } = item.value;
     const recoveredInfo = recovered[index];
-    const recoveredContext = recoveredInfo?.deliveryContext;
-    const context =
-      recoveredContext && recoveredInfo?.threadId
-        ? { ...recoveredContext, threadId: recoveredInfo.threadId }
-        : recoveredContext;
-    const result = context ? undefined : entries.get(item.value);
+    const result = recoveredInfo?.deliveryContext ? undefined : entries.get(item.value);
     if (result && !result.ok) {
       return result;
     }
     const threadEntry = threadSessionKey ? result?.value.get(threadSessionKey) : undefined;
-    const mainEntry = result?.value.get(mainSessionKey);
+    const mainEntry = boundThread ? undefined : result?.value.get(mainSessionKey);
     const selected = threadEntry ?? mainEntry;
+    let context = recoveredInfo?.deliveryContext;
+    let fromParent = false;
+    if (boundThread) {
+      context = deliveryContextFromSession(threadEntry);
+      if (
+        !hasDeliveryTargetFields(context) &&
+        boundThread.baseSessionKey &&
+        boundThread.baseSessionKey !== threadSessionKey
+      ) {
+        context = deliveryContextFromSession(result?.value.get(boundThread.baseSessionKey));
+        fromParent = hasDeliveryTargetFields(context);
+      }
+      if (!hasDeliveryTargetFields(context)) {
+        context = undefined;
+      }
+    }
+    const threadId = boundThread?.threadId ?? recoveredInfo?.threadId;
+    if (context && threadId) {
+      context = { ...context, threadId };
+    }
     return ok({
       mainSessionKey,
       rawSessionKey,
@@ -151,6 +193,10 @@ export async function readCronDeliveryTargetContexts(
                 : structuredClone(selected?.delivery),
             }
           : undefined,
+      ...(context &&
+        boundThread?.threadId && {
+          boundThreadRoute: { id: boundThread.threadId, fromParent },
+        }),
       usedSharedMainFallback: !context && !threadEntry && mainEntry !== undefined,
     });
   });

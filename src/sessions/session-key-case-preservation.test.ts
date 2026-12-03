@@ -21,7 +21,7 @@ const entry = (to: string, updatedAt: number, threadId?: string): SessionEntry =
   delivery: normalizeSessionDeliveryState({ context: { channel: "matrix", to, threadId } }),
 });
 
-// Regressions: #75670 (Matrix room IDs), #82853 (Signal groups), #87366 (aliases).
+// Keep opaque Matrix and Signal IDs case-sensitive without losing legacy aliases.
 const ROOM_A = "!MixedRoomAbCdEf:example.org";
 const EVENT = "$EvMixedCaseAbCdEfGhIjKlMnOpQrStUvWxYz0";
 

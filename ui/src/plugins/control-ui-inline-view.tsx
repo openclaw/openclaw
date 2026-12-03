@@ -89,7 +89,6 @@ export function PluginInlineView(props: {
                   sessionKey: props.sessionKey,
                   agentId: props.agentId,
                 }}
-                fallback={notice}
               />
             </Show>
           }

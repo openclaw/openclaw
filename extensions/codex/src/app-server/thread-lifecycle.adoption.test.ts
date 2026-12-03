@@ -25,6 +25,7 @@ import {
   startOrResumeThreadWithoutSkills as startOrResumeThread,
 } from "./thread-lifecycle.test-fixtures.js";
 import { warmPluginConfig } from "./thread-lifecycle.warm-cleanup.test-support.js";
+import * as threadPrompt from "./thread-prompt.js";
 
 const tempDirs = useSessionStoreTempDirs(afterAll, "openclaw-codex-thread-adoption-");
 let tempDir: string;
@@ -91,6 +92,55 @@ describe("Codex app-server adopted thread lifecycle", () => {
     resetThreadLifecycleTestFixtures();
     vi.restoreAllMocks();
   });
+
+  it.each(["openai", "codex"])(
+    "prepares the preserved native identity without changing adopted prompt ownership (%s)",
+    async (provider) => {
+      const params = createThreadLifecycleParams(path.join(tempDir, "session.jsonl"), tempDir);
+      params.disableTools = false;
+      const { identity, threadId } = await seedAdoptedThreadBinding(params, tempDir);
+      const native = threadStartResult(threadId);
+      await testCodexAppServerBindingStore.mutate(identity, {
+        kind: "patch",
+        threadId,
+        patch: { model: native.model, modelProvider: native.modelProvider },
+      });
+      params.provider = provider;
+      params.modelId = "unrelated-requested-model";
+      params.expectedSessionRuntimeOwnership = {
+        model: "native",
+        auth: "host",
+        modelRef: { model: native.model, provider: native.modelProvider },
+      };
+      const expectedBase = threadPrompt.resolveCodexOpenClawBaseInstructions(params, {});
+      const prepare = vi.spyOn(threadPrompt, "prepareCodexThreadPrompt");
+      const fixture = await createLeasedCodexLifecycleHarness({
+        agentDir: path.join(tempDir, "agent"),
+        persistedThreads: [threadId],
+        respond: (method) => (method === "thread/resume" ? native : readEmptyNativeConfig(method)),
+      });
+      const resumed = await startOrResumeThread({
+        client: fixture.client,
+        params,
+        cwd: tempDir,
+        dynamicTools: [],
+        appServer: createThreadLifecycleAppServerOptions(),
+      });
+      expect(resumed.threadId).toBe(threadId);
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(prepare.mock.results[0]?.value.modelProfile?.resolved.context).toMatchObject({
+        providerId: native.modelProvider,
+        canonicalModelId: native.model,
+        runtime: "codex",
+      });
+      const request = fixture.request.mock.calls.find(
+        ([method]) => method === "thread/resume",
+      )?.[1];
+      expect(request).toMatchObject({ baseInstructions: expectedBase });
+      expect(request).not.toHaveProperty("model");
+      expect(request).not.toHaveProperty("modelProvider");
+    },
+  );
 
   it.each([
     "closed notification",

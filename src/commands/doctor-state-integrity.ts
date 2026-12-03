@@ -824,5 +824,3 @@ export async function noteStateIntegrity(
     note(changes.join("\n"), "Doctor changes");
   }
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

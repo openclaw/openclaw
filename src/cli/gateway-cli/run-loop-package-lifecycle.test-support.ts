@@ -209,6 +209,7 @@ export function registerPackageLifecycleStopTests(fixtures: UpdateRespawnFixture
                   kind: "managed-update-handoff",
                   handoffId: randomUUID(),
                   installRoot: root,
+                  updateRunId: run.runId,
                 };
                 const helper = await observeFixtureHelper(
                   root,

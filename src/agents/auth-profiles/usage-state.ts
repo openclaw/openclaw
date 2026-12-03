@@ -111,7 +111,7 @@ export function readInlineProviderApiKeyUsage(store: AuthProfileStore, provider:
   return { stats, unusableUntil: stats ? resolveProfileUnusableUntil(stats) : null };
 }
 
-// Per-attempt transient failures (#87462, #116464): block only the failing
+// Per-attempt transient failures: block only the failing
 // model so fallback models on the same auth profile can still try. A model that
 // the provider does not serve (model_not_found) says nothing about sibling
 // models, so it stays model-scoped too. Other reasons (auth, billing, format,

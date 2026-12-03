@@ -1,4 +1,4 @@
-// Temporary #174343 upgrade dead-end repair; remove after 2026-11-29 with
+// Temporary upgrade dead-end repair; remove after 2026-11-29 with
 // Doctor compat record doctor-pre-july-retired-state.
 import os from "node:os";
 import path from "node:path";

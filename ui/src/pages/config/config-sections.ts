@@ -109,11 +109,7 @@ export function omitCuratedOwnedConfigLeaves(
   let next = schema;
   const paths = openclawIdEnabled
     ? CURATED_SETTINGS_OWNED_LEAF_PATHS
-    : [
-        ...CURATED_SETTINGS_OWNED_LEAF_PATHS,
-        "gateway.openclawId",
-        "plugins.entries.openclaw-id-access",
-      ];
+    : [...CURATED_SETTINGS_OWNED_LEAF_PATHS, "gateway.openclawId"];
   for (const path of paths) {
     const relative = prefix
       ? path.startsWith(`${prefix}.`)

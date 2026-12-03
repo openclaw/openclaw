@@ -176,7 +176,7 @@ describe("Slack action adapter", () => {
       await edit({ message });
 
       expect(invoke).toHaveBeenCalledOnce();
-      expect(firstAction(invoke)).toMatchObject({ action: "editMessage", content: expected });
+      expect(firstAction(invoke)).toMatchObject({ action: "editMessage", content: message });
       expect(firstInvokeCall(invoke)[2]).toMatchObject({ preparedEditText: expected });
     },
   );
@@ -205,9 +205,8 @@ describe("Slack action adapter", () => {
           },
         },
       );
-      expect(firstAction(invoke)).toMatchObject({
-        action: "editMessage",
-        content:
+      expect(firstInvokeCall(invoke)[2]).toMatchObject({
+        preparedEditText:
           tables === "off"
             ? paddedMarkdownTable
             : Array.from({ length: 20 }, () => "*x*\n• Value: 2").join("\n\n"),

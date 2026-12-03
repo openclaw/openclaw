@@ -652,7 +652,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         "Update status selected a different serving package root",
       );
     }
-    // d3942b513282: candidate compatibility for 2026.9.3-9.8 updaters, not this driver's cap.
+    // Candidate compatibility for 2026.9.3-9.8 updaters, not this driver's cap.
     const installedTree = await measureInstalledPackageTree(fs.realpathSync(servingPackageRoot));
     writeJson("installed-tree", {
       entries: installedTree.entries,

@@ -28,7 +28,7 @@ export function createSlackSystemEventRouteResolver(params: {
     const channelId = normalizeOptionalString(event.channelId) ?? "";
     const senderId = normalizeOptionalString(event.senderId) ?? "";
     // System events can omit channel_type too; prefer a type already seen on events
-    // for this channel over C-prefix inference so they key the same session (#102676).
+    // for this channel over C-prefix inference so they key the same session.
     const channelType = normalizeSlackChannelType(
       event.channelType ?? params.recallSlackChannelType(channelId, event.eventScope),
       channelId,

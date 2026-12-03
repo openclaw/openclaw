@@ -9,6 +9,7 @@ import {
   listRpcSourceEntries,
   resolveRpcSourceSessionProgressState,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { stopWorkStartedBy } from "../chat-abort-stop-work.js";
 import { reconcileRevokedDeviceWorker } from "../device-worker-revocation.js";
 import { clearRemovedNodeRuntimeState } from "../node-runtime-state.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
@@ -79,6 +80,9 @@ export function createOpenClawIdRemovalEffects(params: {
     }
   };
   return {
+    async cancelProfileWork(profileId) {
+      await stopWorkStartedBy(params.context(), { profileId, stopReason: "access-reduced" });
+    },
     async removeNodePairings(peerKeys) {
       await clearRemovedNodes(await removeNodePairings(peerKeys));
     },

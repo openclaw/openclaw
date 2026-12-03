@@ -286,6 +286,7 @@ export type PluginRuntimeCore = {
       ) => RuntimeSessionStoreEntrySummary[];
       /** Read-only metadata listing; saved prompts and other detached snapshots are omitted. */
       listSessionEntriesAsync: typeof import("../../plugin-sdk/session-store-runtime.js").listSessionEntriesAsync;
+      listSessionEntriesByKeyAsync: typeof import("../../plugin-sdk/session-store-runtime.js").listSessionEntriesByKeyAsync;
       /** Exact selected entries retained through a synchronous disclosure callback. */
       withSessionEntriesAsync: typeof import("../../plugin-sdk/session-store-runtime.js").withSessionEntriesAsync;
       createSessionEntryListReader: (params: {

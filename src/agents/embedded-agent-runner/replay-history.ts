@@ -191,7 +191,7 @@ export async function sanitizeSessionHistory(
   // messages after /new). Provider hooks may already have applied a
   // provider-owned ordering rewrite above; keep this generic fallback for the
   // strict OpenAI-compatible path and for any provider that leaves assistant-
-  // first repair to core. See #38962.
+  // first repair to core.
   return sanitizeGoogleTurnOrdering(messages);
 }
 

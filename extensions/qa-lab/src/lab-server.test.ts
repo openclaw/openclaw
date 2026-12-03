@@ -1405,4 +1405,3 @@ describe("qa-lab server", () => {
     expect(captureMock.store.close).toHaveBeenCalledTimes(1);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -12,7 +12,7 @@ export type SpoolPayload = {
   destination: string;
 };
 
-/** Row shape written by the pre-drain (#109655) spool worker; only seeded by upgrade tests. */
+/** Row shape written by the pre-drain spool worker; only seeded by upgrade tests. */
 type LegacySpoolPayload = {
   version: number;
   destination: string;

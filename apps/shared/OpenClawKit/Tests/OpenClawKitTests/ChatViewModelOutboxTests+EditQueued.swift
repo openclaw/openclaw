@@ -740,6 +740,8 @@ extension ChatViewModelOutboxTests {
 
         await reloadHistory(vm)
         await presentOutbox(vm)
+        // A concurrent restore can publish the receipt page before it finishes confirming the outbox row.
+        _ = await vm.olderHistoryLoad?.task.value
         if distantReceipt {
             // Restoring the outbox again must not consume another page or clear the failure.
             await presentOutbox(vm)

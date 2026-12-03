@@ -318,10 +318,12 @@ async function startOpenClawExecServer(sandbox: SandboxContext): Promise<OpenCla
     socket.on("error", (error) => {
       embeddedAgentLog.debug("codex sandbox exec-server websocket failed", { error });
     });
-    const requestUrl = new URL(request.url ?? "", "ws://127.0.0.1");
+    // URL.parse: a throw here would escape ws' synchronous upgrade handler and end the process.
+    const requestUrl = URL.parse(request.url ?? "", "ws://127.0.0.1");
     if (
-      requestUrl.pathname !== execServer.authPath &&
-      ("node" in execServer || !execServer.processAuthorities?.has(requestUrl.pathname))
+      !requestUrl ||
+      (requestUrl.pathname !== execServer.authPath &&
+        ("node" in execServer || !execServer.processAuthorities?.has(requestUrl.pathname)))
     ) {
       socket.close(1008, "unauthorized");
       return;

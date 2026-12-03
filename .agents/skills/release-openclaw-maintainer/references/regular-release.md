@@ -205,6 +205,11 @@ and fresh Release SHA npm qualification/Docker preparation; it does not reuse
 the earlier package bytes. Any other source change requires fresh product
 qualification.
 
+During Code qualification, changes after the audited record produce a warning, not a refusal.
+Before publishing a regular stable tag, preflight and the publisher check the final
+Release SHA. If the delta is more than selected notes or verified version stamps,
+refresh the notes and record once at the final green Code SHA.
+
 For either path, final SDK reports cover both
 beta and latest; publication selects the appropriate one. Run release-note,
 package/install/update acceptance against these exact prepared bytes.

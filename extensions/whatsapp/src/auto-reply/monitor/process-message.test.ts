@@ -112,7 +112,6 @@ vi.mock("./last-route.js", async (importOriginal) => ({
 
 vi.mock("./runtime-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./runtime-api.js")>()),
-  buildHistoryContextFromEntries: () => "hi",
   createChannelMessageReplyPipeline: () => ({
     onModelSelected: () => {},
     responsePrefix: undefined,
@@ -329,25 +328,29 @@ describe("processMessage inbound context", () => {
     );
   });
 
-  it("passes pending history to context and clears it after dispatch", async () => {
+  it("keeps only group messages received after the turn read its history", async () => {
     const historyKey = "whatsapp:default:group:123@g.us";
-    const entries = [
-      {
-        sender: "Alice (+15550002222)",
-        body: "quiet pending context",
-        timestamp: 1710000000,
-        id: "quiet-msg-1",
-        senderJid: "15550002222@s.whatsapp.net",
-      },
-    ];
+    const first = {
+      sender: "Alice (+15550002222)",
+      body: "quiet pending context",
+      timestamp: 1710000000,
+      id: "quiet-msg-1",
+      senderJid: "15550002222@s.whatsapp.net",
+    };
+    const entries = [first];
     const groupHistories = new Map([[historyKey, entries]]);
 
-    await callProcessMessage({ groupHistories });
-
-    expect(buildContextMock.mock.calls[0]?.[0]).toMatchObject({
-      groupHistory: entries,
+    const later = { ...first, body: "meeting code is TULIP-4729", id: "later" };
+    await callProcessMessage({
+      groupHistories,
+      dispatchReplyFromConfig: async () => {
+        entries.push(later);
+        return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+      },
     });
-    expect(groupHistories.get(historyKey)).toEqual([]);
+
+    expect(buildContextMock.mock.calls[0]?.[0].combinedBody).toContain("quiet pending context");
+    expect(groupHistories.get(historyKey)).toEqual([later]);
   });
 
   it.each([true, false])(

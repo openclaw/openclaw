@@ -334,7 +334,7 @@ function isOwnedExtensionRootTarget(arg: string, cwd: string, fsImpl: VitestPath
   ) {
     return false;
   }
-  // Extension roots delegate so the bounded planner owns process lifetime (#124413).
+  // Extension roots delegate so the bounded planner owns process lifetime.
   // Raw Vitest would run the workspace config as one process.
   return resolveExtensionTestConfig(relative).length > 0;
 }

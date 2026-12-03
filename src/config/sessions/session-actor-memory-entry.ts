@@ -16,6 +16,7 @@ import { installSessionActorMemoryEntry } from "./session-actor-memory-entry-ins
 import { createSessionActorMemoryEvents } from "./session-actor-memory-events.js";
 import { planMemoryLifecycleArtifacts } from "./session-actor-memory-lifecycle-artifacts.js";
 import type { SessionActorMemoryStorageContext } from "./session-actor-memory-storage-context.js";
+import { matchesSessionEntryKey } from "./session-entry-key-selection.js";
 import { projectSessionEntryPatch } from "./session-entry-patch-operation.js";
 import {
   attachSessionEntrySnapshots,
@@ -80,7 +81,11 @@ export function readSessionActorMemoryEntryQuery(
     case "session.entries.read": {
       const selected = query.input.sessionKeys && new Set(query.input.sessionKeys);
       return [...context.entries()].flatMap(([sessionKey, state]) => {
-        if (!state.hot.entry) {
+        if (
+          !state.hot.entry ||
+          (query.input.keySelection &&
+            !matchesSessionEntryKey(sessionKey, query.input.keySelection))
+        ) {
           return [];
         }
         if (

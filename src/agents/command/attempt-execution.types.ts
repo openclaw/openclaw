@@ -24,6 +24,7 @@ export type AgentAttemptParams = Pick<
     modelOverride: string;
     modelHasVision?: boolean;
     modelThinkingCapability?: RunEmbeddedAgentInternalParams["modelThinkingCapability"];
+    preparedModelProfile?: RunEmbeddedAgentInternalParams["preparedModelProfile"];
     configuredAuthProfileId?: string;
     originalProvider: string;
     cfg: OpenClawConfig;

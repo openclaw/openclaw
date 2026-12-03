@@ -306,7 +306,7 @@ extension OpenClawChatComposer {
         #elseif os(iOS)
         // The provider's mark, then the name: it hugs short names and truncates long ones.
         CleanComposerModelChipLabel(
-            name: self.viewModel.composerInlineModelLabel,
+            name: self.viewModel.composerInlineModelChipName,
             markAsset: self.cleanModelMarkAsset)
         {
             self.cleanPhoneMenuChevron

@@ -1352,4 +1352,3 @@ describe("shouldIgnoreBoundThreadWebhookMessage", () => {
     expect(guildHistories.get("thread-1")).toBeUndefined();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

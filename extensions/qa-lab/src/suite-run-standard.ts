@@ -106,6 +106,7 @@ export async function runQaFlowSuiteStandard(
       fastMode,
       thinkingDefault: params?.thinkingDefault,
       forcedRuntime: params?.forcedRuntime,
+      runtimePairCell: params?.captureRuntimeParityCell,
       runtimeSelection: params?.runtimeSelection,
       claudeCliAuthMode: params?.claudeCliAuthMode,
       controlUiEnabled,

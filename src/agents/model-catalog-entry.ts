@@ -11,10 +11,7 @@ import {
   modelTransportRoutesMatch,
   normalizeCatalogRouteBaseUrl,
 } from "./model-compat-catalog.js";
-import {
-  readModelServingContextWindow,
-  type ModelServingContextLimit,
-} from "./model-serving-context.js";
+import { effectiveModelServingContextWindow } from "./model-serving-context.js";
 import { createModelCatalogIdentityKeyResolver } from "./openai-model-routes.js";
 
 function isCatalogModelApi(
@@ -31,15 +28,11 @@ export function copyContextWindowOption(option: ModelCatalogContextWindowOption)
 export function modelCatalogRowToEntry(
   row: Omit<ModelCatalogEntry, "api"> & {
     api?: string;
-    servingContextLimit?: ModelServingContextLimit;
   },
 ): ModelCatalogEntry {
   const contextWindow = row.contextWindow ?? row.contextTokens;
-  const servingWindow = readModelServingContextWindow(row);
-  const contextTokens =
-    servingWindow === undefined
-      ? row.contextTokens
-      : Math.min(servingWindow, row.contextTokens ?? contextWindow ?? Infinity);
+  const servingWindow = effectiveModelServingContextWindow(row);
+  const contextTokens = servingWindow ?? row.contextTokens;
   return {
     id: row.id,
     name: row.name,
@@ -55,6 +48,7 @@ export function modelCatalogRowToEntry(
       : {}),
     ...(row.contextWindowDefault ? { contextWindowDefault: row.contextWindowDefault } : {}),
     ...(contextTokens !== undefined ? { contextTokens } : {}),
+    ...(servingWindow !== undefined ? { servingContextLimit: row.servingContextLimit } : {}),
     ...(row.parameterCount !== undefined ? { parameterCount: row.parameterCount } : {}),
     ...(row.family ? { family: row.family } : {}),
     reasoning: row.reasoning,

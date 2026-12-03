@@ -134,7 +134,7 @@ export type SessionInfo = {
   /**
    * True when `totalTokens` is a known-fresh value (e.g. 0 on a brand-new
    * session) rather than an unknown/stale total. Lets the footer render `0`
-   * instead of `?` for fresh sessions, mirroring the `/status` fix in #93798.
+   * instead of `?` for fresh sessions, matching `/status`.
    */
   totalTokensFresh?: boolean;
   goal?: SessionGoal;

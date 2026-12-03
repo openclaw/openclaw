@@ -257,7 +257,7 @@ export function buildPersistedUserTurnMessage(params: UserTurnInput): PersistedU
   const normalizedMedia = (params.media ?? []).map(normalizeStructuredMediaEntryForTranscript);
   const text = params.text ?? "";
   // Keep stored content bare: normalizeMessagesForLlmBoundary stamps current and
-  // historical turns alike from their own timestamp (#3658).
+  // historical turns alike from their own timestamp.
   const openClawMeta = buildPersistedUserTurnMetadata(params, normalizedMedia);
   const message: PersistedUserTurnMessage = {
     role: "user",
@@ -316,7 +316,7 @@ export function buildLateResolvedMediaMessage(params: {
   };
   delete metadata.humanMentions;
   delete metadata.modelPromptProjection;
-  // Like #111204, mark late-media scaffolding as wire-only so UIs never render it.
+  // Mark late-media scaffolding as wire-only so UIs never render it.
   return {
     ...params.resolvedMessage,
     content,

@@ -85,6 +85,7 @@ it("refuses provider execution when close overtakes acquired WS work during prep
         sessionKey: session.canonicalKey,
         sessionId: session.entry?.sessionId,
         agentId: "main",
+        storePath: session.readSource?.path,
       },
     ]);
     const drain = kernel.connectionWork.drain.bind(kernel.connectionWork);

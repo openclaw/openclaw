@@ -1,3 +1,4 @@
+import Foundation
 import OpenClawProtocol
 import Testing
 @testable import OpenClaw
@@ -43,5 +44,68 @@ struct RootEventSubscriptionTests {
             receivedEvents.append(frame.event)
         }
         #expect(receivedEvents == expectedEvents)
+    }
+
+    @Test func `preference changes only read affected state`() async throws {
+        let model = NodeAppModel()
+        let gatewayID = "manual|preferences-test.invalid|80"
+        model.connectedGatewayID = gatewayID
+        let socket = GatewayTestWebSocketTask(sendHook: { socket, message, index in
+            guard index > 0 else { return }
+            let method = try #require(GatewayWebSocketTestSupport.requestMethod(from: message))
+            let id = try #require(GatewayWebSocketTestSupport.requestID(from: message))
+            let data: Data = switch message {
+            case let .data(data): data
+            case let .string(string): Data(string.utf8)
+            @unknown default: throw URLError(.cannotParseResponse)
+            }
+            let frame = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let params = frame["params"] as? [String: Any]
+            let keys = params?["keys"] as? [String]
+            let payload = switch (method, keys?.first) {
+            case ("config.get", _): ##"{"config":{"ui":{"seamColor":"#123456"}}}"##
+            case ("users.prefs.get", "ui.accent"): ##"{"status":"ok","entries":{"ui.accent":"#445566"}}"##
+            case ("users.prefs.get", IOSSidebarPins.preferenceKey):
+                #"{"status":"ok","entries":{"ui.railShortcuts":["session:agent:main:pinned"]}}"#
+            default:
+                "{}"
+            }
+            socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(id: id, payload: payload)))
+        })
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        options.deviceAuthGatewayID = gatewayID
+        try await model.operatorSession.connect(
+            url: #require(URL(string: "ws://preferences-test.invalid")),
+            credentials: .init(),
+            connectOptions: options,
+            sessionBox: WebSocketSessionBox(session: GatewayTestWebSocketSession(taskFactory: { socket })),
+            onConnected: {},
+            onDisconnected: { _ in },
+            onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+
+        for (keys, expectedReads) in [
+            (["ui.theme"], 0),
+            ([IOSSidebarPins.preferenceKey], 1),
+            (["ui.accent"], 2),
+            ([IOSSidebarPins.preferenceKey, "ui.accent"], 3),
+        ] {
+            let before = socket.snapshotSendCount()
+            await model.handleOperatorGatewayServerEvent(EventFrame(
+                type: "event", event: "users.prefs.changed", payload: AnyCodable(["keys": keys])))
+            #expect(socket.snapshotSendCount() - before == expectedReads, "Changed keys: \(keys)")
+        }
+        #expect(model.personalSidebarPins.orderedKeys == ["agent:main:pinned"])
+        #expect(model.gatewayAccentColorHex == "#445566")
+
+        for event in ["config.changed", "users.prefs.changed"] {
+            let before = socket.snapshotSendCount()
+            model.gatewayAccentColorHex = nil
+            await model.handleOperatorGatewayServerEvent(EventFrame(
+                type: "event", event: event, payload: AnyCodable([:] as [String: String])))
+            #expect(socket.snapshotSendCount() - before == 2)
+            #expect(model.gatewayAccentColorHex == "#445566")
+        }
+        await model.operatorSession.disconnect()
     }
 }

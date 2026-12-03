@@ -1,5 +1,5 @@
 /**
- * Turn-level ACP workspace provisioning resolution (#92015).
+ * Turn-level ACP workspace provisioning resolution.
  *
  * Resolves the provisioning mode for one concrete invocation by using the
  * invocation's own cwd — the live session's ACP meta cwd first, then the

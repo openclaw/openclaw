@@ -6,6 +6,7 @@ import type {
   MenuHandle,
   MenuItem,
 } from "../../../components/solid/menu.tsx";
+import type { createMcpAppCatalog } from "../../../lib/mcp-app-catalog.ts";
 import type { SessionToolOverrides } from "../../../lib/sessions/patch.ts";
 import type { ComposerMenuAction } from "../../../plugins/control-ui-actions.ts";
 import type { ChatComposerCapabilityHost } from "../chat-composer-capability-host.tsx";
@@ -18,6 +19,7 @@ import type { ChatAttachmentInputHandle } from "./chat-attachment-inputs.ts";
 
 export type ChatComposerPlusMenuProps = {
   attachments: ChatAttachmentControlsProps;
+  resourceCatalog?: ReturnType<typeof createMcpAppCatalog>;
   inputHandle: ChatAttachmentInputHandle;
   pluginActions?: readonly ComposerMenuAction[];
   capabilityMenu?: ChatComposerCapabilityMenuSource;

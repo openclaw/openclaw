@@ -59,7 +59,7 @@
    audit. Within one audit, consecutive passes reuse a complete lookup of the
    same issue and PR references. Missing references are queried again. GitHub
    release bodies are always read live.
-   Historical issue recovery ([incident and contract: PR #199961](https://github.com/openclaw/openclaw/pull/199961)):
+   Historical issue recovery:
    unavailable historical issues may be recovered only with explicit
    `--historical-issue-snapshot <path>` and
    `--historical-issue-snapshot-sha256 <sha256>` inputs. Supply the original,
@@ -292,7 +292,7 @@
 - when grouped prose names a PR, that same bullet must retain every
   contributor and linked-reporter credit from its generated PR record
 - unqualified `#NNN` references resolve against `openclaw/openclaw`;
-  cross-repository references such as `openclaw/imsg#141` remain literal
+  cross-repository references such as `example/repo#123` remain literal
   text and must not be rewritten as local issue links
 - after the GitHub release or prerelease is published, verify every matching
   release page against the same source section:

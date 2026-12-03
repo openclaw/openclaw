@@ -46,6 +46,14 @@ it("prompt shows each call shape only with its tool", () => {
   expect(prompt(["knowledge_lookup"])).not.toMatch(/knowledge_(grep|remember)\(/u);
 });
 
+it("routes a hold's all-clear to the available lifecycle tool without requiring page editing", () => {
+  const tools = ["knowledge_grep", "knowledge_record", "knowledge_remember"];
+  for (const tool of ["knowledge_correct", "knowledge_supersede"]) {
+    expect(prompt([...tools, tool])).toMatch(new RegExp(`hold.*${tool}`, "s"));
+    expect(prompt(tools)).not.toContain(tool);
+  }
+});
+
 it("asks for more evidence when event periods overlap and their order is unknown", () => {
   const guidance = prompt(["knowledge_grep"]);
   expect(guidance).toMatch(/overlap[^.]*knowledge_grep/i);

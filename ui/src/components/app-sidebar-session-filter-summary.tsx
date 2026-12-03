@@ -7,6 +7,7 @@ import { SidebarPanelFilter } from "./app-sidebar-panel-headers.tsx";
 import { SidebarNewSessionAction } from "./app-sidebar-render.tsx";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
 import { SidebarViewBoundary } from "./sidebar-view-boundary.tsx";
+import { Icon } from "./solid/icon.tsx";
 import { InlineAlert } from "./solid/inline-alert.tsx";
 import { renderSessionOwnerAvatar } from "./solid/session-presentation.tsx";
 
@@ -14,6 +15,7 @@ import { renderSessionOwnerAvatar } from "./solid/session-presentation.tsx";
 const OwnerPicker = lazy(() => import("./solid/select-picker.tsx"), { export: "Picker" });
 
 function SidebarOwnerPicker(props: { host: SessionListHost }) {
+  let openOnLoad = false;
   const owners = createMemo(() => {
     // The row projection resolves the owner facet before its visibility is read.
     const options = props.host.sessionOwnerOptions;
@@ -100,8 +102,50 @@ function SidebarOwnerPicker(props: { host: SessionListHost }) {
       when={owners().length > 0 || ownerId() !== null || props.host.sessionInvolvingMeFilterActive}
       fallback={<span class="sidebar-panel-header__title">{t("chat.sidebar.threads")}</span>}
     >
-      <SidebarViewBoundary fallback={<span class="sidebar-panel-header__title">{label()}</span>}>
-        <OwnerPicker {...picker().params} />
+      <SidebarViewBoundary
+        fallback={
+          <span
+            class={[
+              "sidebar-session-owner-filter",
+              { "picker-select--sheet": picker().params.sheet },
+            ]}
+          >
+            <button
+              type="button"
+              class="picker-select__trigger"
+              disabled={picker().params.disabled}
+              aria-label={`${picker().params.label}: ${label()}`}
+              aria-haspopup="listbox"
+              aria-expanded="false"
+              onClick={() => (openOnLoad = true)}
+              onBlur={(event) => {
+                if (event.relatedTarget) {
+                  openOnLoad = false;
+                }
+              }}
+            >
+              <Show when={picker().params.renderLeading({ value: picker().params.value })}>
+                {(avatar) => <span class="picker-select__leading">{avatar()}</span>}
+              </Show>
+              <span class="picker-select__copy">
+                <span class="picker-select__label">{label()}</span>
+              </span>
+              <span class="picker-select__chevron" aria-hidden="true">
+                <Icon name={picker().params.sheet ? "chevronRight" : "chevronDown"} />
+              </span>
+            </button>
+          </span>
+        }
+      >
+        <OwnerPicker
+          {...picker().params}
+          focusRef={({ trigger }) => {
+            if (openOnLoad) {
+              openOnLoad = false;
+              trigger.click();
+            }
+          }}
+        />
       </SidebarViewBoundary>
     </Show>
   );

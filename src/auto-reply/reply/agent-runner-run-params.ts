@@ -167,6 +167,7 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
     preparedTtsPreferences: turn.opts?.preparedTtsPreferences,
     awaitSessionDiffBaseline: turn.opts?.awaitSessionDiffBaseline,
     preparedRunAdmission: params.preparedRunAdmission,
+    preparedModelProfile: params.preparedModelProfile,
     messageActionTurnCapability: params.messageActionTurnCapability,
     trigger: resolveReplyRunTrigger(turn),
     lane: params.runLane,

@@ -685,7 +685,12 @@ export async function readScheduledTaskRuntime(
   const probe = probeScheduledTaskState(resolveTaskName(env), opts?.timeoutMs);
   if (probe.status === "missing") {
     return (await isStartupEntryInstalled(env, deadlineMs, opts?.requireEffective))
-      ? resolveFallbackRuntime(env, undefined, "observe", deadlineMs)
+      ? resolveFallbackRuntime(
+          env,
+          opts?.commandInspection?.kind === "present" ? opts.commandInspection.command : undefined,
+          opts?.requireEffective ? "control" : "observe",
+          deadlineMs,
+        )
       : { status: "stopped", missingUnit: true };
   }
   if (probe.status === "unknown") {

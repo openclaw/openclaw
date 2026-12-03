@@ -75,6 +75,25 @@ export function classifyBetaPromotionComparison(
   if (rootManifest.validationInputs?.targetVersion !== sourceVersion) {
     throw new Error("beta-to-final evidence versions differ from their source packages");
   }
+  assertReleaseVersionStamps(files, {
+    baseSha,
+    headSha,
+    version,
+    sourceVersion,
+    sourcePackage,
+    readSourceFile,
+    readSourceFiles,
+  });
+  return {
+    changedPaths: files.map((file) => file.filename),
+    policy: BETA_FINAL_EVIDENCE_REUSE_POLICY,
+  };
+}
+
+export function assertReleaseVersionStamps(
+  files,
+  { baseSha, headSha, version, sourceVersion, sourcePackage, readSourceFile, readSourceFiles },
+) {
   for (const file of files) {
     const path = file.filename;
     const notes = isReleaseChangelogPath(path, { version });
@@ -142,10 +161,6 @@ export function classifyBetaPromotionComparison(
       throw new Error("beta-to-final generated metadata contains non-version changes: " + path);
     }
   }
-  return {
-    changedPaths: files.map((file) => file.filename),
-    policy: BETA_FINAL_EVIDENCE_REUSE_POLICY,
-  };
 }
 
 // Called only for this policy after authenticating each original admission.

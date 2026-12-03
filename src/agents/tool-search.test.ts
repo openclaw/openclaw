@@ -1425,7 +1425,6 @@ describe("Tool Search", () => {
     expect(second.catalogReused).toBe(false);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 function createCatalog(count: number) {
   const config = { tools: { toolSearch: { enabled: true, mode: "tools" as const } } };

@@ -254,8 +254,19 @@ export async function readKnownNodeCatalog(
         sessionHost: live
           ? runtime.sessionHostNodeIds.has(nodeId)
           : nodePairing?.sessionHost === true,
-        ...(live && runtime.deviceFolderNodeIds.has(nodeId)
-          ? { workerHost: { deviceFolders: true } }
+        ...(live &&
+        (runtime.deviceFolderNodeIds.has(nodeId) ||
+          runtime.requesterProcessStopByNodeId.has(nodeId))
+          ? {
+              workerHost: {
+                ...(runtime.deviceFolderNodeIds.has(nodeId)
+                  ? { deviceFolders: true as const }
+                  : {}),
+                ...(runtime.requesterProcessStopByNodeId.has(nodeId)
+                  ? { requesterProcessStop: runtime.requesterProcessStopByNodeId.get(nodeId) }
+                  : {}),
+              },
+            }
           : {}),
         ...(hostStats ? { hostStats } : {}),
         ...(live && workerSlots ? { workerSlots } : {}),

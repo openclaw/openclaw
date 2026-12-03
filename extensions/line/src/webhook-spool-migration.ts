@@ -12,7 +12,7 @@ import {
   type LineWebhookSpoolPayload,
 } from "./webhook-spool-contract.js";
 
-/** Pre-drain (#109655) rows stored the event object under `event` instead of the
+/** Pre-drain rows stored the event object under `event` instead of the
  *  canonical serialized `rawEvent`; anything else is not a migratable row. */
 function parseLegacySpoolPayload(payload: unknown): { destination: string; event: unknown } | null {
   if (!isRecord(payload) || "rawEvent" in payload) {
@@ -72,7 +72,7 @@ export async function countLegacySpoolRows(queue: LineSpoolInspectionQueue): Pro
   );
 }
 
-/** One-time upgrade migration: rewrite pre-drain (#109655) rows into the canonical
+/** One-time upgrade migration: rewrite pre-drain rows into the canonical
  *  payload and message:/event: keyspace before the spool drains, so the runtime
  *  reader keeps a single row contract. Idempotent — enqueue deduplicates by id, so
  *  a rerun after a crash only re-completes the leftover legacy rows. */

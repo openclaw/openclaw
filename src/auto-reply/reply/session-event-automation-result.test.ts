@@ -187,6 +187,7 @@ it.for(["resume", "cancel", "membership removal"] as const)(
           await replaceSessionEntry(scope, {
             sessionId: "provider-wait",
             lifecycleRevision: "original",
+            ...(member ? { sandbox: "required" as const } : {}),
             permissionMode: "full",
             updatedAt: Date.now(),
           });
