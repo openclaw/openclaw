@@ -254,6 +254,8 @@ For a shared server that requires your own OAuth app, set `auth: "oauth"` and ad
 
 Register the exact callback URL for each sign-in method you use. Gateway links use `/oauth/mcp/callback`, Settings uses `/oauth/provider/callback`, and the standalone CLI uses `oauth.redirectUrl` (default `http://127.0.0.1:8989/oauth/callback`). If you set `oauth.redirectUrl`, it must match the callback used for sign-in. Changing the client or issuer requires a new sign-in. The client secret stays out of the stored sign-in record.
 
+For a pre-registered Google client, OpenClaw adds `access_type=offline` at sign-in so Google can issue a refresh token. [Google's offline access documentation](https://developers.google.com/identity/protocols/oauth2/web-server#offline) (checked December 3, 2026).
+
 ## Streamable HTTP transport
 
 `streamable-http` is an additional transport option alongside `sse` and `stdio`. It uses HTTP streaming for bidirectional communication with remote MCP servers.

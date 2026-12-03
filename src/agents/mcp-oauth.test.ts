@@ -666,6 +666,18 @@ describe("MCP OAuth provider", () => {
     },
   );
 
+  itWithHome("requests offline access in the Google sign-in URL", async () => {
+    const issuer = "https://accounts.google.com";
+    const config = registeredClient("app", issuer);
+    await withMcpOAuthProviderForTest(
+      { identity: REMOTE_IDENTITY, config, allowAuthorizationRedirect: true },
+      async (provider) => provider.redirectToAuthorization(new URL("/o/oauth2/v2/auth", issuer)),
+    );
+    const url = (await readStore()).lastAuthorizationUrl;
+    assert(url);
+    expect(new URL(url).searchParams.get("access_type")).toBe("offline");
+  });
+
   itWithHome("does not retry a pre-registered client on another loopback host", async () => {
     authMock.mockRejectedValueOnce(new Error("invalid_client_metadata: redirect_uri rejected"));
     await expect(

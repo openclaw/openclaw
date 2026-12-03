@@ -360,6 +360,9 @@ export async function createMcpOAuthClientProvider(params: {
     },
     async redirectToAuthorization(authorizationUrl) {
       assertAuthorizationRedirectAllowed();
+      if (configuredClient?.issuer === "https://accounts.google.com") {
+        authorizationUrl.searchParams.set("access_type", "offline");
+      }
       // The address becomes the user's sign-in button. The MCP SDK already limits its
       // scheme (no javascript:, data: or vbscript:; https token endpoints off loopback).
       if (
