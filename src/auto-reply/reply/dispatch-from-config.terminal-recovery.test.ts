@@ -281,6 +281,18 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     expect(dispatchParams.dispatcher.sendFinalReply).not.toHaveBeenCalled();
   });
 
+  it("records a stopped run as aborted, not completed", async () => {
+    const replyResolver: ReplyResolver = async (_ctx, options) => {
+      options?.onAgentRunStart?.("stopped-run");
+      options?.onAgentRunTerminalOutcome?.("aborted");
+      return undefined;
+    };
+
+    const result = await dispatchReplyFromConfig(createVisibleDispatchParams(replyResolver));
+
+    expect(readAgentRunTerminalOutcome(result)).toBe("aborted");
+  });
+
   it.each([
     ["group", true, true, "slack", true],
     ["group", false, false, "slack", false],
