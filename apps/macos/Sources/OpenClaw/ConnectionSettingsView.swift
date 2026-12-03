@@ -197,8 +197,7 @@ struct ConnectionSettingsView: View {
     }
 
     private var healthShowsTokenHelp: Bool {
-        guard let failure = self.protectedTokenFailure else { return false }
-        return self.healthStore.degradedSummary == failure
+        self.healthStore.degradedSummary == ControlChannel.storedGatewayTokenMessage
     }
 
     private var tokenHelpLink: some View {
@@ -472,7 +471,9 @@ extension ConnectionSettingsView {
                 Circle()
                     .fill(self.healthStore.state.tint)
                     .frame(width: 8, height: 8)
-                if showsHelp, !self.healthStore.isRefreshing {
+                if showsHelp, !self.healthStore.isRefreshing,
+                   self.protectedTokenFailure != nil || self.healthStore.detailLine == ControlChannel.storedGatewayTokenMessage
+                {
                     Text("Gateway connection failed.")
                 } else {
                     Text(self.healthStore.summaryLine)

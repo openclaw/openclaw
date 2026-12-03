@@ -225,14 +225,14 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             case .connected: .connected
             case .connecting: .connecting
             case .disconnected: .disconnected
-            case .degraded:
-                ControlChannel.protectedTokenFailure(self.controlChannel.state, in: self.state.connectionMode) == nil
-                    ? .degraded : .protectedToken
+            case .degraded: .degraded
             }
         }
         let snapshot = StatusMenuDescriptor.Snapshot(
             isPaused: self.state.isPaused,
             connection: connection,
+            showsTokenHelp: ControlChannel.protectedTokenFailure(
+                self.controlChannel.state, in: self.state.connectionMode, healthSummary: HealthStore.shared.degradedSummary) != nil,
             quickChatEnabled: self.state.quickChatEnabled,
             debugEnabled: self.state.debugPaneEnabled,
             updateReady: self.updater.isAvailable && self.updater.updateStatus.isUpdateReady,

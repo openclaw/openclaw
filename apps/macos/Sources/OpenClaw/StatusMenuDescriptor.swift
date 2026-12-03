@@ -5,6 +5,7 @@ struct StatusMenuDescriptor {
     struct Snapshot {
         var isPaused = false
         var connection: Connection = .connected
+        var showsTokenHelp = false
         var quickChatEnabled = false
         var debugEnabled = false
         var updateReady = false
@@ -26,7 +27,6 @@ struct StatusMenuDescriptor {
         case connecting
         case connected
         case degraded
-        case protectedToken
     }
 
     struct Section {
@@ -104,7 +104,7 @@ struct StatusMenuDescriptor {
 
     static func build(from snapshot: Snapshot) -> StatusMenuDescriptor {
         var header = [Entry(.header)]
-        if snapshot.connection == .protectedToken {
+        if snapshot.showsTokenHelp {
             header.append(Entry(.action(.localGatewayCredentialHelp)))
         }
         var sections = [Section(id: "header", entries: header)]
@@ -229,7 +229,7 @@ struct StatusMenuDescriptor {
             String(localized: "Connecting…")
         case .connected:
             String(localized: "No recent sessions")
-        case .degraded, .protectedToken:
+        case .degraded:
             String(localized: "Gateway needs attention")
         }
     }

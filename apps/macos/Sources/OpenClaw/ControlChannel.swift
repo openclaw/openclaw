@@ -443,8 +443,12 @@ final class ControlChannel {
         URL(string: "https://docs.openclaw.ai/platforms/mac/bundled-gateway#local-authentication")!
     static let tokenHelpTitle = String(localized: "Learn more")
 
-    static func protectedTokenFailure(_ state: ConnectionState, in mode: AppState.ConnectionMode) -> String? {
-        mode == .local && state == .degraded(self.storedGatewayTokenMessage) ? self.storedGatewayTokenMessage : nil
+    static func protectedTokenFailure(
+        _ state: ConnectionState, in mode: AppState.ConnectionMode, healthSummary: String? = nil) -> String?
+    {
+        guard mode == .local else { return nil }
+        let message = self.storedGatewayTokenMessage
+        return state == .degraded(message) || healthSummary == message ? message : nil
     }
 
     static func friendlyGatewayMessage(
