@@ -115,6 +115,8 @@ export async function prepareEmbeddedCompactionSession(
   const settings = settingsManager.getCompactionSettings();
   // Preparation reads the whole active window in one worker task; it gets the compaction budget.
   const readTimeoutMs = resolveCompactionTimeoutMs(params.config);
+  // Rejected-history recovery reuses the manual `/compact` preparation (minimum-tail fallback).
+  const manualPreparation = runtime.trigger === "manual" || accounting?.manualPreparation === true;
   const work = {
     itemId: runtime.diagId,
     settings,
@@ -123,11 +125,11 @@ export async function prepareEmbeddedCompactionSession(
     requestState:
       accounting?.pendingRequestState ??
       (runtime.trigger === "overflow" ? ("unresolved" as const) : undefined),
-    requestBudget: runtime.trigger === "manual" ? undefined : accounting?.requestBudget,
+    requestBudget: manualPreparation ? undefined : accounting?.requestBudget,
     requestFromEntryId: accounting?.requestFromEntryId,
     pendingUserEntryId: accounting?.pendingUserEntryId,
     requestRequiresCompaction: accounting?.requestRequiresCompaction,
-    contextWindow: runtime.trigger === "manual" ? runtime.contextTokenBudget : model.contextWindow,
+    contextWindow: manualPreparation ? runtime.contextTokenBudget : model.contextWindow,
     systemPrompt: systemPromptText.trim(),
     tools: runtime.effectiveTools.map(projectAgentToolDefinition),
   };
