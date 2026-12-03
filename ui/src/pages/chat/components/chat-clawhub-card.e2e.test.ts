@@ -227,13 +227,18 @@ describeControlUiE2e("Chat plugin installation status", () => {
 
       // Return to the same URL on a new connection. The preview from the old hello must be gone.
       await gateway.setOperatorScopes(["operator.read"]);
-      const after = await gateway.deferNext(method, travelRead.match, travelRead);
+      // Parked chat cards can reread on reconnect too. Keep both their requests and
+      // the destination request pending so the visible overview can't settle early.
+      await gateway.setMethodDelay(method, "forever");
+      const connects = (await gateway.getRequests("connect")).length;
+      const after = (await gateway.getRequests(method, travelRead.match, travelRead)).length;
       await gateway.closeLatest(1012, "Synthetic reconnect");
+      await gateway.waitForRequest("connect", { after: connects });
       await gateway.waitForRequest(method, { ...travelRead, after });
       await surface.locator(".plugin-catalog-detail__loading-title").waitFor();
       expect(await travelHeading.count()).toBe(0);
       expect(await install.count()).toBe(0);
-      await gateway.resolveDeferred(method, travel, travelRead);
+      await gateway.setMethodDelay(method, null);
       await travelHeading.waitFor();
       await install.waitFor();
       expect(await install.isDisabled()).toBe(true);
