@@ -371,15 +371,10 @@ suite.define(() => {
           ok: stoppedChild.response.ok,
         };
         await saveProof();
-        // The subagent panel stops its child session on the session-owned route.
-        expect(stoppedChild.request.method).toBe("sessions.abort");
-        expect(paramsOf(stoppedChild)).toMatchObject({ key: childKey, runId: run.runId });
+        // The child's own pane Stops the exact run it shows; the reply names only that run.
+        expect(paramsOf(stoppedChild)).toMatchObject({ sessionKey: childKey, runId: run.runId });
         expect(paramsOf(stoppedChild).clearQueued).toBeUndefined();
-        expect(payloadOf(stoppedChild)).toMatchObject({
-          ok: true,
-          status: "aborted",
-          abortedRunId: run.runId,
-        });
+        expect(payloadOf(stoppedChild)).toEqual({ ok: true, aborted: true, runIds: [run.runId] });
         proof.stage = "settle child provider cancellation";
         await provider.wait(provider.childClosed, signal);
         await mobileChildStop.waitFor({ state: "hidden" });
