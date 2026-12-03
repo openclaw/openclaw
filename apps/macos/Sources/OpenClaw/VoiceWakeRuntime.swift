@@ -13,32 +13,19 @@ actor VoiceWakeRuntime {
     private let permissions: VoicePermissions
     private let prepareForward: AppVoiceRuntime.PrepareForward
     private let forward: AppVoiceRuntime.Forward
-    private let startCapture: CaptureStart?
-    private let waitForInput: @Sendable () async -> Void
-
-    typealias CaptureStart = @Sendable (
-        String,
-        (@Sendable (Double) -> Void)?,
-        @escaping @Sendable (SpeechCaptureResources.Update) -> Void) throws -> Void
 
     init(
         state: @escaping AppVoiceRuntime.State,
         sessions: VoiceSessionCoordinator,
         permissions: VoicePermissions,
         prepareForward: @escaping AppVoiceRuntime.PrepareForward,
-        forward: @escaping AppVoiceRuntime.Forward,
-        startCapture: CaptureStart? = nil,
-        waitForInput: @escaping @Sendable () async -> Void = {
-            await AudioInputDeviceObserver.waitForUsableDefaultInputDevice()
-        })
+        forward: @escaping AppVoiceRuntime.Forward)
     {
         self.state = state
         self.sessions = sessions
         self.permissions = permissions
         self.prepareForward = prepareForward
         self.forward = forward
-        self.startCapture = startCapture
-        self.waitForInput = waitForInput
     }
 
     deinit {
@@ -67,7 +54,7 @@ actor VoiceWakeRuntime {
     private var activeTriggerEndTime: TimeInterval?
     private var activeTriggerWord: String?
     private var scheduledRestartTask: Task<Void, Never>?
-    private(set) var inputRecoveryTask: Task<Void, Never>?
+    private var inputRecoveryTask: Task<Void, Never>?
     private var lastTranscript: String?
     private var lastTranscriptAt: Date?
     private var pauseCheckTask: Task<Void, Never>?
@@ -159,21 +146,17 @@ actor VoiceWakeRuntime {
             self.recognitionGeneration &+= 1
             let generation = self.recognitionGeneration
 
-            let locale = config.localeID ?? Locale.current.identifier
-            let onAudioLevel: @Sendable (Double) -> Void = { [weak self] rms in
-                Task.detached { [weak self] in
-                    await self?.noteAudioLevel(rms: rms)
-                }
-            }
-            let onUpdate: @Sendable (SpeechCaptureResources.Update) -> Void = { [weak self, generation] update in
-                guard let self else { return }
-                Task { await self.handleRecognition(update, generation: generation, config: config) }
-            }
-            if let startCapture {
-                try startCapture(locale, onAudioLevel, onUpdate)
-            } else {
-                try self.capture.start(localeID: locale, onAudioLevel: onAudioLevel, onUpdate: onUpdate)
-            }
+            try self.capture.start(
+                localeID: config.localeID ?? Locale.current.identifier,
+                onAudioLevel: { [weak self] rms in
+                    Task.detached { [weak self] in
+                        await self?.noteAudioLevel(rms: rms)
+                    }
+                },
+                onUpdate: { [weak self, generation] update in
+                    guard let self else { return }
+                    Task { await self.handleRecognition(update, generation: generation, config: config) }
+                })
 
             self.currentConfig = config
             self.lastHeard = Date()
@@ -196,8 +179,8 @@ actor VoiceWakeRuntime {
             } else {
                 self.stop()
                 if error is SpeechCaptureResources.InputUnavailable {
-                    self.inputRecoveryTask = Task { [weak self, waitForInput] in
-                        await waitForInput()
+                    self.inputRecoveryTask = Task { [weak self] in
+                        await AudioInputDeviceObserver.waitForUsableDefaultInputDevice()
                         await self?.resumeWhenInputReturns()
                     }
                 }
