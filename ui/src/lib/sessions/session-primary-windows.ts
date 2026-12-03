@@ -128,11 +128,16 @@ export function createSessionPrimaryWindows(
         throw error;
       }
       return {
-        async refresh() {
+        async refresh(options?: { minimumRows: number }) {
           check();
           const connection = connectionOwner.capture();
           if (!connection) {
             throw new Error("The session query is unavailable while disconnected. Try again.");
+          }
+          if (options) {
+            // A caller can verify or restore a prefix it explicitly paged without
+            // changing this observation's identity or its incremental page size.
+            entry.retainedLimit = Math.max(entry.retainedLimit, options.minimumRows);
           }
           await refresh();
           check();

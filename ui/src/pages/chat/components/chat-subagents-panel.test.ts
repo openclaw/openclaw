@@ -3,6 +3,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { createComponent } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.ts";
+import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../../api/types.ts";
 import { childSessionListQuery } from "../../../lib/sessions/child-session-data.ts";
 import {
@@ -19,6 +20,7 @@ import {
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { isUnfinishedSubagent } from "../chat-spawned-subagent.ts";
 import { ChatSubagentsPanel } from "./chat-subagents-panel.tsx";
 
 const history = (sessionId: GatewaySessionRow["sessionId"]) => ({
@@ -155,7 +157,7 @@ function mountRows(
   rows: (params?: Record<string, unknown>) => GatewaySessionRow[],
   mobile?: boolean,
   handlers: {
-    list?: () => unknown;
+    list?: (params: Record<string, unknown>) => unknown;
     abort?: () => unknown;
     history?: () => unknown;
   } = {},
@@ -163,7 +165,21 @@ function mountRows(
   return mountPanel((method, params) => {
     const values = asOptionalRecord(params);
     if (method === "sessions.list") {
-      return values?.spawnedBy ? (handlers.list?.() ?? page(rows(values))) : page([]);
+      if (!values?.spawnedBy) {
+        return page([]);
+      }
+      return (
+        handlers.list?.(values) ??
+        page(
+          rows(values).filter((row) =>
+            values.subagentView === "working"
+              ? isUnfinishedSubagent(row) || row.status === "queued"
+              : values.subagentView === "finished"
+                ? !isUnfinishedSubagent(row) && row.status !== "queued"
+                : true,
+          ),
+        )
+      );
     }
     if (method === "chat.history") {
       if (handlers.history) {
@@ -177,6 +193,93 @@ function mountRows(
     return method === "sessions.abort" ? (handlers.abort?.() ?? {}) : {};
   }, mobile);
 }
+
+it("dismisses a confirmed deletion of the inspected incarnation while finished pages remain", async () => {
+  const selected = child("selected-detail");
+  const f = mountPanel((method, params) => {
+    const query = asOptionalRecord(params);
+    if (method === "sessions.list") {
+      return query?.subagentView === "finished"
+        ? page([], { hasMore: true, nextOffset: 10, totalCount: 40 })
+        : page(query?.spawnedBy ? [selected] : []);
+    }
+    return method === "chat.history" ? history(selected.sessionId) : {};
+  }, false);
+  const button = ".subagents-desktop__open";
+  await f.waitForCount(button, 1);
+  f.find(button)!.click();
+  const detail = () => f.panel.querySelector("openclaw-chat-pane");
+  await waitForSolid(() => expect(detail()?.onSessionDeleted).toBeTypeOf("function"));
+  const notify = detail()!.onSessionDeleted!;
+  let deletedId = "previous-incarnation";
+  const deletion = vi
+    .spyOn(f.sessions, "deletionState")
+    .mockImplementation((key, agent, id) =>
+      key === selected.key && agent === selected.agentId && (!id || id === deletedId)
+        ? "confirmed"
+        : undefined,
+    );
+  onTestFinished(() => deletion.mockRestore());
+  notify("single", selected.key, parentKey, false);
+  await f.panel.updateComplete;
+  expect(detail()).not.toBeNull();
+  deletedId = selected.sessionId!;
+  notify("single", selected.key, parentKey, true);
+  await f.panel.updateComplete;
+  expect(detail()).not.toBeNull();
+  notify("single", selected.key, parentKey, false);
+  await waitForSolid(() => expect(detail()).toBeNull());
+});
+
+it("holds an off-page successor detail until its own generation is known", async () => {
+  const successor = child("successor");
+  const other = {
+    ...child("other"),
+    status: "done" as const,
+    hasActiveRun: false,
+    activeRunIds: [],
+  };
+  const wait = createDeferred<{ session: GatewaySessionRow }>();
+  const started = createDeferred();
+  const f = mountPanel((method, params) => {
+    const q = asOptionalRecord(params);
+    if (method === "sessions.list") {
+      return q?.subagentView === "finished"
+        ? page([other], { hasMore: true, nextOffset: 1, totalCount: 20 })
+        : page([]);
+    }
+    if (method === "sessions.describe" && q?.key === successor.key) {
+      started.resolve();
+      return wait.promise;
+    }
+    return method === "chat.history" ? history(successor.sessionId) : {};
+  }, false);
+  onTestFinished(() => wait.resolve({ session: successor }));
+  await f.waitForCount(".subagents-desktop__open", 1);
+  f.panel.showRequest = () => successor.key;
+  await started.promise;
+  const detail = () => f.panel.querySelector("openclaw-chat-pane");
+  await waitForSolid(() => expect(detail()?.sessionKey).toBe(successor.key));
+  const deletion = vi
+    .spyOn(f.sessions, "deletionState")
+    .mockImplementation((key, agent, id) =>
+      key === successor.key && agent === successor.agentId && (!id || id === "old")
+        ? "confirmed"
+        : undefined,
+    );
+  onTestFinished(() => deletion.mockRestore());
+  detail()!.onSessionDeleted?.("single", successor.key, parentKey, false);
+  await f.sessions.refreshList({
+    ...childSessionListQuery(parentKey, 10),
+    subagentView: "finished",
+    force: true,
+  });
+  await f.panel.updateComplete;
+  expect(detail()?.sessionKey).toBe(successor.key);
+  wait.resolve({ session: successor });
+  await f.panel.updateComplete;
+  expect(detail()?.sessionKey).toBe(successor.key);
+});
 
 it.each([false, true])(
   "files a child paused on sessions_yield as waiting on what it waits for (mobile=%s)",
@@ -309,6 +412,204 @@ it.each([false, true])(
   },
 );
 
+function rosterPage(rows: GatewaySessionRow[], offset: number, limit: number) {
+  const window = rows.slice(offset, offset + limit);
+  const next = offset + window.length;
+  return page(window, {
+    offset,
+    totalCount: rows.length,
+    hasMore: next < rows.length,
+    nextOffset: next < rows.length ? next : null,
+  });
+}
+
+it.each([undefined, false, true])(
+  "shows working agents before finished history and pages the %s list on demand",
+  async (mobile) => {
+    const working = child("working");
+    const finished = Array.from({ length: 21 }, (_, index): GatewaySessionRow => ({
+      ...child(`finished-${index}`),
+      // The continuation stays reachable even before the desktop Done group exists.
+      status: index < 10 ? "failed" : "done",
+      hasActiveRun: false,
+      activeRunIds: [],
+    }));
+    const preview = createDeferred();
+    const secondPage = createDeferred();
+    const pages: Array<{ offset: number; limit: number }> = [];
+    const f = mountPanel((method, params) => {
+      const values = asOptionalRecord(params);
+      if (method === "sessions.list" && values?.spawnedBy === parentKey) {
+        if (values.subagentView === "working") {
+          return page([working]);
+        }
+        const offset = Number(values.offset ?? 0);
+        const limit = Number(values.limit);
+        pages.push({ offset, limit });
+        const result = rosterPage(finished, offset, limit);
+        return offset === 0
+          ? preview.promise.then(() => result)
+          : offset === 10
+            ? secondPage.promise.then(() => result)
+            : result;
+      }
+      if (method === "chat.history") {
+        return history(String(values?.sessionKey));
+      }
+      return {};
+    }, mobile);
+    onTestFinished(() => {
+      preview.resolve();
+      secondPage.resolve();
+    });
+    const selector = openSelector(mobile);
+    const more = () => f.find(".chat-subagents__more, .subagents-desktop__more");
+
+    await f.waitForCount(selector, 1);
+    expect(
+      f.panel.querySelector(selector)?.closest<HTMLElement>("[data-session-key]")?.dataset
+        .sessionKey,
+    ).toBe(working.key);
+    preview.resolve();
+    await f.waitForCount(selector, 11);
+    expect(f.panel.textContent).toContain("10 loaded");
+    expect(more()?.textContent).toContain("Show more finished agents");
+    expect(pages).toEqual([{ offset: 0, limit: 10 }]);
+    expect(f.request.mock.calls.some(([method]) => method === "chat.history")).toBe(false);
+
+    const last = finished.at(-1)!;
+    f.panel.showRequest = () => last.key;
+    const detail = () => f.panel.querySelector("openclaw-chat-pane");
+    await waitForSolid(() => expect(detail()?.sessionKey).toBe(last.key));
+    detail()!.onBackToSubagents?.();
+    await waitForSolid(() => expect(detail()).toBeNull());
+
+    more()!.click();
+    await waitForSolid(() => expect(more()?.disabled).toBe(true));
+    expect(f.panel.querySelectorAll(selector)).toHaveLength(11);
+    secondPage.resolve();
+    await f.waitForCount(selector, 21);
+    expect(pages).toEqual([
+      { offset: 0, limit: 10 },
+      { offset: 10, limit: 10 },
+    ]);
+    more()!.click();
+    await f.waitForCount(selector, 22);
+    expect(f.panel.textContent).not.toContain(" loaded");
+    expect(pages).toEqual([
+      { offset: 0, limit: 10 },
+      { offset: 10, limit: 10 },
+      { offset: 0, limit: 30 },
+    ]);
+    expect(more()).toBeNull();
+    expect(
+      f.request.mock.calls.some(
+        ([method, params]) =>
+          method === "chat.history" && asOptionalRecord(params)?.sessionKey !== last.key,
+      ),
+    ).toBe(false);
+
+    f.find(selector)!.click();
+    await waitForSolid(() => expect(detail()?.sessionKey).toBe(working.key));
+    await waitForSolid(() =>
+      expect(
+        f.request.mock.calls.some(
+          ([method, params]) =>
+            method === "chat.history" && asOptionalRecord(params)?.sessionKey === working.key,
+        ),
+      ).toBe(true),
+    );
+  },
+);
+
+it("identifies a working continuation without assigning its remaining rows to Done", async () => {
+  const working = Array.from({ length: 101 }, (_, index) => child(`working-${index}`));
+  const pages: Array<{ offset: number; limit: number }> = [];
+  const failed = {
+    ...child("failed"),
+    status: "failed" as const,
+    activeRunIds: [],
+    hasActiveRun: false,
+  };
+  const f = mountRows(() => [], false, {
+    list: (params) => {
+      if (params.subagentView === "finished") {
+        return page([failed]);
+      }
+      const offset = Number(params.offset ?? 0);
+      const limit = Number(params.limit);
+      pages.push({ offset, limit });
+      return rosterPage(working, offset, limit);
+    },
+  });
+  await f.waitForCount(openSelector(false), 101);
+  expect(pages).toEqual([{ offset: 0, limit: 100 }]);
+  const more = f.find(".subagents-desktop__more")!;
+  expect(more.textContent).toBe("Show more working agents");
+  expect(
+    f.panel.querySelector('[aria-label="Active"] .subagents-desktop__count')?.textContent,
+  ).toBe("100 loaded");
+  expect(
+    f.panel.querySelector('[aria-label="Failed"] .subagents-desktop__count')?.textContent,
+  ).toBe("1 loaded");
+  more.click();
+  await f.waitForCount(openSelector(false), 102);
+  expect(pages).toEqual([
+    { offset: 0, limit: 100 },
+    { offset: 0, limit: 200 },
+  ]);
+  expect(
+    f.panel.querySelector('[aria-label="Active"] .subagents-desktop__count')?.textContent,
+  ).toBe("101");
+  expect(f.find(".subagents-desktop__more")).toBeNull();
+});
+
+it.each([undefined, false, true])(
+  "keeps the working row and Stop usable when a finished preview needs retry in the %s list",
+  async (mobile) => {
+    const working = child("active");
+    const done = {
+      ...child("done"),
+      status: "done" as const,
+      hasActiveRun: false,
+      activeRunIds: [],
+    };
+    let attempts = 0;
+    const f = mountRows(() => [], mobile, {
+      list: (params) => {
+        if (params.subagentView === "working") {
+          return page([working]);
+        }
+        if (++attempts === 1) {
+          throw new GatewayRequestError({
+            code: "UNAVAILABLE",
+            message: "Finished preview unavailable",
+            retryable: true,
+          });
+        }
+        return page([done]);
+      },
+    });
+    const selector = openSelector(mobile);
+    const notice = () => f.panel.querySelector('[role="alert"]');
+    await waitForSolid(() =>
+      expect(notice()?.textContent).toContain("Finished preview unavailable"),
+    );
+    const retained = f.find(selector);
+    expect(retained).not.toBeNull();
+    const stop = f.find(
+      ".subagents-desktop__stop, .chat-subagents-mobile__stop, .chat-subagents__stop",
+    );
+    expect(stop?.disabled).toBe(false);
+    expect(f.panel.textContent).toContain("1 loaded");
+    notice()!.querySelector<HTMLButtonElement>("button")!.click();
+    await f.waitForCount(selector, 2);
+    expect(attempts).toBe(2);
+    expect(f.find(selector)).toBe(retained);
+    expect(notice()).toBeNull();
+  },
+);
+
 it.each([undefined, false, true])(
   "retains the %s list through an observed refresh and recovers a failed read",
   async (mobile) => {
@@ -321,7 +622,7 @@ it.each([undefined, false, true])(
     const f = mountPanel((method, params) => {
       const values = asOptionalRecord(params);
       if (method === "sessions.list") {
-        if (!values?.spawnedBy) {
+        if (!values?.spawnedBy || values.subagentView === "finished") {
           return page([]);
         }
         if (phase === "refresh") {
@@ -349,7 +650,11 @@ it.each([undefined, false, true])(
     const retained = f.find(openSelector(mobile))!;
     retained.focus();
     phase = "refresh";
-    const refresh = f.sessions.refreshList({ ...childSessionListQuery(parentKey), force: true });
+    const refresh = f.sessions.refreshList({
+      ...childSessionListQuery(parentKey),
+      subagentView: "working",
+      force: true,
+    });
     await waitForSolid(() => expect(f.panel.querySelector('[aria-busy="true"]')).not.toBeNull());
     expect(f.panel.querySelector(openSelector(mobile))).toBe(retained);
     expect(document.activeElement).toBe(retained);
@@ -379,8 +684,16 @@ it.each([undefined, false, true])(
     const replacement = createDeferred<SessionsListResult>();
     let reads = 0;
     const f = mountRows(() => [], mobile, {
-      list: () =>
-        ++reads === 1 ? initial.promise : reads === 2 ? refreshed.promise : replacement.promise,
+      list: (params) => {
+        if (params.subagentView === "finished") {
+          return page([]);
+        }
+        return ++reads === 1
+          ? initial.promise
+          : reads === 2
+            ? refreshed.promise
+            : replacement.promise;
+      },
     });
     onTestFinished(() => {
       initial.resolve(page([]));
@@ -504,7 +817,11 @@ it("does not redirect a mobile confirmation to a replacement run", async () => {
   const confirm = () => document.querySelector<HTMLButtonElement>("openclaw-modal-actions .danger");
   await waitForSolid(() => expect(confirm()).not.toBeNull());
   row = { ...row, activeRunIds: ["replacement-run"], updatedAt: 2 };
-  await f.sessions.refreshList({ ...childSessionListQuery(parentKey), force: true });
+  await f.sessions.refreshList({
+    ...childSessionListQuery(parentKey),
+    subagentView: "working",
+    force: true,
+  });
   await f.waitForCount(".chat-subagents-mobile__stop", 1);
   confirm()!.click();
   await waitForSolid(() => expect(confirm()).toBeNull());

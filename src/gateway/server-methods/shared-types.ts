@@ -790,6 +790,7 @@ export type VisibleActiveSessionRunSelection = Omit<SessionRuntimeScope, "storeP
   defaultAgentId?: string;
 };
 
-export type VisibleActiveSessionRunProjector = (
-  params: Omit<VisibleActiveSessionRunSelection, "physicalPaths">,
-) => VisibleActiveSessionRunState;
+export type VisibleActiveSessionRunProjector = {
+  (params: Omit<VisibleActiveSessionRunSelection, "physicalPaths">): VisibleActiveSessionRunState;
+  candidateSessionIdsOrKeys?: () => ReadonlySet<string>;
+};

@@ -15,15 +15,22 @@ import { childSessionListQuery } from "../../lib/sessions/child-session-data.ts"
 import type { SessionCapability, SessionMessageSubscription } from "../../lib/sessions/index.ts";
 import {
   areUiSessionKeysEquivalent,
+  isSubagentSessionKey,
   normalizeAgentId,
+  parseAgentSessionKey,
   resolveUiConversationIdentity,
   resolveUiSessionRowAgentId,
 } from "../../lib/sessions/session-key.ts";
-import { parseSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
+import {
+  parseSessionChangedEvent,
+  sessionChangedSnapshots,
+} from "../../lib/sessions/session-row-reconcile.ts";
+import type { SessionConnectionScope } from "../../lib/sessions/session-types.ts";
 import { requestChatAbort } from "./chat-abort-request.ts";
 import { requestSharedHistory } from "./chat-history-request.ts";
 import { historySessionId, isHistoryCursor } from "./chat-history-snapshot.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
+import { isSubagentsPanelSession } from "./chat-spawned-subagent.ts";
 import { selectActivityHeadline } from "./components/chat-activity-headline-selection.ts";
 import {
   readSubagentActivitySnapshot,
@@ -34,6 +41,7 @@ import {
 import {
   SubagentsPanelChildren,
   type SubagentsPanelChildrenSnapshot,
+  type SubagentsPanelDepths,
 } from "./subagents-panel-children.ts";
 import { buildToolStreamIdentity, toolStreamIdentityRunId } from "./tool-stream-identity.ts";
 
@@ -59,6 +67,13 @@ export type SubagentsPanelInput = {
   agentId: string;
   presented: boolean;
   includeDescendants?: boolean;
+};
+
+type DetailConfirmation = {
+  settled: boolean;
+  invalidated?: boolean;
+  requestedCover?: boolean;
+  session?: GatewaySessionRow | null;
 };
 
 type Metrics = SubagentActivitySnapshot & {
@@ -97,11 +112,27 @@ export class SubagentsPanelData {
     return this.lifetime.promise;
   }
   hasResult = false;
+  nextPageView: SubagentsPanelChildrenSnapshot["nextPageView"];
+  get hasMore(): boolean {
+    return this.nextPageView !== undefined;
+  }
+  pageError: string | null = null;
+  private rosterComplete = false;
+  get hasCompleteRoster(): boolean {
+    const check = this.missingInspection;
+    return (
+      this.rosterComplete &&
+      (!check ||
+        (check.settled && check.session !== undefined && !this.reachableParent(check.session)))
+    );
+  }
+  loadingMore = false;
 
   private input: SubagentsPanelInput | null = null;
   private scope: ReturnType<SessionCapability["captureConnectionScope"]> = null;
   private children: SubagentsPanelChildren | null = null;
-  private readonly depths = new Map<string, number>();
+  private hiddenPages?: { scope: SessionConnectionScope; depths: SubagentsPanelDepths };
+  private readonly placements = new Map<string, SubagentsPanelChildrenSnapshot["rows"][number]>();
   private generation = 0;
   private nativeRead: Promise<void> | null = null;
   private nativeRefreshTimer: ReturnType<typeof setTimeout> | undefined;
@@ -109,6 +140,9 @@ export class SubagentsPanelData {
   private sessions: GatewaySessionRow[] = [];
   private metrics = new Map<string, Metrics>();
   private inspectedKey: string | null = null;
+  private inspectedAgentId?: string;
+  private inspectedRow?: SubagentsPanelChildrenSnapshot["rows"][number];
+  private missingInspection?: DetailConfirmation;
   private metricsRead?: { metrics: Metrics; controller: AbortController };
   private stopping = new Set<string>();
   private readonly messageSubscriptions = new Map<string, Set<SessionMessageSubscription>>();
@@ -198,7 +232,7 @@ export class SubagentsPanelData {
     const visible = this.input?.presented && this.visibilityDocument?.visibilityState !== "hidden";
     const scope = visible ? this.context.sessions.captureConnectionScope() : null;
     if (!scope || !this.input?.sessionKey) {
-      this.retire();
+      this.retire(!visible);
       this.publish();
       return;
     }
@@ -213,7 +247,13 @@ export class SubagentsPanelData {
     this.loading = true;
     this.failure = null;
     this.syncReadCompletion();
+    const saved = this.hiddenPages;
+    this.hiddenPages = undefined;
     this.children = new SubagentsPanelChildren(this.context.sessions, {
+      revealedDepths:
+        saved && this.context.sessions.isConnectionScopeCurrent(saved.scope)
+          ? saved.depths
+          : undefined,
       query: this.childQuery(this.input),
       includeDescendants: this.input.includeDescendants === true,
       isCurrent: () => this.current(generation),
@@ -241,10 +281,21 @@ export class SubagentsPanelData {
     };
   }
 
+  async retryPage(): Promise<void> {
+    await this.children?.retryPage();
+  }
+
+  async loadMore(): Promise<void> {
+    await this.children?.loadMore();
+  }
+
   async refresh(): Promise<void> {
     const generation = this.generation;
     if (!this.current(generation)) {
       return;
+    }
+    if (this.missingInspection?.settled) {
+      this.missingInspection = undefined;
     }
     const inspected = this.inspectedKey === null ? undefined : this.metrics.get(this.inspectedKey);
     if (inspected?.history === "failed") {
@@ -253,6 +304,9 @@ export class SubagentsPanelData {
     }
     this.failure = null;
     await Promise.all([this.children?.refresh() ?? Promise.resolve(), this.readNative()]);
+    if (this.current(generation)) {
+      this.checkInspectedMembership();
+    }
   }
 
   private readNative(): Promise<void> {
@@ -307,12 +361,17 @@ export class SubagentsPanelData {
     this.loading = snapshot.loading;
     this.failure = snapshot.error ? { kind: "read", message: snapshot.error } : null;
     this.hasResult = snapshot.hasResult;
+    this.nextPageView = snapshot.nextPageView;
+    this.pageError = snapshot.pageError;
+    this.rosterComplete = snapshot.hasCompleteRoster;
+    this.loadingMore = snapshot.loadingMore;
     this.syncReadCompletion();
     const sampledAt = Date.now();
     const previous = new Map(this.sessions.map((row) => [row.key, row]));
-    this.depths.clear();
-    this.sessions = snapshot.rows.map(({ session: row, depth }) => {
-      this.depths.set(row.key, depth);
+    this.placements.clear();
+    this.sessions = snapshot.rows.map((placement) => {
+      const row = placement.session;
+      this.placements.set(row.key, placement);
       const held = previous.get(row.key);
       previous.delete(row.key);
       const sameRun = held && runIdentity(held) === runIdentity(row);
@@ -329,6 +388,7 @@ export class SubagentsPanelData {
     for (const removedKey of previous.keys()) {
       this.metrics.delete(removedKey);
     }
+    this.checkInspectedMembership();
     this.syncNarration();
     this.publish();
     this.readMetrics();
@@ -351,12 +411,144 @@ export class SubagentsPanelData {
     });
   }
 
-  inspect(key: string | null): void {
-    if (this.inspectedKey !== key) {
-      this.inspectedKey = key;
+  inspect(sessionKey: string | null, agentId?: string): void {
+    const agent = sessionKey
+      ? normalizeAgentId(
+          agentId ?? parseAgentSessionKey(sessionKey)?.agentId ?? this.input?.agentId ?? "main",
+        )
+      : undefined;
+    if (this.inspectedKey !== sessionKey || this.inspectedAgentId !== agent) {
+      this.inspectedKey = sessionKey;
+      this.inspectedAgentId = agent;
+      this.inspectedRow = undefined;
+      this.missingInspection = undefined;
+      this.checkInspectedMembership();
       this.syncNarration();
       this.readMetrics();
     }
+  }
+
+  confirmedDetailDeletion(key: string, agentId?: string): boolean {
+    if (key !== this.inspectedKey || !this.current(this.generation)) {
+      return false;
+    }
+    const check = this.missingInspection;
+    const row =
+      (check?.settled && !check.invalidated ? check.session : undefined) ??
+      this.inspectedRow?.session;
+    // An off-page key can already name a successor while its descriptor is pending.
+    if (!row?.sessionId) {
+      return false;
+    }
+    const owner = resolveUiSessionRowAgentId(row, agentId ?? this.input?.agentId ?? "main");
+    return (
+      this.context.sessions.deletionState(key, owner) === "confirmed" &&
+      this.context.sessions.deletionState(key, owner, row.sessionId) === "confirmed"
+    );
+  }
+
+  private reachableParent(session: GatewaySessionRow | null | undefined): string | undefined {
+    if (!session || session.archived || !isSubagentsPanelSession(session) || !this.input) {
+      return undefined;
+    }
+    const root = this.childQuery(this.input);
+    const parents = session.childOwnerSessionKeys ?? [
+      session.controlOwnerSessionKey ?? session.spawnedBy,
+      session.parentSessionKey,
+    ];
+    for (const parent of parents) {
+      if (
+        parent &&
+        areUiSessionKeysEquivalent(root.spawnedBy, parent) &&
+        (!root.agentId ||
+          resolveUiSessionRowAgentId(session, this.inspectedAgentId ?? this.input.agentId) ===
+            normalizeAgentId(root.agentId))
+      ) {
+        return root.spawnedBy;
+      }
+      if (parent && this.input.includeDescendants && this.placements.has(parent)) {
+        return parent;
+      }
+    }
+    return undefined;
+  }
+
+  detailAbsent(key: string): boolean {
+    if (this.inspectedKey !== key) {
+      return false;
+    }
+    if (this.confirmedDetailDeletion(key)) {
+      return true;
+    }
+    const check = this.missingInspection;
+    const session = check?.settled && !check.invalidated ? check.session : undefined;
+    if (!session || this.reachableParent(session)) {
+      return session === null;
+    }
+    if (session.archived || !isSubagentsPanelSession(session)) {
+      return true;
+    }
+    // Only settled coverage excludes a possible off-page or transferring coordinator.
+    return (
+      this.rosterComplete ||
+      (session.childOwnerSessionKeys !== undefined &&
+        (!this.input?.includeDescendants ||
+          !session.childOwnerSessionKeys.some(isSubagentSessionKey)))
+    );
+  }
+
+  private checkInspectedMembership(): void {
+    const key = this.inspectedKey;
+    if (!key || !this.scope) {
+      return;
+    }
+    const listed = this.placements.get(key);
+    if (listed) {
+      this.inspectedRow = listed;
+      this.missingInspection = undefined;
+      return;
+    }
+    if (this.readError || !this.hasResult) {
+      return;
+    }
+    const previous = this.missingInspection;
+    if (previous) {
+      const parent =
+        previous.settled && !previous.requestedCover
+          ? this.reachableParent(previous.session)
+          : undefined;
+      if (parent && this.children) {
+        // Mark before starting reads: a synchronous window publication can reenter here.
+        previous.requestedCover = true;
+        if (!this.children.repairMissingChild(parent, this.placements.get(parent)?.parentKey)) {
+          previous.requestedCover = false;
+        }
+      }
+      return;
+    }
+    const check: DetailConfirmation = { settled: false };
+    this.missingInspection = check;
+    const generation = this.generation;
+    const agentId = this.inspectedAgentId;
+    void this.context.sessions
+      .describe({ key, agentId }, { client: this.scope.client, refresh: true })
+      .then(({ session }) => {
+        check.session = session;
+      })
+      .catch(() => {
+        // Inconclusive reads leave the detail open until refresh or a relevant event.
+      })
+      .finally(() => {
+        if (!this.current(generation) || this.missingInspection !== check) {
+          return;
+        }
+        check.settled = true;
+        if (check.invalidated) {
+          this.missingInspection = undefined;
+        }
+        this.checkInspectedMembership();
+        this.changed();
+      });
   }
 
   private metricsFor(key: string): Metrics {
@@ -487,6 +679,34 @@ export class SubagentsPanelData {
     }
     if (event.event === "sessions.changed") {
       const info = parseSessionChangedEvent(event.payload)?.[0];
+      const inspected = this.inspectedKey;
+      const envelope = asOptionalRecord(event.payload);
+      const coversAgent = (agentId: unknown) =>
+        !agentId ||
+        (typeof agentId === "string" && normalizeAgentId(agentId) === this.inspectedAgentId);
+      if (
+        inspected &&
+        !this.placements.has(inspected) &&
+        ((!info && envelope && coversAgent(envelope.agentId)) ||
+          sessionChangedSnapshots(event.payload).some((payload) => {
+            const changed = parseSessionChangedEvent(payload)?.[0];
+            return (
+              changed &&
+              !changed.isAncestorReference &&
+              areUiSessionKeysEquivalent(inspected, changed.key) &&
+              coversAgent(changed.agentId)
+            );
+          }))
+      ) {
+        // A selected off-page row has no window publication to repair its descriptor.
+        // Changes during its exact read coalesce into one following read.
+        if (this.missingInspection && !this.missingInspection.settled) {
+          this.missingInspection.invalidated = true;
+        } else {
+          this.missingInspection = undefined;
+          this.checkInspectedMembership();
+        }
+      }
       if (info && ["reset", "rewind", "branch-switch", "compact"].includes(info.reason ?? "")) {
         const row = this.sessions.find((candidate) =>
           areUiSessionKeysEquivalent(candidate.key, info.key),
@@ -625,7 +845,7 @@ export class SubagentsPanelData {
             modelProvider,
           ),
         modelProvider,
-        depth: this.depths.get(session.key) ?? 0,
+        depth: this.placements.get(session.key)?.depth ?? 0,
         callCount: metrics ? subagentToolCallCount(metrics) : undefined,
         activity:
           tool?.text ||
@@ -718,7 +938,21 @@ export class SubagentsPanelData {
     );
   }
 
-  private retire(): void {
+  private retire(hidden = false): void {
+    if (
+      hidden &&
+      this.scope &&
+      this.children &&
+      this.context.sessions.isConnectionScopeCurrent(this.scope)
+    ) {
+      const depths = this.children.revealedDepths();
+      this.hiddenPages = depths.size ? { scope: this.scope, depths } : undefined;
+    } else if (
+      !hidden ||
+      (this.hiddenPages && !this.context.sessions.isConnectionScopeCurrent(this.hiddenPages.scope))
+    ) {
+      this.hiddenPages = undefined;
+    }
     this.lifetime.resolve();
     this.lifetime = Promise.withResolvers<void>();
     this.readCompletion?.resolve();
@@ -733,8 +967,10 @@ export class SubagentsPanelData {
     this.nativeError = null;
     this.children?.dispose();
     this.children = null;
-    this.depths.clear();
+    this.placements.clear();
     this.scope = null;
+    this.inspectedRow = undefined;
+    this.missingInspection = undefined;
     this.sessions = [];
     this.metrics.clear();
     this.stopping.clear();
@@ -743,6 +979,10 @@ export class SubagentsPanelData {
     this.messageSubscriptions.clear();
     this.loading = false;
     this.hasResult = false;
+    this.nextPageView = undefined;
+    this.pageError = null;
+    this.rosterComplete = false;
+    this.loadingMore = false;
     this.failure = null;
     this.syncNarration();
   }
