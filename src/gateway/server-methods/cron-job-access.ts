@@ -10,8 +10,10 @@ import {
   createAgentDatabaseAdmissionErrorShape,
   readAgentDatabaseAdmissionRefusal,
 } from "../../state/agent-database-admission.js";
+import { operatorRefusalText } from "../operator-refusal.js";
 import {
   cronJobMatchesCallerScope,
+  cronPatchSessionRefsMatchCaller,
   cronTrustedJobOwnedByCaller,
   readCronCallerScope,
   type CronCallerScope,
@@ -148,6 +150,24 @@ export function respondInvalidCronParams(respond: RespondFn, method: string, rea
 
 export function respondMissingCronJobId(respond: RespondFn, method: string): void {
   respondInvalidCronParams(respond, method, "missing id");
+}
+
+/** Refuses an update that leaves the caller's scope: another agent or another conversation. */
+export function respondCronPatchOutsideCallerScope(
+  patch: CronJobPatch,
+  callerScope: CronCallerScope | undefined,
+  respond: RespondFn,
+): boolean {
+  if (callerScope && !callerScope.manageAll && "agentId" in patch) {
+    const refusal = operatorRefusalText("automation-agent-admin-only", "change this automation");
+    respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, refusal));
+    return true;
+  }
+  if (!cronPatchSessionRefsMatchCaller(patch, callerScope)) {
+    respondInvalidCronParams(respond, "cron.update", "session target outside caller scope");
+    return true;
+  }
+  return false;
 }
 
 export function respondCronJobNotFound(

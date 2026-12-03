@@ -91,6 +91,14 @@ const refusalCauses = {
     why: "An agent created this automation in a conversation, so it cannot change channel settings.",
     nextStep: "Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
   },
+  "automation-command-admin-only": {
+    why: "Changing command or on-exit automations needs a Control UI administrator or the configured channel owner.",
+    nextStep: "Ask one of them in chat, or use the Automations page.",
+  },
+  "automation-agent-admin-only": {
+    why: "Only a Control UI administrator or the configured channel owner can assign an automation to another agent.",
+    nextStep: "Ask one of them in chat, or use the Automations page.",
+  },
   "automation-account-unrecorded": {
     why: "It has no recorded inference account, so OpenClaw refused the selected credentials.",
     nextStep:
