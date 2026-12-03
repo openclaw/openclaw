@@ -3,7 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { extractSqliteTableSchema } from "../src/infra/sqlite-schema-sql.js";
-import { readRemoteModelCatalog } from "../src/model-catalog/remote-store.js";
+import { readRemoteModelCatalog } from "../src/model-catalog/remote-store.test-support.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../src/state/openclaw-state-schema.js";
 import {
   withCliHome,

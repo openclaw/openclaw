@@ -476,9 +476,16 @@ describeStandaloneMockServer("standalone Control UI mock server", () => {
         // The fixture viewer is Riley; this shared checkout belongs to Peter.
         await selectAllSidebarSessions(page);
         await page.getByText("OpenClaw work checkout", { exact: true }).click();
-        const pane = page.locator("openclaw-chat-pane.chat-pane-cache__pane--active");
+        const activePane = page.locator("openclaw-chat-pane.chat-pane-cache__pane--active");
+        // The composer can mount before the selected session's history arrives.
+        await activePane
+          .locator(".chat-thread-inner")
+          .getByText("Mock work request: refactor the render guard and rerun the suite.", {
+            exact: true,
+          })
+          .waitFor();
         const readPaneState = () =>
-          pane.evaluate((element) => {
+          activePane.evaluate((element) => {
             const chatPane = element as ChatPaneElement;
             const constructor = customElements.get("openclaw-chat-pane");
             return {

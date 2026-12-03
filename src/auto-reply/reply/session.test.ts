@@ -2778,4 +2778,3 @@ describe("initSessionState internal channel routing preservation", () => {
     }
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

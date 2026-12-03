@@ -778,8 +778,8 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     const descriptor = resolveTuiCommandDescriptor(name);
     const command = sessionTransition.active;
     const commandName = descriptor?.name ?? "";
-    const sideQuestion = commandName === "btw" && args;
-    if (command && !sideQuestion && !["exit", "stop", "abort"].includes(commandName)) {
+    const chatDraft = args && (commandName === "btw" || commandName === "followup");
+    if (command && !chatDraft && !["exit", "stop", "abort"].includes(commandName)) {
       reportBlockedMessageSubmit({ status: "blocked", reason: "session-transition", command });
       return;
     }
@@ -1019,4 +1019,3 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     openSessionSelector,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

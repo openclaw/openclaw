@@ -126,7 +126,7 @@ describe.skipIf(!mixedAgentConnection)(
     });
 
     // Many small rows never reach the byte budget, so only a row bound keeps PostgreSQL
-    // from buffering the whole transcript in one result (#201571).
+    // from buffering the whole transcript in one result.
     it("pages a many-row transcript with row-bounded queries", () => {
       const { events, scope } = seedLargeSession({ count: 600, bytes: 8 * 1024 });
       const snapshot = withEngineStoreAdmission(() =>

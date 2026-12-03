@@ -1253,4 +1253,3 @@ describe("delivery-queue recovery", () => {
     expect(remaining[0]?.id).toBe(blockedId);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

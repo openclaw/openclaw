@@ -1623,4 +1623,3 @@ describe("Codex auth bridge", () => {
     expect(readProfile(childAgentDir)).toMatchObject(staleChildProfile);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

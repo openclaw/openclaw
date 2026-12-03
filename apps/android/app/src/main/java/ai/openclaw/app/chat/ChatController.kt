@@ -8122,24 +8122,49 @@ class ChatController internal constructor(
     // Byte limits can split even a small window. Follow the fresh paging cursors
     // only as far as the previous physical boundary; a placed activity may display earlier.
     val seen = mutableSetOf<String>()
-    // Hidden rows before the first visible message still require current exhaustion evidence.
-    val floor = if (throughBeginning) 0L else target?.rawSeq ?: 0L
-    var remaining = if (positioned) boundary.rawSeq - floor else firstOverlap.toLong()
+    var visibleRemaining = firstOverlap.toLong()
+    var remaining = if (positioned) boundary.rawSeq - target.rawSeq else visibleRemaining
+    var batchVisiblePrefix = false
     val pages = mutableListOf<List<ChatMessage>>()
     var page = tail
     while (throughBeginning || remaining > 0) {
       val cursor = page.olderCursor ?: break
       // Hidden rows and placeholders can advance a cursor without exposing its physical offset.
       if (!seen.add(cursor)) throw InvalidHistoryCursor()
-      val count = remaining.coerceIn(1L, CHAT_HISTORY_MAX_ENTRIES.toLong()).toInt()
-      page = readPage(cursor, count, null)
-      if (page.sessionId != tail.sessionId || page.isDelta || page.olderCursor in seen) throw InvalidHistoryCursor()
+      val pageSize =
+        when {
+          // The beginning was loaded: only the fresh cursor, not an estimated row count, tells us when to stop.
+          throughBeginning -> CHAT_HISTORY_MAX_ENTRIES.toLong()
+
+          batchVisiblePrefix -> visibleRemaining
+
+          else -> remaining
+        }
+      val count = pageSize.coerceIn(1L, CHAT_HISTORY_MAX_ENTRIES.toLong()).toInt()
+
+      suspend fun readOlder(limit: Int): ChatHistory =
+        readPage(cursor, limit, null).also {
+          if (it.sessionId != tail.sessionId || it.isDelta || it.olderCursor in seen) throw InvalidHistoryCursor()
+        }
+      page = readOlder(count)
+      if (batchVisiblePrefix && !throughBeginning && oldestId != null && count > remaining) {
+        val boundaryIndex = page.messages.indexOfFirst { it.entryId == oldestId }
+        if (boundaryIndex > 0) {
+          // A rewrite shortened the batch. Re-read the ordinary page to keep its matching older cursor.
+          page = readOlder(remaining.toInt())
+        }
+      }
+      visibleRemaining -= page.messages.size
       val next = page.oldestPagingRow()?.displayPosition
       if (positioned && next != null) {
         if (next.source != target.source) throw InvalidHistoryCursor()
-        remaining = next.rawSeq - floor
+        remaining = next.rawSeq - target.rawSeq
       } else if (!positioned) {
-        remaining -= page.messages.size
+        remaining = visibleRemaining
+      } else if (visibleRemaining.coerceAtMost(CHAT_HISTORY_MAX_ENTRIES.toLong()) > remaining) {
+        // Once batching mixed rows, size the rest of this walk in visible rows, not local offsets.
+        // Backdated inserts can exhaust the estimate early; probe one row until the boundary is found.
+        batchVisiblePrefix = true
       }
       pages.add(page.messages)
       if (!throughBeginning && reachesBoundary(page)) break
