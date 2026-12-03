@@ -24,17 +24,14 @@ export function registerGatewayCancellationTests({
   ) => ReturnType<ReturnType<typeof createGatewayCloseTestHandlerFactory>>;
   setShutdownHook: (hook: () => Promise<void>) => void;
 }) {
-  it("records recovery before canceling received work and running ordinary shutdown hooks", async () => {
+  it("cancels received work before ordinary shutdown hooks without a recovery marker", async () => {
     const order: string[] = [];
-    const marker = vi.fn(() => {
-      order.push("marker");
-    });
+    const marker = vi.fn();
     setShutdownHook(async () => {
       order.push("hook");
     });
     const close = createClose({
-      cancelReceivedWork: (reason) => {
-        expect(isAgentRunRestartAbortReason(reason)).toBe(true);
+      cancelReceivedWork: () => {
         order.push("cancel");
       },
       markMainSessionsAbortedForRestart: marker,
@@ -43,8 +40,8 @@ export function registerGatewayCancellationTests({
       },
     });
     await close();
-    expect(order).toEqual(["marker", "cancel", "hook", "dispose"]);
-    expect(marker).toHaveBeenCalledOnce();
+    expect(order).toEqual(["cancel", "hook", "dispose"]);
+    expect(marker).not.toHaveBeenCalled();
   });
 
   it.each([false, true])(
