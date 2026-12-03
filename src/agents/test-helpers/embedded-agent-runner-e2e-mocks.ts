@@ -13,6 +13,7 @@ import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/type
 import { preparedModelRuntimeConfigsMatch } from "../prepared-model-runtime.owner.js";
 import type {
   PreparedModelRuntimeInput,
+  PreparedModelRuntimeLease,
   PreparedModelRuntimeSnapshot,
 } from "../prepared-model-runtime.types.js";
 
@@ -115,7 +116,9 @@ export function installEmbeddedRunnerBaseE2eMocks(options?: {
     ),
   }));
   vi.doMock("../prepared-model-runtime.js", () => {
-    const acquire = async (input: PreparedModelRuntimeInput) => {
+    const acquire = async (
+      input: PreparedModelRuntimeInput,
+    ): Promise<PreparedModelRuntimeLease> => {
       if (!input.readOnly) {
         const { ensureOpenClawModelsJson } = await import("../models-config.js");
         await ensureOpenClawModelsJson(
@@ -124,8 +127,16 @@ export function installEmbeddedRunnerBaseE2eMocks(options?: {
           input.workspaceDir !== undefined ? { workspaceDir: input.workspaceDir } : {},
         );
       }
+      const snapshot = createEmptyPreparedModelRuntimeSnapshot(input, options?.pluginRegistry);
       return {
-        snapshot: createEmptyPreparedModelRuntimeSnapshot(input, options?.pluginRegistry),
+        snapshot,
+        // Detached runs bind the generation admitted by their lease.
+        pluginGeneration: {
+          remoteCatalog: null,
+          pluginMetadataSnapshot: snapshot.metadataSnapshot,
+          inlineProviderModels: snapshot.inlineProviderModels,
+          configuredCatalogEntries: snapshot.modelCatalog.entries,
+        },
         [Symbol.asyncDispose]: vi.fn(async () => {}),
       };
     };
