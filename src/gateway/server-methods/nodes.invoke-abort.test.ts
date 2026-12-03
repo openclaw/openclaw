@@ -44,7 +44,8 @@ const mocks = vi.hoisted(() => ({
   ),
 }));
 
-vi.mock("../desktop/node-source-context.js", () => ({
+vi.mock("../desktop/node-source-context.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../desktop/node-source-context.js")>()),
   getNodeDesktopService: mocks.getNodeDesktopService,
 }));
 
