@@ -1,15 +1,26 @@
+import { writeFile } from "node:fs/promises";
+import { createServer } from "node:https";
+import path from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  closeHttpServer,
+  listenLoopback,
+} from "../../test/helpers/gateway-integration-fixtures.js";
+import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { encodePairingSetupCode } from "../pairing/setup-code.js";
 import {
   FULL_ACCESS_PAIRING_SETUP_BOOTSTRAP_PROFILE,
   PAIRING_SETUP_BOOTSTRAP_PROFILE,
   VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE,
 } from "../shared/device-bootstrap-profile.js";
+import { PROXY_FIXTURE_CERTIFICATE } from "../test-helpers/proxy-tls-fixture.js";
+import { withTestDir } from "../test-helpers/temp-dir.js";
 import { createCliRuntimeCapture, mockRuntimeModule } from "./test-runtime-capture.js";
 
 const mocks = vi.hoisted(() => ({
   loadConfig: vi.fn(),
+  readActiveGatewayLockPort: vi.fn<() => Promise<number | undefined>>(),
   runCommandWithTimeout: vi.fn(),
   resolveCommandSecretRefsViaGateway: vi.fn(async ({ config }: { config: unknown }) => ({
     resolvedConfig: config,
@@ -41,6 +52,9 @@ vi.mock("../config/config.js", async () => {
   };
 });
 vi.mock("../process/exec.js", () => ({ runCommandWithTimeout: mocks.runCommandWithTimeout }));
+vi.mock("../infra/gateway-lock.js", () => ({
+  readActiveGatewayLockPort: mocks.readActiveGatewayLockPort,
+}));
 vi.mock("../media/qr-terminal.ts", () => ({
   renderQrTerminal: mocks.renderTerminal,
 }));
@@ -199,6 +213,30 @@ describe("registerQrCli", () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
+  });
+
+  it("does not issue a setup code pinned to a certificate the listener does not serve", async () => {
+    await withTestDir({ prefix: "openclaw-qr-tls-" }, async (dir) => {
+      const server = createServer({ cert: TEST_TLS_CERT_PEM, key: TEST_TLS_KEY_PEM }, (_, res) =>
+        res.end(),
+      );
+      const port = Number(new URL(await listenLoopback(server)).port);
+      try {
+        const certPath = path.join(dir, "cert.pem");
+        await writeFile(certPath, PROXY_FIXTURE_CERTIFICATE);
+        const { gateway } = createTokenGatewayConfig();
+        loadConfig.mockReturnValue({
+          gateway: { ...gateway, port, tls: { enabled: true, certPath } },
+        });
+        vi.stubEnv("OPENCLAW_GATEWAY_PORT", String(port));
+        mocks.readActiveGatewayLockPort.mockResolvedValueOnce(port);
+        await expect(runQr(["--setup-code-only"])).rejects.toThrow(/certificate/i);
+        expect(issueDevicePairSetupBootstrapToken).not.toHaveBeenCalled();
+        expect(runtimeLog).not.toHaveBeenCalled();
+      } finally {
+        await closeHttpServer(server);
+      }
+    });
   });
 
   it.each([

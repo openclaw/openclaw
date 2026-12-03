@@ -1,6 +1,7 @@
 import type { Command } from "commander";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
+import { resolveGatewayPort } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasConfiguredSecretInput } from "../config/types.secrets.js";
 import { trimToUndefined } from "../gateway/credentials.js";
@@ -178,6 +179,22 @@ export function registerQrCli(program: Command) {
               timeoutMs: runOpts.timeoutMs,
             }),
           loadLocalTlsFingerprint: async () => {
+            const { readActiveGatewayLockPort } = await import("../infra/gateway-lock.js");
+            const port = await readActiveGatewayLockPort({ requireInspection: true });
+            if (port !== undefined) {
+              const { createConfiguredGatewayLocalProbe } =
+                await import("../gateway/local-http-probe.js");
+              const target =
+                port === resolveGatewayPort(cfg)
+                  ? await createConfiguredGatewayLocalProbe(cfg).resolveWebSocketTarget(port)
+                  : null;
+              if (!target?.tlsFingerprint) {
+                throwExpectedCliError(
+                  "Could not verify the running Gateway's certificate. No pairing code was created. Learn more: https://docs.openclaw.ai/cli/qr#gateway-certificate",
+                );
+              }
+              return target.tlsFingerprint;
+            }
             const certificate = await inspectGatewayTlsCertificate(cfg.gateway?.tls);
             return certificate.ok ? certificate.value.fingerprintSha256 : undefined;
           },
