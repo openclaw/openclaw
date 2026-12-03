@@ -382,6 +382,26 @@ describe("dispatchReplyFromConfig reply_dispatch hook", () => {
     clearAgentHarnesses();
   });
 
+  it("admits a fresh visible channel session with its required sandbox", async () => {
+    hookMocks.runner.hasHooks.mockReturnValue(false);
+    const sessionKey = "agent:test:discord:channel:required-fresh";
+    sessionStoreMocks.currentEntry = undefined;
+    sessionStoreMocks.entriesBySessionKey.delete(sessionKey);
+    const operatorAuthority = createTestOperatorAuthority({
+      profileId: "channel-writer",
+      scopes: ["operator.write"],
+      rolePolicy: { sessionAccessCap: "none", sandboxRequired: true, agents: ["test"] },
+    });
+    const replyResolver = vi.fn<InternalGetReplyFromConfig>(async () => ({ text: "accepted" }));
+    const result = await dispatch({
+      ctx: { ...createHookCtx(), SessionKey: sessionKey },
+      replyOptions: { operatorAuthority },
+      replyResolver,
+    });
+    expect(result.queuedFinal).toBe(true);
+    expect(replyResolver).toHaveBeenCalledOnce();
+  });
+
   it.each(["agent-not-in-role", "sandbox-required", "send-policy-denied", "allowed"] as const)(
     "applies the frozen channel role at dispatch admission: %s",
     async (scenario) => {

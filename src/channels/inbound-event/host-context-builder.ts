@@ -195,6 +195,21 @@ export function createHostChannelInboundEventContextBuilder<
               ...admitted,
               getRuntimeConfig: () => gateway.getRuntimeConfig(),
             });
+          if (operatorAuthority?.rolePolicy?.sandboxRequired) {
+            // Inbound metadata can create the row before dispatch. Carry the
+            // already-admitted requirement through that existing creation owner.
+            built.SessionCreation = {
+              ...(built.SessionCreation ?? {
+                via: "channel",
+                actor: {
+                  type: "human",
+                  source: "profile",
+                  id: operatorAuthority.profileId,
+                },
+              }),
+              sandbox: "required",
+            };
+          }
           if (linked && requester) {
             bindRequesterProfile(built, {
               ...requester,

@@ -309,7 +309,16 @@ export async function admitReplyTurn(
                     params.agentId ?? parseAgentSessionKey(params.sessionKey)?.agentId ?? "main",
                   sessionKey: params.sessionKey,
                   sessionId: currentEntry?.sessionId,
-                  sandbox: currentEntry?.sandbox,
+                  // A fresh visible turn's session initialization persists this frozen
+                  // requirement. Existing rows must already satisfy it.
+                  sandbox:
+                    currentEntry?.sandbox ??
+                    (!currentEntry &&
+                    !expectedSessionId &&
+                    params.kind === "visible" &&
+                    params.operatorAuthority?.rolePolicy?.sandboxRequired
+                      ? "required"
+                      : undefined),
                 });
                 admittedSessionEntry = currentEntry;
                 if (expectedSessionId && !currentEntry) {
