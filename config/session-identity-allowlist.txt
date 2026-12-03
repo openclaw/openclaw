@@ -208,7 +208,6 @@ extensions/telegram/src/thread-bindings-reconcile.ts	1
 extensions/telegram/src/thread-bindings-state.ts	1
 extensions/tlon/src/monitor/index.ts	1
 extensions/twitch/src/oauth-owner.ts	7
-extensions/visitor-access/src/visitors.ts	1
 extensions/voice-call/index.ts	2
 extensions/voice-call/src/call-delivery-runtime.ts	4
 extensions/voice-call/src/runtime.ts	1
