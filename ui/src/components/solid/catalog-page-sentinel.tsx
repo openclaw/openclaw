@@ -14,7 +14,7 @@ export function CatalogPageSentinel(props: { initialCount?: number; onLoadMore: 
     ) {
       // The first server page can lose a card to installed filtering or deduplication.
       props.onLoadMore();
-      return;
+      return undefined;
     }
     let requested = false;
     return observeIntersection(

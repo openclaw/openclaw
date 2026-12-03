@@ -1663,6 +1663,7 @@
 
 /* ── Plugins catalog as rows: tile, name with its mark and handle, the summary, one action ── */
 .plugin-catalog-results--rows {
+  --catalog-row-columns: 2;
   --plugin-row-tone: color-mix(in srgb, var(--text) 4%, transparent);
 }
 
@@ -1713,10 +1714,6 @@
   font-size: var(--control-ui-text-lg);
   font-weight: 650;
   letter-spacing: -0.01em;
-}
-
-.plugin-catalog-results--rows {
-  --catalog-row-columns: 2;
 }
 
 .plugin-catalog-results--rows .plugin-catalog-grid {
