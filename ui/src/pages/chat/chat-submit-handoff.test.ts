@@ -54,13 +54,6 @@ function row(key: string, overrides?: Partial<GatewaySessionRow>): GatewaySessio
   };
 }
 
-function idleChatHistory(sessionKey = "agent:main") {
-  return {
-    messages: [],
-    sessionInfo: row(sessionKey, { hasActiveRun: false, status: "done" }),
-  };
-}
-
 describe("chat submission handoff", () => {
   it("keeps a setup-held original ahead of a steer through dispatch, custody, and persistence", async () => {
     const originalRunId = "setup-run";
