@@ -8,7 +8,7 @@ import {
 } from "agentprofiles";
 import { z } from "zod";
 
-const OPENCLAW_OWNER = "openclaw.ai";
+const PROFILE_OWNER_NAMESPACE = "openclaw.ai";
 
 export const toolSearchDefaultsSchema = z.strictObject({
   enabled: z.boolean(),
@@ -16,6 +16,7 @@ export const toolSearchDefaultsSchema = z.strictObject({
   searchDefaultLimit: z.number().int().positive(),
   maxSearchLimit: z.number().int().positive(),
 });
+const toolSearchDefaultKeys = toolSearchDefaultsSchema.keyof().options;
 
 const ownerSettingsSchema = z.strictObject({
   schemaVersion: z.literal(1),
@@ -65,14 +66,14 @@ export function prepareOpenClawModelProfiles(
     Readonly<Partial<ModelProfileToolSearchDefaults>>
   >();
   for (const [profileId, profile] of Object.entries(prepared.data.profiles)) {
-    const section = profile.spec[OPENCLAW_OWNER];
+    const section = profile.spec[PROFILE_OWNER_NAMESPACE];
     if (section === undefined) {
       continue;
     }
     const settings = ownerSettingsSchema.safeParse(section);
     if (!settings.success) {
       throw new Error(
-        "Invalid " + OPENCLAW_OWNER + " settings in model profile " + profileId + ".",
+        "Invalid " + PROFILE_OWNER_NAMESPACE + " settings in model profile " + profileId + ".",
       );
     }
     const toolSearch = settings.data.embedded.chat.defaults.tools.toolSearch;
@@ -96,7 +97,7 @@ export function prepareOpenClawModelProfiles(
     });
 
     for (const owner of resolved.requiredOwners) {
-      if (owner.namespace !== OPENCLAW_OWNER || owner.schemaVersion !== 1) {
+      if (owner.namespace !== PROFILE_OWNER_NAMESPACE || owner.schemaVersion !== 1) {
         throw new Error(
           "Model profile " +
             resolved.profileId +
@@ -122,7 +123,7 @@ export function prepareOpenClawModelProfiles(
     const defaults: Partial<ModelProfileToolSearchDefaults> = {};
     const origins: Partial<Record<keyof ModelProfileToolSearchDefaults, AgentProfileV2Origin>> = {};
     for (const owner of resolved.ownerSections) {
-      if (owner.namespace !== OPENCLAW_OWNER) {
+      if (owner.namespace !== PROFILE_OWNER_NAMESPACE) {
         continue;
       }
       const toolSearch = ownerToolSearchDefaults.get(owner.profileId);
@@ -130,8 +131,10 @@ export function prepareOpenClawModelProfiles(
         continue;
       }
       Object.assign(defaults, toolSearch);
-      for (const key of Object.keys(toolSearch) as (keyof ModelProfileToolSearchDefaults)[]) {
-        origins[key] = owner.origin;
+      for (const key of toolSearchDefaultKeys) {
+        if (Object.hasOwn(toolSearch, key)) {
+          origins[key] = owner.origin;
+        }
       }
     }
     const toolSearch: ToolSearchProjection = {
