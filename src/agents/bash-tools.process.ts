@@ -585,9 +585,14 @@ export function createProcessTool(
             if (scopedSession.cursorKeyMode === "unknown" && hasCursorModeSensitiveKeys(request)) {
               // Arrow/keypad encodings depend on cursor key mode. Wait for startup output
               // to identify the mode before sending potentially wrong bytes.
-              return failText(
-                `Session ${sessionId} cursor key mode is not known yet. Poll or log until startup output appears, then retry send-keys.`,
-              );
+              if (!describeRunningSession(scopedSession).waitingForInput) {
+                return failText(
+                  `Session ${sessionId} cursor key mode is not known yet. Poll or log until startup output appears or the session reports waitingForInput, then retry send-keys.`,
+                );
+              }
+              // A program now idle for input never requested application mode at startup,
+              // so it uses the terminal default. Later smkx/rmkx output still updates it.
+              scopedSession.cursorKeyMode = "normal";
             }
             const cursorKeyMode =
               scopedSession.cursorKeyMode === "unknown" ? undefined : scopedSession.cursorKeyMode;

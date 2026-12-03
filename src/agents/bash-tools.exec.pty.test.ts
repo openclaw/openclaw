@@ -206,6 +206,38 @@ test("PTY cursor queries and key modes survive output chunk boundaries", async (
   }
 });
 
+test.skipIf(process.platform === "win32")(
+  "named Up recalls history in a Node REPL that never sets a cursor key mode",
+  async () => {
+    const { run, processTool, sessionId } = await startPtySession("require('node:repl').start()", {
+      env: { PATH: process.env.PATH ?? "", TERM: "xterm-256color" },
+      timeoutSec: 8,
+    });
+    const sendUp = async () =>
+      (await processTool.execute("up", { action: "send-keys", sessionId, keys: ["Up"] })).details;
+    try {
+      await expect.poll(() => run.session.aggregated, { timeout: 5_000 }).toContain("> ");
+      await processTool.execute("eval", {
+        action: "write",
+        sessionId,
+        data: "globalThis.n = (globalThis.n ?? 40) + 1\r",
+      });
+      await expect.poll(() => run.session.aggregated, { timeout: 5_000 }).toContain("41");
+      // Fresh output can still precede a startup application-mode toggle.
+      expect(await sendUp()).toMatchObject({ status: "failed" });
+      // Once process reports the REPL waiting for input, it is past startup.
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 15_000);
+      expect(await sendUp()).toMatchObject({ status: "running" });
+      vi.restoreAllMocks();
+      await processTool.execute("submit", { action: "submit", sessionId });
+      await expect.poll(() => run.session.aggregated, { timeout: 5_000 }).toContain("42");
+    } finally {
+      await stopProcess(run);
+      deleteSession(run.session.id);
+    }
+  },
+);
+
 test.runIf(process.platform === "linux")(
   "preserves sandbox transport policy while host children and PTYs keep their OOM bias",
   async ({ skip }) => {

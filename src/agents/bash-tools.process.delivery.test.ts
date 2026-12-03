@@ -260,7 +260,7 @@ test.each([
   [
     "unknown cursor mode",
     { action: "send-keys", keys: ["up"] },
-    "Session process cursor key mode is not known yet. Poll or log until startup output appears, then retry send-keys.",
+    "Session process cursor key mode is not known yet. Poll or log until startup output appears or the session reports waitingForInput, then retry send-keys.",
   ],
   ["literal constructor key", { action: "send-keys", keys: ["constructor"] }, null],
 ] as const)("Code Mode preserves %s handling", async (_name, args, error) => {

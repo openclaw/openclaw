@@ -152,7 +152,7 @@ export interface ProcessSession {
   adopted?: {
     stop: () => Promise<{ status: "stopped" } | { status: "uncertain"; reason: string }>;
   };
-  /** PTY cursor key mode: unknown until a PTY reports smkx/rmkx. */
+  /** PTY cursor key mode: unknown until a PTY reports smkx/rmkx or waits for input. */
   cursorKeyMode: "unknown" | "normal" | "application";
 }
 
