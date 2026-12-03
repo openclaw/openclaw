@@ -8,6 +8,7 @@ import {
   resolveCodeModeConfig,
 } from "./code-mode.js";
 import { isLocalModelLeanEnabled } from "./local-model-lean.js";
+import { toolSearchDefaultsSchema } from "./model-profile.js";
 import { BASE_TOOL_SEARCH_PROFILE, resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
 import type { AgentRuntimePlan } from "./runtime-plan/types.js";
@@ -19,6 +20,8 @@ import {
 } from "./tool-search-config.js";
 import type { ToolSearchConfig } from "./tool-search-protocol.js";
 import { applyToolSchemaDirectoryCatalog, applyToolSearchCatalog } from "./tool-search.js";
+
+const profileToolSearchDefaultsSchema = toolSearchDefaultsSchema.partial();
 
 export type AgentToolSurfacePlanParams = {
   runtimePlan?: Pick<AgentRuntimePlan, "modelProfile">;
@@ -94,10 +97,15 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
         task: "chat",
       });
   const toolSearch = modelProfile?.toolSearch ?? BASE_TOOL_SEARCH_PROFILE;
+  // SDK callers can supply structural profiles; validate and detach their defaults at intake.
+  const toolSearchDefaults =
+    params.runtimePlan && modelProfile?.toolSearch
+      ? Object.freeze(profileToolSearchDefaultsSchema.parse(toolSearch.defaults))
+      : toolSearch.defaults;
   const toolSearchLimitAdjustments: ToolSearchLimitAdjustment[] = [];
   const toolSearchConfig = resolveToolSearchConfig(
     toolSearchRuntimeConfig,
-    toolSearch.defaults,
+    toolSearchDefaults,
     (adjustment) => toolSearchLimitAdjustments.push(adjustment),
   );
   const setting = toolSearchRuntimeConfig?.tools?.toolSearch;
@@ -136,7 +144,7 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
     codeModeControlsEnabled,
     toolSearchControlsEnabled,
     toolSearchConfig,
-    toolSearchProfileDefaults: toolSearch.defaults,
+    toolSearchProfileDefaults: toolSearchDefaults,
     toolSearchRuntimeConfig,
     toolSearchOrigins,
     toolSearchLimitAdjustments,
