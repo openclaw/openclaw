@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { modelTransportRoutesMatch } from "../agents/model-compat-catalog.js";
 import type { ModelServingContextLimit } from "../agents/model-serving-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
@@ -129,9 +130,40 @@ export function consumeLiveCatalogRefresh(key: string): boolean {
   return true;
 }
 
-/** Hook-local observations publish only when the catalog owner accepts the hook result. */
-export function recordLiveServingContextLimit(limit: ModelServingContextLimit): void {
-  capture.getStore()?.observedServingLimits?.push(limit);
+const runtimeServingLimits = resolveGlobalSingleton(
+  Symbol.for("openclaw.runtimeServingContextLimits"),
+  () => new Map<string, ModelServingContextLimit[]>(),
+);
+
+/** Discovery publishes with its accepted catalog; request observations live only in this process. */
+export function recordLiveServingContextLimit(
+  limit: ModelServingContextLimit,
+  provider?: string,
+): void {
+  if (provider === undefined) {
+    capture.getStore()?.observedServingLimits?.push(limit);
+    return;
+  }
+  const key = normalizeProviderId(provider);
+  const limits = runtimeServingLimits.get(key) ?? [];
+  const index = limits.findIndex(
+    (entry) => entry.id === limit.id && modelTransportRoutesMatch(entry, limit),
+  );
+  if (index < 0) {
+    limits.push(limit);
+  } else {
+    limits[index] = limit;
+  }
+  runtimeServingLimits.set(key, limits);
+}
+
+/** Never lend a server's observed capacity to another provider, model, API, or endpoint. */
+export function readLiveServingContextLimit(
+  model: Omit<ModelServingContextLimit, "tokens"> & { provider: string },
+): ModelServingContextLimit | undefined {
+  return runtimeServingLimits
+    .get(normalizeProviderId(model.provider))
+    ?.find((limit) => limit.id === model.id && modelTransportRoutesMatch(limit, model));
 }
 
 /** Carry the cache's original deadline; a cache hit must not extend inventory freshness. */

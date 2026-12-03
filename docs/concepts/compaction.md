@@ -574,6 +574,8 @@ If the provider fails or returns an empty result, OpenClaw falls back through th
 
 **Compacting too often?** The model's context window may be small, or tool outputs may be large. Try enabling [session pruning](/concepts/session-pruning).
 
+**Local server has less context than configured?** When an overflow error states a smaller serving limit (for example, llama.cpp, LM Studio, or vLLM), OpenClaw uses it for recovery compaction and tool-result truncation. Later turns in the same process reuse that limit for the same provider, model, API, and endpoint. This observation is not saved to config. If the request still cannot fit, the error names the limit and `models.providers.<id>.models[].contextWindow` (or `contextTokens`); lower that setting to match the server. Without a known server limit, recovery behavior is unchanged.
+
 **Context feels stale after compaction?** Use `/compact Focus on <topic>` to guide the summary, or enable the [memory flush](/concepts/memory) so notes survive.
 
 **Need a clean slate?** `/new` starts a fresh session without compacting.

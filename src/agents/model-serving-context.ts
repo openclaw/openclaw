@@ -1,4 +1,5 @@
 import type { Model } from "../llm/types.js";
+import { readLiveServingContextLimit } from "../plugins/provider-catalog-expiry.js";
 import { modelTransportRoutesMatch } from "./model-compat-catalog.js";
 
 /** Live serving evidence, separate from authored or static model metadata. Never persisted. */
@@ -12,7 +13,7 @@ export type ModelServingContextLimit = {
 export type ProviderServingContextLimits = ReadonlyMap<string, readonly ModelServingContextLimit[]>;
 
 type ModelWithServingContextLimit = Pick<Model, "id"> &
-  Partial<Pick<Model, "api" | "baseUrl">> & {
+  Partial<Pick<Model, "provider" | "api" | "baseUrl">> & {
     servingContextLimit?: ModelServingContextLimit;
   };
 
@@ -21,13 +22,24 @@ export function readModelServingContextWindow(
   model: ModelWithServingContextLimit,
 ): number | undefined {
   const limit = model.servingContextLimit;
-  return limit &&
+  const discovered =
+    limit &&
     limit.id === model.id &&
     model.api === limit.api &&
     model.baseUrl &&
     modelTransportRoutesMatch(limit, model)
-    ? limit.tokens
-    : undefined;
+      ? limit.tokens
+      : undefined;
+  const observed =
+    model.provider && model.api && model.baseUrl
+      ? readLiveServingContextLimit({
+          id: model.id,
+          provider: model.provider,
+          api: model.api,
+          baseUrl: model.baseUrl,
+        })?.tokens
+      : undefined;
+  return observed === undefined ? discovered : Math.min(observed, discovered ?? Infinity);
 }
 
 /** Authored limits can narrow, but not widen, the observed capacity on this route. */
