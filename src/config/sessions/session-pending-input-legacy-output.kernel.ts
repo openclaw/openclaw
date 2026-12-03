@@ -18,7 +18,9 @@ export function appendLegacyOwedOutputInTransaction(
   row: SessionPendingInputRow | undefined,
 ): boolean {
   const expected = input.legacyOwedOutput;
-  if (!expected) return false;
+  if (!expected) {
+    return false;
+  }
   const entry = readSessionEntryRow(database, input.sessionKey)?.entry;
   if (
     !entry ||
@@ -53,7 +55,9 @@ export function appendLegacyOwedOutputInTransaction(
     kind: "custom",
     customTypes: [customType],
   });
-  if (selection.latest) return false;
+  if (selection.latest) {
+    return false;
+  }
   if (row.state !== "queued" || row.consumed_event_id !== null) {
     throw new SessionPendingInputCustodyError("Legacy output input was already retired");
   }

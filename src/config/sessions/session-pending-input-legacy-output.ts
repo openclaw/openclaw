@@ -10,11 +10,15 @@ export async function retireLegacyOwedOutput(
   assertCurrent: () => void,
 ): Promise<void> {
   const entry = await readSessionEntryReadOnlyInWorker(target, assertCurrent);
-  if (entry?.sessionId !== target.sessionId) throw new Error("Legacy output conversation changed");
+  if (entry?.sessionId !== target.sessionId) {
+    throw new Error("Legacy output conversation changed");
+  }
   const lifecycleRevision = entry.lifecycleRevision ?? null;
   const store = await preparePendingInputStore(target, assertCurrent);
   try {
-    if (store.sessionActor) throw new Error("Restart output requires a durable session");
+    if (store.sessionActor) {
+      throw new Error("Restart output requires a durable session");
+    }
     const receipt = await store.mutate(
       {
         kind: "finish",
