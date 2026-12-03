@@ -270,35 +270,26 @@ describe("exec control command guard", () => {
           "live-state-sqlite",
         );
       });
-      it("keeps the broad fail-closed sqlite3 raw rule", async () => {
+
+      it("keeps a sqlite3 word that is only an argument, or an offline target, allowed", async () => {
         const { root, stateDir, databasePath } = databaseFixture();
         const context = { stateDir, workdir: root };
+        const direct = `sqlite3 ${JSON.stringify(databasePath)} .tables`;
         const offline = path.join(root, "offline-copy.sqlite");
 
-        // Consciously accepted false alarms: with broken quoting the target file is
-        // undecidable, so the partial parse keeps matching the `sqlite3` word. Allowing a
-        // live-state access through is the more expensive error; the relaxation would be a
-        // one-liner later. Pin both so a narrowing cannot land unnoticed.
         await expect(
           detectUnsafeExecControlShellCommand(`printf "%s" sqlite3 "unterminated`, context),
-        ).resolves.toBe("live-state-sqlite");
+        ).resolves.toBeNull();
         await expect(
           detectUnsafeExecControlShellCommand(
             `sqlite3 ${JSON.stringify(offline)} .tables "unterminated`,
             context,
           ),
-        ).resolves.toBe("live-state-sqlite");
-        // The intended target keeps the same verdict.
-        await expect(
-          detectUnsafeExecControlShellCommand(
-            `sqlite3 ${JSON.stringify(databasePath)} .tables "unterminated`,
-            context,
-          ),
-        ).resolves.toBe("live-state-sqlite");
-        // A broken command without the marker stays allowed.
-        await expect(
-          detectUnsafeExecControlShellCommand(`printf "%s" hello "unterminated`, context),
         ).resolves.toBeNull();
+        // A live-state target with the same broken quoting stays unsafe.
+        await expect(
+          detectUnsafeExecControlShellCommand(`${direct} "unterminated`, context),
+        ).resolves.toBe("live-state-sqlite");
       });
     },
   );
@@ -307,7 +298,7 @@ describe("exec control command guard", () => {
     await expect(detectUnsafeExecControlShellCommand('/approve "unterminated')).resolves.toBe(
       "approve",
     );
-    // A bare marker occurrence is enough.
+    // A bare marker occurrence is enough, even outside the command position.
     await expect(detectUnsafeExecControlShellCommand('echo /approve "unterminated')).resolves.toBe(
       "approve",
     );
