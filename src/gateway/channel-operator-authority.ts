@@ -98,7 +98,7 @@ function resolveChannelOperatorIdentityFacts(
 }
 
 /** As on a socket: the verified login's identity scopes, capped by role; else the role's scopes. */
-function resolveLinkedOperatorScopes(
+function resolveLinkedOperatorPolicy(
   cfg: OpenClawConfig,
   linked: UserChannelIdentityAuthorityFacts,
 ) {
@@ -108,7 +108,7 @@ function resolveLinkedOperatorScopes(
     cfg,
     linked.githubLogin ?? null,
     operatorRoleSubject(linked),
-  )?.scopes;
+  );
   const identity = [
     ...new Set(
       linked.loginIdentities.flatMap((login) =>
@@ -116,7 +116,12 @@ function resolveLinkedOperatorScopes(
       ),
     ),
   ];
-  return identity.length ? intersectOperatorScopes(identity, role ?? identity) : (role ?? []);
+  return {
+    role,
+    scopes: identity.length
+      ? intersectOperatorScopes(identity, role?.scopes ?? identity)
+      : (role?.scopes ?? []),
+  };
 }
 
 function captureLinkedOperatorAdminIdentity(
@@ -125,17 +130,11 @@ function captureLinkedOperatorAdminIdentity(
   isIdentityCurrent: (cfg?: OpenClawConfig) => boolean,
   requireAdmin = true,
 ) {
-  const scopes = resolveLinkedOperatorScopes(cfg, linked);
+  const { role, scopes } = resolveLinkedOperatorPolicy(cfg, linked);
   if (!scopes.length || (requireAdmin && !scopes.includes("operator.admin"))) {
     return undefined;
   }
-  const requiredPlugin = resolveOperatorRolePolicyForAssignment(
-    linked.profileId,
-    linked.role,
-    cfg,
-    linked.githubLogin ?? null,
-    operatorRoleSubject(linked),
-  )?.accessPolicyPlugin;
+  const requiredPlugin = role?.accessPolicyPlugin;
   let current = true;
   const isCurrent = (currentCfg: OpenClawConfig) => {
     current &&=
@@ -143,7 +142,7 @@ function captureLinkedOperatorAdminIdentity(
       roleScopesAllow({
         role: "operator",
         requestedScopes: scopes,
-        allowedScopes: resolveLinkedOperatorScopes(currentCfg, linked),
+        allowedScopes: resolveLinkedOperatorPolicy(currentCfg, linked).scopes,
       }) &&
       resolveOperatorRolePolicyForAssignment(
         linked.profileId,
@@ -245,13 +244,7 @@ async function prepareChannelOperatorIdentity(
     return UNLINKED;
   }
   const linked = prepared.linked;
-  const role = resolveOperatorRolePolicyForAssignment(
-    linked.profileId,
-    linked.role,
-    cfg,
-    linked.githubLogin ?? null,
-    operatorRoleSubject(linked),
-  );
+  const { role, scopes } = resolveLinkedOperatorPolicy(cfg, linked);
   const captured = captureLinkedOperatorAdmin(cfg, linked, prepared.isCurrent, requireAdmin);
   // An admin query answers only "admin or not". For the turn's ceiling, a role that applies to
   // this link and refuses it is a decision, never the absence of a link.
@@ -260,7 +253,7 @@ async function prepareChannelOperatorIdentity(
       return UNLINKED;
     }
   } else if (!captured || role?.modelPolicy?.allow?.length === 0) {
-    const scopes = resolveLinkedOperatorScopes(cfg, linked);
+    // No role applies and no identity grant: the link carries no ceiling, as before.
     if (!role && !scopes.length) {
       return UNLINKED;
     }
@@ -300,7 +293,7 @@ async function prepareChannelOperatorIdentity(
       assignedRole: prepared.linked.role,
       openclawIdAccountIds: prepared.linked.openclawIdAccountIds,
       githubLogin: prepared.linked.githubLogin ?? null,
-      scopes: resolveLinkedOperatorScopes(cfg, prepared.linked),
+      scopes,
       gatewayAccessGrant: captured.grant,
     },
   };
