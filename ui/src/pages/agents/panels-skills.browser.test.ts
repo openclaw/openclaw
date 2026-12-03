@@ -70,6 +70,21 @@ function mountSkills(skills: SkillStatusEntry[], overrides: Partial<Params> = {}
 }
 
 describe("agents skills panel (browser)", () => {
+  it("names missing files without switching off the skill", async () => {
+    const view = mountSkills([
+      createSkill({
+        filePath: "/workspace/skills/brief/SKILL.md",
+        missingFiles: { count: 2, first: { line: 6, target: "./templates/outline.md" } },
+      }),
+    ]);
+    await view.text(
+      ["SKILL.md line 6 refers to ./templates/outline.md, which isn't there, and 1 more"],
+      ["eligible"],
+    );
+    expect(view.rows()[0]?.querySelector(".chip-warn")?.textContent).toBe("Missing files");
+    expect(view.checked()).toEqual([true]);
+  });
+
   it("retains cached skill rows and the search control when the initial read settles", async () => {
     const pending = deferred<SkillStatusReport>();
     const container = document.createElement("div");

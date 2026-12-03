@@ -42,16 +42,45 @@ export function SkillTile(props: {
   );
 }
 
+export function missingSkillFilesNotice(skill: SkillStatusEntry) {
+  const missing = skill.missingFiles;
+  if (!missing || skill.disabled || !isSkillAvailable(skill)) {
+    return undefined;
+  }
+  return t(
+    missing.count > 1 ? "skillsPage.moreMissingFilesNotice" : "skillsPage.missingFileNotice",
+    {
+      file: skill.filePath.split(/[\\/]/u).pop() ?? "",
+      line: String(missing.first.line),
+      target: missing.first.target,
+      count: String(missing.count - 1),
+    },
+  );
+}
+
 export function SkillStatusChips(props: { skill: SkillStatusEntry; showBundledBadge?: boolean }) {
+  const notice = createMemo(() => missingSkillFilesNotice(props.skill));
   return (
     <div class="chip-row" style={{ "margin-top": "6px" }}>
       <span class="chip">{props.skill.source}</span>
       <Show when={props.showBundledBadge}>
         <span class="chip">{t("skillStatus.bundled")}</span>
       </Show>
-      <span class={["chip", isSkillAvailable(props.skill) ? "chip-ok" : "chip-warn"]}>
-        {t(isSkillAvailable(props.skill) ? "skillStatus.eligible" : "skillStatus.blocked")}
-      </span>
+      <Show
+        when={notice()}
+        fallback={
+          <span class={["chip", isSkillAvailable(props.skill) ? "chip-ok" : "chip-warn"]}>
+            {t(isSkillAvailable(props.skill) ? "skillStatus.eligible" : "skillStatus.blocked")}
+          </span>
+        }
+      >
+        {(message) => (
+          <>
+            <span class="chip chip-warn">{t("skillsPage.missingFiles")}</span>
+            <span class="settings-row__desc">{message()}</span>
+          </>
+        )}
+      </Show>
       <Show when={props.skill.disabled}>
         <span class="chip chip-warn">{t("skillStatus.disabled")}</span>
       </Show>

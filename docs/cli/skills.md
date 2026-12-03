@@ -236,7 +236,9 @@ The Control UI runs the same check when it loads Skills: a skill that points to
 files that don't exist shows **Missing files** instead of **Ready**, the
 Installed shelf counts them, and Settings > Skills can filter for them. Run the
 command to list every missing file. The skill page shows the first missing file,
-its line and how many more are missing. On your own workspace skills, if you can
+its line and how many more are missing. Agents > Skills shows the same warning
+without turning the skill off or removing it from `skills list --eligible`.
+On your own workspace skills, if you can
 start a chat and send messages, **Fix in chat** opens a separate chat for the
 selected agent with an unsent repair request. Your other drafts stay intact.
 

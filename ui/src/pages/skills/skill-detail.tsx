@@ -42,7 +42,12 @@ import {
   type SkillSecurityTone,
 } from "./skill-page-parts.tsx";
 import { SkillPageShell } from "./skill-page-shell.tsx";
-import { SkillTile, verdictForSkill, verdictStatus } from "./skill-status.tsx";
+import {
+  missingSkillFilesNotice,
+  SkillTile,
+  verdictForSkill,
+  verdictStatus,
+} from "./skill-status.tsx";
 import type { SkillsProps } from "./view-types.ts";
 
 type BinRow = { kind: "bin"; names: string[]; missing: boolean; install: boolean };
@@ -125,6 +130,7 @@ export function InstalledSkillPage(props: {
   controlsLocked: boolean;
   installLocked: boolean;
 }) {
+  const missingFileNotice = createMemo(() => missingSkillFilesNotice(props.skill));
   const updateLocked = createMemo(() => props.controlsLocked || !props.view.canUpdate);
   const context = useOptionalApplication();
   const gateway = context && projectGateway(context.gateway);
@@ -260,11 +266,7 @@ export function InstalledSkillPage(props: {
           <Show when={!props.skill.disabled && !isSkillAvailable(props.skill)}>
             <SettingsStatus kind="warn" label={t("skillsPage.tabs.needsSetup")} />
           </Show>
-          <Show
-            when={
-              !props.skill.disabled && isSkillAvailable(props.skill) && props.skill.missingFiles
-            }
-          >
+          <Show when={missingFileNotice()}>
             <SettingsStatus kind="warn" label={t("skillsPage.missingFiles")} />
           </Show>
         </>
@@ -283,11 +285,7 @@ export function InstalledSkillPage(props: {
               </InlineAlert>
             )}
           </Show>
-          <Show
-            when={
-              !props.skill.disabled && isSkillAvailable(props.skill) && props.skill.missingFiles
-            }
-          >
+          <Show when={missingFileNotice()}>
             <InlineAlert
               tone="warning"
               action={
@@ -303,21 +301,7 @@ export function InstalledSkillPage(props: {
                 ) : undefined
               }
             >
-              <Show when={props.skill.missingFiles}>
-                {(missing) =>
-                  t(
-                    missing().count > 1
-                      ? "skillsPage.moreMissingFilesNotice"
-                      : "skillsPage.missingFileNotice",
-                    {
-                      file: props.skill.filePath.split(/[\\/]/u).pop() ?? "",
-                      line: String(missing().first.line),
-                      target: missing().first.target,
-                      count: String(missing().count - 1),
-                    },
-                  )
-                }
-              </Show>
+              {missingFileNotice()}
             </InlineAlert>
           </Show>
           <Show when={reasons().length > 0}>
