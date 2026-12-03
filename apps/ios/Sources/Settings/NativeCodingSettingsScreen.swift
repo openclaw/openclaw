@@ -16,8 +16,6 @@ struct NativeCodingSettingsScreen: View {
                 }
                 .tint(OpenClawBrand.switchOn)
                 .accessibilityIdentifier("coding-show-pull-request-pills")
-            } footer: {
-                SettingsFootnote("Each chat’s pull requests appear as pills above the message box.")
             }
 
             Section {
