@@ -81,6 +81,12 @@
     <string name="selection_not_found" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"चयन अब उपलब्ध नहीं है"</string>
     <string name="message_not_sent" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"कार्रवाई स्वीकार नहीं की गई"</string>
     <string name="draft" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"ड्राफ़्ट"</string>
+    <string name="recovery_maybe" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"हो सकता है कि आपका संदेश नहीं पहुँचा हो।"</string>
+    <string name="recovery_first_may_arrive" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"आपका पहला संदेश अब भी पहुँच सकता है।"</string>
+    <string name="recovery_send_again" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"फिर से भेजें"</string>
+    <string name="recovery_send_new" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"नया संदेश भेजें"</string>
+    <string name="recovery_new_message" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"नया संदेश"</string>
+    <string name="recovery_edit_copy" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"नए संदेश के रूप में संपादित करें"</string>
     <string name="draft_sent" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"संदेश भेजा गया"</string>
     <string name="draft_sent_detail" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"उस चैट में भेज दिया गया है जहाँ से आपने शुरुआत की थी।"</string>
     <string name="draft_saved" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"ड्राफ़्ट सहेजा गया"</string>

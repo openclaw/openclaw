@@ -175,7 +175,11 @@ function DesktopRow(props: {
               {props.row.modelLabel && (
                 <>
                   {group() !== "done" && <span aria-hidden="true">·</span>}
-                  <SubagentModel label={props.row.modelLabel} provider={props.row.modelProvider} />
+                  <SubagentModel
+                    label={props.row.modelLabel}
+                    compactLabel={props.row.modelCompactLabel}
+                    provider={props.row.modelProvider}
+                  />
                 </>
               )}
             </span>

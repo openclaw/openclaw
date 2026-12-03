@@ -360,6 +360,7 @@ export function dispatchAgentRunFromGateway(params: {
           sessionKey: registeredRunEntry && getRpcSourceIdentity(registeredRunEntry).sessionKey,
           sessionId: registeredRunEntry && getRpcSourceIdentity(registeredRunEntry).sessionId,
           agentId: registeredRunEntry && getRpcSourceIdentity(registeredRunEntry).agentId,
+          storePath: registeredRunEntry && getRpcSourceIdentity(registeredRunEntry).storePath,
           ownerConnId: registeredRunEntry?.adapter.requester?.connectionId,
           ownerDeviceId: registeredRunEntry?.adapter.requester?.deviceId,
           initiatingPersonalOperator: registeredRunEntry?.adapter.initiatingPersonalOperator,

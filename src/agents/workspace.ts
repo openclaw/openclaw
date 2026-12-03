@@ -437,7 +437,7 @@ type EnsureAgentWorkspaceParams = {
    * Workspace provisioning mode. "runtime-managed-implicit" marks a workspace
    * owned by a runtime-managed (ACP) agent without an explicit workspace and
    * with a distinct authoritative cwd: only the directory is provisioned, and
-   * bootstrap files, workspace setup state, and `git init` are skipped (#92015).
+   * bootstrap files, workspace setup state, and `git init` are skipped.
    */
   provisioning?: "standard" | "runtime-managed-implicit";
 };
@@ -555,7 +555,7 @@ async function ensureAgentWorkspaceOwned(
   if (params?.provisioning === "runtime-managed-implicit") {
     // The workspace belongs to a runtime-managed agent with a distinct cwd.
     // Provision the directory (cwd fallback, media staging) without scaffolding
-    // bootstrap files, setup state, or a nested git repository (#92015).
+    // bootstrap files, setup state, or a nested git repository.
     await runWorkspaceFilesystemOperation({ kind: "mkdir", dir }, guard);
     assertHost?.();
     return { dir, bootstrapPending: false };
@@ -1033,5 +1033,3 @@ export async function loadExtraBootstrapFilesWithDiagnostics(
   }
   return { files, diagnostics };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

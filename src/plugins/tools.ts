@@ -692,6 +692,8 @@ function* resolvePluginToolsFromRegistry(
                     toolRaw as AnyAgentTool,
                     factoryContext.assertInvocationCurrent,
                     factoryContext.memoryAudience,
+                    factoryContext.runId,
+                    manifestPlugin?.toolMetadata?.[name]?.readOnlyActions,
                   ),
                 };
           }

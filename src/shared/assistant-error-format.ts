@@ -44,8 +44,9 @@ const MALFORMED_STREAMING_FRAGMENT_USER_MESSAGE =
 
 type ErrorPayload = Record<string, unknown>;
 
+// One sentence for every surface: the Control UI has Reset chat, channels have /reset.
 const PROVIDER_PRECAUTION_NOTICE =
-  "Chat stopped as a precaution. Review the findings in chat before continuing.";
+  "Chat stopped as a precaution. Review the findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).";
 // Older transcripts retain only the error code, so this copy is a live producer too.
 const PROVIDER_LEGACY_MISALIGNMENT_NOTICE =
   "The provider stopped this request as a safety precaution (misalignment).";
@@ -363,6 +364,7 @@ const TRANSPORT_ERRORS = [
 
 export function isKnownTransportErrorCode(value: string): boolean {
   return (
+    value === "UND_ERR_BODY_TIMEOUT" ||
     TRANSPORT_ERRORS.some(({ code }) => code.exec(value)?.[0] === value) ||
     inspectTlsCertificateError({ code: value })?.code === value
   );

@@ -614,6 +614,7 @@ platform, and connection type: **Web**, **App**, **Terminal** for the TUI, or
 device and platform labels are combined. Architecture labels such as **ARM** appear only
 when explicitly reported; a browser's `MacIntel` value does not identify an Intel
 CPU because Apple silicon Macs and desktop-mode iPads also report it.
+Guests have a **Guest** badge next to their name on this card, but not in the list.
 
 Toggle the sidebar with **⌘B** on Mac or **Ctrl+B** on Windows/Linux. Open the command palette with **⌘K**, **⌘P**, or **⌘Shift+P** on Mac, or **Ctrl+K**, **Ctrl+P**, or **Ctrl+Shift+P** on Windows/Linux. These shortcuts also work while typing and inside embedded widgets; the P shortcuts open the palette instead of browser printing. Mac **Ctrl+B** and **Ctrl+K** remain available for native text editing.
 
@@ -725,6 +726,10 @@ CLI catalog headers keep their workspace/session breadcrumbs.
 An ordinary **New Session** chat starts without a parent. When you explicitly
 create a child session or fork a conversation, the header links to its parent.
 
+On the **Sessions** page, expand a row to open **Session details**. On phones,
+tap a shortened value such as the session key, model, or provider to read it in
+full. With a keyboard, focus the value to reveal the full text.
+
 ### Session menu
 
 Root sessions and ordinary Home-linked dashboard sessions can be pinned. Restore an archived chat before pinning it with the sidebar button, session menu, or a drop into **Pinned**. Spawned and nested-child sessions reject pin requests, including when they appear as top-level threads. Subagent runs also reject pin requests and remain outside sidebar navigation.
@@ -732,7 +737,7 @@ Root sessions and ordinary Home-linked dashboard sessions can be pinned. Restore
 An ordinary conversation's **Actions** menu also offers **Move to group**.
 Existing ordinary chats that still link to Home remain top-level sessions.
 
-Pinning a session in **Pinned** is personal. With **Group by** set to **Custom groups**, drag an uncategorized chat from **Pinned** back onto its **Other** header (or **Groups** for a group chat) to unpin it, even with read-only access. This changes only your pin, not the shared conversation. With **Hide empty groups** set to **Never**, Other appears during the return drag when its last chat is pinned. Groups remains visible when its only group chat is pinned. Home has its own navigation entry, so dropping a personal Home pin onto Other does not unpin it for a read-only viewer. With a writable signed-in profile, the `sessions_list` tool reads that same list in sidebar order, and a `sessions` pin or unpin updates it for the requester only. Read-only tools can still list the requester's saved pins; they do not read a browser's device-local layout. Dragging a session to the rail creates a separate shortcut; removing either does not remove the other. A parent dragged to the rail is a single shortcut. Its indented child tree and expand/collapse controls remain in the Sessions list, subject to the current filters.
+Pinning a session in **Pinned** is personal. With **Group by** set to **Custom groups**, drag an uncategorized chat from **Pinned** back onto its **Other** header (or **Groups** for a group chat) to unpin it, even with read-only access. This changes only your pin, not the shared conversation. When you drag the last ordinary chat out of **Pinned**, **Other** appears as a drop target, even with empty groups hidden. With **Hide empty groups** set to **Never**, **Groups** remains visible when its only group chat is pinned. Home has its own navigation entry, so dropping a personal Home pin onto Other does not unpin it for a read-only viewer. With a writable signed-in profile, the `sessions_list` tool reads that same list in sidebar order, and a `sessions` pin or unpin updates it for the requester only. Read-only tools can still list the requester's saved pins; they do not read a browser's device-local layout. Dragging a session to the rail creates a separate shortcut; removing either does not remove the other. A parent dragged to the rail is a single shortcut. Its indented child tree and expand/collapse controls remain in the Sessions list, subject to the current filters.
 
 The root menu keeps everyday actions together: **Pin/Unpin**, **Rename**, **Mark as unread/read**, **Copy link**, **Open in**, **Assign to…**, **Move to group**, and **Archive/Restore**. Assignment appears only when the eligible directory contains more than one person or agent, including yourself; online presence does not determine eligibility. The sidebar also offers **Snooze/Wake session** beside Archive. A session with children has one **Archive session** submenu with **Session only** and **Archive session and children…**; the latter still confirms the affected conversations.
 

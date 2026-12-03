@@ -822,11 +822,8 @@ describe("slack delivery trace goldens", () => {
     });
   }
 
-  it.each([
-    ["start", "message_not_in_streaming_state"],
-    ["append", "message_not_in_streaming_state"],
-    ["append", "stream_timeout"],
-  ] as const)("keeps progress editable after native %s rejects with %s", async (method, code) => {
+  it("keeps progress editable after native start rejects with message_not_in_streaming_state", async () => {
+    const code = "message_not_in_streaming_state";
     const events = await runSlackTrace("progress-native-unified", {
       steps: turnSteps(
         { kind: "partial", text: "Checking the first file." },
@@ -841,32 +838,17 @@ describe("slack delivery trace goldens", () => {
         { kind: "final", text: "All files checked." },
       ),
       beforeStep: async (step) => {
-        if (step.kind === "partial") {
-          if (step.text === "Checking the first file." && method === "start") {
-            traceState.rejectStartStreamCode = code;
-          }
-          if (step.text === "Checking the second file." && method === "append") {
-            await traceState.turn?.replyOptions?.onReasoningStream?.({
-              text: "Waiting for checks.",
-            });
-            traceState.rejectStreamCode = code;
-          }
+        if (step.kind === "partial" && step.text === "Checking the first file.") {
+          traceState.rejectStartStreamCode = code;
         }
       },
     });
     expect(events).toContainEqual(
       expect.objectContaining({
-        kind: method === "start" ? "chat.startStream" : "chat.appendStream",
+        kind: "chat.startStream",
         data: expect.objectContaining({ result: { ok: false, error: code } }),
       }),
     );
-    if (method === "append") {
-      expect(wirePayloads(events, "chat.appendStream").at(-1)).toMatchObject({
-        chunks: expect.arrayContaining([
-          expect.objectContaining({ title: "🧠 Waiting for checks." }),
-        ]),
-      });
-    }
     const posts = wirePayloads(events, "chat.postMessage");
     const edits = wirePayloads(events, "chat.update");
     expect(posts).toContainEqual(
@@ -881,6 +863,75 @@ describe("slack delivery trace goldens", () => {
     ).toHaveLength(1);
     expect(wirePayloads(events, "chat.delete")).toHaveLength(1);
   });
+
+  it.each(["message_not_in_streaming_state", "stream_timeout"] as const)(
+    "continues the native card on a new stream after an append rejects with %s",
+    async (code) => {
+      const events = await runSlackTrace("progress-native-unified", {
+        steps: turnSteps(
+          { kind: "partial", text: "Checking the first file." },
+          { kind: "tool-progress", name: "read", phase: "start" },
+          { kind: "advance", ms: 2000 },
+          { kind: "partial", text: "Checking the second file." },
+          { kind: "advance", ms: 2000 },
+          { kind: "partial", text: "Checking the third file." },
+          { kind: "advance", ms: 2000 },
+          { kind: "final", text: "All files checked." },
+        ),
+        beforeStep: async (step) => {
+          if (step.kind !== "partial") {
+            return;
+          }
+          if (step.text === "Checking the second file.") {
+            await traceState.turn?.replyOptions?.onReasoningStream?.({
+              text: "Waiting for checks.",
+            });
+            // Slack ends this stream: its appends and stop fail from now on.
+            traceState.rejectStreamCode = code;
+          }
+          if (step.text === "Checking the third file.") {
+            // Only the ended stream rejects; the continuation is a new stream.
+            traceState.rejectStreamCode = undefined;
+          }
+        },
+      });
+      const methods = events.map((event) => event.kind);
+      const rejected = events.findIndex(
+        (event) =>
+          event.kind === "chat.appendStream" &&
+          JSON.stringify(event.data).includes(`"error":"${code}"`),
+      );
+      expect(rejected).toBeGreaterThan(-1);
+      // The card continues on a new stream in the thread, carrying the row the
+      // ended stream never showed; no stop is sent to the ended stream.
+      const reopened = methods.indexOf("chat.startStream", rejected);
+      expect(reopened).toBeGreaterThan(rejected);
+      expect(methods.slice(rejected, reopened)).not.toContain("chat.stopStream");
+      expect(events[reopened]).toMatchObject({
+        data: expect.objectContaining({
+          payload: expect.objectContaining({
+            chunks: expect.arrayContaining([
+              expect.objectContaining({ title: "🧠 Waiting for checks." }),
+            ]),
+          }),
+        }),
+      });
+      // No draft card stands in for the native one.
+      expect(wirePayloads(events, "chat.update")).toEqual([]);
+      expect(
+        collectSlackWireTexts(events).filter((text) => text.includes("All files checked.")),
+      ).toHaveLength(1);
+      // The finished card lands on the new stream, which is then stopped.
+      expect(wirePayloads(events.slice(reopened), "chat.appendStream")).toContainEqual(
+        expect.objectContaining({
+          chunks: expect.arrayContaining([
+            expect.objectContaining({ title: "🧠 Waiting for checks.", status: "complete" }),
+          ]),
+        }),
+      );
+      expect(methods.slice(reopened)).toContain("chat.stopStream");
+    },
+  );
 
   it("discards a Slack-stopped native stream without a duplicate final or stop request", async () => {
     let streamTs: string | undefined;

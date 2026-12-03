@@ -25,6 +25,20 @@ function normalizeOperatorInputs(value: unknown): BrowserOperatorInput[] {
   }
   return value.map((entry): BrowserOperatorInput => {
     const record = isRecord(entry) ? entry : undefined;
+    if (record?.kind === "selectOption") {
+      const { menuId, index } = record;
+      if (
+        typeof menuId !== "string" ||
+        !menuId ||
+        !(
+          index === null ||
+          (typeof index === "number" && Number.isSafeInteger(index) && index >= 0)
+        )
+      ) {
+        throw new Error("selectOption requires a menuId and an option index or null");
+      }
+      return { kind: "selectOption", menuId, index };
+    }
     if (record?.kind === "dismissPasskey") {
       return { kind: "dismissPasskey" };
     }

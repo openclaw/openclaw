@@ -409,7 +409,10 @@ Quote `--prefix` and `--git-dir` values containing spaces or shell characters wh
   <Step title="Refresh loaded gateway service">
     If a Gateway service is already loaded from that same prefix, the script runs
     `openclaw gateway install --force` with the service's recorded `--port`, if present.
-    This activates the replacement service. The installer then checks Gateway health
+    On Linux, a cleanly stopped service stays stopped and enabled: only its files are
+    refreshed. Older CLIs that cannot refresh the files without starting the service
+    leave its definition alone. Running services still restart, and a failed service
+    can still start after repair. After activation the installer checks Gateway health
     best-effort. After conversion to the resident launcher, the installed CLI must
     identify the selected release and the
     conversion must identify the previous installation: this prefix's private npm

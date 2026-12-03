@@ -40,7 +40,11 @@ import {
   type CrabboxBinary,
 } from "../extensions/crabbox/cli-runtime-api.js";
 import { redactSupportString } from "../src/logging/diagnostic-support-redaction.js";
-import { crabboxProviderChain, normalizeCrabboxWorkload } from "./crabbox-routing-policy.mts";
+import {
+  crabboxProviderChain,
+  normalizeCrabboxWorkload,
+  OPENCLAW_BUILD_MIN_MEMORY_MIB,
+} from "./crabbox-routing-policy.mts";
 import {
   prepareCrabboxSourceCapsule,
   type CrabboxSourceCapsule,
@@ -1144,6 +1148,45 @@ function ensureBoatDefaultClass(commandArgs: string[], providerName: string) {
   // Keep the repository's generic class unchanged for other providers.
   const normalizedArgs = [...commandArgs];
   normalizedArgs.splice(commandOptionEnd(normalizedArgs), 0, "--class", "fast");
+  return normalizedArgs;
+}
+
+// AWS Linux class fallback can reach 2 GiB types; keep fresh repository builds off them.
+function ensureAwsBuildMemoryFloor(commandArgs: string[], selection: ProviderSelection) {
+  if (
+    !["run", "warmup"].includes(commandArgs[0] ?? "") ||
+    canonicalProviderName(selection.provider) !== "aws"
+  ) {
+    return commandArgs;
+  }
+  const config = resolvedCrabboxConfig();
+  const { options, optionEntries } = parseCommandInvocation(help.text, commandArgs);
+  const flag = (name: string) => optionEntries.findLast((entry) => entry.name === name)?.value;
+  const capacity = isRecord(config?.capacity) ? config.capacity : {};
+  // Builds are explicit CI/release workloads or the repository check profile.
+  // Crabbox rejects minimums for reuse and pools; exact types, small classes and
+  // explicit minimums are deliberate probes.
+  if (
+    config?.serverTypeExplicit !== false ||
+    !(
+      ["ci-fast", "ci-proof", "release-proof"].includes(selection.workload) ||
+      (["", "untrusted"].includes(selection.workload) &&
+        (flag("profile") ?? config.profile) === "openclaw-check")
+    ) ||
+    ["tiny", "small"].includes(flag("class") ?? String(config.class)) ||
+    !["", "linux"].includes(effectiveTargetContext(commandArgs).target) ||
+    ["id", "pool", "type", "min-memory-mib"].some((name) => options.has(name)) ||
+    Number(capacity.minMemoryMiB ?? 0) >= OPENCLAW_BUILD_MIN_MEMORY_MIB
+  ) {
+    return commandArgs;
+  }
+  const normalizedArgs = [...commandArgs];
+  normalizedArgs.splice(
+    commandOptionEnd(normalizedArgs),
+    0,
+    "--min-memory-mib",
+    String(OPENCLAW_BUILD_MIN_MEMORY_MIB),
+  );
   return normalizedArgs;
 }
 
@@ -3889,6 +3932,7 @@ let normalizedArgs = ensureAwsMacOnDemandMarket(
   ),
   provider,
 );
+normalizedArgs = ensureAwsBuildMemoryFloor(normalizedArgs, providerSelection);
 
 console.error(
   `[crabbox] bin=${displayBinary} version=${version} provider=${provider || "unknown"} providers=${providers.join(",") || "unknown"}`,

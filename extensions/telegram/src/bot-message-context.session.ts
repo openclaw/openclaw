@@ -428,7 +428,7 @@ export async function buildTelegramInboundContextPayload(
   });
   const commandBody = normalizeCommandBody(nativeCommandBody ?? rawBody, {
     botUsername: normalizeOptionalLowercaseString(primaryCtx.me?.username),
-    // Preserve multiline text-directive arguments for the core boundary (#138545);
+    // Preserve multiline text-directive arguments for the core boundary;
     // native strictness is re-derived core-side from the same text.
     preserveArguments: true,
   });

@@ -24,6 +24,7 @@ import {
   schtasksRegistration,
   schtasksResponses,
   withWindowsEnv,
+  writeGatewayScript,
   type SpawnSyncResult,
 } from "./test-helpers/schtasks-fixtures.js";
 
@@ -163,6 +164,63 @@ describe("Windows Startup launcher", () => {
       expect(childUnref).toHaveBeenCalledOnce();
     });
   });
+
+  it.each(["generated", "customized", "customized pair"] as const)(
+    "preserves a %s Windows login item on reinstall",
+    async (kind) => {
+      await withWindowsEnv("openclaw-win-legacy-", async ({ env }) => {
+        await writeGatewayScript(env);
+        const cmd = resolveStartupEntryPath(env, "cmd");
+        const scriptPath = resolveTaskScriptPath(env);
+        const entry = [
+          "@echo off",
+          "rem OpenClaw Gateway (v2026.4.21)",
+          `start "" /min cmd.exe /d /c ${scriptPath}`,
+          ...(kind === "generated" ? [] : ["rem Operator-owned startup action"]),
+          "",
+        ].join("\r\n");
+        await fs.mkdir(path.dirname(cmd), { recursive: true });
+        await fs.writeFile(cmd, entry);
+        const hidden = resolveStartupEntryPath(env, "vbs");
+        const existingVbs = "' operator-owned login item\r\n";
+        if (kind === "customized pair") {
+          await fs.writeFile(hidden, existingVbs);
+        }
+        schtasksRegistration.response = { code: 1, stdout: "", stderr: "Task not found" };
+        spawnSync.mockImplementation((_exe, args) =>
+          args?.includes("-EncodedCommand")
+            ? makeSpawnSyncResult({ status: 1, stdout: "-2147024894" })
+            : makeSpawnSyncResult({
+                stdout: JSON.stringify([{ ProcessId: 1, Name: "other.exe" }]),
+              }),
+        );
+        inspectPortUsageMock.mockResolvedValue({
+          port: 18789,
+          status: "free",
+          listeners: [],
+          hints: [],
+        });
+        schtasksResponses.push({ code: 1, stdout: "", stderr: "Access is denied." });
+        await installScheduledTask({
+          env,
+          stdout: new PassThrough(),
+          programArguments: ["C:\\node.exe", "gateway", "--port", "18789"],
+          environment: {
+            OPENCLAW_SERVICE_KIND: "gateway",
+            OPENCLAW_WINDOWS_TASK_HIDDEN_LAUNCHER: "1",
+          },
+        });
+        expect(await fs.readFile(cmd, "utf8")).toBe(entry);
+        if (kind === "generated") {
+          await expect(fs.access(hidden)).rejects.toMatchObject({ code: "ENOENT" });
+        } else if (kind === "customized") {
+          expect(await fs.readFile(hidden, "utf16le")).toContain(scriptPath);
+        } else {
+          expect(await fs.readFile(hidden, "utf8")).toBe(existingVbs);
+        }
+      });
+    },
+  );
 
   it.each(["stop", "restart", "reinstall"] as const)(
     "%s extinguishes the installed supervisor tree without touching another checkout",

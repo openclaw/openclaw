@@ -187,7 +187,6 @@ async function requestOpenAISpeech(
     throw new Error("OpenAI API key missing");
   }
   const responseFormat =
-    (mode === "telephony" ? "pcm" : undefined) ??
     config.responseFormat ??
     (isGroqSpeechBaseUrl(config.baseUrl) ? "wav" : req.target === "voice-note" ? "opus" : "mp3");
   const { resolveGeneratedMediaMaxBytes } =
@@ -232,6 +231,9 @@ async function requestOpenAISpeech(
     instructions: effectiveInstructions,
     extraBody: config.extraBody,
   });
+  if (mode === "telephony") {
+    payload.response_format = "pcm";
+  }
   const requestBody = JSON.stringify(payload);
   const requestUrl = `${config.baseUrl}/audio/speech`;
   const debugProxyFetchPatchInstalled = proxyCaptureSdk.isDebugProxyGlobalFetchPatchInstalled();

@@ -420,7 +420,7 @@ export function buildCodexOpenClawPromptContext(params: {
  * Renders the watched-sessions block for the Codex per-turn runtime context.
  * Codex builds its own instruction layers, so the embedded prompt's Watched
  * Sessions section must be re-surfaced here or Codex-backed main sessions
- * keep refusing cross-session questions (openclaw#114797).
+ * keep refusing cross-session questions.
  */
 export async function prepareCodexWatchedSessionsContext(params: {
   attempt: EmbeddedRunAttemptParams;

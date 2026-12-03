@@ -4,6 +4,7 @@ import { createLazyImportLoader } from "../shared/lazy-promise.js";
 import type { CliPluginRegistryScope } from "./command-catalog-types.js";
 import { measureCliCommandStartup } from "./command-startup-timing.js";
 import { withConsoleLogsRoutedToStderr } from "./json-output-mode.js";
+import { retainCliRootPluginRegistry } from "./runtime-cleanup-scope.js";
 
 const pluginRegistryModuleLoader = createLazyImportLoader(
   () => import("../plugins/runtime/runtime-registry-loader.js"),
@@ -40,7 +41,8 @@ export async function ensureCliPluginRegistryLoaded(params: {
       ...(params.config ? { config: params.config } : {}),
       ...(persistedSandboxBackendIds ? { persistedSandboxBackendIds } : {}),
     });
-  await measureCliCommandStartup("plugin-registry-runtime-load", () =>
+  const close = await measureCliCommandStartup("plugin-registry-runtime-load", () =>
     params.routeLogsToStderr ? withConsoleLogsRoutedToStderr(load) : load(),
   );
+  retainCliRootPluginRegistry(close);
 }

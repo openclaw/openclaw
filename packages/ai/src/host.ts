@@ -171,6 +171,8 @@ export interface AiTransportHost {
     precedence?: "caller-wins" | "defaults-win";
     model?: object;
   }): ModelRequestHeaders | undefined;
+  /** Whether this resolved route runs a self-hosted model on a local endpoint. */
+  isLocalGenerationModel?(model: Model, responseModel?: string): boolean;
   /** Returns the host-configured request timeout attached to a model. */
   resolveModelRequestTimeoutMs(model: Model): number | undefined;
   /** With scope "fetch", requires guarded fetch dispatch; native WebSockets must also exclude it. */

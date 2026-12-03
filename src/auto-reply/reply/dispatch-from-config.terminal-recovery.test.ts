@@ -281,6 +281,42 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     expect(dispatchParams.dispatcher.sendFinalReply).not.toHaveBeenCalled();
   });
 
+  it("records a stopped run as aborted, not completed", async () => {
+    const replyResolver: ReplyResolver = async (_ctx, options) => {
+      options?.onAgentRunStart?.("stopped-run");
+      options?.onAgentRunTerminalOutcome?.("aborted");
+      return undefined;
+    };
+
+    const result = await dispatchReplyFromConfig(createVisibleDispatchParams(replyResolver));
+
+    expect(readAgentRunTerminalOutcome(result)).toBe("aborted");
+  });
+
+  it("records a run the user stops mid-turn as aborted", async () => {
+    const replyResolver: ReplyResolver = async (_ctx, options) => {
+      options?.onAgentRunStart?.("stopped-run");
+      expect(options?.replyOperation?.abortByUser()).toBe(true);
+      return undefined;
+    };
+
+    const result = await dispatchReplyFromConfig(createVisibleDispatchParams(replyResolver));
+
+    expect(readAgentRunTerminalOutcome(result)).toBe("aborted");
+  });
+
+  it("records a run whose watchdog stall ends the turn as failed, not stopped", async () => {
+    const replyResolver: ReplyResolver = async (_ctx, options) => {
+      options?.onAgentRunStart?.("stalled-run");
+      expect(options?.replyOperation?.abortForStall()).toBe(true);
+      return undefined;
+    };
+
+    const result = await dispatchReplyFromConfig(createVisibleDispatchParams(replyResolver));
+
+    expect(readAgentRunTerminalOutcome(result)).toBe("failed");
+  });
+
   it.each([
     ["group", true, true, "slack", true],
     ["group", false, false, "slack", false],

@@ -178,7 +178,6 @@ struct CommandSessionsScreen: View {
     /// Bumped by the partial-load retry button; part of `refreshID` so `.task(id:)` refetches.
     @State private var refreshNonce = 0
     @State private var statusScope: SessionStatusScope = .active
-    @State private var now: Date = .now
     @State private var scrollAnchor = RootSidebarScrollAnchor()
     /// Where each row stood when a finger landed on the list; moves wait until it lifts.
     @State private var heldPlacement: [String: SessionListSection.ID]?
@@ -282,20 +281,6 @@ struct CommandSessionsScreen: View {
         .onChange(of: self.availableStatusScopes, initial: true) { _, scopes in
             if !scopes.contains(self.statusScope) {
                 self.statusScope = .active
-            }
-        }
-        .task(id: visible) {
-            self.now = .now
-            while let wake = OpenClawChatSessionSnooze.nextWake(
-                in: self.visibleSessions(mainSessionKey: self.resolvedMainSessionKey), now: self.now)
-            {
-                do {
-                    try await Task.sleep(for: .seconds(max(0, wake.timeIntervalSinceNow) + 0.001))
-                    try Task.checkCancellation()
-                } catch {
-                    return
-                }
-                self.now = .now
             }
         }
     }
@@ -604,12 +589,15 @@ struct CommandSessionsScreen: View {
 
     private func visibleSessions(mainSessionKey: String) -> [OpenClawChatSessionEntry] {
         let currentKey = self.resolvedCurrentSessionKey
+        // The live roster already advances its clock when a snooze expires.
+        let now = self.statusScope == .archived || self.statusScope == .automations
+            ? Date.distantPast : self.sidebarModel.now
         return self.sourceSessions
             .filter { CommandCenterTab.isListedChatSession(
                 $0.key,
                 mainSessionKey: mainSessionKey,
                 defaultSessionKey: self.appModel.mainSessionKey) }
-            .filter { self.statusScope.includes($0, at: self.now, currentSessionKey: currentKey) }
+            .filter { self.statusScope.includes($0, at: now, currentSessionKey: currentKey) }
     }
 
     private func updateHeldPlacement(_ shown: [SessionListSection]) {
@@ -636,8 +624,6 @@ struct CommandSessionsScreen: View {
 
     /// Child rows line up under the parent's title, so each level moves in by the icon and its gap.
     static let familyIndent: CGFloat = 32
-    /// The line under a parent runs through the center of its icon.
-    static let familyGuideOffset: CGFloat = 21
 
     private func familyRows(
         _ section: SessionListSection,
@@ -666,35 +652,24 @@ struct CommandSessionsScreen: View {
                         parentID: node.id,
                         childCount: node.children.count,
                         isExpanded: !self.collapsedParents.contains(node.id),
-                        font: .system(size: 12, weight: .semibold),
-                        countFont: OpenClawType.footnote)
+                        chevronFont: .system(size: 12, weight: .semibold))
                     {
                         self.toggleFamily(node.id)
                     }
+                    .font(OpenClawType.footnote)
                 }
             }
             .padding(.leading, CGFloat(depth) * Self.familyIndent)
-            .background { self.familyGuides(depth: depth) }
-        case let .showMore(parentID, depth, hiddenCount):
+        case let .showMore(parentID, depth, _, nextLimit):
             SessionFamilyShowMoreButton(
-                hiddenCount: hiddenCount,
-                leading: CGFloat(depth) * Self.familyIndent + Self.familyIndent + 10,
-                font: OpenClawType.subheadMedium)
+                leading: CGFloat(depth) * Self.familyIndent + Self.familyIndent + 10)
             {
                 withAnimation(self.reduceMotion ? nil : .snappy(duration: 0.24)) {
-                    self.shownChildren[parentID] = SessionFamilyRows.nextLimit(after: self.shownChildren[parentID])
+                    self.shownChildren[parentID] = nextLimit
                 }
             }
-            .background { self.familyGuides(depth: depth) }
+            .font(OpenClawType.subheadMedium)
             .accessibilityIdentifier("SessionDashboard.ShowMore.\(parentID)")
-        }
-    }
-
-    private func familyGuides(depth: Int) -> some View {
-        ZStack(alignment: .leading) {
-            ForEach(0..<depth, id: \.self) { level in
-                SessionFamilyGuide(offset: Self.familyGuideOffset + CGFloat(level) * Self.familyIndent)
-            }
         }
     }
 

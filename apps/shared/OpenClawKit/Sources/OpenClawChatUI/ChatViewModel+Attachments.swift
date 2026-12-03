@@ -519,14 +519,44 @@ extension OpenClawChatViewModel {
         preparation: UUID? = nil) async
     {
         guard self.ownsAttachmentSession(expectedSession) else { return }
-        let advertisedLimits = await self.transport.attachmentLimits()
+        let limits = await transport.attachmentLimits() ?? .legacyClientFallback
+        guard self.ownsAttachmentSession(expectedSession), !self.isAttachmentPreparationRemoved(preparation) else {
+            return
+        }
+        let available = attachments.reduce(limits.maxBytes) { max(0, $0 - $1.data.count) }
         do {
+            let copy = try await ChatPickedVideo.compressedCopy(of: url, maxBytes: available)
+            defer {
+                if let copy {
+                    try? FileManager.default.removeItem(at: copy)
+                }
+            }
+            guard !self.isAttachmentPreparationRemoved(preparation) else { return }
             try await self.addFileAttachment(
-                url: url,
-                fileName: fileName,
-                mimeType: mimeType,
-                advertisedLimits: advertisedLimits,
+                url: copy ?? url,
+                fileName: copy == nil ? fileName : (fileName as NSString).deletingPathExtension + ".mp4",
+                mimeType: copy == nil ? mimeType : "video/mp4",
+                advertisedLimits: limits,
                 expectedSession: expectedSession,
+                preparation: preparation)
+        } catch let ChatPickedVideo.PreparationError.tooLarge(bytes) {
+            guard self.ownsAttachmentSession(expectedSession) else { return }
+            let size = ByteCountFormatter()
+            size.countStyle = .file
+            size.allowsNonnumericFormatting = false
+            let format = if available < limits.maxBytes {
+                String(localized: """
+                This video is %1$@ and only %2$@ is left in this message. \
+                Remove other attachments and select it again, or choose a smaller video.
+                """)
+            } else {
+                String(localized: "This video is %1$@, over the %2$@ limit for a message. Choose a smaller video.")
+            }
+            self.reportAttachmentFailure(
+                String(
+                    format: format,
+                    size.string(fromByteCount: Int64(bytes)),
+                    size.string(fromByteCount: Int64(available))),
                 preparation: preparation)
         } catch ChatAttachmentReadError.tooLarge {
             guard self.ownsAttachmentSession(expectedSession) else { return }

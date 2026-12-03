@@ -209,7 +209,7 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
                 stopped: state.stopped,
                 liveText: state.liveText) { return child }
         } else if let child = try await ActivityPillsFixture.history(sessionKey: sessionKey) { return child }
-        return try await self.store.history(sessionKey: sessionKey)
+        return try await self.store.historyWithParticipation(sessionKey: sessionKey)
     }
 
     func watchSessionPullRequests(sessionKeys: [String]) async throws -> Bool? {
@@ -393,17 +393,6 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
     {
         let response = try await store.sessions()
         var sessions = response.sessions
-        if self.fixture.sessionIDPrefix == "screenshot-fixture",
-           ProcessInfo.processInfo.arguments.contains("--openclaw-subagent-wait-fixture")
-        {
-            sessions[0].hasActiveSubagentRun = true
-            sessions.append(OpenClawChatSessionEntry(
-                key: "agent:main:subagent:fixture-helper",
-                displayName: "Project helper",
-                parentSessionKey: self.fixture.sessionKey,
-                status: "running",
-                hasActiveRun: true))
-        }
         await ActivityPillsFixture.decorate(sessions: &sessions, stoppedAt: self.store.stoppedChildAt)
         if ScreenshotFixtureMode.groupControlsEnabled { sessions += await DrawerGroupFixture.store.sessions() }
         if ScreenshotFixtureMode.sessionStatesEnabled { sessions += ScreenshotFixtureMode.sessionStateRows() }
@@ -597,17 +586,7 @@ actor LocalFixtureChatStore {
         if Self.playsWorkingLineFixture, let runID = self.activeRunID {
             startupSnapshot = OpenClawChatInFlightRun(runId: runID, text: "", events: self.fixtureToolEvents)
         }
-        let historyMessages: [OpenClawChatMessage] = if self.fixture.sessionIDPrefix == "screenshot-fixture",
-                                                        ProcessInfo.processInfo.arguments
-                                                            .contains("--openclaw-subagent-wait-fixture"),
-                                                            normalizedSessionKey == "agent:main:subagent:fixture-helper"
-        {
-            [Self.message(
-                role: "assistant",
-                text: "OPENCLAW_HELPER_SESSION",
-                timestamp: 1,
-                transcriptMessageID: "fixture-helper-answer")]
-        } else if ScreenshotFixtureMode.chatSwitchEnabled {
+        let historyMessages: [OpenClawChatMessage] = if ScreenshotFixtureMode.chatSwitchEnabled {
             Self.chatSwitchTranscript(
                 secondSession: normalizedSessionKey == ScreenshotFixtureMode.chatSwitchSecondSessionKey)
         } else {
@@ -1183,7 +1162,7 @@ actor LocalFixtureChatStore {
     private static func seedMessages(fixture: LocalChatFixture) -> [OpenClawChatMessage] {
         let now = Date().timeIntervalSince1970 * 1000
         if Self.sharedChatFixture {
-            return Self.sharedChatMessages(now: now)
+            return Self.sharedChatMessages(now: now) + Self.mentionMessages(now: now)
         }
         if ProcessInfo.processInfo.arguments.contains("--openclaw-reaction-tool-fixture") {
             return Self.reactionToolMessages(now: now)
