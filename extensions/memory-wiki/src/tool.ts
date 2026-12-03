@@ -87,39 +87,106 @@ const WikiClaimSchema = Type.Object(
   },
   { additionalProperties: false },
 );
+const WikiRelationshipSchema = Type.Object(
+  {
+    targetId: Type.Optional(Type.String({ minLength: 1 })),
+    targetPath: Type.Optional(Type.String({ minLength: 1 })),
+    targetTitle: Type.Optional(Type.String({ minLength: 1 })),
+    kind: Type.Optional(Type.String({ minLength: 1 })),
+    weight: optionalFiniteNumberSchema({ minimum: 0 }),
+    confidence: optionalFiniteNumberSchema({ minimum: 0, maximum: 1 }),
+    evidenceKind: Type.Optional(Type.String({ minLength: 1 })),
+    privacyTier: Type.Optional(Type.String({ minLength: 1 })),
+    note: Type.Optional(Type.String({ minLength: 1 })),
+    updatedAt: Type.Optional(Type.String({ minLength: 1 })),
+  },
+  { additionalProperties: false },
+);
+const WikiPersonCardSchema = Type.Object(
+  {
+    canonicalId: Type.Optional(Type.String({ minLength: 1 })),
+    handles: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+    socials: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+    emails: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+    timezone: Type.Optional(Type.String({ minLength: 1 })),
+    lane: Type.Optional(Type.String({ minLength: 1 })),
+    askFor: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+    avoidAskingFor: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+    bestUsedFor: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+    notEnoughFor: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+    confidence: optionalFiniteNumberSchema({ minimum: 0, maximum: 1 }),
+    privacyTier: Type.Optional(Type.String({ minLength: 1 })),
+    lastRefreshedAt: Type.Optional(Type.String({ minLength: 1 })),
+  },
+  {
+    additionalProperties: false,
+    description: "For upsert_entity, omit this object to preserve the existing person card.",
+  },
+);
 const WikiApplySchema = Type.Object(
   {
     op: Type.Union([
       Type.Literal("create_synthesis"),
+      Type.Literal("upsert_entity"),
       Type.Literal("update_metadata"),
       Type.Literal("synthesis"),
+      Type.Literal("entity"),
       Type.Literal("metadata"),
     ]),
     title: Type.Optional(Type.String({ minLength: 1 })),
     body: Type.Optional(Type.String({ minLength: 1 })),
     lookup: Type.Optional(Type.String({ minLength: 1 })),
+    entityType: Type.Optional(Type.String({ minLength: 1 })),
+    canonicalId: Type.Optional(Type.String({ minLength: 1 })),
+    aliases: Type.Optional(
+      Type.Array(Type.String({ minLength: 1 }), {
+        description:
+          "For upsert_entity, supply the complete replacement list, not additions. Omit to preserve existing values; [] clears the list.",
+      }),
+    ),
+    privacyTier: Type.Optional(Type.String({ minLength: 1 })),
+    bestUsedFor: Type.Optional(
+      Type.Array(Type.String({ minLength: 1 }), {
+        description:
+          "For upsert_entity, supply the complete replacement list, not additions. Omit to preserve existing values; [] clears the list.",
+      }),
+    ),
+    notEnoughFor: Type.Optional(
+      Type.Array(Type.String({ minLength: 1 }), {
+        description:
+          "For upsert_entity, supply the complete replacement list, not additions. Omit to preserve existing values; [] clears the list.",
+      }),
+    ),
+    relationships: Type.Optional(
+      Type.Array(WikiRelationshipSchema, {
+        description:
+          "For upsert_entity, supply the complete replacement list, not additions. Omit to preserve existing values; [] clears the list.",
+      }),
+    ),
+    personCard: Type.Optional(WikiPersonCardSchema),
+    lastRefreshedAt: Type.Optional(Type.String({ minLength: 1 })),
     sourceIds: Type.Optional(
       Type.Array(Type.String({ minLength: 1 }), {
         description:
-          "For update_metadata, supply the complete replacement list, not additions. Omit to preserve existing values; [] clears the list.",
+          "For update_metadata and upsert_entity, supply the complete replacement list, not additions. Omit to preserve existing values; [] clears the list.",
       }),
     ),
     claims: Type.Optional(
       Type.Array(WikiClaimSchema, {
         description:
-          "For update_metadata, supply the complete replacement list, not additions. Omit to preserve existing values; [] clears the list.",
+          "For update_metadata and upsert_entity, supply the complete replacement list, not additions. Omit to preserve existing values; [] clears the list.",
       }),
     ),
     contradictions: Type.Optional(
       Type.Array(Type.String({ minLength: 1 }), {
         description:
-          "For update_metadata, supply the complete replacement list, not additions. Omit to preserve existing values; [] clears the list.",
+          "For update_metadata and upsert_entity, supply the complete replacement list, not additions. Omit to preserve existing values; [] clears the list.",
       }),
     ),
     questions: Type.Optional(
       Type.Array(Type.String({ minLength: 1 }), {
         description:
-          "For update_metadata, supply the complete replacement list, not additions. Omit to preserve existing values; [] clears the list.",
+          "For update_metadata and upsert_entity, supply the complete replacement list, not additions. Omit to preserve existing values; [] clears the list.",
       }),
     ),
     confidence: Type.Optional(Type.Union([Type.Number({ minimum: 0, maximum: 1 }), Type.Null()])),
@@ -280,7 +347,7 @@ export function createWikiApplyTool(
     name: "wiki_apply",
     label: "Wiki Apply",
     description:
-      "Apply narrow wiki mutations for syntheses and page metadata without freeform markdown surgery.",
+      "Apply narrow wiki mutations for entities, syntheses, and page metadata without freeform markdown surgery.",
     parameters: WikiApplySchema,
     execute: async (_toolCallId, rawParams) => {
       const mutation = normalizeMemoryWikiMutationInput(rawParams);

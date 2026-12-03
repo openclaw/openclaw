@@ -92,6 +92,16 @@ type WikiApplySynthesisCommandOptions = Omit<WikiApplyMetadataCommandOptions, "c
   bodyFile?: string;
 };
 
+type WikiApplyEntityCommandOptions = WikiApplySynthesisCommandOptions & {
+  entityType?: string;
+  canonicalId?: string;
+  alias?: string[];
+  bestUsedFor?: string[];
+  notEnoughFor?: string[];
+  privacyTier?: string;
+  lastRefreshedAt?: string;
+};
+
 type WikiApplyMetadataCommandOptions = WikiJsonOptions & {
   sourceId?: string[];
   contradiction?: string[];
@@ -297,7 +307,10 @@ function parseWikiSearchEnumOption<T extends string>(
   throw invalidCliArgument(`Invalid ${label}: ${value}. Expected one of: ${allowed.join(", ")}`);
 }
 
-async function resolveWikiApplyBody(params: { body?: string; bodyFile?: string }): Promise<string> {
+async function resolveWikiApplyBody(
+  params: { body?: string; bodyFile?: string },
+  operation = "synthesis",
+): Promise<string> {
   if (params.body?.trim()) {
     return params.body;
   }
@@ -312,7 +325,7 @@ async function resolveWikiApplyBody(params: { body?: string; bodyFile?: string }
         throw error;
       }
       throw new Error(
-        `wiki apply synthesis --body-file could not be read: ${params.bodyFile}. ${error.message}. Supply a regular UTF-8 file (or use --body), then retry.`,
+        `wiki apply ${operation} --body-file could not be read: ${params.bodyFile}. ${error.message}. Supply a regular UTF-8 file (or use --body), then retry.`,
         { cause: error },
       );
     });
@@ -320,18 +333,31 @@ async function resolveWikiApplyBody(params: { body?: string; bodyFile?: string }
     // replacement decoding would turn Latin-1 bytes into U+FFFD in the vault.
     if (!isUtf8(bytes)) {
       throw new Error(
-        `wiki apply synthesis --body-file must be valid UTF-8: ${params.bodyFile}. Save the file as UTF-8, then retry.`,
+        `wiki apply ${operation} --body-file must be valid UTF-8: ${params.bodyFile}. Save the file as UTF-8, then retry.`,
       );
     }
     const text = bytes.toString("utf8");
     if (!text.trim()) {
       throw new Error(
-        `wiki apply synthesis --body-file is empty: ${params.bodyFile}. Supply nonempty UTF-8 text (or use --body), then retry.`,
+        `wiki apply ${operation} --body-file is empty: ${params.bodyFile}. Supply nonempty UTF-8 text (or use --body), then retry.`,
       );
     }
     return text;
   }
-  throw new Error("wiki apply synthesis requires --body or --body-file.");
+  throw new Error(`wiki apply ${operation} requires --body or --body-file.`);
+}
+
+async function resolveOptionalWikiApplyBody(params: {
+  body?: string;
+  bodyFile?: string;
+}): Promise<string | undefined> {
+  if (params.body?.trim()) {
+    return params.body;
+  }
+  if (params.bodyFile?.trim()) {
+    return await resolveWikiApplyBody(params, "entity");
+  }
+  return undefined;
 }
 
 function formatJsonOrText<T>(
@@ -720,6 +746,54 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
           body,
           ...metadata,
           sourceIds,
+          ...(typeof opts.confidence === "number" ? { confidence: opts.confidence } : {}),
+        },
+      });
+      writeOutput(formatJsonOrText(result, opts.json, renderWikiMutationSummary));
+    });
+  addWikiApplyMutationOptions(
+    vaultCommand(apply, "entity", "Create or refresh a routable entity page")
+      .argument("<title>", "Entity title")
+      .requiredOption("--entity-type <type>", "Entity type")
+      .requiredOption("--canonical-id <id>", "Stable canonical identity")
+      .option("--body <text>", "Managed summary body text")
+      .option("--body-file <path>", "Read managed summary body text from a file")
+      .option("--alias <alias>", "Entity alias", collectCliValues)
+      .option("--best-used-for <text>", "Routing hint", collectCliValues)
+      .option("--not-enough-for <text>", "Routing limitation", collectCliValues)
+      .option("--privacy-tier <tier>", "Privacy tier")
+      .option("--last-refreshed-at <timestamp>", "Source refresh timestamp"),
+  )
+    .option("--json", "Print JSON")
+    .action(async (title: string, opts: WikiApplyEntityCommandOptions) => {
+      const { appConfig, config } = requireCommandContext();
+      const entityType = opts.entityType?.trim();
+      const canonicalId = opts.canonicalId?.trim();
+      if (!entityType || !canonicalId) {
+        throw new Error("wiki apply entity requires --entity-type and --canonical-id.");
+      }
+      const body = await resolveOptionalWikiApplyBody({
+        body: opts.body,
+        bodyFile: opts.bodyFile,
+      });
+      const aliases = normalizeCliStringList(opts.alias);
+      const bestUsedFor = normalizeCliStringList(opts.bestUsedFor);
+      const notEnoughFor = normalizeCliStringList(opts.notEnoughFor);
+      await syncMemoryWikiImportedSources({ config, appConfig });
+      const result = await applyMemoryWikiMutation({
+        config,
+        mutation: {
+          op: "upsert_entity",
+          title,
+          entityType,
+          canonicalId,
+          ...resolveCliMutationMetadata(opts),
+          ...(body ? { body } : {}),
+          ...(aliases ? { aliases } : {}),
+          ...(bestUsedFor ? { bestUsedFor } : {}),
+          ...(notEnoughFor ? { notEnoughFor } : {}),
+          ...(opts.privacyTier?.trim() ? { privacyTier: opts.privacyTier.trim() } : {}),
+          ...(opts.lastRefreshedAt?.trim() ? { lastRefreshedAt: opts.lastRefreshedAt.trim() } : {}),
           ...(typeof opts.confidence === "number" ? { confidence: opts.confidence } : {}),
         },
       });

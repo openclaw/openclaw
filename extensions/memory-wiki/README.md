@@ -176,6 +176,12 @@ openclaw wiki apply synthesis "Alpha Summary" \
   --body "Short synthesis body" \
   --source-id source.alpha
 
+openclaw wiki apply entity "Alpha Team" \
+  --entity-type team \
+  --canonical-id team.alpha \
+  --alias alpha \
+  --body "Alpha owns the rollout lane."
+
 openclaw wiki apply metadata entity.alpha \
   --source-id source.alpha \
   --status review \
@@ -212,7 +218,7 @@ Serialized image parts are omitted; serialized text parts are decoded as text.
 
 The plugin also registers a non-exclusive memory corpus supplement, so shared `memory_search` / `memory_get` flows can reach the wiki when the active memory plugin supports corpus selection.
 
-`wiki_apply` accepts structured `claims` payloads for synthesis and metadata updates, so the wiki can store claim-level evidence instead of only page-level prose.
+`wiki_apply` accepts structured `claims` payloads for entity, synthesis, and metadata updates, so the wiki can store claim-level evidence instead of only page-level prose. Entity upserts also accept aliases, routing hints, relationships, and optional person cards; they resolve repeated writes by stable canonical id while preserving the page path and human Notes.
 
 When `context.includeCompiledDigestPrompt` is enabled, the memory prompt supplement also appends a compact snapshot from the lifecycle-owned in-memory cache. Legacy prompt assembly sees that automatically, and non-legacy context engines can pick it up when they explicitly consume memory prompt supplements via `buildActiveMemoryPromptSection(...)`.
 

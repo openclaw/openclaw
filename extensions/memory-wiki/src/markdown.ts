@@ -27,7 +27,7 @@ export type ParsedWikiMarkdown = {
 };
 
 export type WikiClaim = ReturnType<typeof normalizeWikiClaims>[number];
-type WikiPersonCard = ReturnType<typeof normalizeWikiPersonCard>;
+export type WikiPersonCard = ReturnType<typeof normalizeWikiPersonCard>;
 export type WikiRelationship = ReturnType<typeof normalizeWikiRelationships>[number];
 
 type WikiPageFrontmatterError = {
@@ -235,7 +235,7 @@ export function normalizeWikiClaims(value: unknown) {
   });
 }
 
-function normalizeWikiPersonCard(value: unknown) {
+export function normalizeWikiPersonCard(value: unknown) {
   const record = asNullableRecord(value);
   if (!record) {
     return undefined;
@@ -260,7 +260,7 @@ function normalizeWikiPersonCard(value: unknown) {
   return hasAnyValue ? card : undefined;
 }
 
-function normalizeWikiRelationships(value: unknown) {
+export function normalizeWikiRelationships(value: unknown) {
   if (!Array.isArray(value)) {
     return [];
   }
