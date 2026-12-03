@@ -10,10 +10,6 @@ import type {
 import type { SessionsListParams } from "../../../packages/gateway-protocol/src/schema/sessions.ts";
 import { writeToolCall } from "../../../src/gateway/gateway-provider-fixture.test-support.ts";
 import {
-  connectGatewayClient,
-  disconnectGatewayClient,
-} from "../../../src/gateway/test-helpers.e2e.ts";
-import {
   ensureGatewayOwnerProfile,
   ensureProfileForEmail,
 } from "../../../src/state/user-profiles.ts";
@@ -27,6 +23,7 @@ import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
+import { connectChatGateway } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { chooseSidebarOwner } from "./sidebar-session-menu.test-support.ts";
 
@@ -118,17 +115,12 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
-  it("applies real row events in the page and sidebar without periodic list reads", async () => {
+  it("applies real row events in the page and sidebar without periodic list reads", async (ctx) => {
     if (!instance) {
       throw new Error("Gateway fixture is not running");
     }
     const owner = instance;
-    const emitter = await connectGatewayClient({
-      url: owner.url,
-      token: owner.gatewayToken,
-      role: "operator",
-      scopes: ["operator.admin", "operator.read", "operator.write"],
-    });
+    const emitter = await connectChatGateway(owner, ctx.signal);
     const key = "agent:main:rate-proof";
     const otherKey = "agent:research:rate-proof";
     const foreignKey = "agent:main:foreign-owner-rate-proof";
@@ -380,7 +372,7 @@ suite.define(() => {
         );
       });
     } finally {
-      await disconnectGatewayClient(emitter);
+      await emitter.stopAndWait();
     }
   });
 });
