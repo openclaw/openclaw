@@ -21,8 +21,8 @@ import {
   type PluginCommandNativeCandidate,
   type PluginCommandRuntime,
 } from "./plugin-command-runtime.js";
-import { PluginInstance } from "./plugin-instance.js";
 import type { OpenClawPluginCommandDefinition } from "./plugin-command.types.js";
+import { PluginInstance } from "./plugin-instance.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
 import { markPluginRegistryRetired } from "./registry-lifecycle.js";
 import {
@@ -122,9 +122,9 @@ describe("plugin command runtime", () => {
       expect(isActiveRunSafePluginCommand(body, { channel: "telegram" })).toBe(expected);
     }
     markPluginRegistryRetired(registry);
-    expect(
-      isActiveRunSafePluginCommand("/demo permissions default", { channel: "telegram" }),
-    ).toBe(false);
+    expect(isActiveRunSafePluginCommand("/demo permissions default", { channel: "telegram" })).toBe(
+      false,
+    );
   });
 
   it("reports handler failures without logging private command content", async () => {
