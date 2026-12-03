@@ -73,7 +73,7 @@ export type WorkboardSessionPlacement = {
 };
 export type WorkboardSessionsBoardView = Pick<
   SessionsListParams,
-  "involvingMe" | "involvingProfileId" | "includePeople"
+  "agentId" | "involvingMe" | "involvingProfileId" | "includePeople"
 >;
 export type WorkboardSessionsBoardRevision = WorkboardChange & { boardId: string; scope: string };
 export type WorkboardSessionsBoardRead = {
@@ -87,6 +87,12 @@ export type WorkboardSessionsBoardRead = {
   total?: number;
   people?: SessionPerson[];
   warning?: string;
+};
+export type WorkboardSessionsBoardMoveResult = WorkboardSessionsBoardRead & {
+  placement?: Pick<
+    WorkboardSessionsBoardRead["sessions"][number],
+    "key" | "sessionId" | "columnId" | "source" | "reason"
+  >;
 };
 
 export function createDefaultWorkboardSessionsBoardSpec(): WorkboardSessionsBoardSpec {

@@ -14,6 +14,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   getAgentRunContext,
   hasAgentRunContextExecutionOwner,
+  isCronOwnedRestartRun,
   listLiveAgentRunIds,
 } from "../infra/agent-run-registry.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
@@ -35,6 +36,7 @@ export type SessionIdentity = {
   storePath: string;
   sessionId?: string;
   needsResume: boolean;
+  sourceRunId?: string;
   scheduledAutomation?: boolean;
   parked?: boolean;
   directChat?: boolean;
@@ -42,12 +44,10 @@ export type SessionIdentity = {
 };
 
 /** Select live work by its execution owner before shutdown aborts those owners. */
-export async function selectRestartSessions(
-  params: { cfg: OpenClawConfig; signal?: AbortSignal },
+export async function selectLiveRestartResumeSessions(
+  cfg: OpenClawConfig,
   summary: ReturnType<typeof createRestartResumeSummary>,
-): Promise<SessionIdentity[]> {
-  params.signal?.throwIfAborted();
-  const { cfg } = params;
+): Promise<Map<string, SessionIdentity>> {
   const sessions = new Map<string, SessionIdentity>();
   const chatRoots = new Set<string>();
   const inputs: Array<Partial<SessionIdentity> & { sessionKey: string }> = [];
@@ -75,7 +75,7 @@ export async function selectRestartSessions(
         ? "incognito"
         : undefined) ?? restartResumeSkipReason(root.sessionKey);
     if (skip && !(skip === "subagent" && input.parked)) {
-      summary.record(agentId, root.sessionKey, skip, storePath);
+      summary.record(agentId, root.sessionKey, skip);
       return;
     }
     const key = restartSessionOwnerKey(root);
@@ -84,7 +84,7 @@ export async function selectRestartSessions(
     }
     const existing = sessions.get(key);
     if (!existing) {
-      summary.record(agentId, root.sessionKey, "persistence-incomplete", storePath);
+      summary.record(agentId, root.sessionKey, "persistence-incomplete");
       sessions.set(key, {
         agentId,
         storePath,
@@ -108,7 +108,6 @@ export async function selectRestartSessions(
     }
   };
   for (const operation of activeSessionOperations()) {
-    const { target, mailbox } = getSessionControllerEntryForOperation(operation);
     const restartAborted = isAgentRunRestartAbortReason(operation.abortSignal.reason);
     if (operation.abortSignal.aborted && !restartAborted) {
       summary.record(
@@ -117,10 +116,10 @@ export async function selectRestartSessions(
           resolveDefaultAgentId(cfg),
         operation.key,
         "already-aborted",
-        target?.physicalStorePath ?? target?.storeScope,
       );
       continue;
     }
+    const { target, mailbox } = getSessionControllerEntryForOperation(operation);
     const claim = mailbox?.claim?.operation === operation ? mailbox.claim : undefined;
     const input = claim?.inputs[0];
     const source = claim?.sources[0]?.run;
@@ -161,16 +160,23 @@ export async function selectRestartSessions(
         !hasCommittedReplyOperationOutcome(operation),
     });
   }
+  const liveSources = new Map<string, string | null>();
+  const sourceKey = (agentId: string, sessionKey: string, sessionId: string) =>
+    JSON.stringify([agentId, sessionKey, sessionId]);
   for (const runId of listLiveAgentRunIds()) {
     if (!hasAgentRunContextExecutionOwner(runId)) {
       continue;
     }
-    const operation = findSessionControllerOperationByRunId(runId);
-    if (operation) {
+    const run = getAgentRunContext(runId);
+    if (run?.agentId && run.sessionKey && run.sessionId) {
+      // Several executions can share one incarnation. A shutdown snapshot cannot choose among them.
+      const key = sourceKey(run.agentId, run.sessionKey, run.sessionId);
+      liveSources.set(key, liveSources.has(key) ? null : runId);
+    }
+    if (findSessionControllerOperationByRunId(runId)) {
       continue;
     }
-    const run = getAgentRunContext(runId);
-    if (run?.sessionKey && (!run.cronRunsByJobId?.size || run.acceptedUserReply)) {
+    if (run?.sessionKey && !isCronOwnedRestartRun(run)) {
       add({ sessionKey: run.sessionKey, agentId: run.agentId, sessionId: run.sessionId });
     }
   }
@@ -186,5 +192,13 @@ export async function selectRestartSessions(
       });
     });
   }
-  return [...sessions.values()];
+  for (const session of sessions.values()) {
+    // A promoted child has no requester incarnation of its own and cannot donate its tool receipts.
+    if (session.sessionId) {
+      session.sourceRunId =
+        liveSources.get(sourceKey(session.agentId, session.sessionKey, session.sessionId)) ??
+        undefined;
+    }
+  }
+  return sessions;
 }

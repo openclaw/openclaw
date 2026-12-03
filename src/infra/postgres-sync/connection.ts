@@ -198,8 +198,10 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     if (id > 2_147_483_647) {
       throw this.loseConnection();
     }
-    // Fingerprints span many SQL statements in one request; retain the maintenance
-    // budget through beforeCommit; the worker retires only this connection 20s early.
+    // 120s with the runtime statement timeout; the worker retires a silent
+    // connection before this deadline resets its whole service. Fingerprints span
+    // many SQL statements in one bridge request; their migration owner retains the
+    // maintenance budget through beforeCommit as well as the migration SQL itself.
     const deadlineMs =
       (this.maintenance
         ? POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS

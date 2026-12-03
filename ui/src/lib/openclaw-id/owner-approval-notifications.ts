@@ -14,32 +14,20 @@ export function bindOwnerApprovalNotifications(gateway: ApplicationGateway) {
   const failed = (error: unknown) =>
     showToast({ severity: "error", message: openClawIdErrorToast(error, "open") });
   // Toasts outlive this binding; once the feature is off they open nothing.
-  const openDevices = (requestedClient: GatewayBrowserClient) => {
-    const current = gateway.snapshot;
-    if (
-      disposed ||
-      current.phase !== "connected" ||
-      current.client?.gatewayUrl !== requestedClient.gatewayUrl
-    ) {
+  const openDevices = (client: GatewayBrowserClient) => {
+    if (disposed) {
       return;
     }
-    const client = current.client;
     void import("../../components/openclaw-id/owner-devices-dialog.tsx")
       .then(({ showOwnerDevicesDialog }) =>
         disposed ? undefined : showOwnerDevicesDialog({ client }),
       )
       .catch(failed);
   };
-  const openApproval = (requestedClient: GatewayBrowserClient) => {
-    const current = gateway.snapshot;
-    if (
-      disposed ||
-      current.phase !== "connected" ||
-      current.client?.gatewayUrl !== requestedClient.gatewayUrl
-    ) {
+  const openApproval = (client: GatewayBrowserClient) => {
+    if (disposed) {
       return;
     }
-    const client = current.client;
     void import("../../components/openclaw-id/owner-approval-dialog.tsx")
       .then(({ showOwnerApprovalDialog }) => {
         if (!disposed) {
@@ -55,10 +43,12 @@ export function bindOwnerApprovalNotifications(gateway: ApplicationGateway) {
       }
       stop = bindOwnerApproval(
         gateway,
-        (client) =>
+        (client, request) =>
           showToast({
             severity: "info",
-            message: t("openclawId.approvalNotice"),
+            message: request.member
+              ? t("openclawId.approvalMemberClaim", { member: request.member.name })
+              : t("openclawId.approvalNotice"),
             actionLabel: t("openclawId.approveNewDevice"),
             durationMs: 30_000,
             onAction: () => openApproval(client),
@@ -75,11 +65,15 @@ export function bindOwnerApprovalNotifications(gateway: ApplicationGateway) {
             durationMs: 30_000,
             onAction: () => openDevices(client),
           }),
-        () =>
+        (use) =>
           showToast({
             severity: "info",
-            message: t("openclawId.memberDeviceAddedNotice"),
-            description: t("openclawId.memberDeviceAddedNoticeBody"),
+            message: use
+              ? t("openclawId.memberKitUsedNotice", { name: use.memberName })
+              : t("openclawId.memberDeviceAddedNotice"),
+            description: use
+              ? t("openclawId.memberKitUsedNoticeBody", { device: use.deviceLabel })
+              : t("openclawId.memberDeviceAddedNoticeBody"),
             durationMs: 30_000,
           }),
       );

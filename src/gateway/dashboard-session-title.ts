@@ -2,12 +2,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { isValidBase64 } from "@openclaw/media-core/base64";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import { resolveAgentWorkspaceDir, resolveNativeModelPrimary } from "../agents/agent-scope.js";
-import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
-import { resolveSessionModelRef } from "../agents/session-model-ref.js";
+import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../agents/session-runtime-compat.js";
 import { createCrustaceanSlug } from "../agents/session-slug.js";
-import { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
+import { resolveUtilityModelSelectionForAgent } from "../agents/utility-model.js";
 import { withWorktreeSourceWait } from "../agents/worktrees/allocation.js";
 import type { WorktreeSourceStage, WorktreeWaitBudget } from "../agents/worktrees/types.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -37,6 +35,7 @@ import {
   sessionTitleRequests,
 } from "./session-title-state.js";
 import { readSessionTitleFieldsFromTranscriptAsync } from "./session-transcript-title-reader.js";
+import { resolveSessionUtilityPrimary } from "./session-utility-route.js";
 
 type DashboardSessionTitleModelEntry = Pick<
   SessionEntry,
@@ -137,27 +136,6 @@ export function isDashboardSessionTitleCandidate(params: {
 }): boolean {
   const sourceText = params.userMessage.trim();
   return Boolean(sourceText && isAutoTitleSessionKey(params.sessionKey));
-}
-
-function resolveDashboardTitleAuthProfile(params: {
-  cfg: OpenClawConfig;
-  agentId: string;
-  entry: DashboardSessionTitleModelEntry | undefined;
-  regularProvider: string;
-}): string | undefined {
-  const sessionProfile = params.entry?.authProfileOverride?.trim();
-  if (sessionProfile) {
-    return sessionProfile;
-  }
-  const configuredRef = resolveNativeModelPrimary(params.cfg, params.agentId)?.trim();
-  const configuredProfile = configuredRef
-    ? splitTrailingAuthProfile(configuredRef).profile
-    : undefined;
-  if (!configuredProfile) {
-    return undefined;
-  }
-  const configuredModel = resolveSessionModelRef(params.cfg, undefined, params.agentId);
-  return configuredModel.provider === params.regularProvider ? configuredProfile : undefined;
 }
 
 // Introductions models put before the requested title, e.g. "Session title:",
@@ -287,6 +265,8 @@ async function generateDashboardSessionTitle(params: {
   entry?: DashboardSessionTitleModelEntry;
   sourceText: string;
   utilityOnly?: boolean;
+  /** The caller keeps its own name when no model answers, instead of a crustacean slug. */
+  callerFallback?: boolean;
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
@@ -294,27 +274,29 @@ async function generateDashboardSessionTitle(params: {
   onFallback?: () => void;
 }): Promise<string | null> {
   const sourceText = params.sourceText;
-  const regularModel = resolveSessionModelRef(params.cfg, params.entry, params.agentId);
+  const primary = resolveSessionUtilityPrimary(params.cfg, params.agentId, params.entry);
+  if (!primary) {
+    // No configured model can write a title; take the same fallback as a failed model.
+    if (params.utilityOnly || params.callerFallback) {
+      return null;
+    }
+    params.onFallback?.();
+    return createCrustaceanSlug();
+  }
   const agentHarnessRuntimeOverride = resolveSessionRuntimeOverrideForProvider({
-    provider: regularModel.provider,
+    provider: primary.primaryProvider,
     entry: params.entry,
     cfg: params.cfg,
   });
-  const preferredProfile = resolveDashboardTitleAuthProfile({
+  const { preferredProfile, primaryModelRef: regularModelRef } = primary;
+  // If this role refuses every utility model, use only the permitted regular route.
+  const utility = resolveUtilityModelSelectionForAgent({
     cfg: params.cfg,
     agentId: params.agentId,
-    entry: params.entry,
-    regularProvider: regularModel.provider,
+    ...primary,
+    modelPolicy: params.operatorAuthority?.modelPolicy,
   });
-  const regularModelRef = `${regularModel.provider}/${regularModel.model}${
-    preferredProfile ? `@${preferredProfile}` : ""
-  }`;
-  const utilityModelRef = resolveUtilityModelRefForAgent({
-    cfg: params.cfg,
-    agentId: params.agentId,
-    primaryProvider: regularModel.provider,
-    primaryModelRef: regularModelRef,
-  });
+  const utilityModelRef = "modelRef" in utility ? utility.modelRef : undefined;
   const generateLabel = async (): Promise<string | null> => {
     try {
       const { generateConversationLabelWithFallback } =
@@ -357,7 +339,7 @@ async function generateDashboardSessionTitle(params: {
   }
   // Speculative utility-only naming must not persist a provisional title that
   // would skip the healthy primary-model pass after send.
-  if (params.utilityOnly) {
+  if (params.utilityOnly || params.callerFallback) {
     return null;
   }
   // Saved titles also name Git branches; never persist raw prompt text as a fallback.
@@ -395,6 +377,20 @@ export async function prepareDashboardSessionTitle(params: {
     // Speculation is optional; a failed utility pass must not invent a title.
     return null;
   }
+}
+
+/** Names a new automation from its prompt with the session title models, or null to keep the caller's name. */
+export async function generateAutomationName(params: {
+  cfg: OpenClawConfig;
+  agentId: string;
+  message: string;
+  abortSignal?: AbortSignal;
+  operatorAuthority: AdmittedRunOperatorAuthority;
+}): Promise<string | null> {
+  const sourceText = resolveSessionTitleSource(params.message);
+  return sourceText
+    ? await generateDashboardSessionTitle({ ...params, sourceText, callerFallback: true })
+    : null;
 }
 
 /** Worktree callers bound their own wait without cancelling another naming owner's request. */

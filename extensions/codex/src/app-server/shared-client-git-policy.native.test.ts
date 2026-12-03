@@ -70,7 +70,7 @@ it(
         "thread/start",
         {
           cwd: native.cwd,
-          model: "git-policy-fixture-model",
+          model: "gpt-5.6-luna",
           modelProvider: "git-policy-fixture",
           approvalPolicy: "never",
           sandbox: "danger-full-access",

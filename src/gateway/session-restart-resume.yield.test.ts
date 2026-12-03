@@ -6,12 +6,7 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadExactSessionEntry } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { appendTranscriptMessage } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
-import { retainSessionColdNavigationInTransaction } from "../config/sessions/session-cold-storage-navigation.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
-import {
-  openOpenClawAgentDatabase,
-  runOpenClawAgentWriteTransaction,
-} from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
@@ -22,13 +17,11 @@ import {
 
 it.for([
   "message",
-  "committed-interrupted",
   "retired-message",
   "nested-message",
   "nested-retired-message",
   "nested-lost",
   "lost",
-  "failed-delivery",
   "stale-requester",
   "current-completed",
   "retired-completed",
@@ -44,7 +37,7 @@ it.for([
       sessionId: "parked-root",
     };
     const runId =
-      source === "message" || source === "committed-interrupted"
+      source === "message"
         ? `announce:requester-settle:main:${target.sessionKey}:parked-child-run`
         : "parked-root-run";
     const lifecycleRevision = "parked-root-revision";
@@ -54,7 +47,7 @@ it.for([
       activeWriterRunId: runId,
       updatedAt: 100,
     });
-    if (source === "message" || source === "committed-interrupted") {
+    if (source === "message") {
       await appendTranscriptMessage(target, {
         message: {
           role: "user",
@@ -67,19 +60,15 @@ it.for([
     }
     for (const event of [
       { ts: 100, data: { phase: "start", startedAt: 100 } },
-      ...(source === "committed-interrupted"
-        ? []
-        : [
-            {
-              ts: 120,
-              data: {
-                phase: "end",
-                yielded: true,
-                livenessState: "paused",
-                stopReason: "end_turn",
-              },
-            },
-          ]),
+      {
+        ts: 120,
+        data: {
+          phase: "end",
+          yielded: true,
+          livenessState: "paused",
+          stopReason: "end_turn",
+        },
+      },
     ]) {
       await persistGatewaySessionLifecycleEvent({
         sessionKey: target.sessionKey,
@@ -91,18 +80,14 @@ it.for([
     const childSessionId = "parked-child";
     const childRevision = "parked-child-revision";
     const recovery = [
-      "committed-interrupted",
       "retired-completed",
       "retired-message",
       "nested-retired-message",
       "stopped",
       "lost",
-      "failed-delivery",
       "interrupted",
     ].includes(source);
-    const completed = ["current-completed", "retired-completed", "failed-delivery"].includes(
-      source,
-    );
+    const completed = source === "current-completed" || source === "retired-completed";
     const child = createSubagentRunRecord({
       runId: childRunId,
       childSessionKey,
@@ -112,7 +97,7 @@ it.for([
       requesterAgentId: target.agentId,
       completionRequesterSessionId: target.sessionId,
       completionRequesterLifecycleRevision: lifecycleRevision,
-      expectsCompletionMessage: source !== "failed-delivery",
+      expectsCompletionMessage: true,
       endedAt: source === "interrupted" ? undefined : 110,
       outcome: completed ? { status: "ok" } : undefined,
       endedReason:
@@ -121,25 +106,16 @@ it.for([
         completed || source === "stopped" || source === "interrupted"
           ? undefined
           : "sessions_yield",
-      waitForMessage: [
-        "message",
-        "committed-interrupted",
-        "retired-message",
-        "stale-requester",
-      ].includes(source)
+      waitForMessage: ["message", "retired-message", "stale-requester"].includes(source)
         ? true
         : undefined,
-      delivery: source === "failed-delivery" ? { status: "failed" } : undefined,
-      requesterSettleWake:
-        source === "failed-delivery"
-          ? undefined
-          : {
-              status: "pending",
-              attemptCount: 0,
-              requesterYieldBatch: true,
-              requesterRunId: source === "stale-requester" ? "older-root-run" : runId,
-              batchRunIds: [childRunId],
-            },
+      requesterSettleWake: {
+        status: "pending",
+        attemptCount: 0,
+        requesterYieldBatch: true,
+        requesterRunId: source === "stale-requester" ? "older-root-run" : runId,
+        batchRunIds: [childRunId],
+      },
     });
     subagentRuns.set(childRunId, child);
     if (source === "retired-completed" || source === "retired-message") {
@@ -182,9 +158,7 @@ it.for([
     });
     try {
       await persistRunningSessionsForRestart({ cfg });
-      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(
-        source === "failed-delivery" ? undefined : { queuedInputIds: [] },
-      );
+      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({});
       if (source === "lost") {
         subagentRuns.delete(childRunId);
       }
@@ -233,91 +207,4 @@ it.for([
       subagentRuns.delete(grandchildRunId);
     }
   }),
-);
-
-it.for(["archived", "done", "killed", "failed", "unset"] as const)(
-  "settles a cold %s restart marker once without restoring its transcript",
-  (kind) =>
-    withOpenClawTestState({ scenario: "minimal" }, async () => {
-      const cfg = { agents: { entries: { main: {} } } };
-      setRuntimeConfigSnapshot(cfg);
-      const target = { agentId: "main", sessionKey: "agent:main:cold-restart" };
-      const sessionId = "cold-restart";
-      replaceSessionEntrySync(target, {
-        sessionId,
-        updatedAt: 1,
-        ...(kind === "archived"
-          ? { archivedAt: 2, status: "done" as const }
-          : kind === "unset"
-            ? {}
-            : { status: kind }),
-        lastRunId: "announce:requester-settle:old-child",
-      });
-      await appendTranscriptMessage(
-        { ...target, sessionId },
-        {
-          message: {
-            role: "user",
-            content: "Old child result",
-            timestamp: 1,
-            idempotencyKey: "announce:requester-settle:old-child:user",
-            provenance: { kind: "inter_session", sourceTool: "subagent_settle" },
-          },
-        },
-      );
-      const marker =
-        kind === "archived"
-          ? { resumeAfterRestart: {} }
-          : { mainRestartRecovery: { cycleId: "old-cycle" } };
-      // Persist the stale historical shape: current writers already clear markers on archive.
-      runOpenClawAgentWriteTransaction(
-        (database) => {
-          const { db } = database;
-          db.prepare(
-            "UPDATE session_nodes SET entry_json = json_patch(entry_json, ?) WHERE session_key = ?",
-          ).run(JSON.stringify(marker), target.sessionKey);
-          db.prepare(`INSERT INTO session_transcript_cold_archives
-        (session_id, generation, archive_name, archive_sha256, event_count, raw_bytes,
-         archive_bytes, last_seq, archived_at, storage, archive_blob)
-        VALUES (?, 'generation', 'unavailable.zst', ?, 1, 1, 1, 0, 1, 'file', NULL)`).run(
-            sessionId,
-            "0".repeat(64),
-          );
-          retainSessionColdNavigationInTransaction(database, sessionId);
-        },
-        { agentId: "main" },
-      );
-      const warn = vi.fn();
-      const resume = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
-      try {
-        expect(await readSessionEntryReadOnlyInWorker(target)).toMatchObject(marker);
-        for (let restart = 0; restart < 2; restart++) {
-          await resumeMarkedSessions({
-            context: createContext([], () => cfg),
-            signal: new AbortController().signal,
-            log: { warn },
-          });
-          const entry = (await readSessionEntryReadOnlyInWorker(target))!;
-          expect(entry.resumeAfterRestart).toBeUndefined();
-          expect(entry.mainRestartRecovery).toBeUndefined();
-          expect(resume).not.toHaveBeenCalled();
-          expect(
-            warn.mock.calls.some(([message]) => message.includes("SessionTranscriptColdError")),
-          ).toBe(false);
-          if (restart === 0) {
-            warn.mockClear();
-          }
-        }
-        expect(warn).not.toHaveBeenCalled();
-        expect(
-          openOpenClawAgentDatabase({ agentId: "main" })
-            .db.prepare(
-              "SELECT archive_name FROM session_transcript_cold_archives WHERE session_id = ?",
-            )
-            .get(sessionId),
-        ).toEqual({ archive_name: "unavailable.zst" });
-      } finally {
-        resume.mockRestore();
-      }
-    }),
 );

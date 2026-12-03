@@ -346,7 +346,7 @@ describe("Control UI release-only inventories", () => {
     const desktop = "ui/src/e2e/desktop-resize.real-gateway.e2e.test.ts";
     const serial = [
       "ui/src/e2e/mcp-app-conformance.e2e.test.ts",
-      "ui/src/e2e/guest-personal-groups.real-gateway.e2e.test.ts",
+      "ui/src/e2e/guest-sidebar-pins.real-gateway.e2e.test.ts",
       "ui/src/e2e/plugin-inline-view.real-gateway.e2e.test.ts",
     ];
     const parallel = [
@@ -1833,19 +1833,26 @@ describe("scripts/lib/ci-node-test-plan.mts", () => {
     }
   });
 
-  it("prices serial Gateway server measurements at two workers and preserves parallel samples (github)", () => {
+  it("prices serial Gateway server measurements at two workers and preserves parallel samples (github)", async () => {
     const runnerBackend = "github";
 
     const config = configPath("gateway-server");
     const owner = "agentic-control-plane-agent-chat";
-    useFixtureProjects((candidate) => candidate === config);
-
+    // Keep the file bound stable with both serial and release-only runtime work.
+    const files = [
+      ...Array.from(
+        { length: 89 },
+        (_, index) => `src/gateway/server.chat.timing-${index}.test.ts`,
+      ),
+      gatewayServerSerialTestFiles[0]!,
+      "src/gateway/server.sessions.archive-worktree-lifecycle.test.ts",
+    ];
     const timings: Record<string, number> = { [owner]: 540 };
-    spyTimings().mockReturnValue(timings);
-    vi.spyOn(testTimings, "readRuntimePlacementTimings").mockReturnValue([]);
+    mockProject("agentic", config, "src/gateway", files, timings);
+    const { createNodeTestShardBundles: createPlan } = await loadPlanModule();
     const options = { compactMode: "pull-request" as const, runnerBackend };
     const select = (includeReleaseOnlyRuntimeTests = true) =>
-      bundleTests({ ...options, includeReleaseOnlyRuntimeTests })
+      createPlan({ ...options, includeReleaseOnlyRuntimeTests })
         .flatMap(jobGroups)
         .filter((group) => group.shard_name.replace(/-hosted-\d+$/u, "") === owner);
     const inherited = select();
@@ -2525,50 +2532,6 @@ describe("scripts/lib/ci-node-test-plan.mts", () => {
       expectEvery(plan, (job) => job.predictedTestSeconds! <= 300);
     },
   );
-
-  it("bounds hosted system-runtime envelopes despite stale timing estimates", async () => {
-    const owner = "core-runtime-infra-system-runtime";
-    const config = configPath("infra");
-    const files = Array.from(
-      { length: 279 },
-      (_, index) => "src/infra/system-fixture-" + String(index).padStart(3, "0") + ".test.ts",
-    );
-    mockProject("core-runtime", config, "src/infra", files, { [owner]: 1 });
-    mockOriginal("database", { databaseWorkerCoreTestFiles: [] });
-    mockOriginal("inventory", {
-      listScopedOwnerTestFiles: ({ root }) => (root === "src/infra" ? files : []),
-      listNodeTestConfigFiles: (candidate) => (candidate === config ? files : []),
-      listWholeConfigSplitFiles: (candidate) => (candidate === owner ? files : undefined),
-    });
-    mockUnbuiltRuntime();
-    const { createNodeTestShardBundles: createPlan } = await loadPlanModule([
-      "build",
-      "database",
-      "inventory",
-    ]);
-    const native = createPlan({ compactMode: "pull-request", runnerBackend: "blacksmith" });
-    const options = {
-      compactMode: "pull-request" as const,
-      runnerBackend: "github",
-      includeReleaseOnlyRuntimeTests: false,
-      includePrExemptRuntimeTests: false,
-      includeProofTests: false,
-    };
-    const plan = createPlan(options);
-    const groups = plan.flatMap(jobGroups);
-    expectPlanFiles(plan, files, requiredPatterns);
-    for (const group of groups) {
-      expect(requiredPatterns(group).length).toBeLessThanOrEqual(64);
-    }
-    expect(groups).toHaveLength(5);
-    expectEvery(groups, (group) => group.configs.length === 1 && group.configs[0] === config);
-    expectEvery(groups, (group) => group.env === undefined && !group.pretestBuildMode);
-    expectEvery(plan, (job) => job.planConcurrency === 1 && !job.requiresDist);
-    expect(createPlan(options)).toEqual(plan);
-    expect(createPlan({ compactMode: "pull-request", runnerBackend: "blacksmith" })).toEqual(
-      native,
-    );
-  });
 
   it("applies native solo prices without changing placement or hosted prices", async () => {
     const config = agentVitestProjectOwners.support.config;

@@ -182,7 +182,7 @@ it("paces large files separately and unlinks symlinks without visiting their tar
   expect(fsSync.existsSync(retired)).toBe(false);
 });
 
-it("removes only the retired checkout or yields to host pressure", async () => {
+it("removes only the retired checkout and completes when it is already absent", async () => {
   const root = directories.make("retired-worktree-cleanup-");
   const retired = path.join(root, ".openclaw-removing-test");
   const preserved = path.join(root, "active.txt");
@@ -198,15 +198,9 @@ it("removes only the retired checkout or yields to host pressure", async () => {
   ];
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const result = await runCommandWithTimeout(argv, { timeoutMs: 10_000 });
-    expect(result.termination).toBe("exit");
-    expect([0, 75]).toContain(result.code);
-    expect(await fs.readFile(preserved, "utf8")).toBe("active bytes");
-    if (result.code === 75) {
-      // Real host pressure may defer the pass; the parent owns retry and cooldown.
-      expect((await fs.stat(retired)).isDirectory()).toBe(true);
-      break;
-    }
+    expect(result).toMatchObject({ code: 0, termination: "exit" });
     await expect(fs.stat(retired)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(preserved, "utf8")).toBe("active bytes");
   }
 });
 

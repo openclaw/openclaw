@@ -26,10 +26,7 @@ export const nativeLoaderPluginTestFiles = [
   "src/plugins/stage-bundled-plugin-runtime.test.ts",
 ];
 
-export function createPluginsVitestConfig(
-  env?: Record<string, string | undefined>,
-  leaf?: "source" | "native-loader",
-) {
+export function createPluginsVitestConfig(env?: Record<string, string | undefined>) {
   const options = {
     dir: "src/plugins",
     env,
@@ -53,29 +50,24 @@ export function createPluginsVitestConfig(
     intersectIncludeFile: true,
     name: "plugins-native-loader",
   });
-  if (leaf === "native-loader") {
-    return nativeLoader;
-  }
-  if (leaf === "source") {
-    return defineConfig({
-      ...config,
-      test: {
-        ...config.test,
-        exclude: [
-          ...(config.test?.exclude ?? []),
-          ...relativizeScopedPatterns(nativeLoaderPluginTestFiles, options.dir),
-        ],
-      },
-    });
-  }
   return defineConfig({
     ...config,
     test: {
       ...config.test,
-      // File-backed leaves retain their distinct loader and report identities.
+      // Config discovery retains the complete inventory; only the inline leaves run.
       projects: [
-        "test/vitest/vitest.plugins-source.config.ts",
-        "test/vitest/vitest.plugins-native-loader.config.ts",
+        {
+          ...config,
+          extends: false,
+          test: {
+            ...config.test,
+            exclude: [
+              ...(config.test?.exclude ?? []),
+              ...relativizeScopedPatterns(nativeLoaderPluginTestFiles, options.dir),
+            ],
+          },
+        },
+        { ...nativeLoader, extends: false },
       ],
     },
   });

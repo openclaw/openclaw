@@ -20,19 +20,7 @@ import {
   resumeMarkedSessions,
 } from "./session-restart-resume.js";
 
-const { restartInfo } = vi.hoisted(() => ({ restartInfo: vi.fn() }));
-vi.mock("../logging/subsystem.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../logging/subsystem.js")>();
-  return {
-    ...actual,
-    createSubsystemLogger: (subsystem: string) => {
-      const logger = actual.createSubsystemLogger(subsystem);
-      return subsystem === "gateway/restart-resume" ? { ...logger, info: restartInfo } : logger;
-    },
-  };
-});
-
-it.each(["nested-hidden", "direct-visible", "finalized-root-bounded-chain"] as const)(
+it.each(["nested-hidden", "direct-visible"] as const)(
   "resumes only the finished root of a running %s spawned worker",
   (kind) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -41,21 +29,16 @@ it.each(["nested-hidden", "direct-visible", "finalized-root-bounded-chain"] as c
       const profile = ensureGatewayOwnerProfile("Restart owner");
       const root = { agentId: "main", sessionKey: "agent:main:dashboard:root", sessionId: "root" };
       const coordinator = "agent:main:dashboard:coordinator";
-      const worker = kind === "direct-visible" ? coordinator : "agent:main:subagent:worker";
+      const worker = kind === "nested-hidden" ? "agent:main:subagent:worker" : coordinator;
       replaceSessionEntrySync(root, {
         sessionId: root.sessionId,
         updatedAt: 1,
         status: "done",
         createdActor: { type: "human", source: "profile", id: profile.id },
       });
-      const children =
-        kind === "finalized-root-bounded-chain"
-          ? [coordinator, "agent:main:subagent:middle", worker]
-          : kind === "nested-hidden"
-            ? [coordinator, worker]
-            : [worker];
+      const children = kind === "nested-hidden" ? [coordinator, worker] : [worker];
       for (const [index, childSessionKey] of children.entries()) {
-        const parent = index === 0 ? root.sessionKey : children[index - 1]!;
+        const parent = index === 0 ? root.sessionKey : coordinator;
         replaceSessionEntrySync(
           { agentId: "main", sessionKey: childSessionKey },
           {
@@ -91,9 +74,7 @@ it.each(["nested-hidden", "direct-visible", "finalized-root-bounded-chain"] as c
       });
       try {
         await persistRunningSessionsForRestart({ cfg });
-        expect(loadExactSessionEntry(root)?.entry.resumeAfterRestart).toEqual({
-          queuedInputIds: [],
-        });
+        expect(loadExactSessionEntry(root)?.entry.resumeAfterRestart).toEqual({});
         for (const sessionKey of children) {
           expect(
             loadExactSessionEntry({ agentId: "main", sessionKey })?.entry.resumeAfterRestart,
@@ -177,7 +158,6 @@ it.each(["delegated", "ordinary"] as const)(
       try {
         const controllerInput = expectDefined(rpc.entry, "registered chat").input;
         // Admit the other store first: neither its route nor its marker may absorb this chat.
-        restartInfo.mockClear();
         await withSessionTurn(other, () =>
           withSessionTurn({ ...chat, controllerInput }, () =>
             persistRunningSessionsForRestart({ cfg }),
@@ -187,13 +167,10 @@ it.each(["delegated", "ordinary"] as const)(
           directChat: true,
         });
         expect(loadExactSessionEntry(other)?.entry.resumeAfterRestart).toEqual(
-          kind === "delegated" ? undefined : { queuedInputIds: [] },
+          kind === "delegated" ? undefined : {},
         );
         expect(loadExactSessionEntry(parent)?.entry.resumeAfterRestart).toEqual(
-          kind === "delegated" ? { queuedInputIds: [] } : undefined,
-        );
-        expect(restartInfo).toHaveBeenCalledExactlyOnceWith(
-          'shutdown restart resume: [{"agentId":"main","marked":2,"skipped":0,"reasons":{}}]',
+          kind === "delegated" ? {} : undefined,
         );
       } finally {
         rpc.cleanup();
@@ -271,9 +248,9 @@ it.each([false, true])("isolates failed ancestry (direct owner: %s)", (directOwn
     try {
       await persistRunningSessionsForRestart({ cfg });
       expect(roots.map((root) => loadExactSessionEntry(root)?.entry.resumeAfterRestart)).toEqual([
-        { queuedInputIds: [] },
+        {},
         undefined,
-        { queuedInputIds: [] },
+        {},
       ]);
       expect(warn).toHaveBeenCalledWith(expect.any(String), {
         sessionKey: brokenWorker,

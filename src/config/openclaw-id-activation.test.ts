@@ -25,8 +25,11 @@ for (const writer of ["replace", "wizard", "io"] as const) {
     }
     const saved: OpenClawConfig = JSON.parse(await fs.readFile(state.configPath, "utf8"));
     expect(saved.plugins).toEqual({ allow: ["browser", id] });
-    // Member-role seeding remains owned by the target Gateway activation lifecycle.
-    expect(saved.gateway?.roles).toBeUndefined();
+    expect(Object.keys(saved.gateway?.roles?.definitions ?? {}).toSorted()).toEqual([
+      "guest",
+      "operator",
+      "viewer",
+    ]);
     await replaceConfigFile({
       sourceConfig: { ...saved, gateway: { ...saved.gateway, openclawId: { enabled: false } } },
     });

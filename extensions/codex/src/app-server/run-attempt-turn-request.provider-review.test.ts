@@ -1,11 +1,13 @@
 import type { AgentHarnessAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createCodexInferenceContext } from "./inference-context.js";
 import type { CodexTurn, CodexUserInput } from "./protocol.js";
 import { prepareCodexAttemptTurnRequest } from "./run-attempt-turn-request.js";
 import { isCodexTurnContextHandoff } from "./test-support.js";
 
 const cleanup = vi.hoisted(() => ({ interrupt: vi.fn(), retire: vi.fn() }));
+const protection = vi.hoisted(() => ({ active: false }));
 const references = vi.hoisted(() => ({ delivered: false, accepted: vi.fn() }));
 vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/agent-harness-runtime")>()),
@@ -20,7 +22,9 @@ vi.mock("./attempt-diagnostics.js", () => ({
   createCodexModelCallDiagnosticEmitter: () => ({ setRequestPayloadBytes: vi.fn() }),
   utf8JsonByteLength: () => 1,
 }));
-vi.mock("./client-runtime.js", () => ({
+vi.mock("./client-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./client-runtime.js")>()),
+  isCodexAppServerLiveThreadProtected: () => protection.active,
   prepareCodexWorkspaceReferences: () => ({
     include: !references.delivered,
     accepted: () => {
@@ -34,7 +38,13 @@ vi.mock("./client.js", async (importOriginal) => ({
   isCodexAppServerIndeterminateRequestCancellationError: () => false,
 }));
 vi.mock("./explicit-skill-input.js", () => ({ resolveCodexExplicitSkillInputs: async () => [] }));
-vi.mock("./inference-routing.js", () => ({ getCodexInferenceThread: () => undefined }));
+const inference = vi.hoisted(() => ({
+  route: undefined as { context: ReturnType<typeof createCodexInferenceContext> } | undefined,
+}));
+vi.mock("./inference-routing.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./inference-routing.js")>()),
+  getCodexInferenceThread: () => inference.route,
+}));
 vi.mock("./protocol-validators.js", () => ({
   assertCodexTurnStartResponse: (response: unknown) => response,
 }));
@@ -58,6 +68,7 @@ vi.mock("./trajectory.js", () => ({ recordCodexTrajectoryContext: vi.fn() }));
 vi.mock("./user-prompt-message.js", () => ({ buildCodexUserPromptMessage: vi.fn() }));
 
 beforeEach(() => {
+  inference.route = undefined;
   references.delivered = false;
   references.accepted.mockClear();
   cleanup.interrupt.mockReset().mockResolvedValue(true);
@@ -116,7 +127,11 @@ function createNativeThread(): { latest: CodexTurn } {
   };
   return { latest };
 }
-async function prepare(native = createNativeThread(), usesSupervisionConnection = true) {
+async function prepare(
+  native = createNativeThread(),
+  usesSupervisionConnection = true,
+  protectedContinuation = false,
+) {
   const host = createAcknowledgment();
   const request = vi.fn(
     async (
@@ -142,7 +157,7 @@ async function prepare(native = createNativeThread(), usesSupervisionConnection 
   const liveThreadOwnership = { assertCurrent: vi.fn(), release: vi.fn(), forget: vi.fn() };
   const route = { armTurn: vi.fn(), cancelTurn: vi.fn() };
   const nativeProcessAuthority = { bindTurn: vi.fn() };
-  const turnState = { codexTurnPromptText: "" };
+  const turnState = { codexTurnPromptText: "", promptBuild: {} };
   const resources = {
     state: {
       client,
@@ -160,6 +175,7 @@ async function prepare(native = createNativeThread(), usesSupervisionConnection 
     prompt: {
       turnState,
       contextImageGroups: [],
+      setInferenceInstructions: vi.fn(),
       buildRenderedCodexInstructions: () => "developer instructions",
       refreshWorkspaceReferences: (include: boolean) => {
         turnState.codexTurnPromptText = include ? "workspace reference\nuser input" : "user input";
@@ -169,10 +185,22 @@ async function prepare(native = createNativeThread(), usesSupervisionConnection 
         attemptTools: { tools: [], toolBridge: { availableTools: [], availableSpecs: [] } },
         runtime: {
           nativeExecutionPolicy: {},
-          runtimeParams: { model: { api: "openai-chatgpt-responses" } },
+          runtimeParams: {
+            model: { api: "openai-chatgpt-responses" },
+            ...(protectedContinuation
+              ? {
+                  extraSystemPrompt: "Current internal continuation.",
+                  extraSystemPromptTurnContext: {
+                    start: 0,
+                    text: "Current internal continuation.",
+                  },
+                }
+              : {}),
+          },
           connection: {
             params: {
               runId: "run",
+              hostCapabilities: { assertActive: vi.fn() },
               sessionId: "session",
               provider: "openai",
               modelId: "test-model",
@@ -187,6 +215,7 @@ async function prepare(native = createNativeThread(), usesSupervisionConnection 
             runAbortController: new AbortController(),
             assertCurrent: vi.fn(),
             bindModelExecution: vi.fn(),
+            assertLegacyCurrent: vi.fn(),
           },
         },
       },
@@ -390,4 +419,28 @@ describe("native acknowledged turn requests", () => {
       expect(cleanup.interrupt).toHaveBeenCalledTimes(1);
     },
   );
+});
+
+it("rejects lost relay ownership at protected continuation dispatch", async () => {
+  const context = createCodexInferenceContext(() => {});
+  inference.route = { context };
+  protection.active = true;
+  const native = createNativeThread();
+  try {
+    const attempt = await prepare(native, false, true);
+    attempt.route.armTurn.mockImplementationOnce(() => {
+      inference.route = undefined;
+    });
+    await expect(attempt.start()).rejects.toThrow(
+      "requires a current parent-local inference relay",
+    );
+    expect(native.latest.status).toBe("failed");
+    expect(attempt.nativeProcessAuthority.bindTurn).not.toHaveBeenCalled();
+    expect(attempt.route.cancelTurn).toHaveBeenCalledOnce();
+    expect(cleanup.interrupt).not.toHaveBeenCalled();
+    expect(cleanup.retire).not.toHaveBeenCalled();
+  } finally {
+    protection.active = false;
+    context.close();
+  }
 });

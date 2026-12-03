@@ -19,10 +19,10 @@ import {
   isSubagentSessionKey,
   isToolResultError,
   resolveEmbeddedAttemptToolConstructionPlan,
-  resolveModelAuthModeAsync,
   sanitizeToolResult,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
+  boundAgentHarnessToolResult,
   createAgentHarnessToolSurfaceRuntimeAsync,
   type AgentHarnessToolSurfaceRuntime,
 } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
@@ -346,14 +346,6 @@ async function buildOpenClawCodingToolsOptions(
     modelApi: model?.api,
     modelContextWindowTokens: a.contextTokenBudget ?? model?.contextWindow,
     delegationCapability: a.delegationCapability,
-    modelAuthMode: await resolveModelAuthModeAsync(
-      input.modelProvider,
-      a.config,
-      a.toolAuthProfileStore ?? a.authProfileStore,
-      {
-        workspaceDir,
-      },
-    ),
     modelHasVision,
     requireExplicitMessageTarget:
       a.requireExplicitMessageTarget ?? isSubagentSessionKey(liveSessionKey),
@@ -375,6 +367,14 @@ async function buildOpenClawCodingToolsOptions(
       void target?.abort?.();
     },
   };
+}
+
+/** Where a bounded result's full output goes so this run's own `read` can open it. */
+function resolveCopilotSpill(input: CopilotToolBridgeInput) {
+  const sandbox = input.sandbox;
+  return sandbox?.enabled && sandbox.fsBridge
+    ? { sandbox: { root: sandbox.workspaceDir, bridge: sandbox.fsBridge } }
+    : undefined;
 }
 
 function convertOpenClawToolToSdkTool(
@@ -457,9 +457,9 @@ function convertOpenClawToolToSdkTool(
       );
     }
 
-    let result: Awaited<ReturnType<AnyAgentTool["execute"]>>;
+    let rawResult: Awaited<ReturnType<AnyAgentTool["execute"]>>;
     try {
-      result = await sourceTool.execute(
+      rawResult = await sourceTool.execute(
         invocation.toolCallId,
         preparedArgs,
         input.attemptParams.abortSignal,
@@ -476,6 +476,12 @@ function convertOpenClawToolToSdkTool(
       );
     }
 
+    // The SDK forwards content unbounded: apply the one fresh tool-result bound here.
+    const result = await boundAgentHarnessToolResult(
+      rawResult,
+      input.attemptParams.contextTokenBudget ?? input.attemptParams.model?.contextWindow,
+      resolveCopilotSpill(input),
+    );
     const sanitizedResult = sanitizeToolResult(result);
     const resultIsError = isToolResultError(sanitizedResult);
     // The SDK only marks fulfilled tool results as failures when isError is forwarded.
@@ -487,7 +493,7 @@ function convertOpenClawToolToSdkTool(
     const terminal = input.attemptParams.observeToolTerminal?.({
       toolCallId: invocation.toolCallId,
       toolName: sourceTool.name,
-      result,
+      result: rawResult,
       arguments: preparedArgs,
       executionStarted: true,
       outcome: resultIsError ? "failure" : "success",

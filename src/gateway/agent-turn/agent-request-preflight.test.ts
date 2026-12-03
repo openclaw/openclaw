@@ -338,6 +338,12 @@ it.each([
     true,
   ],
   [
+    "restart",
+    { inputProvenance: { kind: "internal_system", sourceTool: "restart" } },
+    "Restart input is reserved for restart recovery.",
+    true,
+  ],
+  [
     "progress refresh",
     { inputProvenance: { kind: "internal_system", sourceTool: "progress_card_refresh" } },
     "Progress refresh input is reserved for progressCard.refresh.",

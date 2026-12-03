@@ -423,13 +423,12 @@ describe("session.message websocket events", () => {
     await rpcReq(mainWs, "sessions.messages.subscribe", { key: "main" });
     await rpcReq(otherWs, "sessions.messages.subscribe", { key: "other" });
 
-    // Keep cold fixture preparation outside the delivery window. Under Node
-    // contention chat.send admission can exceed 10s, and the /status reply still
-    // needs dispatch and transcript publication after the ACK.
+    // Fixture preparation has no delivery deadline; arm observers after readiness, before send.
     await prepareGatewayReplyRuntimeForTest();
+    // Loaded qualification measured >10s for admission separately from reply publication.
     const runId = "scoped-delivery-proof";
-    const sendTimeoutMs = 45_000;
-    const deliveryTimeoutMs = sendTimeoutMs + 30_000;
+    const admissionTimeoutMs = 45_000;
+    const deliveryTimeoutMs = admissionTimeoutMs + 30_000;
     using otherChats = collectEventPayloads(otherWs, "chat");
     const chatEvents = [mainWs, legacyWs].map((ws) =>
       onceMessage(
@@ -457,7 +456,7 @@ describe("session.message websocket events", () => {
           },
           idempotencyKey: runId,
         },
-        sendTimeoutMs,
+        admissionTimeoutMs,
       ),
       ...chatEvents,
     ]);

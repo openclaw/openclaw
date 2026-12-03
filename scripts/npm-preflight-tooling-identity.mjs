@@ -10,10 +10,7 @@ import {
   inspectActionsArtifactZipWithPolicy,
 } from "./lib/actions-artifact-archive.mjs";
 import { isRecord } from "./lib/record-shared.mjs";
-import {
-  retainedPublicationArtifactSource,
-  releaseEvidenceProducerTuple,
-} from "./lib/release-evidence-identity.mjs";
+import { retainedPublicationArtifactSource } from "./lib/release-evidence-identity.mjs";
 import { verifyNpmBundleProducer } from "./npm-prepared-bundle.mjs";
 import {
   runReleaseToolingGh,
@@ -188,7 +185,6 @@ export function validateFullReleaseNpmPreflight({
   sourceSha,
   toolingSha,
 }) {
-  const evidenceProducer = releaseEvidenceProducerTuple(manifest ?? {});
   const qualified = manifest?.publicationArtifacts?.npmPreflight;
   const producer = qualified?.producer;
   const producerRepository = repository ?? producer?.repository;
@@ -208,11 +204,11 @@ export function validateFullReleaseNpmPreflight({
     !/^[1-9][0-9]*$/u.test(String(runId ?? "")) ||
     !/^[1-9][0-9]*$/u.test(String(runAttempt ?? "")) ||
     manifest?.workflowName !== "Full Release Validation" ||
-    String(evidenceProducer.runId) !== String(runId) ||
-    String(evidenceProducer.runAttempt) !== String(runAttempt) ||
+    String(manifest.runId) !== String(runId) ||
+    String(manifest.runAttempt) !== String(runAttempt) ||
     manifest.targetSha !== sourceSha ||
     (manifest.workflowSha !== toolingSha &&
-      !(manifest.publicationArtifactSource && retainedSource?.workflow.sha === toolingSha)) ||
+      !(manifest.receiptRecovery && retainedSource?.workflow.sha === toolingSha)) ||
     qualified?.schema !== "openclaw.qualified-npm-preflight/v1" ||
     qualified.source?.sha !== sourceSha ||
     !/^[a-f0-9]{64}$/u.test(qualified.manifestSha256 ?? "") ||
@@ -361,8 +357,8 @@ export function validateNpmPreflightQualification({
   const qualified = validateFullReleaseNpmPreflight({
     manifest,
     repository,
-    runId: releaseEvidenceProducerTuple(manifest).runId,
-    runAttempt: releaseEvidenceProducerTuple(manifest).runAttempt,
+    runId: manifest.runId,
+    runAttempt: manifest.runAttempt,
     sourceSha,
     toolingSha,
   });
@@ -452,21 +448,23 @@ export function verifyReleasePreflightToolingIdentity({
     "npm preflight producer branches",
   );
   const validated = validateReleasePreflightTagIdentity({ ...identity, tagRef, branches });
-  // The protected-tag owner authenticates release-only P independently of main.
-  // Retain the separate producer-to-current-publisher ancestry requirement.
-  const comparison = parseJson(
-    runGh([
-      "api",
-      `repos/${normalizedRepository}/compare/${validated.sha}...${targetSha}`,
-      "--method",
-      "GET",
-      "--jq",
-      "{status}",
-    ]),
-    "npm preflight producer ancestry",
-  );
-  if (comparison?.status !== "ahead" && comparison?.status !== "identical") {
-    throw new Error(`npm preflight producer is not reachable from ${targetSha}.`);
+  // Producer evidence and current publication authority are distinct. Require
+  // the producer on both trusted main and the current publisher's ancestry.
+  for (const target of ["main", targetSha]) {
+    const comparison = parseJson(
+      runGh([
+        "api",
+        `repos/${normalizedRepository}/compare/${validated.sha}...${target}`,
+        "--method",
+        "GET",
+        "--jq",
+        "{status}",
+      ]),
+      "npm preflight producer ancestry",
+    );
+    if (comparison?.status !== "ahead" && comparison?.status !== "identical") {
+      throw new Error(`npm preflight producer is not reachable from ${target}.`);
+    }
   }
   return validated;
 }
@@ -513,10 +511,8 @@ async function main() {
         : undefined;
       if (
         fullManifest &&
-        (String(releaseEvidenceProducerTuple(fullManifest).runId) !==
-          env.FULL_RELEASE_VALIDATION_RUN_ID ||
-          String(releaseEvidenceProducerTuple(fullManifest).runAttempt) !==
-            env.FULL_RELEASE_VALIDATION_RUN_ATTEMPT)
+        (String(fullManifest.runId) !== env.FULL_RELEASE_VALIDATION_RUN_ID ||
+          String(fullManifest.runAttempt) !== env.FULL_RELEASE_VALIDATION_RUN_ATTEMPT)
       ) {
         throw new Error(
           "Full release publication authority differs from the selected run and attempt",

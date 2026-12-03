@@ -39,6 +39,7 @@ import {
   type WorkboardProps,
 } from "./view-helpers.tsx";
 import { liveInputValue } from "./view-input-value.ts";
+import { LabelChoices } from "./view-label-choices.tsx";
 import { workboardPopoverRef } from "./view-popover.ts";
 function closePropertyPicker(input: HTMLInputElement) {
   const panel = input.closest<HTMLElement>("[popover]");
@@ -277,6 +278,7 @@ export function InlineText(props: InlineTextProps) {
   let editing = false;
   // Title/notes: the field text. Labels: the Create field (names not yet on the card).
   let value = "";
+  let labels: string[] = [];
   let busy = false;
   const [saving, setSaving] = createOptimistic(false);
   const presentSaving = action(function* (
@@ -314,7 +316,11 @@ export function InlineText(props: InlineTextProps) {
       return false;
     }
     return props.field === "labels"
+<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
       ? JSON.stringify(classifications.payload()) !== JSON.stringify(base.labels)
+=======
+      ? JSON.stringify(labels) !== JSON.stringify(base.labels)
+>>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
       : value.trim() !== (base[props.field] ?? "").trim();
   };
   const finish = (restoreFocus = true) => {
@@ -372,8 +378,12 @@ export function InlineText(props: InlineTextProps) {
     const patch =
       field === "labels"
         ? {
+<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
             labels: classifications.payload(),
             ...(replaces ? { replaces } : {}),
+=======
+            labels,
+>>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
           }
         : {
             [field]: value,
@@ -414,8 +424,16 @@ export function InlineText(props: InlineTextProps) {
   const openEditor = () => {
     if (!base || !changed()) {
       base = props.card;
+<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
       classifications.reset(props.card.labels);
       value = props.field === "labels" ? "" : (props.card[props.field] ?? "");
+=======
+      if (props.field === "labels") {
+        labels = [...props.card.labels];
+      } else {
+        value = props.card[props.field] ?? "";
+      }
+>>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
     }
     editing = true;
     publish();
@@ -594,6 +612,7 @@ export function InlineText(props: InlineTextProps) {
             }
           } else if (
             event.key === "Enter" &&
+            props.field !== "labels" &&
             (event.target instanceof HTMLInputElement ||
               event.target instanceof HTMLTextAreaElement) &&
             (props.field !== "notes" || event.metaKey || event.ctrlKey)
@@ -605,6 +624,7 @@ export function InlineText(props: InlineTextProps) {
         }}
       >
         {props.field === "labels" ? (
+<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
           <ClassificationPaletteEditor
             id={labelsPopoverId()}
             draft={classifications}
@@ -615,6 +635,21 @@ export function InlineText(props: InlineTextProps) {
             inert={disabled() || saving()}
             inputDisabled={saving() || (disabled() && !props.readOnly)}
             onSave={(replaces) => void save(replaces)}
+=======
+          <LabelChoices
+            owner={props.owner}
+            value={(revision(), labels)}
+            limit={12}
+            disabled={saving() || (disabled() && !props.readOnly)}
+            readOnly={props.readOnly}
+            inputRef={(element) => {
+              editorInput = element;
+            }}
+            onChange={(next) => {
+              labels = next;
+              publish();
+            }}
+>>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
           />
         ) : (
           <Input
@@ -622,9 +657,15 @@ export function InlineText(props: InlineTextProps) {
             aria-label={fieldLabel()}
             rows={props.field === "notes" ? 12 : undefined}
             ref={(element: HTMLInputElement | HTMLTextAreaElement) => {
+<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
             bindValue(element);
             editorInput = element;
           }}
+=======
+              bindValue(element);
+              editorInput = element;
+            }}
+>>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
             disabled={saving() || (disabled() && !props.readOnly)}
             readonly={props.readOnly}
             onInput={input}

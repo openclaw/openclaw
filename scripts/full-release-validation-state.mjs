@@ -54,14 +54,13 @@ import {
   buildReleaseValidationManifest,
   manifestContextFromEnvironment,
   releaseManifestChildEvidence,
-  releaseManifestRootPublication,
 } from "./lib/full-release-manifest.mjs";
-import {
-  BETA_FINAL_EVIDENCE_REUSE_POLICY,
-  promotionSourceIdentity,
-} from "./lib/release-beta-promotion.mjs";
 import { createReleasePublishInputs } from "./lib/release-publish-inputs.mjs";
-import { isWaived } from "./lib/release-validation-waivers.mjs";
+import {
+  evaluateReleaseChildPolicy,
+  ReleaseAggregateValidationError,
+  validateReleaseWaiverAggregates,
+} from "./lib/release-validation-waivers.mjs";
 import { downloadFullReleaseNpmPreflight } from "./npm-preflight-tooling-identity.mjs";
 import { verifyQualificationAdmission } from "./release-qualification-admission.mjs";
 
@@ -160,6 +159,20 @@ async function runGh(args, options = {}) {
   throw lastError;
 }
 
+// gh 2.97+ refuses raw job logs containing terminal escapes, even off a TTY;
+// older gh rejects the flag before issuing the request.
+async function readJobLog(id, signal) {
+  const args = ["api", `repos/${process.env.GITHUB_REPOSITORY}/actions/jobs/${id}/logs`];
+  try {
+    return await runGh([...args, "--allow-escape-sequences"], { signal });
+  } catch (error) {
+    if (!String(error?.stderr).includes("unknown flag: --allow-escape-sequences")) {
+      throw error;
+    }
+    return runGh(args, { signal });
+  }
+}
+
 async function githubJson(path, signal) {
   return JSON.parse(
     await runGh(["api", `repos/${process.env.GITHUB_REPOSITORY}/${path}`], { signal }),
@@ -256,15 +269,6 @@ export async function readChild(child, previous, signal, options = {}) {
   if (!child.selected) {
     return { ...child, errors: [], jobs: [], status: "skipped" };
   }
-  if (
-    isWaived({
-      childRole: child.key,
-      targetVersion: options.targetVersion,
-      targetSha: options.targetSha,
-    })
-  ) {
-    return { ...child, errors: [], jobs: [], status: "missing" };
-  }
   if (!child.runId || !child.runAttempt) {
     const error = issue("dispatch_missing", child, `${child.key} omitted its exact run identity`);
     return { ...child, errors: [error], jobs: [], status: "missing" };
@@ -323,11 +327,36 @@ export async function readChild(child, previous, signal, options = {}) {
       },
       run,
     });
-    return validateChildBinding(child, run, {
+    const snapshot = validateChildBinding(child, run, {
       jobs: evidence.jobs,
       observedRunAttempts: evidence.observedRunAttempts,
       sha256: evidence.compositeJobsSha256,
     });
+    if (snapshot.status === "completed") {
+      const policy = evaluateReleaseChildPolicy({
+        child: snapshot,
+        targetVersion: options.targetVersion,
+        targetSha: options.targetSha,
+      });
+      const jobs = evidence.jobs.map((job) =>
+        attempts
+          .find((attempt) => attempt.runAttempt === job.acceptedRunAttempt)
+          .jobs.find((raw) => raw.name === job.name),
+      );
+      try {
+        await validateReleaseWaiverAggregates({
+          policy,
+          jobs,
+          getJobLog: options.readJobLog ?? ((id) => readJobLog(id, signal)),
+        });
+      } catch (error) {
+        if (!(error instanceof ReleaseAggregateValidationError)) {
+          throw error;
+        }
+        snapshot.errors.push(issue("aggregate_validation", child, error.message));
+      }
+    }
+    return snapshot;
   } catch (error) {
     const degraded = classifyReleaseGhTransportError(error) === "transient";
     const provenanceMismatch =
@@ -469,9 +498,6 @@ async function validateReuse(executionPlan, signal) {
           repository: executionPlan.repository,
           targetSha: executionPlan.targetSha,
           policyTargetVersion: executionPlan.targetVersion,
-          requiredJobs: executionPlan.qualificationCoverage?.children.find(
-            ({ key }) => key === role,
-          )?.requiredJobs,
           workflowSha: executionPlan.workflowSha,
           role,
           inputs: selection.inputs,
@@ -585,26 +611,13 @@ async function validateReuse(executionPlan, signal) {
     ) {
       throw new Error("reused release evidence manifest differs from the immutable plan");
     }
-    const promotion = evidenceReuse.policy === BETA_FINAL_EVIDENCE_REUSE_POLICY;
-    // The frozen admitted coverage is checked above. Only its version-derived
-    // npm-stable label differs between the beta and final candidates.
-    if (!promotion) {
-      validateReleaseCoveragePolicyBinding(executionPlan, evidence.manifest.validationInputs);
-    }
+    validateReleaseCoveragePolicyBinding(executionPlan, evidence.manifest.validationInputs);
     const source = validatePublicationSourceBinding(evidence.manifest, {
       sourceAdmissionContract: executionPlan.sourceAdmissionContract,
     });
     if (
-      JSON.stringify(
-        promotion
-          ? promotionSourceIdentity(publicationSourceReuseIdentity(source))
-          : publicationSourceReuseIdentity(source),
-      ) !==
-      JSON.stringify(
-        promotion
-          ? promotionSourceIdentity(publicationSourceReuseIdentity(executionPlan.sourceAdmission))
-          : publicationSourceReuseIdentity(executionPlan.sourceAdmission),
-      )
+      JSON.stringify(publicationSourceReuseIdentity(source)) !==
+      JSON.stringify(publicationSourceReuseIdentity(executionPlan.sourceAdmission))
     ) {
       throw new Error("reused source admission differs from the requested publication source");
     }
@@ -780,6 +793,22 @@ function publicationKnownBudget(record, evidenceReuse, reusedManifest) {
     resolveTargetResult: "success",
     evidenceReuse: evidenceReuse?.requested === true,
   };
+  // Build-only plans require the admitted coverage the sealed plan will carry.
+  if (context.rerunGroup === "build-only") {
+    const event = readArtifact(
+      requiredString(process.env.GITHUB_EVENT_PATH, "workflow event path"),
+      "workflow event",
+    );
+    inputs.qualificationInputs = event.inputs;
+    inputs.qualificationCoverage = verifyQualificationAdmission({
+      descriptor: source.qualificationAdmission,
+      repository: source.repository,
+      candidateSha: source.candidateSha,
+      qualificationSha: source.workflow.sha,
+      workflowRef: context.workflowRef,
+      inputs: event.inputs,
+    }).coverage;
+  }
   const built = buildReleaseExecutionPlan(inputs);
   const plan = buildReleaseExecutionPlanArtifact({
     ...record,
@@ -1084,7 +1113,9 @@ async function publicationMode(mode) {
   writeArtifact(admissionPath, record);
 }
 
-async function reuseManifestForPlan(plan) {
+async function writeManifestMode() {
+  const plan = readArtifact(process.env.RELEASE_EXECUTION_PLAN_PATH, "execution plan");
+  const drain = readArtifact(process.env.DIAGNOSTIC_DRAIN_PATH, "diagnostic drain");
   let reusedManifest = plan.evidenceReuse.sourceManifest;
   if (plan.evidenceReuse.requested && !reusedManifest) {
     const reuse = await validateReuse(plan);
@@ -1093,13 +1124,6 @@ async function reuseManifestForPlan(plan) {
     }
     reusedManifest = reuse.sourceManifest;
   }
-  return reusedManifest;
-}
-
-async function writeManifestMode() {
-  const plan = readArtifact(process.env.RELEASE_EXECUTION_PLAN_PATH, "execution plan");
-  const drain = readArtifact(process.env.DIAGNOSTIC_DRAIN_PATH, "diagnostic drain");
-  const reusedManifest = await reuseManifestForPlan(plan);
   const manifest = buildReleaseValidationManifest({
     plan,
     drain,
@@ -1305,7 +1329,6 @@ async function planMode() {
     sourceAdmission: planInputs.sourceAdmission,
     publicationAdmissionContract: planInputs.publicationAdmissionContract,
     publicationAdmission: planInputs.publicationAdmission,
-    publicationArtifactSource: planInputs.publicationArtifactSource,
     qualificationCoverage: planInputs.qualificationCoverage,
     qualificationInputs: planInputs.qualificationInputs,
     candidate,
@@ -1422,7 +1445,6 @@ async function collectMode(mode) {
   const abortController = new AbortController();
   let decisionReuse = { blockers: [], children: plan, errors: [] };
   let transport = { status: "certain" };
-  const qualificationCoverage = executionPlan.qualificationCoverage;
 
   const writePayload = (decision, cancellation = {}) => {
     const payload = buildReleaseStateArtifact({
@@ -1459,7 +1481,6 @@ async function collectMode(mode) {
         },
       ],
       localFailures: gateFailures,
-      qualificationCoverage,
       targetVersion: executionPlan.targetVersion,
       targetSha: executionPlan.targetSha,
     });
@@ -1534,7 +1555,6 @@ async function collectMode(mode) {
       extraBlockers: [...executionPlan.blockers, ...decisionReuse.blockers],
       extraErrors,
       localFailures: gateFailures,
-      qualificationCoverage,
       targetVersion: executionPlan.targetVersion,
       targetSha: executionPlan.targetSha,
     });
@@ -1564,25 +1584,27 @@ async function collectMode(mode) {
             ...cancellationErrors,
           ],
           localFailures: gateFailures,
-          qualificationCoverage,
           targetVersion: executionPlan.targetVersion,
           targetSha: executionPlan.targetSha,
         });
       }
     }
     // The displayed errors are capped; drain admission uses every fatal input.
-    const hasFatalError =
-      extraErrors.length > 0 ||
+    const hasNonAggregateError =
+      extraErrors.some((error) => error.kind !== "aggregate_validation") ||
       snapshots.some(
         (child) =>
-          child.selected && child.errors.some((error) => error.kind !== "dispatch_missing"),
+          child.selected &&
+          child.errors.some(
+            (error) => !["dispatch_missing", "aggregate_validation"].includes(error.kind),
+          ),
       );
     const done =
       mode === "decision"
         ? decision.state !== "qualifying" &&
           !(decision.state === "passed" && transport.status === "uncertain")
         : transport.status !== "uncertain" &&
-          ((decision.state === "orchestration_error" && hasFatalError) ||
+          ((decision.state === "orchestration_error" && hasNonAggregateError) ||
             (decision.state !== "qualifying" && decision.activeRunIds.length === 0));
     if (done) {
       const payload = writePayload(decision, { cancelledRunIds, requested: false });
@@ -1693,10 +1715,6 @@ async function validateManifestMode() {
       child.selected ? stringValue(child.runId) : "",
     ]),
   );
-  const rootPublication = releaseManifestRootPublication(
-    await reuseManifestForPlan(executionPlan),
-    executionPlan.evidenceReuse,
-  );
   const expectedEvidenceReuse = executionPlan.evidenceReuse.requested
     ? {
         changedPaths: executionPlan.evidenceReuse.changedPaths,
@@ -1704,7 +1722,6 @@ async function validateManifestMode() {
         policy: executionPlan.evidenceReuse.policy,
         runId: executionPlan.evidenceReuse.rootRunId,
         selectedRunId: executionPlan.evidenceReuse.selectedRunId,
-        ...(rootPublication ? { publication: rootPublication } : {}),
       }
     : undefined;
   const expectedChildEvidence = drain

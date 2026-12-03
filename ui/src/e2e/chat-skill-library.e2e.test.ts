@@ -141,12 +141,19 @@ suite.define(() => {
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
       await gateway.waitForRequest("sessions.messages.subscribe", { match: { key: sessionKey } });
       const composer = page.locator(".agent-chat__composer-combobox textarea");
-      await composer.fill("Use $release");
+      const editor = page.locator(
+        ".agent-chat__composer-combobox textarea:visible, .agent-chat__composer-combobox [data-composer-editor]",
+      );
+      await editor.fill("Use $release");
       const references = page.getByRole("listbox", { name: "Skill references" });
       await references.getByRole("option").filter({ hasText: "Alice" }).waitFor();
-      await composer.press("Enter");
+      await editor.press("Enter");
       await expect.poll(() => composer.inputValue()).toBe(`Use $${alice.entry.name} `);
-      await composer.fill("");
+      // Skill references do not require the rich editor used for person mentions.
+      await editor.and(page.locator(":focus")).waitFor({ state: "visible" });
+      await page.keyboard.press("ControlOrMeta+A");
+      await page.keyboard.press("Backspace");
+      await expect.poll(() => composer.inputValue()).toBe("");
 
       let menu = await openSkills(page);
       const item = (name: string | RegExp, exact = true) =>

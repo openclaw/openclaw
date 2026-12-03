@@ -86,6 +86,8 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   };
   referencePaths?: Awaited<ReturnType<typeof resolveOpenClawReferencePaths>>;
   remoteWorkspace?: boolean;
+  /** Session tools are the worker-placed variants. */
+  workerPlacement?: boolean;
   toolSchemaDirectoryPrompt?: () => string | undefined;
   /** Pre-rendered run-granted listing for callers whose catalog is gone after projection. */
   runGrantedToolDirectory?: () => string | undefined;
@@ -217,6 +219,8 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     await settleCurrentReadPreparations([
       resolveAgentRuntimePrompt({
         remoteWorkspace: params.remoteWorkspace,
+        sandboxed: params.setup.sandbox?.enabled,
+        execOverrides: attempt.execOverrides,
         config: attempt.config,
         preparedGitCoauthorPrompt: attempt.gitCoauthorPrompt,
         preparedSessionEntry,
@@ -429,6 +433,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       config: attempt.config,
       preparedModelRuntime: attempt.preparedModelRuntime,
       preparedTtsPreferences,
+      prepareSessionProjectGuidance: attempt.prepareSessionProjectGuidance,
       agentId: params.setup.sessionAgentId,
       workspaceDir: params.setup.effectiveWorkspace,
       runtimeCwd: params.setup.effectiveCwd,
@@ -463,6 +468,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
         surface: promptSurface,
       }),
       toolSchemaDirectoryPrompt,
+      workerPlacement: params.workerPlacement,
       deferredToolsDirectlyCallable: params.deferredToolsDirectlyCallable,
       sandboxInfo,
       // oxlint-disable-next-line unicorn/no-array-sort -- The materialized set array is private.

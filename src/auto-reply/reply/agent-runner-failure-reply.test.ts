@@ -2,8 +2,11 @@ import { expect, it } from "vitest";
 import { FailoverError } from "../../agents/failover-error.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
 import { ContextPreparationTimeoutError } from "../../agents/failover/local-preparation-error.js";
+import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
+import { throwFallbackFailureSummary } from "../../agents/model-fallback-attempt.js";
+import type { FallbackAttempt } from "../../agents/model-fallback.types.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
 import { SkillLibraryError } from "../../skills/skill-library-error.js";
@@ -12,6 +15,7 @@ import {
   buildExternalRunFailureReply,
   buildKnownAgentRunFailureReplyPayload,
   buildPreflightCompactionFailureText,
+  resolveReplyFailureSummary,
 } from "./agent-runner-failure-reply.js";
 
 const genericFailure = { text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT, isGenericRunnerFailure: true };
@@ -24,6 +28,19 @@ const externalReply = (error: Error) =>
   buildExternalRunFailureReply({ message: error.message, error });
 const knownReply = (err: unknown, sessionCtx: TemplateContext = directContext) =>
   buildKnownAgentRunFailureReplyPayload({ err, sessionCtx, resolvedVerboseLevel: "off" });
+
+it("explains incompatible route credentials without asking the user to sign in again", () => {
+  const error = new FailoverError("private planner detail", {
+    reason: "auth",
+    provider: "openai",
+    status: 401,
+    code: "auth_route_incompatible",
+  });
+  expect(externalReply(error)).toEqual({
+    text: "The selected model route does not support this account's authentication type. Choose a compatible model route or account.",
+    isGenericRunnerFailure: false,
+  });
+});
 
 it("shows unshrinkable request guidance without verbose diagnostics", () => {
   const reason =
@@ -254,4 +271,68 @@ it("preserves local capacity guidance through provider-looking wrappers without 
   });
   expect(knownReply(provider)?.text).not.toContain("local workers");
   expect(knownReply(provider)).toBeDefined();
+});
+
+function replyWithChatFacts(err: unknown): string {
+  // The chat error handler resolves the same facts and passes them in.
+  const message = err instanceof Error ? err.message : String(err);
+  const failoverFacts = resolveReplyFailoverFacts(err, message);
+  const failureSummary = resolveReplyFailureSummary({
+    error: err,
+    message,
+    facts: failoverFacts,
+    attempts: err instanceof FailoverError ? err.attempts : undefined,
+  });
+  return buildExternalRunFailureReply({ message, error: err }, { failoverFacts, failureSummary })
+    .text;
+}
+
+it("keeps billing guidance when a chain ends on a provider's own copy", () => {
+  const billing: FallbackAttempt = {
+    provider: "openai",
+    model: "gpt-5.4-mini",
+    reason: "billing",
+    error: "402 You exceeded your current quota, please check your plan and billing details.",
+    status: 402,
+  };
+  const planLimit: FallbackAttempt = {
+    provider: "google",
+    model: "gemini-4-argon",
+    reason: "rate_limit",
+    error: "429 Daily plan limit reached",
+    status: 429,
+  };
+  let err: unknown;
+  try {
+    throwFallbackFailureSummary({
+      attempts: [billing, planLimit],
+      candidates: [billing, planLimit].map(({ provider, model }) => ({ provider, model })),
+      lastError: new FailoverError(planLimit.error, {
+        provider: planLimit.provider,
+        model: planLimit.model,
+        status: planLimit.status,
+        reason: "rate_limit",
+        userMessage: "Your Google AI plan reached its daily limit. It resets tomorrow.",
+      }),
+      label: "models",
+      formatAttempt: ({ provider, model, error, reason }) =>
+        `${provider}/${model}: ${error} (${reason})`,
+    });
+  } catch (error) {
+    err = error;
+  }
+
+  expect(replyWithChatFacts(err)).toContain("billing");
+});
+
+it("keeps a single provider's own billing copy", () => {
+  const copy = "Your Google AI plan has no credit left. Add credit in AI Studio.";
+  const err = new FailoverError("402 payment required", {
+    reason: "billing",
+    provider: "google",
+    model: "gemini-4-argon",
+    status: 402,
+    userMessage: copy,
+  });
+  expect(replyWithChatFacts(err)).toBe(copy);
 });

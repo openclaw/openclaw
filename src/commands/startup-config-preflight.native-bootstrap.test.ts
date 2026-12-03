@@ -21,7 +21,7 @@ import {
 } from "../infra/device-identity-material.js";
 import { StateDatabaseOfflineMaintenanceError } from "../infra/gateway-state-owner-record.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
-import { hasActiveStartupMigrationLease } from "../infra/startup-migration-checkpoint.js";
+import { hasActiveStartupMigrationLeaseForTest } from "../infra/startup-migration-checkpoint.test-support.js";
 import { ExitError } from "../runtime.js";
 import { readConfigMachineStateAsync } from "../state/config-machine-state-async.js";
 import { readConfigMachineState } from "../state/config-machine-state.js";
@@ -81,7 +81,7 @@ it.each([false, true])(
       if (routed) {
         seedMacNodeWorkerProofState(state.statePath("state", "openclaw.sqlite"));
         ambientDatabase = fs.readFileSync(state.statePath("state", "openclaw.sqlite"));
-        fs.mkdirSync(selectedRoot, { mode: 0o700 });
+        fs.mkdirSync(selectedRoot);
         fs.writeFileSync(selectedConfig, JSON.stringify(config));
         await state.writeConfig({ env: { vars: { OPENCLAW_STATE_DIR: selectedRoot } } });
         delete process.env.OPENCLAW_STATE_DIR;
@@ -90,17 +90,8 @@ it.each([false, true])(
       const configBefore = fs.readFileSync(selectedConfig, "utf8");
       const databasePath = path.join(selectedRoot, "state", "openclaw.sqlite");
       const nativeRows = seedMacNodeWorkerProofState(databasePath);
-      const measured: string[] = [];
-      const ready = await runStartupConfigPreflight({
-        gateway: true,
-        observe: false,
-        measure: async (name, run) => {
-          measured.push(name);
-          return await run();
-        },
-      });
 
-      expect(measured).toContain("doctor.config-preflight.webhook-completion-read");
+      const ready = await runStartupConfigPreflight({ gateway: true, observe: false });
 
       expect(ready.snapshot.valid).toBe(true);
       expect(ready.snapshot.path).toBe(selectedConfig);
@@ -191,7 +182,7 @@ it("admits the recoverable config before migrating native credentials", async ()
         .filter((name) => name.includes(".clobbered."));
       expect(clobbered).toHaveLength(1);
       expect(fs.readFileSync(state.statePath(clobbered[0]!), "utf8")).toBe(original);
-      expect(hasActiveStartupMigrationLease()).toBe(false);
+      expect(hasActiveStartupMigrationLeaseForTest()).toBe(false);
       await closeOpenClawStateDatabaseAsync();
       const database = new DatabaseSync(databasePath, { readOnly: true });
       try {
@@ -254,62 +245,42 @@ async function holdForeignStateOwner(
   return { exited };
 }
 
-it.each([
-  ["schema-lease", "native-bootstrap"],
-  ["offline-maintenance", "native-bootstrap"],
-  ["schema-lease", "webhook-completion-read"],
-  ["offline-maintenance", "webhook-completion-read"],
-  ["schema-lease", "after-webhook-completion-read"],
-  ["offline-maintenance", "after-webhook-completion-read"],
-] as const)("handles a foreign %s held before %s", async (holder, stage) => {
-  await withOpenClawTestState({ label: `gateway-foreign-${holder}` }, async (state) => {
-    await state.writeConfig({ gateway: { mode: "local" }, plugins: { enabled: false } });
-    const databasePath = openOpenClawStateDatabase({ env: state.env }).path;
-    await closeOpenClawStateDatabaseAsync();
-    const stop = new AbortController();
-    let foreignOwner: Promise<unknown> | undefined;
-    let preparations = 0;
-    const ready = runStartupConfigPreflight({
-      gateway: true,
-      observe: false,
-      // The second preparation runs after read admission, right before native bootstrap.
-      beforeStatePreparation: async () => {
-        if (++preparations === 2 && stage === "native-bootstrap") {
-          foreignOwner = (await holdForeignStateOwner(databasePath, holder, stop.signal)).exited;
-        }
-        return true;
-      },
-      measure: async (name, run) => {
-        if (
-          stage === "webhook-completion-read" &&
-          name === "doctor.config-preflight.webhook-completion-read"
-        ) {
-          foreignOwner = (await holdForeignStateOwner(databasePath, holder, stop.signal)).exited;
-        }
-        const result = await run();
-        if (
-          stage === "after-webhook-completion-read" &&
-          name === "doctor.config-preflight.webhook-completion-read"
-        ) {
-          foreignOwner = (await holdForeignStateOwner(databasePath, holder, stop.signal)).exited;
-        }
-        return result;
-      },
-    });
-    try {
-      if (holder === "schema-lease") {
-        await expect(ready).resolves.toMatchObject({ snapshot: { valid: true } });
-      } else {
-        await expect(ready).rejects.toBeInstanceOf(StateDatabaseOfflineMaintenanceError);
-      }
-      expect(foreignOwner).toBeDefined();
-    } finally {
-      stop.abort();
-      await foreignOwner;
+it.each(["schema-lease", "offline-maintenance"] as const)(
+  "handles a foreign %s held after Gateway read admission",
+  async (holder) => {
+    await withOpenClawTestState({ label: `gateway-foreign-${holder}` }, async (state) => {
+      await state.writeConfig({ gateway: { mode: "local" }, plugins: { enabled: false } });
+      const databasePath = openOpenClawStateDatabase({ env: state.env }).path;
       await closeOpenClawStateDatabaseAsync();
-    }
-  });
-});
+      const stop = new AbortController();
+      let foreignOwner: Promise<unknown> | undefined;
+      let preparations = 0;
+      const ready = runStartupConfigPreflight({
+        gateway: true,
+        observe: false,
+        // The second preparation runs after read admission, right before native bootstrap.
+        beforeStatePreparation: async () => {
+          if (++preparations === 2) {
+            foreignOwner = (await holdForeignStateOwner(databasePath, holder, stop.signal)).exited;
+          }
+          return true;
+        },
+      });
+      try {
+        if (holder === "schema-lease") {
+          await expect(ready).resolves.toMatchObject({ snapshot: { valid: true } });
+        } else {
+          await expect(ready).rejects.toBeInstanceOf(StateDatabaseOfflineMaintenanceError);
+        }
+        expect(foreignOwner).toBeDefined();
+      } finally {
+        stop.abort();
+        await foreignOwner;
+        await closeOpenClawStateDatabaseAsync();
+      }
+    });
+  },
+);
 
 it.each([
   ["schema-lease", "before parent admission"],

@@ -212,6 +212,8 @@ With preload enabled, embedding requests also check that their model is loaded a
 instance prepared for the configured context length. This avoids truncating input through a smaller
 loaded instance and lets memory embeddings recover after model eviction even when LM Studio JIT
 loading is disabled. Embedding model and cache identity keep the configured model key.
+If a native preload fails and the subsequent embedding request also fails, the error includes
+the context length OpenClaw attempted alongside the inference error.
 
 ### Disabling preload
 
@@ -272,6 +274,15 @@ When LM Studio rejects a prompt because it exceeds the loaded context, OpenClaw 
 If a single message is too large, shorten it or load the model with a larger context; compacting
 earlier history cannot shrink that message. Server-side truncation without an overflow error
 does not trigger this recovery.
+
+### Embedding context and long notes
+
+After LM Studio successfully prepares an embedding model, OpenClaw uses the prepared
+context to split long text documents before embedding them. To refresh an existing
+index, run `openclaw memory index --force`, then search for a phrase near the end
+of a long note. Choose a configured `contextTokens` budget that also fits your
+queries and any custom input prefix: LM Studio can truncate oversized input and
+still return a vector.
 
 ### Model discovery failures
 

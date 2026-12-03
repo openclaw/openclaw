@@ -153,16 +153,12 @@ describe("createOpenClawCodingTools scheduled exec target", () => {
         bypassHostApprovalFloors: false,
       }),
     );
-    expect(createOpenClawTools).toHaveBeenCalledWith(
-      expect.objectContaining({
-        execOverrides: expect.objectContaining({
-          host: "gateway",
-          mode: undefined,
-          security: "full",
-          ask: "always",
-        }),
-      }),
-    );
+    expect(vi.mocked(createOpenClawTools).mock.lastCall?.[0]?.execOverrides).toMatchObject({
+      host: "gateway",
+      mode: undefined,
+      security: "full",
+      ask: "always",
+    });
   });
 
   it.each([

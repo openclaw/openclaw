@@ -1085,16 +1085,20 @@ describePosix("PR cache anchor lifetime", () => {
         waiter = metadataWorker(
           f,
           `
-if (${JSON.stringify(fault)} === "missing cache") {
-  const kill = process.kill;
-  process.kill = function(pid, ...args) {
-    if (pid === ${holder.worker.pid}) { report("owner-probe"); gate(); }
-    return kill.call(process, pid, ...args);
-  };
-}
-withDependencyCacheLock(cache, () => report("acquired"));`,
+const readdir = fs.readdirSync;
+fs.readdirSync = function(path, ...args) {
+  const entries = readdir(path, ...args);
+  if (path === cache + "/.metadata-lock") {
+    report("observed-owner");
+    gate();
+  }
+  return entries;
+};
+syncBuiltinESMExports();
+withDependencyCacheLock(cache, () => report("acquired"));
+`,
         );
-        await waiter.ready(fault === "missing cache" ? "owner-probe" : "contended", signal);
+        await waiter.ready("observed-owner", signal);
         if (fault !== "normal release") {
           renameSync(f.cache, `${f.cache}.retained`);
           if (fault === "replaced cache") {
@@ -1102,16 +1106,12 @@ withDependencyCacheLock(cache, () => report("acquired"));`,
           }
         }
         holder.release();
-        if (fault === "missing cache") {
-          // Exit after the waiter reads ownership, before its real liveness probe.
-          await withinTest(holder.completed, signal);
-          waiter.release();
-        }
+        const [holderStatus] = await withinTest(holder.completed, signal);
+        waiter.release();
         if (fault === "normal release") {
           await waiter.ready("acquired", signal);
         }
         const [status] = await withinTest(waiter.completed, signal);
-        const [holderStatus] = await withinTest(holder.completed, signal);
         if (fault === "normal release") {
           expect(status, waiter.errors()).toBe(0);
           expect(holderStatus, holder.errors()).toBe(0);

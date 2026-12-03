@@ -15,6 +15,7 @@ import {
 import { classifyCompactionReason } from "../../agents/embedded-agent-runner/compact-reasons.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import {
+  FailoverError,
   findCliTerminalStopError,
   findCliTimeoutError,
   isFailoverError,
@@ -24,7 +25,10 @@ import {
   renderAssistantRequestFailureCopy,
   renderRuntimeCoordinationFailureCopy,
 } from "../../agents/failover/assistant-request-failure-copy.js";
-import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
+import {
+  AUTH_PROFILE_COOLDOWN_ERROR_CODE,
+  readAuthRouteUserMessage,
+} from "../../agents/failover/error.js";
 import {
   ContextPreparationTimeoutError,
   findLocalWorkerTaskFailure,
@@ -37,6 +41,7 @@ import {
   renderBillingReplyCopy,
   renderCliTimeoutReplyCopy,
   renderCodexAppServerFailureCopy,
+  renderControlUiAgentFailureCopy,
   renderFailoverCodeUserCopy,
   renderMissingApiKeyReplyCopy,
   renderRateLimitOrOverloadedCopy,
@@ -45,7 +50,6 @@ import {
 } from "../../agents/failover/user-copy.js";
 import { isAgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
-import { buildProviderAuthRecoveryHint } from "../../agents/provider-auth-recovery-hint.js";
 import {
   createMissingReplyNotice,
   MISSING_REPLY_NOTICE_TEXT,
@@ -59,6 +63,7 @@ import {
   formatErrorMessage,
   readErrorCauses,
 } from "../../infra/errors.js";
+import { readProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
 import { isProviderRefusalNoticeText } from "../../shared/assistant-error-format.js";
 import { formatInlineCodeSpan } from "../../shared/markdown-code.js";
 import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
@@ -118,6 +123,7 @@ export function resolveReplyFailureSummary(params: {
             provider: failoverError?.provider,
             model: failoverError?.model,
             authMode: failoverError?.authMode,
+            rawError: failoverError?.rawError ?? params.message,
           })
         : kind === "overloaded"
           ? // A host-authored refusal names its own cause; overload copy would blame the AI service.
@@ -157,6 +163,7 @@ const PREFLIGHT_COMPACTION_FAILURE_PREFIX = "Preflight compaction required but f
 type ExternalRunFailureReply = Pick<ReplyPayload, "text" | "presentation"> & {
   text: string;
   isGenericRunnerFailure: boolean;
+  summaryAsTitle?: true;
 };
 
 type ExternalRunFailureInput = string | { message: string; error?: unknown };
@@ -209,7 +216,8 @@ export function buildAuthProfileFailoverFailureText(error: unknown): string | nu
     reason: error.reason,
     provider: error.provider,
     allInCooldown: error.authProfileFailure.allInCooldown,
-    recoveryHint: buildProviderAuthRecoveryHint({ provider: error.provider }),
+    // Chat reply: the app or `/login` recovers it, never a terminal command.
+    recoveryHint: "Open Models in the OpenClaw app to sign in again or choose another login.",
   });
 }
 
@@ -234,6 +242,8 @@ export function buildExternalRunFailureReply(
     includeDetails?: boolean;
     replayPrevented?: boolean;
     failoverFacts?: ReplyFailoverFacts;
+    failureSummary?: ReturnType<typeof resolveReplyFailureSummary>;
+    shouldSurfaceToControlUi?: boolean;
   },
 ): ExternalRunFailureReply {
   const message = typeof input === "string" ? input : input.message;
@@ -248,12 +258,40 @@ export function buildExternalRunFailureReply(
       isGenericRunnerFailure: false,
     };
   }
+  // A typed sign-in failure names its own recovery; chat never shows a terminal command.
+  const providerAuthFailure = readProviderAuthFailure(error);
+  if (providerAuthFailure) {
+    const recovery = buildProviderLoginRecovery({
+      provider: isProviderAuthError(error)
+        ? error.provider
+        : (options?.failoverFacts ?? resolveReplyFailoverFacts(error, normalizedMessage)).provider,
+      providerAuthFailure,
+    });
+    const next = recovery
+      ? recovery.hint
+      : {
+          wait: "Please try again in a few minutes.",
+          admin: "Ask your administrator to allow this account.",
+          other: "Open Models in the OpenClaw app to check the connection.",
+        }[
+          providerAuthFailure.recovery === "wait" || providerAuthFailure.recovery === "admin"
+            ? providerAuthFailure.recovery
+            : "other"
+        ];
+    return {
+      text: `⚠️ ${providerAuthFailure.message} ${next}`,
+      ...(recovery ? { presentation: recovery.presentation } : {}),
+      isGenericRunnerFailure: false,
+    };
+  }
   const buildUnclassifiedReply = (): ExternalRunFailureReply => {
     const sanitizedMessage = sanitizeUserFacingText(normalizedMessage, { errorContext: true });
     return {
-      text: options?.includeDetails
-        ? formatForwardedExternalRunFailureText(sanitizedMessage)
-        : GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+      text: options?.shouldSurfaceToControlUi
+        ? renderControlUiAgentFailureCopy()
+        : options?.includeDetails
+          ? formatForwardedExternalRunFailureText(sanitizedMessage)
+          : GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
       isGenericRunnerFailure: true,
     };
   };
@@ -299,8 +337,8 @@ export function buildExternalRunFailureReply(
     options?.failoverFacts ??
     resolveReplyFailoverFacts(error ?? normalizedMessage, normalizedMessage);
   const failoverCodeCopy =
-    failoverFacts.rateLimitResetAt === undefined
-      ? renderFailoverCodeUserCopy(failoverFacts.code)
+    options?.failureSummary?.kind !== "billing" && failoverFacts.rateLimitResetAt === undefined
+      ? (readAuthRouteUserMessage(error) ?? renderFailoverCodeUserCopy(failoverFacts.code))
       : undefined;
   if (failoverCodeCopy) {
     return { text: failoverCodeCopy, isGenericRunnerFailure: false };
@@ -323,25 +361,20 @@ export function buildExternalRunFailureReply(
     authMode: failoverFacts.authMode,
   });
   if (oauthRefreshFailure) {
-    const loginCommand = buildOAuthRefreshFailureLoginCommand(oauthRefreshFailure.provider, {
-      profileId: options?.includeAuthProfileId ? oauthRefreshFailure.profileId : undefined,
-    });
-    const loginCommandMarkdown = formatInlineCodeSpan(loginCommand);
-    const providerText = oauthRefreshFailure.provider ? ` for ${oauthRefreshFailure.provider}` : "";
-    const retryLoginHint = providerLoginRecovery
-      ? "send `/login` from a private chat or the OpenClaw app to choose a provider, or re-auth"
-      : "re-auth";
-    if (oauthRefreshFailure.reason) {
+    // A reason means the sign-in was refused; without one the refresh may succeed on retry.
+    if (oauthRefreshFailure.reason && providerLoginRecovery) {
       return {
-        text: providerLoginRecovery
-          ? `⚠️ ${providerLoginRecovery.hint} You can also re-auth with ${loginCommandMarkdown} on the gateway.`
-          : `⚠️ Model login expired on the gateway${providerText}. Re-auth with ${loginCommandMarkdown} in a terminal, then try again.`,
-        ...(providerLoginRecovery ? { presentation: providerLoginRecovery.presentation } : {}),
+        text: `⚠️ ${providerLoginRecovery.hint}`,
+        presentation: providerLoginRecovery.presentation,
         isGenericRunnerFailure: false,
       };
     }
+    const providerText = oauthRefreshFailure.provider ? ` for ${oauthRefreshFailure.provider}` : "";
+    const loginCommand = buildOAuthRefreshFailureLoginCommand(oauthRefreshFailure.provider, {
+      surface: "chat",
+    });
     return {
-      text: `⚠️ Model login failed on the gateway${providerText}. Please try again. If this keeps happening, ${retryLoginHint} with ${loginCommandMarkdown} in a terminal.`,
+      text: `⚠️ Model login failed on the gateway${providerText}. Please try again. If this keeps happening, send ${formatInlineCodeSpan(loginCommand)} from a private chat or the OpenClaw app.`,
       isGenericRunnerFailure: false,
     };
   }
@@ -376,17 +409,35 @@ export function buildExternalRunFailureReply(
     (isFailoverError(error) && error.rateLimitRetriesExhausted !== undefined) ||
     failoverFacts.rateLimitResetAt !== undefined
   ) {
-    const summary = resolveReplyFailureSummary({
-      error,
-      message,
-      facts: failoverFacts,
-      attempts: isFailoverError(error) ? error.attempts : undefined,
-    });
+    const summary =
+      options?.failureSummary ??
+      resolveReplyFailureSummary({
+        error,
+        message,
+        facts: failoverFacts,
+        attempts: readFallbackAttempts(error),
+      });
     if (summary) {
       return { text: summary.text, isGenericRunnerFailure: false };
     }
   }
+  // A chain's billing guidance outranks the last provider's own copy; a single failure keeps it.
+  if (
+    error instanceof FailoverError &&
+    error.userMessage &&
+    (options?.failureSummary?.kind !== "billing" || readFallbackAttempts(error).length < 2)
+  ) {
+    return { text: error.userMessage, isGenericRunnerFailure: false, summaryAsTitle: true };
+  }
   const providerRequestError = failoverFacts.providerRequestError;
+  if (
+    options?.failureSummary &&
+    (options.shouldSurfaceToControlUi ||
+      options.failureSummary.kind === "billing" ||
+      !providerRequestError)
+  ) {
+    return { text: options.failureSummary.text, isGenericRunnerFailure: false };
+  }
   if (providerRequestError) {
     // Curated facet copy carries recovery guidance (quota/billing ambiguity,
     // /new for conversation-state, config fix for model_not_found); the
@@ -414,11 +465,13 @@ export function buildExternalRunFailureReply(
   // Only unclassified thrown text reaches this branch. Verbose mode is the
   // explicit opt-in because sanitization does not make raw provider bodies safe.
   return {
-    text: options?.includeDetails
-      ? formatForwardedExternalRunFailureText(
-          renderUserFacingText(normalizedMessage, { errorContext: true }),
-        )
-      : GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+    text: options?.shouldSurfaceToControlUi
+      ? renderControlUiAgentFailureCopy()
+      : options?.includeDetails
+        ? formatForwardedExternalRunFailureText(
+            renderUserFacingText(normalizedMessage, { errorContext: true }),
+          )
+        : GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
     isGenericRunnerFailure: true,
   };
 }

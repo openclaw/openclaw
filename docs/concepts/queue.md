@@ -40,7 +40,7 @@ When unset, all inbound channel surfaces use:
 
 In Discord guild channels and threads, ordinary messages from a different authenticated requester stay queued as separate turns, even when collaborative steering is enabled. Same-requester guidance can still steer; explicit `/steer` and `/tell` keep their existing authorization and collaboration rules. This avoids consuming an independent request into someone else’s active task. Unrelated requests from the same requester are not classified automatically; use `/followup` to keep those separate.
 
-When enabled, same-conversation collaborative steering on other inbound surfaces includes [Shared Owner WebUI/channel continuation](/concepts/queue-steering#scope) in the exact same active session. When collaboration is disabled, that continuation requires current administrative authority on the shared WebUI side and current channel-owner authority on the channel side. A compatible prompt can be injected into the active runtime, so no second session run is started. The active execution keeps its original authority; steering does not give each message its own tool policy. If the active run cannot accept steering, OpenClaw waits for the active run to finish before starting the prompt.
+Same-conversation collaborative steering is enabled by default on other inbound surfaces, including [Shared Owner WebUI/channel continuation](/concepts/queue-steering#scope) in the exact same active session. When collaboration is disabled, that continuation requires current administrative authority on the shared WebUI side and current channel-owner authority on the channel side. A compatible prompt can be injected into the active runtime, so no second session run is started. The active execution keeps its original authority; steering does not give each message its own tool policy. If the active run cannot accept steering, OpenClaw waits for the active run to finish before starting the prompt.
 
 ## Queue modes
 
@@ -56,11 +56,10 @@ Messages from channels using durable ingress admission, including Discord and Te
 For runtime-specific timing and dependency behavior, see [Steering queue](/concepts/queue-steering). For the explicit `/steer <message>` command, see [Steer](/tools/steer).
 
 After a graceful restart, a marked running root session receives one ordinary
-resume input. Accepted user messages whose IDs were captured in that shutdown
-marker follow it in FIFO order, under their recorded senders' current authority.
-Queued rows left by an earlier crash remain inert. A sender that
-cannot be admitted gets a failed-send outcome. New messages use the normal
-steering and queue rules while the resumed run works; there is no special
+resume input. Accepted, unconsumed user inputs follow in FIFO order under their
+recorded senders' current authority. Their durable rows also retain custody after
+a crash, without needing a shutdown marker. New messages use the normal steering
+and queue rules while the resumed run works; there is no special
 recovery-predecessor admission wait. Explicit Stop and `interrupt` remain terminal.
 See [Restart recovery](/gateway/restart-recovery#automatic-resume).
 
@@ -101,16 +100,16 @@ are still validated.
 Per-session `/queue` options apply to queued delivery. The `debounce` option also sets the Codex steering quiet window in `steer` mode:
 
 - `debounce`: quiet window before draining queued followups or collect batches; in Codex `steer` mode, quiet window before sending batched `turn/steer`. Bare numbers are milliseconds; units `ms`, `s`, `m`, `h`, and `d` are accepted.
-- `cap`: max queued messages per session. Values below `1` are ignored.
-- `drop: "summarize"` (default): drop the oldest queued entries as needed, keep compact summaries, and inject them as a synthetic followup prompt. Each summarized entry keeps its own sender and conversation context.
-- `drop: "old"`: drop the oldest queued entries as needed, without preserving summaries.
+- `cap`: max queued messages per session that run as their own turns. Values below `1` are ignored.
+- `drop: "summarize"` (default): move the oldest queued messages out of the cap and run them together as one combined turn, under the same `[Queued messages while agent was busy]` header that `collect` uses. Each message keeps its full text and its own sender and conversation context. The cap decides how many turns a backlog gets, never which text the model reads. A large flood therefore enters one large turn; compaction bounds the context.
+- `drop: "old"`: drop the oldest queued entries as needed. The model never reads them.
 - `drop: "new"`: reject the newest message when the queue is already full.
 
 Messages discarded by `old` or `new` reach a terminal queue-policy outcome.
 Durable channel ingress records that outcome and does not replay the discarded
 message. If every queued entry is protected, capacity rejection remains retryable
-backpressure. Summarized entries retain their source receipts until the summary
-is adopted or discarded.
+backpressure. Messages moved by `summarize` keep their source receipts until the
+combined turn is adopted or discarded.
 
 At capacity, optional ambient room events yield to user requests before these drop
 policies apply; incoming room events cannot evict user requests. With `summarize`,
@@ -212,8 +211,8 @@ cancellation authority, even when the conversation's assigned owner changes.
 While a prompt sits in the followup/collect queue (for example a TUI or
 webchat `chat.send` arriving while another turn is active), Gateway keeps a
 **Gateway-owned cancel identity** for that client `runId` until the queued
-content runs or is dropped. The identity follows content folded into an
-overflow summary.
+content runs or is dropped. The identity follows a message moved into a
+combined overflow turn.
 
 Once compatible inputs are admitted as one collected turn, the latest cancelable
 input owns client cancellation. Canceling an older input no longer stops the
@@ -279,11 +278,25 @@ The chat displays recorded non-Web client sources separately from the sender, fo
 Reported app names describe the submitting client; they do not establish a human identity or grant permissions.
 Collected messages retain their contributing client sources, and older messages without recorded sources keep their existing attribution.
 
-This preserves input, not execution permissions. Graceful shutdown captures the
-accepted queued input IDs in the root session's resume marker; startup admits
-those inputs under each sender's current authority after the resume input.
-Queued rows left by a crash remain inert without interrupted-input notices or
-automatic resubmission. The user can send a new message. The in-memory queue is not replayed.
+The accepted row owns the input until transcript consumption or a recorded terminal
+cause, even if the Gateway crashes before a turn claims it. Each row retains its
+original recovery source; startup rechecks that sender's current authority before
+replaying queued, unconsumed input in FIFO order. A graceful shutdown marker
+requests resumption of a running root turn; it is not the owner of queued input.
+
+An input already committed to the transcript is not executed again by queued-input
+recovery or a same-key resend. Inputs without a recoverable original source end
+with a recorded `restart-unrecoverable` cause rather than silently disappearing.
+Temporary authority or dispatch outages leave recoverable inputs queued for retry.
+A fresh input for that session first retries the older queued inputs once. If the
+outage persists, the fresh input receives a retryable refusal instead of overtaking
+them. Other sessions remain available; no timer or background retry loop is added.
+This preserves input, not execution permissions: Stop, reset, deletion, revocation,
+and queue-policy refusals retain their recorded terminal causes and do not replay.
+A relinquished follow-up retries through its original input recorder, or through
+startup replay of that exact durable input. Both revalidate current authority.
+A failed terminal settlement does not authorize a fresh same-key send to take over
+the still-queued row.
 Host sleep that preserves the process can continue the existing queue normally.
 
 Channel messages retained by durable ingress remain retryable when a queued

@@ -77,6 +77,7 @@ export function isFallbackSummaryError(err: unknown): err is FallbackSummaryErro
 export type ModelFallbackRunOptions = {
   allowTransientCooldownProbe?: boolean;
   isFinalFallbackAttempt?: boolean;
+  configuredFallbackProfileId?: string;
   modelRoutingProvenance: ModelFallbackAttemptProvenance;
   /** Auth profile this attempt must run with, from an explicit `@profile` candidate. */
   authProfileId?: string;
@@ -638,6 +639,14 @@ export function throwFallbackFailureSummary(params: {
     reason: attempt.reason ?? "unknown",
   }));
   const lastAttempt = attempts.at(-1);
+  const lastPublicError =
+    params.lastError instanceof FailoverError &&
+    lastAttempt &&
+    lastAttempt.provider === params.lastError.provider &&
+    lastAttempt.model === params.lastError.model &&
+    lastAttempt.code === params.lastError.code
+      ? params.lastError
+      : undefined;
   throw withAgentTerminalSnapshot(
     new FailoverError(message, {
       reason: lastAttempt?.reason ?? "unknown",
@@ -649,6 +658,7 @@ export function throwFallbackFailureSummary(params: {
       rateLimitRetriesExhausted: lastAttempt?.rateLimitRetriesExhausted,
       rateLimitResetAt: lastAttempt?.rateLimitResetAt,
       code: lastAttempt?.code,
+      userMessage: lastPublicError?.userMessage,
       cause: params.lastError instanceof Error ? params.lastError : undefined,
       sessionId: params.attribution?.sessionId,
       lane: params.attribution?.lane,

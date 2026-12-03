@@ -161,6 +161,19 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
   SESSION_TRANSCRIPT_VIEW_COMPAT_RECORD,
   PLUGIN_SDK_PRIVATE_RUNTIME_EXPORT_COMPAT_RECORD,
   CHANNEL_PREPARED_TOOL_POLICY_COMPAT_RECORD,
+  sdkCompatRecord("plugin-sdk-implicit-default-model", {
+    deprecated: "2026-11-21",
+    warningStarts: "2026-11-21",
+    removalGate: "stable-deprecation-period",
+    replacement:
+      "Read the agent's model with `resolveDefaultModelForAgent` (or `runtime.modelConfig.resolveDefaultModelForAgent`), which returns undefined when no model is configured; write provider/model refs instead of relying on a bare-id provider",
+    docsPath: "/plugins/sdk-migration/compatibility-policy#implicit-default-model",
+    surfaces: [
+      "openclaw/plugin-sdk/agent-runtime.DEFAULT_PROVIDER",
+      "PluginRuntime.agent.defaults",
+    ],
+    diagnostics: ["TypeScript @deprecated annotation and shipped Plugin SDK surface check"],
+  }),
   sdkCompatRecord("plugin-sdk-session-header-link", {
     deprecated: "2026-10-12",
     warningStarts: "2026-10-12",
@@ -385,11 +398,12 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
     diagnostics: ["plugin compatibility registry and migration guide"],
   }),
   sdkCompatRecord("plugin-sdk-session-agent-resolution-aliases", {
+    status: "removal-pending",
     deprecated: "2026-08-29",
     warningStarts: "2026-08-29",
     removeAfter: "2026-11-29",
     replacement:
-      "`resolveSessionAgentIdsStrict` and `resolveSessionAgentIdStrict` with an explicit agent, agent-scoped session key, prepared fallback, or persisted owner",
+      "`resolveSessionAgentIdsStrict` and `resolveSessionAgentIdStrict` with an explicit agent, agent-scoped session key, prepared fallback, or persisted owner; keep the aliases until a published-plugin artifact sweep confirms that no supported plugin still imports them",
     docsPath: "/plugins/compatibility#session-agent-resolution-aliases",
     surfaces: [
       "openclaw/plugin-sdk/agent-scope-runtime resolveSessionAgentIds and resolveSessionAgentId",
@@ -401,10 +415,12 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
     diagnostics: ["TypeScript deprecated SDK alias annotations", "plugin compatibility registry"],
   }),
   sdkCompatRecord("agent-harness-credential-prompt-string-argument", {
+    status: "removal-pending",
     deprecated: "2026-09-09",
     warningStarts: "2026-09-09",
     removeAfter: "2026-11-30",
-    replacement: "options object `{ controlToolsAvailable }`",
+    replacement:
+      "options object `{ controlToolsAvailable }`; keep accepting the legacy string until a published-plugin artifact sweep confirms that no supported caller still passes it",
     docsPath: "/plugins/sdk-migration/removed-surfaces#credential-prompt-builder",
     surfaces: [
       "openclaw/plugin-sdk/agent-harness-runtime buildCredentialSafetyPrompt string argument",

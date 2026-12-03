@@ -70,9 +70,7 @@ try {
 } catch (error) {
   // Preserve the parent's existing permission-repair classification across exec.
   if (isWorktreePermissionError(error)) {
-    process.stderr.write(`Retired checkout permission denied: ${String(error)}\n`);
-    process.exitCode = 77; // EX_NOPERM; the parent restores the errno classification.
-  } else {
-    throw error;
+    throw new Error("Retired checkout permission denied", { cause: error });
   }
+  throw error;
 }

@@ -25,6 +25,7 @@ import type {
   GetReplyOptions,
   QueuedFollowupReplyDelivery,
   QueuedReplyDeliveryCorrelation,
+  ReplyThreadingPolicy,
   TurnAdoptionLifecycle,
 } from "../../get-reply-options.types.js";
 import type { OriginatingChannelType } from "../../templating.js";
@@ -94,6 +95,7 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
   /** Queue-owned cancellation fence used when lifecycle cleanup invalidates pending work. */
   queueAbortSignal?: AbortSignal;
   deliveryCorrelations?: QueuedReplyDeliveryCorrelation[];
+  prepareQueuedOriginReply?: GetReplyOptions["prepareQueuedOriginReply"];
   /** Canonical ownership lifecycle for durable ingress / reply-lane transfer. */
   turnAdoptionLifecycle?: TurnAdoptionLifecycle;
   /** Records terminal queue-cap outcomes at the queue owner before lifecycle cleanup. */
@@ -155,6 +157,7 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
   originatingReplyToId?: string;
   /** Effective reply policy for deciding whether the reply target affects queued delivery. */
   originatingReplyToMode?: ReplyToMode;
+  originatingReplyThreading?: ReplyThreadingPolicy;
   /** Chat type for context-aware threading (e.g., DM vs channel). */
   originatingChatType?: string;
   run: QueuedAgentRunParams & {

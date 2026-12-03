@@ -24,6 +24,7 @@ import { log } from "../logger.js";
 import { remapExplicitSkillSelectionPath, remapSkillReferencePaths } from "../sandbox-skills.js";
 import { preparePluginHarnessSkills } from "../skill-runtime.js";
 import { mapThinkingLevelForProvider } from "../utils.js";
+import { readDispatchAccessPrograms } from "./access-program.js";
 import { createAttemptContinuationRetryCount } from "./attempt-continuation-retry.js";
 import { withPreparedEmbeddedGatewayTools } from "./attempt-gateway-tools.js";
 import { resolveEmbeddedAttemptMemoryAudience } from "./attempt-memory-audience.js";
@@ -81,7 +82,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     provider,
     modelId,
     requestedModelId,
-    expectedHarnessArtifact,
+    expectedHarnessArtifact: expectedArtifact,
     nativeModelOwned,
     authStorage,
     modelRegistry,
@@ -136,7 +137,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     provider,
     modelId,
     model: effectiveModel,
-    modelApi: effectiveModel.api,
     harnessId: runtime.agentHarness.id,
     harnessRuntime: runtime.agentHarness.id,
     preparedAuthPlan: runtime.activePreparedAuthPlan,
@@ -149,6 +149,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     agentId: workspaceResolution.agentId,
     thinkingLevel: mapThinkingLevelForProvider(runtime.thinkLevel, effectiveModel),
     extraParamsOverride: { ...params.streamParams, fastMode: attemptFastMode },
+    cyberAccessPrograms: await readDispatchAccessPrograms(input, runtime, attemptAccessProgram),
   });
   if (!params.admittedRunContext) {
     throw new Error("embedded attempt reached dispatch without an admitted run context");
@@ -208,7 +209,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   const toolAuthProfileStore = agentHarnessBuildsOpenClawTools(runtime.agentHarness.id)
     ? attemptAuthProfileStore
     : undefined;
-  const captureRuntimeArtifact = Boolean(params.onSuccessfulAuthBinding || expectedHarnessArtifact);
+  const captureRuntimeArtifact = Boolean(params.onSuccessfulAuthBinding || expectedArtifact);
   const beforeAgentFinalizeRevisionAttempts = terminalRetryState.beforeFinalizeRevisionAttempts;
   const fallbackActive =
     modelId !== requestedModelId ||
@@ -295,7 +296,12 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     params.execOverrides ??= {};
     params.execOverrides.mode = resolveSessionPermissionExecMode({ mode: params.permissionMode });
   }
-  const { extraSystemPrompt, gitCoauthorPrompt } = await prepareAttemptSystemPromptAdditions({
+  const admittedEntry = runInput.sessionAdmission?.entry;
+  const entry = admittedEntry?.sessionId === sessionId ? admittedEntry : undefined;
+  const promptAdditions = await prepareAttemptSystemPromptAdditions({
+    entry,
+    senderIsOwner: params.senderIsOwner,
+    admittedRunContext: params.admittedRunContext,
     agentId: workspaceResolution.agentId,
     authProfileId: runtime.lastProfileId,
     config: params.config,
@@ -391,6 +397,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     continuation: sessionPromptState.continuation,
     runCleanupSettlement: params.runCleanupSettlement,
     joinObservation: params.joinObservation,
+    onMemoryFlushModelProgress: params.onMemoryFlushModelProgress,
     permissionChange: input.permissionChange,
     admittedRunContext: params.admittedRunContext,
     startedAtMs: runInput.startedAtMs,
@@ -399,10 +406,9 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     operation: "attempt",
     sessionId,
     sessionKey: resolvedSessionKey,
-    toolUsageRankingSeed:
-      runInput.sessionAdmission?.entry.sessionId === sessionId
-        ? runInput.sessionAdmission.entry.toolUsageRankingSeed
-        : undefined,
+    toolUsageRankingSeed: entry?.toolUsageRankingSeed,
+    // A fork reads another session's row; its caller passes that session's prewarm.
+    promptCacheKeepWarm: params.promptCacheKeepWarm ?? entry?.promptCacheKeepWarm,
     memoryAudience,
     conversationRecall: params.conversationRecall,
     promptCacheKey: params.promptCacheKey,
@@ -517,9 +523,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
         }
       : {}),
     ...(captureRuntimeArtifact ? { captureRuntimeArtifact: true } : {}),
-    ...(expectedHarnessArtifact?.artifact
-      ? { expectedRuntimeArtifact: expectedHarnessArtifact?.artifact }
-      : {}),
+    ...(expectedArtifact?.artifact && { expectedRuntimeArtifact: expectedArtifact.artifact }),
     ...(params.sessionKey
       ? {
           agentHarnessCompletionScope: createAgentHarnessCompletionScope({
@@ -607,9 +611,8 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     onDeferredLifecycleOwner: params.onDeferredLifecycleOwner,
     onDeferredLifecycleAbort: params.onDeferredLifecycleAbort,
     onExecutionPhase: params.onExecutionPhase,
-    extraSystemPrompt,
+    ...promptAdditions,
     extraSystemPromptTurnContext: params.extraSystemPromptTurnContext,
-    gitCoauthorPrompt,
     preparedTtsPreferences: params.preparedTtsPreferences,
     sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
     messageToolFinalByDefault: params.messageToolFinalByDefault,
@@ -627,6 +630,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     skillLibraryAuthoring: resolveStableEmbeddedSkillAuthoring(
       params.sessionKey,
       params.skillLibraryAuthoring,
+      runInput.sessionAdmission?.sessionKey === resolvedSessionKey ? entry : undefined,
     ),
     promptMode: params.promptMode,
     ownerNumbers: params.ownerNumbers,
@@ -644,6 +648,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     // Authorized prompt enrichment needs the exact prepared turn policy identity.
     toolAuthorityFingerprint: params.toolAuthorityFingerprint,
     sessionPersistence: params.sessionPersistence,
+    providerStateScope: params.providerStateScope,
     // The host loop settles all completed counts, including default/SDK runs.
     compactionCountOwner: "caller",
     onContextAccountingEvent: params.onContextAccountingEvent,

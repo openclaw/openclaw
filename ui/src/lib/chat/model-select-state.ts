@@ -260,7 +260,10 @@ export function hasNoConnectedChatModel(
     !auth.unavailable &&
     auth.providers.every(
       (provider) =>
-        provider.status === "missing" && provider.profiles.length === 0 && !provider.apiKey,
+        provider.status === "missing" &&
+        provider.profiles.length === 0 &&
+        !provider.apiKey &&
+        !provider.nativeAuth,
     ) &&
     !catalog.some(
       (entry) =>

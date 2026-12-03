@@ -18,7 +18,7 @@ import type {
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { SANDBOX_GITHUB_CONFIG_DIR } from "./constants.js";
 import { buildSandboxContainerEngineArgv } from "./container-engine.js";
-import { containerHasTerminated } from "./container-inspect.js";
+import { containerHasTerminated, dockerSandboxIsStopped } from "./container-inspect.js";
 import {
   captureSandboxContainerTermination,
   removeSandboxContainerRuntime,
@@ -54,6 +54,15 @@ import type { SandboxRegistryEntry } from "./registry.js";
 
 type ContainerExecFinalizeToken = () => Promise<void>;
 
+const dockerSandboxReadiness = new WeakMap<
+  SandboxBackendHandle,
+  (signal: AbortSignal) => Promise<boolean>
+>();
+
+export function getDockerSandboxProvisioningCheck(backend: SandboxBackendHandle) {
+  return dockerSandboxReadiness.get(backend);
+}
+
 async function createContainerSandboxBackend(
   engine: SandboxContainerEngine,
   params: CreateSandboxBackendParams,
@@ -62,10 +71,7 @@ async function createContainerSandboxBackend(
   stateGuard?: WorkspaceStateGuard,
 ): Promise<SandboxBackendHandle> {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend.target");
-  const assertCurrent = () => {
-    operatorAuthority?.assertCurrent();
-    params.assertRuntimeCurrent?.();
-  };
+  const assertCurrent = () => params.assertRuntimeCurrent?.();
   assertCurrent();
   if (engine.id === "podman" && params.cfg.browser.enabled) {
     throw new Error(
@@ -96,7 +102,15 @@ async function createContainerSandboxBackend(
         ? { requireCurrentConfig: params.requireCurrentConfig }
         : {}),
     },
-    async ({ containerName, containerId, configHash, mountPlan, currentConfig, podmanTarget }) => {
+    async ({
+      containerName,
+      containerId,
+      configHash,
+      mountPlan,
+      mounts,
+      currentConfig,
+      podmanTarget,
+    }) => {
       assertCurrent();
       const boundEngine = podmanTarget
         ? { ...bindPodmanSandboxEngine(podmanTarget), stateGuard }
@@ -108,6 +122,7 @@ async function createContainerSandboxBackend(
         engine: boundEngine,
         containerName: containerId,
         assertCurrent,
+        mounts,
       });
       assertCurrent();
       phases.mark("attempt.setup.sandbox.backend.bridge_import");
@@ -321,6 +336,11 @@ async function createContainerSandboxBackend(
         );
         return bridge;
       };
+      if (boundEngine.id === "docker") {
+        dockerSandboxReadiness.set(handle, (signal) =>
+          dockerSandboxIsStopped(boundEngine, containerId, signal, dockerTarget?.endpoint),
+        );
+      }
       if (dockerTarget && configHash && currentConfig) {
         phases.mark("attempt.setup.sandbox.backend.persistent_generation");
         const container = await readDockerPersistentContainer(

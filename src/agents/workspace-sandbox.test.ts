@@ -47,34 +47,6 @@ it("records native and plugin workspace use on the managed checkout", async () =
   });
 });
 
-it("does not recreate a removed managed checkout while preparing its workspace", async () => {
-  await withOpenClawTestState({ label: "removed-workspace" }, async (state) => {
-    await captureRuntimeConfigAsyncReader()();
-    const workspaceDir = state.path("removed-checkout");
-    const params = runParams(workspaceDir, "removed");
-    const record = makeWorktreeRecord(workspaceDir, "removed-worktree", {
-      ownerId: params.sessionKey,
-      removedAt: 1,
-    });
-    await insertRegistryWorktree(state.env, record);
-    await upsertSessionEntryCore(
-      { agentId: "main", sessionKey: params.sessionKey },
-      {
-        sessionId: params.sessionId,
-        updatedAt: 1,
-        worktree: { id: record.id, branch: record.branch, repoRoot: record.repoRoot },
-      },
-    );
-    await expect(
-      resolveAttemptWorkspaceSandbox({ ...params, config: sandboxConfig({ mode: "off" }) }),
-    ).rejects.toMatchObject({
-      code: "SESSION_WORK_START_INVALIDATED",
-      message: expect.stringContaining(record.id),
-    });
-    await expect(fs.stat(workspaceDir)).rejects.toMatchObject({ code: "ENOENT" });
-  });
-});
-
 it("keeps cwd authority with the selected local or remote workspace owner", () => {
   const sandbox = createSandboxTestContext({ overrides: { workspaceSource: "managed-worktree" } });
   const prepared = {
@@ -168,7 +140,7 @@ it.each(["realpath", "mkdir"] as const)(
           placementSandbox: createSandboxTestContext(),
           admittedRunContext,
         }),
-      ).rejects.toThrow("admitted run authority is no longer active");
+      ).rejects.toThrow("This agent run is no longer active. Start a new turn to retry.");
       // A revoked path lookup must not admit the following directory mutation.
       expect(mkdir).toHaveBeenCalledOnce();
     });

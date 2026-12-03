@@ -5,7 +5,7 @@ import type {
   WorkboardEvent,
   WorkboardInteractionSurface,
   WorkboardLaunchState,
-  WorkboardResultEvidence,
+  WorkboardVerification,
   WorkboardWorkspace,
   WorkboardWorkspaceAccess,
 } from "@openclaw/workboard-contract";
@@ -62,7 +62,6 @@ export type WorkboardCardPatch = WorkboardCardInput;
 /** Internal builders carry launch state separately from untrusted metadata. */
 export type WorkboardOwnedCardPatch = WorkboardCardPatch & {
   ownedLaunch?: WorkboardLaunchState;
-  ownedEvidence?: WorkboardResultEvidence[];
 };
 export type WorkboardUpdateCardOptions = {
   /**
@@ -72,8 +71,8 @@ export type WorkboardUpdateCardOptions = {
    */
   actor?: WorkboardMutationScope | null;
   automationLaunch?: WorkboardLaunchState;
-  /** Replaces automation.evidence; built only by Workboard's evidence writers. */
-  automationEvidence?: WorkboardResultEvidence[];
+  /** Replaces automation.verifications; built only by workboard_verify. */
+  automationVerifications?: WorkboardVerification[];
   allowMetadataDependencyLinks?: boolean;
   enforceStatusHolds?: boolean;
   event?: Omit<WorkboardEvent, "id" | "at">;
@@ -165,13 +164,10 @@ export type WorkboardCompleteInput = WorkboardMutationScope & {
   proofId?: unknown;
   artifacts?: unknown;
   createdCardIds?: unknown;
-  /** Optional worker claims; never required and never checked before completion. */
-  claims?: unknown;
 };
 export type WorkboardVerifyInput = {
   scope?: unknown;
   outcome?: unknown;
-  claimId?: unknown;
   proofId?: unknown;
   artifactId?: unknown;
   runId?: unknown;

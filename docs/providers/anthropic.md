@@ -226,10 +226,10 @@ OpenClaw release:
         models available in the picker without a native `claude auth login`;
         switching models preserves the configured Claude CLI runtime.
         Existing sessions keep their account until you select another
-        or remove its saved profile. Native-tool approvals remain under OpenClaw
-        control. Schema-valid native calls pass through OpenClaw's shared
-        tool policy before native approval. Isolated side-question completions
-        and paired-node execution retain the supervised CLI path.
+        or remove its saved profile. Schema-valid native calls pass through
+        OpenClaw's `before_tool_call` policy; OpenClaw's exec approvals do not
+        gate Claude's own tools. Isolated side-question completions and
+        paired-node execution retain the supervised CLI path.
 
         Consecutive agent turns reuse the same warm Claude Code subprocess
         when their authenticated session and execution policy
@@ -533,13 +533,13 @@ policy, for a proxy that answers a trailing carrier instead of the user.
 Fallback attempts keep the same route-specific context format without repeating
 the original user message or attachments.
 
-Direct Anthropic API-key requests with adaptive thinking send the
-`thinking-binding-controls-2026-08-01` beta and
+Direct Anthropic API-key requests and Amazon Bedrock Claude requests with
+adaptive thinking send the `thinking-binding-controls-2026-08-01` beta and
 `thinking.block_binding.prefix_mismatch_behavior: "drop_block"`. Anthropic drops
-invalidated replayed thinking server-side, and OpenClaw logs a warning with the
-count and up to five affected paths. These controls are not sent for OAuth,
-proxies, Bedrock, Vertex, Foundry, or budget-based, disabled, or `between_tools`
-thinking.
+invalidated replayed thinking server-side; on direct API-key requests OpenClaw
+also logs a warning with the count and up to five affected paths. These controls
+are not sent for OAuth, proxies, Bedrock GovCloud, Vertex, Foundry, or
+budget-based, disabled, or `between_tools` thinking.
 Client-side compaction removes stale thinking signatures; a provider-confirmed
 thinking rejection can still trigger one retry without prior thinking and
 persist the successful repair. Adaptive mode remains enabled,
@@ -565,9 +565,10 @@ Sonnet 5.5 blocks) and keeps thinking from older, unbound generations. Anthropic
 drops any kept block the new model cannot read, unbilled, so OpenClaw keeps no
 table of which model reads which. Switching away and back does not restore the
 pre-switch reasoning of a prefix-binding model when the switch changed the
-system prompt. On direct API-key routes Anthropic drops such blocks server-side
-and OpenClaw logs the drop; elsewhere, organizations that enforce the prefix
-check reject the request once and the embedded runtime retries without prior
+system prompt. On direct API-key and Bedrock routes Anthropic drops such blocks
+server-side (direct API-key routes also log the drop); elsewhere, organizations
+that enforce the prefix check reject the request once and the embedded runtime
+retries without prior
 thinking. Changing the thinking level with `/think` has the same effect. Pick
 the model and thinking level when you start the session when reasoning
 continuity matters.
@@ -1015,13 +1016,14 @@ OpenClaw supports Anthropic's prompt caching feature for API-key auth.
     following turn falls back to full local history.
 
     When `anthropicCompactThreshold` is omitted, OpenClaw uses
-    `max(50000, floor(budget * 0.7))`, where the budget is the model's
-    `contextTokens` cap when set and its `contextWindow` otherwise. Explicit session
-    context-window choices still apply when live model discovery is unavailable.
-    With the default trigger, Anthropic compacts before local preflight compaction
-    would. If a trigger falls inside the local compaction reserve, for example
-    the 50000 minimum on a small window, local compaction may run first; that
-    only skips server compaction, never overflows. An explicit
+    `max(50000, floor(budget * 0.85))`, where the budget is the model's
+    `contextTokens` cap when set and its `contextWindow` otherwise, the same
+    fraction as client compaction. Explicit session context-window choices still
+    apply when live model discovery is unavailable. On a 200,000-token window
+    the default trigger is 170,000 tokens. If a trigger falls inside the local
+    compaction reserve, for example the 50000 minimum on a small window, local
+    compaction may run first; that only skips server compaction, never
+    overflows. An explicit
     `anthropicServerCompaction: true` delays the outer pre-run check to the
     trigger; checkpoint safety guards can still compact locally first. To
     choose a different input-token trigger:

@@ -24,6 +24,7 @@ import {
   sqliteSessionIdWriteScope,
 } from "../infra/sqlite-database-admission.js";
 import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
+import type { AssistantHistoryMessage } from "../llm/types.js";
 import type { RuntimePluginToolGrant } from "../plugins/runtime/tool-grant.js";
 import { getBackgroundOwnerLane } from "../process/background-work.js";
 import { isExpectedRunCancellation } from "../process/expected-run-cancellation.js";
@@ -51,7 +52,7 @@ import {
   type SessionForkRequester,
 } from "./session-fork-requester.js";
 import { assertSessionForkRunSucceeded } from "./session-fork-result.js";
-import { markRunningToolCalls } from "./session-fork-running-tools.js";
+import { resolveSessionModelRef } from "./session-model-ref.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "./spawned-context.js";
 
@@ -68,7 +69,7 @@ type SessionForkRunParams = {
   /** The completed transcript entry the fork reads through. */
   source: TranscriptEntryAnchor;
   prompt: string;
-  /** Tools the fork may execute; empty for a tool-free fork. */
+  /** Tools the fork may execute, as admitted by `prepareSessionFork`; empty for a tool-free fork. */
   tools: readonly string[];
   /** Caller-chosen id, so the caller can find what the fork's tools recorded even when it fails. */
   runId: string;
@@ -84,6 +85,12 @@ type SessionForkRunParams = {
   timeoutMs: number;
   /** Output token limit; the session's own when omitted. */
   maxTokens?: number;
+  /**
+   * Send one read-only prewarm of the session's cached prefix (`StreamOptions.cachePrewarm`):
+   * no output, no tools, the session's own tool choice, never a CLI turn. Refused without the
+   * session's pinned prompt, since a rebuilt prompt would write a new prefix instead.
+   */
+  cachePrewarm?: true;
   abortSignal?: AbortSignal;
   /** The caller's own liveness, rechecked with the source fences (for example, a feature switch). */
   assertCallerCurrent?: () => void;
@@ -153,6 +160,34 @@ export async function readSessionForkTurn(
 }
 
 /**
+ * The model a fork runs on: the anchored turn's (else the session's), on the credential the
+ * session's own turns use when the provider matches (a user pin or an automatic rotation). The
+ * fork's internal session has no stored selection, so without this it could bill another
+ * profile and miss the turn's cache.
+ */
+export function resolveSessionForkModel(params: {
+  cfg: OpenClawConfig;
+  agentId: string;
+  entry: SessionEntry;
+  turnModel?: { provider: string; model: string };
+}) {
+  const sessionModel = resolveSessionModelRef(params.cfg, params.entry, params.agentId);
+  const turnModel = params.turnModel ?? sessionModel;
+  const sessionProfile =
+    turnModel && sessionModel && turnModel.provider === sessionModel.provider
+      ? params.entry.authProfileOverride?.trim()
+      : undefined;
+  return {
+    sessionModel,
+    turnModel,
+    model: turnModel && {
+      ...turnModel,
+      ...(sessionProfile ? { authProfileId: sessionProfile } : {}),
+    },
+  };
+}
+
+/**
  * Admits a fork before any model call: every fork tool must pass the source session's policy.
  * Returns the session's durable workspace (never a throwaway worktree), or undefined to refuse.
  */
@@ -163,8 +198,19 @@ export async function prepareSessionFork(params: {
   model: { provider: string; model: string };
   workspaceDir: string;
   requester?: SessionForkRequester;
+  /** The authenticated person who asked for the fork through the session, when known. */
+  caller?: string;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
 }): Promise<{ workspaceDir: string } | undefined> {
+  // exec is not on the owner-only list: a fork runs it only on the owner's own turn and, when an
+  // authenticated person asked through the session, only when that person sent the turn.
+  if (
+    params.tools.includes("exec") &&
+    (params.requester?.senderIsOwner !== true ||
+      (params.caller !== undefined && params.requester.senderId !== params.caller))
+  ) {
+    return undefined;
+  }
   const { prepareConversationCapabilityProfile } =
     await import("./conversation-capability-profile.js");
   const { isToolAllowedByPolicies } = await import("./tool-policy-match.js");
@@ -259,6 +305,45 @@ async function readSessionForkPin(
   // SAFETY: the session prompt owner alone writes the checkpoint's tool definitions.
   const tools = data.tools as SessionForkPin["tools"];
   return { prefix: data.prefix, tools };
+}
+
+/**
+ * A tool call still running at the fork's anchor gets a non-error result saying so, so the
+ * fork does not read the call as failed. The model view has no persistence target: these
+ * results exist only in the fork.
+ */
+async function markRunningToolCalls(manager: SessionManager): Promise<void> {
+  // The latest batch is the last assistant message plus the tool results recorded after it.
+  const completed = new Set<string>();
+  let batch: AssistantHistoryMessage | undefined;
+  for (const entry of manager.getBranch().toReversed()) {
+    if (entry.type !== "message") {
+      continue;
+    }
+    if (entry.message.role === "toolResult") {
+      completed.add(entry.message.toolCallId);
+      continue;
+    }
+    batch = entry.message.role === "assistant" ? entry.message : undefined;
+    break;
+  }
+  for (const block of batch?.content ?? []) {
+    if (block.type === "toolCall" && !completed.has(block.id)) {
+      await manager.appendMessageAsync({
+        role: "toolResult",
+        toolCallId: block.id,
+        toolName: block.name,
+        content: [
+          {
+            type: "text",
+            text: "This tool call is still running. Its result is not available yet.",
+          },
+        ],
+        isError: false,
+        timestamp: Date.now(),
+      });
+    }
+  }
 }
 
 /**
@@ -400,7 +485,9 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
   const assertScopeCurrent = () => {
     assertPhysicalCurrent();
     if (sourceLifetime.entry && !sourceLifetime.entry.isCurrent()) {
-      throw new SessionTranscriptReadFenceError("Session fork authority changed");
+      throw new SessionTranscriptReadFenceError(
+        "Session fork source changed. Retry in a new turn.",
+      );
     }
     params.assertCallerCurrent?.();
   };
@@ -498,6 +585,10 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
   // A live parent's request is replayed byte for byte; the pin makes the fork's own rebuilt
   // request carry the session's system prompt and tool definitions too.
   const pin = await readSessionForkPin(sessionManager, scoped, params.model, abortSignal);
+  if (params.cachePrewarm && (live || !pin || params.tools.length > 0)) {
+    // A live run keeps its own cache warm; without the pin the rebuilt prompt is a new prefix.
+    throw new Error("Cache prewarm needs a settled session with its pinned prompt and no tools.");
+  }
   await markRunningToolCalls(sessionManager);
   // Background runs stay out of the Control UI and never project into a user session.
   registerAgentRunContext(runId, {
@@ -554,15 +645,21 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       allowAuthProfileFallback: false,
       authProfileFailurePolicy: "local_transient",
       // A subscription login runs on its own CLI, within plan limits; API keys keep the replay.
-      cliBackendDispatch: "subscription-auth",
+      // A prewarm reads the cache the session's own embedded turns wrote, so it stays embedded.
+      ...(params.cachePrewarm ? {} : { cliBackendDispatch: "subscription-auth" as const }),
       requestedRouteResolution: "resolved",
       sessionPersistence: "detached",
+      // The source's prewarms count on the cache-TTL clock, so the copy prunes as the source would.
+      ...(entry?.promptCacheKeepWarm ? { promptCacheKeepWarm: entry.promptCacheKeepWarm } : {}),
+      // A prewarm is one request; it never compacts the copy it reads.
+      ...(params.cachePrewarm ? { disableCompactionRecovery: true } : {}),
       // Every session tool stays listed for the provider's cached prefix; the run gates execution.
       toolExecutionAllow: [...params.tools],
       sessionForkRequest: {
         ...(live?.preparedRequest ? { preparedRequest: live.preparedRequest } : {}),
         ...(pin ? { pin } : {}),
         ownOutputLimit: params.maxTokens !== undefined,
+        ...(params.cachePrewarm ? { cachePrewarm: true as const } : {}),
       },
       ...(live?.promptCacheKey ? { promptCacheKey: live.promptCacheKey } : {}),
       ...(params.maxTokens !== undefined ? { streamParams: { maxTokens: params.maxTokens } } : {}),

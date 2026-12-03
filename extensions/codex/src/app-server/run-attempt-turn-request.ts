@@ -19,12 +19,14 @@ import {
 import { recordCodexTurnForkSettings } from "./client-fork-settings.js";
 import { prepareCodexWorkspaceReferences } from "./client-runtime.js";
 import { isCodexAppServerIndeterminateRequestCancellationError } from "./client.js";
+import { codexNetworkProxyFileSystemMode } from "./config-security.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
 import { resolveCodexExplicitSkillInputs } from "./explicit-skill-input.js";
 import { CODEX_INFERENCE_GENERATION_KEY } from "./inference-context.js";
 import { getCodexInferenceThread } from "./inference-routing.js";
 import { readCodexRuntimeModelId } from "./model-runtime.js";
 import { listAllCodexAppServerModels } from "./models.js";
+import { assertCodexProtectedContextCarrier } from "./protected-context-carrier.js";
 import { assertCodexTurnStartResponse } from "./protocol-validators.js";
 import type { CodexGetAccountResponse, CodexTurnStartResponse } from "./protocol.js";
 import { prepareCodexProviderReviewContinuation } from "./provider-review-continuation.js";
@@ -37,11 +39,21 @@ import {
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 import { prependCurrentInboundContext } from "./run-attempt-state.js";
 import type { CodexAttemptTurnState } from "./run-attempt-turn-state.js";
-import { buildCodexConversationTurnInstructions } from "./thread-prompt.js";
+import {
+  buildCodexConversationTurnInstructions,
+  splitCodexExtraSystemPrompt,
+} from "./thread-prompt.js";
 import { recordCodexTrajectoryContext } from "./trajectory.js";
 import { buildCodexParentLocalInstructions, buildTurnStartParams } from "./turn-params.js";
 import type { CodexThreadRouteReservation } from "./turn-router.js";
 import { buildCodexUserPromptMessage } from "./user-prompt-message.js";
+import { createWorkspaceSandboxWarning } from "./workspace-sandbox-warning.js";
+
+const accessProgramLabels = {
+  standard: "Standard",
+  daybreak_blue: "Daybreak Blue",
+  daybreak_red: "Daybreak Red",
+} as const;
 
 export type CodexStartedTurn = {
   turn: CodexTurnStartResponse;
@@ -173,6 +185,12 @@ export async function prepareCodexAttemptTurnRequest(
       resourceState.client,
       resourceState.thread.threadId,
     );
+    assertCodexProtectedContextCarrier(
+      turnClient,
+      threadId,
+      Boolean(inferenceRoute),
+      splitCodexExtraSystemPrompt(runtimeParams).turn,
+    );
     const turnStartParams = await buildTurnStartParams(runtimeParams, {
       threadId: resourceState.thread.threadId,
       cwd: resourceState.codexExecutionCwd,
@@ -230,8 +248,15 @@ export async function prepareCodexAttemptTurnRequest(
       const program =
         turnStartParams.cyberAccessProgram === "daybreakBlue" ? "daybreak_blue" : "daybreak_red";
       if (!advertised?.includes(program)) {
+        const supported = advertised?.map((value) => accessProgramLabels[value]);
+        const daybreak = advertised?.find((value) => value !== "standard");
+        const guidance = !daybreak
+          ? "Turn Daybreak off for this chat."
+          : `Turn on Daybreak for this chat to use ${accessProgramLabels[daybreak]}.`;
         throw new CodexAccessProgramUnavailableError(
-          "This Daybreak program is not advertised for the current account and model. Select Standard Access or refresh account capabilities.",
+          supported?.length
+            ? `${selectedModel} supports ${supported.join(" and ")}${supported.length === 1 ? " only" : ""}. This chat requested ${accessProgramLabels[program]}. ${guidance}`
+            : "This Daybreak program is not advertised for the current account and model. Turn Daybreak off for this chat or refresh account capabilities.",
         );
       }
     }
@@ -284,6 +309,7 @@ export async function prepareCodexAttemptTurnRequest(
               personaInstructions: workspaceBootstrapContext.personaInstructions,
               skillsInstructions: context.skillsInstructions,
               memoryInstructions: workspaceBootstrapContext.memoryInstructions,
+              sessionProjectGuidance: workspaceBootstrapContext.sessionProjectGuidance,
             }) ?? undefined),
         turnState.promptBuild.turnDeveloperInstructions,
         buildCodexConversationTurnInstructions(
@@ -365,7 +391,9 @@ export async function prepareCodexAttemptTurnRequest(
       if (
         !params.skipPreparedUserTurnMessage &&
         !recorder?.isBlocked() &&
-        recorder?.captureModelPromptProjection
+        recorder?.captureModelPromptProjection &&
+        // An earlier fallback candidate may already have frozen this turn's projection.
+        recorder.getPersistedMessage?.()?.["__openclaw"]?.modelPromptProjection === undefined
       ) {
         const { prompt: builtPrompt, promptInputRange } = turnState.promptBuild;
         if (!promptInputRange) {
@@ -392,6 +420,12 @@ export async function prepareCodexAttemptTurnRequest(
           assertCurrent: () => {
             assertTurnCurrent();
             runtime.nativeExecutionPolicy.source?.();
+            assertCodexProtectedContextCarrier(
+              turnClient,
+              threadId,
+              Boolean(getCodexInferenceThread(turnClient, threadId)),
+              splitCodexExtraSystemPrompt(runtimeParams).turn,
+            );
             continuation?.dispatch();
           },
         }),
@@ -420,6 +454,27 @@ export async function prepareCodexAttemptTurnRequest(
       }
       resourceState.nativeHookRelay?.bindForegroundTurn(threadId, acceptedTurnId);
       await continuation?.accept(acceptedTurnId);
+      const sandboxPolicy = turnStartParams.sandboxPolicy;
+      if (
+        process.platform === "linux" &&
+        !usesSupervisionConnection &&
+        runtime.nativeToolSurfaceEnabled &&
+        connection.ownsLocalExecution(turnAppServer) &&
+        (sandboxPolicy?.type === "workspaceWrite" ||
+          (!sandboxPolicy &&
+            turnAppServer.networkProxy &&
+            codexNetworkProxyFileSystemMode(
+              connection.pluginConfig.appServer?.networkProxy?.baseProfile,
+              turnAppServer.sandbox,
+            ) === "write"))
+      ) {
+        state.workspaceSandboxWarning = createWorkspaceSandboxWarning({
+          client: turnClient,
+          cwd: turnStartParams.cwd,
+          sandboxPolicy: sandboxPolicy ?? { type: "readOnly", networkAccess: false },
+          signal: runAbortController.signal,
+        });
+      }
       return { turn: startedTurn, upstreamUserText };
     } catch (error) {
       if (acceptedTurnId || isCodexAppServerIndeterminateRequestCancellationError(error)) {

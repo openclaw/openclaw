@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { ExecResult } from "./exec-file.js";
+import { findSystemdServiceAccountMismatch } from "./service-inspection-error.js";
 import type { SystemdServiceReadTarget } from "./service-types.js";
 
 const systemBus = vi.hoisted(() => vi.fn<typeof import("./systemd-exec.js").execBusctlSystem>());
@@ -42,6 +43,8 @@ const defaults = {
   refuseManualStart: false,
   emptyCommand: false,
   executable: "/usr/bin/openclaw",
+  programArguments: ["/usr/bin/openclaw", "gateway"],
+  dropInPaths: [] as string[],
 };
 let state = { ...defaults };
 
@@ -96,7 +99,7 @@ beforeEach(async () => {
     }
     const properties: Record<string, unknown> = {
       FragmentPath: property("s", target.unitPath),
-      DropInPaths: property("as", []),
+      DropInPaths: property("as", state.dropInPaths),
       NeedDaemonReload: property("b", false),
       LoadState: property("s", state.loadState),
       UnitFileState: property("s", state.unitFileState),
@@ -107,7 +110,7 @@ beforeEach(async () => {
         "a(sasbttttuii)",
         state.emptyCommand
           ? []
-          : [[state.executable, ["/usr/bin/openclaw", "gateway"], false, 0, 0, 0, 0, 0, 0, 0]],
+          : [[state.executable, state.programArguments, false, 0, 0, 0, 0, 0, 0, 0]],
       ),
       WorkingDirectory: property("s", "/home/gateway"),
       Environment: property("as", state.assignments),
@@ -131,6 +134,22 @@ beforeEach(async () => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("system-scope effective command", () => {
+  it("reads a same-account wrapper ExecStart without interpreting its script", async () => {
+    const dropIn = path.join(path.dirname(target.unitPath), "10-wrapper.conf");
+    const wrapper = path.join(path.dirname(target.unitPath), "start.sh");
+    await fs.writeFile(wrapper, "#!/bin/bash\nexec /usr/bin/openclaw gateway run\n");
+    await fs.writeFile(dropIn, `[Service]\nExecStart=\nExecStart=/bin/bash ${wrapper}\n`);
+    state.dropInPaths = [dropIn];
+    state.executable = "/bin/bash";
+    state.programArguments = ["/bin/bash", wrapper];
+    await expect(readLoaded()).resolves.toMatchObject({
+      programArguments: ["/bin/bash", wrapper],
+      definitionPaths: [target.unitPath, dropIn],
+      environment: { HOME: "/home/gateway", OPENCLAW_SERVICE_KIND: "gateway" },
+    });
+    expectNoLoad();
+  });
+
   it.each(["/runtime/bun", "/runtime/node"])(
     "reports native executable %s separately from argv zero",
     async (executable) => {
@@ -331,6 +350,43 @@ describe("system-scope effective command", () => {
           sourcePath: target.unitPath,
         });
       }
+    },
+  );
+
+  it.each([
+    ["inline selectors", false, [], false],
+    ["an environment file", true, [], true],
+    ["an unset selector", false, ["OPENCLAW_STATE_DIR"], true],
+  ] as const)(
+    "names the unit, account and state selectors on refusal: %s",
+    async (_, file, unset, incomplete) => {
+      state.serviceUser = "other";
+      state.assignments = [
+        "OPENCLAW_SERVICE_KIND=gateway",
+        "HOME=/var/lib/other",
+        "OPENCLAW_STATE_DIR=/var/lib/other/.openclaw",
+        "OPENCLAW_GATEWAY_TOKEN=fixture-secret-value",
+      ];
+      state.unset = [...unset];
+      const protectedFile = path.join(path.dirname(target.unitPath), "protected-service.env");
+      state.fileSpecs = file ? [[protectedFile, false]] : [];
+      const reads = vi.spyOn(fs, "readFile");
+
+      const error = await readLoaded().catch((caught: unknown) => caught);
+
+      expect(error).toMatchObject({ reason: "systemd-account-refused" });
+      const mismatch = findSystemdServiceAccountMismatch(error);
+      expect(mismatch).toEqual({
+        unitName: target.unitName,
+        unitPath: target.unitPath,
+        serviceUser: "other",
+        programArguments: ["/usr/bin/openclaw", "gateway"],
+        workingDirectory: "/home/gateway",
+        selectors: { HOME: "/var/lib/other", OPENCLAW_STATE_DIR: "/var/lib/other/.openclaw" },
+        selectorsIncomplete: incomplete,
+      });
+      expect(JSON.stringify(mismatch)).not.toContain("fixture-secret-value");
+      expect(reads.mock.calls.some(([read]) => read === protectedFile)).toBe(false);
     },
   );
 

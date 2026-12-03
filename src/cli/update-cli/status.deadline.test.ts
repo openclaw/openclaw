@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 const mocks = {
   check: vi.fn(),
   run: vi.fn(),
-  enrich: vi.fn(async () => {}),
+  list: vi.fn(async () => []),
   migrations: vi.fn(async () => []),
   sessionWarnings: vi.fn(() => [] as string[]),
   writeJson: vi.fn(),
@@ -28,10 +28,11 @@ const overrides = {
     formatGitInstallLabel: () => undefined,
   },
   "../../infra/update-run-status.js": {
+    // History settles first; owed-step enrichment may outlive it.
     readUpdateRunStatusWithOwedSteps: async (onStatus: (status: unknown) => void) => {
       const status = await mocks.run();
       onStatus(status);
-      await mocks.enrich();
+      await mocks.list();
       return status;
     },
   },
@@ -59,7 +60,7 @@ const { updateStatusCommand } = await import("./status.js");
 afterEach(() => {
   vi.useRealTimers();
   vi.clearAllMocks();
-  mocks.enrich.mockResolvedValue(undefined);
+  mocks.list.mockResolvedValue([]);
   mocks.migrations.mockResolvedValue([]);
   mocks.sessionWarnings.mockReturnValue([]);
 });
@@ -106,7 +107,7 @@ it("retains completed history when owed-step enrichment exceeds the overall dead
   const started = Promise.withResolvers<void>();
   mocks.check.mockResolvedValue({ installKind: "unknown" });
   mocks.run.mockResolvedValue({ lastRun });
-  mocks.enrich.mockImplementation(() => {
+  mocks.list.mockImplementation(() => {
     started.resolve();
     return new Promise(() => {});
   });

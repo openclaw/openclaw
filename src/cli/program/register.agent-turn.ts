@@ -43,7 +43,7 @@ export function registerAgentTurnCommand(
     .option("--json", "Output result as JSON", false)
     .option(
       "--timeout <seconds>",
-      "Override agent command timeout (seconds, default 600 or config value)",
+      "Per-attempt deadline in seconds (default agents.defaults.timeoutSeconds, 48 hours; 0 disables it)",
     )
     .addHelpText(
       "after",
@@ -132,7 +132,10 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/agent", "docs.openclaw.ai/cli/age
     )
     .option("--auth-env-only", "Use provider credentials from environment variables only", false)
     .option("--no-auth-env-only", "Allow stored and external CLI credential discovery")
-    .option("--timeout <seconds>", "Agent deadline in seconds", "600")
+    .option(
+      "--timeout <seconds>",
+      "Per-attempt deadline in seconds (default agents.defaults.timeoutSeconds, 48 hours; 0 disables it)",
+    )
     .option("--json", "Emit the stable agent-exec JSON envelope", false)
     .option(
       "--skill-exposure-receipt",
@@ -173,8 +176,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/agent", "docs.openclaw.ai/cli/age
         messageFile: opts.messageFile ?? parentOpts?.messageFile,
         model: opts.model ?? parentOpts?.model,
         thinking: opts.thinking ?? parentOpts?.thinking,
-        // Exec --timeout defaults to "600"; inherit a parent flag only when the
-        // leaf source is default. An explicit nested --timeout must win.
+        // Inherit a parent --timeout only when the leaf has none. An explicit nested --timeout wins.
         timeout: inheritOptionFromParent<string>(command, "timeout") ?? opts.timeout,
         json: opts.json === true || parentOpts?.json === true,
       };

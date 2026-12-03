@@ -1,6 +1,6 @@
-import { isSessionDeliveryGenerationRevokedError } from "../../../config/sessions/session-delivery-generation.js";
 import { logVerbose } from "../../../globals.js";
 import { isAgentEventLifecycleGenerationCurrent } from "../../../infra/agent-events.js";
+import { getActiveAgentRunDelegatedAuthority } from "../../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { PluginRuntimeCloseCompletedError } from "../../../plugins/runtime-close-error.js";
@@ -15,11 +15,12 @@ import {
 import type { RpcSourceRef } from "../../../sessions/session-controller.rpc-sources.js";
 import type { SessionControllerStopCapture } from "../../../sessions/session-controller.stop.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
+import { retireAcceptedSessionSpawnCompletionForRun } from "../../accepted-session-spawn.js";
+import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { matchesSubagentKillIntent } from "./subagent-control-kill-intent.js";
 import type { SubagentKillSession } from "./subagent-control-session.js";
 import {
   SUBAGENT_KILL_TASK_ERROR,
-  type SubagentCancellationControl,
   type SubagentRunKillResult,
   type SubagentKillTargetState,
 } from "./subagent-control.types.js";
@@ -41,10 +42,8 @@ type SubagentKillSettlementOwnerParams = {
   assertState: () => void;
   targetState: () => SubagentKillTargetState | undefined;
   getClaim: () => SubagentKillClaim | undefined;
-  releaseClaim: (claim: SubagentKillClaim) => Promise<boolean>;
   session: SubagentKillSession;
   stateContext: OpenClawStateWorkerContext;
-  cancellationControl: Pick<SubagentCancellationControl, "assertCurrent">;
   stopAcceptance: { accepted: boolean; queuedOnly?: boolean };
   suppressTaskDelivery?: boolean;
   withdrawQueuedReservation: () => void;
@@ -82,43 +81,12 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
     );
   };
 
-  const ownsSessionIncarnation = () => {
-    try {
-      params.assertState();
-      return true;
-    } catch (error) {
-      if (isSessionDeliveryGenerationRevokedError(error)) {
-        return false;
-      }
-      throw error;
+  // The durable claim retains the original row; a rotated session is a different target.
+  const assertClaimCurrent = () => {
+    params.assertState();
+    if (!isCurrent()) {
+      throw new Error("Subagent kill lost its original claim.");
     }
-  };
-
-  const assertCancellationCurrent = () => {
-    params.cancellationControl.assertCurrent();
-    if (!isCurrent() || !ownsSessionIncarnation()) {
-      throw new Error("Subagent ownership changed before cancellation; retry.");
-    }
-  };
-
-  const releaseChangedSession = async (
-    claim: SubagentKillClaim,
-  ): Promise<SubagentRunKillResult> => {
-    try {
-      await params.releaseClaim(claim);
-    } catch (error) {
-      if (hasSqliteWorkerOutcomeUnknown(error)) {
-        throw error;
-      }
-      return {
-        killed: false,
-        error: `Subagent session changed and its kill intent could not be released: ${formatErrorMessage(error)}`,
-      };
-    }
-    return {
-      killed: false,
-      error: "Subagent session changed while the kill was pending; retry.",
-    };
   };
 
   // A committed kill ends the row's completion obligation, including its owed inputs.
@@ -152,9 +120,6 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
   };
 
   const settleKill = async (claim: SubagentKillClaim): Promise<SubagentRunKillResult> => {
-    if (!ownsSessionIncarnation()) {
-      return releaseChangedSession(claim);
-    }
     if (!isCurrent()) {
       return { killed: false, superseded: true };
     }
@@ -168,15 +133,13 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
         runId: selected.runId,
         suppressSessionEffects: params.stopAcceptance.queuedOnly,
         session: params.session,
+        killClaim: claim,
         withdrawQueuedReservation: params.withdrawQueuedReservation,
         reason: "killed",
         suppressTaskDelivery: params.suppressTaskDelivery,
         context: params.stateContext,
         assertCurrent: () => {
           params.assertState();
-          if (!params.stopAcceptance.accepted) {
-            params.cancellationControl.assertCurrent();
-          }
           if (!isCurrent()) {
             throw new Error("Subagent kill settlement lost its original claim.");
           }
@@ -217,11 +180,9 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
   const settle = async (claim: SubagentKillClaim) => retireObligations(await settleKill(claim));
 
   return {
-    assertCancellationCurrent,
+    assertClaimCurrent,
     isCurrent,
     ownsIntent,
-    ownsSessionIncarnation,
-    releaseChangedSession,
     retireObligations,
     settle,
   };
@@ -311,4 +272,26 @@ export async function settleSubagentKillSources(params: {
         },
       }
     : {};
+}
+
+// Run after native cleanup and outcome ownership checks, before releasing the registry witness.
+export function retireAcknowledgedSubagentKillReceipt(
+  entry: SubagentRunRecord,
+  requesterAgentId: string | undefined,
+): void {
+  const caller = getGatewayToolCallerIdentity();
+  const instance = caller?.operationalRunInstance;
+  if (
+    caller &&
+    instance &&
+    instance.runId === entry.requesterTurnRunId &&
+    caller.sessionKey === entry.requesterSessionKey &&
+    caller.agentId === requesterAgentId &&
+    getActiveAgentRunDelegatedAuthority(instance)?.operationalRunInstance === instance
+  ) {
+    retireAcceptedSessionSpawnCompletionForRun(instance, {
+      runId: entry.taskRunId ?? entry.runId,
+      childSessionKey: entry.childSessionKey,
+    });
+  }
 }

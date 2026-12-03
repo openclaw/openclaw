@@ -49,7 +49,7 @@ export async function buildDeliveryQueueHealthSummary(
   // Queue health reads are diagnostic; a storage failure must not take the
   // gateway health endpoint down with it.
   const stateContext = "stateContext" in context ? context.stateContext : undefined;
-  const [failed, ingress] = await Promise.all([
+  const [outbound, ingress] = await Promise.all([
     readQueueHealth(
       "outbound delivery queue health read failed",
       () => {
@@ -79,6 +79,20 @@ export async function buildDeliveryQueueHealthSummary(
     );
   }
   const { failed: ingressFailed, pressure: ingressPressure } = ingress;
+  // Beta clients validate a closed snapshot. Keep terminal history in the local queue
+  // projection and publish only unresolved failures using the existing wire fields.
+  const failed = outbound.flatMap(
+    ({ queueName, count, oldestFailedAt, retainedCount, oldestUnresolvedAt }) => {
+      const unresolved = count - (retainedCount ?? 0);
+      if (unresolved <= 0) {
+        return [];
+      }
+      const oldest = retainedCount ? oldestUnresolvedAt : oldestFailedAt;
+      return [
+        { queueName, count: unresolved, ...(oldest != null ? { oldestFailedAt: oldest } : {}) },
+      ];
+    },
+  );
 
   if (failed.length === 0 && ingressFailed.length === 0 && ingressPressure.length === 0) {
     return undefined;

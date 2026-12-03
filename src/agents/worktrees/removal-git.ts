@@ -69,12 +69,7 @@ export async function deleteRetiredCheckout(directory: string): Promise<void> {
           ),
         );
         if (deleted.termination !== "exit" || (deleted.code !== 0 && deleted.code !== 75)) {
-          const error = new Error(deleted.stderr || "Retired checkout deletion did not complete");
-          // The private worker uses EX_NOPERM so orphan GC can repair directory access.
-          if (deleted.termination === "exit" && deleted.code === 77) {
-            Object.assign(error, { code: "EACCES" });
-          }
-          throw error;
+          throw new Error(deleted.stderr || "Retired checkout deletion did not complete");
         }
         if (deleted.code === 75) {
           // Keep the whole deletion queue quiet for a commit interval, then let

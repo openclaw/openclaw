@@ -2,6 +2,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
@@ -18,8 +19,8 @@ import { useTempSessionsFixture } from "../../config/sessions/test-helpers.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { completeUserTurnProcessing } from "../../sessions/user-turn-transcript-processing.js";
-import type { PersistedUserTurnMessage } from "../../sessions/user-turn-transcript.types.js";
 import {
   ensureCanonicalUserProfileForEmail,
   setCanonicalUserProfileDisplayName,
@@ -32,6 +33,7 @@ import {
   prepareAgentRunUserTurn,
   reconcileAgentRunUserTurnCompletion as reconcileCompletion,
   releasePreparedAgentRunUserTurn as release,
+  releasePreparedAgentRunUserTurnAfterFailure as releaseAfterFailure,
 } from "./agent-run-user-turn.js";
 import { createTestRpcSource, testRpcSourceController } from "./rpc-source.test-support.js";
 
@@ -212,6 +214,78 @@ describe("requester-settle processing survives later user turns", () => {
     await upsertSessionEntryCore(scope(), entry);
   });
 
+  it.each(["completed", "stopped", "transient"] as const)(
+    "retains direct completion receipt across %s without private or settle flags",
+    async (outcome) => {
+      const controller = new AbortController();
+      const direct = (abortSignal?: AbortSignal) =>
+        prepare({
+          abortSignal,
+          privateCompletion: undefined,
+          settleWakeReplay: undefined,
+          inputProvenance: {
+            kind: "inter_session",
+            sourceSessionKey,
+            sourceTool: "subagent_announce",
+          },
+          request: {
+            ...request,
+            internalEvents: [
+              {
+                type: "task_completion",
+                source: "subagent",
+                childSessionKey: sourceSessionKey,
+                announceType: "completion",
+                taskLabel: "synthetic child",
+                status: "ok",
+                statusLabel: "completed",
+                result: "synthetic result",
+                replyInstruction: "Report result",
+              },
+            ],
+          },
+        });
+      const original = await direct(controller.signal);
+      if (outcome === "stopped") {
+        controller.abort();
+        await original.recorder!.waitForPendingInputSettlement!();
+        expect(completion(original)).toMatchObject({ reason: "cancelled", stopReason: "rpc" });
+      }
+      if (outcome === "completed") {
+        await original.recorder!.persistApproved();
+        await complete(original);
+      }
+      if (outcome === "transient") {
+        await releaseAfterFailure(
+          original,
+          new Error("Synthetic pre-consumption failure"),
+          controller.signal,
+        );
+      } else {
+        await release(original);
+      }
+      rotateAgentEventLifecycleGeneration();
+      const replay = await direct();
+      if (outcome === "transient") {
+        expectNoReconciliation(replay);
+        expect(await replay.recorder!.persistApproved()).toMatchObject({ appended: true });
+        await complete(replay);
+      } else {
+        expect(completion(replay)).toMatchObject({
+          reason: outcome === "stopped" ? "cancelled" : outcome,
+        });
+      }
+      await release(replay);
+      const before = await loadTranscriptEvents(scope());
+      const duplicate = await direct();
+      expect(completion(duplicate)).toMatchObject({
+        reason: outcome === "stopped" ? "cancelled" : "completed",
+      });
+      expect(await loadTranscriptEvents(scope())).toEqual(before);
+      await release(duplicate);
+    },
+  );
+
   it.each([false, true])(
     "reconciles prior private input but admits a fresh deliverable continuation (private=%s)",
     async (privateCompletion) => {
@@ -319,32 +393,22 @@ describe("requester-settle processing survives later user turns", () => {
     },
   );
 
-  it.each([false, true])("reopens interrupted completion input (direct=%s)", async (direct) => {
-    const prepareCompletion = (overrides: Partial<TurnParams> = {}) =>
-      prepare({
-        ...(direct
-          ? {
-              settleWakeReplay: undefined,
-              subagentCompletions: [{ runId: "child", sessionKey: sourceSessionKey }],
-            }
-          : {}),
-        ...overrides,
-      });
+  it("reopens the same consumed settle input after the shutdown owner interrupts it", async () => {
     const controller = new AbortController();
-    const original = await prepareCompletion({ abortSignal: controller.signal });
+    const original = await prepare({ abortSignal: controller.signal });
     await original.recorder!.persistApproved();
     controller.abort(createAgentRunRestartAbortError());
     await original.recorder!.waitForPendingInputSettlement!();
     expect(completion(original)).toMatchObject({ reason: "cancelled", stopReason: "restart" });
     await release(original, "interrupted");
     rotateAgentEventLifecycleGeneration();
-    const replay = await prepareCompletion();
+    const replay = await prepare();
     expectNoReconciliation(replay);
     await replay.recorder!.persistApproved();
     await expectUserInputs(scope(), 1);
     await complete(replay);
     await release(replay);
-    await expectCompletedReplay(await loadTranscriptEvents(scope()), prepareCompletion);
+    await expectCompletedReplay(await loadTranscriptEvents(scope()));
   });
 
   it("cannot publish a cancellation after losing completion authority", async () => {
@@ -563,11 +627,22 @@ it.each([
     const { profile: original } = await rename(originalName);
     const clientFor = (displayName: string | null, profileId = profile.id, resumed = false) =>
       createSyntheticPluginRuntimeClient({
-        agentToolCaller: {
-          agentId: "main",
-          sessionKey,
-          requesterOrigin: { sessionKey, operatorProfileId: profileId },
-        },
+        operatorRunAuthority: resumed
+          ? createTestOperatorAuthority({ profileId, scopes: [] })
+          : undefined,
+        agentToolCaller: resumed
+          ? undefined
+          : {
+              agentId: "main",
+              sessionKey,
+              requesterOrigin: {
+                sessionKey,
+                operatorProfileId: profileId,
+                messageProvider: "webchat",
+                chatType: "direct",
+                senderId: profileId,
+              },
+            },
         authenticatedUserProfile: resumed
           ? undefined
           : {
@@ -612,7 +687,7 @@ it.each([
       await expect(prepareAndRelease(retryParams)).rejects.toThrow("already admitted");
       for (const mismatch of [
         { message: "Changed result", effectiveTranscriptInputText: "Changed result" },
-        { client: clientFor(original.displayName, "different-profile") },
+        { client: clientFor(original.displayName, "different-profile", restored) },
       ]) {
         await expect(prepareAndRelease({ ...retryParams, ...mismatch })).rejects.toThrow(
           "conflicts with the accepted input",

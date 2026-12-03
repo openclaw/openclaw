@@ -50,14 +50,31 @@ export function createCliRuntimeModelAuthEvaluator(
     evaluation: ModelAuthAvailabilityEvaluation,
     configuredRuntimePolicy?: ReturnType<typeof resolveModelRuntimePolicy>,
   ): ModelAuthAvailabilityEvaluation | undefined => {
-    if (ref.runtimeId === "openclaw" || evaluation.routeResolution !== null) {
+    const selectedProfileId = ref.pinnedProfileId?.trim() || ref.preferredProfileId?.trim();
+    const explicitRuntimeAuthPolicy = ref.runtimeId
+      ? resolveBundledCliBackendAuthPolicy(ref.runtimeId)
+      : undefined;
+    // A strict CLI must check plugin admission and select its own forwarded account.
+    if (
+      ref.runtimeId === "openclaw" ||
+      (!explicitRuntimeAuthPolicy?.strictSelectedProfile &&
+        // Preserve a non-strict runtime's usable provider account even without a route artifact.
+        ((ref.runtimeId &&
+          ref.runtimeId !== "auto" &&
+          evaluation.availability === true &&
+          evaluation.selectedProfileId) ||
+          (evaluation.routeResolution !== null &&
+            (!ref.runtimeId ||
+              ref.runtimeId === "auto" ||
+              selectedProfileId ||
+              evaluation.selectedProfileId))))
+    ) {
       return undefined;
     }
     const normalizedProvider = normalizeProviderId(provider);
     if (normalizedProvider === "openai") {
       return undefined;
     }
-    const selectedProfileId = ref.pinnedProfileId?.trim() || ref.preferredProfileId?.trim();
     // Direct CLI refs have no alias, but still own plugin and selected-account checks.
     const runtimeProvider =
       ref.runtimeId && ref.runtimeId !== "auto"
@@ -107,7 +124,8 @@ export function createCliRuntimeModelAuthEvaluator(
         };
       }
     }
-    const authPolicy = resolveBundledCliBackendAuthPolicy(runtimeProvider);
+    const authPolicy =
+      explicitRuntimeAuthPolicy ?? resolveBundledCliBackendAuthPolicy(runtimeProvider);
     if (
       selectedProfileId &&
       authPolicy?.strictSelectedProfile &&

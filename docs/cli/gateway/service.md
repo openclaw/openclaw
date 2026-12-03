@@ -40,6 +40,19 @@ points into a temporary copy is refreshed by the next `openclaw gateway install`
 the state directory is missing or does not match, it keeps the service's current
 OpenClaw and prints the install command to run.
 
+On macOS and Linux, a successful install can also create a managed terminal CLI in
+the profile’s `bin` directory. When no existing command or configured profile
+already owns the terminal default, the first installation makes it discoverable
+as `openclaw` in new Bash, zsh, fish, and POSIX sh shells. A fresh named-profile
+install supplies that profile as the launcher default; explicit `--profile` and
+`OPENCLAW_PROFILE` still win. Later installs preserve existing commands and
+configured profiles, including offline Gateways, rather than changing the
+terminal default. When selection is ambiguous or shell integration cannot be
+written, installation reports the contextual command or manual PATH step. Custom
+state/config paths retain their explicit environment setup. Additive shell setup
+respects `ZDOTDIR` and `XDG_CONFIG_HOME`. This does not follow
+the macOS app’s changing primary connection or migrate Gateway state.
+
 Queued native service commands use elapsed-time deadlines, so system-clock
 corrections do not prematurely expire or extend their admission budgets.
 
@@ -307,7 +320,7 @@ openclaw gateway restart
     - If no managed service is installed, `gateway start` prints install hints and exits nonzero. `gateway restart` can first recover an installed-but-unloaded LaunchAgent or a verified unmanaged Gateway; if neither a managed service nor recovery handles the action, it prints the same hints and exits nonzero. Stopping an absent service remains a successful no-op.
     - If `gateway start` or `gateway restart` needs to repair a stale service definition, the command refuses when the invoking shell resolves a different state directory, config path, or port than the installed service. Match or unset the conflicting environment overrides, or use `openclaw gateway install --force` to retarget the service intentionally.
     - On Linux, `gateway start` and `gateway restart` also refuse ineffective repairs when an operator-owned systemd drop-in overrides the command or working directory. Inspect the effective unit with `systemctl --user cat <unit>.service`, then update or remove that drop-in. `gateway install --force` rewrites only the managed base unit and warns if the override remains; `Environment=` drop-ins remain supported.
-    - `gateway restart --preserve-definition` restarts only an inspectable native service, skips automatic definition repair, and checks health at the installed launcher's port. It does not recover an unmanaged listener and cannot be combined with `--safe` or external supervision. On macOS it can bootstrap an unloaded readable plist without rewriting the plist, environment, wrapper, or permissions; denied native activation fails without file repair. On Windows it also retains existing Startup entries. The `daemon restart` alias accepts the same option.
+    - `gateway restart --preserve-definition` restarts only an inspectable native service, skips automatic definition repair, and checks health at the installed launcher's port. It does not recover an unmanaged listener and cannot be combined with `--safe` or external supervision. On macOS, restart reloads the LaunchAgent when it detects a change to the plist arguments or inline environment variables. If the definitions match or the comparison is inconclusive, restart kickstarts the registered job. It starts the job even if the plist does not start it automatically. It can also load an unregistered readable plist without rewriting the plist, environment, wrapper, or permissions. Denied native activation fails without file repair. On Windows it also retains existing Startup entries. The `daemon restart` alias accepts the same option.
     - During writable Linux service installs or refreshes, keep the unit and state directories stationary and avoid concurrent manual edits. OpenClaw serializes its own writers and aborts on detected changes, but cannot coordinate arbitrary filesystem edits. Moving or replacing a parent directory mid-publication can leave a temporary file inside the moved directory; inspect it before retrying.
     - On macOS, rollback of a failed LaunchAgent replacement restores the previous plist bytes and permission bits, including binary plists. If restoration cannot finish, the command reports the failure.
     - Use `gateway restart` to restart a managed service. Do not chain `gateway stop` and `gateway start` as a restart substitute.

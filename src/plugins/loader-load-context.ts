@@ -6,11 +6,11 @@ import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveUserPath } from "../utils.js";
 import { resolvePluginActivationSourceConfig } from "./activation-source-config.js";
-import { normalizePluginsConfigWithResolverCore } from "./config-normalization-shared.js";
 import {
   applyTestPluginDefaults,
   createPluginActivationSource,
   normalizePluginsConfig,
+  resolvePreparedPluginRegistrationConfigKey,
   resolveEligibleContextEngineDeclaredOwners,
   resolveEligibleContextEngineOwnerIds,
   withContextEngineOwner,
@@ -21,7 +21,6 @@ import {
 import { getCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
 import { extractPluginInstallRecordsFromInstalledPluginIndex } from "./installed-plugin-index-install-records.js";
 import { loadInstalledPluginIndexInstallRecordsSync } from "./installed-plugin-index-records.js";
-import { resolvePluginRegistrationConfigKey } from "./loader-registration-config.js";
 import type { PluginLoadOptions, PluginRuntimeSubagentMode } from "./loader-types.js";
 import { getPluginCache } from "./plugin-cache.js";
 import { resolvePluginDiscoveryContext } from "./plugin-control-plane-context.js";
@@ -165,20 +164,11 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
         onMissing: () => undefined,
       }) as OpenClawConfig)
     : rawActivationSourceConfig;
-  // Prepared callers carry the exact alias identity used for selection. Ordinary loads
-  // keep their existing normalization owner when no metadata resolver was supplied.
-  const normalize = options.normalizePluginId
-    ? (plugins: OpenClawConfig["plugins"]) =>
-        normalizePluginsConfigWithResolverCore(plugins, options.normalizePluginId)
-    : normalizePluginsConfig;
-  const normalized = normalize(runtimeConfig.plugins);
+  const normalized = normalizePluginsConfig(runtimeConfig.plugins);
   // Identical plugin inputs may share facts; source channel policy keeps its own root config.
   const activationSource = createPluginActivationSource({
     config: activationConfig,
-    plugins:
-      runtimeConfig.plugins === activationConfig.plugins
-        ? normalized
-        : normalize(activationConfig.plugins),
+    plugins: runtimeConfig.plugins === activationConfig.plugins ? normalized : undefined,
   });
   const trustNormalized = mergeTrustPluginConfigFromActivationSource({
     normalized,
@@ -238,9 +228,9 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
     loadPaths: trustNormalized.loadPaths,
     env,
   });
-  const registrationConfigKey = resolvePluginRegistrationConfigKey({
-    runtimeEntries: normalized.entries,
-    sourceEntries: activationSource.plugins.entries,
+  const registrationConfigKey = resolvePreparedPluginRegistrationConfigKey({
+    runtimeConfig: runtimeConfig.plugins,
+    sourceConfig: activationConfig.plugins,
   });
   const shouldActivate = options.mode !== "cli-metadata" && options.activate !== false;
   // Staged runtime registration is independent of publishing the process registry.
@@ -393,13 +383,10 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
       }
       const activationSourceConfig =
         activationConfig === runtimeConfig ? cfg : captureRuntimeConfig(activationConfig);
-      const capturedNormalized = normalize(cfg.plugins);
+      const capturedNormalized = normalizePluginsConfig(cfg.plugins);
       const capturedActivationSource = createPluginActivationSource({
         config: activationSourceConfig,
-        plugins:
-          cfg.plugins === activationSourceConfig.plugins
-            ? capturedNormalized
-            : normalize(activationSourceConfig.plugins),
+        plugins: cfg.plugins === activationSourceConfig.plugins ? capturedNormalized : undefined,
       });
       captured = {
         cfg,

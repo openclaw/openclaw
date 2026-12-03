@@ -159,6 +159,7 @@ export const googleImageGenerationProvider: ImageGenerationProvider = {
             : {}),
         },
       },
+      signal: req.signal,
       timeoutMs: req.timeoutMs ?? DEFAULT_IMAGE_TIMEOUT_MS,
       fetchFn: fetch,
       pinDns: false,

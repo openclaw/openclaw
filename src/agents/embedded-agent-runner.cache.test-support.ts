@@ -13,6 +13,7 @@ import { expect } from "vitest";
 import {
   assertStableProviderPrefix,
   snapshotProviderPrefix,
+  omitResponsesReplayEnvelopes,
   type ProviderPrefixSnapshot,
 } from "../../scripts/e2e/lib/anthropic-cache/prefix-stability.mjs";
 import type { OpenClawConfig } from "../config/config.js";
@@ -252,20 +253,7 @@ export async function runEmbeddedReleasePrefixScenario(
             } else {
               effectiveInput = payload.input;
             }
-            effectivePayload = {
-              ...payload,
-              input: effectiveInput.map((item) => {
-                // Cold replay omits provider item envelopes, including reasoning IDs
-                // that may name unstored records. Ciphertext, call IDs, and all
-                // model-visible content remain part of the exact prefix contract.
-                return isRecord(item) &&
-                  (item.type === "function_call" ||
-                    item.type === "reasoning" ||
-                    (item.type === "message" && item.role === "assistant"))
-                  ? omitWireFields(item, ["id", "status"])
-                  : item;
-              }),
-            };
+            effectivePayload = { ...payload, input: omitResponsesReplayEnvelopes(effectiveInput) };
           }
           // Stored outputs have provider-owned object key order. Canonicalize the
           // effective context only; the captured wire and every content byte stay intact.

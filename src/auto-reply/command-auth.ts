@@ -30,11 +30,7 @@ import {
   isInternalMessageChannel,
   normalizeMessageChannel,
 } from "../utils/message-channel.js";
-import {
-  captureCommandOwnerAssertion,
-  getCommandOwnerAuthority,
-  type CommandOwnerAssertion,
-} from "./command-owner-authority.js";
+import { getCommandOwnerAuthority, type CommandOwnerAssertion } from "./command-owner-authority.js";
 import { getCommandSenderAuthority } from "./command-sender-authority.js";
 import {
   formatAllowFromList,
@@ -49,7 +45,10 @@ export type CommandAuthorization = {
   ownerList: string[];
   senderId?: string;
   senderIsOwner: boolean;
-  /** Rechecks the host-admitted owner capability after awaited work, when one is present. */
+  /**
+   * @deprecated Never set. The owner decision is fixed when the command is admitted; kept
+   * only so published plugin SDK readers still compile. Remove with the next SDK break.
+   */
   assertOwnerCurrent?: () => void;
   isAuthorizedSender: boolean;
   /** Retains command-policy admission independently of owner-only authority. */
@@ -245,7 +244,11 @@ function describeAllowFromResolutionError(err: unknown): string {
 }
 
 function resolveOwnerAllowFromList(
-  params: AllowFromParams & { providerId?: ChannelId; allowFrom?: Array<string | number> },
+  params: AllowFromParams & {
+    providerId?: ChannelId;
+    allowFrom?: Array<string | number>;
+    migrationDeferredChannels?: readonly string[];
+  },
 ): string[] {
   const raw = params.allowFrom ?? params.cfg.commands?.ownerAllowFrom;
   if (!Array.isArray(raw) || raw.length === 0) {
@@ -264,18 +267,21 @@ function resolveOwnerAllowFromList(
       filtered.push(trimmed);
       continue;
     }
-    // Typed direct targets are canonical for plugins that require the user kind.
-    // Their allowlist formatter owns the conversion to a native sender identity.
-    if (
-      !params.providerId ||
-      channel !== params.providerId ||
-      (normalizeChatChannelId(prefix) &&
-        /^[^:]+:user:[^:\s*]+$/i.test(trimmed) &&
-        params.plugin?.messaging?.directTargetStyle !== "user-prefixed")
-    ) {
+    if (channel !== params.providerId) {
       continue;
     }
     const remainder = trimmed.slice(separatorIndex + 1).trim();
+    // Doctor can defer a channel before its formatter is available. Preserve its exact user ID.
+    if (
+      normalizeChatChannelId(prefix) &&
+      /^[^:]+:user:[^:\s*]+$/i.test(trimmed) &&
+      params.plugin?.messaging?.directTargetStyle !== "user-prefixed"
+    ) {
+      if (!params.plugin && params.migrationDeferredChannels?.includes(channel)) {
+        filtered.push(remainder.slice("user:".length));
+      }
+      continue;
+    }
     if (remainder) {
       filtered.push(remainder);
     }
@@ -430,7 +436,6 @@ function resolveCommandAuthorizationState(
     Array.isArray(ctx.GatewayClientScopes) &&
     ctx.GatewayClientScopes.includes("operator.admin");
   const ownerAllowlistConfigured = explicitOwners.length > 0;
-  const assertOwnerCurrent = captureCommandOwnerAssertion(ctx);
   const senderIsOwner =
     senderIsOwnerByIdentity ||
     senderIsOwnerByScope ||
@@ -469,7 +474,6 @@ function resolveCommandAuthorizationState(
       ownerList: explicitOwners,
       senderId: senderId || undefined,
       senderIsOwner,
-      ...(assertOwnerCurrent ? { assertOwnerCurrent } : {}),
       isAuthorizedSender: access === "commands",
       from: from || undefined,
       to: to || undefined,
@@ -575,11 +579,12 @@ export function resolveConfiguredCommandOwners(
 export function isConfiguredCommandOwner(
   cfg: OpenClawConfig,
   requester: { channel?: string; accountId?: string; senderId?: string; senderE164?: string },
+  options: { migrationDeferredChannels?: readonly string[] } = {},
 ): boolean {
   const providerId = normalizeAnyChannelId(requester.channel) ?? requester.channel;
   const plugin = providerId ? getLoadedChannelPluginForRead(providerId) : undefined;
   const params = { cfg, plugin, providerId, accountId: requester.accountId };
-  const owners = stripWildcardAllowFrom(resolveOwnerAllowFromList(params));
+  const owners = stripWildcardAllowFrom(resolveOwnerAllowFromList({ ...params, ...options }));
   return resolveSenderCandidates({
     ...params,
     senderId: requester.senderId,

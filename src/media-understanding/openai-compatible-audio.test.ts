@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { VERSION } from "../version.js";
 import {
   createRequestCaptureJsonFetch,
   installPinnedHostnameTestHooks,
@@ -23,20 +24,15 @@ function transcribe(fetchFn: typeof fetch, overrides: Partial<AudioParams> = {})
 }
 
 describe("transcribeOpenAiCompatibleAudio", () => {
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
-
   it.each([
     {
       baseUrl: undefined,
-      attribution: ["openclaw", "2026.11.10", "openclaw/2026.11.10-beta.3"],
+      attribution: ["openclaw", VERSION.split(/[-+]/u, 1)[0], `openclaw/${VERSION}`],
     },
     { baseUrl: "https://proxy.example.com/v1", attribution: [null, null, null] },
   ])(
     "limits hidden attribution headers to the native host (baseUrl=$baseUrl)",
     async ({ baseUrl, attribution }) => {
-      vi.stubEnv("OPENCLAW_VERSION", "2026.11.10-beta.3");
       const { fetchFn, getRequest } = createRequestCaptureJsonFetch({ text: "ok" });
 
       await transcribe(fetchFn, { baseUrl });

@@ -19,6 +19,7 @@ import {
   type PortRow,
   type PortTable,
 } from "./port-descriptor.js";
+import { createPortTableDigest, PORT_ROW_DIGEST } from "./port-row-digest.js";
 import {
   assertPostgresCatalog,
   postgresCatalogQuery,
@@ -37,6 +38,7 @@ export {
 } from "./port-descriptor.js";
 
 export type PortVerification = {
+  digest?: typeof PORT_ROW_DIGEST;
   tables: Record<string, { rows: number; sha256: string }>;
   allocations: Record<string, { value: string; called: boolean }>;
 };
@@ -51,11 +53,9 @@ export async function migrateDatabasePortSource(
   assertCurrent();
   await descriptor.migrateSqliteSource?.(sourcePath, sourceVersion, assertCurrent);
   using db = openNodeSqliteDatabase(sourcePath, { readOnly: true, readBigInts: true });
-  const { tables, allocations: retainedAllocations } = await inspectDatabasePort(
-    { engine: "sqlite", db },
-    descriptor,
-  );
-  return { tables, allocations: retainedAllocations };
+  const source = { engine: "sqlite" as const, db };
+  const { catalog: _catalog, ...verification } = await inspectDatabasePort(source, descriptor);
+  return verification;
 }
 type Endpoint = PortEndpoint;
 const copiedTables = (descriptor: PortDescriptor) =>
@@ -329,16 +329,16 @@ async function insertBatch(
 async function scan(
   endpoint: Endpoint,
   descriptor: PortDescriptor,
+  legacyDigest: boolean,
   // Include the blob owner's 100 MiB allowance plus keys and JSON metadata.
   maxRowBytes = 128 * 1024 * 1024,
   destination?: Endpoint,
   assertCurrent = () => {},
   transformRow?: (table: string, row: PortRow) => PortRow | undefined,
-) {
+): Promise<Pick<PortVerification, "digest" | "tables">> {
   const tables: PortVerification["tables"] = {};
   for (const table of copiedTables(descriptor)) {
-    const hash = createHash("sha256").update(JSON.stringify(table.columns) + "\n");
-    let rows = 0;
+    const digest = createPortTableDigest(table.columns, legacyDigest);
     let pending: Promise<void> | undefined;
     const stream = readBatches(
       endpoint,
@@ -362,10 +362,7 @@ async function scan(
             })
           : batch;
         for (const row of copied) {
-          hash.update(
-            JSON.stringify(table.columns.map((c) => encodeSqliteValue(row[c.name]))) + "\n",
-          );
-          rows++;
+          digest.add(row);
         }
         await pending;
         // Start the remote read before a synchronous SQLite write; PG writes can start first.
@@ -384,9 +381,9 @@ async function scan(
     } finally {
       await Promise.all([pending, stream.return(undefined)]);
     }
-    tables[table.name] = { rows, sha256: hash.digest("hex") };
+    tables[table.name] = digest.result();
   }
-  return tables;
+  return legacyDigest ? { tables } : { digest: PORT_ROW_DIGEST, tables };
 }
 
 async function catalogEvidence(
@@ -449,6 +446,9 @@ async function catalogEvidence(
   return facts;
 }
 
+const postgresSchemaMetaSql =
+  "CREATE TABLE openclaw_schema_meta (store TEXT PRIMARY KEY, version BIGINT NOT NULL, store_id TEXT NOT NULL)";
+
 async function referenceCatalog(
   endpoint: Extract<Endpoint, { engine: "postgres" }>,
   descriptor: PortDescriptor,
@@ -465,6 +465,8 @@ async function referenceCatalog(
       descriptor.preData +
         "\n;\n" +
         descriptor.postData +
+        "\n;\n" +
+        postgresSchemaMetaSql +
         "\n;\n" +
         (descriptor.postgresPostData?.(reference.namespace) ?? ""),
     );
@@ -505,6 +507,7 @@ export async function inspectDatabasePort(
   baseDescriptor: PortDescriptor,
   storeId?: string,
   verifyDefinitions = false,
+  legacyDigest = false,
 ) {
   const descriptor = await admitDatabasePortDescriptor(source, baseDescriptor);
   let definitions: Awaited<ReturnType<typeof referenceCatalog>> | undefined;
@@ -529,7 +532,7 @@ export async function inspectDatabasePort(
     }
     return {
       catalog,
-      tables: await scan(source, descriptor),
+      ...(await scan(source, descriptor, legacyDigest)),
       allocations: await readDatabasePortAllocations(source, descriptor),
     };
   } finally {
@@ -570,8 +573,10 @@ export async function materializeDatabasePort(params: {
   onPlannerStatistics?: (result: PostgresPlannerStatistics) => void;
   /** Export-only redaction before hashing/copying; retained rows preserve keys and column types. */
   transformRow?: (table: string, row: PortRow) => PortRow | undefined;
+  /** Hash rows as builds before typed row digests did, to check a proof that omits `digest`. */
+  legacyDigest?: boolean;
 }): Promise<PortVerification> {
-  const { source, destination, assertCurrent } = params;
+  const { source, destination, assertCurrent, legacyDigest = false } = params;
   // A same-server copy shares one client, so one transaction snapshots both namespaces.
   const sameServer =
     source.engine === "postgres" &&
@@ -646,12 +651,13 @@ export async function materializeDatabasePort(params: {
       params.sourceAllocations ?? (await readDatabasePortAllocations(source, descriptor));
     // Same-server rows are copied on the server, then hashed from a separate source read
     // in the same snapshot so the copy is checked against its source, not against itself.
-    const tables = sameServer
+    const copied = sameServer
       ? (await copyPostgresTables(source, destination, descriptor, assertCurrent),
-        await scan(source, descriptor, maxRowBytes))
+        await scan(source, descriptor, legacyDigest, maxRowBytes))
       : await scan(
           source,
           descriptor,
+          legacyDigest,
           maxRowBytes,
           destination,
           assertCurrent,
@@ -665,20 +671,19 @@ export async function materializeDatabasePort(params: {
     }
     if (destination.engine === "postgres") {
       assertCurrent();
-      await destination.db.query(
-        descriptor.postData +
-          "\n;\n" +
-          (descriptor.postgresPostData?.(destination.namespace) ?? ""),
-      );
-      assertPostgresCatalog(await catalogEvidence(destination, descriptor), definitions.base);
-      await destination.db.query(
-        "CREATE TABLE openclaw_schema_meta (store TEXT PRIMARY KEY, version BIGINT NOT NULL, store_id TEXT NOT NULL)",
-      );
+      await destination.db.query(descriptor.postData);
+      await destination.db.query(postgresSchemaMetaSql);
       await destination.db.query("INSERT INTO openclaw_schema_meta VALUES ($1,$2,$3)", [
         descriptor.id,
         descriptor.version,
         params.storeId,
       ]);
+      // Internal metadata participates in clone ACL replay in this same transaction.
+      const postgresPostData = descriptor.postgresPostData?.(destination.namespace);
+      if (postgresPostData) {
+        await destination.db.query(postgresPostData);
+      }
+      assertPostgresCatalog(await catalogEvidence(destination, descriptor), definitions.base);
     } else {
       for (const trigger of descriptor.triggers ?? []) {
         destination.db.exec(trigger.sql);
@@ -687,14 +692,14 @@ export async function materializeDatabasePort(params: {
       assertSqliteIntegrity(destination.db, "Port SQLite destination");
     }
     const verified = {
-      tables: await scan(destination, descriptor, maxRowBytes),
+      ...(await scan(destination, descriptor, legacyDigest, maxRowBytes)),
       allocations: await readDatabasePortAllocations(destination, descriptor),
     };
     const expected =
       destination.engine === "sqlite"
         ? sqlitePortAllocations(descriptor, verified.allocations, facts)
         : facts;
-    if (!isDeepStrictEqual(verified, { tables, allocations: expected })) {
+    if (!isDeepStrictEqual(verified, { ...copied, allocations: expected })) {
       throw new DatabasePortDataError("Port canonical verification failed");
     }
     if (destination.engine === "postgres") {

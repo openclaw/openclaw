@@ -1,7 +1,7 @@
 import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { GATEWAY_CLIENT_IDS } from "../../../packages/gateway-protocol/src/client-info.js";
+import { isControlUiClient } from "../../../packages/gateway-protocol/src/client-info.js";
 import {
   ErrorCodes,
   errorShape,
@@ -106,7 +106,7 @@ export async function handleChatHistoryRequest({
     inputRunIds,
   } = params;
   const pageCursor = decodeChatHistoryPageCursor(cursor);
-  const includePluginSteering = client?.connect.client?.id === GATEWAY_CLIENT_IDS.CONTROL_UI;
+  const includePluginSteering = isControlUiClient(client?.connect.client);
   const messageId = pageCursor?.messageId ?? wireMessageId;
   const deltaCursor = pageCursor ? undefined : cursor;
   const retainedSessionId = retainedTranscript?.sessionId;
@@ -251,7 +251,7 @@ export async function handleChatHistoryRequest({
                     deflateResponse,
                     includePluginSteering,
                     entry: historyEntry,
-                    provider: resolvedSessionModel.provider,
+                    provider: resolvedSessionModel?.provider,
                     sessionId,
                     storePath,
                     sessionAgentId,
@@ -288,12 +288,13 @@ export async function handleChatHistoryRequest({
         historyPage.encodedMessagesDeflate,
       );
     }
-    const responsePage = historyPage.encodedResponse
+    const { encodedResponse, messageModelIndex } = historyPage;
+    const responsePage = encodedResponse
       ? {
-          ...historyPage.encodedResponse,
-          messages: new SerializedJsonArray(historyPage.encodedResponse.messages),
-          activity: historyPage.encodedResponse.activity
-            ? new SerializedJsonArray(historyPage.encodedResponse.activity)
+          ...encodedResponse,
+          messages: new SerializedJsonArray(encodedResponse.messages, messageModelIndex),
+          activity: encodedResponse.activity
+            ? new SerializedJsonArray(encodedResponse.activity)
             : undefined,
         }
       : prepareChatHistoryResponsePage(historyPage, {

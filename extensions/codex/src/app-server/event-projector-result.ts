@@ -1,9 +1,7 @@
-import {
-  AgentHarnessProjectionSettlement,
-  AgentHarnessRuntimeUpdateRequiredError,
-} from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+import { AgentHarnessProjectionSettlement } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   AgentHarnessModelRequestPolicyError,
+  AgentHarnessRuntimeUpdateRequiredError,
   classifyAgentHarnessTerminalOutcome,
   prepareAgentRunTerminalReply,
   type AgentMessage,
@@ -111,6 +109,8 @@ export abstract class CodexTurnProjection {
   protected contextTokensSource: "runtime" | "runtime-configured" | "resolved" | undefined;
   protected readonly usageProjection = new CodexUsageProjection();
   protected completedCompactionCount = 0;
+
+  readonly rawToolName = (callId: string) => this.toolTranscriptProjection.rawToolName(callId);
 
   /** Materialize terminal native-tool gaps while the durable checkpoint is still open. */
   prepareTerminalToolResultCheckpoint(
@@ -406,7 +406,10 @@ export abstract class CodexTurnProjection {
       Boolean(toolTelemetry.successfulCronAdds || toolTelemetry.acceptedSessionSpawns?.length) ||
       this.generatedMediaProjection.hasGeneratedMedia() ||
       this.toolProgressProjection.hasPotentialSideEffects;
-    const mediaDelivery = this.generatedMediaProjection.projectDelivery(toolTelemetry);
+    const mediaDelivery = this.generatedMediaProjection.projectDelivery({
+      ...toolTelemetry,
+      silentReply: preparedTerminalReply.terminalReply.disposition === "silent",
+    });
     const sentMediaUrls = new Set(
       mediaDelivery.messagingToolSentMediaUrls.map((url) => url.trim()),
     );

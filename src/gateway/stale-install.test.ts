@@ -9,8 +9,21 @@ import {
   tryBeginGatewaySuspendAdmission,
 } from "../process/gateway-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import type * as GatewayTrial from "../update/gateway-trial.js";
+import { createPreparedReadinessFixture } from "./server/readiness.test-support.js";
 
 const fixture = vi.hoisted(() => ({ root: "", buildId: "build-before" as string | null }));
+const readiness = vi.hoisted(() => ({
+  announce: vi.fn<typeof GatewayTrial.announceReady>(),
+  plugins: vi.fn(),
+  legacy: vi.fn<typeof GatewayTrial.observeLegacyTrialReadiness>(),
+}));
+vi.mock("../update/gateway-trial.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof GatewayTrial>()),
+  announceReady: readiness.announce,
+  schedulePluginMaintenance: readiness.plugins,
+  observeLegacyTrialReadiness: readiness.legacy,
+}));
 vi.mock("../infra/openclaw-root.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/openclaw-root.js")>()),
   resolveOpenClawPackageRootSync: () => fixture.root,
@@ -67,11 +80,15 @@ async function registerRunHandoff(
 
 beforeEach(async () => {
   resetGatewayWorkAdmission();
+  readiness.announce.mockReset().mockResolvedValue(undefined);
+  readiness.plugins.mockReset();
+  readiness.legacy.mockReset().mockResolvedValue(undefined);
   fixture.root = directories.make("openclaw-replaced-install-");
   fixture.buildId = "build-before";
   await fs.mkdir(path.join(fixture.root, "dist"));
   vi.resetModules();
   owner = await import("./stale-install.js");
+  await import("../update/gateway-trial.js");
 });
 
 afterEach(() => {
@@ -83,6 +100,84 @@ afterEach(() => {
 });
 
 describe("running installation replacement", () => {
+  it("retries readiness failures without starting maintenance before readiness", async () => {
+    // Resolve this boot's lazy module after resetModules, surfacing import failures.
+    await import("../update/gateway-trial.js");
+    readiness.announce.mockRejectedValueOnce(new Error("readiness preparation failed"));
+    registerReplacement();
+    await owner.announceGatewayInstallationReady(createPreparedReadinessFixture());
+    expect(readiness.plugins).not.toHaveBeenCalled();
+    await owner.checkGatewayInstallationReplacement();
+    await vi.dynamicImportSettled();
+    expect(readiness.announce).toHaveBeenCalledTimes(2);
+    expect(readiness.plugins).toHaveBeenCalledOnce();
+    await owner.checkGatewayInstallationReplacement();
+    await vi.dynamicImportSettled();
+    expect(readiness.announce).toHaveBeenCalledTimes(2);
+  });
+
+  it("detects replacement while a history write is pending and retries after rejection", async () => {
+    const handoff = registerReplacement();
+    const release = createDeferredCore();
+    let recovered = false;
+    readiness.legacy.mockResolvedValueOnce(
+      vi
+        .fn()
+        .mockImplementationOnce(async () => {
+          await release.promise;
+          throw new Error("history write failed");
+        })
+        .mockImplementation(async () => {
+          recovered = true;
+          return true;
+        }),
+    );
+    await owner.announceGatewayInstallationReady(createPreparedReadinessFixture());
+    try {
+      await writeIdentity();
+      await owner.checkGatewayInstallationReplacement();
+      expect(owner.getGatewayInstallationReplacement()).toMatchObject({
+        running: { version: "2026.9.4", buildId: "build-before" },
+        onDisk: { version: "2026.9.5", buildId: "build-after" },
+      });
+      expect(handoff).toHaveBeenCalledOnce();
+    } finally {
+      release.resolve();
+    }
+    await expect
+      .poll(async () => {
+        await owner.checkGatewayInstallationReplacement();
+        return recovered;
+      })
+      .toBe(true);
+  });
+  it("rechecks core admission after an early startup observation was not ready", async () => {
+    registerReplacement();
+    const { createReadinessChecker } = await import("./server/readiness.js");
+    const { logGatewayReady } = await import("./server-startup-readiness.js");
+    let pending = true;
+    const probe = createReadinessChecker({
+      startedAt: Date.now(),
+      getStartupPending: () => pending,
+      channelManager: {
+        getRuntimeSnapshot: () => ({ channels: {}, channelAccounts: {} }),
+        getAutostartSuppression: () => null,
+        isAmbientAutostartSuppressed: () => false,
+      },
+    });
+    await logGatewayReady({ getReadiness: probe, log: { info: vi.fn() } });
+    await owner.checkGatewayInstallationReplacement();
+    expect(readiness.announce).not.toHaveBeenCalled();
+    expect(readiness.legacy).not.toHaveBeenCalled();
+    pending = false;
+    await owner.checkGatewayInstallationReplacement();
+    expect(readiness.legacy).toHaveBeenCalledExactlyOnceWith(
+      "build-before",
+      fixture.root,
+      undefined,
+    );
+  });
+
   it("keeps periodic installation observations free of synchronous filesystem calls", async () => {
     const handoff = registerReplacement();
     await writeIdentity("2026.9.4", "build-before");

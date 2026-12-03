@@ -9,6 +9,7 @@ import {
 } from "../../../test/helpers/openclaw-test-instance.js";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.js";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.js";
+import { openTencentTokenHubKeyForm } from "./model-providers.test-support.ts";
 
 // A first-run agent has no model. Adding a provider's API key from Models must end in a chat
 // that answers, without a detour through Set up a model.
@@ -111,20 +112,15 @@ suite.define(() => {
       async ({ page }) => {
         await page.goto(await open("settings/model-providers"));
         await waitForControlUiGatewayReady(page);
-        await page.locator('[data-model-readiness="model-required"]').waitFor();
+        await page.locator("[data-models-catalog]").waitFor();
         expect(await page.locator(".page-subtitle").first().textContent()).toContain(
-          "Global model defaults and provider access for your agents.",
+          "Connect providers and choose the models your agents use.",
         );
 
         let clicks = 0;
         const started = Date.now();
-        await page.getByRole("button", { name: "Add account", exact: true }).first().click();
-        clicks++;
-        const picker = page.getByRole("dialog", { name: "Add an account" });
-        await picker.getByRole("searchbox", { name: "Search providers…" }).fill("Tencent");
-        await picker.getByRole("button", { name: "Tencent TokenHub" }).click();
-        clicks++;
-        const form = page.getByRole("dialog", { name: "Add provider" });
+        const form = await openTencentTokenHubKeyForm(page);
+        clicks += 2; // Open the Tencent Cloud group, then select the TokenHub API key.
         // A provider with config still shows its display name, not its config id.
         expect((await form.locator(".oc-dialog__title").textContent())?.trim()).toBe(
           "Tencent TokenHub",

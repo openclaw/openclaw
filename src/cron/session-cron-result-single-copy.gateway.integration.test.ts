@@ -14,12 +14,13 @@ import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { CronRunLogEntry } from "./run-log-types.js";
 import type { CronJob, CronJobCreate } from "./types.js";
 
-// A scheduled reply must reach the model once: its own turn already holds it in the
-// conversation. Only the provider endpoint is synthetic; Gateway, cron and sessions are real.
+// A scheduled reply must reach the model once, including results from another session.
+// Only the provider endpoint is synthetic; Gateway, cron and sessions are real.
 type Api = "openai-responses" | "anthropic-messages";
 type Turn = { role: string; text: string };
 
 const REPLY = "SCHEDULED_REPLY_42";
+const HOOK_TOKEN = "synthetic-cron-single-copy-hook-token";
 
 // Normalizes Responses input items and Anthropic messages to role/text pairs.
 function readTurns(api: Api, body: Record<string, unknown>): Turn[] {
@@ -53,13 +54,7 @@ describe.each<Api>(["openai-responses", "anthropic-messages"])("%s", (api) => {
   beforeAll(async () => {
     state = await createOpenClawTestState({
       label: `cron-single-copy-${api}`,
-      env: {
-        ...createAuthorityGatewayTestEnv(),
-        OPENCLAW_SKIP_CRON: undefined,
-        // Keep the synthetic provider local on hosts with an HTTP proxy.
-        NO_PROXY: "127.0.0.1,localhost,::1",
-        no_proxy: "127.0.0.1,localhost,::1",
-      },
+      env: { ...createAuthorityGatewayTestEnv(), OPENCLAW_SKIP_CRON: undefined },
     });
     endpoint = createServer((request: IncomingMessage, response: ServerResponse) => {
       void (async () => {
@@ -87,6 +82,12 @@ describe.each<Api>(["openai-responses", "anthropic-messages"])("%s", (api) => {
     const modelRef = "fixture/fixture";
     const cfg = {
       gateway: { mode: "local", auth: { mode: "token", token }, reload: { mode: "off" } },
+      hooks: {
+        enabled: true,
+        token: HOOK_TOKEN,
+        allowRequestSessionKey: true,
+        allowedSessionKeyPrefixes: ["hook:"],
+      },
       agents: {
         entries: { main: {} },
         defaults: {
@@ -185,7 +186,7 @@ describe.each<Api>(["openai-responses", "anthropic-messages"])("%s", (api) => {
 
   // Model copies of the scheduled reply two user turns later, and display rows. A misplaced
   // copy lands after the first follow-up, where Anthropic drops it as a trailing assistant turn.
-  async function observe(sessionKey: string, backgroundResult = false) {
+  async function observe(sessionKey: string) {
     await send(sessionKey, "First follow-up.");
     const next = await send(sessionKey, "Second follow-up.");
     const history = await gateway.client.request<{ messages: Record<string, unknown>[] }>(
@@ -198,23 +199,9 @@ describe.each<Api>(["openai-responses", "anthropic-messages"])("%s", (api) => {
         message.display !== false &&
         JSON.stringify(message.content).includes(REPLY),
     );
-    const modelTurns = next.at(-1);
-    if (backgroundResult) {
-      expect(modelTurns?.filter((turn) => turn.text.includes(REPLY))).toEqual([
-        expect.objectContaining({
-          role: "user",
-          text: expect.stringContaining(
-            "[OpenClaw background result] You sent the message below to the user in this chat from a separate background run.",
-          ),
-        }),
-      ]);
-    }
     return {
-      // Background results replay as user input; Anthropic can merge adjacent turns.
-      // Count text occurrences across both roles, not the number of turns.
-      modelCopies: modelTurns
-        ?.filter((turn) => turn.role === "assistant" || turn.role === "user")
-        .reduce((sum, turn) => sum + turn.text.split(REPLY).length - 1, 0),
+      // Anthropic merges adjacent messages, so count text occurrences, not turns.
+      modelCopies: next.at(-1)?.reduce((sum, turn) => sum + turn.text.split(REPLY).length - 1, 0),
       displayRows: shown.length,
     };
   }
@@ -226,6 +213,36 @@ describe.each<Api>(["openai-responses", "anthropic-messages"])("%s", (api) => {
     await send(sessionKey, "Hello.");
     await runCron({ sessionTarget: `session:${sessionKey}`, payload, delivery: { mode: "none" } });
     await expect(observe(sessionKey)).resolves.toEqual({ modelCopies: 1, displayRows: 1 });
+  }, 60_000);
+
+  it("keeps one visible reply per persistent hook turn with delivery disabled", async () => {
+    const key = `hook:single-copy-${randomUUID()}`;
+    for (let turn = 0; turn < 3; turn++) {
+      const response = await fetch(`http://127.0.0.1:${gateway.port}/hooks/agent`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${HOOK_TOKEN}`,
+          "content-type": "application/json",
+          "idempotency-key": randomUUID(),
+        },
+        body: JSON.stringify({
+          message: `SCHEDULED_TICK ${turn}. Reply with the marker.`,
+          sessionKey: key,
+          sessionMode: "persistent",
+          deliver: false,
+          waitForCompletion: true,
+        }),
+      });
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        ok: true,
+        completion: { status: "ok", replyDisposition: "visible", deliveryAttempted: false },
+      });
+    }
+    await expect(observe(`agent:main:${key}`)).resolves.toEqual({
+      modelCopies: 3,
+      displayRows: 3,
+    });
   }, 60_000);
 
   it("main-session systemEvent cron reply reaches the next request once", async () => {
@@ -249,6 +266,12 @@ describe.each<Api>(["openai-responses", "anthropic-messages"])("%s", (api) => {
     const sessionKey = `agent:main:creator-${randomUUID()}`;
     await send(sessionKey, "Hello.");
     await runCron({ sessionTarget: "isolated", sessionKey, payload });
-    await expect(observe(sessionKey, true)).resolves.toEqual({ modelCopies: 1, displayRows: 1 });
+    await expect(observe(sessionKey)).resolves.toEqual({ modelCopies: 1, displayRows: 1 });
+    expect(requests.at(-1)?.filter((turn) => turn.text.includes(REPLY))).toEqual([
+      {
+        role: "user",
+        text: expect.stringContaining("[OpenClaw background result]"),
+      },
+    ]);
   }, 60_000);
 });

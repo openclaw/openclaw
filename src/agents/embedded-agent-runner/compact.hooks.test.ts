@@ -40,6 +40,7 @@ import { createResourceLoader } from "../sessions/agent-session-loop-resource-lo
 import { SessionManager } from "../sessions/session-manager.js";
 import { SettingsManager } from "../sessions/settings-manager.js";
 import {
+  expectCall,
   expectRecordFields,
   findMockCall,
   mockCallArg,
@@ -206,10 +207,6 @@ async function nativeCompactionArgs(
     agentHarnessId: overrides.agentHarnessId,
   });
   return params;
-}
-
-function expectCall(mock: Mock, fields: Record<string, unknown>, ...rest: unknown[]) {
-  expect(mock).toHaveBeenCalledWith(expect.objectContaining(fields), ...rest);
 }
 
 const abortedCompaction = { ok: false, compacted: false, reason: "compaction aborted" };
@@ -960,8 +957,9 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
       entry: "middle",
       middle: "final",
     });
-    const { normalizeStaticProviderModelId } =
-      await vi.importActual<typeof import("../model-ref-shared.js")>("../model-ref-shared.js");
+    const { normalizeStaticProviderModelId } = await vi.importActual<
+      typeof import("../model-selection-normalize.js")
+    >("../model-selection-normalize.js");
     const { shouldPreferProviderRuntimeResolvedModel } =
       await import("../../plugins/provider-runtime.js");
     const acquire = expectDefined(
@@ -1641,7 +1639,8 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
     );
     expect(abortEmbeddedAgentRun(TEST_SESSION_ID)).toBe(true);
 
-    await expect(pending).resolves.toMatchObject(abortedCompaction);
+    // A session Stop is the user's choice: not compacted, not failed.
+    await expect(pending).resolves.toMatchObject({ ok: true, compacted: false });
     expect(sourceController.signal.aborted).toBe(false);
     expect(admittedSignal.aborted).toBe(true);
     expect(isEmbeddedAgentRunHandleActive(TEST_SESSION_ID)).toBe(false);
@@ -2295,7 +2294,8 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
   });
 
   it.each([
-    { position: "primary", ownsCompaction: false, abortReason: "user_abort", resultOk: false },
+    // A user Stop reads as not compacted, not failed.
+    { position: "primary", ownsCompaction: false, abortReason: "user_abort", resultOk: true },
     { position: "secondary", ownsCompaction: true, abortReason: "restart", resultOk: true },
   ] as const)(
     "aborts $position native harness compaction through the registered handle",
@@ -2348,7 +2348,7 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
         expect(pending.signal?.aborted).toBe(true);
         expect(pending.signal?.reason).toBe(replyOperation.abortSignal.reason);
         pending.release.resolve(undefined);
-        await expect(resultPromise).resolves.toMatchObject(notCompacted);
+        await expect(resultPromise).resolves.toMatchObject({ ok: true, compacted: false });
         expect(isEmbeddedAgentRunHandleActive(TEST_SESSION_ID)).toBe(false);
         expect(isSessionRunActive(TEST_SESSION_ID)).toBe(true);
       } finally {

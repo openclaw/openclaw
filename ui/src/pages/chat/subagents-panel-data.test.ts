@@ -417,6 +417,34 @@ describe("Subagents panel data ownership", () => {
     ]);
   });
 
+  it("shows a stopped child's failed partial save after the Stop answers", async () => {
+    const row = runningChild("stop-save", { activeRunIds: ["stopped-run"] });
+    const f = rowFixture(() => row);
+    await ready(f, () => view(f)?.canStop === true);
+    await f.data.stop(view(f)!);
+    expect(f.data.stopError).toBeNull();
+    const warning = "Stopped, but a reply could not be saved to history.";
+    // Another run's failure is not this Stop's outcome.
+    f.connection.publishEvent("chat", {
+      sessionKey: row.key,
+      runId: "other-run",
+      state: "error",
+      errorMessage: warning,
+      stopReason: "aborted-partial-persistence-failed",
+    });
+    expect(f.data.stopError).toBeNull();
+    f.connection.publishEvent("chat", {
+      sessionKey: row.key,
+      runId: "stopped-run",
+      state: "error",
+      errorMessage: warning,
+      stopReason: "aborted-partial-persistence-failed",
+    });
+    expect(f.data.stopError).toBe(warning);
+    await f.data.refresh();
+    expect(f.data.stopError).toBe(warning);
+  });
+
   it("withdraws an exact count on an item-only live frame without losing public activity", async () => {
     const row = runningChild("activity");
     const f = rowFixture(() => row);

@@ -8,7 +8,7 @@ import {
   expectCleanOutput,
   expectCliError,
   expectMissing,
-  expectOnlyDiagnosticLogs,
+  expectOnlyLoggingState,
   ttySource,
   preloadArgs,
   cliCase,
@@ -195,7 +195,7 @@ it.each([
       await expectMissing(path.dirname(clonePath as string));
     }
 
-    await expectOnlyDiagnosticLogs(stateDir);
+    await expectOnlyLoggingState(stateDir);
     await expectMissing(configPath, path.join(tempHome, ".claude"));
   });
 });

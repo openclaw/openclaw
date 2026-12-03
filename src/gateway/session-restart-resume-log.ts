@@ -2,18 +2,18 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 
 const log = createSubsystemLogger("gateway/restart-resume");
 
-/** Count physical session owners, including candidates that never reached the writer. */
+/** Count unique sessions, including candidates that never reached the writer. */
 export function createRestartResumeSummary(phase: "shutdown" | "startup") {
   const agents = new Map<string, Map<string, string>>();
   let published = false;
   return {
-    record(agentId: string, sessionKey: string, outcome: string, storePath: string | undefined) {
+    record(agentId: string, sessionKey: string, outcome: string) {
       let sessions = agents.get(agentId);
       if (!sessions) {
         sessions = new Map();
         agents.set(agentId, sessions);
       }
-      sessions.set(JSON.stringify([storePath, sessionKey]), outcome);
+      sessions.set(sessionKey, outcome);
     },
     publish() {
       if (published) {

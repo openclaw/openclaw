@@ -713,9 +713,8 @@ finally:
     {
       mode: "timeout",
       timeoutMs: 500,
-      terminal:
-        "process.stderr.write('unrelated-private-stderr\\nroot-help: importing\\nroot-help: rendering\\n'); process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);",
-      error: "render failed: timed out after 500ms (last phase: root-help: rendering)",
+      terminal: "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);",
+      error: "render failed: timed out after 500ms",
     },
     {
       mode: "nonzero exit",
@@ -728,16 +727,12 @@ finally:
     async ({ timeoutMs, terminal, error }, { signal }) => {
       const tempRoot = createTempDir("openclaw-startup-metadata-descendants-");
       const markerPath = path.join(tempRoot, "grandchild.pid");
-      const result = spawnHelp(
-        ["--input-type=module", "--eval", descendantScript(markerPath, terminal)],
-        {
+      await expect(
+        spawnHelp(["--input-type=module", "--eval", descendantScript(markerPath, terminal)], {
           cwd: tempRoot,
-          stderrPhases: ["root-help: importing", "root-help: rendering", "root-help: rendered"],
           timeoutMs,
-        },
-      );
-      await expect(result).rejects.toThrow(error);
-      await expect(result).rejects.not.toThrow("unrelated-private-stderr");
+        }),
+      ).rejects.toThrow(error);
       const grandchildPid = Number(readFileSync(markerPath, "utf8"));
       expect(Number.isInteger(grandchildPid)).toBe(true);
       expect(grandchildPid).toBeGreaterThan(0);

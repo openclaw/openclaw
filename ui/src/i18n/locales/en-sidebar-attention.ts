@@ -30,6 +30,8 @@ const enSidebarAttention = {
     cronFailed: "{job} failed",
     cronOverdue: "{job} overdue",
     automationFailed: "Failed · {time}",
+    automationNeedsAttention: "Needs attention · {time}",
+    needsAttention: "Needs attention",
     automationOverdue: "Overdue · {time}",
     failed: "Failed",
     overdue: "Overdue",

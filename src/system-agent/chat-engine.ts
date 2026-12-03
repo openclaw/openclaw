@@ -21,8 +21,8 @@ import {
 } from "./chat-wizard-host.js";
 import {
   applyTurnDirective,
-  approvalQuestion,
   agentHandoffReturnHint,
+  approvalQuestion,
   createCaptureRuntime,
   formatSystemAgentTurnInput,
   finishSystemAgentPersistentOperation,
@@ -183,7 +183,9 @@ export class SystemAgentChatEngine {
       if (reply && terminalStatus && !reply.applied) {
         reply.text = SYSTEM_AGENT_APPROVAL_TERMINAL_MESSAGES[terminalStatus];
       }
-      if (reply && decision === "allow-once" && !reply.applied) {
+      const reviewingPlugin =
+        this.pending?.kind === "plugin-install" && this.pending.capabilityReview;
+      if (reply && decision === "allow-once" && !reply.applied && !reviewingPlugin) {
         reply.text += ` ${SYSTEM_AGENT_APPROVAL_APPLICATION_UNCONFIRMED_TEXT}`;
       }
       if (reply?.text) {
@@ -486,6 +488,12 @@ export class SystemAgentChatEngine {
       beforePersistentApply,
       exactConfig,
     );
+    if (operation.kind === "plugin-install" && result?.pluginCapabilityReview) {
+      return await this.runOperation({
+        ...operation,
+        capabilityReview: result.pluginCapabilityReview,
+      });
+    }
     const reply = await finishSystemAgentPersistentOperation({
       operation,
       result,
@@ -620,11 +628,18 @@ export class SystemAgentChatEngine {
       return await this.startWizard(this.wizard.startMemoryImport());
     }
     if (recordedOperation.kind === "model-setup") {
-      return this.startModelSetup();
+      this.clearPendingProposals();
+      const capture = createCaptureRuntime();
+      await executeSystemAgentOperation(recordedOperation, capture);
+      return { text: capture.read(), action: "none" };
     }
 
     const capture = createCaptureRuntime();
-    if (isPersistentSystemAgentOperation(recordedOperation) && !this.options.yes) {
+    if (
+      isPersistentSystemAgentOperation(recordedOperation) &&
+      (!this.options.yes ||
+        (recordedOperation.kind === "plugin-install" && recordedOperation.capabilityReview))
+    ) {
       this.clearPendingProposals();
       // Validate through the executor before staging; delegated handoff copy must
       // not turn a forbidden operation into an approvable proposal.
@@ -705,13 +720,6 @@ export class SystemAgentChatEngine {
         )
       : null;
     return [result.text, verify].filter(Boolean).join("\n");
-  }
-
-  private async startModelSetup(): Promise<SystemAgentChatReply> {
-    this.clearPendingProposals();
-    const capture = createCaptureRuntime();
-    await executeSystemAgentOperation({ kind: "model-setup" }, capture);
-    return { text: capture.read(), action: "none" };
   }
 
   private commandDeps(): SystemAgentCommandDeps {

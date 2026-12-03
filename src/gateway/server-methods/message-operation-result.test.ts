@@ -16,8 +16,6 @@ it.each(["handoff", "authorization"] as const)(
     const cause = new SessionMutationAuthorizationChangedError(refusal);
     const authority = createMessageActionRuntimeAuthority({
       client: null,
-      context: makeContext(),
-      respond: () => {},
       request: { action: "send", params: {} },
       sessionMutationCommitGuard: () => {
         throw cause;
@@ -30,7 +28,7 @@ it.each(["handoff", "authorization"] as const)(
         channel: "discord",
         err: source === "handoff" ? cause : new Error("Delivery preparation failed"),
       },
-      () => authority.agentRuntimeAuthority.hasActive(),
+      () => authority.authorize(),
     );
     expect(result).toMatchObject({ ok: false, error: refusal });
   },

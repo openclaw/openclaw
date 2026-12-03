@@ -31,6 +31,7 @@ import type { AgentRuntimeDelegatedAuthority } from "../agent-runtime-identity-t
 import { ApprovalObserverClosedError } from "../exec-approval-lifecycle.js";
 import { sameWorkerSessionTurnClaim } from "../worker-environments/placement-record.js";
 import {
+  bindApprovalRequesterMetadata,
   broadcastApprovalResolvedEvent,
   buildRequestedApprovalEvent,
   handlePendingApprovalRequest,
@@ -146,10 +147,13 @@ export async function prepareDelegatedSystemAgentApproval(params: {
     ? { kind: "worker", ...approvalAuthority, turnClaim: callerIdentity.workerTurnClaim }
     : { kind: "local", ...approvalAuthority };
   const isAuthorityActive = () => {
+    try {
+      callerIdentity?.receiptAuthority?.();
+    } catch {
+      return false;
+    }
     if (
       !validateAgentRunDelegatedAuthority(approvalAuthority) ||
-      callerIdentity?.approvalAuthorityCheck?.() === false ||
-      callerIdentity?.receiptAuthority?.() === false ||
       callerIdentity?.approvalSignals?.some((signal) => signal.aborted) ||
       (callerIdentity?.gatewayContextResolver && !callerIdentity.gatewayContextResolver())
     ) {
@@ -170,7 +174,7 @@ export async function prepareDelegatedSystemAgentApproval(params: {
   const assertApprovalCurrent = (cancelled = false) => {
     if (cancelled || params.sessions.get(params.sessionId) !== params.session) {
       throw new Error(
-        `${SYSTEM_AGENT_APPROVAL_TERMINAL_MESSAGES.cancelled} The system-agent approval authority is no longer active.`,
+        `${SYSTEM_AGENT_APPROVAL_TERMINAL_MESSAGES.cancelled} The system-agent approval ended. Start a new turn to request approval again.`,
       );
     }
   };
@@ -228,22 +232,29 @@ export async function prepareDelegatedSystemAgentApproval(params: {
       const resolveCorrection = async (
         reply: NonNullable<Awaited<ReturnType<typeof applyDecision>>>,
       ): Promise<Awaited<ReturnType<DelegatedProposalResolver>> | undefined> => {
+        const correction = params.session.engine.getPendingOperatorProposal();
+        const pluginCapabilityContinuation =
+          proposal.operation.kind === "plugin-install" &&
+          correction?.operation.kind === "plugin-install" &&
+          correction.operation.spec === proposal.operation.spec &&
+          Boolean(correction.operation.capabilityReview);
         if (
           proposal.operation.kind !== "config-set" &&
           proposal.operation.kind !== "config-unset" &&
-          proposal.operation.kind !== "config-set-ref"
+          proposal.operation.kind !== "config-set-ref" &&
+          !pluginCapabilityContinuation
         ) {
           return undefined;
         }
-        const correction = params.session.engine.getPendingOperatorProposal();
         if (reply.applied === true || !correction) {
           return undefined;
         }
         const active = params.sessions.get(params.sessionId) === params.session;
         if (corrective || !active) {
           await retireSystemAgentProposal(params.session, manager, correction.hash);
-          const notice =
-            "OpenClaw repair stopped after one corrective attempt. Check the current settings before making a new request.";
+          const notice = pluginCapabilityContinuation
+            ? "The plugin changed during capability review. No plugin change was committed; ask again here to review the current plugin."
+            : "OpenClaw repair stopped after one corrective attempt. Check the current settings before making a new request.";
           params.session.engine.noteAssistantMessage(notice);
           return { kind: "completed", reply: { ...reply, text: `${reply.text}\n\n${notice}` } };
         }
@@ -309,6 +320,7 @@ export async function prepareDelegatedSystemAgentApproval(params: {
         SYSTEM_AGENT_APPROVAL_TIMEOUT_MS,
         `system-agent:${randomUUID()}`,
       );
+      bindApprovalRequesterMetadata({ record, caller: callerIdentity });
       const completion =
         createDeferredCore<NonNullable<Awaited<ReturnType<typeof applyDecision>>>>();
       const pendingApproval = {
@@ -444,7 +456,15 @@ export async function prepareDelegatedSystemAgentApproval(params: {
                 : (correction?.reply ?? reply),
             );
             if (decision) {
-              const applicationStatus = reply?.applied === true ? "applied" : "not-applied";
+              // A capability review continues this same installation. Settle the
+              // source card with its final result, not a false interim failure.
+              const finalReply =
+                proposal.operation.kind === "plugin-install" && correction?.kind === "approval"
+                  ? await correction.completion
+                  : correction?.kind === "completed"
+                    ? correction.reply
+                    : reply;
+              const applicationStatus = finalReply?.applied === true ? "applied" : "not-applied";
               publishApplicationResult(decision, applicationStatus);
             }
           } catch (error) {

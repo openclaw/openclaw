@@ -52,7 +52,7 @@ import {
 } from "./legacy-quarantine-migration.js";
 import { captureLegacyCronRepairAdmission } from "./legacy-repair-admission.js";
 import { archiveLegacyCronFile } from "./quarantine-archive.js";
-import { mergeRuntimeEntryIntoConfigJob } from "./repair-plan.js";
+import { appendHumanOwnerRepairSummary, mergeRuntimeEntryIntoConfigJob } from "./repair-plan.js";
 import { planCronCodexRefRewriteAgainstPersistedConfig } from "./runtime-policy-migration.js";
 import {
   assertCronStateSchemaSupportedAsync,
@@ -382,7 +382,9 @@ export async function applyLegacyCronStoreRepair(params: {
               assertRowsUnchanged: assertSnapshotCurrent,
             },
           );
-          changes.push(`Saved pre-repair cron backup: ${backup.backupPath}`);
+          if (backup.backupPath) {
+            changes.push(`Saved pre-repair cron backup: ${backup.backupPath}`);
+          }
           warnings.push(...backup.warnings);
         }
         await saveCronJobsStore(state.storePath, store, {
@@ -408,6 +410,12 @@ export async function applyLegacyCronStoreRepair(params: {
   }
 
   changes.push(...retirementChanges);
+  appendHumanOwnerRepairSummary(
+    changes,
+    warnings,
+    normalized.issues.backfilledHumanOwner,
+    normalized.pausedUnprovenHumanOwnerJobs,
+  );
   if (normalized.issues.reconciledOwnerAccount) {
     changes.push(
       `Reconciled ${pluralize(normalized.issues.reconciledOwnerAccount, "cron job owner account")} from persisted creator identity; existing tool permissions were preserved.`,

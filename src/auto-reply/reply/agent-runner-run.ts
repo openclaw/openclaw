@@ -123,7 +123,6 @@ export async function runReplyAgent(
   const preparationResources: { stopBlockReply?: () => void } = {};
   const inputGeneration = getAgentEventLifecycleGeneration();
   try {
-    followupRun.operatorAuthority?.assertCurrent();
     const resolveGatewayContext = providedReplyOperation
       ? getGatewayContextResolver(providedReplyOperation)
       : (readChannelContextGatewayContextResolver(sessionCtx) ??
@@ -308,10 +307,7 @@ export async function runReplyAgent(
         input: controllerInput,
         followupRun,
         runId,
-        assertCurrent: () => {
-          assertAgentRunLifecycleGenerationCurrent(inputGeneration);
-          followupRun.operatorAuthority?.assertCurrent();
-        },
+        assertCurrent: () => assertAgentRunLifecycleGenerationCurrent(inputGeneration),
         enqueue: () =>
           enqueueFollowupRun(
             queueKey,
@@ -546,6 +542,7 @@ export async function runReplyAgent(
     const { admitUserTurn, recordPendingDelivery } = createReplyInputAdmission({
       followupRun,
       replyOperation,
+      runId: turn.runId,
       sourceTurnId,
       sessionKey,
       storePath,

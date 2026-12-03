@@ -230,7 +230,6 @@ export async function createRealPublicationWorkspace(params: {
         ...isolatedEnv,
       },
       timeoutMs: 10000,
-      maxOutputBytes: 256 * 1024,
     });
   const git = async (...args: string[]) => {
     const result = await local(["git", ...args]);
@@ -366,5 +365,5 @@ export async function createRealPublicationWorkspace(params: {
     interrupt("index", "synthetic ref update response lost", argv.includes("update-ref"));
     return result;
   });
-  return { cwd, git, effects };
+  return { cwd, git, local, effects };
 }

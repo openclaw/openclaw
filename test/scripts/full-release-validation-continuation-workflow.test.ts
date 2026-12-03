@@ -85,30 +85,6 @@ it("runs both release callers independently of Boat with the pinned Blacksmith w
   ).toBeUndefined();
 });
 
-it("materializes full watcher checkouts and frozen Q/no-Q dependencies", () => {
-  for (const name of [
-    "Checkout release state tooling",
-    "Checkout admitted qualification verifier",
-  ]) {
-    expect(step("watch", name).with).not.toHaveProperty("sparse-checkout");
-  }
-  const installs = workflowJob("watch").steps.filter(
-    (entry) => entry.name === "Install qualification verifier dependencies",
-  );
-  expect(installs).toEqual([
-    expect.objectContaining({
-      if: "inputs.qualification_workflow_sha == ''",
-      "working-directory": ".",
-      run: "pnpm install --frozen-lockfile --prefer-offline --ignore-scripts",
-    }),
-    expect.objectContaining({
-      if: "inputs.qualification_workflow_sha != ''",
-      "working-directory": "qualification-verifier",
-      run: "pnpm install --frozen-lockfile --prefer-offline --ignore-scripts",
-    }),
-  ]);
-});
-
 it("runs release tooling only from the trusted revision without persisted credentials", () => {
   const tooling = allSteps.filter((entry) =>
     /^Checkout (?:trusted workflow|.*tooling|release state verifier)/u.test(String(entry.name)),
@@ -125,9 +101,15 @@ it("runs release tooling only from the trusted revision without persisted creden
     const sparseCheckout = checkout["sparse-checkout"];
     if (sparseCheckout !== undefined) {
       assert(typeof sparseCheckout === "string");
-      expect(sparseCheckout.split(/\s+/u)).toContain("scripts");
+      expect(sparseCheckout.split(/\s+/u).map((path) => path.replace(/^\/|\/$/gu, ""))).toContain(
+        "scripts",
+      );
     }
   }
+  expect(step("resolve_target", "Checkout trusted workflow helper").with).toMatchObject({
+    "sparse-checkout-cone-mode": false,
+    "sparse-checkout": expect.stringContaining("/extensions/*/package.json"),
+  });
   const targets = allSteps.filter((entry) => String(entry.name).startsWith("Checkout target"));
   expect(targets.length).toBeGreaterThan(0);
   for (const entry of targets) {
@@ -135,6 +117,17 @@ it("runs release tooling only from the trusted revision without persisted creden
     expect(checkout.path).not.toBe("workflow");
     expect(String(checkout["sparse-checkout"]).split(/\s+/u)).not.toContain("scripts");
   }
+});
+
+it("checks out both trusted reuse helpers before dispatching plugin npm preflight", () => {
+  const job = workflowJob("prepare_plugin_npm");
+  const dispatch = step("prepare_plugin_npm", "Dispatch exact plugin npm artifact preflight");
+  expect(job.steps.slice(0, job.steps.indexOf(dispatch)).map((entry) => entry.name)).toEqual([
+    "Retain original plugin npm artifact descriptor",
+    "Checkout child reuse tooling",
+    "Checkout admitted qualification verifier",
+    "Setup child reuse runtime",
+  ]);
 });
 
 it("scans with publisher tooling while the plugin npm preflight child runs", () => {
@@ -354,6 +347,14 @@ describe("full release same-parent recovery workflow", () => {
           expect(evaluate(job.env.RELEASE_STATE_SCRIPT), jobName).toBe(
             `${verifierRoot}/scripts/full-release-validation-state.mjs`,
           );
+        }
+        if (jobName === "release_execution_plan") {
+          const seal = step(jobName, "Seal immutable release execution plan");
+          const env = seal.env as Record<string, unknown>;
+          expect(evaluate(env.RELEASE_STATE_SCRIPT)).toBe(
+            `${verifierRoot}/scripts/full-release-validation-state.mjs`,
+          );
+          expect(seal.run).toContain('node "$RELEASE_STATE_SCRIPT" plan');
         }
         for (const entry of job.steps) {
           const env = entry.env as Record<string, unknown> | undefined;

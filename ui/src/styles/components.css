@@ -679,6 +679,20 @@ openclaw-toast-host[popover] {
   pointer-events: none;
 }
 
+.app-toast,
+.cmd-palette-stack .cmd-palette__creation-error {
+  --app-toast-edge: 0 0 0 0.5px color-mix(in srgb, var(--text-strong) 14%, transparent);
+  display: flex;
+  align-items: flex-start;
+  box-sizing: border-box;
+  background: var(--popover);
+  color: var(--text-strong);
+  box-shadow:
+    var(--app-toast-edge),
+    0 1px 2px rgb(30 24 18 / 5%),
+    0 10px 26px -8px rgb(30 24 18 / 18%);
+}
+
 /* Notifications stay at the top, away from the chat composer and other
  * bottom-docked controls, in two lanes: the center answers what the operator
  * just did, the trailing corner holds arrivals. Each lane stacks its toasts. */
@@ -687,26 +701,60 @@ openclaw-toast-host[popover] {
   --app-toast-wash: color-mix(in srgb, var(--text-strong) 7%, transparent);
   --app-toast-wash-hover: color-mix(in srgb, var(--text-strong) 12%, transparent);
   --app-toast-wash-active: color-mix(in srgb, var(--text-strong) 17%, transparent);
-  --app-toast-edge: 0 0 0 0.5px color-mix(in srgb, var(--text-strong) 14%, transparent);
   pointer-events: auto;
   position: relative;
-  display: flex;
-  align-items: flex-start;
   gap: 6px;
-  box-sizing: border-box;
   min-width: min(240px, calc(100vw - 24px));
   padding: 12px 16px;
   border: 0;
   /* One line reads as a pill: a 28px corner on a box under 56px tall clamps to
    * half its height. Taller toasts keep 28. Square-cornered themes scale it down. */
   border-radius: min(28px, calc(28px * var(--openclaw-corner-radius-scale)));
-  background: var(--popover);
-  color: var(--text-strong);
-  box-shadow:
-    var(--app-toast-edge),
-    0 1px 2px rgb(30 24 18 / 5%),
-    0 10px 26px -8px rgb(30 24 18 / 18%);
   font-family: var(--font-body);
+}
+
+/* Stay above the clipped panel without moving the field or the dock. */
+.cmd-palette-stack .cmd-palette__creation-error {
+  --cmd-palette-notice-row: calc(20px * var(--control-ui-text-scale));
+  position: fixed;
+  bottom: calc(100% - var(--cmd-palette-top) + 10px);
+  left: 50%;
+  gap: 8px;
+  width: max-content;
+  max-width: min(520px, calc(100vw - 32px));
+  /* Never past the top edge: a long message scrolls inside instead. */
+  max-height: calc(var(--cmd-palette-top) - 20px - var(--safe-area-top));
+  overflow-y: auto;
+  padding: 8px 14px 8px 10px;
+  border-radius: min(18px, calc(18px * var(--openclaw-corner-radius-scale)));
+  font-size: var(--control-ui-text-sm);
+  line-height: var(--cmd-palette-notice-row);
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+  translate: -50% 0;
+  transition:
+    opacity 160ms ease,
+    translate 200ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@starting-style {
+  .cmd-palette-stack .cmd-palette__creation-error {
+    opacity: 0;
+    translate: -50% 4px;
+  }
+}
+
+.cmd-palette__creation-error-icon {
+  flex: 0 0 auto;
+  width: 16px;
+  height: var(--cmd-palette-notice-row);
+  color: var(--muted-strong);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cmd-palette-stack .cmd-palette__creation-error {
+    transition: none;
+  }
 }
 
 .app-toast--action {
@@ -2206,10 +2254,6 @@ openclaw-tooltip:last-child > .refresh-button,
   container-type: inline-size;
 }
 
-.list-title {
-  font-weight: 500;
-}
-
 .chip-row {
   display: flex;
   flex-wrap: wrap;
@@ -2423,7 +2467,7 @@ openclaw-tooltip:last-child > .refresh-button,
   border-bottom: none;
 }
 
-.data-table-checkbox-col {
+.data-table .data-table-checkbox-col {
   width: var(--data-table-checkbox-col-width);
   min-width: var(--data-table-checkbox-col-width);
   max-width: var(--data-table-checkbox-col-width);
@@ -3505,7 +3549,6 @@ select.data-table-pagination__size {
 .activity-pill__spinner::before,
 .chat-details-processes__spinner::before,
 .chat-details-subagents__spinner::before,
-.session-worker-stop__spinner::before,
 .approval-page__spinner::before,
 .custodian__history-spinner::before,
 .device-pair-setup__spinner::before,
@@ -3566,7 +3609,6 @@ select.data-table-pagination__size {
   .chat-details-subagents__spinner,
   .chat-processes__spinner::before,
   .subagents-desktop__spinner::before,
-  .session-worker-stop__spinner,
   .approval-page__spinner,
   .config-loading__spinner,
   .custodian__history-spinner,
@@ -3585,7 +3627,6 @@ select.data-table-pagination__size {
   }
 
   .settings-status__dot,
-  .cron-table__state-dot,
   .activity-pulse__running,
   .activity-feed__presence-dot {
     forced-color-adjust: none;
@@ -4136,7 +4177,7 @@ select.data-table-pagination__size {
    (openclaw/openclaw#196820), and hidden popovers still pay for those searches during
    page restyles. Closing surfaces may fade on their primary side; hidden surfaces
    need no fallback. !important overrides surface-specific lists until opening.
-   Document styles keep this out of overlay.css's shadow-inlined boot JS copies. */
+   Shadow roots get the same rule from components/solid/overlay-shadow-reset.css. */
 [data-phase="closing"],
 [data-phase="hidden"] {
   position-try-fallbacks: none !important;

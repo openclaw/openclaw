@@ -52,14 +52,9 @@ import {
   withPreparedModelRuntimePluginGenerationScope,
 } from "../prepared-model-runtime-generation-scope.js";
 import {
-  PreparedModelRuntimeInitialRunAdmissionError,
-  PreparedModelRuntimeOwnerNotPublishedError,
-} from "../prepared-model-runtime.errors.js";
-import {
   acquireAgentRunPreparedModelRuntime,
   acquireReadOnlyPreparedModelRuntime,
 } from "../prepared-model-runtime.js";
-import { prepareAgentPromptProjects } from "../prompt-projects.js";
 import { settleFailedRequesterRun, settleRequesterRun } from "../requester-run-settlement.js";
 import { resolveAgentRunErrorLifecycleFields } from "../run-termination.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
@@ -89,6 +84,7 @@ import {
 import {
   bindRunToPreparedModelRuntime,
   initializeReadOnlyRunModelCatalog,
+  prepareRunModelRuntimeProjects,
   resolvePreparedRuntimeWorkspaces,
 } from "./run/prepared-runtime-context.js";
 import { createEmbeddedRunProgressController } from "./run/progress-controller.js";
@@ -348,28 +344,15 @@ async function runEmbeddedAgentForSession(
                   ...(params.pluginGeneration ? { pluginGeneration: params.pluginGeneration } : {}),
                 }
               : {}),
-          })
-            .catch((error: unknown) => {
-              // A refreshed generation may already have executed tools. Only the first
-              // acquisition can prove that this candidate never entered execution.
-              if (
-                !refreshed &&
-                error instanceof PreparedModelRuntimeOwnerNotPublishedError &&
-                error.admissionBlocked
-              ) {
-                throw new PreparedModelRuntimeInitialRunAdmissionError(error);
-              }
-              throw error;
-            })
-            .finally(() => {
-              noteLaneTaskProgress();
-              laneController.setLaneTaskDeadline(undefined);
-            });
+          }).finally(() => {
+            noteLaneTaskProgress();
+            laneController.setLaneTaskDeadline(undefined);
+          });
           preparedRuntimeResource = preparedModelRuntimeLease;
           startupStages.mark("prepared-runtime");
           let preparedLeaseActive = true;
           try {
-            const ownerSnapshot = await initializeReadOnlyRunModelCatalog(
+            const preparedModelRuntimeOwnerSnapshot = await initializeReadOnlyRunModelCatalog(
               params,
               preparedModelRuntimeLease.snapshot,
               requestedRuntimeSelection,
@@ -378,7 +361,8 @@ async function runEmbeddedAgentForSession(
             throwIfAborted();
             if (
               params.pluginGeneration &&
-              ownerSnapshot.metadataSnapshot !== params.pluginGeneration.pluginMetadataSnapshot
+              preparedModelRuntimeOwnerSnapshot.metadataSnapshot !==
+                params.pluginGeneration.pluginMetadataSnapshot
             ) {
               throw new Error("prepared model runtime replaced the admitted plugin generation");
             }
@@ -388,18 +372,14 @@ async function runEmbeddedAgentForSession(
               runParams: params,
               requestedWorkspaceResolution,
               preserveExecutionWorkspace,
-              preparedModelRuntime: ownerSnapshot,
+              preparedModelRuntime: preparedModelRuntimeOwnerSnapshot,
             });
             params = rebound.runParams;
             const workspaceResolution = rebound.workspaceResolution;
-            const projects = await prepareAgentPromptProjects({
-              ...params,
-              workspaceDir: workspaceResolution.workspaceDir,
-            });
-            const preparedModelRuntime = Object.freeze({
-              ...ownerSnapshot,
-              ...projects,
-            });
+            const preparedModelRuntime = await prepareRunModelRuntimeProjects(
+              params,
+              preparedModelRuntimeOwnerSnapshot,
+            );
             const runPrepared = async () => {
               params = refresh.withDeliveryCallbacks(params);
               const preparedAgentId = workspaceResolution.agentId;
@@ -470,7 +450,7 @@ async function runEmbeddedAgentForSession(
                 sessionKey: resolvedSessionKey,
                 sessionId: params.sessionId,
                 workspaceDir: resolvedWorkspace,
-                activeProjectKeys: [...projects.activeProjectKeys],
+                activeProjectKeys: [...preparedModelRuntime.activeProjectKeys],
                 modelProviderId: provider,
                 modelId,
                 trigger: params.trigger,
@@ -584,11 +564,14 @@ async function runEmbeddedAgentForSession(
                   return runPrepared();
                 }),
               );
-            return params.pluginGeneration
+            // Detached runs, such as queued follow-ups and session events, inherit no generation.
+            // Bind the one this run admitted so model setup reads its published routes, not
+            // transport-less native catalog rows. Isolated probes keep their independent snapshot.
+            return params.pluginGeneration || !isolatedReadOnly
               ? await withPreparedModelRuntimePluginGenerationScope(
                   preparedModelRuntimeLease.pluginGeneration,
                   runWithPreparedRuntime,
-                  () => (preparedLeaseActive ? ownerSnapshot : undefined),
+                  () => (preparedLeaseActive ? preparedModelRuntimeOwnerSnapshot : undefined),
                 )
               : await runWithPreparedRuntime();
           } finally {

@@ -505,6 +505,8 @@ export function createContext(
   };
   const lifecycle = createSidebarContextLifecycle(gateway, agents, selectedAgentId);
   sidebarSessionGatewayBindings.get(sessions)?.(gateway, lifecycle.agentSelection);
+  const router = createApplicationRouter();
+  onTestFinished(() => router.stop());
   return {
     basePath: "",
     resourceBasePath: "",
@@ -514,7 +516,7 @@ export function createContext(
     chatSubmissions: createChatSubmissions(),
     navigation: createApplicationNavigationPreferences(lifecycle.theme),
     navigate: vi.fn(),
-    router: createApplicationRouter(),
+    router,
     sessions,
     plugins: {
       registrations: () => [],

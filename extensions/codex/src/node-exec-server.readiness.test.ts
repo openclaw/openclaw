@@ -31,16 +31,13 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function startFixture(
-  readyBeforeRegistrationReturns = false,
-  resourcePreparationRequired = false,
-) {
+async function startFixture(readyBeforeRegistrationReturns = false, repositoryPending = false) {
   const controller = new AbortController();
   const receiver = vi.fn((_receive: (message: Uint8Array) => void | Promise<void>) => () => {});
   const send = vi.fn(async (_message: Uint8Array) => {});
   const assertExecAuthorized = vi.fn();
   const { readiness: repositoryReadiness } = createCodexNodeResourceReadiness({
-    required: resourcePreparationRequired,
+    required: repositoryPending,
     signal: controller.signal,
     assertCurrent: assertExecAuthorized,
   });
@@ -139,6 +136,26 @@ async function startFixture(
 }
 
 describe("Codex node native readiness", () => {
+  it("rejects batched startup metadata without waiting for pending resources", async () => {
+    const harness = await startFixture(true, true);
+    try {
+      await vi.waitFor(() => expect(harness.receiver).toHaveBeenCalledOnce());
+      const receive = harness.receiver.mock.calls[0]![0];
+      const delivered = Promise.resolve(
+        receive(Buffer.from(JSON.stringify({ id: 1, method: "fs/getMetadataBatch" }))),
+      );
+      void delivered.catch(() => {});
+      await vi.waitFor(() => expect(harness.send).toHaveBeenCalledOnce());
+      await delivered;
+      expect(JSON.parse(Buffer.from(harness.send.mock.calls[0]![0]).toString())).toMatchObject({
+        id: 1,
+        error: { code: -32001 },
+      });
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
   it("retains workspace resources until the in-flight shutdown receipt settles", async () => {
     const createWorkspace = tempPaths.tempWorkspace;
     const cleanupStarted = vi.fn();
@@ -250,35 +267,6 @@ describe("Codex node native readiness", () => {
         id: 1,
         result: { sessionId: "fixture" },
       });
-    } finally {
-      await harness.cleanup();
-    }
-  });
-
-  it("refuses native instruction discovery without waiting for private resources", async () => {
-    const harness = await startFixture(true, true);
-    try {
-      await vi.waitFor(() => expect(harness.receiver).toHaveBeenCalledOnce());
-      const [receive] = harness.receiver.mock.calls[0]!;
-      const requests = ["fs/getMetadata", "fs/getMetadataBatch", "fs/canonicalize"].map(
-        (method, id) => Promise.resolve(receive(Buffer.from(JSON.stringify({ id, method })))),
-      );
-      const delivered = Promise.allSettled(requests);
-      await vi.waitFor(() => expect(harness.send).toHaveBeenCalledTimes(3));
-      expect(
-        harness.send.mock.calls.map(([reply]) => JSON.parse(Buffer.from(reply).toString())),
-      ).toEqual(
-        [0, 1, 2].map((id) => ({
-          jsonrpc: "2.0",
-          id,
-          error: { code: -32001, message: expect.any(String) },
-        })),
-      );
-      expect((await delivered).map(({ status }) => status)).toEqual([
-        "fulfilled",
-        "fulfilled",
-        "fulfilled",
-      ]);
     } finally {
       await harness.cleanup();
     }

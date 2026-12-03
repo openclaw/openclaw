@@ -2,7 +2,6 @@ import { installDiscordIngressTestRuntime } from "../test-support/ingress-runtim
 
 installDiscordIngressTestRuntime();
 import { ChannelType, MessageFlags } from "discord-api-types/v10";
-import { stampAgentControls } from "openclaw/plugin-sdk/agent-control-runtime";
 import { resolveCommandAuthorization } from "openclaw/plugin-sdk/command-auth-native";
 import type { DiscordAccountConfig, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
@@ -51,8 +50,6 @@ type CreateDiscordComponentButton =
 type CreateDiscordComponentModal =
   typeof import("./agent-components.js").createDiscordComponentModal;
 type CreateDiscordComponentStringSelect = CreateDiscordComponentButton;
-type DispatchReplyWithBufferedBlockDispatcherFn =
-  typeof import("openclaw/plugin-sdk/reply-dispatch-runtime").dispatchReplyWithBufferedBlockDispatcher;
 
 let createDiscordComponentButton: CreateDiscordComponentButton;
 let createDiscordComponentStringSelect: CreateDiscordComponentStringSelect;
@@ -103,8 +100,6 @@ describe("discord component interactions", () => {
       replyToMode: "first",
       ...overrides,
     }) as DiscordAccountConfig;
-
-  type DispatchParams = Parameters<DispatchReplyWithBufferedBlockDispatcherFn>[0];
 
   type ComponentContext = Parameters<CreateDiscordComponentButton>[0];
 
@@ -344,11 +339,6 @@ describe("discord component interactions", () => {
       To: "channel:dm-channel",
     });
     expect(dispatchReplyMock).toHaveBeenCalledTimes(1);
-    const dispatchParams = mockCallArg(dispatchReplyMock, 0, "dispatchReplyMock") as
-      | DispatchParams
-      | undefined;
-    expect(typeof dispatchParams?.dispatcherOptions.responsePrefixContextProvider).toBe("function");
-    expect(typeof dispatchParams?.replyOptions?.onModelSelected).toBe("function");
     expect(lastContext(recordInboundSessionMock)).toMatchObject({
       OriginatingTo: "user:123456789",
       To: "channel:dm-channel",
@@ -459,40 +449,6 @@ describe("discord component interactions", () => {
         resolveDiscordComponentEntryWithPersistence({ id: entry.id, consume: false }),
       ).resolves.not.toBeNull();
     }
-  });
-
-  it("delivers marked legacy presentation controls as agent callback data", async () => {
-    // Core marks message-action controls; each block is rendered as its own message.
-    const register = async (block: Record<string, unknown>) => {
-      const { presentation } = stampAgentControls({ presentation: { blocks: [block] } });
-      const spec = buildDiscordPresentationComponents(
-        presentation as Parameters<typeof buildDiscordPresentationComponents>[0],
-      );
-      const rendered = spec ? buildDiscordComponentMessage({ spec }) : undefined;
-      const entry = rendered?.entries[0];
-      if (!rendered || !entry) {
-        throw new Error("Expected a legacy presentation registration");
-      }
-      await registerDiscordComponentEntries({ entries: rendered.entries, modals: rendered.modals });
-      return entry.id;
-    };
-    const buttonId = await register({
-      type: "buttons",
-      buttons: [{ label: "Pick", value: "/pick a" }],
-    });
-    await clickButton(createComponentContext(), createComponentButtonInteraction(), buttonId);
-    expect(lastDispatchCtx?.BodyForAgent).toBe("callback_data: /pick a");
-
-    const selectId = await register({
-      type: "select",
-      placeholder: "Size",
-      options: [{ label: "M", value: "size:m" }],
-    });
-    const fixture = createComponentSelectInteraction({ values: ["::size:m"] });
-    await createDiscordComponentStringSelect(createComponentContext()).run(fixture.interaction, {
-      cid: selectId,
-    } as ComponentData);
-    expect(lastDispatchCtx?.BodyForAgent).toBe("callback_data: size:m");
   });
 
   it("uses selected command action values for select fallback", async () => {

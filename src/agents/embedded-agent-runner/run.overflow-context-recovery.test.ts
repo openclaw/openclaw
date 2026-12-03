@@ -451,11 +451,11 @@ describe("recoverEmbeddedRunOverflow", () => {
       // Maintenance that cannot reduce context is not retried at every later request.
       expect(
         decideContextPressure({
-          runId,
           estimatedPromptTokens: 210_000,
-          windowTokens: 262_144,
+          windowTokens: 272_000,
           maintenanceDue: true,
           boundarySafe: true,
+          runId,
         }),
       ).toBeUndefined();
     } finally {
@@ -678,7 +678,12 @@ describe("recoverEmbeddedRunOverflow", () => {
 
     // Returning { action: "none" } would hand the refusal back to the same-model rate-limit
     // retry that reported it, so the run must end here rather than merely skip compaction.
-    expect(result).toMatchObject({ action: "surface", kind: "context_overflow" });
+    expect(result).toMatchObject({
+      action: "surface",
+      kind: "context_overflow",
+      userText:
+        "This request needs 8,098 tokens. Your limit is 8,000. Try another model or provider.",
+    });
     expect(mocks.compact).not.toHaveBeenCalled();
     expect(mocks.truncateOversizedToolResults).not.toHaveBeenCalled();
     expect(mocks.warn).toHaveBeenCalledWith(
@@ -709,6 +714,28 @@ describe("recoverEmbeddedRunOverflow", () => {
     });
     expect(mocks.compact).not.toHaveBeenCalled();
     expect(mocks.truncateOversizedToolResults).not.toHaveBeenCalled();
+  });
+
+  it("reports a compaction that cannot keep any recent message as an unshrinkable request", async () => {
+    const reason =
+      "No complete recent message fits beside the foreground prompt, tools, and summary. Reduce the request or select a larger context window.";
+    mocks.compact.mockResolvedValueOnce({ ok: false, compacted: false, reason });
+    const input = makeInput({
+      attempt: {
+        terminal: { kind: "failed", source: "precheck", error: overflowError() },
+        sessionIdUsed: "session-1",
+        messagesSnapshot: [],
+      },
+    });
+    const result = await recoverEmbeddedRunOverflow(input);
+    expect(result).toMatchObject({
+      action: "surface",
+      kind: "compaction_failure",
+      userText: reason,
+    });
+    expect(mocks.warn).toHaveBeenCalledWith(
+      expect.stringContaining("suggestedAction=reduce_context"),
+    );
   });
 
   it("rejects oversized pending input once and answers after its persisted history is compacted", async () => {

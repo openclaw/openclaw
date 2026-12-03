@@ -313,7 +313,10 @@ After accepted-turn finalization acknowledges `committed` or `duplicate`, the ho
 also offers `maintain()` through the same maintenance scheduler. Engines declaring
 `turnMaintenanceMode: "background"` run deferred maintenance. Background work
 retains the logical turn's engine and supplying resources until it settles, without
-making reply completion wait for maintenance. Engines declaring `"foreground"` or
+making reply completion wait for maintenance. A new turn in the same session
+cancels background maintenance through `maintain({ abortSignal })`, which also
+aborts host LLM requests made through `runtimeContext.llm`; the turn starts once
+the engine has settled and been disposed. Engines declaring `"foreground"` or
 omitting the mode run maintenance inline: accepted-turn finalization and reply
 completion wait for it to settle. Inline maintenance receives the committed
 session target, provider/model/token budget, LLM capability, and transcript rewrite
@@ -452,6 +455,11 @@ for the current Gateway process and downgrades context-engine work to the
 built-in `legacy` engine. The error is logged with the failed operation so the
 operator can repair, update, or disable the plugin without the agent going
 silent.
+
+Subagent hook failures do not quarantine the engine. When
+`prepareSubagentSpawn` throws, the subagent spawn fails with that error. When
+`onSubagentEnded` throws, OpenClaw logs the failure and continues subagent
+cleanup. Later turns and hooks keep using the selected engine.
 
 Host admission and resource-ownership failures before factory entry propagate
 without quarantining the engine. Factory rejections caused by cancellation of

@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AUTH_ROUTE_INCOMPATIBLE_ERROR_CODE, FailoverError } from "../../agents/failover/error.js";
 import {
   getDiagnosticSessionActivitySnapshot,
   markDiagnosticEmbeddedRunStarted,
@@ -459,6 +460,51 @@ describe("executeAgentTurn: lifecycle progress", () => {
     });
     expect(JSON.stringify(lifecycleEvent)).not.toContain("Internal provider diagnostic.");
     expect(JSON.stringify(lifecycleEvent)).not.toContain("Rendered payload diagnostic.");
+  });
+
+  it("keeps required-account guidance visible without exposing the profile ID", async () => {
+    const runId = "run-incompatible-required-account";
+    const text =
+      "This model route requires an API key, but this run requires a subscription account.";
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(
+      new FailoverError('Auth profile "openai:private" cannot serve this route.', {
+        reason: "auth",
+        code: AUTH_ROUTE_INCOMPATIBLE_ERROR_CODE,
+        provider: "openai",
+        status: 401,
+        userMessage: text,
+      }),
+    );
+
+    expect(await executeTestTurn({ opts: { runId } })).toMatchObject({
+      kind: "final",
+      payload: { text },
+    });
+    const terminal = terminalData(runId);
+    expect(terminal).toMatchObject({ errorNotice: text, summaryAsTitle: true });
+    expect(JSON.stringify(terminal)).not.toContain("openai:private");
+  });
+
+  it("keeps the request limit visible in both chat history and the channel reply", async () => {
+    const runId = "run-provider-request-ceiling";
+    const text =
+      "This request needs 12,444 tokens. Your limit is 8,000. Try another model or provider.";
+    state.isContextOverflowErrorMock.mockReturnValue(true);
+    state.runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads: [{ text, isError: true }],
+      meta: {
+        error: {
+          kind: "context_overflow",
+          message: "413 Request too large on tokens per minute (TPM): Limit 8000, Requested 12444",
+        },
+      },
+    });
+
+    expect(await executeTestTurn({ opts: { runId } })).toMatchObject({
+      kind: "final",
+      payload: { text },
+    });
+    expect(terminalData(runId)).toMatchObject({ errorNotice: text, summaryAsTitle: true });
   });
 
   it("reports the recovery failure instead of the precheck's tentative overflow", async () => {

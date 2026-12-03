@@ -40,19 +40,10 @@ it.for([
   ["deferred default owner", "isolated", undefined, "next-heartbeat", false, false],
   // Owner alerts resolve like the job's own delivery; their fallback never borrows the last route.
   ["owner-targeted session", "isolated", target, "now", true, true],
-  ["owner target without transport", "isolated", target, "now", true, true, true],
 ] as const)(
   "routes a rejected failure alert to %s with scheduling disabled",
   async (
-    [
-      _name,
-      sessionTarget,
-      creationSessionKey,
-      wakeMode,
-      carriesOrigin,
-      ownerTarget,
-      withoutTransport = false,
-    ],
+    [_name, sessionTarget, creationSessionKey, wakeMode, carriesOrigin, ownerTarget],
     { signal },
   ) => {
     await withOpenClawTestState(
@@ -116,9 +107,6 @@ it.for([
           runIsolatedAgentJob: failRun,
           runSessionEvent: failRun,
         });
-        if (withoutTransport) {
-          deps.sendCronFailureAlert = undefined;
-        }
         const cron = new CronService(deps);
         try {
           await cron.start();
@@ -147,7 +135,7 @@ it.for([
           });
           expect(turn.prompt).toContain('Automation "Important report" failed');
           const fallbackOrigin = carriesOrigin && !ownerTarget;
-          expect(alertTarget).toBe(ownerTarget && !withoutTransport ? "owner" : undefined);
+          expect(alertTarget).toBe(ownerTarget ? "owner" : undefined);
           expect(turn.messageTo).toBe(fallbackOrigin ? deliveryContext.to : undefined);
           expect(turn.messageThreadId).toBe(fallbackOrigin ? deliveryContext.threadId : undefined);
           expect(deps.enqueueSystemEvent).not.toHaveBeenCalled();

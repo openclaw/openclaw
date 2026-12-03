@@ -10,13 +10,17 @@ import type {
 import { isImageWithMediaPayload } from "./media-payload.js";
 import { preparedRequestSuffix } from "./provider-options.js";
 import { transformProviderMessages as transformMessages } from "./provider-transcript-transform.js";
-import type { ProviderContext, ProviderMessage, ProviderModel } from "./provider-types.js";
+import {
+  NATIVE_HISTORICAL_TOOL_CALL,
+  type ProviderContext,
+  type ProviderMessage,
+  type ProviderModel,
+} from "./provider-types.js";
 import {
   describeToolResultMediaPlaceholder,
   extractToolResultText,
 } from "./providers/tool-result-text.js";
 import type { ResolvedOpenAICompletionsCompat } from "./transports/openai-completions-compat.js";
-import { toolCallThoughtSignatureReplay } from "./transports/openai-completions-replay.js";
 import {
   hasRuntimeContextMarker,
   isRuntimeContextMessage,
@@ -36,17 +40,6 @@ type ChatCompletionContentPartVideo = {
   video_url: { url: string };
 };
 
-/** Whether replayed messages require a tools marker for proxy compatibility. */
-export function hasToolCallHistory(messages: ProviderContext["messages"]): boolean {
-  return messages.some(
-    (message) =>
-      message.role === "toolResult" ||
-      (message.role === "assistant" &&
-        Array.isArray(message.content) &&
-        message.content.some((block) => block.type === "toolCall")),
-  );
-}
-
 /** Convert a normalized transcript to OpenAI Chat Completions messages. */
 export function convertMessages(
   model: ProviderModel,
@@ -61,9 +54,7 @@ export function convertMessages(
 ): ChatCompletionMessageParam[] {
   const params: ChatCompletionMessageParam[] = [];
   const supportsTools = options.supportsTools !== false;
-  const declaredToolNames =
-    options.declaredToolNames ?? new Set(context.tools?.map((tool) => tool.name));
-  const toolNamesByCallId = new Map<string, string>();
+  const nativeToolCalls = new Map<string, boolean>();
 
   const normalizeToolCallId = (id: string): string => {
     // Responses ids can contain a pipe plus a long provider item id. Chat
@@ -163,7 +154,7 @@ export function convertMessages(
         }
         userParam = { role: "user", content } as ChatCompletionMessageParam;
       }
-      if (hasRuntimeContextMarker(msg)) {
+      if (hasRuntimeContextMarker(msg) || msg.cacheCheckpoint === false) {
         options.cacheOptOutIndexes?.add(params.length);
       }
       params.push(userParam);
@@ -182,8 +173,12 @@ export function convertMessages(
         } else if (block.type === "thinking" && block.thinking.trim().length > 0) {
           nonEmptyThinkingBlocks.push(block);
         } else if (block.type === "toolCall") {
-          toolNamesByCallId.set(block.id, block.name);
-          if (supportsTools && declaredToolNames.has(block.name)) {
+          const native =
+            !options.declaredToolNames ||
+            options.declaredToolNames.has(block.name) ||
+            Reflect.get(block, NATIVE_HISTORICAL_TOOL_CALL) === true;
+          nativeToolCalls.set(block.id, native);
+          if (supportsTools && native) {
             toolCalls.push(block);
           } else {
             assistantTexts.push(
@@ -231,7 +226,6 @@ export function convertMessages(
             name: toolCall.name,
             arguments: JSON.stringify(toolCall.arguments),
           },
-          ...toolCallThoughtSignatureReplay(model, msg, toolCall.thoughtSignature),
         }));
         const reasoningDetails = toolCalls.flatMap((toolCall) => {
           const signature = toolCall.thoughtSignature;
@@ -282,13 +276,11 @@ export function convertMessages(
         const images = toolMsg.content.filter(isImageWithMediaPayload);
         const content = textResult.trim() ? textResult : (mediaPlaceholder ?? "(no output)");
         const normalizedId = normalizeToolCallId(toolMsg.toolCallId);
-        const pairedToolName =
-          toolNamesByCallId.get(toolMsg.toolCallId) ?? toolNamesByCallId.get(normalizedId);
         const isNativeResult =
-          pairedToolName !== undefined
-            ? declaredToolNames.has(pairedToolName)
-            : preparedRequestSuffix.hasToolCall(context, toolMsg.toolCallId) ||
-              preparedRequestSuffix.hasToolCall(context, normalizedId);
+          nativeToolCalls.get(toolMsg.toolCallId) ??
+          nativeToolCalls.get(normalizedId) ??
+          (preparedRequestSuffix.hasToolCall(context, toolMsg.toolCallId) ||
+            preparedRequestSuffix.hasToolCall(context, normalizedId));
         if (supportsTools && isNativeResult) {
           const toolResultMsg: ChatCompletionToolMessageParam = {
             role: "tool",

@@ -149,28 +149,6 @@ describe("plugin node action receipts", () => {
     expect(receipts).toEqual([]);
   });
 
-  it("refuses an inactive caller before policy entry and does not recheck an admitted caller", async () => {
-    let active = false;
-    const validate = vi.fn(() => active);
-    const { context, invoke, run } = fixture();
-    context.validateAgentRuntimeApprovalAuthority = validate;
-    const handle = vi.fn<PluginRegistry["nodeInvokePolicies"][number]["policy"]["handle"]>(
-      (ctx) => {
-        active = false;
-        return ctx.invokeNode();
-      },
-    );
-    registerPolicy(handle);
-    await expect(run()).resolves.toMatchObject({ ok: false, code: "APPROVAL_AUTHORITY_CLOSED" });
-    expect(handle).not.toHaveBeenCalled();
-    expect(invoke).not.toHaveBeenCalled();
-
-    active = true;
-    await expect(run()).resolves.toMatchObject({ ok: true });
-    expect(invoke).toHaveBeenCalledOnce();
-    expect(validate).toHaveBeenCalledTimes(2);
-  });
-
   it("attributes a policy result that arrives after the run ended", (testContext) => {
     const policyStarted = createDeferred();
     const policyWait = createDeferred();

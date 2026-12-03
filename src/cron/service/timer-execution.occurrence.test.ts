@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createCronRegressionState } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
 import {
   unadmittedScheduledOccurrence,
@@ -127,6 +129,33 @@ describe("scheduled occurrence admission", () => {
     `);
   });
 
+  it.each([false, true])("checks the recorded owner (warm=%s)", async (prepareProfileCatalog) => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog }, async () => {
+      const { state, seen } = harness();
+      const owner = ensureProfileForEmail("owner@example.test");
+      const job: CronStoredJob = {
+        ...makeCronJob({ payload: payloadFor("command") }),
+        ownerProfileId: owner.id,
+        trigger: { script: "return { fire: true }" },
+      };
+      const result = await executeJobCore(state, job);
+      expect(result.status, result.error).toBe("ok");
+      await expect(
+        executeJobCore(state, { ...job, ownerProfileId: "deleted-profile" }),
+      ).resolves.toMatchObject({
+        status: "error",
+        error: expect.stringContaining(
+          "I did not run this automation. The automation's human owner no longer exists.",
+        ),
+        executionStarted: false,
+      });
+      expect(seen.map(({ executor }) => executor)).toEqual([
+        "evaluateCronTrigger",
+        "runCommandJob",
+      ]);
+    });
+  });
+
   it.each(MATRIX)(
     "$kind on $sessionTarget (trigger: $withTrigger) runs every executor with one admitted occurrence",
     async ({ kind, sessionTarget, withTrigger }) => {
@@ -218,12 +247,14 @@ describe("scheduled occurrence admission", () => {
     await executeJobCore(state, makeCronJob({ payload: payloadFor("agentTurn") }));
     const occurrence = seen[0]?.occurrence as ScheduledOccurrence;
     expect(
-      occurrence.mint({
-        cfg: {},
-        agentId: "main",
-        runId: "run",
-        runSessionKey: "agent:main:cron:job",
-      }).result,
+      (
+        await occurrence.mint({
+          cfg: {},
+          agentId: "main",
+          runId: "run",
+          runSessionKey: "agent:main:cron:job",
+        })
+      ).result,
     ).toEqual({ status: "fail", error: "occurrence admission is not configured" });
   });
 });

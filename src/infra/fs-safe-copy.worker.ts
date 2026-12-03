@@ -1,4 +1,4 @@
-import { chmodSync, lstatSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { text } from "node:stream/consumers";
@@ -89,6 +89,19 @@ function failure(error: unknown): FsSafeCopyReply {
       ? { code: error.code }
       : {}),
   };
+}
+
+function readCloneWriteBytes(): number | undefined {
+  if (process.platform !== "linux") {
+    return undefined;
+  }
+  try {
+    const value = readFileSync("/proc/self/io", "utf8").match(/^write_bytes: (\d+)$/m)?.[1];
+    return value === undefined ? undefined : Number(value);
+  } catch {
+    // IO accounting is optional; missing procfs must not disable native cloning.
+    return undefined;
+  }
 }
 
 function prepareOwnedDirectoryRemoval(directory: string): void {
@@ -325,12 +338,19 @@ if (parentPort) {
       case "create":
         await createCloneSource(command.destination, { signal: controller.signal });
         break;
-      case "copy":
+      case "copy": {
+        const before = readCloneWriteBytes();
         await copyTree(command.source, command.destination, {
           clone: "always",
           signal: controller.signal,
         });
+        const after = readCloneWriteBytes();
+        reply = {
+          type: "written",
+          cloneWriteBytes: before === undefined || after === undefined ? undefined : after - before,
+        };
         break;
+      }
       default:
         throw new Error("Unknown native worktree operation");
     }

@@ -71,11 +71,12 @@ validation even when first published to beta.
   package integrity, and all Linux/Windows/macOS Gateway checks, including
   Windows packaged install/upgrade in Release Checks. All-group qualification
   includes all nine Gateway install/upgrade combinations.
-- Selected `openclaw/ci-gate` must succeed unless it is itself waived. A matching
-  job waiver does not require a run; omit `jobName` to waive the entire child
-  role and all descendants without a run or receipt. Optional `step` limits a
-  job waiver to the first incomplete or failed step. Unwaived gaps block, and
-  waived is not passed. **FRV must conclude success.**
+- Selected `openclaw/ci-gate` must succeed unless checked-in exact-job grants
+  cover every failed cause. Missing, skipped, or cancelled required coverage
+  blocks. Exact failed live-provider/Telegram leaves and operator-accepted
+  `2026.11.5-beta.3`/candidate-bound `2026.11.4` jobs may use that policy;
+  candidate, job, version, and attempt restrictions still apply. **FRV must
+  conclude success; publishers cannot waive it.**
 - Coverage spans source CI, packages, plugins, Gateway installs/upgrades, and
   selected app, UI, Telegram, QA, and live-provider checks. Inspect recorded
   profile/OS coverage; skipped or deferred is not passed.
@@ -148,6 +149,24 @@ all nondeferred packages before core. Readback retains failures and deferred
 status, never invented success. Already-public deferred versions require normal
 integrity/selector checks; remaining recovery needs separate authorization and
 original qualified bytes.
+
+### Beta.1 plugin trust closeout
+
+After core npm, Docker, and GitHub activation complete, both the direct publisher
+and Release Button require **Plugin NPM Trust Closeout** for beta.1. It selects
+packages from successful token-bootstrap jobs in the original npm publication,
+not from current registry contents, and runs the existing trusted-publisher
+preflight in `plugin-npm-release.yml` with the original protected tooling ref.
+Releases without bootstrapped packages need no OIDC exchange.
+
+A failed closeout leaves the release published but the overall release run red.
+Configure the listed packages' npm trusted publisher for `openclaw/openclaw`,
+workflow `plugin-npm-release.yml`, environment `npm-publish`, then rerun **only
+the failed closeout job**. If its linked preflight is waiting for environment
+approval, resolve that run first. Closeout does not publish versions, create
+placeholders, change npm trust, or automate npm login/2FA. A successful exchange
+proves current authentication only, not a subsequent publish or permanent trust
+activation. Native app and ClawHub publication remain independent.
 
 ### Watch publication
 

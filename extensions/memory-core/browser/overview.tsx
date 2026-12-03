@@ -50,7 +50,8 @@ export function createMemoryOverview(
   }
 
   function Hero(props: MemoryOverviewProps) {
-    const engineId = () => props.engineSelection.id;
+    const engineLabel = () =>
+      props.engineSelection.label ?? props.engineSelection.id ?? t("common.unknown");
     const off = createMemo(() => props.engineSelection.kind === "off" || props.engineDisabled);
     const readyPayload = createMemo(() =>
       props.status.kind === "ready" ? props.status.payload : null,
@@ -80,9 +81,7 @@ export function createMemoryOverview(
     const description = () => {
       const payload = readyPayload();
       if (!off() && payload?.health) {
-        return payload.health.message
-          ? context.formatError(payload.health.message)
-          : (engineId() ?? t("common.unknown"));
+        return payload.health.message ? context.formatError(payload.health.message) : engineLabel();
       }
       return off()
         ? t(
@@ -95,10 +94,10 @@ export function createMemoryOverview(
           : payload
             ? noSearchRuntime()
               ? t("memoryPage.overview.hero.noSearchRuntimeDescription", {
-                  engine: engineId() ?? t("common.unknown"),
+                  engine: engineLabel(),
                 })
               : t("memoryPage.overview.hero.activeDescription", {
-                  engine: engineId() ?? t("common.unknown"),
+                  engine: engineLabel(),
                   mode: searchMode(payload),
                 })
             : t("memoryPage.overview.hero.loadingDescription");

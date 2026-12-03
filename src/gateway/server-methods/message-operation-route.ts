@@ -16,7 +16,7 @@ import {
   runGatewayInflightWork,
   type GatewayInflightResult as InflightResult,
 } from "./inflight.js";
-import type { createMessageActionRuntimeAuthority } from "./message-action-context.js";
+import type { MessageActionCallerAuthority } from "./message-action-context.js";
 import { resolveMessageOperationAccountRoute } from "./send-account-route.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
 
@@ -244,7 +244,7 @@ export async function withMessageOperationRoute<
   bindingAccountIds: readonly unknown[];
   routeAccountIds: (binding: MessageOperationRouteBinding | undefined) => readonly unknown[];
   conflictMessage: string;
-  authority: Pick<ReturnType<typeof createMessageActionRuntimeAuthority>, "agentRuntimeAuthority">;
+  authority: MessageActionCallerAuthority;
   /** Input-only policy never replaces an already accepted receipt. */
   assertNewInputAllowed?: () => void;
   /** Ephemeral scheduled reads must consult current provider policy on every invocation. */
@@ -259,7 +259,7 @@ export async function withMessageOperationRoute<
     },
   ) => Promise<InflightResult>;
 }): Promise<void> {
-  const authorize = params.authority.agentRuntimeAuthority.hasActive;
+  const authorize = params.authority.authorize;
   if (params.replayResults === false) {
     const resolved = await params.resolveChannel(params.requestChannel);
     if (!resolved) {

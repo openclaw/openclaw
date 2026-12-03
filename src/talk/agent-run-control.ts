@@ -17,6 +17,7 @@ import type { SessionControllerSteerResult } from "../sessions/session-controlle
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import { captureRealtimeVoiceRunOwner } from "./agent-run-control-owner.js";
 import {
+  AGENT_INPUT_UNCONFIRMED_MESSAGE,
   buildRealtimeVoiceAgentCancelProviderResult,
   buildRealtimeVoiceAgentFollowupSteeringText,
   formatRealtimeVoiceAgentQueueRejection,
@@ -111,6 +112,7 @@ type RealtimeVoiceAgentControlDeps = {
       isInboundUserMessage?: boolean;
       taskSuggestionDeliveryMode?: undefined;
       toolAuthorityOverlay?: ReplyToolAuthorityOverlay;
+      inputRequesterDeviceId?: string;
       userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
     },
   ) => Promise<RealtimeVoiceAgentQueueOutcome>;
@@ -290,10 +292,7 @@ export async function controlTalkAgentRun(
           : await commands!.stopRealtimeVoiceSessionRun({
               sessionKey,
               sessionId,
-              assertCurrent: () => {
-                params.assertCurrent?.();
-                toolAuthorityOverlay?.operatorAuthority?.assertCurrent();
-              },
+              assertCurrent: params.assertCurrent,
             })
         : target !== null &&
           (params.cancelRun
@@ -333,6 +332,8 @@ export async function controlTalkAgentRun(
     debounceMs: 0,
     isInboundUserMessage: true,
     toolAuthorityOverlay,
+    // The prepared caller authority carries the paired device that spoke this input.
+    inputRequesterDeviceId: toolAuthorityOverlay?.approvalReviewerDeviceId,
     // Talk cannot present task suggestions, so spoken user input must not inherit
     // a capable TUI run's model-facing task tools.
     taskSuggestionDeliveryMode: undefined,
@@ -347,10 +348,10 @@ export async function controlTalkAgentRun(
     }
     params.assertCurrent?.();
     options.toolAuthorityOverlay = overlay;
+    options.inputRequesterDeviceId = overlay?.approvalReviewerDeviceId;
   };
   const canInject = () => {
     params.assertCurrent?.();
-    options.toolAuthorityOverlay?.operatorAuthority?.assertCurrent();
     return target
       ? !target.signal.aborted && target.isCurrent(sessionId)
       : legacyOwner?.isCurrent() === true;
@@ -364,12 +365,13 @@ export async function controlTalkAgentRun(
       },
       compatAssertCurrent: () => {
         params.assertCurrent?.();
-        // An asynchronous reader cannot repeat its read here; check the overlay it
-        // prepared for this admission while assertCurrent rechecks live operator authority.
+        // An asynchronous reader cannot repeat its read here; check the overlay
+        // prepared for this admission.
         const overlay = params.getToolAuthorityOverlayAsync
           ? options.toolAuthorityOverlay
           : params.getToolAuthorityOverlay?.();
         options.toolAuthorityOverlay = overlay;
+        options.inputRequesterDeviceId = overlay?.approvalReviewerDeviceId;
         if (overlay && legacyOwner && !legacyOwner.matchesCaller(overlay)) {
           throw new Error("The original Talk caller authority no longer matches");
         }
@@ -460,7 +462,7 @@ export async function controlTalkAgentRun(
 
   const unconfirmed = outcome.transcriptCommit === "unconfirmed";
   const message = unconfirmed
-    ? "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying."
+    ? AGENT_INPUT_UNCONFIRMED_MESSAGE
     : mode === "followup"
       ? "Queued that follow-up for the active OpenClaw run."
       : "Got it. I steered the active run.";

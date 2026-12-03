@@ -50,14 +50,14 @@ const postgresConfig = (): OpenClawConfig => ({
   plugins: { enabled: false },
   database: { engine: "postgres", postgres: { connection: connectionRef } },
 });
-const update = () => updateCommand({ tag: "main", yes: true, json: true, restart: false });
+const update = (tag = "main") => updateCommand({ tag, yes: true, json: true, restart: false });
 
 function anchorTables(databasePath: string) {
   using anchor = openNodeSqliteDatabase(databasePath, { readOnly: true });
   return anchor.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name").all();
 }
 
-describe.skipIf(!connection)("PostgreSQL updater command admission", () => {
+describe("PostgreSQL updater command admission", () => {
   const { fixture } = installFreshUpdateFixture();
   async function expectNoNativeState() {
     await expect(fs.stat(fixture.databasePath)).rejects.toMatchObject({ code: "ENOENT" });
@@ -65,114 +65,117 @@ describe.skipIf(!connection)("PostgreSQL updater command admission", () => {
     expect(getDatabaseEngineSelection()).toBeUndefined();
   }
 
-  it("reads both migration warning sources from the configured PostgreSQL stores", async () => {
-    installDatabaseProcessRole("cli-oneshot");
-    vi.stubEnv("OPENCLAW_UPDATE_TEST_DSN", connection);
-    const config = postgresConfig();
-    const stateDir = process.env.OPENCLAW_STATE_DIR!;
-    await fs.mkdir(stateDir, { recursive: true });
-    await fs.writeFile(process.env.OPENCLAW_CONFIG_PATH!, JSON.stringify(config));
-    vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(fixture.root);
-    vi.spyOn(updateCheck, "checkUpdateStatus").mockResolvedValue({
-      root: fixture.root,
-      installKind: "package",
-      packageManager: "npm",
-    });
-    vi.spyOn(await import("../../gateway/call.js"), "callGateway").mockRejectedValue(
-      new Error("Offline status proof"),
-    );
-    const service = await import("../../daemon/service.js");
-    vi.spyOn(service, "resolveGatewayService").mockReturnValue({
-      ...service.resolveGatewayService(),
-      readCommand: async () => null,
-    });
-    const client = new Client({ connectionString: connection });
-    await client.connect();
-    const databasePath = resolveOpenClawStateSqlitePath();
-    const agentPath = resolveOpenClawAgentSqlitePath({ agentId: "main" });
-    const storePath = path.join(stateDir, "agents", "main", "sessions", "sessions.json");
-    const sessionKey = "agent:main:recovered";
-    const namespaces: string[] = [];
-    resetDatabaseEngineSelectionForTest();
-    try {
-      const selection = await resolveDatabaseEngineSelection(config, process.env);
-      const run = await withDatabaseEngineSelection(selection, async () => {
-        namespaces.push(getPostgresPhysicalFacts(openOpenClawStateDatabase().db)!.namespace);
-        const createdRun = createUpdateRun({ trigger: "cli" });
-        finishUpdateRun(createdRun.runId, { status: "succeeded" });
-        await recordDeferredPluginMigrations({
-          pending: [
-            {
-              pluginId: "sample",
-              reason: "Upgrade unfinished.",
-              command: "openclaw doctor --fix",
-            },
+  it.skipIf(!connection)(
+    "reads both migration warning sources from the configured PostgreSQL stores",
+    async () => {
+      installDatabaseProcessRole("cli-oneshot");
+      vi.stubEnv("OPENCLAW_UPDATE_TEST_DSN", connection);
+      const config = postgresConfig();
+      const stateDir = process.env.OPENCLAW_STATE_DIR!;
+      await fs.mkdir(stateDir, { recursive: true });
+      await fs.writeFile(process.env.OPENCLAW_CONFIG_PATH!, JSON.stringify(config));
+      vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(fixture.root);
+      vi.spyOn(updateCheck, "checkUpdateStatus").mockResolvedValue({
+        root: fixture.root,
+        installKind: "package",
+        packageManager: "npm",
+      });
+      vi.spyOn(await import("../../gateway/call.js"), "callGateway").mockRejectedValue(
+        new Error("Offline status proof"),
+      );
+      const service = await import("../../daemon/service.js");
+      vi.spyOn(service, "resolveGatewayService").mockReturnValue({
+        ...service.resolveGatewayService(),
+        readCommand: async () => null,
+      });
+      const client = new Client({ connectionString: connection });
+      await client.connect();
+      const databasePath = resolveOpenClawStateSqlitePath();
+      const agentPath = resolveOpenClawAgentSqlitePath({ agentId: "main" });
+      const storePath = path.join(stateDir, "agents", "main", "sessions", "sessions.json");
+      const sessionKey = "agent:main:recovered";
+      const namespaces: string[] = [];
+      resetDatabaseEngineSelectionForTest();
+      try {
+        const selection = await resolveDatabaseEngineSelection(config, process.env);
+        const run = await withDatabaseEngineSelection(selection, async () => {
+          namespaces.push(getPostgresPhysicalFacts(openOpenClawStateDatabase().db)!.namespace);
+          const createdRun = createUpdateRun({ trigger: "cli" });
+          finishUpdateRun(createdRun.runId, { status: "succeeded" });
+          await recordDeferredPluginMigrations({
+            pending: [
+              {
+                pluginId: "sample",
+                reason: "Upgrade unfinished.",
+                command: "openclaw doctor --fix",
+              },
+            ],
+          });
+          const scope = { agentId: "main", sessionKey, storePath };
+          await replaceSessionEntry(scope, { sessionId: "recovered", updatedAt: 1 });
+          await appendTranscriptEvent(
+            { ...scope, sessionId: "recovered" },
+            { type: "session", id: "recovered", version: 3 },
+          );
+          namespaces.push(
+            getPostgresPhysicalFacts(openOpenClawAgentDatabase({ agentId: "main" }).db)!.namespace,
+          );
+          await closeOpenClawAgentDatabasesAsync();
+          await closeOpenClawStateDatabaseByPathAsync(databasePath);
+          return createdRun;
+        });
+        const resolved = {
+          code: "transcript_missing",
+          sessionKey,
+          message: `Transcript file is missing: ${path.join(path.dirname(storePath), "recovered.jsonl")}`,
+        };
+        const unresolved = { code: "entry_invalid", message: "Missing sessionId." };
+        const { manifest, manifestPath } = createSessionSqliteMigrationRun(process.env, [
+          { agentId: "main", sqlitePath: agentPath, storePath },
+        ]);
+        manifest.completedAt = manifest.startedAt;
+        Object.assign(manifest.targets[0]!, {
+          issues: [resolved, unresolved],
+          validationBeforeArchive: "passed",
+        });
+        await fs.writeFile(manifestPath, JSON.stringify(manifest));
+        const original = await fs.readFile(manifestPath);
+        expect(getDatabaseEngineSelection()).toBeUndefined();
+
+        await updateStatusCommand({ json: true });
+
+        expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
+          lastRun: { runId: run.runId },
+          migrationWarnings: [
+            expect.stringContaining("Upgrade unfinished."),
+            `${storePath}: [entry_invalid] Missing sessionId.`,
           ],
         });
-        const scope = { agentId: "main", sessionKey, storePath };
-        await replaceSessionEntry(scope, { sessionId: "recovered", updatedAt: 1 });
-        await appendTranscriptEvent(
-          { ...scope, sessionId: "recovered" },
-          { type: "session", id: "recovered", version: 3 },
-        );
-        namespaces.push(
-          getPostgresPhysicalFacts(openOpenClawAgentDatabase({ agentId: "main" }).db)!.namespace,
-        );
+        expect(getDatabaseEngineSelection()).toBeUndefined();
+        expect(await fs.readFile(manifestPath)).toEqual(original);
+        expect(anchorTables(databasePath)).toEqual([{ name: "openclaw_engine_anchor" }]);
+        expect(anchorTables(agentPath)).toEqual([{ name: "openclaw_engine_anchor" }]);
+
+        await fs.writeFile(process.env.OPENCLAW_CONFIG_PATH!, "{");
+        await updateStatusCommand({ json: true });
+        const unavailable = vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0];
+        expect(unavailable).toHaveProperty("migrationWarningsError", expect.any(String));
+        expect(unavailable).not.toHaveProperty("migrationWarnings");
+        expect(await fs.readFile(manifestPath)).toEqual(original);
+        expect(getDatabaseEngineSelection()).toBeUndefined();
+      } finally {
         await closeOpenClawAgentDatabasesAsync();
         await closeOpenClawStateDatabaseByPathAsync(databasePath);
-        return createdRun;
-      });
-      const resolved = {
-        code: "transcript_missing",
-        sessionKey,
-        message: `Transcript file is missing: ${path.join(path.dirname(storePath), "recovered.jsonl")}`,
-      };
-      const unresolved = { code: "entry_invalid", message: "Missing sessionId." };
-      const { manifest, manifestPath } = createSessionSqliteMigrationRun(process.env, [
-        { agentId: "main", sqlitePath: agentPath, storePath },
-      ]);
-      manifest.completedAt = manifest.startedAt;
-      Object.assign(manifest.targets[0]!, {
-        issues: [resolved, unresolved],
-        validationBeforeArchive: "passed",
-      });
-      await fs.writeFile(manifestPath, JSON.stringify(manifest));
-      const original = await fs.readFile(manifestPath);
-      expect(getDatabaseEngineSelection()).toBeUndefined();
-
-      await updateStatusCommand({ json: true });
-
-      expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
-        lastRun: { runId: run.runId },
-        migrationWarnings: [
-          expect.stringContaining("Upgrade unfinished."),
-          `${storePath}: [entry_invalid] Missing sessionId.`,
-        ],
-      });
-      expect(getDatabaseEngineSelection()).toBeUndefined();
-      expect(await fs.readFile(manifestPath)).toEqual(original);
-      expect(anchorTables(databasePath)).toEqual([{ name: "openclaw_engine_anchor" }]);
-      expect(anchorTables(agentPath)).toEqual([{ name: "openclaw_engine_anchor" }]);
-
-      await fs.writeFile(process.env.OPENCLAW_CONFIG_PATH!, "{");
-      await updateStatusCommand({ json: true });
-      const unavailable = vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0];
-      expect(unavailable).toHaveProperty("migrationWarningsError", expect.any(String));
-      expect(unavailable).not.toHaveProperty("migrationWarnings");
-      expect(await fs.readFile(manifestPath)).toEqual(original);
-      expect(getDatabaseEngineSelection()).toBeUndefined();
-    } finally {
-      await closeOpenClawAgentDatabasesAsync();
-      await closeOpenClawStateDatabaseByPathAsync(databasePath);
-      for (const namespace of namespaces) {
-        await client.query(`DROP SCHEMA "${namespace}" CASCADE`);
+        for (const namespace of namespaces) {
+          await client.query(`DROP SCHEMA "${namespace}" CASCADE`);
+        }
+        resetDatabaseEngineSelectionForTest();
+        await client.end();
       }
-      resetDatabaseEngineSelectionForTest();
-      await client.end();
-    }
-  });
+    },
+  );
 
-  it.each([false, true])(
+  it.skipIf(!connection).each([false, true])(
     "settles update and repair refusals in the selected PostgreSQL ledger (managed profile=%s)",
     async (managedProfile) => {
       if (!managedProfile) {
@@ -270,28 +273,34 @@ describe.skipIf(!connection)("PostgreSQL updater command admission", () => {
     },
   );
 
-  it("refuses an unresolved PostgreSQL connection before creating native state", async () => {
-    const configPath = process.env.OPENCLAW_CONFIG_PATH!;
-    await fs.mkdir(path.dirname(configPath), { recursive: true });
-    await fs.writeFile(configPath, JSON.stringify({ database: postgresConfig().database }));
-    vi.stubEnv("OPENCLAW_UPDATE_TEST_DSN", undefined);
-    await expect(update()).rejects.toThrow(/resolvable PostgreSQL DSN/);
-    await expectNoNativeState();
-  });
+  it.each(["main", "latest"])(
+    "refuses an unresolved PostgreSQL connection before creating native state (tag=%s)",
+    async (tag) => {
+      const configPath = process.env.OPENCLAW_CONFIG_PATH!;
+      await fs.mkdir(path.dirname(configPath), { recursive: true });
+      await fs.writeFile(configPath, JSON.stringify({ database: postgresConfig().database }));
+      vi.stubEnv("OPENCLAW_UPDATE_TEST_DSN", undefined);
+      await expect(update(tag)).rejects.toThrow(/resolvable PostgreSQL DSN/);
+      await expectNoNativeState();
+    },
+  );
 
-  it("refuses unreadable configuration before defaulting to native state", async () => {
-    await fs.mkdir(process.env.OPENCLAW_CONFIG_PATH!, { recursive: true });
-    await expect(update()).rejects.toMatchObject({ code: 1 });
-    expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall).toMatchObject([
-      {
-        status: "error",
-        reason: "config-read-failed",
-        failedStep: {
-          name: "config-read-failed",
-          failureFacts: [{ check: "config", code: "EISDIR" }],
+  it.each(["main", "latest"])(
+    "refuses unreadable configuration before defaulting to native state (tag=%s)",
+    async (tag) => {
+      await fs.mkdir(process.env.OPENCLAW_CONFIG_PATH!, { recursive: true });
+      await expect(update(tag)).rejects.toMatchObject({ code: 1 });
+      expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall).toMatchObject([
+        {
+          status: "error",
+          reason: "config-read-failed",
+          failedStep: {
+            name: "config-read-failed",
+            failureFacts: [{ check: "config", code: "EISDIR" }],
+          },
         },
-      },
-    ]);
-    await expectNoNativeState();
-  });
+      ]);
+      await expectNoNativeState();
+    },
+  );
 });

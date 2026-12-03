@@ -160,7 +160,7 @@ export function resolveOpenAIPromptCacheKeySupport(model: {
 /** Detects endpoint capabilities and defaults for an OpenAI-completions model. */
 export function detectOpenAICompletionsCompat(
   model: Pick<Model<"openai-completions">, "provider" | "baseUrl" | "id" | "reasoning"> & {
-    compat?: AiProviderRequestPolicyInput["compat"];
+    compat?: { supportsStore?: boolean } | null;
   },
   resolveCapabilities?: (input: AiProviderRequestPolicyInput) => AiProviderRequestCapabilities,
 ) {

@@ -163,11 +163,10 @@ its agent, run state, observer headline when available, pull requests, and recen
 activity. Message previews are plain text: Markdown formatting and HTML are removed,
 link labels are retained, and whitespace is collapsed before the 400-character limit.
 Tiles link up to four pull requests, ordered by open, draft, merged,
-then closed state, with a count for any additional pull requests. The agent filter
-narrows the loaded sessions without changing the saved board scope. **Load more
-sessions** extends the view in pages of 100; the board displays the loaded and
-total matching session counts. People filters apply to the complete authorized
-session population before paging.
+then closed state, with a count for any additional pull requests. The agent and
+people filters apply to all authorized sessions before paging without changing
+the saved board scope. **Load more sessions** extends the view in pages of 100
+and appears below the board when more matching sessions are available.
 
 Dock conversations stay excluded even when automation is included.
 
@@ -175,7 +174,7 @@ Dock conversations stay excluded even when automation is included.
 beside the agent filter. Involving me shows sessions you own or previously prompted;
 a person selects their profile associations. The choice is remembered per viewer,
 device, Gateway, and board. It does not change the shared board, rules, or
-the Board agent. API clients can pass `view: { involvingMe?: boolean,
+the Board agent. API clients can pass `view: { agentId?: string, involvingMe?: boolean,
 involvingProfileId?: string, includePeople?: boolean }` to
 `workboard.sessionsBoard.read`; `includePeople` returns the people facet for the picker.
 
@@ -208,7 +207,9 @@ required to match. Values within a field are alternatives. Column names
 and descriptions help people understand the board; `match` rules decide placement.
 
 Drag a session into another column, or ask the Board agent to move it, to pin
-its placement. Pins remain in effect when session facts change. If a pinned
+its placement. When you drag a tile, it appears in the destination with **Moving…**
+while the Gateway saves the pin. If the move is rejected, the board shows the
+last confirmed placement and the error. Pins remain in effect when session facts change. If a pinned
 column is removed, the board applies its rules again. Tile tooltips distinguish
 **by rule** and **pinned**.
 
@@ -234,16 +235,20 @@ invalidations independently of `cardsRevision`.
 
 Pull-request facts come from the Gateway's shared PR owner, independently of
 which sessions appear in a Control UI sidebar. Reads use prepared Gateway facts
-without waiting for Git or pull-request requests. Missing snapshots load through
+without waiting for Git or pull-request requests. Missing snapshots load in waves through
 that owner's bounded background loader and announce a board change when ready.
+Waves deferred by the load limit retry promptly without entering failure
+backoff, and unrelated run or presentation events keep prepared snapshots
+intact.
 If PR facts become unavailable or GitHub rate limits requests, the Gateway's
 selected-facts owner retains the last ready PR list for board cards and column
-rules while updating run state and health. Unavailable PR reads retry per session, starting after one minute
-and doubling to a 15-minute maximum; a successful read resets the delay.
+rules while updating run state and health. Failed PR reads retry per session, starting after one minute
+and doubling to a 15-minute maximum. A successful read resets the delay.
 Redaction changes omit retained PR titles until fresh source text is available,
 without changing known PR states or their retry schedule.
-An inline warning distinguishes stale PR facts from facts not loaded yet and
-identifies GitHub rate limiting. A failed facts read keeps the last known facts
+An inline warning appears when session facts fail to load or GitHub rate limits
+pull request updates. Background PR loading updates tiles silently as facts
+arrive. A failed facts read keeps the last known facts
 and placement; sessions with no known facts use the fallback column with reason
 `facts-unavailable`. A session whose available facts match no rule also uses that
 reason while its pull-request facts are unknown. Opening a board starts any needed
@@ -503,6 +508,7 @@ manage cards. Workers that Workboard starts from a card (**Start** or dispatch)
 do not need it: each worker run is granted `workboard_heartbeat`,
 `workboard_complete`, and `workboard_block` for its card.
 
+<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
 | Tool | Purpose |
 | ---- | ------- |
 | `workboard_list` | List compact cards with claim/diagnostic state; optional board filter. |
@@ -531,6 +537,33 @@ do not need it: each worker run is granted `workboard_heartbeat`,
 | `workboard_set_dispatch_mode` | Set who places and starts a card's worker: `native` (default, the local dispatcher) or `external` (a controller outside this Gateway). External cards are never claimed or started locally. Release owned work before changing its mode. |
 | `workboard_update` | Set priority, dispatch mode, or [decision options](#decision-cards), or add/remove labels by name (case-insensitive); other labels stay. Added labels follow the board palette. Refuses stale writes; claimed cards need claim scope. |
 | `workboard_dispatch` | Nudge dependency promotion or stale-claim cleanup without launching workers; worker launch uses Gateway or slash-command dispatch. |
+=======
+| Tool                                                                                                                                             | Purpose                                                                                                                                                                                                                         |
+| ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workboard_list`                                                                                                                                 | List compact cards with claim/diagnostic state; optional board filter.                                                                                                                                                          |
+| `workboard_read`                                                                                                                                 | Return one card plus bounded worker context from the same card read (notes, attempts, comments, links, proof, artifacts, parent results, recent assignee work, active diagnostics).                                             |
+| `workboard_create`                                                                                                                               | Create a card with optional parents, tenant, skills, board, workspace metadata, idempotency key, runtime limit, retry budget.                                                                                                   |
+| `workboard_link`                                                                                                                                 | Link a parent to a child card. With open parents, `backlog`/`triage` children normalize to `todo`; when all parents are `done`, eligible children reach `ready` on dispatch. See Dependency promotion under Dispatch for holds. |
+| `workboard_claim`                                                                                                                                | Claim a card for the calling agent; moves `backlog`/`todo`/`ready` into `running`.                                                                                                                                              |
+| `workboard_heartbeat`                                                                                                                            | Refresh the claim heartbeat during a longer run.                                                                                                                                                                                |
+| `workboard_release`                                                                                                                              | Release the claim; omitting `status` preserves the current status, including `running`. Pass `status` to pause or hand off.                                                                                                     |
+| `workboard_complete` / `workboard_block`                                                                                                         | Structured lifecycle tools for final summaries, proof, artifacts, and created-card manifests (must reference cards linked back to the completed card) or blocker reasons.                                                       |
+| `workboard_attachment_add` / `workboard_attachment_read` / `workboard_attachment_delete`                                                         | Store small card attachments in plugin SQLite state, index on the card, expose in worker context.                                                                                                                               |
+| `workboard_worker_log` / `workboard_protocol_violation`                                                                                          | Record worker log lines and block a card when an automated worker stops without calling `workboard_complete`/`workboard_block`.                                                                                                 |
+| `workboard_board_create` / `workboard_board_archive` / `workboard_board_delete`                                                                  | Manage persisted board metadata (display name, description, archive state, default workspace).                                                                                                                                  |
+| `workboard_sessions_board_read` / `workboard_sessions_board_update` / `workboard_sessions_board_move`                                            | Read Sessions board placements, edit columns, rules, or scope, or pin a session in a column.                                                                                                                                    |
+| `workboard_runs`                                                                                                                                 | Return the persisted run-attempt history for a card.                                                                                                                                                                            |
+| `workboard_specify`                                                                                                                              | Turn a rough triage/backlog card into a clarified `todo` card; records the spec summary on the card.                                                                                                                            |
+| `workboard_decompose`                                                                                                                            | Fan a parent orchestration card into linked children, inheriting board/tenant metadata; can complete the parent with a created-card manifest.                                                                                   |
+| `workboard_notify_subscribe` / `workboard_notify_list` / `workboard_notify_events` / `workboard_notify_advance` / `workboard_notify_unsubscribe` | Manage notification subscriptions. Event reads are replay-safe; `advance` moves the durable cursor so callers resume without losing or double-reading completed/failed/stale card events.                                       |
+| `workboard_boards` / `workboard_stats`                                                                                                           | Inspect board namespaces and queue stats.                                                                                                                                                                                       |
+| `workboard_promote` / `workboard_reassign` / `workboard_reclaim`                                                                                 | Recover or hand off stuck work.                                                                                                                                                                                                 |
+| `workboard_comment` / `workboard_proof`                                                                                                          | Add handoff notes or attach proof/artifact references.                                                                                                                                                                          |
+| `workboard_verify`                                                                                                                               | Record what a checker checked on a card and what it concluded. Evidence only; see Verification.                                                                                                                                 |
+| `workboard_unblock`                                                                                                                              | Move blocked work back to `todo`.                                                                                                                                                                                               |
+| `workboard_move`                                                                                                                                 | Move a card to another status; claimed cards require the caller's agent claim scope.                                                                                                                                            |
+| `workboard_dispatch`                                                                                                                             | Nudge dependency promotion or stale-claim cleanup without launching workers; worker launch uses Gateway or slash-command dispatch.                                                                                              |
+>>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
 
 Creating linked cards, linking existing cards, and decomposition save one card at a
 time. If a later step fails, completed steps remain visible; Workboard reports the
@@ -576,41 +609,28 @@ attempt cannot settle it again. Unblocking and promoting the card leaves it
 observations are logged with the card and attempt IDs. Explicitly linking a
 different session still allows that session's lifecycle to synchronize.
 
-### Result evidence
+### Verification
 
-Cards can carry optional result evidence in `metadata.automation.evidence`, kept
-apart by who produced it. Completion never waits on it, proof statuses keep their
-meaning, and dependency scheduling ignores it. Cards without evidence behave exactly
-as before.
+A checker can record what it checked on a card and what it concluded with
+`workboard_verify`. Proof stays what the worker reports and attempts stay the card's
+run history; a verification can name the proof, artifact, or run it checked.
 
-- **Claim** (`kind: "claim"`): something the worker says its result does. Pass
-  `claims: [{ statement, proofId? }]` (up to 4) to `workboard_complete`. Workboard
-  stamps `claimedBy` with the caller and `runId` with the card's run. A claim says
-  nothing about whether it holds.
-- **Observation** (`kind: "observation"`): a run outcome the execution system
-  observed. Only Workboard's session lifecycle sync writes these, when a linked
-  session's run ends (`source: "session-lifecycle"`, `outcome: "succeeded" | "failed"`,
-  with `sessionKey` and `runId`; the first report of a run wins). Agents cannot write them. Runs whose end event was
-  missed have no observation; Workboard does not infer one from `done`, a passed
-  proof, or a timestamp.
-- **Verification** (`kind: "verification"`): a check by an identified checker,
-  written with `workboard_verify`. It records `scope` (what was checked),
-  `outcome` (`confirmed`, `disputed`, or `inconclusive`), an optional `claimId`,
-  `proofId`, `artifactId`, or `runId` it covered, and an optional note and http(s)
-  URL. Workboard stamps `checkerId` with the caller and sets `checkedOwnWork` when
-  that caller is the card's assignee, claim owner, or a claim author. `false` only
-  means no match was found; it does not establish independence. A verification
-  never changes the card's status, including a `disputed` one on a `done` card.
+Each verification records `scope` (what was checked), `outcome` (`confirmed`,
+`disputed`, or `inconclusive`), an optional `proofId`, `artifactId`, or `runId` it
+covered, and an optional note and http(s) URL. Workboard stamps `checkerId` with the
+caller and sets `checkedOwnWork` when that caller is the card's assignee, session, or
+claim owner. `false` only means no match was found; it does not establish
+independence.
 
-Generic metadata writes (`workboard_create`, `workboard.cards.update`) cannot add
-evidence, and Gateway `workboard.cards.complete` rejects `claims` because it has no
-agent identity to stamp. A card keeps the 4 newest records of each kind, within about
-6 KiB in total. Evidence only uses room the card's other records leave: when the
-card is near its 24 KiB metadata budget, Workboard drops the oldest evidence first,
-never proof, attempts, comments, or artifacts. Claims and observations that cannot
-fit are dropped without failing completion; `workboard_verify` returns an error
-instead. Workboard versions
-before this one ignore the field and may drop it on their next write to the card.
+Verifications live in `metadata.automation.verifications`. Completion never waits on
+them, proof statuses keep their meaning, dependency scheduling ignores them, and a
+`disputed` verification on a `done` card leaves it `done`. Generic metadata writes
+(`workboard_create`, `workboard.cards.update`) cannot add, edit, or remove them. A card
+keeps its 4 newest verifications, and only in room its other records leave: when the
+card is near its 24 KiB metadata budget, Workboard drops the oldest verification
+first, never proof, attempts, comments, or artifacts. `workboard_verify` returns an
+error when a new verification cannot fit. Workboard versions before this one ignore
+the field and may drop it on their next write to the card.
 
 ## Dispatch
 
@@ -943,7 +963,8 @@ outcomes immediately. For ordinary agent runs, Workboard consumes the execution
 owner's settled lifecycle event and final outcome, not the attempt-level
 `agent_end` hook or a timed session re-read. Intermediate fallback attempts and
 yielded turns leave the card running. Success moves the matching run to `review`;
-failure, cancellation, or timeout moves it to `blocked`. Events for an older
+failure, cancellation, or timeout moves it to `blocked` and releases the worker's
+claim, so the card can be dispatched again. Events for an older
 linked run cannot settle a newer run, and retired services discard queued events.
 A recovery sweep runs once per minute and reads only the
 sessions linked to active cards, sharing each read across cards with the same link.
@@ -1078,6 +1099,8 @@ it stays visible for follow-up.
 New cards can start from Workboard templates (`bugfix`, `docs`, `release`,
 `pr_review`, `plugin`). Templates prefill title, notes, labels, and priority.
 The template id is stored as card metadata.
+
+Card forms, inline label editing, and bulk edits offer searchable labels from the currently loaded cards in the board and agent scope. You can add a new label directly; commas are part of a label, not a separator in these controls. Selections remain drafts until Save or Apply. Bulk label modes keep their distinct meanings: Keep unchanged, Add, Replace (empty clears labels), and Remove. Adding labels is blocked if a selected card would exceed its existing 12-label limit. The loaded suggestions are not a complete label catalog.
 
 <a id="dashboard-workflow" />
 

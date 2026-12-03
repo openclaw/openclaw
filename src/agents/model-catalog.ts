@@ -8,6 +8,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isDiagnosticFlagEnabled } from "../infra/diagnostic-flags.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { planEffectiveModelCatalogRows } from "../model-catalog/index.js";
+import { getActiveRemoteModelCatalog } from "../model-catalog/remote-overlay.js";
 import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
@@ -22,7 +23,7 @@ import { assignProviderModelOrder, compareModelCatalogEntries } from "./model-ca
 import { createPreparedModelCatalogProviderNormalizer } from "./model-catalog-provider-normalizer.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { normalizeCatalogRouteBaseUrl } from "./model-compat-catalog.js";
-import { createConfiguredProviderCatalogModelIdNormalizer } from "./model-ref-shared.js";
+import { createConfiguredProviderCatalogModelIdNormalizer } from "./model-selection-normalize.js";
 import { buildConfiguredModelCatalog } from "./model-selection-shared.js";
 import { createModelCatalogIdentityKeyResolver } from "./openai-model-routes.js";
 import type { AuthStorageData } from "./sessions/index.js";
@@ -45,6 +46,9 @@ export type BuildPreparedModelCatalogParams = {
 
 type ManifestModelCatalogCacheEntry = {
   snapshot: PluginMetadataSnapshot;
+  // The config can outlive the remote snapshot; cached rows do not own that snapshot.
+  // Use null for absence so a collected snapshot and a no-overlay plan cannot compare equal.
+  remoteCatalog: WeakRef<NonNullable<ReturnType<typeof getActiveRemoteModelCatalog>>> | null;
   rows: ModelCatalogEntry[];
 };
 let manifestModelCatalogCache = new WeakMap<OpenClawConfig, ManifestModelCatalogCacheEntry>();
@@ -80,17 +84,43 @@ function mergeCatalogEntries(
     catalogRoutes?: ModelCatalogRouteVariantCollector;
     routeVariantIndex?: Map<string, number>;
     preserveBaseCompat?: boolean;
+    matchSupplementalRoutes?: boolean;
   },
 ): void {
   const identityKeyOf = createModelCatalogIdentityKeyResolver();
   const keyOf = options?.routeVariantIndex
     ? (entry: ModelCatalogEntry) => catalogRouteVariantKey(entry, identityKeyOf(entry))
     : identityKeyOf;
-  const indexByKey =
-    options?.routeVariantIndex ?? new Map(models.map((entry, index) => [keyOf(entry), index]));
+  const indexByKey = options?.routeVariantIndex ?? new Map<string, number>();
+  let earlierRoutes: Map<string, number> | undefined;
+  if (!options?.routeVariantIndex) {
+    for (const [index, model] of models.entries()) {
+      const key = keyOf(model);
+      const previous = options?.matchSupplementalRoutes ? indexByKey.get(key) : undefined;
+      if (previous !== undefined) {
+        // Only duplicate logical slots need an exact-route index. Earlier slots can
+        // only receive matching supplements; new routes always retarget the last slot.
+        const earlier = models.at(previous);
+        if (earlier) {
+          earlierRoutes ??= new Map();
+          earlierRoutes.set(catalogRouteVariantKey(earlier, key), previous);
+        }
+      }
+      indexByKey.set(key, index);
+    }
+  }
   for (const entry of entries) {
     const key = keyOf(entry);
-    const existingIndex = indexByKey.get(key);
+    let existingIndex = indexByKey.get(key);
+    if (earlierRoutes && entry.api && entry.baseUrl && existingIndex !== undefined) {
+      const route = catalogRouteVariantKey(entry, key);
+      const earlier = earlierRoutes.get(route);
+      const last = models.at(existingIndex);
+      // A preceding supplement may already have retargeted the last logical slot.
+      if (earlier !== undefined && last && catalogRouteVariantKey(last, key) !== route) {
+        existingIndex = earlier;
+      }
+    }
     if (existingIndex === undefined) {
       models.push(entry);
       indexByKey.set(key, models.length - 1);
@@ -225,8 +255,14 @@ function loadManifestModelCatalogRows(
   if (config.models?.mode === "replace") {
     return [];
   }
+  const remoteCatalog = getActiveRemoteModelCatalog(config);
   const cached = manifestModelCatalogCache.get(config);
-  if (cached?.snapshot === snapshot) {
+  if (
+    cached?.snapshot === snapshot &&
+    (remoteCatalog
+      ? cached.remoteCatalog?.deref() === remoteCatalog
+      : cached.remoteCatalog === null)
+  ) {
     return cached.rows;
   }
   const plugins = resolveEligibleManifestCatalogPlugins(snapshot, config);
@@ -257,7 +293,11 @@ function loadManifestModelCatalogRows(
     }
     return entry;
   });
-  manifestModelCatalogCache.set(config, { snapshot, rows });
+  manifestModelCatalogCache.set(config, {
+    snapshot,
+    remoteCatalog: remoteCatalog ? new WeakRef(remoteCatalog) : null,
+    rows,
+  });
   return rows;
 }
 
@@ -486,7 +526,7 @@ export async function buildPreparedModelCatalogSnapshot(
       mergeCatalogEntries(routeVariants.entries, orderedSupplemental, {
         routeVariantIndex: routeVariants.indexByKey,
       });
-      mergeCatalogEntries(models, orderedSupplemental);
+      mergeCatalogEntries(models, orderedSupplemental, { matchSupplementalRoutes: true });
     }
   }
   logStage("plugin-models-merged", `entries=${models.length}`);

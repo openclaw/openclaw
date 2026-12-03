@@ -633,3 +633,32 @@ it("keeps a pending dictation send bound to the action that started it", async (
   expect(firstSend).toHaveBeenCalledOnce();
   expect(laterSend).not.toHaveBeenCalled();
 });
+
+it("restores the draft after traversing CRLF history with a mention directory", () => {
+  const { state, view } = mountOwnedComposer({ draft: "Unsent draft" });
+  state.chatLocalInputHistoryBySession[state.sessionKey] = [{ text: "Recent input", ts: 2 }];
+  state.chatMessages = [{ role: "user", content: "Older\r\ninput", timestamp: 1 }];
+  view.update({
+    mentionDirectory: {
+      client: state.client!,
+      ownerKey: "owner",
+      params: { sessionKey: state.sessionKey },
+    },
+    onHistoryKeydown: state.handleChatInputHistoryKey,
+  });
+  const press = (key: string) => {
+    const textarea = view.textarea();
+    const caret = key === "ArrowUp" ? 0 : textarea.value.length;
+    textarea.setSelectionRange(caret, caret);
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    flush();
+  };
+  press("ArrowUp");
+  expect(state.chatMessage).toBe("Recent input");
+  press("ArrowUp");
+  expect(view.textarea().value).toBe("Older\ninput");
+  press("ArrowDown");
+  expect(state.chatMessage).toBe("Recent input");
+  press("ArrowDown");
+  expect(state.chatMessage).toBe("Unsent draft");
+});

@@ -103,6 +103,15 @@ export function listEffectiveModelAuthProviders(
   });
 }
 
+/** A Google plan sign-in ends on a fixed date, so the Inbox may warn before it. */
+export function hasTimedModelAuth(status: ModelAuthStatusResult | null): boolean {
+  return (
+    status?.providers.some((provider) =>
+      provider.profiles.some((profile) => profile.refreshExpiresAt !== undefined),
+    ) === true
+  );
+}
+
 export function nextModelAuthStatusRefreshAt(result: ModelAuthStatusResult): number | undefined {
   return authRefreshDeadlines.get(result);
 }

@@ -100,9 +100,9 @@ export function prepareReadToolParams(args: unknown): unknown {
   if (record?.optional !== false) {
     return args;
   }
-  // Preserve explicit required intent as a present field through validation.
-  // Unlike omission, this must not enable the implicit daily-journal default.
-  return { ...record, optional: undefined };
+  const required = { ...record };
+  delete required.optional;
+  return required;
 }
 
 /** Canonical daily-memory journals, which a read without `optional` treats as optional. */

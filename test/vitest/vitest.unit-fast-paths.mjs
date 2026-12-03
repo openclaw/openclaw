@@ -275,12 +275,12 @@ const disqualifyingPatterns = [
   {
     code: "runtime-singleton-state",
     pattern:
-      /\b(?:drainGlobalSingletonLifecycleState|setActivePluginRegistry|resetPluginRuntimeStateForTest|reset.*ForTest)\s*\(/u,
+      /\b(?:drainGlobalSingletonLifecycleState|createPluginRegistryOwner|setActivePluginRegistry|resetPluginRuntimeStateForTest|reset.*ForTest)\s*\(/u,
   },
 ];
 
 const statefulTestHelperImportPattern =
-  /(?:\bfrom\s+|\bimport\s+)["']([^"']*(?:test-support|\.harness|\.(?:test|e2e)-mocks|\.test-harness|message-action-runner\.test-helpers|computer-tool\.test-helpers)(?:\.js|\.ts)?)["']/gu;
+  /\bfrom\s+["']([^"']*(?:test-support|\.harness|\.(?:test|e2e)-mocks|\.test-harness|message-action-runner\.test-helpers|computer-tool\.test-helpers)(?:\.js|\.ts)?)["']/gu;
 const statefulTestHelperByKey = new Map();
 
 function importsStatefulTestHelper(cwd, file, source) {

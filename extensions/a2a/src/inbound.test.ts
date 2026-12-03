@@ -292,35 +292,6 @@ describe("A2A channel inbound dispatch", () => {
     },
   );
 
-  it("captures finals delivered while steered dispatch is returning, but excludes prior finals", async () => {
-    const run = Promise.withResolvers<void>();
-    const entered = Promise.withResolvers<InboundTurn>();
-    const steered = fixture.store.create(fixture.task.contextId, "hermes", "steered");
-    fixture.store.start(steered.id);
-    fixture.dispatch
-      .mockImplementationOnce(async (turn) => {
-        entered.resolve(turn);
-        await run.promise;
-        turn.replyOptions?.onAgentRunTerminalOutcome?.("completed");
-        return dispatched(turn);
-      })
-      .mockImplementationOnce(async (turn) => {
-        const hostTurn = await entered.promise;
-        await hostTurn.delivery.deliver({ text: "DURING" }, { kind: "final" });
-        return dispatched(turn, "steer");
-      });
-    const host = fixture.run();
-    const hostTurn = await entered.promise;
-    await hostTurn.delivery.deliver({ text: "BEFORE" }, { kind: "final" });
-    await fixture.run({ taskId: steered.id, messageId: "steered" });
-    run.resolve();
-    await host;
-    expect(steered.status.state).toBe("TASK_STATE_COMPLETED");
-    expect(steered.artifacts).toEqual([
-      { artifactId: expect.any(String), parts: [{ text: "DURING" }] },
-    ]);
-  });
-
   it("settles a message steered into a queued followup's run with that run's batch", async () => {
     const steered = fixture.store.create(fixture.task.contextId, "hermes", "steered");
     fixture.store.start(steered.id);

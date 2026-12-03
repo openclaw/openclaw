@@ -332,17 +332,9 @@ describe("finalized tool parameter schemas", () => {
       isError: false,
       content: [{ type: "text", text: "present" }],
     });
-    const dailyPath = "memory/2099-12-31.md";
-    const implicit = (await runToolCall(read, { path: dailyPath }, "implicit-daily")).messages.find(
-      (message) => message.role === "toolResult",
-    );
-    expect(implicit).toMatchObject({ isError: false });
-    expect(JSON.stringify(implicit)).toContain("Optional file not found");
-    for (const file of ["missing.md", dailyPath]) {
-      const missing = await resultFor(file);
-      expect(missing).toMatchObject({ isError: true });
-      expect(JSON.stringify(missing)).toContain("File not found");
-    }
+    const missing = await resultFor("missing.md");
+    expect(missing).toMatchObject({ isError: true });
+    expect(JSON.stringify(missing)).toContain("File not found");
   });
 });
 

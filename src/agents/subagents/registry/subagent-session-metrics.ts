@@ -1,5 +1,5 @@
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
+import { subagentWorkerOutcomeStatus } from "./subagent-lifecycle-events.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 type SubagentSessionStartRecord = Pick<SubagentRunRecord, "sessionStartedAt"> & {
@@ -52,17 +52,12 @@ export function resolveSubagentSessionStatus(
     }
     return entry.execution.status === "queued" ? "queued" : "running";
   }
-  if (entry.endedReason === SUBAGENT_ENDED_REASON_KILLED) {
-    return "killed";
-  }
-  const status = entry.execution.outcome?.status;
-  if (status === "error") {
-    return "failed";
-  }
-  if (status === "timeout") {
-    return "timeout";
-  }
-  return "done";
+  const ended = subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome);
+  return ended === "killed" || ended === "interrupted" || ended === "timeout"
+    ? ended
+    : ended === "error"
+      ? "failed"
+      : "done";
 }
 
 /** A yielded run waiting for a continuation: a message or its children's results. */
@@ -71,7 +66,9 @@ export function isSubagentRunPausedForContinuation(entry: SubagentSessionStatusR
     return false;
   }
   const status = resolveSubagentSessionStatus(entry);
-  return status !== "killed" && status !== "failed" && status !== "timeout";
+  return (
+    status !== "killed" && status !== "failed" && status !== "timeout" && status !== "interrupted"
+  );
 }
 
 /** Formats the authoritative run status while preserving unfinished descendants. */

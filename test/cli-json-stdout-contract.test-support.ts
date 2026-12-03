@@ -3,7 +3,6 @@ import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { expect } from "vitest";
 import { listDirectoryTreeStrict } from "../src/infra/directory-walk.js";
-import { hasErrnoCode } from "../src/infra/errno.js";
 import { runBuiltCli } from "./cli-json-stdout.test-support.js";
 
 // Literal commands have no shell quoting; retain argv arrays for empty or spaced values.
@@ -40,23 +39,30 @@ export async function expectMissing(...paths: string[]) {
   }
 }
 
-export async function expectOnlyDiagnosticLogs(stateDir: string) {
-  // Default diagnostics use the selected state directory; other artifacts remain forbidden.
-  const entries = await listDirectoryTreeStrict(stateDir).catch((error: unknown) => {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return [];
-    }
-    throw error;
+export async function expectOnlyLoggingState(stateDir: string) {
+  const root = await fs.lstat(stateDir).catch((error: unknown) => {
+    expect(error).toMatchObject({ code: "ENOENT" });
   });
-  for (const { relativePath, dirent: entry } of entries) {
-    const relative = relativePath.split(path.sep).join("/");
-    const allowed = entry.isDirectory()
-      ? /^(?:logs|tmp|tmp\/openclaw(?:-\d+)?)$/u.test(relative)
-      : entry.isFile() &&
-        /^(?:logs|tmp\/openclaw(?:-\d+)?)\/openclaw(?:-[a-z0-9-]+)?-\d{4}-\d{2}-\d{2}(?:\.\d+)?\.log$/u.test(
-          relative,
-        );
-    expect(allowed, "Unexpected CLI state artifact: " + relative).toBe(true);
+  if (!root) {
+    return;
+  }
+  expect(root.isDirectory(), stateDir).toBe(true);
+
+  // Validation errors may log, but must not bootstrap config or operational state.
+  const uid = process.getuid?.();
+  const fallback = path.join("tmp", `openclaw${uid === undefined ? "" : `-${uid}`}`);
+  const logRoots = new Set(["logs", fallback]);
+  const directories = new Set(["tmp", ...logRoots]);
+  for (const { relativePath: relative, dirent } of await listDirectoryTreeStrict(stateDir)) {
+    if (dirent.isDirectory()) {
+      expect(directories.has(relative), relative).toBe(true);
+    } else {
+      expect(dirent.isFile(), relative).toBe(true);
+      expect(logRoots.has(path.dirname(relative)), relative).toBe(true);
+      expect(path.basename(relative)).toMatch(
+        /^openclaw(?:-[a-z0-9-]+)?-\d{4}-\d{2}-\d{2}(?:\.[1-5])?\.log$/u,
+      );
+    }
   }
 }
 

@@ -1,7 +1,6 @@
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { getTerminalTableWidth, renderTable } from "../../../packages/terminal-core/src/table.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
-import type { ChannelStatusIssue } from "../../channels/plugins/types.public.js";
 import { readSessionSqliteMigrationWarnings } from "../../commands/doctor-session-sqlite-warnings.js";
 import { collectNodeRuntimeFindings } from "../../commands/node-runtime-diagnostics.js";
 import {
@@ -11,6 +10,7 @@ import {
   resolveUpdateAvailability,
 } from "../../commands/status.update.js";
 import { readSourceConfigBestEffort } from "../../config/config.js";
+import { applyImplicitAgentRosterDefaults } from "../../config/implicit-agent-roster.js";
 import { formatConfigIssueLines } from "../../config/issue-format.js";
 import { isDefaultInstallIdentity, resolveIsNixMode } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -27,7 +27,6 @@ import {
 } from "../../infra/deferred-plugin-migrations.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { readGatewayLastInstallationReplacementAsync } from "../../infra/gateway-boot-lifecycle.js";
-import { readPackageActivationReceipt } from "../../infra/package-update-activation.js";
 import { withSqliteDatabaseAdmissionWait } from "../../infra/sqlite-worker-database-admission-relay.js";
 import {
   normalizeUpdateChannel,
@@ -38,8 +37,8 @@ import {
   formatGitInstallLabel,
   type UpdateCheckResult,
 } from "../../infra/update-check.js";
-import { resolveUpdateInstallRoot } from "../../infra/update-install-root.js";
 import { projectUpdateRunHistory } from "../../infra/update-run-history-projection.js";
+import { formatUpdateRunOmittedSteps } from "../../infra/update-run-omission.js";
 import { formatUpdateOwedStep, listUpdateOwedSteps } from "../../infra/update-run-owed-step.js";
 import { readUpdateRunReportHealth } from "../../infra/update-run-report-health.js";
 import { renderUpdateRunReport } from "../../infra/update-run-report.js";
@@ -53,38 +52,10 @@ import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
 import { parseUpdateTimeoutMs, resolveUpdateRoot, type UpdateStatusOptions } from "./shared.js";
 import { readUpdateRecoverySetStatus } from "./status-recovery.js";
+import { inspectUpdateReleaseStatus } from "./status-releases.js";
 import { readUpdateChannelConfig } from "./update-command-config.js";
 import { withUpdateDatabaseEngine } from "./update-command-database-engine.js";
-
-async function readChannelStatusIssues(
-  config: OpenClawConfig,
-  timeoutMs = 5_000,
-  signal?: AbortSignal,
-): Promise<ChannelStatusIssue[]> {
-  try {
-    const [{ callGateway }, { collectChannelStatusIssues }, { loadDeviceIdentityIfPresentAsync }] =
-      await Promise.all([
-        import("../../gateway/call.js"),
-        import("../../infra/channels-status-issues.js"),
-        import("../../infra/device-identity-async.js"),
-      ]);
-    const payload = await callGateway({
-      method: "channels.status",
-      params: { probe: false, timeoutMs },
-      timeoutMs,
-      signal,
-      config,
-      sharedStateMode: "read-only",
-      // The RPC's default async identity lookup uses a writable actor, even for existing-only reads.
-      deviceIdentity: await loadDeviceIdentityIfPresentAsync(),
-    });
-    return collectChannelStatusIssues(payload, []);
-  } catch (error) {
-    throw new Error(`Channel inspection unavailable: ${formatErrorMessage(error)}`, {
-      cause: error,
-    });
-  }
-}
+import { resolveRefusedRestartRecovery } from "./update-refused-restart-recovery.js";
 
 export async function updateStatusCommand(opts: UpdateStatusOptions): Promise<void> {
   const checkTimeoutMs = parseUpdateTimeoutMs(opts.timeout);
@@ -128,7 +99,8 @@ async function inspectUpdateStatus(
     return retainedRunStatus;
   };
   const deadline = performance.now() + timeoutMs;
-  const remainingMs = () => Math.max(1, deadline - performance.now());
+  // Installation, Git, and service inspections consume integer milliseconds.
+  const remainingMs = () => Math.max(1, Math.ceil(deadline - performance.now()));
   const inspect = async <T>(
     section: string,
     operation: () => T | Promise<T>,
@@ -236,33 +208,25 @@ async function inspectUpdateStatus(
         )
       : null;
 
-  const [update, channelIssues] = await Promise.all([
-    inspect<UpdateCheckResult>(
-      "installation",
-      () =>
-        checkUpdateStatus({
-          root,
-          timeoutMs: Math.min(checkTimeoutMs ?? Infinity, remainingMs()),
-          signal,
-          fetchGit: true,
-          useDetachedDevUpstream: configChannel === "dev",
-          includeRegistry: true,
-          resolveRegistryChannel: ({ installKind, git }) =>
-            resolveStatusRegistryUpdateChannel({
-              configChannel,
-              installKind,
-              git,
-            }),
-        }),
-      { root, installKind: "unknown", packageManager: "unknown" },
-    ),
-    inspect(
-      "channels",
-      () =>
-        readChannelStatusIssues(config, Math.min(checkTimeoutMs ?? 5_000, remainingMs()), signal),
-      [],
-    ),
-  ]);
+  const update = await inspect<UpdateCheckResult>(
+    "installation",
+    () =>
+      checkUpdateStatus({
+        root,
+        timeoutMs: Math.min(checkTimeoutMs ?? Infinity, remainingMs()),
+        signal,
+        fetchGit: true,
+        useDetachedDevUpstream: configChannel === "dev",
+        includeRegistry: true,
+        resolveRegistryChannel: ({ installKind, git }) =>
+          resolveStatusRegistryUpdateChannel({
+            configChannel,
+            installKind,
+            git,
+          }),
+      }),
+    { root, installKind: "unknown", packageManager: "unknown" },
+  );
   const git = update.git;
   const currentSha = git?.sha;
   const preferredTarget =
@@ -337,7 +301,7 @@ async function inspectUpdateStatus(
   const safeMessage = (message: string) =>
     sanitizeTerminalText(redactSensitiveText(message, { mode: "tools" }));
   const printWarning = (message: string) => defaultRuntime.log(theme.warn(message));
-  const configValidation = validateConfigObjectRaw(config);
+  const configValidation = validateConfigObjectRaw(applyImplicitAgentRosterDefaults(config));
   const configWarnings = configValidation.ok
     ? []
     : [
@@ -395,14 +359,6 @@ async function inspectUpdateStatus(
       };
     }
   }
-  const safeChannelIssues = channelIssues.map((issue) =>
-    Object.assign({}, issue, {
-      channel: safeMessage(issue.channel),
-      accountId: safeMessage(issue.accountId),
-      message: safeMessage(issue.message),
-      ...(issue.fix ? { fix: safeMessage(issue.fix) } : {}),
-    }),
-  );
   const [pendingMigrations, sessionWarnings] = databaseInspection
     ? await databaseInspection.warnings
     : [[], []];
@@ -416,26 +372,8 @@ async function inspectUpdateStatus(
     ...sessionWarnings,
   ].map(safeMessage);
   const migrationWarningsError = migrationWarningErrors.filter(Boolean).join("\n");
-  let packageActivation;
-  let packageActivationError: string | undefined;
-  try {
-    if (root) {
-      packageActivation = readPackageActivationReceipt(resolveUpdateInstallRoot(root));
-    }
-  } catch (error) {
-    packageActivationError = safeMessage(formatErrorMessage(error));
-  }
-
-  const packageReleases = root
-    ? await inspect(
-        "package releases",
-        async () => {
-          const { listPackageReleases } = await import("../../infra/package-release-retention.js");
-          return await listPackageReleases(root);
-        },
-        [],
-      )
-    : [];
+  const { releaseStatus, packageActivation, packageActivationError, packageReleases, releaseRows } =
+    await inspectUpdateReleaseStatus({ root, config, update, inspect, remainingMs, safeMessage });
 
   if (opts.json) {
     defaultRuntime.writeJson({
@@ -447,6 +385,7 @@ async function inspectUpdateStatus(
         config: configChannel,
       },
       availability: updateAvailability,
+      ...(releaseStatus ? { releaseStatus } : {}),
       ...(immutableCoverage ? { immutableCoverage } : {}),
       ...(update.immutable && !immutableCoverage
         ? { immutableCoverageError: immutableCoverageLines[0] }
@@ -454,7 +393,6 @@ async function inspectUpdateStatus(
       ...(runtimeFindings.length > 0 ? { runtimeFindings } : {}),
       ...(serviceDefinition ? { serviceDefinition } : {}),
       ...(lastGatewayInstallationReplacement ? { lastGatewayInstallationReplacement } : {}),
-      ...(safeChannelIssues.length > 0 ? { channelIssues: safeChannelIssues } : {}),
       ...(migrationWarnings.length > 0 ? { migrationWarnings } : {}),
       ...(migrationWarningsError ? { migrationWarningsError } : {}),
       ...runStatus,
@@ -478,7 +416,11 @@ async function inspectUpdateStatus(
         )
       : undefined;
   const gitLabel = formatGitInstallLabel(update);
-  const updateLine = formatUpdateOneLiner(update).replace(/^Update:\s*/i, "");
+  const updateLine =
+    releaseStatus?.notice ??
+    (releaseStatus?.trial && ["pending", "trial", "restoring"].includes(releaseStatus.trial.phase)
+      ? `release ${releaseStatus.trial.version} · ${releaseStatus.trial.phase}`
+      : formatUpdateOneLiner(update).replace(/^Update:\s*/i, ""));
   const tableWidth = getTerminalTableWidth();
   const installLabel =
     update.installKind === "host"
@@ -498,6 +440,7 @@ async function inspectUpdateStatus(
   const rows = [
     { Item: "Install", Value: installLabel },
     { Item: "Channel", Value: channelLabel },
+    ...releaseRows,
     ...(immutable
       ? [
           {
@@ -525,29 +468,11 @@ async function inspectUpdateStatus(
     ...(verifiedGateway
       ? [
           {
-            Item: "Last verified Gateway",
+            Item: "Last verified Gateway (historical)",
             Value: `version ${verifiedGateway.version} · build ${verifiedGateway.buildId} · PID ${verifiedGateway.pid} · boot ${verifiedGateway.bootId}`,
           },
         ]
       : []),
-    ...(packageActivation
-      ? [
-          {
-            Item: "Package recovery",
-            Value: `${packageActivation.phase} (${packageActivation.operationId})`,
-          },
-        ]
-      : []),
-    ...(packageActivation?.recoveryCommand
-      ? [{ Item: "Recovery command (external Node)", Value: packageActivation.recoveryCommand }]
-      : []),
-    ...(packageActivationError
-      ? [{ Item: "Package recovery", Value: packageActivationError }]
-      : []),
-    ...packageReleases.map((release) => ({
-      Item: release.selected ? "Active release" : "Retained release",
-      Value: `${release.id} · version ${release.version ?? "unknown"} · build ${release.build ?? "unknown"}${release.leased ? " · in use" : ""}`,
-    })),
     ...(gitLabel ? [{ Item: "Git", Value: gitLabel }] : []),
     {
       Item: "Update",
@@ -555,7 +480,7 @@ async function inspectUpdateStatus(
         ? updateInProgress
           ? `in progress · ${activeRun.phase}`
           : "needs attention · see run details below"
-        : updateAvailability.available
+        : updateAvailability.available && !releaseStatus?.notice && !releaseStatus?.trial
           ? theme.warn(`available · ${updateLine}`)
           : updateLine,
     },
@@ -602,15 +527,6 @@ async function inspectUpdateStatus(
   for (const warning of serviceDefinition?.warnings ?? []) {
     printWarning(`Warning: ${warning}`);
   }
-  for (const issue of safeChannelIssues) {
-    printWarning(`Channel ${issue.channel} ${issue.accountId}: ${issue.message}`);
-    if (issue.fix) {
-      defaultRuntime.log(issue.fix);
-    }
-  }
-  if (safeChannelIssues.length > 0) {
-    defaultRuntime.log("");
-  }
 
   for (const warning of migrationWarnings) {
     printWarning(`Warning: ${warning}`);
@@ -642,7 +558,9 @@ async function inspectUpdateStatus(
     }
     if (run) {
       if (!activeRun) {
-        defaultRuntime.log(`Last recorded update (${new Date(run.createdAtMs).toISOString()}):`);
+        defaultRuntime.log(
+          `Last recorded update (${new Date(run.createdAtMs).toISOString()}, historical):`,
+        );
       }
       if (staleRun) {
         defaultRuntime.log(`Update ${run.runId}: ${staleRun.guidance}`);
@@ -652,9 +570,23 @@ async function inspectUpdateStatus(
           `Abandoned update detected; the Gateway will reconcile its recorded outcome. Stop the Gateway first (${formatCliCommand("openclaw gateway stop --force")}), then run ${formatCliCommand("openclaw update repair")} to reconcile it now.`,
         );
       }
+      // A refused restart on a Gateway that is not responding has a recovery verified against
+      // the live service just now; name it as the next step, not as saved triage advice.
+      const refusedRestartRecovery =
+        currentRunHealth?.kind === "unavailable"
+          ? await inspect(
+              "refused restart recovery",
+              () => resolveRefusedRestartRecovery({ run, activeRoot: update.root }),
+              undefined,
+            )
+          : undefined;
       const report = renderUpdateRunReport(
         run,
-        run.status === "failed" ? { currentHealth: currentRunHealth } : {},
+        refusedRestartRecovery
+          ? { nextAction: refusedRestartRecovery }
+          : run.status === "failed"
+            ? { currentHealth: currentRunHealth }
+            : {},
       );
       const historical =
         currentRunHealth?.kind === "responding"
@@ -663,7 +595,8 @@ async function inspectUpdateStatus(
       if (!abandonedRun && !staleRun) {
         defaultRuntime.log(historical ?? report.headline);
       }
-      for (const line of historical ? [] : report.lines) {
+      const omission = historical ? formatUpdateRunOmittedSteps(run.steps) : undefined;
+      for (const line of historical ? (omission ? [omission] : []) : report.lines) {
         defaultRuntime.log(line);
       }
       defaultRuntime.log("");
@@ -698,7 +631,7 @@ async function inspectUpdateStatus(
     }
   }
 
-  const updateHint = activeRun ? null : formatUpdateAvailableHint(update);
+  const updateHint = activeRun || releaseStatus?.notice ? null : formatUpdateAvailableHint(update);
   if (updateHint) {
     printWarning(updateHint);
   }

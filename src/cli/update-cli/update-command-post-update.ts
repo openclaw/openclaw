@@ -66,7 +66,7 @@ export async function finishUpdate(
   params: FinishUpdateParams,
   { beforeFinalization, ...options }: FinishUpdateOptions = {},
 ): Promise<UpdateRunResult> {
-  const captured = terminal.captureUpdateFinalization(params);
+  const captured = terminal.captureUpdateFinalization(params, options);
   return await terminal.withUpdateProgressSettlement(
     params,
     beforeFinalization,
@@ -454,11 +454,12 @@ async function finishSettledUpdate(
           root: postUpdateRoot,
         });
       // A current core may converge plugins online, parking before fresh Doctor.
-      // A replaced core keeps convergence in its original stopped interval.
+      // A replaced core keeps convergence in its original stopped interval; a switched
+      // Git release converges after it verified, never stranding plugins on a failed trial.
       const deferPluginConvergence =
         shouldRestart &&
         params.preManagedServiceStop?.serviceMutationAllowed !== false &&
-        params.coreAlreadyCurrent === true &&
+        (params.coreAlreadyCurrent === true || params.gitRelease === true) &&
         params.preManagedServiceStop?.serviceUpdateVerdict?.kind === "owned";
       const runsPostActivationInspections =
         shouldRestart &&
@@ -556,6 +557,7 @@ async function finishSettledUpdate(
               params.opts.restart === false && currentServiceStop()?.running === true,
             result: resultWithPostUpdate,
             opts: params.opts,
+            gitReleaseRestartMode: restartContext.gitReleaseRestartMode,
             refreshServiceEnv: restartContext.refreshGatewayServiceEnv,
             definitionRecovery,
             serviceUpdateVerdict: restartContext.serviceUpdateVerdict,
@@ -635,7 +637,11 @@ async function finishSettledUpdate(
           });
           pendingRestartAtMs ??= stopped.stoppedAtMs;
         }));
+        // Only an already-current core reaches here with its root unbound: a replaced core's
+        // first restart rebound it, or owed the rebind. A second pass would restart again, or
+        // restart the previous definition.
         const requiresInstallRootRefresh =
+          params.coreAlreadyCurrent === true &&
           restartContext.serviceUpdateVerdict?.kind === "owned" &&
           restartContext.serviceUpdateVerdict.requiresInstallRootRefresh;
         if (

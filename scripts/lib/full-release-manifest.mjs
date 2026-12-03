@@ -4,7 +4,6 @@ import {
   validatePublicationAdmissionBinding,
 } from "../full-release-publication-contract.mjs";
 import { serializeReleaseArtifact } from "./full-release-evidence.mjs";
-import { BETA_FINAL_EVIDENCE_REUSE_POLICY } from "./release-beta-promotion.mjs";
 
 export function releaseManifestChildEvidence(child) {
   return {
@@ -17,47 +16,17 @@ export function releaseManifestChildEvidence(child) {
     triggeringActor: child.triggeringActor,
     repository: child.repository,
     jobs: child.timing.jobs.map(
-      ({
+      ({ name, status, conclusion, acceptedRunAttempt, startedAt, completedAt, url }) => ({
         name,
         status,
         conclusion,
         acceptedRunAttempt,
-        startedAt,
-        completedAt,
-        url,
-        firstIncompleteStep,
-      }) => ({
-        name,
-        status,
-        conclusion,
-        acceptedRunAttempt,
-        ...(firstIncompleteStep ? { firstIncompleteStep } : {}),
         startedAt,
         completedAt,
         url,
       }),
     ),
   };
-}
-
-export function releaseManifestRootPublication(root, reuse) {
-  if (reuse.requested && root?.publicationAdmissionContract !== undefined) {
-    const publication = {
-      sourceAdmissionContract: root.sourceAdmissionContract,
-      sourceAdmission: root.sourceAdmission,
-      publicationAdmissionContract: root.publicationAdmissionContract,
-      publicationAdmission: root.publicationAdmission,
-    };
-    validatePublicationAdmissionBinding(publication);
-    if (
-      root.sourceAdmission.runId !== reuse.rootRunId ||
-      root.sourceAdmission.candidateSha !== reuse.evidenceSha
-    ) {
-      throw new Error("reused publication admission differs from the retained root identity");
-    }
-    return publication;
-  }
-  return undefined;
 }
 
 export function buildReleaseValidationManifest({ plan, drain, context, reusedManifest }) {
@@ -78,9 +47,6 @@ export function buildReleaseValidationManifest({ plan, drain, context, reusedMan
     targetRef: context.targetRef,
     targetSha: plan.targetSha,
     candidateBinding: plan.candidate,
-    ...(plan.publicationArtifactSource === undefined
-      ? {}
-      : { publicationArtifactSource: plan.publicationArtifactSource }),
     publicationArtifacts: context.publicationArtifacts ?? { npmPreflight: null, docker: null },
     publishInputs: context.publishInputs,
     advisoryJobs: drain?.advisoryJobs ?? [],
@@ -113,21 +79,26 @@ export function buildReleaseValidationManifest({ plan, drain, context, reusedMan
   if (plan.evidenceReuse.requested && !root) {
     throw new Error("reused release evidence manifest is required at the manifest boundary");
   }
-  const rootPublication = releaseManifestRootPublication(root, plan.evidenceReuse);
+  let rootPublication;
+  if (plan.evidenceReuse.requested && root?.publicationAdmissionContract !== undefined) {
+    rootPublication = {
+      sourceAdmissionContract: root.sourceAdmissionContract,
+      sourceAdmission: root.sourceAdmission,
+      publicationAdmissionContract: root.publicationAdmissionContract,
+      publicationAdmission: root.publicationAdmission,
+    };
+    validatePublicationAdmissionBinding(rootPublication);
+    if (
+      root.sourceAdmission.runId !== plan.evidenceReuse.rootRunId ||
+      root.sourceAdmission.candidateSha !== plan.evidenceReuse.evidenceSha
+    ) {
+      throw new Error("reused publication admission differs from the retained root identity");
+    }
+  }
   const manifest = plan.evidenceReuse.requested
     ? {
         ...root,
         ...current,
-        ...(plan.evidenceReuse.policy === BETA_FINAL_EVIDENCE_REUSE_POLICY
-          ? {
-              validationInputs: {
-                ...context.validationInputs,
-                targetVersion: plan.targetVersion,
-                ...publicationIntentInputs(plan.sourceAdmission),
-                ...(plan.coveragePolicy ? { coveragePolicy: plan.coveragePolicy } : {}),
-              },
-            }
-          : {}),
         evidenceReuse: {
           policy: plan.evidenceReuse.policy,
           runId: plan.evidenceReuse.rootRunId,

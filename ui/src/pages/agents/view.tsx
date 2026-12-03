@@ -11,6 +11,7 @@ import {
   Switch,
 } from "solid-js";
 import { subtitleForRoute, titleForRoute } from "../../app-navigation.ts";
+import { pathForRoute } from "../../app-route-paths.ts";
 import { ConfigError } from "../../components/config-error.tsx";
 import { FloatingHeaderActions } from "../../components/solid/floating-header-actions.tsx";
 import { HubTabs } from "../../components/solid/hub-tabs.tsx";
@@ -37,6 +38,7 @@ import { buildAgentContext } from "../../lib/agents/display.ts";
 import { resolveAgentSettingsReadFailure } from "../../lib/agents/settings-access.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { AgentsPageMenu } from "./agents-page-menu.tsx";
@@ -225,12 +227,33 @@ export function Agents(props: AgentsProps) {
               <Show
                 when={selectedAgent()}
                 fallback={
-                  <>
-                    <SettingsSection title={t("agents.selectTitle")}>
-                      <SettingsEmpty message={t("agents.selectSubtitle")} />
-                    </SettingsSection>
-                    {agentDefaultsRow()}
-                  </>
+                  <Show
+                    when={props.unavailableAgentId}
+                    fallback={
+                      <>
+                        <SettingsSection title={t("agents.selectTitle")}>
+                          <SettingsEmpty message={t("agents.selectSubtitle")} />
+                        </SettingsSection>
+                        {agentDefaultsRow()}
+                      </>
+                    }
+                  >
+                    {(id) => (
+                      <SettingsUnavailable
+                        message={
+                          <>
+                            {t("agents.unavailableTarget", { id: id() })}{" "}
+                            <a
+                              href={pathForRoute("agents", props.basePath)}
+                              onClick={(event) => handleNavigationClick(event, props.onOpenAgents)}
+                            >
+                              {t("agents.openSettings")}
+                            </a>
+                          </>
+                        }
+                      />
+                    )}
+                  </Show>
                 }
               >
                 {(agent) => (

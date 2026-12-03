@@ -160,9 +160,7 @@ export async function assertDatabasePortPluginMigrationsComplete(params: {
       }
       if (unavailable.length > 0) {
         throw new DatabasePortError(
-          `Database port could not inspect registered plugin migrations.
-${unavailable.join("\n")}
-Fix or remove each named plugin, then retry the port.`,
+          `Database port could not inspect registered plugin migrations.\n${unavailable.join("\n")}\nFix or remove each named plugin, then retry the port.`,
         );
       }
       const pending: string[] = [];

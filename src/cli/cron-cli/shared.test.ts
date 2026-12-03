@@ -6,16 +6,15 @@ import type { RuntimeEnv } from "../../runtime.js";
 import { ExpectedCliError } from "../expected-cli-error.js";
 import { formatCliFailureLines, formatCliJsonFailure } from "../failure-output.js";
 import { CronCliError } from "./cron-cli-error.js";
+import { parseAt, parsePositiveCronDurationMs } from "./input-options.js";
 import { resolveCronCreateScheduleFromArgs as createSchedule } from "./schedule-options.js";
 import {
   coerceCronDeliveryPreviews,
   enrichCronJsonWithStatus,
   getCronChannelOptions,
   handleCronCliError,
-  parseAt,
   parseCronCommandEnv,
   parseCronStringList,
-  parsePositiveCronDurationMs,
   printCronList,
   printCronShow,
 } from "./shared.js";
@@ -182,6 +181,32 @@ it.each`
   ${"auto-disabled after run failures"}    | ${disabled("consecutive-failures", 10)}                                                                                                                                                                                                   | ${["disabled (10x)"]}                  | ${["status: disabled (10x)"]}                                     | ${undefined} | ${{ status: "disabled", state: { autoDisabled: { reason: "consecutive-failures", consecutiveErrors: 10 } } }}
   ${"auto-disabled after schedule errors"} | ${disabled("schedule-errors", 3)}                                                                                                                                                                                                         | ${["disabled (schedule)"]}             | ${[]}                                                             | ${undefined} | ${undefined}
 `("renders $name", expectRendering);
+
+it("shows the next admission retry and waiting reason without changing the last run outcome", () => {
+  const now = Date.now();
+  vi.useFakeTimers().setSystemTime(now);
+  const due = now - 60_000;
+  const reason = "Outside this automation's active hours";
+  const job = makeJob({
+    schedule: { kind: "at", at: new Date(due).toISOString() },
+    state: {
+      nextRunAtMs: due,
+      lastRunStatus: "ok",
+      admissionDeferred: { reason, sinceMs: due, retryAtMs: now + 30_000, attempts: 1 },
+    },
+  });
+  const { list, show } = renderJob(job);
+  expect(list[1]).toMatch(/\bin <1m\s+-\s+waiting\s/u);
+  expect(list).toContain(`  waiting: ${reason}`);
+  expectText(show, "next: in <1m", "status: waiting", `waiting: ${reason}`);
+  expect(enrichCronJsonWithStatus(job)).toMatchObject({
+    status: "ok",
+    state: { nextRunAtMs: due },
+  });
+  expect(enrichCronJsonWithStatus({ jobs: [job] })).toMatchObject({
+    jobs: [{ status: "ok" }],
+  });
+});
 
 it("sanitizes, truncates and aligns names and session targets by terminal width", () => {
   const prefix20 = "x".repeat(20);

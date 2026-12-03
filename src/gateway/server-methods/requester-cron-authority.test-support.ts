@@ -25,6 +25,7 @@ import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db-lifecycle.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "../agent-runtime-approval-authority.js";
@@ -47,8 +48,12 @@ export const cfg = { agents: { entries: { main: {} } } };
 export let stateDir: string;
 export let cron: CronService;
 
+/**
+ * Seeds the requester session's creator. Pass an email when the test runs scheduled occurrences:
+ * those check that the creator's recorded human owner exists as a real profile.
+ */
 export function installRequesterCronAuthorityTestHooks(
-  createdActor: SessionCreatedActor | (() => SessionCreatedActor) = CREATOR,
+  createdActor: SessionCreatedActor | (() => SessionCreatedActor) | string = CREATOR,
 ) {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -63,7 +68,12 @@ export function installRequesterCronAuthorityTestHooks(
         sessionId: SESSION_ID,
         updatedAt: 1,
         lifecycleRevision: "original",
-        createdActor: typeof createdActor === "function" ? createdActor() : createdActor,
+        createdActor:
+          typeof createdActor === "string"
+            ? { ...CREATOR, id: ensureProfileForEmail(createdActor).id }
+            : typeof createdActor === "function"
+              ? createdActor()
+              : createdActor,
       },
     );
   });

@@ -260,6 +260,60 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     }
   };
   setReplyCompletion("empty");
+<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
+=======
+  const groupSystemPrompt = normalizeOptionalString(promptSessionCtx.GroupSystemPrompt) ?? "";
+  const inboundMetaPrompt = buildInboundMetaSystemPrompt(
+    isNewSession ? promptSessionCtx : { ...promptSessionCtx, ThreadStarterBody: undefined },
+    cfg,
+    { includeFormattingHints: !useFastReplyRuntime },
+  );
+  const execOverridePromptHint = buildExecOverridePromptHint({
+    execOverrides,
+    elevatedLevel: resolvedElevatedLevel,
+    fullAccessAvailable: fullAccessState.available,
+    fullAccessBlockedReason: fullAccessState.blockedReason,
+  });
+  const staticSystemPromptParts = [
+    sessionStableConversationContext,
+    groupIntro,
+    groupSystemPrompt,
+    execOverridePromptHint,
+  ].filter(Boolean);
+  // Metadata, conversation guidance and exec state vary per turn; configured policy does not.
+  // CLI binding facts keep the exec hint, so CLI session reuse is unchanged.
+  const turnContextText = [
+    inboundMetaPrompt,
+    sessionStableConversationContext,
+    groupIntro,
+    execOverridePromptHint,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  const extraSystemPromptParts = [turnContextText, groupSystemPrompt].filter(Boolean);
+  const extraSystemPromptTurnContext = turnContextText
+    ? { start: 0, text: turnContextText }
+    : undefined;
+  const sourceConversationContextPromptOffset = sessionStableConversationContext
+    ? inboundMetaPrompt
+      ? inboundMetaPrompt.length + 2
+      : 0
+    : undefined;
+  const extraSystemPromptStatic = staticSystemPromptParts.join("\n\n");
+  const cliSessionBindingFacts = {
+    extraSystemPromptStatic,
+    ...(sessionPromptSourceReplyDeliveryMode
+      ? { sourceReplyDeliveryMode: sessionPromptSourceReplyDeliveryMode }
+      : {}),
+  };
+  const silentReplyPromptMode: SilentReplyPromptMode =
+    isInternalPromptChannel ||
+    terminalReplyExpectation === "result-required" ||
+    sessionStableConversationContext ||
+    sourceReplyDeliveryMode === "message_tool_only"
+      ? "none"
+      : "generic";
+>>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
   const baseBody = sessionCtx.agentText ?? "";
   const rawBodyTrimmed = (ctx.commandText ?? "").trim();
   const baseBodyTrimmedRaw = baseBody.trim();
@@ -330,7 +384,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     cwd: sessionEntry?.spawnedCwd,
   });
   if (opts?.scheduledAutomation) {
-    opts.operatorAuthority?.assertCurrent();
     opts.abortSignal?.throwIfAborted();
     opts.queuedFollowupAbortSignal?.throwIfAborted();
     opts.replyOperation?.abortSignal.throwIfAborted();

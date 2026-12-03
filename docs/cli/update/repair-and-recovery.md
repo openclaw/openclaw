@@ -197,7 +197,11 @@ copy does not replace an earlier update's originals. Before allocating another
 standalone copy, Doctor can reuse its newest sealed standalone capture after
 verifying every retained file and comparing the complete current config/includes,
 database ownership and discovery, declared plugin resources, directory contents,
-links, missing paths, permissions, and file digests. Timestamps alone never prove
+links, missing paths, permissions, and file digests. It first compares the recorded
+kinds, permissions and sizes with the current files, then every SQLite page after the
+first with the retained image (except FULL auto-vacuum databases, whose image may differ
+there). A difference, such as rows the Gateway wrote since the capture, skips that
+verification and takes a fresh capture directly. Timestamps alone never prove
 that the source is unchanged. SQLite reuse requires exact consolidated bytes and
 no nonempty WAL or rollback journal. Doctor uses the same private snapshot producer
 as fresh capture and compares each image's complete digest, including normalized
@@ -214,9 +218,6 @@ change persisted state. When a fresh copy is needed, standalone `doctor --fix`
 snapshots databases under its own maintenance custody with a single isolated backup worker.
 Shared database families larger than 64 MiB keep discovery copies in an isolated process
 so a slow copy does not block Doctor's main thread from processing cancellation.
-Official image activation keeps one such copy per container: after a capture
-succeeds, later starts of the same container skip the repeated full copy, keep
-that copy, and still retire other expired Doctor captures.
 Standalone Doctor keeps the newest three sealed captures and expires captures older
 than 30 days, always preserving the newest sealed capture. Each successful standalone
 `doctor --fix` capture retires older eligible copies and reports each removal.
@@ -381,7 +382,26 @@ beside the installation or in the system temporary directory. The updater settle
 its workers after success, failure, an exception, or `SIGINT`/`SIGTERM`, including
 failures while reporting the outcome. Complete projections record
 `Runtime retained at <path>: <reason>` for the next eligible update or Doctor
-cleanup, so recursive deletion does not delay command exit. Incomplete preparation
+cleanup, so recursive deletion does not delay command exit. Each runtime records
+the update process that created it in `owner.json`; cleanup removes the runtime
+once that process has exited and no running process points into the directory
+([Doctor checks](/cli/doctor/checks)). On a prepared-release install,
+`openclaw update` runs this cleanup in its own process before the update starts, and its
+outcome never changes the update's. With a `--timeout` under 20 minutes it skips the
+cleanup, because the process census cannot be interrupted. The Gateway's `update.run` and automatic updates do
+not run it: the process census would block the serving Gateway, and for a runtime without
+`owner.json` it cannot tell the requesting `openclaw update` from an older updater still
+using it. Inside a container, cleanup keeps runtimes and says so, because host processes
+are not visible. Updaters through 2026.11.10 write no `owner.json`. Their runtime holds
+exactly `retained-files.json`, `tree/` and `update-native-gate.mjs`, and the file list
+starts with the retained `package.json`. Cleanup recognizes it by that projected
+OpenClaw package, also after the installation moved to a new path (a pnpm global install
+directory or a Git release folder), and removes it under the same process checks. Without a
+recorded creator, any running OpenClaw command that could be an updater keeps it. A
+directory with this name that matches neither shape is kept and reported as not matching a
+runtime an OpenClaw updater created; OpenClaw never deletes it. Run
+`openclaw doctor --fix` before uninstalling; manual removal on Windows needs the
+extended-length path prefix ([Uninstall](/install/uninstall#remove-the-cli)). Incomplete preparation
 keeps immediate best-effort cleanup. Unsettled workers retain their runtime with
 the failure reason. A cleanup warning does not replace the original update
 outcome. An earlier nonzero exit remains nonzero while workers are draining.
@@ -703,6 +723,13 @@ process arguments and working directories. On macOS it does not read process
 environments, which some macOS releases report without a bounded end; a process
 whose arguments cannot be read still leaves the census incomplete. Processes
 started by the repair itself are never handoff work, so they do not block it.
+The census also counts OpenClaw processes, such as a running Gateway and its
+workers, unless their whole process ancestry started after the handoff's last
+activity plus that grace. A Gateway started inside that window, for example
+right after a [manual installation hop](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun),
+keeps repair refusing with `Handoff descendants remain alive or unverified` and
+its PIDs. Run `openclaw gateway stop`, rerun `openclaw update repair`, then
+`openclaw gateway start`; repair does not restart a Gateway that you stopped.
 
 When a package journal pins an existing historical lease store, repair checks
 that store before settling publication, even if the current per-user store is
@@ -1211,9 +1238,9 @@ exclusive offline ownership, or asks the running Gateway to perform retirement
 under its own live ownership. It does not stop or restart the Gateway for cleanup.
 This also applies to the macOS app's CLI updates and `--no-restart`; that flag does
 not bypass state ownership. Gateway-owned restart completion performs the same
-retirement after it records success. A failed update that never reached repair or
-activation attempts the same retirement after its failure is recorded, including
-its own capture.
+retirement after it records success. A failed update attempts the same retirement
+after its failure is recorded when no update recovery is pending. One that never
+reached repair or activation also retires its own capture.
 
 External supervisors using `update migrate` and `update finish` attempt the same
 cleanup when they finish an accepted update, after retiring their rollback journal.
@@ -1242,9 +1269,101 @@ eligible update and Doctor captures can still be retired.
 There is no age-only expiration of update captures or migration originals, no
 total-size cap, and no byte-budget-driven deletion.
 
+<a id="what-automatic-cleanup-deletes" />
+
+### What automatic cleanup deletes
+
+Automatic cleanup deletes a file only when it can prove the updater made it: the
+name and location match what the updater writes, a record links it to an update
+run, and the file still matches that record. Run order, not file times, decides
+what is old.
+
+After an update is verified successful (the new version is serving and its health
+check passed), cleanup deletes at once:
+
+- the Doctor pre-migration backups that update's Doctor took
+  (`<database>.pre-startup-migration-<id>.bak`). Their manifest in
+  `session-sqlite-migration-runs/` records the update's run id (`updateRunId`), and
+  that run's outcome releases them. The live database keeping its inode is not
+  required: the updater's own rollback and the startup swap replace that file.
+- the restorable pre-migration database snapshots that update took
+  (`<package-backup>.databases`, or `.artifacts/<name>.databases` for Git
+  checkouts), as before.
+- an already-current run's own original-state capture, when that run ends.
+- the same Doctor backups, `<database>.migrated-<runId>` files, and failed or
+  rolled-back original-state captures of every earlier update that finished
+  before the verified one started. A database rollback writes
+  `<database>.migrated-<runId>.receipt.json` before it moves the migrated files
+  aside; cleanup deletes only the files that receipt lists, with the recorded
+  device, inode, size, and modification time, then the receipt.
+- the pre-migration database snapshot directories that earlier updates kept
+  (failed or rolled-back updates, and successful ones whose automatic restoration
+  was unavailable), once those updates finished before the verified one started.
+  The snapshot directory's name carries a transaction id, not a run id, so the
+  link is the `database snapshot` location that update recorded in update
+  history. Cleanup deletes only a real directory at that recorded path, under a
+  name the updater gives snapshots, and only if it is still the same directory it
+  listed. This reaches a snapshot under a previous install root when the update
+  that took it recorded that path. Update history records the location relative
+  to the home directory, or in full for a package backup outside it. Updaters
+  that rebuilt a Git checkout in place kept their snapshots in the checkout's
+  `.artifacts` directory, and cleanup finds those the same way. Update history
+  records no usable location for a checkout outside the home directory, so
+  cleanup does not find that checkout's snapshots.
+- superseded original-state captures, by the rules above.
+
+Doctor backups whose manifest predates `updateRunId` keep their previous rules: they
+are removed only after Doctor marked them complete and a later successful update
+superseded them; otherwise they stay and are listed.
+
+A cleanup that ran before the update's health verification was recorded runs again
+at the next cleanup point once verification lands.
+
+Without a later verified update, cleanup decides per database, not per run: an older
+backup of a database is deleted only when a newer run left a Doctor backup of that same
+database whose recorded content still verifies, and only while no update recovery is
+pending and no update run is unfinished. A newer run whose backup of a database is
+damaged or missing stands in for nothing, and moved-aside `.migrated-<runId>` files never
+stand in for an older backup (their receipt records no checksum). Backups taken by one
+Doctor run are kept or deleted together. So every database with an intact backup and no
+verified update after it keeps at least one intact backup. No Doctor backup or
+moved-aside copy is deleted while the live database it belongs to is missing.
+
+Cleanup never deletes:
+
+- Doctor cron repair backups (`openclaw.sqlite.doctor-cron-*.bak`).
+- backups without a manifest or receipt, including Doctor backups written before
+  manifests existed and `.migrated-*` files from before receipts existed.
+- a backup whose manifest names an update run with no record.
+- anything a pending recovery or an unfinished update run references.
+- the `.databases` snapshot the latest verified update kept because its automatic
+  restoration was unavailable, and snapshots of any update after it. They wait
+  for the next verified update.
+- `.databases` snapshot directories that no listed update recorded with a usable
+  location: cleanup reads the newest 100 updates, and only file times could order
+  such a directory against a verified update. Cleanup lists those beside a recorded
+  snapshot as `orphan-database-snapshot` with their size; it does not search
+  other locations. Doctor reports npm snapshot directories with their size.
+- files outside the state directory, the install root, and the release prefix, or
+  any name the updater does not write, such as your own `openclaw.sqlite.bak`.
+
+The update result's `recovery-artifact-cleanup` step lists what was removed with its
+logical size and the total (file lengths; sparse or cloned files can release less disk
+space), what was kept and why, and each file kept as
+`Kept: not provably ours` with its size. To decide about those, ask your agent with
+`openclaw triage`; an unmanifested backup can also be removed by stopping the Gateway
+(`openclaw gateway stop`) and running
+`openclaw update cleanup --include-unmanifested <path>`. A deletion that fails is a
+warning on the update and never changes its outcome; the next update retries it.
+The run record keeps the summary line and any warning; a cleanup that runs again after
+late verification replaces them.
+These rules apply when the installed updater or Gateway that finishes the update
+includes them; manifests and receipts written by older builds stay protected.
+
 `openclaw status` (including `--json`) and read-only Doctor report local recovery
 copy logical bytes and counts by kind: update captures, standalone Doctor
-captures, and migration originals. Each kind separates retirable, protected,
+captures, and migration originals. Recorded database snapshots count as update
+captures. Each kind separates retirable, protected,
 and unmanifested/orphan copies. Status uses a bounded metadata/file-size scan,
 not payload hashing. An incomplete estimate reports observed bytes only;
 unverified eligibility stays protected. Entry, metadata-byte, and time limits
@@ -1441,6 +1560,26 @@ captures through their sealed manifests; it never reads the captured payload:
   file in the capture directory. `unreadable-update-history` also
   keeps every capture protected.
 
+Pre-migration database snapshot directories that update history records are
+listed with `kind: "database-snapshot"`, their run id, and logical bytes:
+
+- `candidate` / `superseded-by-verified-update`: the update finished, and a later
+  update that started after it succeeded with recorded Gateway health
+  verification.
+- `protected` / `awaiting-later-verified-update`: no verified successful update
+  started after this update finished. This includes the latest verified update's
+  own snapshot.
+- `protected` / `unfinished-update-run` or `pending-update-recovery`: the update
+  is still running, or its recorded recovery has not settled.
+- `protected` / `orphan-database-snapshot`: a directory with a snapshot name
+  beside a recorded snapshot that no listed update recorded.
+  `--include-unmanifested` does not select it.
+- `failed` / `database-snapshot-retirement-failed`: removal did not finish. With
+  `database.postgres.recoveryCaptures: "server"`, a snapshot's export manifests name
+  capture schemas on the PostgreSQL server. Cleanup drops those schemas first, through
+  the configured connection, and keeps the snapshot directory when the drop fails. Fix
+  the connection, then run cleanup again.
+
 Older `doctor-*` directories classified as `candidate` are also safe to delete by
 hand while OpenClaw is stopped. Keep the newest retained copies and never manually
 delete protected incomplete, unreadable, or active-recovery-referenced captures. Prefer cleanup
@@ -1456,11 +1595,13 @@ upgrading does not change the older installed updater's cleanup behavior.
 Retiring a capture deletes its whole directory, including any `candidate` and
 `prepared` recovery generations inside it, under the same exclusive ownership as
 the rest of cleanup. An interrupted removal leaves the remainder attributed to the
-same run, so rerunning cleanup finishes it.
+same run, so rerunning cleanup finishes it. Database snapshot directories are
+removed the same way.
 
 The JSON result contains `stateDir`, `status`, `artifacts`, `missingOriginals`, and `totals`. Each
 artifact reports its path, run ids, logical bytes, outcome, and reason; update
-captures also carry `kind: "update-capture"`. Totals separate candidates,
+captures also carry `kind: "update-capture"` and database snapshots
+`kind: "database-snapshot"`. Totals separate candidates,
 verification-required, protected, blocked, and removed bytes, including update
 captures. Removal failures exit nonzero. Keep the recovery manifests and rerun
 cleanup to finish recorded interrupted work; a retry does not delete a recreated

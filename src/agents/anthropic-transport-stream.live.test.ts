@@ -412,13 +412,13 @@ describeProviderLive("anthropic transport stream provider live", () => {
 
   it.for([
     {
-      name: "keeps a healthy forced tool when a sibling schema is malformed",
+      name: "keeps a healthy forced tool when a sibling descriptor is unreadable",
       sdk: false,
       value: "LIVE_OK",
       errorPrefix: "forced",
     },
     {
-      name: "keeps a healthy forced tool through the Anthropic SDK with a malformed sibling schema",
+      name: "keeps a healthy forced tool through the Anthropic SDK provider",
       sdk: true,
       value: "SDK_OK",
       errorPrefix: "SDK forced",
@@ -435,37 +435,47 @@ describeProviderLive("anthropic transport stream provider live", () => {
       contextWindow: 200_000,
       maxTokens: 512,
     });
-    const context: Parameters<typeof streamAnthropic>[1] = {
+    const context = {
       messages: [
         {
           role: "user",
           content: `Call healthy_probe with value ${value}.`,
-          timestamp: Date.now(),
+          ...(sdk ? { timestamp: Date.now() } : {}),
         },
       ],
       tools: [
         {
-          // Unreadable descriptors are stream errors (tool-descriptor-errors.test.ts).
-          // Readable but invalid schemas are instead omitted during projection.
-          name: "malformed_schema_probe",
-          description: "Malformed schema probe",
-          parameters: Type.Unsafe({ type: "object", required: "value" }),
+          name: "unreadable_probe",
+          description: "Unreadable probe",
+          get parameters() {
+            throw new Error("live unreadable parameters getter");
+          },
         },
         {
           name: "healthy_probe",
           description: "Return the requested probe value.",
-          parameters: Type.Object({ value: Type.String() }),
+          parameters: {
+            type: "object",
+            properties: { value: { type: "string" } },
+            required: ["value"],
+          },
         },
       ],
     };
-    const options: Parameters<typeof streamAnthropic>[2] = {
+    const options = {
       apiKey: ANTHROPIC_KEY,
       maxTokens: 128,
       toolChoice: { type: "tool", name: "healthy_probe" },
-    };
+    } as AnthropicStreamOptions;
     const stream = sdk
-      ? streamAnthropic(model, context, options)
-      : await Promise.resolve(createAnthropicMessagesTransportStreamFn()(model, context, options));
+      ? streamAnthropic(model, context as unknown as Parameters<typeof streamAnthropic>[1], options)
+      : await Promise.resolve(
+          createAnthropicMessagesTransportStreamFn()(
+            model,
+            context as unknown as AnthropicStreamContext,
+            options,
+          ),
+        );
 
     const result = await stream.result();
     if (result.stopReason === "error" && isLiveBillingDrift(result.errorMessage ?? "")) {

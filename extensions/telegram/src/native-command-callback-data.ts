@@ -1,4 +1,4 @@
-import { stampAgentControlValue } from "openclaw/plugin-sdk/agent-control-runtime";
+import { stampAgentControlValue } from "openclaw/plugin-sdk/interactive-runtime";
 
 const TELEGRAM_NATIVE_COMMAND_CALLBACK_PREFIX = "tgcmd:";
 const TELEGRAM_OPAQUE_CALLBACK_PREFIX = "tgcb1:";
@@ -29,10 +29,6 @@ export function hasTelegramOpaqueCallbackPrefix(data?: string | null): boolean {
 
 export function parseTelegramOpaqueCallbackData(data?: string | null): string | null {
   return parseTelegramTypedCallbackEnvelope(TELEGRAM_OPAQUE_CALLBACK_PREFIX, data);
-}
-
-export function hasTelegramAgentCallbackPrefix(data?: string | null): boolean {
-  return data?.startsWith(TELEGRAM_AGENT_CALLBACK_PREFIX) === true;
 }
 
 /** Re-expresses a v2026.11.5 agent envelope as the core-marked callback value it stands for. */

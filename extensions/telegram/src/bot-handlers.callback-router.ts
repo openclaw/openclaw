@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { Context } from "grammy";
-import { agentControlText } from "openclaw/plugin-sdk/agent-control-runtime";
 import { resolveAgentDir, resolveDefaultModelForAgent } from "openclaw/plugin-sdk/agent-runtime";
 import { parseExecApprovalCommandText } from "openclaw/plugin-sdk/approval-reply-runtime";
 import { buildCommandsMessagePaginated } from "openclaw/plugin-sdk/command-status";
+import { agentControlText } from "openclaw/plugin-sdk/interactive-runtime";
 import { applySessionModelSelection } from "openclaw/plugin-sdk/model-session-runtime";
 import {
   formatModelsAvailableHeaderAsync,
@@ -72,7 +72,6 @@ import {
   type ProviderInfo,
 } from "./model-buttons.js";
 import {
-  hasTelegramAgentCallbackPrefix,
   hasTelegramOpaqueCallbackPrefix,
   parseTelegramAgentCallbackData,
   parseTelegramNativeCommandCallbackData,
@@ -142,12 +141,9 @@ export function createTelegramCallbackRouter({
       const opaqueCallbackData = parseTelegramOpaqueCallbackData(callback.data?.trimStart());
       // Agent-authored values stay data even when slash-prefixed; commands use action.type "command".
       // Agent buttons already delivered by v2026.11.5 continue as their marked value.
-      const hasReservedAgentPrefix = hasTelegramAgentCallbackPrefix(data);
-      const legacyAgentCallbackData = parseTelegramAgentCallbackData(data);
-      const agentCallbackData = legacyAgentCallbackData ?? data;
+      const agentCallbackData = parseTelegramAgentCallbackData(data) ?? data;
       const agentCallbackText = agentControlText(agentCallbackData);
-      const hasReservedTypedPrefix =
-        hasReservedOpaquePrefix || hasReservedAgentPrefix || agentCallbackText !== undefined;
+      const hasReservedTypedPrefix = hasReservedOpaquePrefix || agentCallbackText !== undefined;
       const genericCallbackText = data.startsWith("/") ? data : `callback_data: ${data}`;
       const callbackCommandText =
         nativeCallbackCommand ??
@@ -311,10 +307,6 @@ export function createTelegramCallbackRouter({
       }
       if (hasReservedApprovalPrefix) {
         await approvalRuntime.handleMalformedReserved();
-        return;
-      }
-      if (hasReservedAgentPrefix && legacyAgentCallbackData === null) {
-        await terminalizeUnavailableCallback();
         return;
       }
       if (
@@ -497,7 +489,9 @@ export function createTelegramCallbackRouter({
           const safePage = Math.max(1, Math.min(page, totalPages));
           const currentModel =
             sessionState.model ||
-            `${activeResolvedDefault.provider}/${activeResolvedDefault.model}`;
+            (activeResolvedDefault
+              ? `${activeResolvedDefault.provider}/${activeResolvedDefault.model}`
+              : undefined);
           const availability = modelData.modelMenu?.byProvider.get(provider);
           const buttons = buildModelsKeyboard({
             provider,
@@ -540,8 +534,8 @@ export function createTelegramCallbackRouter({
             agentId: sessionState.agentId,
           });
           const isDefaultSelection =
-            selection.provider === resolvedDefault.provider &&
-            selection.model === resolvedDefault.model;
+            selection.provider === resolvedDefault?.provider &&
+            selection.model === resolvedDefault?.model;
           const persistedSessionEntry = sessionState.sessionEntry;
           const sessionEntryMissing = persistedSessionEntry === undefined;
           const sessionEntry = persistedSessionEntry ?? {
@@ -568,10 +562,10 @@ export function createTelegramCallbackRouter({
               sessionEntry,
               sessionStore,
               allowCreate: sessionEntryMissing,
-              defaultProvider: resolvedDefault.provider,
-              defaultModel: resolvedDefault.model,
-              currentProvider: currentSelection.provider,
-              currentModel: currentSelection.model,
+              defaultProvider: resolvedDefault?.provider ?? selection.provider,
+              defaultModel: resolvedDefault?.model,
+              currentProvider: currentSelection?.provider,
+              currentModel: currentSelection?.model,
               modelCatalog: modelData.modelCatalog,
               canPersistStickyModelSelection: false,
               request: {

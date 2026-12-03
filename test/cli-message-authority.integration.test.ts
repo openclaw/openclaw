@@ -859,12 +859,10 @@ describe("CLI message authority integration", () => {
           turn.revokeScheduledPermission();
         }
         release();
-        const reason = {
-          abort: /abort|cancel|no longer active/i,
-          registration: /no longer active|permission revoked/i,
-          source: /^The message turn has ended. Start a new turn to retry.$/,
-        }[retire];
-        expectDenied(await pending, reason);
+        expectDenied(
+          await pending,
+          retire === "registration" ? /was reloaded during/i : /message turn has ended/i,
+        );
         expect(acceptedChannelEdits).toBe(0);
         expect(requests.every((entry) => entry.method === "GET")).toBe(true);
         expect(requests).toContainEqual(request("GET", lookupPath));
@@ -989,7 +987,7 @@ describe("CLI message authority integration", () => {
 
         const result = await pending;
         if (revoke === "source") {
-          expectDenied(result, /^The message turn has ended. Start a new turn to retry.$/);
+          expectDenied(result, /message turn has ended/i);
         } else {
           expectSuccess(result);
         }

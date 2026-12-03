@@ -121,17 +121,6 @@ suite.define(() => {
         await evaluateControlUiContext(page, (context) => context.theme.setMode("light"));
       }
       if (width <= 768) {
-        await captureUiProof(
-          suite,
-          page,
-          "chevrons-" +
-            (process.env.OPENCLAW_PROOF_STAGE ?? "after") +
-            "-" +
-            agentCount +
-            "-" +
-            width +
-            ".png",
-        );
         for (const trigger of await triggerRow.locator(".new-session-page__trigger").all()) {
           const label = trigger.locator(".new-session-page__trigger-label");
           const textRight = await label.evaluate((element) => {

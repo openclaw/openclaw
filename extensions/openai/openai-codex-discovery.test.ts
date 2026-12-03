@@ -56,6 +56,23 @@ describe("OpenAI discovered subscription models", () => {
     ]);
     expect(provider.models.map((model) => model.id)).toContain("gpt-launch-day");
   });
+  it("treats an empty subscription list as a failed listing", async () => {
+    const { outcomes } = await runCatalogWithFetchGuard({
+      fetchGuard: async ({ url }) => ({
+        response: Response.json({ models: [] }),
+        finalUrl: url,
+        release: async () => undefined,
+      }),
+      auth: {
+        mode: "oauth",
+        apiKey: "oauth-token",
+        discoveryApiKey: "oauth-token",
+        source: "profile",
+        profileId: "openai:chatgpt",
+      },
+    });
+    expect(outcomes.map((outcome) => outcome.status)).toEqual(["unavailable"]);
+  });
   it.each([128_000, undefined])(
     "preserves the active window %s and enabled reasoning for discovered GPT-6.1 Sol",
     async (contextWindow) => {

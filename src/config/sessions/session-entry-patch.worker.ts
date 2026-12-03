@@ -192,9 +192,10 @@ export function commitSessionEntryPatch(
           ? captureTrajectoryRuntimeRetentionMetadataMutation(database.db)
           : undefined;
       const options = {
+        authoringPresentationMutation: input.authoringPresentationMutation,
         consumePendingReset: input.consumePendingReset,
         providerReviewMutation: input.providerReviewMutation,
-        workerGuard: { cliHistory: input.cliHistory, conversation: input.conversation },
+        workerGuard: { conversation: input.conversation },
         assertCommitAllowed: () => {
           const validation = readSessionSourceValidation(database, input.sources);
           const { refusedSource } = validation;
@@ -254,11 +255,13 @@ export function commitSessionEntryPatch(
           };
           return transferSessionEntryWorkerCandidate(database, admit, result);
         }
+        const writeIntent: { authoringPresentationMutation?: true } = {};
         const next = projectSessionEntryPatch({
           ...input,
           existing,
           writeBase,
           operation: input.operation,
+          writeIntent,
           onLifecycleProjection: (effects) => {
             lifecycleEffects = effects;
           },
@@ -268,7 +271,7 @@ export function commitSessionEntryPatch(
           fresh,
           writeBase,
           next,
-          options,
+          options: { ...options, ...writeIntent },
         });
       } else {
         mutation = applySessionEntryPatchInDatabase(database, {

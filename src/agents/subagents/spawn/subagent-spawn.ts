@@ -149,7 +149,6 @@ export async function spawnSubagentDirect(
       throw new Error("Operator subagent spawn requires its current Gateway binding");
     }
     if (params.collect && operatorAuthority) {
-      operatorAuthority.assertCurrent();
       preparationHold.retainAuthority(operatorAuthority.retain?.());
     }
     const childPlan = await resolveSubagentChildPlan({
@@ -163,7 +162,7 @@ export async function spawnSubagentDirect(
       sandboxMode,
       swarmEnabled: swarmConfig.enabled,
       requesterSandboxed: ctx.sandboxed,
-      spawnedBy: { profileId: creatorProfileId, operatorScopes: operatorAuthority?.scopes },
+      spawnedBy: { profileId: creatorProfileId, operatorAuthority },
     });
     if (!childPlan.ok) {
       return childPlan.result;

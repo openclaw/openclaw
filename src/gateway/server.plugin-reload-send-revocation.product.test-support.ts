@@ -62,9 +62,8 @@ const DONE = "BOB-TARGET-COMPLETED-7d2e";
 const WAKE =
   "Continue the original task in this conversation. Do not repeat a completed operation.";
 const UNDELIVERED = "could not continue this conversation automatically";
-// The accepted continuation survives; the next start checks Bob's original source.
-const CONTINUATION_REVOKED =
-  "operator source authority is no longer active. Reconnect to the Gateway, then resend your message. If access is denied, ask an administrator to restore it.";
+// The next agent request re-admits Bob's saved source after device revocation.
+const CONTINUATION_REVOKED = "Restart recovery could not admit this input. Start a new user turn.";
 const ORIGIN = "https://control.revocation.example.test";
 const ADMIN = "admin@revocation.example.test";
 const ALICE = "alice@revocation.example.test";
@@ -521,14 +520,7 @@ it.for(["allowed", "revoked"] as const)(
       expect(await withinTest(reload, signal)).toMatchObject({ ok: true });
       await withinTest(
         Promise.race([
-          revoked
-            ? Promise.race([
-                notice.promise,
-                Promise.race([targetEffect.promise, handoffWake.promise]).then(() => {
-                  throw new Error("Revoked replay produced a target effect or wake");
-                }),
-              ])
-            : Promise.all([targetEffect.promise, handoffWake.promise]),
+          revoked ? notice.promise : Promise.all([targetEffect.promise, handoffWake.promise]),
           failure.promise,
         ]),
         signal,
@@ -595,6 +587,7 @@ it.for(["allowed", "revoked"] as const)(
       ).toEqual([result.runId, result.runId]);
       expect(gatewayCalls).toHaveBeenCalled();
       if (targetEntry?.sessionId) {
+        // History keeps terminal refusals; a refused replay is cancelled, never left queued.
         expect(
           await listSessionPendingInputs({
             agentId: "main",
@@ -603,7 +596,10 @@ it.for(["allowed", "revoked"] as const)(
           }),
         ).toMatchObject(
           revoked
-            ? { items: [{ runId: result.runId, state: "cancelled" }], total: 1 }
+            ? {
+                items: [{ runId: result.runId, state: "cancelled", endCause: "revoked" }],
+                total: 1,
+              }
             : { items: [], total: 0 },
         );
       }
@@ -618,7 +614,7 @@ it.for(["allowed", "revoked"] as const)(
         expect(notices).toHaveLength(1);
         // The host notice carries the refused replay's own settled outcome.
         const noticeText = messageText(durableNotices[0]);
-        expect(noticeText).toContain(UNDELIVERED + ": ");
+        expect(noticeText).toContain(UNDELIVERED + ": " + CONTINUATION_REVOKED);
         settledOutcome = between(noticeText, "Its result: ", ". Send a message");
         expect(settledOutcome).toEqual({
           outcomes: [

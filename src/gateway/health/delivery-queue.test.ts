@@ -39,6 +39,26 @@ it("reads ingress health without waiting for outbound storage", async () => {
 
 it.each([
   [
+    "mixed retained history and unresolved outbound failures",
+    [
+      {
+        queueName: "outbound",
+        count: 3,
+        retainedCount: 2,
+        oldestFailedAt: 500,
+        oldestUnresolvedAt: 1_500,
+      },
+    ],
+    { failed: [], pressure: [] },
+    { failed: [{ queueName: "outbound", count: 1, oldestFailedAt: 1_500 }] },
+  ],
+  [
+    "only terminal receipts and no current failures",
+    [{ queueName: "outbound", count: 1, retainedCount: 1, oldestFailedAt: 500 }],
+    { failed: [], pressure: [] },
+    undefined,
+  ],
+  [
     "outbound failures on ingress rejection",
     outboundFailed,
     new Error("ingress unavailable"),

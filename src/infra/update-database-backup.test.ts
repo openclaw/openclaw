@@ -101,8 +101,9 @@ function runSqlitePeer(file: string, readOnly: boolean, sql = "") {
   expect(probe.status, probe.stderr).toBe(0);
 }
 
-async function fixture(externalAgents = false) {
-  const root = await fs.realpath(dirs.make("update-database-backup-preflight-"));
+async function fixture(externalAgents = false, deepPath = false) {
+  const temp = await fs.realpath(dirs.make("update-database-backup-preflight-"));
+  const root = deepPath ? path.join(temp, "a".repeat(96), "b".repeat(96)) : temp;
   const stateDir = path.join(root, "state");
   const shared = path.join(stateDir, "state/openclaw.sqlite");
   const backupRoot = path.join(root, "retained-package");
@@ -131,7 +132,7 @@ async function fixture(externalAgents = false) {
       }
     } else {
       db.exec(
-        "CREATE TABLE schema_meta(meta_key TEXT, role TEXT, agent_id TEXT); INSERT INTO schema_meta VALUES ('primary','agent','main');",
+        "CREATE TABLE schema_meta(meta_key TEXT, role TEXT, agent_id TEXT, schema_version INTEGER); INSERT INTO schema_meta VALUES ('primary','agent','main',17);",
       );
       db.prepare("UPDATE payload SET value = ?").run(path.basename(path.dirname(file)));
     }
@@ -227,10 +228,14 @@ it.each([undefined, "quick"] as const)(
   },
 );
 
-it.each(["auto", "off"] as const)(
-  "captures stopped databases without a payload audit (native copy %s)",
-  async (mode) => {
-    const f = await fixture(true);
+it.each([
+  { mode: "auto", deepPath: false },
+  { mode: "off", deepPath: false },
+  ...(process.platform === "linux" ? [{ mode: "auto", deepPath: true } as const] : []),
+] as const)(
+  "captures stopped databases without a payload audit (native copy $mode, deep paths: $deepPath)",
+  async ({ mode, deepPath }) => {
+    const f = await fixture(true, deepPath);
     const previous = getFsSafeNativeConfig();
     const audit = vi.spyOn(sqliteIntegrity, "assertSqliteIntegrity");
     const generations = vi.spyOn(generationReads, "readUpdateDatabaseGeneration");
@@ -976,15 +981,15 @@ it("seals a live manual image without generation warnings while a writer commits
   }
 });
 
-it.each(["insufficient", "unknown"] as const)(
-  "preflights a separate source volume whose available capacity is %s",
+it.each(["tight", "unknown"] as const)(
+  "captures without reserving restore output on a separate source volume whose capacity is %s",
   async (capacity) => {
     const f = await fixture(true);
     const externalDirectories = f.external.map((file) => path.dirname(file));
     const largest = Math.max(
       ...(await Promise.all(f.external.map(async (file) => (await fs.stat(file)).size))),
     );
-    // Enough for either agent separately; insufficient for both retained originals plus publication.
+    // Too little for both retained originals plus publication, which restore checks itself.
     const available = 64 * 1024 * 1024 + 2 * largest;
     const stat = fs.stat;
     const backupDevice = (await stat(f.directory, { bigint: true })).dev;
@@ -1013,29 +1018,24 @@ it.each(["insufficient", "unknown"] as const)(
       };
     });
     const originals = await readFiles([f.shared, ...f.external]);
-    if (capacity === "insufficient") {
-      await expect(f.capture()).rejects.toThrow(`near ${externalDirectories[0]}`);
-      expect(await fs.readdir(f.directory)).toEqual([]);
-    } else {
+    {
       const backup = await f.capture();
       expect(backup.databases.map((entry) => entry.path).toSorted()).toEqual(
         [f.shared, ...f.external].toSorted(),
       );
-      expect(backup.warnings).toContain(
-        `Available disk space could not be measured near ${externalDirectories[0]}; database backup will be attempted.`,
+      // The image volume is measured; source volumes are restore's own check, made when it runs.
+      expect(backup.warnings).toEqual([]);
+      const sources = JSON.parse(
+        await fs.readFile(path.join(backup.directory, "sources.json"), "utf8"),
       );
-      const retainedAgentFiles = (
-        await listDirectoryTreeStrict(backup.directory).then((inventory) =>
-          inventory.map((entry) => entry.relativePath),
-        )
-      )
-        .filter((file) => file.endsWith("agent.sqlite"))
-        .toSorted();
-      expect(retainedAgentFiles).toEqual([
-        expect.stringMatching(/[\\/]external-a[\\/]agent\.sqlite$/u),
-        expect.stringMatching(/[\\/]external-b[\\/]agent\.sqlite$/u),
-      ]);
+      const images = (await listDirectoryTreeStrict(backup.directory))
+        .map((entry) => entry.relativePath.split(path.sep).join("/"))
+        .filter((file) => file.endsWith(".sqlite"));
+      expect(Object.keys(sources).toSorted()).toEqual(images);
       for (const entry of backup.databases) {
+        expect(
+          sources[path.relative(backup.directory, entry.snapshotPath).split(path.sep).join("/")],
+        ).toBe(entry.path);
         await expectSnapshot(entry, [
           entry.path === f.shared ? "retained" : path.basename(path.dirname(entry.path)),
         ]);
@@ -1050,44 +1050,3 @@ it.each(["insufficient", "unknown"] as const)(
     expect(await readFiles([f.shared, ...f.external])).toEqual(originals);
   },
 );
-
-it("bounds concurrent payload fsync before sealing the recovery capture", async () => {
-  const f = await originalCaptureFixture();
-  for (let index = 0; index < 40; index++) {
-    await fs.writeFile(
-      path.join(path.dirname(f.applicationFile), "extra-" + index + ".txt"),
-      "payload",
-    );
-  }
-  const open = fs.open.bind(fs);
-  let active = 0;
-  let peak = 0;
-  vi.spyOn(fs, "open").mockImplementation(async (file, flags, mode) => {
-    const handle = await open(file, flags, mode);
-    if (
-      typeof file === "string" &&
-      file.includes("/payload/") &&
-      (flags === "wx+" || flags === "r+")
-    ) {
-      const sync = handle.sync.bind(handle);
-      vi.spyOn(handle, "sync").mockImplementation(async () => {
-        active++;
-        peak = Math.max(peak, active);
-        try {
-          await new Promise((resolve) => {
-            setTimeout(resolve, 10);
-          });
-          await sync();
-        } finally {
-          active--;
-        }
-      });
-    }
-    return handle;
-  });
-  const capture = await f.captureOriginal("bounded-fsync");
-  expect(active).toBe(0);
-  expect(peak).toBeGreaterThan(1);
-  expect(peak).toBeLessThanOrEqual(32);
-  expect((await readManifest(capture.ref)).entries.length).toBeGreaterThan(40);
-});

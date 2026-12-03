@@ -19,6 +19,9 @@ beforeAll(() => {
     "backedge.ts": 'import "./page.html?raw"; import "./forbidden.js";',
     "jsx-entry.ts": 'import "./view.tsx";',
     "view.tsx": 'import "./forbidden.js"; export const view = <div />;',
+    "svg-entry.ts": 'import "./icon.svg?no-inline"; import "./forbidden.js";',
+    "missing-svg.ts": 'import "./missing.svg?no-inline";',
+    "icon.svg": '<svg xmlns="http://www.w3.org/2000/svg"/>',
     "page.html": '<script type="module">import "./forbidden.js";</script>',
     "forbidden.ts": "export const value = 1;",
   };
@@ -47,6 +50,15 @@ it("still follows source backedges alongside Vite raw imports", () => {
   expect(
     findSourceImportBackedges(`${fixturePath}/backedge.ts`, [`${fixturePath}/forbidden.ts`]),
   ).toEqual([`${fixturePath}/backedge.ts -> ${fixturePath}/forbidden.ts`]);
+});
+
+it("checks Vite SVG assets without traversing them", () => {
+  expect(
+    findSourceImportBackedges(`${fixturePath}/svg-entry.ts`, [`${fixturePath}/forbidden.ts`]),
+  ).toEqual([`${fixturePath}/svg-entry.ts -> ${fixturePath}/forbidden.ts`]);
+  expect(() => findSourceImportBackedges(`${fixturePath}/missing-svg.ts`, [])).toThrow(
+    /Unresolved source import: .*missing-svg\.ts -> \.\/missing\.svg/,
+  );
 });
 
 it("follows a TSX source backedge without requiring JSX in the repository config", () => {

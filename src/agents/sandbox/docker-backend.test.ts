@@ -508,14 +508,19 @@ it.skipIf(process.platform === "win32").each(["docker", "podman"] as const)(
   },
 );
 
-it.skipIf(process.platform === "win32").each([undefined, "/requested/tools"])(
-  "prepares native Git behind the executable mount (requested PATH=%s)",
-  async (requestedPath) => {
+it.skipIf(process.platform === "win32").each([
+  { workspaceAccess: "rw", requestedPath: undefined },
+  { workspaceAccess: "ro", requestedPath: "/requested/tools" },
+] as const)(
+  "prepares native Git behind the executable mount (workspace=$workspaceAccess)",
+  async ({ workspaceAccess, requestedPath }) => {
     provision();
     const cfg = resolveSandboxConfigForAgent();
+    cfg.workspaceAccess = workspaceAccess;
     cfg.docker.workdir = tempDirs.make("sandbox-shell-workspace-");
     const hostBin = tempDirs.make("sandbox-host-git-");
     const preparedBin = tempDirs.make("sandbox-prepared-git-");
+    const temporaryDir = tempDirs.make("sandbox-noexec-tmp-");
     const installed = spawnSync("/bin/sh", ["-c", buildAgentGitShimInstallCommand(hostBin)], {
       encoding: "utf8",
     });
@@ -547,7 +552,7 @@ it.skipIf(process.platform === "win32").each([undefined, "/requested/tools"])(
     );
     const spec = await backend.buildExecSpec({
       command:
-        'printf "%s\\n" "$PATH"; command -v git; git --version && mktemp -d "$TMPDIR/proof.XXXXXXXX"',
+        'printf "%s\\n" "$PATH"; mktemp -d "$TMPDIR/proof.XXXXXXXX"; command -v git; git --version',
       env: requestedPath ? { PATH: requestedPath } : {},
       usePty: false,
     });
@@ -564,16 +569,21 @@ it.skipIf(process.platform === "win32").each([undefined, "/requested/tools"])(
           PATH: "/usr/bin:/bin",
           ...staged,
           OPENCLAW_PREPEND_PATH: translate(staged.OPENCLAW_PREPEND_PATH!),
+          ...(workspaceAccess === "ro" ? { TMPDIR: temporaryDir } : {}),
         },
         encoding: "utf8",
       });
       expect(child.status).toBe(0);
-      const [toolPath, gitCommand, gitVersion, temporary] = child.stdout.trim().split("\n");
+      const [toolPath, temporary, gitCommand, gitVersion] = child.stdout.trim().split("\n");
+      const containerTemp =
+        workspaceAccess === "ro" ? "/tmp" : path.join(cfg.docker.workdir, ".openclaw/tmp");
+      expect(path.dirname(temporary!)).toBe(
+        workspaceAccess === "ro" ? temporaryDir : containerTemp,
+      );
       expect(gitCommand).toBe(launcher);
       expect(gitVersion).toMatch(/^git version /);
-      expect(path.dirname(temporary!)).toBe(path.join(cfg.docker.workdir, ".openclaw/tmp"));
-      expect(staged.TMP).toBe(path.dirname(temporary!));
-      expect(staged.TEMP).toBe(path.dirname(temporary!));
+      expect(staged.TMP).toBe(containerTemp);
+      expect(staged.TEMP).toBe(containerTemp);
       expect(toolPath).toBe(
         `${hostBin}/container:${requestedPath ? `${requestedPath}:` : ""}/usr/bin:/bin`,
       );

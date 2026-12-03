@@ -6,7 +6,6 @@ import {
   createNodeTestShards,
   isRuntimeTestFileIncluded,
 } from "../../scripts/lib/ci-node-test-plan.mts";
-import { resolveVitestPretestBuildMode } from "../../scripts/lib/vitest-build-prerequisites.mts";
 
 const options = {
   compact: true,
@@ -156,10 +155,8 @@ it.each(["push", "main", "full"] as const)("bounds hosted groups (%s)", (mode) =
   );
   expect(updateGroups).toHaveLength(1);
   if (full) {
-    // Full inventory keeps the updater with its stripe, not necessarily a runtime consumer.
-    expect(updateGroups[0]!.pretestBuildMode).toBe(
-      resolveVitestPretestBuildMode([{ includePatterns: updateGroups[0]!.includePatterns }]),
-    );
+    // Ordinary updater tests do not inherit packaged-runtime consumers' build.
+    expect(updateGroups[0]!.pretestBuildMode).toBeUndefined();
     expect(updateGroups[0]!.includePatterns!.length).toBeGreaterThan(1);
   } else {
     expect(updateGroups[0]!.includePatterns).toEqual(["src/cli/update-cli.test.ts"]);

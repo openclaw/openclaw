@@ -36,12 +36,6 @@ import {
   workboardBoardOwnerSlotLimit,
   workboardCardIsExternallyDispatched,
 } from "./store-constants.js";
-import {
-  appendEvidence,
-  buildCompletionClaims,
-  buildVerification,
-  evidenceFits,
-} from "./store-evidence.js";
 import type {
   WorkboardBlockInput,
   WorkboardCardPatch,
@@ -72,6 +66,7 @@ import {
 } from "./store-normalizers.js";
 import { WorkboardPromoteStore } from "./store-promote.js";
 import { finishRun } from "./store-status-write.js";
+import { appendVerification, buildVerification, verificationFits } from "./store-verification.js";
 
 export const WORKBOARD_DANGLING_SESSION_REASON =
   "Linked session is missing; termination unconfirmed.";
@@ -139,7 +134,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
             expectedAuthority.workspaceAccess,
           ))
       ) {
-        throw new Error("card workspace authority changed before claim.");
+        throw new Error("card workspace or placement changed. Retry the claim.");
       }
       const existingClaim = guarded.metadata?.claim;
       const activeClaim =
@@ -331,6 +326,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
           .filter((artifact): artifact is WorkboardArtifact => artifact !== null)
           .slice(-MAX_CARD_ARTIFACTS)
       : [];
+<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
     // Claims are stamped with the caller. Gateway completion has none and must not
     // borrow the claim owner's name.
     const claimedBy = normalizeOptionalString(scope?.ownerId);
@@ -341,6 +337,9 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
     }
     const claims = claimedBy ? buildCompletionClaims(existing, input.claims, claimedBy, now) : [];
     const finished = finishRun(existing, status, now);
+=======
+    const finished = finishRun(existing, "done", now);
+>>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
     const metadata = clearDiagnostics(finished.metadata, ["missing_proof"]);
     const notifications = this.appendNotification(metadata, now, {
       kind: "completed",
@@ -384,11 +383,14 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
         enforceStatusHolds: true,
         preserveProofId: proofId ?? proof?.id,
         preserveNotificationId: notifications.at(-1)?.id,
+<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
         ...(claims.length
           ? { automationEvidence: appendEvidence(existing.metadata?.automation?.evidence, claims) }
           : {}),
         agentId: scope?.agentId,
         interaction: scope?.interaction,
+=======
+>>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
       },
     );
   }
@@ -410,7 +412,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
       const existing = await this.requireCard(id);
       assertCanMutateClaimedCard(existing, scope);
       const verification = buildVerification(existing, input, checkerId, Date.now());
-      if (!evidenceFits(existing, verification)) {
+      if (!verificationFits(existing, verification)) {
         // A checker gets a visible refusal, as a tool input error, rather than a silent drop.
         throw new WorkboardClaimRefusedError(
           "card metadata has no room for this verification; shorten scope, note, or url.",
@@ -419,11 +421,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
       return await this.updateCard(
         existing,
         {},
-        {
-          automationEvidence: appendEvidence(existing.metadata?.automation?.evidence, [
-            verification,
-          ]),
-        },
+        { automationVerifications: appendVerification(existing, verification) },
       );
     });
   }

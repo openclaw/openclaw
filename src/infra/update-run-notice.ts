@@ -1,10 +1,28 @@
 import { UPDATE_RUN_PHASES } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
+import { formatUpdatePluginRetryLine } from "../shared/update-plugin-retry-line.js";
 import type { UpdateRunRecord } from "./update-run-record.js";
-import { resolveUpdateRunVerifiedServingVersion } from "./update-run-report.js";
 
 export type UpdateRunNoticeKind = "ack" | "parking" | "activating" | "verifying" | "finished";
 type NoticeRun = Pick<UpdateRunRecord, "status" | "reason"> &
   Partial<Pick<UpdateRunRecord, "before" | "verification" | "steps" | "origin">>;
+
+/** Serving observation is independent of permission to restart or roll back. */
+export function resolveUpdateRunVerifiedServingVersion(
+  verification: UpdateRunRecord["verification"],
+  observation: Pick<UpdateRunRecord["steps"][number], "failureFacts" | "exitCode"> | undefined,
+): string | undefined {
+  if (observation?.exitCode !== 0 || observation.failureFacts?.length) {
+    return undefined;
+  }
+  const { recovery } = verification;
+  return recovery?.serviceRestartSafe && recovery.service === "healthy"
+    ? recovery.version
+    : verification.versionMatch &&
+        (verification.coreReady ?? verification.readyz) &&
+        verification.settled
+      ? verification.runningVersion
+      : undefined;
+}
 
 const UPDATE_RUN_HEADLINES = new Map<UpdateRunRecord["status"], string>([
   ["succeeded", "✅ OpenClaw updated."],
@@ -33,8 +51,29 @@ const FAILED_PHASE_DESCRIPTIONS = new Map<string, string>([
   ["verifying", "while checking Gateway readiness"],
 ]);
 const UNKNOWN_FAILED_PHASE = "before completion";
+const PLUGIN_FAILURE_DETAILS_GUIDANCE =
+  "A plugin step failed; run `openclaw update status` for details.";
+const PLUGIN_RETRY_COMMAND_PATTERN =
+  /`(openclaw plugins (?:update|reload) (?:--all|[A-Za-z0-9@][A-Za-z0-9@/._-]*(?: [A-Za-z0-9@][A-Za-z0-9@/._-]*)*))`/u;
 
-/** Chat shows the outcome; the update views keep diagnostics and recovery instructions. */
+function canonicalPluginRetryLine(detail: string | undefined): string | undefined {
+  if (!detail) {
+    return undefined;
+  }
+  const line = detail.slice(detail.lastIndexOf("\n") + 1);
+  const nextAction = PLUGIN_RETRY_COMMAND_PATTERN.exec(line)?.[1];
+  if (!nextAction) {
+    return undefined;
+  }
+  const retry = formatUpdatePluginRetryLine(nextAction);
+  if (line === retry) {
+    return retry;
+  }
+  const activation = formatUpdatePluginRetryLine(nextAction, true);
+  return line === activation ? activation : undefined;
+}
+
+/** Chat shows outcomes and canonical recovery; update views keep diagnostics. */
 export function renderUpdateRunSummary(
   run: NoticeRun,
   options: { manualCommand?: string } = {},
@@ -86,6 +125,18 @@ export function renderUpdateRunSummary(
         : nextStep,
     ].join("\n");
   }
+  const pluginStep = run.steps?.findLast((step) => step.step === "plugins");
+  if (run.status === "succeeded" && pluginStep?.status === "failed") {
+    return [
+      headline,
+      "Failed step: plugins.",
+      run.origin?.nextAction && !options.manualCommand
+        ? `Next: ${run.origin.nextAction.replace(/\s+/gu, " ")}`
+        : options.manualCommand
+          ? nextStep
+          : (canonicalPluginRetryLine(pluginStep.detail) ?? PLUGIN_FAILURE_DETAILS_GUIDANCE),
+    ].join("\n");
+  }
   return `${headline}\n${nextStep}`;
 }
 
@@ -107,6 +158,17 @@ export function isUpdateRunTerminalNoticeText(text: string): boolean {
     ) {
       return true;
     }
+  }
+  if (
+    lines[0] === UPDATE_RUN_HEADLINES.get("succeeded") &&
+    lines[1] === "Failed step: plugins." &&
+    lines.length === 3 &&
+    (lines[2]?.startsWith("Next: ") ||
+      lines[2] === renderUpdateRunSummary({ status: "succeeded", reason: null }).split("\n")[1] ||
+      lines[2] === PLUGIN_FAILURE_DETAILS_GUIDANCE ||
+      canonicalPluginRetryLine(lines[2]) !== undefined)
+  ) {
+    return true;
   }
   // Previously stored completion notices keep their original wording on replay.
   const currentText = text.replace(

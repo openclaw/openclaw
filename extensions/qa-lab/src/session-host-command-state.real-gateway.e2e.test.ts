@@ -11,6 +11,7 @@ import {
   createControlUiE2eSuite,
   tooltipTitleText,
 } from "../../../ui/src/e2e/control-ui-e2e-suite.test-support.ts";
+import { waitForControlUiGatewayReady } from "../../../ui/src/test-helpers/control-ui-e2e-readiness.ts";
 import { createQaGatewayChild } from "./gateway-child.ts";
 
 const COMMAND = "codex.exec-server.stdio.v1";
@@ -159,9 +160,7 @@ suite.define(() => {
             const openWherePicker = async () => {
               // The first hello invalidates any picker opened on the offline draft.
               // Wait for this browser's connection, not the separate operator client.
-              await page
-                .locator('.sidebar-identity-card[data-connection-status="connected"]')
-                .waitFor();
+              await waitForControlUiGatewayReady(page);
               await page.locator("#new-session-where-trigger").click();
             };
             await openWherePicker();

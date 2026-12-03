@@ -147,35 +147,17 @@ beforeAll(async () => {
   for (const directory of [".github/workflows", "scripts/e2e/lib/upgrade-survivor/config-recipe"]) {
     cpSync(join(repo, directory), join(prepared, directory), { recursive: true });
   }
-  commit(prepared);
-  // Keep compiled JS out of every later source commit; authoritative JS is already tracked.
-  writeFileSync(join(prepared, ".git/info/exclude"), "\n*.js\n", { flag: "a" });
   symlinkSync(join(repo, "node_modules"), join(prepared, "node_modules"), "junction");
   await prepareCopiedSourceModules(
     prepared,
     toolingPaths.filter((file) => /\.[cm]?ts$/u.test(file)),
   );
   rmSync(join(prepared, "node_modules"));
+  commit(prepared);
   const packed = templateDirs.make("frv-publication-packed-tooling-template-");
   cpSync(prepared, packed, { recursive: true, mode: fsConstants.COPYFILE_FICLONE });
   git(packed, "repack", "-ad");
   toolingTemplate = { loose: prepared, packed };
-});
-
-publicationIt("keeps compiled fixture JavaScript out of source commits", () => {
-  const sourceRepo = templateDirs.make("frv-source-only-commit-");
-  cpSync(toolingTemplate.loose, sourceRepo, {
-    recursive: true,
-    mode: fsConstants.COPYFILE_FICLONE,
-  });
-  const generated = toolingPaths
-    .filter((file) => /\.[cm]?ts$/u.test(file))
-    .map((file) => file.replace(/\.[cm]?ts$/u, ".js"));
-  expect(generated.some((file) => existsSync(join(sourceRepo, file)))).toBe(true);
-  git(sourceRepo, "add", ".");
-  const tracked = git(sourceRepo, "ls-files").split("\n");
-  expect(tracked.filter((file) => generated.includes(file))).toEqual([]);
-  expect(tracked).toContain("scripts/full-release-publication-contract.mjs");
 });
 
 const selection = publicationSelectionFixture();
@@ -1538,7 +1520,7 @@ describe("FRV required registry admission", () => {
         check(result.targetSha).not.toBe(result.toolingSha);
         check(result.effects).toContain("Provision trusted admission parser");
         check(result.effects).toContain("Admit publication source");
-        check(result.registryCalls, result.stderr).toContainEqual(isolatedWorker);
+        check(result.registryCalls).toContainEqual(isolatedWorker);
         const actualRequests = result.registryCalls.filter((entry) => entry.kind === "request");
         check(actualRequests.length).toBeGreaterThan(0);
         if (registry === "healthy") {
@@ -2424,6 +2406,56 @@ describe("FRV publication source admission", () => {
 });
 
 describe("publication source intent and durable binding", () => {
+  publicationIt(
+    "verifies empty candidate artifact-source coverage without enabling artifact reuse",
+    () => {
+      const request = publicationSourceRequest(publicationSourceEnv());
+      const source = createPublicationSourceFact(
+        request,
+        { packages: [], platforms: [] },
+        { version: stable, packages: [], platforms: [] },
+      );
+      // beta.3 Q records this key even when no historical artifact source is selected.
+      source.coverage.publication_artifact_source_json = "";
+      refreshDigest(source);
+      const bytes = publicationSourceJson(source);
+      const validationInputs = {
+        ...publicationIntentInputs(source),
+        targetContextRef: source.targetContextRef,
+        extensionTestExcludePatternsJson: "[]",
+        allowUnreleasedChangelog: "false",
+      };
+      expect(bindSource(source, { validationInputs })).toBe(source);
+      expect(
+        bindSource(source, {
+          validationInputs: { ...validationInputs, publicationArtifactSourceJson: "" },
+        }),
+      ).toBe(source);
+      expect(publicationSourceJson(source)).toBe(bytes);
+
+      const missingField = structuredClone(source);
+      delete missingField.coverage.publication_artifact_source_json;
+      expect(() => bindSource(missingField)).toThrow("source admission digest mismatch");
+      for (const value of ["{}", '{"runId":"123","runAttempt":1}', " "]) {
+        const selected = structuredClone(source);
+        selected.coverage.publication_artifact_source_json = value;
+        refreshDigest(selected);
+        expect(() => bindSource(selected)).toThrow(
+          "publication_artifact_source_json must be empty",
+        );
+        expect(() =>
+          bindSource(source, {
+            validationInputs: { ...validationInputs, publicationArtifactSourceJson: value },
+          }),
+        ).toThrow("coverage publicationArtifactSourceJson differs from manifest");
+      }
+      const unknown = structuredClone(source);
+      unknown.coverage.unknown_artifact_source_json = "";
+      refreshDigest(unknown);
+      expect(() => bindSource(unknown)).toThrow("invalid source admission coverage");
+    },
+  );
+
   publicationIt.concurrent.for([
     "scripts/full-release-publication-contract.mjs",
     "scripts/full-release-publication-admission.mts",

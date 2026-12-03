@@ -25,6 +25,8 @@ import {
   sendMinimalGatewayResponse,
 } from "../../gateway/minimal-gateway.test-helpers.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
+import { SqliteSnapshotCapacityError } from "../../infra/sqlite-snapshot-capacity-error.js";
+import * as snapshots from "../../infra/sqlite-snapshot-source.js";
 import { resetSecretRedactionRegistryForTest } from "../../logging/secret-redaction-registry.test-support.js";
 import { defaultRuntime } from "../../runtime.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
@@ -38,7 +40,6 @@ import { registerGatewayCli } from "../gateway-cli/register.js";
 import { registerDaemonCli } from "./register.js";
 import type { GatewayRestartSnapshot } from "./restart-health.js";
 import { registerStatusConfigReadTests } from "./status.gather.config.test-support.js";
-import { registerStatusDatabaseRecoveryTests } from "./status.gather.database.test-support.js";
 import { registerStatusInstallRecordReadTests } from "./status.gather.install-records.test-support.js";
 import { gatherDaemonStatus } from "./status.gather.js";
 import { registerStatusLaunchdScanTests } from "./status.gather.launchd.test-support.js";
@@ -1194,10 +1195,48 @@ describe("gatherDaemonStatus", () => {
     expect(await fs.readFile(databasePath)).toEqual(before);
   });
 
-  registerStatusDatabaseRecoveryTests({
-    makeTempDir: (prefix) => tempDirs.make(prefix),
-    useRealSchemaPreflight,
-    createConfigIOCalls,
+  it.each([
+    undefined,
+    new SqliteSnapshotCapacityError("snapshot storage unavailable (code=ENOSPC)"),
+    new Error("database disk image is malformed"),
+    Object.assign(new Error("disk I/O error"), { errcode: 778 }),
+    new AggregateError([new SqliteSnapshotCapacityError("disk full"), new Error("cleanup failed")]),
+  ])("reports state inspection recovery instead of a config read failure (%s)", async (failure) => {
+    const stateDir = tempDirs.make("openclaw-status-unreadable-state-");
+    const env = { OPENCLAW_STATE_DIR: stateDir };
+    const databasePath = resolveOpenClawStateSqlitePath(env);
+    await fs.mkdir(path.dirname(databasePath), { recursive: true });
+    await fs.writeFile(databasePath, "not a sqlite database ".repeat(256));
+    const before = await fs.readFile(databasePath);
+    await useRealSchemaPreflight(env);
+    if (failure) {
+      const snapshot = vi
+        .spyOn(snapshots, "prepareSqliteReadOnlyLocation")
+        .mockRejectedValueOnce(failure);
+      onTestFinished(() => snapshot.mockRestore());
+    }
+    const { program, writeJson, exit } = createStatusCommand();
+    await expect(
+      program
+        .parseAsync(["gateway", "status", "--deep", "--no-probe", "--json"], { from: "user" })
+        .then(() => undefined),
+    ).rejects.toThrow("status-exit");
+    const output = JSON.stringify(writeJson.mock.calls);
+    expect(output).toContain(
+      failure
+        ? `shared state database inspection ${"errcode" in failure ? "did not complete" : "was interrupted"} at ${databasePath}`
+        : `shared state database is unreadable at ${databasePath}`,
+    );
+    expect(output).toContain(
+      failure ? "rerun the command" : "restore this file from a verified backup",
+    );
+    if (failure) {
+      expect(output).not.toContain("restore this file");
+    }
+    expect(output).not.toContain("CONFIG_READ_FAILED");
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(createConfigIOCalls).not.toHaveBeenCalled();
+    expect(await fs.readFile(databasePath)).toEqual(before);
   });
 
   it("keeps readable shutdown history when a registered agent database has a newer schema", async () => {
@@ -1491,7 +1530,7 @@ describe("gatherDaemonStatus", () => {
       const running = runtimeStatus === "running";
       const lastError = running
         ? "parse/handle error: Error: ENOSPC: no space left on device, write"
-        : "Gateway ownership could not be verified. Run `openclaw gateway recover-lock` to inspect the holder.";
+        : "Gateway ownership could not be verified. Stop the recorded Gateway before retrying.";
       serviceReadRuntime.mockResolvedValueOnce({ status: runtimeStatus });
       const portUsage: PortUsageTestSummary = {
         ...freePort(19001),

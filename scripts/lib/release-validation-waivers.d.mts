@@ -29,12 +29,19 @@ export function validateQualificationExemptions(
   waivers?: ReleaseValidationWaiver[],
 ): void;
 export interface ReleaseValidationWaiver {
-  targetVersion: string;
+  aggregates?: ReleaseChildPolicy["aggregates"];
   targetSha?: string;
+  targetVersion: string;
   childRole: string;
-  jobName?: string;
+  jobName: string;
   reason: string;
-  step?: string;
+  cancelledStep?: string;
+  testFailures?: {
+    stepName: string;
+    signatures: { kind: "vitest"; file: string; test: string }[];
+    alternativeSignatures?: { kind: "vitest"; file: string; test: string }[][];
+  };
+  evidence?: { runId: string; runAttempt: number };
   qualificationExemption?: QualificationExemptionEvidence;
 }
 export interface ReleasePolicyJob {
@@ -43,46 +50,30 @@ export interface ReleasePolicyJob {
   conclusion: string | null;
   url?: string;
   html_url?: string;
-  firstIncompleteStep?: string;
-  steps?: { name: string; conclusion: string | null; status?: string }[];
 }
 export interface ReleaseChildPolicy {
   waivers: ReleaseValidationWaiver[];
-  workflowWaived: boolean;
-  waivedWorkDidNotPass: boolean;
+  aggregates: {
+    jobName: string;
+    stepName: string;
+    causes: string[];
+    exactCauses?: boolean;
+    logSha256?: string;
+  }[];
   waivedJobNames: Set<string>;
-  missingRequiredJobs: string[];
   blockingJobs: ReleasePolicyJob[];
   advisoryJobs: ReleasePolicyJob[];
   advisoryFailureAllowed: boolean;
 }
 export function isFailedReleaseJob(job: ReleasePolicyJob): boolean;
 export function evaluateReleaseChildPolicy(input: {
-  child: {
-    key: string;
-    jobs: ReleasePolicyJob[];
-    runId?: string;
-    runAttempt?: number | null;
-    status?: string;
-  };
-  requiredJobs?: string[];
+  child: { key: string; jobs: ReleasePolicyJob[]; runId?: string; runAttempt?: number };
   targetVersion?: string;
   targetSha?: string;
   waiverPolicy?: ReleaseValidationWaiver[];
 }): ReleaseChildPolicy;
 export const RELEASE_VALIDATION_WAIVERS_PATH: string;
 export function parseReleaseValidationWaivers(source: string): ReleaseValidationWaiver[];
-export function firstIncompleteReleaseStep(steps?: ReleasePolicyJob["steps"]): string | undefined;
-export function isWaived(
-  scope: {
-    targetVersion?: string;
-    targetSha?: string;
-    childRole: string;
-    jobName?: string;
-    job?: ReleasePolicyJob;
-  },
-  waivers?: ReleaseValidationWaiver[],
-): boolean;
 export function decodeReleaseValidationSource(payload: unknown, sourcePath: string): string;
 export function readReleaseValidationWaivers(
   readSource: (path: string) => string,
@@ -90,6 +81,15 @@ export function readReleaseValidationWaivers(
 export function readReleaseValidationWaiversAsync(
   readSource: (path: string) => string | Promise<string>,
 ): Promise<ReleaseValidationWaiver[]>;
+export class ReleaseAggregateValidationError extends Error {}
+export function validateReleaseWaiverAggregates(input: {
+  policy: ReleaseChildPolicy;
+  jobs: (ReleasePolicyJob & {
+    id: number;
+    steps?: { name: string; conclusion: string | null }[];
+  })[];
+  getJobLog: (jobId: number) => unknown;
+}): Promise<void>;
 
 export function releaseChildAdvisories(child: {
   key: string;

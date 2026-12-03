@@ -55,6 +55,14 @@ explicit invalidation, and failed-catalog handling remain unchanged.
   That skill emits Codex-specific inline visualization directives, while
   OpenClaw visualizations use the `show_widget` tool on supported surfaces.
 
+New OpenAI models can require a newer Codex version than your OpenClaw release
+bundles. The reporter-supplied minimum for GPT-6.2 is Codex `0.166.0`,
+which the current `0.172.0` bundle exceeds. For the evidence limits and
+upgrades between OpenClaw releases, see
+[Newer installed Codex](/plugins/codex-harness-reference/app-server-transport#newer-installed-codex).
+With a ChatGPT/Codex login, select the **Codex** runtime for your session.
+Installing Codex alone does not fix automatic routing or grant model access.
+
 `codexPlugins` has no effect on OpenClaw-provider runs, ACP conversation
 bindings, or other harnesses, because those paths never create Codex
 app-server threads with native `apps` config.
@@ -475,6 +483,17 @@ not force a connector refresh for every new thread. OpenClaw caches the
 combined inventory in memory for one hour and refreshes stale or missing
 entries asynchronously. The cache is process-local; restarting the CLI or
 gateway drops it.
+
+When a configured plugin's app remains missing or inaccessible, readiness repair
+reuses a successful forced refresh for up to one minute within the same account,
+thread, and covered app set. The next turn after that interval can retry, so an
+unavailable connector does not force hosted discovery on every message or stay
+excluded indefinitely. Initial cold-runtime repair, installation, explicit cache
+invalidation, and `/codex plugins refresh` still refresh immediately. Native app
+policy checks continue on enabled-policy turns; reusing inventory grants no access.
+Runtime refresh invalidates cached thread readiness for that account/runtime too,
+so the next message can reconsider a newly connected app without waiting for the
+minute to elapse. Other accounts and runtimes retain their own cached readiness.
 
 Missing inventory methods, authentication errors, transport failures, and
 connector refresh failures do not admit app tools. Ordinary turns, including

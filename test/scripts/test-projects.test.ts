@@ -307,7 +307,7 @@ describe("scripts/test-projects changed-target routing", () => {
       ["scripts/ci-check-plan.mts"],
       testFiles(
         "test/scripts",
-        "ci-check-plan ci-workflow-planning check-changed-compiler-delegation",
+        "ci-check-plan ci-workflow-planning check-changed-compiler-delegation ci-scripts-only-lint",
       ),
     );
   });
@@ -2053,7 +2053,7 @@ export const single = {
   );
 
   it("preflights targeted UI E2E specs with Playwright browser assets", () => {
-    const [spec] = runSpecs(["ui/src/pages/cron/run-transcript.e2e.test.ts"], {
+    const [spec] = runSpecs(["ui/src/pages/plugins/plugin-skills.e2e.test.ts"], {
       baseEnv: {},
     });
 

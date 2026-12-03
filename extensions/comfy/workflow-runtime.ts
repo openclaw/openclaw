@@ -20,6 +20,7 @@ import {
   redactProviderResponseErrorText,
   resolveProviderHttpRequestConfig,
 } from "openclaw/plugin-sdk/provider-http";
+import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import {
   normalizeSecretInputString,
   resolveConfiguredSecretInputString,
@@ -40,7 +41,7 @@ import {
   normalizeOptionalString,
   uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveUserPath, sleep } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveUserPath } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   createComfyTimeoutError,
   readJsonResponse,
@@ -448,6 +449,7 @@ export async function runComfyWorkflow(params: {
   prompt: string;
   model?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
   capability: ComfyCapability;
   inputImage?: ComfySourceImage;
 }) {
@@ -568,6 +570,7 @@ export async function runComfyWorkflow(params: {
       url: `${baseUrl}${mode === "cloud" ? "/api/upload/image" : "/upload/image"}`,
       init: {
         method: "POST",
+        signal: params.signal,
         headers: uploadHeaders,
         body: form,
       },
@@ -593,6 +596,7 @@ export async function runComfyWorkflow(params: {
     init: {
       method: "POST",
       headers,
+      signal: params.signal,
       body: JSON.stringify(submitPayload),
     },
     deadline,
@@ -616,6 +620,7 @@ export async function runComfyWorkflow(params: {
         url: `${baseUrl}${path}`,
         init: {
           method: "GET",
+          signal: params.signal,
           headers,
         },
         deadline,
@@ -648,7 +653,7 @@ export async function runComfyWorkflow(params: {
         }
       }
       const pollDelayMs = resolveComfyRemainingMs(deadline, timeoutMs, pollIntervalMs);
-      await sleep(pollDelayMs);
+      await sleepWithAbort(pollDelayMs, params.signal);
     }
   };
   const history = await waitForHistory();
@@ -718,6 +723,7 @@ export async function runComfyWorkflow(params: {
       url: `${baseUrl}${viewPath}?${query.toString()}`,
       init: {
         method: "GET",
+        signal: params.signal,
         headers,
       },
       auditContext,

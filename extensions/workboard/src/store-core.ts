@@ -30,6 +30,7 @@ import {
   updateEvent,
   appendEvent,
 } from "./store-card-helpers.js";
+<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
 import {
   MAX_CARD_COMMENTS,
   MAX_CARD_WORKER_LOGS,
@@ -37,6 +38,9 @@ import {
   workboardCardIsExternallyDispatched,
 } from "./store-constants.js";
 import { normalizeWithoutEvidence, withStoredEvidence } from "./store-evidence.js";
+=======
+import { MAX_CARD_COMMENTS, MAX_CARD_WORKER_LOGS, POSITION_STEP } from "./store-constants.js";
+>>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
 import type {
   WorkboardCardPatch,
   WorkboardCommentInput,
@@ -72,6 +76,7 @@ import { readCards } from "./store-read.js";
 import { reviewWrittenInPatch } from "./store-review.js";
 import { resolveLifecycleStatusWrite, settleManualStatusTransition } from "./store-status-write.js";
 import { normalizeCappedStringList } from "./store-string-lists.js";
+import { normalizeWithoutVerifications, withStoredVerifications } from "./store-verification.js";
 
 export class WorkboardCoreStore extends WorkboardBoardStore {
   private lastNotificationSequence = 0;
@@ -134,11 +139,10 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     if (!ownedPatch) {
       return { card: current, updated: false };
     }
-    const { ownedLaunch, ownedEvidence, ...patch } = ownedPatch;
+    const { ownedLaunch, ...patch } = ownedPatch;
     const card = await this.updateCard(current, patch, {
       ...options,
       automationLaunch: ownedLaunch,
-      automationEvidence: ownedEvidence,
       expectedUpdatedAt: current.updatedAt,
     });
     return { card, updated: card.updatedAt !== current.updatedAt };
@@ -405,7 +409,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         templateId: normalizeTemplateId(input.templateId),
         ...(childAutomation ? { automation: childAutomation } : {}),
       },
-      { allowMetadataDependencyLinks: false, allowArchivedAt: false },
+      { allowDependencyLinks: false, allowArchivedAt: false },
     );
     const syncedMetadata = trimMetadataToBudget(
       syncExecutionAttemptMetadata(metadata, execution, now),
@@ -593,6 +597,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
           ? existing.execution
           : syncExecutionSessionKey(existing.execution, sessionKey)
         : normalizeExecution(effectivePatch.execution);
+<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
     let metadata = normalizeWithoutEvidence(effectivePatch.metadata, existing, options);
     // The guard has to hold for the whole write, not only where the patch was normalized:
     // `normalizeMetadata` is the *first* of several metadata trims this write runs through,
@@ -625,6 +630,9 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         );
       }
     }
+=======
+    let metadata = normalizeWithoutVerifications(effectivePatch.metadata, existing, options);
+>>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
     if (status !== existing.status && !hasFreshLifecycleStatusSource) {
       ({ execution, metadata } = settleManualStatusTransition({
         existing,
@@ -711,7 +719,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       ...(startedAt ? { startedAt } : {}),
       ...(completedAt ? { completedAt } : {}),
     });
-    next.metadata = withStoredEvidence(
+    next.metadata = withStoredVerifications(
       syncExecutionAttemptMetadata(next.metadata ?? {}, execution, now),
       existing,
       metadataWriteOptions,

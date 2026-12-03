@@ -57,9 +57,19 @@ export function getSubagentDepthFromEntryLookup(
 /** Classifies coordination from the exact session entry and its canonical ACP metadata. */
 export function isSubagentSessionFromEntry(
   sessionKey: string,
+<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
   entry: Pick<SessionEntry, "spawnDepth" | "spawnedBy" | "parentSessionKey"> | null | undefined,
+=======
+  entry:
+    | Pick<SessionEntry, "spawnDepth" | "spawnedBy" | "parentSessionKey" | "createdIndependently">
+    | null
+    | undefined,
+>>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
   acpMeta?: unknown,
 ): boolean {
+  if (entry?.createdIndependently === true) {
+    return false;
+  }
   const spawnDepth = normalizeSpawnDepth(entry?.spawnDepth);
   return (
     (spawnDepth === undefined

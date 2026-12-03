@@ -217,16 +217,9 @@ async function fixture({
       }
       return verification;
     },
-    withUpdateStateReleasedAcrossRestart: async (selectedRun, restart) => {
-      assert.equal(selectedRun, run);
-      events.push("state-release");
-      try {
-        return await restart();
-      } finally {
-        events.push("state-readmit");
-      }
-    },
     withOwnedManagedUpdateEnv: async (_env, action) => action(),
+    // No shared-state handles exist in this fixture; the restart runs unchanged.
+    withUpdateStateReleasedAcrossRestart: async (_run, restart) => restart(),
     acquireWithWait: ({ acquire }) => acquire(),
     readConfigFileSnapshot: async () => ({}),
     prepareUpdateRestart: async () => restartContext,
@@ -247,7 +240,7 @@ async function fixture({
     assertUpdatePluginCohortReportingContinuation: () => {},
     assertUpdatePluginCohortReportingAdmission: async () => {},
     // Every case here fails after the swap, so none retires its own capture.
-    failedBeforeActivation: () => false,
+    failedUpdateCanCleanUp: () => false,
     prepareResult: async (value) => () => printed.push(value),
     printResult: (value) => printed.push(value),
     writeControlPlaneUpdateRestartSentinel: async () => {},
@@ -278,7 +271,7 @@ async function fixture({
     readGatewayOwnerLease: async () => undefined,
   };
   const context = vm.createContext({
-    process: { env: {}, stdin: { isTTY: false }, platform: "linux" },
+    process: { env: {}, stdin: { isTTY: false }, platform: "linux", execPath: process.execPath },
     Date,
     Error,
     AggregateError,
@@ -342,6 +335,8 @@ async function fixture({
     "../../shared/update-outcome",
     "../../state/openclaw-state-lease-error",
     "../../infra/update-run-report",
+    "../../infra/update-run-notice",
+    "../quote-cli-arg",
     "../../infra/update-run-record",
     "../../infra/update-run-limits",
     // Post-update state reads and Doctor facts use their production owners,
@@ -719,12 +714,3 @@ for (const failure of ["missing-module", "ENOENT", "verified-result-control"]) {
     assert.deepEqual(disk.unexpected, []);
   });
 }
-
-void test("finishUpdate releases state around restart and readiness verification", async () => {
-  const f = await fixture();
-  assert.equal((await f.finish()).status, "ok");
-  assert.ok(f.events.includes("state-release"), "the real restart caller must release state");
-  assert.ok(f.events.indexOf("state-release") < f.events.indexOf("verification"));
-  assert.ok(f.events.indexOf("verification") < f.events.indexOf("state-readmit"));
-  assert.deepEqual(f.unexpected, []);
-});

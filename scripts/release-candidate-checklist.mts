@@ -1461,7 +1461,10 @@ async function waitForSuccessfulRun(
       if (info.conclusion !== "success") {
         throw new Error(summarizeFailedRun(info));
       }
-      if (info.workflowName !== expected.workflowName) {
+      const receiptRecovery =
+        expected.workflowName === "Full Release Validation" &&
+        info.workflowPath === ".github/workflows/full-release-receipt-recovery.yml";
+      if (info.workflowName !== expected.workflowName && !receiptRecovery) {
         throw new Error(
           `run ${runId} workflow mismatch: expected ${expected.workflowName}, got ${info.workflowName}`,
         );
@@ -1834,10 +1837,8 @@ async function runTelegramIfNeeded(
   if (coversPackageTelegram && options.telegramProviderMode === "mock-openai") {
     const waived = qualificationManifest.waivers?.some(
       (waiver: JsonRecord) =>
-        waiver.childRole === "releaseChecksCandidate" &&
-        (waiver.jobName === undefined ||
-          waiver.jobName ===
-            "Run package acceptance / Telegram package acceptance / Run package Telegram E2E"),
+        waiver.jobName ===
+        "Run package acceptance / Telegram package acceptance / Run package Telegram E2E",
     );
     if (waived) {
       return { status: "waived", providerMode: "mock-openai" };

@@ -20,6 +20,7 @@ import { UpdateRequesterRevokedError } from "../../infra/update-requester-author
 import { createUpdateRun } from "../../infra/update-run-ledger.js";
 import { loadPluginCohortRecovery } from "../../infra/update-run-recovery-store.js";
 import { resolvePluginInstallTransactionRequest } from "../../plugins/install-transaction.js";
+import { hashStableJson } from "../../plugins/installed-plugin-index-hash.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../../plugins/installed-plugin-index-records.js";
 import { withPluginLifecycleLease } from "../../plugins/plugin-lifecycle-lease.js";
 import * as registryRefresh from "../../plugins/registry-refresh.js";
@@ -48,6 +49,22 @@ afterEach(() => vi.restoreAllMocks());
 
 function convergenceResult(config: OpenClawConfig) {
   return { ...postCoreConvergenceResult(), config };
+}
+
+function beginTestPluginCohort(
+  state: OpenClawTestState,
+  runId: string,
+  fence: Parameters<typeof beginUpdatePluginCohort>[0]["fence"],
+) {
+  const runtime = { root: state.root, nodePath: process.execPath, buildId: "fixture" };
+  return beginUpdatePluginCohort({
+    runId,
+    installKey: state.root,
+    from: { ...runtime, version: "2026.10.9" },
+    to: { ...runtime, version: "2026.10.10" },
+    env: state.env,
+    fence,
+  });
 }
 
 it.each([
@@ -87,20 +104,7 @@ it.each([
       await withUpdateCommandExecutor(runId, async (executor) => {
         const fence = await executor.enter(state.root);
         if (scenario.retained) {
-          const runtime = {
-            root: state.root,
-            nodePath: process.execPath,
-            version: "2026.10.9",
-            buildId: "fixture",
-          };
-          await beginUpdatePluginCohort({
-            runId,
-            installKey: state.root,
-            from: runtime,
-            to: { ...runtime, version: "2026.10.10" },
-            env: state.env,
-            fence,
-          });
+          await beginTestPluginCohort(state, runId, fence);
         }
         const beforeCalls = mocks.convergence.mock.calls.length;
         const convergence = convergePostCoreUpdatePlugins({
@@ -180,20 +184,7 @@ it("retains published artifacts when install commit cleanup fails", async () => 
     const prepared = await prepareUpdate(state, { plugins: { enabled: false } });
     const fence = { assertCurrent() {} };
     const { runId } = createUpdateRun({ trigger: "cli" }, { env: state.env });
-    const runtime = {
-      root: state.root,
-      nodePath: process.execPath,
-      version: "2026.10.9",
-      buildId: "fixture",
-    };
-    await beginUpdatePluginCohort({
-      runId,
-      installKey: state.root,
-      from: runtime,
-      to: { ...runtime, version: "2026.10.10" },
-      env: state.env,
-      fence,
-    });
+    await beginTestPluginCohort(state, runId, fence);
     const files = [state.path("published-first"), state.path("published-second")];
     await Promise.all(files.map((file) => fs.writeFile(file, "published")));
     const failure = new Error("first package commit cleanup failed");
@@ -271,21 +262,8 @@ it.each([
       const originalConfig = await fs.readFile(state.configPath, "utf8");
       const fence = { assertCurrent() {} };
       const { runId } = createUpdateRun({ trigger: "cli" }, { env: state.env });
-      const runtime = {
-        root: state.root,
-        nodePath: process.execPath,
-        version: "2026.10.9",
-        buildId: "fixture",
-      };
       if (cohort) {
-        await beginUpdatePluginCohort({
-          runId,
-          installKey: state.root,
-          from: runtime,
-          to: { ...runtime, version: "2026.10.10" },
-          env: state.env,
-          fence,
-        });
+        await beginTestPluginCohort(state, runId, fence);
       }
       const plugin = { stateDir: state.stateDir, packageName: "@example/owed", pluginId: "owed" };
       const installPath = writeManagedNpmPlugin({ ...plugin, version: "1.0.0" });
@@ -422,15 +400,7 @@ it.each([
       const runId = cohort ? createUpdateRun({ trigger: "cli" }, { env: state.env }).runId : "";
       const fence = { assertCurrent() {} };
       if (cohort) {
-        const runtime = { root: state.root, nodePath: process.execPath, buildId: "fixture" };
-        await beginUpdatePluginCohort({
-          runId,
-          installKey: state.root,
-          from: { ...runtime, version: "2026.10.9" },
-          to: { ...runtime, version: "2026.10.10" },
-          env: state.env,
-          fence,
-        });
+        await beginTestPluginCohort(state, runId, fence);
       }
       // The cohort ledger tracks managed npm records, so the fixture is one.
       const installPath = writeManagedNpmPlugin({
@@ -783,7 +753,7 @@ it.each(["records only", "records and config", "unchanged"] as const)(
       }));
       // What a copy taken at this moment would hold: the index as it was before publication.
       const indexAtCopy: unknown[] = [];
-      await updatePluginsAfterCoreUpdate({
+      const result = await updatePluginsAfterCoreUpdate({
         ...prepared,
         configChanged: false,
         configWriteOptions: preparedWrite.writeOptions,
@@ -794,9 +764,15 @@ it.each(["records only", "records and config", "unchanged"] as const)(
         },
       });
       expect(indexAtCopy.slice(0, 1)).toEqual(shape === "unchanged" ? [] : [{}]);
-      expect(
-        await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }),
-      ).toEqual(shape === "unchanged" ? {} : records);
+      const persisted = await readPersistedInstalledPluginIndexInstallRecordsAsync({
+        env: state.env,
+      });
+      expect(persisted).toEqual(shape === "unchanged" ? {} : records);
+      expect(result.reloadTargets).toEqual(
+        shape === "unchanged"
+          ? undefined
+          : [{ pluginId: "next", installHash: hashStableJson(persisted?.next) }],
+      );
       if (shape === "records and config") {
         const saved = (await readConfigFileSnapshot()).sourceConfig;
         expect(saved.plugins?.entries?.next?.enabled).toBe(true);

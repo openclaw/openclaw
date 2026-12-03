@@ -6,6 +6,7 @@ import type { ContextEngine } from "../../../context-engine/types.js";
 import type { Context } from "../../../llm/types.js";
 import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
 import { createDiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
+import { clearBoundaryMaintenance } from "../../context-pressure.js";
 import { createEmbeddedModelState } from "../../embedded-agent-subscribe.model-state.js";
 import {
   createAssistant,
@@ -14,7 +15,9 @@ import {
   registerAgentSessionLoopTestLifecycle,
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
+import { agentSessionDeferThresholdCompaction } from "../../sessions/agent-session-types.js";
 import { createFixedRequestTokenEstimator } from "../../sessions/context-token-pressure.js";
+import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
 import { makeZeroUsageSnapshot } from "../../usage.js";
@@ -22,7 +25,7 @@ import { createToolResultPromptProjectionState } from "../session-prompt-state.j
 import { submitEmbeddedAttemptPrompt } from "./attempt-prompt-submit.js";
 import { createBaseInput } from "./attempt-prompt-submit.test-support.js";
 import { installEmbeddedAttemptContextGuards } from "./attempt-setup.js";
-import { MidTurnPrecheckSignal } from "./midturn-precheck.js";
+import { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 
 // Admission cases change the system prompt or tool definitions between requests on purpose;
 // they exercise request admission, not the session prefix invariant.
@@ -118,10 +121,12 @@ describe("provider request admission", () => {
         context: { messages },
         previousRequest: { requestIndex: 1, messageCount: messages.length, contextTokens: 41_000 },
       }),
-    ).rejects.toBeInstanceOf(MidTurnPrecheckSignal);
-    const request = guards.takePendingMidTurnPrecheckRequest();
-    expect(request).toMatchObject({ route: "compact_only", toolResultReducibleChars: 0 });
-    expect(request?.overflowTokens).toBeGreaterThan(0);
+    ).rejects.toBeInstanceOf(Error);
+    expect(guards.takePendingMidTurnPrecheckRequest()).toMatchObject({
+      pressure: "overflow",
+      route: "compact_only",
+      toolResultReducibleChars: 0,
+    });
   });
 
   const visible = { completionTokens: 5_000, assistantChars: 20_000 };
@@ -372,7 +377,12 @@ describe("provider request admission", () => {
           });
         }
         if (assistantChars && requests.length === 1) {
-          message.content.unshift({ type: "text", text: "v".repeat(assistantChars) });
+          // Distinct rows: a single repeated character is stopped as a repetition runaway.
+          const rows = Array.from(
+            { length: Math.ceil(assistantChars / 15) },
+            (_, index) => `row ${String(index).padStart(10, "0")}\n`,
+          );
+          message.content.unshift({ type: "text", text: rows.join("").slice(0, assistantChars) });
         }
         if (completionTokens !== undefined && requests.length === 1) {
           message.usage.output = completionTokens;
@@ -562,4 +572,192 @@ describe("provider request admission", () => {
       }
     },
   );
+});
+
+describe("warm summary admission at the request boundary", () => {
+  // Dense JSON rows (hashes, numbers, delimiters): the local estimator prices them above
+  // the chars/4 the fake provider reports, as provider counts of tool output often are.
+  const denseReport = (round: number) =>
+    Array.from(
+      { length: 120 },
+      (_, row) =>
+        `{"sha":"${(round * 7_919 + row * 104_729).toString(16).padStart(40, "a")}","n":${row * 7_919},"path":"src/m${row % 17}/f${row}.ts"}`,
+    ).join("\n");
+  const realTokens = (text: string) => Math.ceil(text.length / 4);
+
+  it.each`
+    name                                                              | dense    | warmSent
+    ${"prices the summary request on the trigger's measured anchor"}  | ${true}  | ${true}
+    ${"falls back when the summary instruction overflows the window"} | ${false} | ${false}
+  `("$name", async ({ dense, warmSent }: { dense: boolean; warmSent: boolean }) => {
+    const fixture = await createFixture({ exerciseTerminalMerges: false });
+    const runId = fixture.input.attempt.runId;
+    onTestFinished(() => clearBoundaryMaintenance(runId));
+    const model = { ...testModel, contextWindow: 32_768, maxTokens: 8_192 };
+    const settingsManager = SettingsManager.inMemory({
+      compaction: { enabled: true, reserveTokens: 2_000, keepRecentTokens: 500 },
+      retry: { enabled: false },
+    });
+    let round = 0;
+    const { session, sessionManager } = await createTestSession({
+      model,
+      systemPrompt: "Answer from the reports.",
+      settingsManager,
+      contextOverflowRecoveryOwner: "caller",
+      customTools: [
+        {
+          name: "read",
+          label: "Read",
+          description: "Read the next report",
+          parameters: Type.Object({}),
+          execute: async () => ({
+            content: [{ type: "text", text: dense ? denseReport((round += 1)) : "ok" }],
+            details: {},
+          }),
+        },
+      ],
+    });
+    session[agentSessionDeferThresholdCompaction] = true;
+    Object.assign(fixture.input.attempt, {
+      config: {},
+      contextTokenBudget: model.contextWindow,
+      model,
+      modelId: model.id,
+      provider: model.provider,
+      sessionId: session.sessionId,
+    });
+    const guards = installEmbeddedAttemptContextGuards({
+      activeContextEngine: undefined,
+      activeSession: session,
+      agentDir: "/fixture/agent",
+      attempt: fixture.input.attempt,
+      computerContextEpoch: { value: 0 },
+      dropThinkingBlocksForEstimate: false,
+      effectiveCwd: "/fixture",
+      effectiveFsWorkspaceOnly: true,
+      effectiveWorkspace: "/fixture",
+      getPrePromptMessageCount: () => 0,
+      getPromptCache: () => undefined,
+      getPromptCacheRetention: () => "none",
+      getCompactionReplayEnabled: () => false,
+      getServerToolClearingEnabled: () => false,
+      toolResultPromptProjectionState: createToolResultPromptProjectionState(),
+      getSystemPrompt: () => session.agent.state.systemPrompt,
+      isOpenAIResponsesApi: true,
+      repairToolUseResultPairing: false,
+      sessionAgentId: "main",
+      sessionManager,
+      settingsManager,
+    });
+    onTestFinished(() => guards.remove());
+    const runtime = fixture.input.prepared.sessionRuntime;
+    runtime.agentSession.activeSession = session;
+    runtime.contextGuards = guards;
+    runtime.sessionManager = sessionManager;
+    runtime.anthropicPayloadLogger = null;
+    runtime.cacheTrace = null;
+    runtime.isOpenAIResponsesApi = true;
+    runtime.transcriptPolicy = { ...runtime.transcriptPolicy, repairToolUseResultPairing: false };
+    const summaryRequests: Context[] = [];
+    let turnRequests = 0;
+    session.agent.streamFn = (_model, context) => {
+      const results = context.messages.filter((message) => message.role === "toolResult");
+      // Provider-measured prompt size. The control jumps close to the window after one round,
+      // so the trigger request still fits and only the appended instruction overflows.
+      const measured = dense
+        ? 1_000 +
+          results.reduce(
+            (sum, message) =>
+              sum +
+              realTokens(
+                message.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+              ),
+            0,
+          )
+        : results.length === 0
+          ? 1_000
+          : 32_000;
+      // The summary request is the only one that appends a user item after tool results.
+      if (results.length > 0 && context.messages.at(-1)?.role === "user") {
+        summaryRequests.push(context);
+        return createAssistantResultStream(
+          createAssistant(model, "## Goal\nKeep reading the reports.", "stop", measured),
+        );
+      }
+      turnRequests += 1;
+      return createAssistantResultStream(
+        createAssistant(
+          model,
+          turnRequests <= 12
+            ? [{ type: "toolCall", id: `read-${turnRequests}`, name: "read", arguments: {} }]
+            : [{ type: "text", text: "Reports read." }],
+          turnRequests <= 12 ? "toolUse" : "stop",
+          measured,
+        ),
+      );
+    };
+    const streamGuards = installEmbeddedAttemptStreamGuards(fixture.input, {
+      onRejectedProviderReplayRepaired: vi.fn(),
+      isToolBoundarySafe: () => true,
+      onIdleTimeout: vi.fn(),
+      diagnosticOwner: createDiagnosticEmbeddedRunOwner({ runId, sessionId: session.sessionId }),
+    });
+    const modelState = createEmbeddedModelState(
+      { session, runId, onModelUsage: streamGuards.onModelUsage },
+      { warn: vi.fn() },
+    );
+    const unsubscribe = session.subscribe((event) => {
+      if (
+        event.type === "message_start" ||
+        event.type === "message_update" ||
+        event.type === "message_end"
+      ) {
+        modelState.captureModelEvent(event);
+      }
+    });
+    onTestFinished(unsubscribe);
+    const withTranscriptWrite = <T>(write: () => Promise<T>) =>
+      withSessionManagerWrite(sessionManager, write);
+    const onPrecheck = vi.fn();
+    const boundary = createRequestBoundaryCompaction({
+      variant: "text",
+      session,
+      contextTokenBudget: model.contextWindow,
+      reserveTokens: 2_000,
+      runId,
+      isToolBoundarySafe: () => true,
+      timeoutMs: 30_000,
+      assertActive: () => {},
+      withTranscriptWrite,
+      onPrecheck,
+    });
+    await submitEmbeddedAttemptPrompt({
+      ...createBaseInput(),
+      attempt: fixture.input.attempt,
+      activeSession: session,
+      contextTokenBudget: model.contextWindow,
+      compactBeforeRequest: boundary,
+      systemPrompt: "Answer from the reports.",
+      modelPrompt: "Read the reports.",
+      transcriptPrompt: "Read the reports.",
+      prependContext: undefined,
+      appendContext: undefined,
+      toolResultMaxChars: 80_000,
+      toolResultAggregateMaxChars: 320_000,
+      toolResultPromptProjectionState: createToolResultPromptProjectionState(),
+      prepareRequestTokenPressure: createFixedRequestTokenEstimator(),
+      onModelRequest: streamGuards.onModelRequest,
+      normalizeToolCallIds: streamGuards.normalizeToolCallIds,
+      withTranscriptWrite,
+      promptActiveSession: (prompt, options) => session.prompt(prompt, options),
+    });
+    expect(summaryRequests).toHaveLength(warmSent ? 1 : 0);
+    expect(onPrecheck).toHaveBeenCalledOnce();
+    // Both outcomes continue the turn: a committed warm summary, or client compaction.
+    expect(onPrecheck.mock.calls[0]?.[0]).toMatchObject({
+      pressure: "maintenance",
+      route: "compact_only",
+    });
+    expect(sessionManager.getEntries().some((entry) => entry.type === "compaction")).toBe(warmSent);
+  });
 });

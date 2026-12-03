@@ -49,6 +49,17 @@ export function createProviderProofCapture(getArtifactDir: () => string) {
   };
 }
 
+/** Opens the TokenHub key form from the shared Tencent Cloud catalog card. */
+export async function openTencentTokenHubKeyForm(page: Page, search = "Tencent"): Promise<Locator> {
+  await page.locator("[data-models-catalog-search]").fill(search);
+  await page.getByRole("button", { name: "Connect: Tencent Cloud", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "Tencent Cloud", exact: true })
+    .getByRole("button", { name: /^Tencent TokenHub API key/ })
+    .click();
+  return page.getByRole("dialog", { name: "Add provider", exact: true });
+}
+
 /**
  * Opens a connected provider row so its accounts, credentials and actions
  * render. Rows that are already open (by the user or because they need

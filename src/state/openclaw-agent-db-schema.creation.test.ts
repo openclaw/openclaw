@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import {
   observeHostDataSql,
@@ -11,6 +12,20 @@ import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-agent-db-contract.js";
 import { ensureOpenClawAgentSchema } from "./openclaw-agent-db-schema.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import { hashSqliteSchema } from "./sqlite-schema-shape.test-support.js";
+
+it("prepares the published schema-16 prerequisite without later predicate columns", () => {
+  using database = openNodeSqliteDatabase(":memory:");
+  database.exec(
+    readFileSync(
+      new URL("../../test/fixtures/sqlite/openclaw-agent-schema-v16.sql", import.meta.url),
+      "utf8",
+    ),
+  );
+  database.exec(`PRAGMA user_version = 16;
+    INSERT INTO schema_meta VALUES ('primary', 'agent', 16, 'main', '2026.7.2-beta.6', 1000, 1000);`);
+  ensureOpenClawAgentSchema(database, "main", ":memory:", 16);
+  expect(database.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 16 });
+});
 
 describe("fresh agent schema admission", () => {
   it("also creates the canonical schema on an independently managed connection", () => {

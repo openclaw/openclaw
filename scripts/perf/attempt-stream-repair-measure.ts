@@ -133,12 +133,11 @@ async function run(turnCount: number) {
         } as unknown as EmbeddedAttemptExecutionPhaseInput;
         owner.installEmbeddedAttemptStreamGuards(input, {
           onRejectedProviderReplayRepaired: () => assert.fail("unexpected repair"),
+          isToolBoundarySafe: () => false,
           onIdleTimeout: (error) => {
             throw error;
           },
           diagnosticOwner: createDiagnosticEmbeddedRunOwner(attempt),
-          // This measurement fixture does not certify safe tool boundaries.
-          isToolBoundarySafe: () => false,
         });
         const stream = await activeSession.agent.streamFn(
           model,

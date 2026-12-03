@@ -32,6 +32,7 @@ import {
   legacyOwnedRepair,
   recordDoctorHealthWarnings,
 } from "./doctor-health-contribution.js";
+import { memberRolesCheck, runMemberRolesHealth } from "./doctor-member-roles.js";
 import { appContainerSpawnCheck, nativeStatusCheck } from "./doctor-native-status-check.js";
 import { openClawIdAccessCheck, runOpenClawIdAccessHealth } from "./doctor-openclaw-id-access.js";
 
@@ -612,34 +613,36 @@ export function resolveInitialDoctorHealthContributions(params: {
       ],
       run: runLegacyCronHealth,
     }),
-    createDoctorHealthContribution("doctor:openclaw-id-access", "OpenClaw ID Access", {
-      healthChecks: openClawIdAccessCheck,
-      run: runOpenClawIdAccessHealth,
-    }),
     createDoctorHealthContribution("doctor:sandbox", "Sandbox", {
-      healthChecks: {
-        id: "core/doctor/sandbox/registry-files",
-        description: "Legacy sandbox registry files are represented in SQLite registry storage.",
-        async detect() {
-          const {
-            detectLegacySandboxRegistryFileIssues,
-            legacySandboxRegistryInspectionToHealthFinding,
-          } = await import("../commands/doctor-sandbox.js");
-          return (await detectLegacySandboxRegistryFileIssues()).map(
-            legacySandboxRegistryInspectionToHealthFinding,
-          );
+      healthChecks: [
+        {
+          id: "core/doctor/sandbox/registry-files",
+          description: "Legacy sandbox registry files are represented in SQLite registry storage.",
+          async detect() {
+            const {
+              detectLegacySandboxRegistryFileIssues,
+              legacySandboxRegistryInspectionToHealthFinding,
+            } = await import("../commands/doctor-sandbox.js");
+            return (await detectLegacySandboxRegistryFileIssues()).map(
+              legacySandboxRegistryInspectionToHealthFinding,
+            );
+          },
+          repair: legacyOwnedRepair(async () => {
+            const {
+              detectLegacySandboxRegistryFileIssues,
+              legacySandboxRegistryInspectionToRepairEffect,
+            } = await import("../commands/doctor-sandbox.js");
+            return (await detectLegacySandboxRegistryFileIssues()).map(
+              legacySandboxRegistryInspectionToRepairEffect,
+            );
+          }, "legacy doctor sandbox contribution owns registry migration"),
         },
-        repair: legacyOwnedRepair(async () => {
-          const {
-            detectLegacySandboxRegistryFileIssues,
-            legacySandboxRegistryInspectionToRepairEffect,
-          } = await import("../commands/doctor-sandbox.js");
-          return (await detectLegacySandboxRegistryFileIssues()).map(
-            legacySandboxRegistryInspectionToRepairEffect,
-          );
-        }, "legacy doctor sandbox contribution owns registry migration"),
-      },
+        memberRolesCheck,
+        openClawIdAccessCheck,
+      ],
       async run(ctx) {
+        await runOpenClawIdAccessHealth(ctx);
+        await runMemberRolesHealth(ctx);
         const {
           maybeRepairSandboxImages,
           maybeRepairSandboxRegistryFiles,
@@ -663,10 +666,11 @@ export function resolveInitialDoctorHealthContributions(params: {
       updateWork: { kind: "standalone" },
       async run(ctx) {
         const { noteCodexBwrapNamespaceWarnings } = await import("../commands/doctor-sandbox.js");
-        await noteCodexBwrapNamespaceWarnings(ctx.cfg, {
-          env: ctx.env,
-          cwd: resolveDoctorWorkspaceDir(ctx.cfg, ctx.env),
-        });
+        await noteCodexBwrapNamespaceWarnings(
+          ctx.cfg,
+          { env: ctx.env, cwd: resolveDoctorWorkspaceDir(ctx.cfg, ctx.env) },
+          ctx.prompter,
+        );
       },
     }),
   ];

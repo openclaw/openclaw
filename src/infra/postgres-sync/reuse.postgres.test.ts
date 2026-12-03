@@ -366,8 +366,8 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     expect(all()).toEqual([{ id: 1, own: null }]);
   });
 
-  it("lets maintenance statements outlive the runtime statement limit", () => {
-    // 12s exceeds this connection's 1s statement limit.
+  it("lets maintenance statements outlive the runtime statement limit and client cutoff", () => {
+    // 12s exceeds this connection's 1s statement limit and the 11s client cutoff derived from it.
     const db = open(connection!, schema, { statementTimeoutMs: 1000 });
     const sleep = () => db.query("SELECT 7 AS value FROM pg_sleep(12)").rows;
     expect(run(() => db.runTransaction(sleep, { maintenance: true }))).toEqual([{ value: 7 }]);

@@ -11,7 +11,7 @@ import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js"
 import { readBody } from "./telegram-http.test-support.js";
 
 it(
-  "delivers the saved final Telegram answer after crashing during an affirmed flood wait",
+  "replays the final Telegram reply once after crashing during an affirmed flood wait",
   { timeout: 180_000 },
   async ({ signal }) => {
     const answer = "RESTART_FINAL_141959";
@@ -163,12 +163,14 @@ it(
       await instance.startGateway();
       expect(instance.child?.pid).not.toBe(firstPid);
       await vi.waitFor(
-        () => expect(instance.logs()).toContain("retrying an unconfirmed final text reply"),
-        {
-          timeout: 75_000,
+        () => {
+          expect(instance.logs()).toContain("retrying an unconfirmed final text reply");
+          expect(delivered).toEqual([answer]);
+          // Let the recovery owner commit its receipt before teardown stops it.
+          expect(instance.logs()).toMatch(/(?:Recovered|drained) delivery \S+ on telegram/);
         },
+        { timeout: 75_000 },
       );
-      await vi.waitFor(() => expect(delivered).toEqual([answer]), { timeout: 10_000 });
       expect(attempts.filter((text) => text === answer)).toHaveLength(2);
       expect(modelRequests).toBe(1);
       console.log(

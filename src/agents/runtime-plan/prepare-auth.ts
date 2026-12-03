@@ -24,7 +24,10 @@ import {
   resolveProfilesUnavailableReason,
 } from "../auth-profiles/usage-state.js";
 import { FailoverError, resolveFailoverStatus } from "../failover-error.js";
-import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../failover/error.js";
+import {
+  AUTH_PROFILE_COOLDOWN_ERROR_CODE,
+  AUTH_ROUTE_INCOMPATIBLE_ERROR_CODE,
+} from "../failover/error.js";
 import { resolveProviderDirectAuthPlanningEvidence } from "../model-auth-env.js";
 import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import {
@@ -36,7 +39,6 @@ import {
 import { resolveModelProviderAuthConfig } from "../model-auth-provider-route.js";
 import { prepareNativeCommandAuth } from "../model-native-command-auth.js";
 import { resolveDefaultModelForAgent } from "../model-selection-config.js";
-import { resolveOpenAIModelRoutes, selectOpenAIModelRouteAuth } from "../openai-model-routes.js";
 import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
 import {
   buildProviderModelAuthDirectSource,
@@ -48,8 +50,15 @@ import {
 } from "../provider-model-auth-source-plan.js";
 import {
   selectProviderModelAuthSources,
+  selectProviderModelRouteAuth,
   resolveProviderModelRouteAuthRequirement,
+  type ProviderModelRouteAuthDecision,
 } from "../provider-model-route-auth.js";
+import {
+  resolveProviderModelAuthRoutes,
+  resolveProviderModelRouteFenceError,
+  retainProviderModelRouteFenceProfiles,
+} from "../provider-model-route-fence.js";
 import { buildAgentRuntimeAuthPlan } from "./auth.js";
 import type { PrepareAgentRuntimeAuthPlanParams } from "./prepare-auth.types.js";
 import type {
@@ -457,17 +466,18 @@ export function prepareAgentRuntimeAuth(
     availability?: boolean,
     authorization: ProviderModelAuthDirectSource["authorization"] = "declared",
   ) => buildProviderModelAuthDirectSource({ mode, evidence, availability, authorization });
-  const directPlanningCandidate = harnessAllowsAuthProfileForwarding
-    ? resolveProviderDirectAuthPlanningEvidence(
-        authProfileSelectionProvider,
-        params.env ?? process.env,
-        {
-          config: params.config,
-          workspaceDir: params.workspaceDir,
-          metadataSnapshot: params.metadataSnapshot,
-        },
-      )
-    : null;
+  const directPlanningCandidate =
+    harnessAllowsAuthProfileForwarding && !providerBindingSuppressesProfiles
+      ? resolveProviderDirectAuthPlanningEvidence(
+          authProfileSelectionProvider,
+          params.env ?? process.env,
+          {
+            config: params.config,
+            workspaceDir: params.workspaceDir,
+            metadataSnapshot: params.metadataSnapshot,
+          },
+        )
+      : null;
   // A setup hint does not supply a credential for a harness-owned login.
   const directPlanningEvidence =
     directPlanningCandidate?.kind === "setup-provider" &&
@@ -518,7 +528,7 @@ export function prepareAgentRuntimeAuth(
             source: directSource(selectedConfiguredAuthMode),
           }
         : undefined;
-  const sourcePlan = buildProviderModelAuthSourcePlan({
+  let sourcePlan = buildProviderModelAuthSourcePlan({
     ...(ownership ? { ownership } : {}),
     profiles: resolvedOrderedProfileIds.map((profileId) => resolveProfile(params, profileId)),
     ...(lockedProfileId || providerPreferredProfileId
@@ -533,7 +543,7 @@ export function prepareAgentRuntimeAuth(
     sourcePlan.kind === "required"
       ? sourcePlan.source
       : sourcePlan.orderedProfiles.find((source) => source.profileId === lockedProfileId);
-  const resolution = resolveOpenAIModelRoutes({
+  const routeParams = {
     provider: params.provider,
     modelId: params.modelId,
     api: params.modelApi,
@@ -542,7 +552,7 @@ export function prepareAgentRuntimeAuth(
     config: params.config,
     agentId: params.agentId,
     primaryModel:
-      !params.routeIntent && params.config
+      normalizeProviderId(params.provider) === "openai" && !params.routeIntent && params.config
         ? resolveDefaultModelForAgent({
             cfg: params.config,
             agentId: params.agentId,
@@ -550,8 +560,9 @@ export function prepareAgentRuntimeAuth(
             allowPluginNormalization: false,
           })
         : undefined,
-    resolveProfileAuthMode: (profileId) => params.authProfileStore?.profiles[profileId]?.type,
-    resolveProfileAuthFlow: (profileId) => {
+    resolveProfileAuthMode: (profileId: string) =>
+      params.authProfileStore?.profiles[profileId]?.type,
+    resolveProfileAuthFlow: (profileId: string) => {
       const credential = params.authProfileStore?.profiles[profileId];
       return credential?.type === "oauth" ? credential.authFlow : undefined;
     },
@@ -564,6 +575,17 @@ export function prepareAgentRuntimeAuth(
     ),
     env: params.env,
     requestTransportOverrides: params.requestTransportOverrides,
+  };
+  const resolution = resolveProviderModelAuthRoutes(routeParams);
+  sourcePlan = retainProviderModelRouteFenceProfiles({
+    resolution,
+    sourcePlan,
+    configuredAuthMode: automaticRouteAuthMode,
+    provider: authProfileSelectionProvider,
+    config: params.config,
+    store,
+    authAliasLookupParams: params,
+    resolveProfile: (profileId) => resolveProfile(params, profileId),
   });
   const authPlanParams = {
     provider: params.provider,
@@ -602,11 +624,36 @@ export function prepareAgentRuntimeAuth(
     });
   };
   const rejectionError = (
-    decision: Extract<ReturnType<typeof selectOpenAIModelRouteAuth>, { kind: "rejected" }>,
-  ) =>
-    decision.reason === "all-cooldown" && decision.source
-      ? createAuthProfileCooldownError(params, decision.source.profileId)
-      : new Error(decision.message);
+    decision: Extract<ProviderModelRouteAuthDecision, { kind: "rejected" }>,
+  ) => {
+    if (decision.reason === "all-cooldown" && decision.source) {
+      return createAuthProfileCooldownError(params, decision.source.profileId);
+    }
+    const fenceError = resolveProviderModelRouteFenceError({
+      resolution,
+      sourcePlan,
+      decision,
+      store,
+      provider: params.provider,
+      modelId: params.modelId,
+      config: params.config,
+      authAliasLookupParams: params,
+    });
+    if (fenceError) {
+      return fenceError;
+    }
+    if (decision.authModeIncompatible) {
+      return new FailoverError(decision.message, {
+        reason: "auth",
+        status: resolveFailoverStatus("auth"),
+        provider: params.provider,
+        model: params.modelId,
+        code: AUTH_ROUTE_INCOMPATIBLE_ERROR_CODE,
+        userMessage: decision.userMessage,
+      });
+    }
+    return new Error(decision.message);
+  };
   const assertForwardedProfile = (profileId: string | undefined, plan: AgentRuntimeAuthPlan) => {
     if (profileId && harnessOwnsOpenAIAuth && plan.forwardedAuthProfileId !== profileId) {
       throw new Error(`Auth profile "${profileId}" cannot be forwarded to the codex runtime.`);
@@ -645,7 +692,8 @@ export function prepareAgentRuntimeAuth(
     requestTransportOverrides: route.requestTransportOverrides,
     runtimePolicy: route.runtimePolicy,
   });
-  const routeAuthDecision = selectOpenAIModelRouteAuth({
+  const routeAuthDecision = selectProviderModelRouteAuth({
+    provider: params.provider,
     resolution,
     sourcePlan,
     configuredAuthMode: automaticRouteAuthMode,

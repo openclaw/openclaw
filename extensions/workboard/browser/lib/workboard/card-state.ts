@@ -193,7 +193,7 @@ export const WORKBOARD_DRAFT_DEFAULTS = {
   draftNotes: "",
   draftStatus: "todo",
   draftPriority: "normal",
-  draftLabels: "",
+  draftLabels: [],
   draftAgentId: "",
   draftSessionKey: "",
   draftTemplateId: "",
@@ -208,6 +208,7 @@ export function resetDraftState(state: WorkboardUiState) {
   }
 }
 
+<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
 /**
  * Writes a spoken draft into the open New card form. Only fields the answer carries
  * replace the operator's values; absent fields leave them.
@@ -242,13 +243,15 @@ export function normalizeDraftLabels(value: string): string[] {
   return normalizeUniqueTrimmedStringList(value.split(",")).slice(0, 12);
 }
 
+=======
+>>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
 export function draftPayload(state: WorkboardUiState) {
   return {
     title: state.draftTitle,
     notes: state.draftNotes,
     status: state.draftStatus,
     priority: state.draftPriority,
-    labels: normalizeDraftLabels(state.draftLabels),
+    labels: normalizeUniqueTrimmedStringList(state.draftLabels).slice(0, 12),
     agentId: state.draftAgentId,
     sessionKey: state.draftSessionKey,
     ...(state.draftTemplateId ? { templateId: state.draftTemplateId } : {}),
@@ -303,7 +306,7 @@ export function rebaseWorkboardDraft(state: WorkboardUiState, current: Workboard
     state.draftPriority = next.priority;
   }
   if (!changed.has("labels")) {
-    state.draftLabels = next.labels.join(", ");
+    state.draftLabels = [...next.labels];
   }
   if (!changed.has("agentId")) {
     state.draftAgentId = next.agentId;

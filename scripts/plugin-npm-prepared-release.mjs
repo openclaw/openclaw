@@ -273,8 +273,7 @@ async function authenticatePreparedNpmArtifactEvidence(params, revalidateOnRetur
   if (producerSha !== workflowSha) {
     requireValue(
       authenticated.qualification.candidateSha === sourceSha &&
-        // The current Q admits retained artifacts from an independently authenticated Q.
-        authenticated.qualification.qualificationSha === current.manifest.workflowSha &&
+        authenticated.qualification.qualificationSha === producerSha &&
         typeof authenticated.revalidateAuthority === "function",
       "Prepared npm Q != P adoption requires live candidate-owned qualification.",
     );

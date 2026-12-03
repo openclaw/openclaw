@@ -576,13 +576,6 @@ it("preserves synchronous throws and unsafe metadata without claiming native com
         error: "Synchronous spawn threw; native completion is unknown",
       });
       expect(JSON.parse(observed.stdout).ran).toBe(mode === "encoding");
-      if (mode === "max-buffer-array") {
-        // Node versions classify invalid maxBuffer differently; preserve the native error exactly.
-        expect(JSON.parse(observed.stdout).outcome).toEqual({
-          ...JSON.parse(plain.stdout).outcome,
-          sentinel: false,
-        });
-      }
     }
     expect(() => readInstalledTerminalEvents(f.spec.directory), mode).toThrow(
       threw
@@ -1791,7 +1784,7 @@ it.each([false, true])(
     assert(typeof probeSource === "string");
     if (!historical) {
       expect(createHash("sha256").update(probeSource).digest("hex")).toBe(
-        "64b07e1ca5daaf0f5df518b9f465d87df680f083700d026e803a654fd3712bd1",
+        "747c79c4720921675448ae7cbedf6c1889a32446f6e2153f5e3ce370a51fcb43",
       );
     }
     fs.writeFileSync(probe, probeSource);

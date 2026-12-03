@@ -79,7 +79,7 @@ function cliMessage(
   sessionId: string,
   uuid: string,
   role: string,
-  content: string,
+  content: string | Record<string, unknown>[],
   timestamp: number,
   parentUuid: string | null = null,
 ) {
@@ -209,6 +209,43 @@ function expectMissingAnchor(page: HistoryPage) {
     expect(page).not.toHaveProperty(key);
   }
 }
+
+it("reports Claude CLI tool results with the same outcomes as the live stream", async () => {
+  await withCliHistory(async ({ scope, timestamp, native, write }) => {
+    await write([
+      native(
+        "calls",
+        "assistant",
+        ["ok", "error", "missing"].map((id) => ({
+          type: "tool_use",
+          id,
+          name: "Bash",
+          input: { command: "pwd" },
+        })),
+        timestamp,
+      ),
+      native(
+        "results",
+        "user",
+        [
+          { type: "tool_result", tool_use_id: "ok", content: [{ type: "text", text: "/tmp" }] },
+          { type: "tool_result", tool_use_id: "error", content: "Denied", is_error: true },
+        ],
+        timestamp + 1,
+      ),
+    ]);
+    const read = await rpcReader(scope.sessionKey, "chat.history");
+    expect((await read({})).activity).toMatchObject([
+      {
+        items: [
+          { toolCallId: "ok", status: "completed" },
+          { toolCallId: "error", status: "failed" },
+          { toolCallId: "missing", unpairedCall: true },
+        ],
+      },
+    ]);
+  });
+});
 
 it("imports Claude history from CLAUDE_CONFIG_DIR", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -481,6 +518,62 @@ it.each([
     );
   },
 );
+
+it("walks a byte-limited history tool anchor across local and imported rows", async () => {
+  await withImportedHistory(
+    5,
+    "i".repeat(35_000),
+    async ({ read, scope, importedIds, append, timestamp }) => {
+      await append("user", "Last local", timestamp + 20, {}, "last-local");
+      const { createSessionsHistoryTool } =
+        await import("../../agents/tools/sessions-history-tool.js");
+      const tool = createSessionsHistoryTool({
+        config: await captureRuntimeConfigAsyncReader()(),
+        agentSessionKey: scope.sessionKey,
+        callGateway: async <T>(request: { method: string; params?: unknown }) => {
+          expect(request.method).toBe("chat.history");
+          return (await read(request.params as HistoryRequest)) as T;
+        },
+      });
+      const page = async (selector: HistoryRequest) => {
+        const result = await tool.execute("recall", {
+          sessionKey: "current",
+          maxChars: 64000,
+          conversationOnly: true,
+          ...selector,
+        });
+        const p = result.details as HistoryPage & { bytes: number };
+        expect(p.bytes).toBe(Buffer.byteLength(JSON.stringify(p)));
+        expect(p.bytes).toBeLessThanOrEqual(80 * 1024);
+        return p;
+      };
+      const anchor = await page({ messageId: importedIds[2], limit: 12 });
+      const restored = ids(anchor);
+      expect(restored).toContain(importedIds[2]);
+      for (const direction of ["olderCursor", "newerCursor"] as const) {
+        let cursor = anchor[direction];
+        expect(cursor).toEqual(expect.any(String));
+        const seen = new Set<string>();
+        while (cursor) {
+          expect(seen.has(cursor)).toBe(false);
+          seen.add(cursor);
+          expect(seen.size).toBeLessThan(9);
+          const next = await page({ cursor });
+          expect(next.hasMore).toBe(Boolean(next[direction]));
+          if (direction === "olderCursor") {
+            restored.unshift(...ids(next));
+          } else {
+            restored.push(...ids(next));
+          }
+          cursor = next[direction];
+        }
+      }
+      expect(restored).toHaveLength(8);
+      expect(new Set(restored).size).toBe(8);
+      expect(restored.slice(2)).toEqual([...importedIds, "last-local"]);
+    },
+  );
+});
 
 it.each([1, 2])("continues initial CLI pages ending in legacy rows (limit=%s)", async (limit) => {
   await withImportedHistory(

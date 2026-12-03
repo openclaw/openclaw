@@ -445,7 +445,7 @@ it("restores exact committed facts after rollback without reviving a refused adm
     expect(after.membership.has("requester")).toBe(true);
     expect(harness.authorize(after)).toBeNull();
     expect(() => admission.assertSourceCurrent()).toThrow(
-      "source execution authority is no longer active",
+      "This agent run is no longer active. Start a new turn to retry.",
     );
   } finally {
     admission.close();
@@ -595,6 +595,24 @@ it("retains missing-session facts through empty database creation, but not a new
   );
   expect(prepared.readCurrent(cfg).target).toBeNull();
   harness.write(restrictedEntry("new-session", "new-generation"));
+  expect(() => prepared.readCurrent(cfg)).toThrow(unavailableMessage);
+});
+
+it("retains absent per-agent facts when an unrelated store becomes available", async ({
+  state,
+}) => {
+  const cfg = {
+    agents: { ownership: "explicit" as const, entries: { main: {}, work: {} } },
+    session: { scope: "global" as const },
+  };
+  const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env: state.env });
+  openOpenClawAgentDatabase({ agentId: "main", path: storePath, env: state.env });
+  const harness = sharingHarness(cfg, "global", storePath);
+  using prepared = releasing(await harness.prepareMissing());
+  expect(prepared.readCurrent(cfg)).toMatchObject({ target: null, sourceAgentId: "main" });
+  sessionChanges.emit({ all: true, scope: { agentId: "work", topology: true } });
+  expect(prepared.readCurrent(cfg).target).toBeNull();
+  sessionChanges.emit({ all: true, scope: { agentId: "main", topology: true } });
   expect(() => prepared.readCurrent(cfg)).toThrow(unavailableMessage);
 });
 

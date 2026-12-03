@@ -1,4 +1,5 @@
 import { isSubagentSessionRow } from "../../shared/session-list-visibility.js";
+import type { SkillLibraryAuthoringPresentation } from "../../skills/library/authoring-presentation.js";
 import type { SessionActivitySummary } from "./activity-summary.js";
 import {
   projectAmbientTranscriptWatermark,
@@ -63,6 +64,12 @@ export type SessionEntryBookkeepingReducer =
 /** Closed internal operations; arbitrary updater callbacks retain prepare/CAS. */
 type SessionEntryPatchStep = (
   | { kind: "fields"; patch: Partial<SessionEntry> }
+  | {
+      kind: "writer-claim";
+      expected: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
+      runId: string;
+      presentation?: SkillLibraryAuthoringPresentation;
+    }
   | { kind: "writer-revoke"; runId: string; terminalAtMs?: number }
   | {
       kind: "cron-session";
@@ -125,6 +132,8 @@ export type SessionEntryPatchOperation =
   | SessionEntryPatchStep
   | { kind: "compound"; operations: readonly SessionEntryPatchStep[] };
 
+type SessionEntryPatchWriteIntent = { authoringPresentationMutation?: true };
+
 /** Shared by ordinary cron writes and the atomic reset-boundary owner. */
 export function projectCronSessionEntry(
   operation: Extract<SessionEntryPatchOperation, { kind: "cron-session" }>,
@@ -155,6 +164,7 @@ export function projectCronSessionEntry(
 export function projectSessionEntryPatch(
   params: Omit<Parameters<typeof mergeSessionEntryPatch>[0], "patch"> & {
     operation: SessionEntryPatchOperation;
+    writeIntent?: SessionEntryPatchWriteIntent;
     onLifecycleProjection?: (effects: SessionLifecyclePatchEffects | undefined) => void;
   },
 ): SessionEntry | undefined {
@@ -172,6 +182,9 @@ export function projectSessionEntryPatch(
     );
     if (patch === null) {
       continue;
+    }
+    if (params.writeIntent && operation.kind === "writer-claim" && operation.presentation) {
+      params.writeIntent.authoringPresentationMutation = true;
     }
     next = mergeSessionEntryPatch({ ...params, existing, writeBase, patch });
     if (next) {
@@ -241,6 +254,18 @@ export function reduceSessionEntryPatch(
     return null;
   }
   switch (operation.kind) {
+    case "writer-claim": {
+      const patch: Partial<SessionEntry> = { activeWriterRunId: operation.runId };
+      if (operation.presentation && !entry.incognito) {
+        patch.skillLibraryAuthoringPresentation = {
+          sessionId: entry.sessionId,
+          lifecycleRevision: entry.lifecycleRevision ?? null,
+          defaultTarget: operation.presentation.defaultTarget,
+          multipleProfiles: operation.presentation.multipleProfiles,
+        };
+      }
+      return patch;
+    }
     case "writer-revoke":
       return {
         activeWriterRunId: undefined,

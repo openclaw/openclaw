@@ -110,33 +110,6 @@ it("keeps bounded installation and redacted runtime logging", () => {
   expect(script).not.toContain('cat "$run_log"');
 });
 
-it("reports a redirected hot-path command failure outside its private log", () => {
-  const root = mkTempRoot();
-  const diagnostics = script.slice(
-    script.indexOf("\n\n", script.indexOf("trap cleanup_recovery EXIT")),
-    script.indexOf('test -x "$sut_command"'),
-  );
-  const result = spawnSync(
-    "bash",
-    [
-      "-c",
-      `set -Eeuo pipefail
-source scripts/lib/openclaw-e2e-instance.sh
-openclaw_e2e_print_log() { return 0; }
-${diagnostics}
-fail() { bash -c 'exit 23'; }
-fail >"$1/command.log" 2>&1`,
-      "bash",
-      root,
-    ],
-    { cwd: repoRoot, encoding: "utf8" },
-  );
-  expect(result.status, result.stderr).toBe(23);
-  expect(result.stderr).toContain(
-    "installed-package onboarding recovery hot path failed with exit code 23",
-  );
-});
-
 it("uses unique direct-run output dirs by default", () => {
   const root = mkTempRoot();
   const firstDir = testing.resolvePackageTelegramOutputDir({}, root);
@@ -581,21 +554,20 @@ function captureDocker(env: NodeJS.ProcessEnv = {}) {
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 if (args[0] === 'run' && args.includes('-i')) fs.readFileSync(0);
-if (args[0] === 'run' && process.env.CHECK_WRITABLE_PREFIX === '1') {
+if (args[0] === 'run' && args.includes('-i') && process.env.CHECK_WRITABLE_PREFIX === '1') {
   const mount = args.find(arg => arg.endsWith(':/npm-global'));
   const mode = fs.statSync(mount.slice(0, -':/npm-global'.length)).mode & 0o007;
   if (mode !== 0o007) throw new Error('npm prefix is inaccessible to the container user: ' + mode);
 }
-if (args[0] === 'run' && process.env.CHECK_WRITABLE_OUTPUT === '1') {
-  const suffix = ':/app/.artifacts/qa-e2e/npm-telegram-live-output';
-  const mount = args.find(arg => arg.endsWith(suffix));
-  if (mount) {
-    const mode = fs.statSync(mount.slice(0, -suffix.length)).mode & 0o007;
-    if (mode !== 0o007) throw new Error('artifact output is inaccessible to the container user: ' + mode);
+if (process.env.CHECK_OUTPUT_HANDOFF === '1' && args.includes('--cidfile')) {
+  const previous = fs.readFileSync(process.env.DOCKER_CALLS, 'utf8').trim().split('\\n').map(line => JSON.parse(line));
+  if (!previous.some(call => call.slice(-4).join(' ') === 'chown -h appuser:appuser /output')) {
+    throw new Error('artifact output is inaccessible to the container user');
   }
 }
 fs.appendFileSync(process.env.DOCKER_CALLS, JSON.stringify(args) + '\\n');
-if (args.includes('-i') && args.some(arg => arg.endsWith(':/app/.artifacts/qa-e2e/npm-telegram-live-output'))) process.exit(Number(process.env.MOCK_SUITE_EXIT || 0));
+if (args.includes('--cidfile')) process.exit(Number(process.env.SUITE_EXIT_CODE || 0));
+if (args.includes('find') && args.includes('/output')) process.exit(Number(process.env.ARTIFACT_EXIT_CODE || 0));
 `,
   );
   const result = run({
@@ -616,39 +588,23 @@ if (args.includes('-i') && args.some(arg => arg.endsWith(':/app/.artifacts/qa-e2
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line) as string[])
-        .filter((args) => args[0] === "run")
+        .filter((args) => args[0] === "run" && !args.includes("appuser:appuser"))
     : [];
   return { root, candidate, result, runs };
 }
 
-it.each(["PREFIX", "OUTPUT"])("makes the mounted %s writable to the container user", (mount) => {
-  const { result } = captureDocker({ [`CHECK_WRITABLE_${mount}`]: "1" });
+it("makes the disposable npm prefix writable to the container user", () => {
+  const { result } = captureDocker({ CHECK_WRITABLE_PREFIX: "1" });
   expect(result.status, result.stderr).toBe(0);
 });
 
-it.each([0, 23])(
-  "returns private artifacts to the host owner while preserving suite exit %s",
-  (suiteExit) => {
-    const { root, result, runs } = captureDocker({ MOCK_SUITE_EXIT: String(suiteExit) });
-    expect(result.status, result.stderr).toBe(suiteExit);
-    expect(runs[2]).toEqual(
-      expect.arrayContaining([
-        "--user",
-        "0:0",
-        "--network",
-        "none",
-        "--entrypoint",
-        "chown",
-        `${path.join(root, "output")}:/qa-output`,
-        "-hR",
-        `${process.getuid?.()}:${process.getgid?.()}`,
-        "/npm-global",
-        "/qa-output",
-      ]),
-    );
-    expect(runs[2]?.some((arg) => arg.startsWith("OPENCLAW_QA_CONVEX_SECRET_"))).toBe(false);
-  },
-);
+it("hands the output to the suite user before execution and returns both mounts at cleanup", () => {
+  const { result, root, runs } = captureDocker({ CHECK_OUTPUT_HANDOFF: "1" });
+  expect(result.status, result.stderr).toBe(0);
+  const cleanup = runs.at(-1)!;
+  expect(cleanup).toContain(`${path.join(root, "output")}:/output`);
+  expect(cleanup.some((arg) => arg.endsWith(":/npm-global"))).toBe(true);
+});
 
 it.each([false, true])("isolates install and runtime credentials (upgrade=%s)", (upgrade) => {
   const { root, candidate, result, runs } = captureDocker({
@@ -669,9 +625,10 @@ it.each([false, true])("isolates install and runtime credentials (upgrade=%s)", 
       `${path.join(root, "output")}:/app/.artifacts/qa-e2e/npm-telegram-live-output`,
       `${repoRoot}/node_modules:/trusted-harness/node_modules:ro`,
     ]),
-    expect.arrayContaining(["--entrypoint", "chown", "/npm-global", "/qa-output"]),
+    expect.arrayContaining(["--network", "none", `${path.join(root, "output")}:/output`]),
   ]);
   expect(runs[0]?.some((arg) => arg.startsWith("OPENCLAW_QA_CONVEX_SECRET_"))).toBe(false);
+  expect(runs[2]?.some((arg) => arg.startsWith("OPENCLAW_QA_CONVEX_SECRET_"))).toBe(false);
   expect(runs[1]?.includes(`${candidate}:${candidatePath}:ro`)).toBe(upgrade);
   expect(runs[0]?.includes("OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS")).toBe(false);
   expect(runs[1]?.includes("OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS")).toBe(upgrade);
@@ -686,6 +643,21 @@ it.each([false, true])("isolates install and runtime credentials (upgrade=%s)", 
   expect(runs[1]?.some((arg) => arg.startsWith(`${repoRoot}:/app`))).toBe(false);
   expect(readFileSync(path.join(root, "output/run-metadata.txt"), "utf8")).toBe(
     "schema=1\nexit_code=0\nlive_output=job_log\n",
+  );
+});
+
+it.each([0, 7])("reports artifact handoff failure without masking suite exit %s", (suiteExit) => {
+  const { root, result } = captureDocker({
+    SUITE_EXIT_CODE: String(suiteExit),
+    ARTIFACT_EXIT_CODE: "23",
+  });
+  const expectedExit = suiteExit || 1;
+  expect(result.status, result.stderr).toBe(expectedExit);
+  expect(result.stderr).toContain(
+    "Could not return Telegram artifacts and npm prefix to the host user.",
+  );
+  expect(readFileSync(path.join(root, "output/run-metadata.txt"), "utf8")).toContain(
+    `exit_code=${expectedExit}\n`,
   );
 });
 

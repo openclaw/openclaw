@@ -1,10 +1,6 @@
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
-import { getCliHistoryWriter } from "../../config/sessions/cli-history-boundary.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import {
-  patchSessionEntryCore,
-  resolveSessionTranscriptDatabasePath,
-} from "../../config/sessions/session-accessor.js";
+import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { resolveSqliteSessionKey } from "../../config/sessions/session-accessor.sqlite-scope-helpers.js";
 import type {
@@ -31,14 +27,15 @@ import { appendExactAssistantMessageToSessionTranscript } from "../../config/ses
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { resolveStateDir } from "../../config/state-dir.js";
 import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
+import { isAbortError } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { estimateTranscriptUsageCost } from "../../infra/session-cost-usage-pricing.js";
 import type { StopReason, Usage } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { resolveModelCostConfig } from "../../model-catalog/usage-pricing.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
-import { resolveModelCostConfig } from "../../utils/usage-format.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
-import type { CliOutput, CliUsage } from "../cli-output-contracts.js";
+import type { CliNativeReply, CliOutput, CliUsage } from "../cli-output-contracts.js";
 import { resolveCliTranscriptUsage, type CliTranscriptUsage } from "../cli-transcript-usage.js";
 import {
   awaitAgentEndSideEffects,
@@ -71,6 +68,73 @@ export function buildCliHookUserMessage(prompt: string): Extract<AgentMessage, {
 /** Interrupted turns persist as aborted so replayed history never treats partial text as complete. */
 export function resolveCliAssistantStopReason(output: CliOutput): StopReason {
   return output.terminalInterruption ? "aborted" : "stop";
+}
+
+/**
+ * Claude saves each completed text record as its own native row. Each keeps a canonical row
+ * by that identity, so history retains it after the native session rotates. The run row holds
+ * the final message, or only text an interruption cut off before any native record held it.
+ */
+export function resolveCliAssistantRows(params: {
+  output: CliOutput;
+  finalMessageText?: string;
+  cliSessionId?: string;
+  nativeReplies: Iterable<CliNativeReply>;
+  sourceReplyWasDelivered: boolean;
+}): {
+  text: string;
+  nativeIdentity?: Pick<CliNativeReply, "cliSessionId" | "externalId">;
+  nativeReplies: CliNativeReply[];
+} {
+  const { output } = params;
+  // A paused turn keeps its progress row. Dispatch owns source-reply mirrors.
+  const mirrored = new Set(output.messagingToolSourceReplyPayloads?.map((p) => p.text?.trim()));
+  const replies = output.yielded
+    ? []
+    : [...params.nativeReplies].filter((reply) => !mirrored.has(reply.text.trim()));
+  const terminal =
+    !output.yielded &&
+    !output.terminalInterruption &&
+    output.resumeCheckpointId &&
+    params.cliSessionId &&
+    params.finalMessageText
+      ? {
+          text: params.finalMessageText,
+          cliSessionId: params.cliSessionId,
+          externalId: output.resumeCheckpointId,
+        }
+      : !params.sourceReplyWasDelivered && !output.pendingNativeText
+        ? replies.at(-1)
+        : undefined;
+  return {
+    // Dispatch owns source-reply transcript mirrors and their idempotency keys.
+    text: params.sourceReplyWasDelivered
+      ? ""
+      : (terminal?.text ?? (replies.length ? (output.pendingNativeText ?? "") : output.text)),
+    ...(terminal
+      ? { nativeIdentity: { cliSessionId: terminal.cliSessionId, externalId: terminal.externalId } }
+      : {}),
+    nativeReplies: replies,
+  };
+}
+
+/** One attempt's completed Claude text records; a failed attempt still keeps them. */
+export function collectCliNativeReplies(runParams: RunCliAgentParams, modelId: string) {
+  const replies = new Map<string, CliNativeReply>();
+  return {
+    replies,
+    add: (reply: CliNativeReply) => {
+      replies.set(reply.externalId, reply);
+    },
+    persistFailed: (error: unknown) =>
+      persistCliAssistantTranscript({
+        runParams,
+        text: "",
+        modelId,
+        stopReason: isAbortError(error) ? "aborted" : "error",
+        nativeReplies: replies.values(),
+      }),
+  };
 }
 
 export function buildCliHookAssistantMessage(params: {
@@ -196,13 +260,40 @@ export async function persistCliAssistantTranscript(params: {
   nativeIdentity?: { cliSessionId: string; externalId: string };
   /** Held answers commit before the final run-owned row and retain their own retry identity. */
   interim?: true;
-  interimReplies?: CliOutput["interimNativeReplies"];
+  /** When the native record was written; it orders this row among native tool records. */
+  timestamp?: number;
+  /** Completed native text records; each gets its own native-keyed row, final excluded. */
+  nativeReplies?: Iterable<CliNativeReply>;
 }): Promise<{
   owned: boolean;
   idempotencyKey?: string;
   terminalAnchor?: import("../../config/sessions/session-accessor.js").TranscriptEntryAnchor;
 }> {
   const { runParams } = params;
+  if (
+    runParams.currentInboundEventKind !== "room_event" &&
+    runParams.persistAssistantTranscript &&
+    runParams.sessionKey
+  ) {
+    // Deduplicate the final answer by its transcript item key, not a session admission pin.
+    const finalNativeItem = params.nativeIdentity
+      ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
+      : undefined;
+    for (const reply of params.nativeReplies ?? []) {
+      if (cliInterimAssistantItemId(runParams.runId, reply) === finalNativeItem) {
+        continue;
+      }
+      await persistCliAssistantTranscript({
+        runParams,
+        text: reply.text,
+        modelId: params.modelId,
+        nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
+        interim: true,
+        stopReason: params.stopReason,
+        timestamp: reply.timestamp,
+      });
+    }
+  }
   if (runParams.currentInboundEventKind === "room_event" || !params.text) {
     const admission = runParams.userTurnTranscriptRecorder?.getAdmissionReceipt();
     return {
@@ -212,24 +303,6 @@ export async function persistCliAssistantTranscript(params: {
   }
   if (!runParams.persistAssistantTranscript || !runParams.sessionKey) {
     return { owned: false };
-  }
-  // Deduplicate the final answer by its transcript item key, not a session admission pin.
-  const finalNativeItem = params.nativeIdentity
-    ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
-    : undefined;
-  // Completed held answers are separate native rows; narration remains native-only.
-  for (const reply of params.interimReplies ?? []) {
-    if (cliInterimAssistantItemId(runParams.runId, reply) === finalNativeItem) {
-      continue;
-    }
-    await persistCliAssistantTranscript({
-      runParams,
-      text: reply.text,
-      modelId: params.modelId,
-      nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
-      interim: true,
-      stopReason: "stop",
-    });
   }
   const idempotencyKey =
     params.interim && params.nativeIdentity
@@ -287,6 +360,7 @@ export async function persistCliAssistantTranscript(params: {
           content: [{ type: "text", text: params.text }],
           stopReason: params.stopReason,
           usage: params.usage ?? buildUsageWithNoCost({}),
+          timestamp: params.timestamp,
         }),
         // A paused turn owns visible progress, not a final answer. Keep the
         // existing keyed-segment contract without hiding narration or media.
@@ -344,10 +418,8 @@ async function prepareCliBlockFallbackWrite(
     sessionTarget: identity,
   });
   if (memory) {
-    const cliWriter = getCliHistoryWriter({ ...identity, storePath: memory.path });
     const assertCurrent = () => {
       assertOwnedWrite();
-      cliWriter?.assertCurrent();
       const current = memory.actor.snapshot(memory.authority)?.entry;
       if (
         !current ||
@@ -387,12 +459,10 @@ async function prepareCliBlockFallbackWrite(
       entry: captured,
       matches: (_before, current) => matches(current),
     });
-    const cliWriter = getCliHistoryWriter({ ...identity, storePath: source.path });
     return {
       readScope,
       assertCurrent() {
         assertOwnedWrite();
-        cliWriter?.assertCurrent();
         if (!retained.isCurrent()) {
           throw new SessionTranscriptWriterClaimReboundError();
         }
@@ -567,13 +637,7 @@ export async function persistCliRunBlock(
     }
     const target = sessionManager.getSessionTarget();
     const assertOwnedWrite = target ? captureOwnedTranscriptWriteAssertion(target) : undefined;
-    const cliWriter = target
-      ? getCliHistoryWriter({ ...target, storePath: resolveSessionTranscriptDatabasePath(target) })
-      : undefined;
-    const assertCurrent = () => {
-      assertOwnedWrite?.();
-      cliWriter?.assertCurrent();
-    };
+    const assertCurrent = () => assertOwnedWrite?.();
     const append = () =>
       withSessionManagerWrite(sessionManager, async () => {
         assertCurrent();
