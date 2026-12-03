@@ -46,3 +46,8 @@ bash "$installer" --json --npm --prefix "$prefix" --version "$target" |
   jq -cse 'map(select(.name == "gateway-service")) | last | select(.status == "ok")'
 test "$(invocation)" != "$before"
 resident_gateway
+
+"$claw" gateway stop --force
+bash "$installer" --no-onboard --npm --prefix "$prefix" --version "$target"
+test "$(systemctl --user show "$unit" --property=ActiveState --value)" = inactive
+systemctl --user is-enabled --quiet "$unit"
