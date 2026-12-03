@@ -37,13 +37,9 @@ openclaw-custodian-page {
   grid-template-rows: auto minmax(0, 1fr);
 }
 
-.custodian-surface--empty-error {
+.custodian-surface--empty-error:has(> .custodian__history) {
   /* Let History give up space before the startup alert or the docked composer. */
   grid-template-rows: minmax(0, 1fr) minmax(0, max-content) auto auto;
-}
-
-.custodian-surface--empty-error > .agent-chat__composer-shell {
-  grid-row: 4;
 }
 
 .custodian__setup-state {
@@ -479,7 +475,6 @@ openclaw-custodian-page {
 }
 
 .custodian__startup-error {
-  grid-row: 3;
   margin: 0 2px 16px;
 }
 
