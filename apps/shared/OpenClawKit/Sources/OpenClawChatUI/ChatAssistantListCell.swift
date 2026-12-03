@@ -35,18 +35,20 @@ struct ChatAssistantListCell: Identifiable {
             return (self.receipt ?? (needsTail ? nil : self.live), needsTail ? self.live : nil)
         }
 
-        init(_ cells: [ChatAssistantListCell], runID: String?) {
+        init(_ cells: [ChatAssistantListCell], runID: String?, settlingRunID: String? = nil) {
             self.history = cells[...]
             if self.history.last?.id == .live {
                 self.live = self.history.popLast()
-            } else if let runID, case let .row(.message(message))? = self.history.last?.part,
-                      message.isCompletedReply, message.workRunID == runID
+            }
+            // The durable answer can precede the end of the working indicator. Keep it
+            // in the answer slot on both updates instead of moving it through history.
+            if let settlingRunID, case let .row(.message(message))? = self.history.last?.part,
+               message.isCompletedReply, message.workRunID == settlingRunID
             {
-                // The same two List cells host the final Markdown and its last tool. Moving
-                // either into the history ForEach makes List delete and remeasure them.
                 self.settledAnswer = self.history.popLast()
-            } else { return }
-            guard let runID, let last = self.history.last, last.part?.runID == runID,
+            }
+            guard self.live != nil || self.settledAnswer != nil, let runID, let last = self.history.last,
+                  last.part?.runID == runID,
                   case let .row(row) = last.part else { return }
             switch row {
             case let .message(message) where message.isActivityRow: break

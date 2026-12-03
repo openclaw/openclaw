@@ -110,8 +110,9 @@ struct ChatNativeTranscriptRows<Content: View>: View {
             }
             VStack(spacing: 0) {
                 if let tail = slots.tail {
-                    self.row(tail)
-                        .padding(.bottom, self.heldStatusHeight(for: tail))
+                    let status = self.end.settledAnswer != nil && self.showsWorking ? self.end.live : nil
+                    self.row(tail, status: status)
+                        .padding(.bottom, status == nil ? self.heldStatusHeight(for: tail) : 0)
                 }
             }
         }
@@ -127,22 +128,32 @@ struct ChatNativeTranscriptRows<Content: View>: View {
             room.height + OpenClawChatView.Layout.runContentSpacing - ChatTypingIndicatorBubble.inspectionPadding)
     }
 
-    private func row(_ cell: ChatAssistantListCell, replacingWorking: Bool = false) -> some View {
-        let working = cell.id == .live && self.showsWorking
+    private func row(
+        _ cell: ChatAssistantListCell,
+        replacingWorking: Bool = false,
+        status: ChatAssistantListCell? = nil) -> some View
+    {
+        let working = (cell.id == .live || status != nil) && self.showsWorking
         // Before any words or another call, the receipt replaces the 44-point working control.
         // Keep its outside margins too: resizing at the bottom resets an active rubber band.
         let workingSlot = working || replacingWorking
-        let top = self.spacing.top(cell, workingOnly: workingSlot && !self.hasAnswer)
-        let bottom = replacingWorking ? OpenClawChatView.Layout.messageSpacing / 2 : self.spacing.bottom(cell)
+        let top = self.spacing.top(cell, workingOnly: workingSlot && !self.hasAnswer && status == nil)
+        let bottom = replacingWorking ? OpenClawChatView.Layout.messageSpacing / 2 : self.spacing.bottom(status ?? cell)
         let key = ChatReadingRowKey(cell)
         return Group {
             if cell.group.runID != nil {
                 ChatAssistantRunFrame(
                     showsAssistantAvatar: self.showsAvatar,
                     joinsAbove: cell.joinsAbove,
-                    joinsBelow: cell.joinsBelow && !replacingWorking)
+                    joinsBelow: (status ?? cell).joinsBelow && !replacingWorking)
                 {
                     self.content(cell)
+                    if let status { self.content(status) }
+                }
+            } else if let status {
+                VStack(alignment: .leading, spacing: OpenClawChatView.Layout.runContentSpacing) {
+                    self.content(cell)
+                    self.content(status)
                 }
             } else {
                 self.content(cell)

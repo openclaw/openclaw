@@ -597,6 +597,9 @@ extension OpenClawChatView {
         .onChange(of: self.showsWorkingIndicator && !self.hasVisibleStreamingAssistantText, initial: true) {
             self.scroll.readingPosition.workingRowOnly = $1
         }
+        .onChange(of: self.hasVisibleStreamingAssistantText, initial: true) {
+            self.scroll.readingPosition.hasStreamingWords = $1
+        }
         .onChange(of: self.viewModel.timelineRevision) { [snapshot = self.readerHistorySnapshot] _, revision in
             // Sending can release pinned history in the same update. Only navigate using the
             // displayed rows if they still belong to this reader and timeline revision.
@@ -610,18 +613,15 @@ extension OpenClawChatView {
         #endif
         #if canImport(UIKit) && !os(macOS)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { _ in
-            self.scroll.isKeyboardTransitioning = true
-            self.scroll.readingPosition.keyboardFrameChanged()
+            self.scroll.readingPosition.keyboardFrameChanged(transitioning: true)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidChangeFrameNotification)) { _ in
-            self.scroll.isKeyboardTransitioning = false
-            self.scroll.readingPosition.keyboardFrameChanged()
+            self.scroll.readingPosition.keyboardFrameChanged(transitioning: false)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             self.isKeyboardVisible = true
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { note in
-            self.scroll.readingPosition.keyboardWillHide(note)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             self.isKeyboardVisible = false
         }
         #endif
@@ -731,7 +731,10 @@ extension OpenClawChatView {
             hasLive: self.showsWorkingIndicator || self.hasVisibleStreamingAssistantText,
             search: self.isSearchPresented)
         ChatNativeTranscriptRows(
-            end: ChatAssistantListCell.LiveEnd(cells, runID: liveRun ?? self.answerStatusRoom?.run),
+            end: ChatAssistantListCell.LiveEnd(
+                cells,
+                runID: liveRun ?? self.answerStatusRoom?.run,
+                settlingRunID: self.hasVisibleStreamingAssistantText ? nil : self.answerStatusRoom?.run),
             spacing: ChatRowSpacing(cells, peers: inputs.peers),
             readingPosition: self.scroll.readingPosition,
             showsAvatar: self.showsAssistantAvatars,

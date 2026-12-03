@@ -538,9 +538,9 @@ final class ChatReadingPosition {
     private var entrance: Entrance?
     private var fieldAtSend: (time: CFTimeInterval, text: CGRect, offsetY: CGFloat)?
     private var keyboardSendOrigin: CGFloat?
-    private var keyboardSendAnimation: (duration: TimeInterval, options: UIView.AnimationOptions)?
     /// The run's live cell shows only the working row, no words.
     var workingRowOnly = false
+    var hasStreamingWords = false
 
     private struct WeakMarker {
         weak var marker: Marker?
@@ -653,23 +653,11 @@ final class ChatReadingPosition {
     }
 
     /// Keyboard avoidance may move only the safe area; measure after it.
-    func keyboardFrameChanged() {
-        if self.follow?.isKeyboardTransitioning == false {
+    func keyboardFrameChanged(transitioning: Bool) {
+        self.follow?.isKeyboardTransitioning = transitioning
+        if !transitioning {
             self.keyboardSendOrigin = nil
-            self.keyboardSendAnimation = nil
         }
-        self.sentinel?.setNeedsLayout()
-    }
-
-    func keyboardWillHide(_ note: Notification) {
-        guard self.keyboardSendOrigin != nil,
-              let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double,
-              let curve = note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt else { return }
-        self.keyboardSendAnimation = (duration, [
-            .beginFromCurrentState,
-            .allowUserInteraction,
-            UIView.AnimationOptions(rawValue: curve << 16),
-        ])
         self.sentinel?.setNeedsLayout()
     }
 
@@ -683,7 +671,6 @@ final class ChatReadingPosition {
         self.policy = ChatReadingPolicy()
         self.fieldAtSend = nil
         self.keyboardSendOrigin = nil
-        self.keyboardSendAnimation = nil
         self.setRoom(.zero)
         self.prependSignpost.end()
         self.sentinel?.setNeedsLayout()
@@ -709,7 +696,6 @@ final class ChatReadingPosition {
         self.follow?.isGlidingToSentTurn = glides
         let touch = self.fieldAtSend.flatMap { CACurrentMediaTime() - $0.time < 5 ? $0 : nil }
         self.keyboardSendOrigin = dismissingKeyboard && !reduceMotion ? touch?.offsetY : nil
-        self.keyboardSendAnimation = nil
         self.fieldAtSend = nil
         self.entrance = glides ? Entrance(key: .cell(.row(id)), field: touch?.text) : nil
         self.sentinel?.setNeedsLayout()
@@ -1085,19 +1071,22 @@ final class ChatReadingPosition {
                 interacting: interacting,
                 row: { self.row($0, in: collection) },
                 topRow: { self.topRow(in: collection, geometry) }) else { return }
-            // The keyboard was heading for the old end. Include the newly laid-out turn in
-            // that motion instead of applying its full height in the first rendered frame.
+            // Keyboard avoidance already animates the collection's bounds to the old end.
+            // Keep that curve and its clock; change only its travel to the new end.
             if write.reason == .follow, let origin = self.keyboardSendOrigin,
-               let motion = self.keyboardSendAnimation, self.policy.sentTurn?.missingPasses == nil
+               self.policy.sentTurn?.missingPasses == nil
             {
-                self.keyboardSendOrigin = nil
-                self.keyboardSendAnimation = nil
-                let x = collection.contentOffset.x
-                UIView.performWithoutAnimation { collection.contentOffset = CGPoint(x: x, y: origin) }
-                UIView.animate(withDuration: motion.duration, delay: 0, options: motion.options) {
-                    collection.contentOffset = CGPoint(x: x, y: write.y)
+                let layer = collection.layer
+                for key in layer.animationKeys() ?? [] {
+                    guard let motion = layer.animation(forKey: key)?.copy() as? CABasicAnimation,
+                          motion.keyPath == "bounds.origin", motion.isAdditive,
+                          let from = motion.fromValue as? CGPoint, let to = motion.toValue as? CGPoint else { continue }
+                    self.keyboardSendOrigin = nil
+                    UIView.performWithoutAnimation { self.apply(write, to: collection) }
+                    motion.fromValue = CGPoint(x: from.x, y: to.y + origin - write.y)
+                    layer.add(motion, forKey: key)
+                    return
                 }
-                return
             }
             if write.reason == .follow, self.policy.glide == nil, self.entrance == nil,
                self.follow?.isKeyboardTransitioning != true, !UIAccessibility.isReduceMotionEnabled,
@@ -1105,7 +1094,7 @@ final class ChatReadingPosition {
                previous.baseInsetBottom == geometry.baseInsetBottom
             {
                 if self.replyClock != nil { return }
-                if self.workingRowOnly || self.policy.sentTurn != nil,
+                if self.workingRowOnly || self.hasStreamingWords,
                    write.y > geometry.offsetY, geometry.bottomOffset > previous.bottomOffset
                 {
                     guard self.advanceReply(by: 1.0 / 60) else { return }
@@ -1125,7 +1114,8 @@ final class ChatReadingPosition {
     /// Follow the moving end, not an old offset. Limit each frame so a paragraph arriving
     /// at once or a delayed display callback cannot teleport the transcript.
     private func advanceReply(by interval: TimeInterval) -> Bool {
-        guard let collection = self.scroller, let geometry = self.geometry(collection), self.mode == .latest,
+        guard self.workingRowOnly || self.hasStreamingWords, let collection = self.scroller,
+              let geometry = self.geometry(collection), self.mode == .latest,
               self.policy.jump == nil, self.policy.glide == nil, !collection.isTracking, !collection.isDragging,
               !collection.isDecelerating, self.follow?.isUserScrolling != true,
               self.follow?.isKeyboardTransitioning != true, !UIAccessibility.isReduceMotionEnabled

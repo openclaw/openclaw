@@ -130,7 +130,18 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertTrue(answer.hasWorkReplyContent)
         XCTAssertEqual(answer.workRunID, "route")
         let finalCells = list.project(rows: settled.rows, model: model, liveRunID: nil, hasLive: false, search: false)
-        let final = ChatAssistantListCell.LiveEnd(finalCells, runID: "route")
+        let final = ChatAssistantListCell.LiveEnd(finalCells, runID: "route", settlingRunID: "route")
+        let endingCells = list.project(
+            rows: settled.rows,
+            model: model,
+            liveRunID: "route",
+            hasLive: true,
+            search: false)
+        let ending = ChatAssistantListCell.LiveEnd(endingCells, runID: "route", settlingRunID: "route")
+        XCTAssertEqual(ending.live?.id, .live, "The working line survives the final message")
+        XCTAssertEqual(ending.history.map(\.id), final.history.map(\.id))
+        XCTAssertEqual(ending.receipt?.id, final.receipt?.id)
+        XCTAssertEqual(ending.settledAnswer?.id, .row(answer.presentationID))
         let slots = final.slots(hasAnswer: false, hasPendingTool: false)
         XCTAssertEqual(final.history.map(\.id), afterReceipt.history.map(\.id))
         XCTAssertEqual(slots.activity?.id, afterReceipt.receipt?.id)
