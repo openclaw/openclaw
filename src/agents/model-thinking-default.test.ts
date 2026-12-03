@@ -717,7 +717,7 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
         },
       ];
       const scenarios = ["qwen3.8-flash", "qwen3.8-max"].flatMap((modelId) =>
-        cases.map((testCase) => ({ modelId, ...testCase })),
+        cases.map((testCase) => Object.assign({ modelId }, testCase)),
       );
       for (const { modelId, ...testCase } of scenarios) {
         const provider = testCase.provider ?? "qwen";
