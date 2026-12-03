@@ -9,10 +9,11 @@ import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth
 import { createAuthOwnerTestFixtures } from "../agents/auth-profiles/store-state-owner.test-support.js";
 import type { OAuthCredential } from "../agents/auth-profiles/types.js";
 import { persistAuthProfileBatch } from "../agents/auth-profiles/upsert-with-lock.js";
+import { testing as cliBackendsTesting } from "../agents/cli-backends.test-support.js";
 import { prepareAgentRuntimeAuth } from "../agents/runtime-plan/prepare-auth.js";
 import { resolvePreparedRuntimeModelAuth } from "../agents/runtime-plan/resolve-auth.js";
 import { makeProviderModelFixture } from "../agents/test-helpers/provider-model-fixture.js";
-import type { SessionEntry } from "../config/sessions/types.js";
+import type { CliSessionBinding, SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
@@ -331,6 +332,182 @@ describe("durable cron inference authorization", () => {
       await expect(resolveFreshRun(storePath, incompatible, root.agentDir)).rejects.toThrow(
         /route|subscription|compatible/i,
       );
+    });
+  });
+});
+
+describe("CLI continuation capture honors the conversation's own account", () => {
+  const manualId = "anthropic:manual";
+  const cliModel = "claude-haiku-4-5";
+  const cliRef = `anthropic/${cliModel}`;
+  const claudeBackend = {
+    id: "claude-cli",
+    modelProvider: "anthropic",
+    pluginId: "anthropic",
+    config: { command: "claude" },
+  };
+  afterEach(() => cliBackendsTesting.resetDepsForTest());
+
+  function cliConfig(base: OpenClawConfig): OpenClawConfig {
+    return {
+      ...base,
+      agents: {
+        ...base.agents,
+        defaults: {
+          ...base.agents?.defaults,
+          model: cliRef,
+          models: { [cliRef]: { agentRuntime: { id: "claude-cli" } } },
+        },
+      },
+      auth: {
+        ...base.auth,
+        profiles: {
+          ...base.auth?.profiles,
+          [manualId]: { provider: "anthropic", mode: "token" },
+        },
+      },
+      models: {
+        providers: {
+          anthropic: {
+            api: "anthropic-messages",
+            baseUrl: "https://api.anthropic.com",
+            models: [
+              makeProviderModelFixture({
+                id: cliModel,
+                provider: "anthropic",
+                api: "anthropic-messages",
+                baseUrl: "https://api.anthropic.com",
+              }),
+            ],
+          },
+        },
+      },
+    };
+  }
+
+  function cliChat(binding?: CliSessionBinding, creatorOverride?: string): SessionEntry {
+    return {
+      sessionId: "cli-chat-session",
+      updatedAt: 1,
+      modelProvider: "anthropic",
+      model: cliModel,
+      ...(binding ? { cliSessionBindings: { "claude-cli": binding } } : {}),
+      ...(creatorOverride
+        ? { authProfileOverride: creatorOverride, authProfileOverrideSource: "auto" as const }
+        : {}),
+    };
+  }
+
+  async function captureCli(
+    cfg: OpenClawConfig,
+    entry: SessionEntry,
+    model?: string,
+    executionEntry?: SessionEntry | null,
+  ) {
+    cliBackendsTesting.setDepsForTest({
+      resolveRuntimeCliBackends: () => [claudeBackend],
+      resolvePluginSetupCliBackend: () => undefined,
+    });
+    await persistAuthProfileBatch({
+      profiles: [
+        {
+          profileId: manualId,
+          credential: { type: "token", provider: "anthropic", token: "synthetic-claude-token" },
+        },
+      ],
+    });
+    return captureCronInferenceBinding({
+      cfg,
+      agentId: "main",
+      sessionEntry: entry,
+      // `null` reproduces a detached target: a creator with no execution session entry.
+      ...(executionEntry === null ? {} : { executionSessionEntry: executionEntry ?? entry }),
+      ...(model ? { model } : {}),
+    });
+  }
+
+  it.each([
+    ["native login binding", { sessionId: "native-cli-session" }, undefined, undefined, undefined],
+    [
+      "native binding over an auto creator override",
+      { sessionId: "native-cli-session" },
+      undefined,
+      manualId,
+      undefined,
+    ],
+    [
+      "stored account binding",
+      { sessionId: "token-cli-session", authProfileId: manualId },
+      undefined,
+      undefined,
+      manualId,
+    ],
+    ["no CLI binding", undefined, undefined, undefined, manualId],
+    [
+      "explicit model@profile over a native binding",
+      { sessionId: "native-cli-session" },
+      `${cliRef}@${manualId}`,
+      undefined,
+      manualId,
+    ],
+  ] satisfies Array<
+    [
+      string,
+      CliSessionBinding | undefined,
+      string | undefined,
+      string | undefined,
+      string | undefined,
+    ]
+  >)("keeps the conversation account: %s", async (_name, binding, model, override, expected) => {
+    await fixture(async (_root, cfg) => {
+      const captured = await captureCli(cliConfig(cfg), cliChat(binding, override), model);
+      if (!expected) {
+        expect(captured).toBeUndefined();
+        return;
+      }
+      expect(captured).toMatchObject({ provider: "anthropic", profileId: expected });
+    });
+  });
+
+  it("prefers the execution target's native binding over the creator's auto override", async () => {
+    await fixture(async (_root, cfg) => {
+      const captured = await captureCli(
+        cliConfig(cfg),
+        cliChat(undefined, manualId),
+        undefined,
+        cliChat({ sessionId: "native-cli-session" }),
+      );
+      expect(captured).toBeUndefined();
+    });
+  });
+
+  it("keeps stored-account capture for a detached target with no execution session", async () => {
+    await fixture(async (_root, cfg) => {
+      // A detached job starts a fresh session, so the creator's native binding must not
+      // release the stored account: unbound scheduled execution refuses a forwarded account.
+      const captured = await captureCli(
+        cliConfig(cfg),
+        cliChat({ sessionId: "native-cli-session" }),
+        undefined,
+        null,
+      );
+      expect(captured).toMatchObject({ provider: "anthropic", profileId: manualId });
+    });
+  });
+
+  it("preserves a legacy map-only native session (cliSessionIds without cliSessionBindings)", async () => {
+    await fixture(async (_root, cfg) => {
+      // Older targets can carry only cliSessionIds. getCliSessionBinding recognizes that map as a
+      // native binding (as chat execution does), so capture must not record the stored token over it.
+      const legacy: SessionEntry = {
+        sessionId: "cli-chat-session",
+        updatedAt: 1,
+        modelProvider: "anthropic",
+        model: cliModel,
+        cliSessionIds: { "claude-cli": "legacy-cli-session" },
+      };
+      const captured = await captureCli(cliConfig(cfg), legacy);
+      expect(captured).toBeUndefined();
     });
   });
 });
