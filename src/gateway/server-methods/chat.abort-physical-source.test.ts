@@ -57,15 +57,16 @@ it("limits a membership Stop to the recorded physical global conversation", asyn
       ],
     }),
     request: { sessionKey: "global" },
-    handler: async ({ context }) =>
-      stopWorkStartedBy(context, {
+    handler: async ({ context }) => {
+      await stopWorkStartedBy(context, {
         profileId,
         session: {
           ...chatRef({ agentId: "main", storePath: leftPath, sessionKey: "global" }),
           sessionId: "left-global",
         },
         stopReason: "access-removed",
-      }),
+      });
+    },
   });
   expect(left.input.abortSignal.aborted).toBe(true);
   expect(right.input.abortSignal.aborted).toBe(false);
@@ -115,8 +116,9 @@ it("stops an admitted channel source without an RPC projection", async () => {
   await invokeChatAbortHandler({
     context,
     request: { sessionKey: key },
-    handler: async ({ context: requestContext }) =>
-      stopWorkStartedBy(requestContext, { profileId, stopReason: "access-reduced" }),
+    handler: async ({ context: requestContext }) => {
+      await stopWorkStartedBy(requestContext, { profileId, stopReason: "access-reduced" });
+    },
   });
   expect(source.input.abortSignal.aborted).toBe(true);
   expect(other.input.abortSignal.aborted).toBe(false);
@@ -284,13 +286,14 @@ it("routes retained worker cancellation only to the exact physical conversation"
   await invokeChatAbortHandler({
     context,
     request: { sessionKey },
-    handler: async ({ context: owner }) =>
-      stopWorkStartedBy(owner, {
+    handler: async ({ context: owner }) => {
+      await stopWorkStartedBy(owner, {
         profileId: "selected",
         session,
         stopReason: "access-reduced",
         lostWorkerWriteAccess: (facts) => facts.sessions?.others === "invited",
-      }),
+      });
+    },
   });
   expect(observeProcesses).toHaveBeenCalledTimes(3);
   expect(observeProcesses).toHaveBeenLastCalledWith(
