@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
 import { getProviderRequestAuth } from "../../../plugins/provider-auth-authority.js";
 import * as providerRuntime from "../../../plugins/provider-runtime.js";
+import * as providerThinking from "../../../plugins/provider-thinking.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import {
@@ -27,6 +28,7 @@ import {
   getApiKeyForModelCore,
 } from "../../model-auth.js";
 import * as modelProfiles from "../../model-profile-selection.js";
+import { prepareThinkingProfileFixture } from "../../model-profile-thinking.test-support.js";
 import { registerProviderStreamForModel } from "../../provider-stream.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import * as modelResolver from "../model.js";
@@ -180,6 +182,7 @@ it.each([
   "canceled",
   "post-auth",
   "returned",
+  "profile-thinking",
   "transport-refresh",
   "admission",
   "admitted",
@@ -204,7 +207,27 @@ it.each([
           },
         });
       }
-      const model = authState.models.runtime;
+      const profileThinking = scenario === "profile-thinking";
+      const model = profileThinking
+        ? { ...authState.models.runtime, reasoning: true, thinkingLevelMap: { high: null } }
+        : authState.models.runtime;
+      const preparedModelProfile = profileThinking
+        ? prepareThinkingProfileFixture({
+            provider,
+            modelId: model.id,
+            wireModelId: model.id,
+            level: "high",
+          })
+        : undefined;
+      if (profileThinking) {
+        vi.spyOn(providerThinking, "resolveEffectiveThinkingProfile").mockImplementation(
+          ({ context }) => ({
+            levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+            defaultLevel: context.modelProfileDefaultThinkingLevel ?? "low",
+            requestedDefaultLevel: context.modelProfileDefaultThinkingLevel,
+          }),
+        );
+      }
       const harness = {
         id: "openclaw",
         label: "Startup fixture",
@@ -340,7 +363,8 @@ it.each([
                 }
               : { plugins: { enabled: false } },
             abortSignal: abort.signal,
-            thinkLevel: "off",
+            thinkLevel: profileThinking ? undefined : "off",
+            preparedModelProfile,
           },
           provider,
           modelId: model.id,
@@ -427,6 +451,7 @@ it.each([
         }
         if (
           scenario === "returned" ||
+          scenario === "profile-thinking" ||
           scenario === "admitted" ||
           scenario === "transport-refresh"
         ) {
@@ -438,6 +463,12 @@ it.each([
             expect(
               getProviderRequestAuth((admittedRuntime ?? runtime)!.snapshot().effectiveModel),
             ).toBeDefined();
+          }
+          if (profileThinking) {
+            expect(runtime!.snapshot()).toMatchObject({
+              preparedModelProfile,
+              thinkLevel: "medium",
+            });
           }
           if (scenario === "transport-refresh") {
             const current = runtime!.snapshot();

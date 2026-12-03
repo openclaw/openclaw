@@ -38,6 +38,7 @@ const validateDelivery = vi.hoisted(() => vi.fn());
 const reloadPlugin = vi.hoisted(() => vi.fn());
 const deleteAgent = vi.hoisted(() => vi.fn());
 const captureCreator = vi.hoisted(() => vi.fn());
+const listPlugins = vi.hoisted(() => vi.fn(async () => ({ plugins: [] })));
 // mock-isolation: Account persistence and revocation use the native inference-binding
 // suite; this adapter suite supplies capture facts while testing its other fences.
 vi.mock("./cron-input-validation.js", async (original) => ({
@@ -72,6 +73,12 @@ vi.mock("../../plugins/management-mutations.js", async (importOriginal) => ({
 vi.mock("./agents-config-mutations.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./agents-config-mutations.js")>()),
   deleteAgentConfigEntry: deleteAgent,
+}));
+// Chat Add starts the plugin inventory read without awaiting it. A real read would open
+// the shared state database after this file ends and race the next file in the worker.
+vi.mock("../../plugins/management-service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/management-service.js")>()),
+  listManagedPlugins: listPlugins,
 }));
 
 const agentId = "workflow-operator";

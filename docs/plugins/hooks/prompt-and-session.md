@@ -53,14 +53,14 @@ Use the phase-specific hooks for new plugins:
   behavior.
   Return `prependContext`, `appendContext`, `systemPrompt`,
   `prependSystemContext`, `appendSystemContext`, or `toolsAllow`. `toolsAllow`
-  can only narrow the host-resolved tool surface for the current turn; `[]`
-  submits no optional tools, while omitting it leaves the existing surface unchanged.
-  Restrictions returned by multiple hooks are intersected. The embedded runner
-  and Copilot harness apply this field to their turn-scoped submitted tool
-  surfaces. The Codex app-server harness rejects restrictive values because its
-  dynamic tools are thread-scoped and Codex `turn/start` has no tool-surface
-  override; use the embedded or Copilot runtime when a plugin requires this
-  policy.
+  limits which optional tools can run on supported runtimes. `[]` allows none
+  on this turn; omitting the field adds no restriction. Multiple hooks can
+  only narrow the list. The embedded runner [keeps tool definitions stable between turns](/reference/prompt-caching#stable-tools-between-turns):
+  tools already shown to the model stay visible, but denied calls do not run.
+  Copilot filters the tool definitions it submits for the turn. The Codex
+  app-server harness rejects restrictive lists because its tools are set for
+  the thread. [Agents API](/plugins/agentsapi#current-limitations) does not
+  enforce this hook restriction.
 - `before_prompt_build` with `{ requiresToolAuthority: true }`: runs in a
   second, post-policy phase. Use it when prompt enrichment reads data through
   a tool-backed capability and the same turn must be allowed to call that

@@ -90,6 +90,115 @@ describe("OpenClaw model profiles", () => {
     expect(resolveToolSearchConfig({ tools: { toolSearch: {} } }).enabled).toBe(false);
   });
 
+  it("binds the authored Opus 5.5 default only to embedded Anthropic chat", () => {
+    const profileId = "openclaw/anthropic-opus-5-5";
+    const context = {
+      ...selectedContext,
+      providerId: "anthropic",
+      canonicalModelId: "claude-opus-5-5",
+      wireModelId: "claude-opus-5-5",
+      classes: ["openclaw:anthropic-opus-5-5"],
+    };
+    const { resolved } = resolveBuiltInModelProfile(context);
+    expect(resolved.profileId).toBe(profileId);
+    expect(resolved.selection.source).toBe("class");
+    expect(resolved.ancestry.map(({ profileId: ancestor }) => ancestor)).toEqual([
+      baseProfileId,
+      profileId,
+    ]);
+    expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "medium" });
+    expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+      profileId,
+      packIdentity: "openclaw/built-in",
+      inherited: false,
+    });
+    expect(
+      resolveBuiltInModelProfile({ ...context, runtime: "claude-cli" }).resolved.profileId,
+    ).toBe(baseProfileId);
+    expect(
+      resolveBuiltInModelProfile({ ...context, providerId: "amazon-bedrock" }).resolved.profileId,
+    ).toBe(baseProfileId);
+  });
+
+  it.each([
+    { family: "sonnet", level: "high" },
+    { family: "haiku", level: "medium" },
+  ])(
+    "binds $family 5.5 $level to embedded Anthropic chat and inherits Tool Search",
+    ({ family, level }) => {
+      const profileId = `openclaw/anthropic-${family}-5-5`;
+      const context = {
+        ...selectedContext,
+        providerId: "anthropic",
+        canonicalModelId: `claude-${family}-5-5`,
+        wireModelId: `claude-${family}-5-5`,
+        classes: [`openclaw:anthropic-${family}-5-5`],
+      };
+      const { resolved, toolSearch } = resolveBuiltInModelProfile(context);
+      expect(resolved.profileId).toBe(profileId);
+      expect(resolved.selection.source).toBe("class");
+      expect(resolved.ancestry.map(({ profileId: ancestor }) => ancestor)).toEqual([
+        baseProfileId,
+        profileId,
+      ]);
+      expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level });
+      expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+        profileId,
+        packIdentity: "openclaw/built-in",
+        inherited: false,
+      });
+      expect(toolSearch.defaults).toMatchObject({
+        enabled: true,
+        searchDefaultLimit: 8,
+        maxSearchLimit: 20,
+      });
+      expect(toolSearch.origins.searchDefaultLimit).toMatchObject({
+        profileId: baseProfileId,
+        kind: "base",
+        inherited: true,
+      });
+      for (const other of [
+        { ...context, runtime: "claude-cli" },
+        { ...context, providerId: "amazon-bedrock" },
+        { ...context, classes: [] },
+      ]) {
+        expect(resolveBuiltInModelProfile(other).resolved.profileId).toBe(baseProfileId);
+      }
+    },
+  );
+
+  it("binds the authored GLM 5.3 default only to its exact Z.AI model", () => {
+    const profileId = "openclaw/zai-glm-5-3";
+    const context = {
+      ...selectedContext,
+      providerId: "zai",
+      canonicalModelId: "glm-5.3",
+      wireModelId: "glm-5.3",
+    };
+    const { resolved } = resolveBuiltInModelProfile(context);
+    expect(resolved.profileId).toBe(profileId);
+    expect(resolved.selection.source).toBe("model");
+    expect(resolved.ancestry.map(({ profileId: ancestor }) => ancestor)).toEqual([
+      baseProfileId,
+      profileId,
+    ]);
+    expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "max" });
+    expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+      profileId,
+      packIdentity: "openclaw/built-in",
+      inherited: false,
+    });
+    for (const other of [
+      { ...context, canonicalModelId: "glm-5.3-flash" },
+      { ...context, canonicalModelId: "glm-5.3-preview" },
+      { ...context, canonicalModelId: "glm-5.4" },
+      { ...context, providerId: "openrouter" },
+      { ...context, runtime: "native-fixture" },
+    ]) {
+      expect(resolveBuiltInModelProfile(other).resolved.profileId).toBe(baseProfileId);
+    }
+  });
+
   it("keeps explicit agent precedence and inherits untouched owner defaults with base origin", () => {
     const leaf = fixtureProfile("leaf", toolSearchOwner({ searchDefaultLimit: 3 }), {
       appliesTo: { modelIds: [{ prefix: "scoped/Model-" }] },
