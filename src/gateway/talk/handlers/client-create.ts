@@ -60,6 +60,7 @@ import {
   buildRealtimeInstructions,
   buildRealtimeVoiceLaunchOptions,
   buildTalkRealtimeConfig,
+  resolveTalkRealtimeControl,
   resolveTalkRealtimeProviderInstructions,
   resolveTalkClientLaunchError,
 } from "../session-config.js";
@@ -161,6 +162,14 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
       clientControl,
     });
     const providerCapabilities = resolution.capabilities;
+    const { brain: effectiveBrain, controlSource } =
+      resolveTalkRealtimeControl(providerCapabilities);
+    if (brain === "none" && effectiveBrain !== "none") {
+      return rejectRequest(
+        ErrorCodes.INVALID_REQUEST,
+        'This realtime provider requires brain="agent-consult"',
+      );
+    }
     if (wantsGatewayControl && providerCapabilities?.supportsGatewayControl !== true) {
       return rejectRequest(
         ErrorCodes.UNAVAILABLE,
@@ -185,8 +194,6 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
       await restoreTalkSessionTarget(request, target, replacement?.source(target).assertCurrent);
       const initialItems = await readTalkRealtimeInitialItems(target, assertTargetCurrent);
       assertTargetCurrent();
-      const controlSource =
-        providerCapabilities?.handlesAgentConsult === true ? "delegation" : "transcript";
       const tools =
         providerCapabilities?.supportsToolCalls === false
           ? []
@@ -195,7 +202,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         tools.push(REALTIME_VOICE_DESCRIBE_VIEW_TOOL);
       }
       const instructions =
-        controlSource === "delegation"
+        controlSource !== "transcript"
           ? normalizeOptionalString(providerInstructions)
           : buildRealtimeInstructions(providerInstructions);
       const requestedVoiceSessionId = normalizeOptionalString(params.voiceSessionId);
@@ -433,7 +440,9 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         providerConfig: resolution.providerConfig,
         instructions,
         initialItems,
-        runAgentConsult: gatewayControlOwner.runAgentConsult,
+        ...(effectiveBrain === "none"
+          ? {}
+          : { runAgentConsult: gatewayControlOwner.runAgentConsult }),
         ...controlRequest,
         ...(tools.length > 0 ? { tools } : {}),
         ...launchOptions,

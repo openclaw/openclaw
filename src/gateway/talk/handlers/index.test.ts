@@ -2642,7 +2642,7 @@ describe("talk.client.create handler", () => {
       name: "direct tools",
       params: { sessionKey: "main" },
       config: realtimeConfig({ brain: "direct-tools" }),
-      message: 'talk.client.create only supports brain="agent-consult"',
+      message: 'talk.client.create requires brain="agent-consult" or "none"',
     },
   ])("rejects unsupported browser launch: $name", async ({ params, config, message }) => {
     const respond = await invokeTalkHandler("talk.client.create", { params, config });
