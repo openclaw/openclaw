@@ -375,7 +375,7 @@ describe("openai plugin", () => {
         provider: "openai",
         modelId: "gpt-5.4",
         config: configFor(outer),
-        preparedAuthPlan: { providerForAuth: "openai" },
+        preparedAuthPlan: { providerForAuth: "openai", authProfileProviderForAuth: "openai" },
         providerRuntimeHandle: {
           provider: "openai",
           modelId: "gpt-5.4",
