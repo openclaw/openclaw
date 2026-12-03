@@ -7,7 +7,10 @@ import {
 import { selectResetKeptEntries } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { formatContextJsonBlock } from "../../auto-reply/reply/channel-prompt-context.js";
 import { markInboundContextLabel } from "../../auto-reply/reply/inbound-context-marker.js";
-import { matchCliTranscriptRun } from "../../config/sessions/cli-session-binding.js";
+import {
+  matchCliTranscriptRun,
+  resolveInheritedCliForkReplay,
+} from "../../config/sessions/cli-session-binding.js";
 import {
   waitForSessionTranscriptProjection,
   type SessionTranscriptRuntimeTarget,
@@ -515,17 +518,8 @@ function renderCliPreservedTurns(
     : undefined;
   const requester =
     opener && renderTurn(opener)?.message.role === "user" ? params.liveForkRequester : undefined;
-  const opening = requester?.opening;
   const binding = params.cliSessionBinding;
-  // The child keeps its new native ID, but the copied checkpoint row still names its origin.
-  const inherited =
-    opening &&
-    binding?.forkNextResume &&
-    binding.resumeCheckpointId === opening.checkpointId &&
-    (binding.sessionId === opening.sourceSessionId ||
-      binding.sessionId === opening.successorSessionId)
-      ? opening
-      : undefined;
+  const inherited = resolveInheritedCliForkReplay(binding, requester?.opening);
   const isRequesterInput = (entry: SessionMessageEntry) =>
     entry.message.role === "user" &&
     (entry.id === params.forkRequesterUserEntryId ||

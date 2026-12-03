@@ -1,3 +1,4 @@
+import type { OpeningCliFork } from "../config/sessions/cli-session-binding.js";
 import type { SessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.types.js";
 import type { SessionEntryReadSource } from "../config/sessions/session-entry-read-source.types.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -7,19 +8,12 @@ import type { OperationalRunInstanceRef } from "./operational-run-instance.js";
 
 const CLAUDE_CLI = "claude-cli";
 
-export type CliForkReplay = {
-  checkpointSessionId: string;
-  checkpointId: string;
-  userEntryIds: ReadonlySet<string>;
-};
-
-type OpeningFork = CliForkReplay & { sourceSessionId: string; successorSessionId?: string };
 export const openingCliForks = resolveGlobalSingleton(
   Symbol.for("openclaw.openingCliForks"),
-  () => new WeakMap<OperationalRunInstanceRef, OpeningFork>(),
+  () => new WeakMap<OperationalRunInstanceRef, OpeningCliFork>(),
 );
 
-export type LiveCliForkRequester = { runId: string; opening?: OpeningFork };
+export type LiveCliForkRequester = { runId: string; opening?: OpeningCliFork };
 
 // A fork may start after its parent settles. Keep only IDs and bound abandoned forks.
 const requesters = resolveGlobalSingleton(
