@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { formatContributionRecordProvenance } from "../../scripts/render-github-release-notes.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
 import { fixtureGit, expectGate } from "./release-publish.test-support.js";
@@ -155,6 +156,57 @@ it("reports pending main reconciliation without making it a publication prerequi
   );
   expectGate(result, { id: "stable-closeout.main-source", status: "WARN" });
   expect(result).not.toContainEqual(expect.objectContaining({ status: "FAIL" }));
+});
+
+it("admits a public release and reconciles main with the pinned refreshed notes", () => {
+  const { dir, sha } = sourceFixture("## 2026.9.5\n\n- Stale notes.\n", "2026.9.5");
+  const git = fixtureGit(dir, "Test", "test@example.invalid");
+  const provenance = formatContributionRecordProvenance({
+    base: "v2026.9.4",
+    target: sha,
+    inRangePullRequests: 1,
+    retainedSeedOnlyPullRequests: 0,
+    uniquePullRequests: 1,
+  });
+  const body = [
+    "## 2026.9.5",
+    "### Fixes\n\n- Refreshed notes.",
+    "### Complete contribution record",
+    provenance,
+    "#### Pull requests\n\n- **PR #123** Fix.",
+  ].join("\n\n");
+  writeFileSync(join(dir, "CHANGELOG.md"), body + "\n");
+  git("commit", "-qam", "publisher notes");
+  const toolingSha = git("rev-parse", "HEAD");
+  const result = evaluate(
+    { dir, sha, toolingSha },
+    `await (async () => {
+      const runGh = (args) => {
+        const endpoint = args[1];
+        if (endpoint.includes('/releases/tags/')) return JSON.stringify({
+          id: 7, tag_name: input.tag, draft: false, prerelease: false,
+          html_url: "https://github.com/openclaw/openclaw/releases/tag/v2026.9.5", target_commitish: input.sourceSha,
+          body: ${JSON.stringify(body)}, assets: [{name: 'openclaw-2026.9.5-dependency-evidence.zip'}],
+        });
+        if (endpoint.endsWith('git/ref/heads/main')) return JSON.stringify({object:{sha:input.toolingSha}});
+        if (endpoint.endsWith('RELEASE_ROLLBACK_DRILL_ID')) return JSON.stringify({value:'fixture-drill'});
+        if (endpoint.endsWith('RELEASE_ROLLBACK_DRILL_DATE')) return JSON.stringify({value:new Date().toISOString().slice(0,10)});
+        throw new Error('Unexpected read ' + endpoint);
+      };
+      const toolingRoot = process.cwd();
+      return {
+        stale: await admit({runGh}),
+        refreshed: await admit({runGh, toolingRoot}),
+        closeout: inspectStableCloseoutPreflight({...closeoutInput, runGh, toolingRoot}),
+      };
+    })()`,
+  );
+  expect(result.stale).toMatchObject({
+    admitted: false,
+    message: expect.stringContaining("noncanonical postpublish evidence"),
+  });
+  expect(result.refreshed.admitted, result.refreshed.message).toBe(true);
+  expectGate(result.closeout, { id: "stable-closeout.main-source", status: "PASS" });
 });
 
 it("validates frozen release notes before looking up the release page", () => {
