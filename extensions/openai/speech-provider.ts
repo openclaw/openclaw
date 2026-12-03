@@ -22,6 +22,7 @@ import {
 const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1";
 
 type OpenAiTtsVoice = (typeof OPENAI_TTS_VOICES)[number];
+const MINI_TTS_ONLY_VOICES = new Set(["ballad", "cedar", "marin", "verse"]);
 
 function normalizeOpenAITtsBaseUrl(baseUrl?: string): string {
   const trimmed = baseUrl?.trim();
@@ -373,6 +374,22 @@ export function buildOpenAISpeechProvider(): SpeechProviderPlugin {
         responseFormat: responseFormat ?? base.responseFormat,
       };
     },
+    prepareSynthesis: ({ isTalk, providerConfig, providerOverrides }) => {
+      if (!isTalk) {
+        return undefined;
+      }
+      const config = normalizeOpenAIProviderConfig(providerConfig, "resolved");
+      const model = normalizeOptionalString(providerOverrides?.model) ?? config.model;
+      const voice = normalizeOptionalString(providerOverrides?.voice) ?? config.voice;
+      if (
+        !isCustomOpenAITtsBaseUrl(config.baseUrl) &&
+        (model === "tts-1" || model === "tts-1-hd") &&
+        MINI_TTS_ONLY_VOICES.has(voice)
+      ) {
+        return { providerOverrides: { model: "gpt-4o-mini-tts" } };
+      }
+      return undefined;
+    },
     resolveTalkOverrides: ({ params }) => {
       const voice = normalizeOptionalString(params.voiceId);
       const model = normalizeOptionalString(params.modelId);
@@ -383,7 +400,19 @@ export function buildOpenAISpeechProvider(): SpeechProviderPlugin {
         ...(speed == null ? {} : { speed }),
       };
     },
-    listVoices: async () => OPENAI_TTS_VOICES.map((voice) => ({ id: voice, name: voice })),
+    listVoices: async ({ baseUrl, providerConfig }) => {
+      const custom = isCustomOpenAITtsBaseUrl(
+        baseUrl ?? normalizeOptionalString(providerConfig?.baseUrl),
+      );
+      return OPENAI_TTS_VOICES.filter((voice) => custom || voice !== "juniper").map((voice) => ({
+        id: voice,
+        name: voice,
+        description:
+          !custom && MINI_TTS_ONLY_VOICES.has(voice)
+            ? "Talk uses gpt-4o-mini-tts for this voice on tts-1 and tts-1-hd."
+            : undefined,
+      }));
+    },
     // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
