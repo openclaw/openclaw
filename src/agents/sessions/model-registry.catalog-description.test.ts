@@ -59,7 +59,7 @@ describe("ModelRegistry generated catalog description", () => {
   ])(
     "preserves default provenance through parse, fork and scope expansion: %j",
     ({ efforts, authored, retainsSource }) => {
-      const model: ModelDefinitionConfig = {
+      const model = {
         id: "profile-listed",
         name: "Profile listed",
         reasoning: true,
@@ -67,7 +67,7 @@ describe("ModelRegistry generated catalog description", () => {
         contextWindow: 32768,
         maxTokens: 8192,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      };
+      } satisfies ModelDefinitionConfig;
       const prepared = prepareProviderManifestModelDefaults({
         pluginId,
         origin: "bundled",
@@ -135,9 +135,9 @@ describe("ModelRegistry generated catalog description", () => {
       );
       const expectedSource = retainsSource ? source : [];
       const selected = registry.find(provider, model.id)!;
-      expect(selected.compat?.defaultThinkingLevel).toBe("high");
+      expect(selected.compat).toHaveProperty("defaultThinkingLevel", "high");
       if (efforts !== undefined) {
-        expect(selected.compat?.supportedReasoningEfforts).toEqual(efforts);
+        expect(selected.compat).toHaveProperty("supportedReasoningEfforts", efforts);
       }
       expect(captureProfileDefaultSources([selected.compat])).toEqual(expectedSource);
       expect(
