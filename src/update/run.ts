@@ -41,15 +41,14 @@ import {
 import { SystemPackageOwnershipError } from "../infra/update-system-package-ownership.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
+import { attachLauncher, markForwarding } from "./attach-launcher.js";
 import { checkRelease } from "./check-release.js";
-import { stageReleaseService } from "./convert-service.js";
 import {
   checkUpdateInstallationSlot,
   detectUpdateInstall,
   isNodeOnlyUpdateInstallation,
   resolveInstalledPackageFrontend,
 } from "./installation-identity.js";
-import { writeLauncher } from "./launcher.js";
 import { preflight } from "./preflight.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
@@ -67,7 +66,6 @@ import {
   publishStaging,
   readTrial,
   resolvePrefix,
-  switchLink,
 } from "./store.js";
 import { gitTargetIsCurrent, gitTargetSupportsReleaseUpdates, resolveTarget } from "./target.js";
 
@@ -423,37 +421,23 @@ export async function prepareUpdate(params: {
           );
         }
       }
-      const launcher = await writeLauncher(prefix);
       // Preserve the selected runtime even when a newer linked worktree invoked this update.
-      // Only a first conversion needs to attach the running tree to the launcher.
-      const slot = path.join(prefix, "openclaw");
-      let previous: string;
-      if (serving.selection) {
-        previous = serving.selection.capture.target;
-      } else {
-        const served = await fs.realpath(slot).catch(() => null);
-        if (served !== runningRoot) {
-          await switchLink(path.relative(prefix, runningRoot), prefix);
-        }
-        previous = await fs.readlink(slot);
-      }
-      if (globalPackage) {
-        const warnings: string[] = [];
-        await stageReleaseService({
-          runningRoot,
-          launcher,
-          env,
-          warn: (message) => warnings.push(message),
+      const warnings: string[] = [];
+      const { launcher, previous } = await attachLauncher({
+        prefix,
+        runningRoot,
+        selected: serving.selection?.capture.target,
+        convertService: globalPackage,
+        env,
+        warn: (message) => warnings.push(message),
+      });
+      if (warnings.length > 0) {
+        await recordStep({
+          step: "service-definition",
+          status: "completed",
+          detail: warnings.join("\n"),
         });
-        if (warnings.length > 0) {
-          await recordStep({
-            step: "service-definition",
-            status: "completed",
-            detail: warnings.join("\n"),
-          });
-        }
       }
-      await markForwarding(runningRoot, launcher, prefix);
       // Older releases lack post-ready maintenance, but a lower semver can still have
       // newer schemas. Never let that candidate migrate live state before the trial.
       if ((compareSemverStrings(serving.version, prepared.version) ?? 0) > 0) {
@@ -543,29 +527,17 @@ export async function prepareUpdate(params: {
   }
 }
 
-/**
- * Leaves the marker `release-launcher-forward.mjs` reads, so entry points written for the
- * running tree (service definitions, PATH shims) start the launcher. Never inside a release.
- */
-export async function markForwarding(runningRoot: string, launcher: string, prefix: string) {
-  if (runningRoot.startsWith(path.join(prefix, "releases") + path.sep)) {
-    return;
-  }
-  // A main working tree keeps the marker inside `.git`; a linked worktree's `.git` is a file,
-  // so it and package trees use the root-level marker the forwarder also reads.
-  const gitDir = await fs.stat(path.join(runningRoot, ".git")).catch(() => null);
-  const marker = gitDir?.isDirectory()
-    ? path.join(runningRoot, ".git", "openclaw-launcher")
-    : path.join(runningRoot, ".openclaw-launcher");
-  await fs.writeFile(marker, `${launcher}\n`);
-}
-
 function npmBesideNode(node: string): string {
   return path.join(path.dirname(node), process.platform === "win32" ? "npm.cmd" : "npm");
 }
 
 /** The candidate checks its serving path within the time left in the overall update budget. */
-async function runCheckRelease(root: string, node: string, env: NodeJS.ProcessEnv, leftMs: number) {
+export async function runCheckRelease(
+  root: string,
+  node: string,
+  env: NodeJS.ProcessEnv,
+  leftMs: number,
+) {
   if (leftMs <= 0) {
     return { ok: false, reason: "timed out", detail: "" };
   }
