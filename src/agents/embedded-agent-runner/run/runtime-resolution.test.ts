@@ -1,10 +1,29 @@
 import { describe, expect, it, vi } from "vitest";
 import * as providerThinking from "../../../plugins/provider-thinking.js";
-import { prepareThinkingProfileFixture } from "../../model-profile-thinking.test-support.js";
+import {
+  prepareProfileOwnedThinkingRow,
+  prepareThinkingProfileFixture,
+} from "../../model-profile-thinking.test-support.js";
 import {
   resolveInitialThinkLevel,
   resolveRequestStreamTransportOverrides,
 } from "./runtime-resolution.js";
+
+vi.mock("../../../plugins/provider-manifest-defaults.generated.js", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../../plugins/provider-manifest-defaults.generated.js")
+  >()),
+  PROVIDER_MANIFEST_MODEL_DEFAULTS: [
+    {
+      profileId: "fixture/catalog-default",
+      pluginId: "fixture",
+      providerCatalogEntry: "catalog.ts",
+      provider: "fixture",
+      model: "model",
+      defaultThinkingLevel: "medium",
+    },
+  ],
+}));
 
 describe("resolveRequestStreamTransportOverrides", () => {
   it("keeps an empty request stream parameter record on the implicit runtime route", () => {
@@ -13,6 +32,36 @@ describe("resolveRequestStreamTransportOverrides", () => {
 });
 
 describe("resolveInitialThinkLevel", () => {
+  it.each(["low", "high"] as const)(
+    "uses the marked row's prepared %s intent while retaining explicit overrides",
+    (level) => {
+      const model = prepareProfileOwnedThinkingRow({ thinkingLevelMap: { high: null } });
+      const preparedModelProfile = prepareThinkingProfileFixture({
+        provider: model.provider,
+        modelId: model.id,
+        wireModelId: model.id,
+        level,
+      });
+      using owner = vi.spyOn(providerThinking, "resolveEffectiveThinkingProfile");
+      const input = {
+        provider: model.provider,
+        modelId: model.id,
+        model,
+        agentRuntime: "openclaw",
+        preparedModelProfile,
+      };
+      expect(resolveInitialThinkLevel(input)).toBe(level === "high" ? "medium" : "low");
+      expect(resolveInitialThinkLevel({ ...input, requested: "high" })).toBe("high");
+      expect(
+        resolveInitialThinkLevel({
+          ...input,
+          config: { agents: { defaults: { thinkingDefault: "low" } } },
+        }),
+      ).toBe("low");
+      expect(owner).not.toHaveBeenCalled();
+    },
+  );
+
   it("uses the admitted wire row and its map for the implicit profile default", () => {
     const provider = "runtime-fixture";
     const modelId = "logical-model";

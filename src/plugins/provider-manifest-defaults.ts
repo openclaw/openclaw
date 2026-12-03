@@ -17,6 +17,14 @@ const manifestDefaults = Symbol("manifestDefaults");
 type DefaultOrigin = { [profileDefaultOrigin]?: ProfileDefaultSource };
 type DefaultsCarrier = { [manifestDefaults]?: PluginManifestModelDefaults };
 
+/** Whether the current compat object retains its admitted profile-default source. */
+export function hasProfileDefaultOrigin(
+  compat: { defaultThinkingLevel?: string } | null | undefined,
+): boolean {
+  // SAFETY: Read only the optional private symbol issued or restored by this module.
+  return Boolean((compat as DefaultOrigin | null | undefined)?.[profileDefaultOrigin]);
+}
+
 /** Preserve only the winning scalar's origin, including when another source deletes it. */
 export function copyProfileDefaultOrigin<T extends ModelCatalogCompatConfig | undefined>(
   target: T,
