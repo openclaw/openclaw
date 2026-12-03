@@ -22,6 +22,7 @@ import {
   loadChangelogShippedBaseline,
   loadShippedBaselineEvidencePullRequests,
 } from "./release-changelog-baseline.mts";
+import { frozenStableBaseline, validateStableCarry } from "./release-stable-carry.mts";
 
 type StringFields<K extends string> = Record<K, string>;
 
@@ -276,6 +277,13 @@ export function validateCandidateChangelog({
 }: StringFields<"rootDir" | "repository" | "tag" | "targetSha">) {
   const version = releaseNotesVersionForTag(tag);
   const releaseChangelog = loadReleaseNotesForTag({ rootDir, ref: targetSha, tag, version });
+  const record = releaseChangelog.record ?? releaseChangelog.section;
+  const previous = frozenStableBaseline(tag, record);
+  if (previous) {
+    for (const diagnostic of validateStableCarry({ rootDir, tag, targetSha, previous, record })) {
+      console.warn(diagnostic);
+    }
+  }
   const changelogPaths = validateCandidateChangelogLints(releaseChangelog);
   return {
     releaseNotesText: releaseChangelog.section,

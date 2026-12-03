@@ -6,6 +6,7 @@ import {
   inspectCandidateChangelogRange,
   validateCandidateChangelog,
 } from "../../scripts/lib/release-candidate-changelog.mts";
+import { validateStableCarry } from "../../scripts/lib/release-stable-carry.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { fixtureGit } from "./release-publish.test-support.js";
 
@@ -169,5 +170,78 @@ describe("candidate publication changelog scope", () => {
     expect(() => f.validate(undefined, badTarget)).toThrow(
       `CHANGELOG/${version}.md:3 uses Thanks @codex`,
     );
+  });
+});
+
+describe("fixes the previous stable shipped", () => {
+  function lines() {
+    const root = tempDirs.make("openclaw-dropped-fixes-");
+    const git = fixtureGit(root, "Release Fixture", "release-fixture@example.com", true);
+    const commit = (file: string, text: string, subject: string) => {
+      mkdirSync(dirname(join(root, file)), { recursive: true });
+      writeFileSync(join(root, file), text);
+      git("add", file);
+      git("commit", "-qm", subject);
+      return git("rev-parse", "HEAD");
+    };
+    git("init", "-q", "--initial-branch=main");
+    commit("package.json", '{"files":["scripts/postinstall.mjs","skills/"]}\n', "seed history");
+    git("checkout", "-qb", "release/2026.8.1");
+    commit("src/carried.ts", "carried\n", "fix: keep replies threaded (#11)");
+    commit("src/dropped.ts", "dropped\n", "fix: keep updates settled (#12)");
+    commit("test/flaky.test.ts", "retry\n", "test: stop a flaky retry (#13)");
+    const bundled = commit(
+      "skills/repair/SKILL.md",
+      "shipped instructions\n",
+      "fix: repair advice (#18)",
+    );
+    commit(".agents/skills/check/scripts/fixture.mjs", "test only\n", "test: add replay fixture");
+    const direct = commit("scripts/postinstall.mjs", "install\n", "fix: finish installs");
+    commit("src/adapted.ts", "old fix\n", "fix: handle queued work (#17)");
+    commit("src/undone.ts", "undone\n", "fix: try a change (#15)");
+    git("revert", "--no-edit", "HEAD");
+    commit("src/restored.ts", "restored\n", "fix: restore a change (#16)");
+    git("revert", "--no-edit", "HEAD");
+    git("revert", "--no-edit", "HEAD");
+    git("tag", "v2026.8.1");
+    git("checkout", "-q", "main");
+    git("checkout", "-qb", "release/2026.8.2");
+    commit("src/adapted.ts", "different implementation\n", "fix: route queued work (#24)");
+    commit("src/carried.ts", "carried\n", "fix: thread replies again (#20)");
+    commit("src/dropped.ts", "dropped\n", "fix: keep updates settled (#12)");
+    git("revert", "--no-edit", "HEAD");
+    commit("skills/repair/SKILL.md", "shipped instructions\n", "fix: repair advice (#18)");
+    git("rm", "skills/repair/SKILL.md");
+    git("commit", "-qm", "restore previous instructions");
+    const target = git("rev-parse", "HEAD");
+    git("tag", "v2026.8.5");
+    const check = (tag: string, targetSha: string, record = "") =>
+      validateStableCarry({ rootDir: root, tag, targetSha, record, previous: "v2026.8.1" });
+    return { git, commit, check, target, direct, bundled };
+  }
+
+  it("blocks a new line until each dropped shipped-code fix is carried by content or named", () => {
+    const f = lines();
+    const blocked = () => f.check("v2026.8.6", f.target);
+    for (const id of ["#12", "#16", "#18", f.direct]) {
+      expect(blocked).toThrow(`- ${id} fix:`);
+    }
+    const named = `Not carried from v2026.8.1 #12: superseded.\nNot carried from v2026.8.1 ${f.direct}: moved.\nNot carried from v2026.8.1 #16: kept out.\nNot carried from v2026.8.1 ${f.bundled}: replaced.`;
+    expect(f.check("v2026.8.6", f.target, named)).toEqual([
+      expect.stringContaining("not verified: #17"),
+    ]);
+    f.commit("src/dropped.ts", "dropped\n", "fix: settle updates (#21)");
+    f.commit("src/restored.ts", "restored\n", "fix: restore again (#23)");
+    f.commit("skills/repair/SKILL.md", "shipped instructions\n", "fix: restore advice");
+    const carried = f.commit("scripts/postinstall.mjs", "install\n", "fix: install (#22)");
+    expect(() => f.check("v2026.8.6", carried)).not.toThrow();
+  });
+
+  it("passes a patch release on the previous stable's line", () => {
+    const f = lines();
+    f.git("checkout", "-q", "v2026.8.1");
+    expect(() =>
+      f.check("v2026.8.2", f.commit("src/patch.ts", "patch\n", "fix: patch (#30)")),
+    ).not.toThrow();
   });
 });

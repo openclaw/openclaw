@@ -539,6 +539,11 @@ export async function runReleasePublishPreflight(
             if (typeof version !== "string") {
               throw new Error(`openclaw@${options.npmDistTag} is missing.`);
             }
+            if (options.publishOpenclawNpm !== false && options.npmDistTag === "latest") {
+              const { checkPublishedStableCarry } =
+                await import("./check-release-stable-carry.mts");
+              checkPublishedStableCarry(manifest, options.tag, sourceSha, `v${version}`);
+            }
             return validatePublishPreflightNpm(
               {
                 repo: options.repo,
