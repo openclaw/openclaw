@@ -17,6 +17,8 @@ enum GatewayLaunchAgentManager {
         var isInferredLegacyInstall = false
         var sourcePrefix: [String]?
         var serviceAuthority: ServiceAuthority?
+        /// The resident launcher selects the release; its SQLite library stays fixed across releases.
+        var selectsRelease = false
 
         /// Flags remain exact invocation custody; bundle identity uses its concrete packaged files.
         func matchesBundledRuntime(_ runtime: BundledRuntime) -> Bool {
@@ -25,9 +27,14 @@ enum GatewayLaunchAgentManager {
             guard concrete.first == runtime.bun.resolvingSymlinksInPath().path ||
                 (concrete.first == runtime.serviceBun.resolvingSymlinksInPath().path &&
                     FileManager.default.contentsEqual(atPath: runtime.serviceBun.path, andPath: runtime.bun.path)),
-                let entry = GatewayLaunchAgentManager.serviceCLIEntrypoint(concrete),
-                let sqliteLibrary,
-                URL(fileURLWithPath: sqliteLibrary).resolvingSymlinksInPath() ==
+                let entry = GatewayLaunchAgentManager.serviceCLIEntrypoint(concrete)
+            else { return false }
+            // The launcher serves a clone of a seeded package at releases/<build ID>/openclaw.
+            if self.selectsRelease {
+                return entry.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent ==
+                    runtime.root.lastPathComponent
+            }
+            guard let sqliteLibrary, URL(fileURLWithPath: sqliteLibrary).resolvingSymlinksInPath() ==
                 runtime.sqliteLibrary.resolvingSymlinksInPath()
             else { return false }
             return GatewayLaunchAgentManager.serviceCLIEntrypoints.contains {
@@ -503,7 +510,8 @@ enum GatewayLaunchAgentManager {
             environmentWrapper: environmentWrapper),
             let service = command.firstIndex(of: subcommand), service >= 2
         else { return nil }
-        let prefix = Array(command[..<service])
+        let source = Array(command[..<service])
+        let prefix = self.launcherSelectedPrefix(source)
         guard self.serviceCLIEntrypoint(prefix) != nil else { return nil }
         return InstalledServiceCLI(
             prefix: self.concreteServicePrefix(prefix),
@@ -511,7 +519,17 @@ enum GatewayLaunchAgentManager {
             environment: snapshot.environment,
             usesGeneratedEnvironment: snapshot.programArguments.first == "/bin/sh" ||
                 snapshot.programArguments.first == environmentWrapper.path,
-            sourcePrefix: prefix)
+            sourcePrefix: prefix,
+            selectsRelease: prefix != source)
+    }
+
+    /// A launcher service runs its selected release; name that release through the launcher's slot.
+    static func launcherSelectedPrefix(_ prefix: [String], profile: AppProfile = .current) -> [String] {
+        let launcher = profile.stateDirectoryURL().appendingPathComponent("git-install/openclaw-launcher.mjs")
+        guard let entry = prefix.last, URL(fileURLWithPath: entry).standardizedFileURL == launcher.standardizedFileURL
+        else { return prefix }
+        let slot = launcher.deletingLastPathComponent().appendingPathComponent("openclaw/openclaw.mjs")
+        return prefix.dropLast() + [slot.path]
     }
 
     private static func serviceCLIEntrypoint(_ prefix: [String]) -> URL? {

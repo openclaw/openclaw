@@ -64,7 +64,7 @@ const {
   resolveExistingKey,
   hasExistingKey,
   hasKeyInEnv,
-  listConfiguredWebSearchProviders,
+  listWebSearchProviders,
   hasAuthProfileForProvider,
   isContainerEnvironment,
   startOnboardingGatewayProcess,
@@ -150,8 +150,9 @@ vi.mock("../agents/tools/model-config.helpers.js", () => ({
   hasAuthProfileForProvider,
 }));
 
+// mock-isolation: Setup summaries use fixture providers, not installed plugins.
 vi.mock("../web-search/runtime.js", () => ({
-  listConfiguredWebSearchProviders,
+  listWebSearchProviders,
 }));
 
 vi.mock("../daemon/service.js", async (importOriginal) => ({
@@ -1437,4 +1438,3 @@ describe("finalizeSetupWizard", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

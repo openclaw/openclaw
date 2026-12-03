@@ -39,6 +39,7 @@ export async function prepareCodexAttemptContext(
   const {
     connection,
     runtimeParams,
+    preparedRuntimePrompt,
     effectiveContextWindowInfo,
     effectiveContextTokenBudget,
     effectiveRuntimeProviderId,
@@ -215,6 +216,7 @@ export async function prepareCodexAttemptContext(
   // early reports. Reports adopt the lifecycle's own render once the thread is ready.
   const startupBinding = connection.mutable.startupBinding;
   const openClawBaseInstructions = resolveCodexOpenClawBaseInstructions(runtimeParams, {
+    preparedRuntimePrompt,
     dynamicTools: toolBridge.specs,
     nativeCodeModeEnabled: runtime.nativeToolSurfaceEnabled,
     nativeModelProvider:

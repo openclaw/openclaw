@@ -14,6 +14,9 @@ import { withoutGatewayToolCallerIdentity } from "./tools/gateway-caller-context
 export async function prepareAdoptedDurableProcessNotification(
   session: ProcessSession,
 ): Promise<void> {
+  // Pre-custody records cannot prove who requested their next turn. Keep the result visible,
+  // but require a new request instead of borrowing the current session principal.
+  session.operatorSource ??= { kind: "unavailable", reason: "no-source" };
   session.notifySessionTarget = undefined;
   const { agentId, sessionKey } = session;
   if (

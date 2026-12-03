@@ -205,12 +205,6 @@ export type ChildCompletionRow = Pick<
   >;
 };
 
-export function buildChildCompletionFindings(
-  children: Array<ChildCompletionRow>,
-): string | undefined {
-  return prepareChildCompletionFindings(children)?.text;
-}
-
 export function prepareChildCompletionFindings(children: ChildCompletionRow[]) {
   const sorted = children.toSorted((a, b) => {
     if (a.createdAt !== b.createdAt) {

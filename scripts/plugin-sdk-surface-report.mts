@@ -348,7 +348,9 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: hasReplyRestartResume, so channels report a restart-owned reply instead of a failure (#206839).
       // +1: compactCatalogForSkillRead, the Codex harness's names-only skills catalog (#206995).
       // +20: shared native embedding codecs expose 15 functions, two constants, and three types (#191874).
-      3952,
+      // +1: listSessionEntriesByKeyAsync bounds session metadata reads before worker transfer.
+      // +2: approved account-qualified command owner resolution and Doctor warnings.
+      3955,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
@@ -418,7 +420,9 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: hasReplyRestartResume, so channels report a restart-owned reply instead of a failure (#206839).
       // +1: compactCatalogForSkillRead, the Codex harness's names-only skills catalog (#206995).
       // +15: shared native embedding codec functions for provider adapters and ClawRouter (#191874).
-      2275,
+      // +1: listSessionEntriesByKeyAsync for Discord, Codex, and Zalo Personal.
+      // +2: resolveCommandOwnerEntries and collectAccountCommandOwnerWarnings.
+      2278,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(

@@ -60,9 +60,10 @@ suite.define(() => {
         if (scenario === "switch model") {
           await selectChatModel(composer, "openai/gpt-6-cyber");
           await gateway.waitForRequest("sessions.patch");
-          await expect
-            .poll(() => composer.locator("[data-chat-model-select]").textContent())
-            .toContain("GPT-6 Cyber");
+          const modelLabel = composer.locator(
+            "[data-chat-model-select] .chat-controls__inline-select-label",
+          );
+          await expect.poll(() => modelLabel.textContent()).toBe("6 Cyber");
           expect(await gateway.getRequests("sessions.patch")).toEqual([
             expect.objectContaining({
               params: expect.objectContaining({

@@ -326,9 +326,7 @@ function summarizeNodeEnvironment(
     status: node.connected ? "available" : "unavailable",
     ...(platform ? { platform } : {}),
     sessionHost: node.sessionHost === true,
-    ...(node.connected && node.workerHost?.deviceFolders === true
-      ? { workerHost: { deviceFolders: true as const } }
-      : {}),
+    ...(node.connected && node.workerHost ? { workerHost: { ...node.workerHost } } : {}),
     ...(node.workerSlots ? { workerSlots: { ...node.workerSlots } } : {}),
     ...(node.workerBundle ? { workerBundle: structuredClone(node.workerBundle) } : {}),
     ...(node.lastConnectedAtMs !== undefined ? { lastConnectedAtMs: node.lastConnectedAtMs } : {}),

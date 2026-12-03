@@ -479,6 +479,18 @@ export function createChannelCapability(gateway: {
     settleChannelRead = resolve;
     state.channelsRead = { completion: promise };
     try {
+      if (!currentChannelReadAccess) {
+        // The Gateway refuses channels.status without operator.read; show that denial without the call.
+        const message = await formatMissingOperatorReadScopeMessage(
+          "channel status",
+          "missing scope: operator.read",
+        );
+        if (isCurrent()) {
+          state.channelsSnapshot = null;
+          state.channelsError = message;
+        }
+        return;
+      }
       const res = await client.request<ChannelsStatusSnapshot | null>("channels.status", {
         probe,
         timeoutMs: 8000,

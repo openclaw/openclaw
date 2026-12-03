@@ -370,6 +370,7 @@ export async function handleGatewayRequest(
       const requestFacts = {
         method: req.method,
         requestParams: req.params,
+        expectedSessionMutationTarget: opts.expectedSessionMutationTarget,
         client,
         context,
         signal,

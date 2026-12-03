@@ -22,6 +22,7 @@ export function prepareSystemPrompt(
   }
   let stripped: string | undefined;
   let instructions: string | undefined;
+  let relocation: PreparedSystemPrompt["relocation"];
   return Object.freeze({
     text,
     get stripped() {
@@ -29,6 +30,20 @@ export function prepareSystemPrompt(
     },
     get instructions() {
       return (instructions ??= sanitizeSurrogates(this.stripped));
+    },
+    get relocation() {
+      if (relocation === undefined) {
+        const split = splitSystemPromptRelocatableBoundary(text);
+        relocation = split?.relocatable
+          ? Object.freeze({
+              remainingPrompt: sanitizeSurrogates(
+                stripSystemPromptCacheBoundary(split.remainingPrompt),
+              ),
+              relocatable: sanitizeSurrogates(stripSystemPromptCacheBoundary(split.relocatable)),
+            })
+          : null;
+      }
+      return relocation;
     },
   });
 }
@@ -51,7 +66,10 @@ export function createSystemPromptCacheBoundaryStripper() {
 
 export function stripSystemPromptCacheBoundary(text: string): string {
   let stripped = strippedSystemPrompts.get(text);
-  if (stripped === undefined) {
+  if (
+    stripped === undefined &&
+    /<!-- (?:OPENCLAW_CACHE_BOUNDARY|\/?OPENCLAW-RELOCATABLE-BOUNDARY) -->/.test(text)
+  ) {
     // Marker removal is ordered: one removal can join text into the next marker.
     stripped = stripSystemPromptRelocatableBoundary(
       text
@@ -66,7 +84,7 @@ export function stripSystemPromptCacheBoundary(text: string): string {
     }
     strippedSystemPrompts.set(text, stripped);
   }
-  return stripped;
+  return stripped ?? text;
 }
 
 /** Reject ambiguous markers from workspace or hook text instead of moving instructions. */

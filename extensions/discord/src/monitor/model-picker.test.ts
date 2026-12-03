@@ -1158,7 +1158,6 @@ describe("Discord model picker recents view", () => {
     expect(recentBtn.label).toContain("anthropic/claude-sonnet-4-5");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 describe("model-specific runtime view", () => {
   const builtin = { id: "openclaw", label: "OpenClaw", description: "Built-in runtime" };
