@@ -130,12 +130,12 @@ export async function stopWorkStartedBy(
     context.logGateway.warn(`Commands stopped after access loss: ${formatErrorMessage(error)}`);
   });
   const workerResult = await stopWorkerProcessesStartedBy(context, params).catch(
-    (error: unknown) => {
+    (error: unknown): { unconfirmed: boolean; workerIds: string[] } => {
       settlementFailures.push(error);
       context.logGateway.warn(
         `Worker commands stopped after access loss: ${formatErrorMessage(error)}`,
       );
-      return { unconfirmed: true, workerIds: [] as string[] };
+      return { unconfirmed: true, workerIds: [] };
     },
   );
   const { workerIds } = workerResult;
