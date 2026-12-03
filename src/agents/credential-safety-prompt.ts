@@ -2,13 +2,14 @@ export type CredentialSafetyPromptOptions = { controlToolsAvailable?: boolean };
 
 export function buildCredentialSafetyPrompt(
   /**
-   * @deprecated The legacy string argument is ignored and supported through
-   * 2026-11-30. Use the options object `{ controlToolsAvailable }` instead.
+   * @deprecated The legacy string argument is ignored and retained until a
+   * published-plugin artifact sweep confirms migration. Use the options
+   * object `{ controlToolsAvailable }` instead.
    */
   input?: string | CredentialSafetyPromptOptions,
 ): string {
   // Legacy string and unknown-availability callers keep the handoff-only
-  // result documented through 2026-11-30.
+  // credential guidance.
   const knownAvailability =
     typeof input !== "string" && typeof input?.controlToolsAvailable === "boolean";
   return [

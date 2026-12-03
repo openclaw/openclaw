@@ -12,6 +12,10 @@ const originalPendingCodes = new Set([
   "plugin-sdk-memory-host-core-public-demotion",
   "plugin-sdk-plugin-config-runtime-public-demotion",
 ]);
+const heldSdkCompatRemoveAfter = new Map([
+  ["plugin-sdk-session-agent-resolution-aliases", "2026-11-29"],
+  ["agent-harness-credential-prompt-string-argument", "2026-11-30"],
+]);
 
 describe("plugin-boundary-report", () => {
   let summaryResult: PluginBoundaryReportResult;
@@ -41,7 +45,7 @@ describe("plugin-boundary-report", () => {
 
     expect(summaryResult.exitCode).toBe(0);
     expect(summaryResult.stderr).toBe("");
-    expect(summary.compat?.removalPendingCount).toBe(15);
+    expect(summary.compat?.removalPendingCount).toBe(17);
     expect(summary.compat?.removalPendingDueCount).toEqual(expect.any(Number));
     expect(summary.compat?.removalPending?.map((record) => record.code)).toEqual([
       "sdk-untrusted-context-identifier-aliases",
@@ -58,6 +62,8 @@ describe("plugin-boundary-report", () => {
       "memory-host-compatibility-aliases",
       "plugin-sdk-broad-runtime-barrels",
       "plugin-sdk-focused-compat-aliases",
+      "plugin-sdk-session-agent-resolution-aliases",
+      "agent-harness-credential-prompt-string-argument",
       "plugin-sdk-plugin-config-runtime-public-demotion",
     ]);
     expect(summary.compat?.removalPending?.[0]).toMatchObject({
@@ -73,7 +79,9 @@ describe("plugin-boundary-report", () => {
       if (originalPendingCodes.has(String(record.code))) {
         expect(record.readerSample).toEqual(expect.arrayContaining([expect.any(String)]));
       } else {
-        expect(record.removeAfter).toBe("2026-10-01");
+        expect(record.removeAfter).toBe(
+          heldSdkCompatRemoveAfter.get(String(record.code)) ?? "2026-10-01",
+        );
         expect(Array.isArray(record.readerSample)).toBe(true);
         for (const reader of record.readerSample as unknown[]) {
           expect(reader).toEqual(expect.any(String));
@@ -104,7 +112,7 @@ describe("plugin-boundary-report", () => {
 
     expect(result.exitCode).toBe(0);
     expect(result.stderr).toBe("");
-    expect(result.stdout).toContain("removalPending=15");
+    expect(result.stdout).toContain("removalPending=17");
     expect(result.stdout).not.toContain("agent-harness-sdk-alias");
     expect(result.stdout).toMatch(/blocker=.*retain the public/iu);
     expect(result.stdout).toMatch(/readerRefs=\d+ readers=/u);

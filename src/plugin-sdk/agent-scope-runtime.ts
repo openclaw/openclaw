@@ -25,8 +25,7 @@ type SessionAgentResolutionParams = Parameters<typeof resolveSessionAgentIdsStri
 
 /**
  * @deprecated Use `resolveSessionAgentIdsStrict` with an explicit or prepared
- * owner. Retained through 2026-11-29 for plugins shipped before strict
- * multi-agent ownership was introduced.
+ * owner. Retained until a published-plugin artifact sweep confirms migration.
  */
 function resolveSessionAgentIdsCompatibility(params: SessionAgentResolutionParams): {
   defaultAgentId: string;
@@ -55,8 +54,7 @@ function resolveSessionAgentIdsCompatibility(params: SessionAgentResolutionParam
 
 /**
  * @deprecated Use `resolveSessionAgentIdStrict` with an explicit or prepared
- * owner. Retained through 2026-11-29 for plugins shipped before strict
- * multi-agent ownership was introduced.
+ * owner. Retained until a published-plugin artifact sweep confirms migration.
  */
 function resolveSessionAgentIdCompatibility(params: SessionAgentResolutionParams): string {
   return resolveSessionAgentIdsCompatibility(params).sessionAgentId;

@@ -365,14 +365,14 @@ export const PLUGIN_COMPAT_RECORDS = [
   },
   {
     code: "plugin-sdk-session-agent-resolution-aliases",
-    status: "deprecated",
+    status: "removal-pending",
     owner: "sdk",
     introduced: "2026-08-29",
     deprecated: "2026-08-29",
     warningStarts: "2026-08-29",
     removeAfter: "2026-11-29",
     replacement:
-      "`resolveSessionAgentIdsStrict` and `resolveSessionAgentIdStrict` with an explicit agent, agent-scoped session key, prepared fallback, or persisted owner",
+      "`resolveSessionAgentIdsStrict` and `resolveSessionAgentIdStrict` with an explicit agent, agent-scoped session key, prepared fallback, or persisted owner; retain the aliases until a published-plugin artifact sweep confirms that no supported plugin still imports them",
     docsPath: "/plugins/compatibility#session-agent-resolution-aliases",
     surfaces: [
       "openclaw/plugin-sdk/agent-scope-runtime resolveSessionAgentIds and resolveSessionAgentId",
@@ -388,13 +388,14 @@ export const PLUGIN_COMPAT_RECORDS = [
   },
   {
     code: "agent-harness-credential-prompt-string-argument",
-    status: "deprecated",
+    status: "removal-pending",
     owner: "sdk",
     introduced: "2026-08-08",
     deprecated: "2026-09-09",
     warningStarts: "2026-09-09",
     removeAfter: "2026-11-30",
-    replacement: "options object `{ controlToolsAvailable }`",
+    replacement:
+      "options object `{ controlToolsAvailable }`; retain the legacy string argument until a published-plugin artifact sweep confirms that no supported caller still passes it",
     docsPath: "/plugins/sdk-migration/removed-surfaces#credential-prompt-builder",
     surfaces: [
       "openclaw/plugin-sdk/agent-harness-runtime buildCredentialSafetyPrompt string argument",
@@ -402,7 +403,7 @@ export const PLUGIN_COMPAT_RECORDS = [
     diagnostics: ["JSDoc parameter deprecation", "plugin compatibility registry"],
     tests: ["src/agents/credential-safety-prompt.test.ts"],
     releaseNote:
-      "The credential prompt helper remains available with private login-code handoff and capability-aware terminal setup guidance; its ignored legacy string argument is supported through 2026-11-30.",
+      "The credential prompt helper remains available with private login-code handoff and capability-aware terminal setup guidance; its ignored legacy string argument remains accepted until a published-plugin artifact sweep confirms migration.",
   },
   {
     code: "removed-session-transcript-file-api",
