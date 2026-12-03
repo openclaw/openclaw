@@ -7,7 +7,6 @@ import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../../state/openclaw-state-db.generated.js";
 import type { WorkerOperationHandlers } from "../../state/worker-operation-registry.js";
-import { readWorktreeRunLeaseStateInDatabase } from "./run-lease-owner.js";
 import type {
   ManagedWorktreeOwnerKind,
   ManagedWorktreeRecord,
@@ -326,10 +325,6 @@ export const worktreeReadOperations = {
   "worktrees.liveIds": (_input: undefined, db) => ({
     type: "worktrees.liveIds" as const,
     value: listLiveRegistryWorktreeIdsInDatabase(db),
-  }),
-  "worktrees.liveRunLeaseScopes": (_input: undefined, db) => ({
-    type: "worktrees.liveRunLeaseScopes" as const,
-    value: readWorktreeRunLeaseStateInDatabase(db).liveScopes,
   }),
   "worktrees.livePaths": (_input: undefined, db) => ({
     type: "worktrees.livePaths" as const,
