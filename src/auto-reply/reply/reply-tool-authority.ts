@@ -10,7 +10,7 @@ import {
 } from "../../agents/admitted-run-context.js";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import {
-  resolveConversationCapabilityProfile,
+  resolveProjectedConversationCapabilityProfile,
   type ResolvedConversationCapabilityProfile,
 } from "../../agents/conversation-capability-profile.js";
 import { resolveConversationToolPolicies } from "../../agents/conversation-tool-policy-pipeline.js";
@@ -86,38 +86,40 @@ export function resolveReplyToolAuthorityContext(
   const model = route?.model ?? execution.model;
   const policySessionKey = execution.runtimePolicySessionKey ?? execution.sessionKey;
   const sandboxRuntime = preparedSandbox;
-  const capabilityProfile = resolveConversationCapabilityProfile({
-    operatorAuthority: snapshot.operatorAuthority ?? null,
-    config: execution.config,
-    sessionId: execution.sessionId,
-    // Capability identity follows execution, not the independent sandbox policy owner.
-    sessionKey: execution.sessionKey,
-    preparedSessionCapabilityStore,
-    sandboxSessionKey: policySessionKey,
-    agentId: execution.agentId,
-    agentAccountId: execution.agentAccountId,
-    modelProvider: provider,
-    modelId: model,
-    messageProvider: execution.messageProvider,
-    messageChannel: snapshot.originatingChannel,
-    conversationToolPolicy: execution.conversationToolPolicy,
-    groupId: execution.groupId,
-    groupChannel: execution.groupChannel,
-    groupSpace: execution.groupSpace,
-    spawnedBy: execution.spawnedBy,
-    senderId: execution.senderId,
-    senderName: execution.senderName,
-    senderUsername: execution.senderUsername,
-    senderE164: execution.senderE164,
-    senderIsOwner: execution.senderIsOwner,
-    workspaceDir: execution.workspaceDir,
-    cwd: execution.cwd,
-    sandboxToolPolicy: sandboxRuntime.sandboxed ? sandboxRuntime.toolPolicy : undefined,
-    inputProvenance: execution.inputProvenance,
-    trustedInternalHandoff: execution.trustedInternalHandoff,
-    scheduledToolPolicy: execution.scheduledToolPolicy,
-    runtimePluginToolGrant: execution.runtimePluginToolGrant,
-  });
+  const capabilityProfile = resolveProjectedConversationCapabilityProfile(
+    snapshot.operatorAuthority ?? null,
+    {
+      config: execution.config,
+      sessionId: execution.sessionId,
+      // Capability identity follows execution, not the independent sandbox policy owner.
+      sessionKey: execution.sessionKey,
+      preparedSessionCapabilityStore,
+      sandboxSessionKey: policySessionKey,
+      agentId: execution.agentId,
+      agentAccountId: execution.agentAccountId,
+      modelProvider: provider,
+      modelId: model,
+      messageProvider: execution.messageProvider,
+      messageChannel: snapshot.originatingChannel,
+      conversationToolPolicy: execution.conversationToolPolicy,
+      groupId: execution.groupId,
+      groupChannel: execution.groupChannel,
+      groupSpace: execution.groupSpace,
+      spawnedBy: execution.spawnedBy,
+      senderId: execution.senderId,
+      senderName: execution.senderName,
+      senderUsername: execution.senderUsername,
+      senderE164: execution.senderE164,
+      senderIsOwner: execution.senderIsOwner,
+      workspaceDir: execution.workspaceDir,
+      cwd: execution.cwd,
+      sandboxToolPolicy: sandboxRuntime.sandboxed ? sandboxRuntime.toolPolicy : undefined,
+      inputProvenance: execution.inputProvenance,
+      trustedInternalHandoff: execution.trustedInternalHandoff,
+      scheduledToolPolicy: execution.scheduledToolPolicy,
+      runtimePluginToolGrant: execution.runtimePluginToolGrant,
+    },
+  );
   return { provider, model, capabilityProfile };
 }
 

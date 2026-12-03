@@ -56,8 +56,6 @@ function resolveManifestToolProfileNames(
 }
 
 export type ConversationCapabilityProfileParams = {
-  /** Captured projection authority; null excludes the surrounding request. */
-  operatorAuthority?: AdmittedRunOperatorAuthority | null;
   config?: OpenClawConfig;
   sessionKey?: string;
   /** Live conversation key when a sandbox/policy key is used for tool filtering. */
@@ -108,6 +106,14 @@ export function prepareConversationCapabilityProfile(params: ConversationCapabil
 }
 
 export function resolveConversationCapabilityProfile(params: ConversationCapabilityProfileParams) {
+  return resolveProjectedConversationCapabilityProfile(undefined, params);
+}
+
+/** Internal projection: null excludes the surrounding request. */
+export function resolveProjectedConversationCapabilityProfile(
+  projectedAuthority: AdmittedRunOperatorAuthority | null | undefined,
+  params: ConversationCapabilityProfileParams,
+) {
   const messageProvider = params.messageProvider;
   const effective = resolveEffectiveToolPolicy(params);
   const { policy: sandboxToolPolicy, renameOnly: sandboxSessionRenameOnly } =
@@ -117,7 +123,7 @@ export function resolveConversationCapabilityProfile(params: ConversationCapabil
         agentId: effective.agentId,
       }),
       senderIsOwner: params.senderIsOwner,
-      projectedAuthority: params.operatorAuthority,
+      projectedAuthority,
     });
   const trustedGroup = resolveTrustedGroupId({
     sessionKey: params.sessionKey,
