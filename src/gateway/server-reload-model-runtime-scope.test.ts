@@ -157,6 +157,40 @@ it.each([
     },
   },
   {
+    name: "inherited auth owner shifts to another surviving agent while removing the old owner",
+    previous: {
+      agents: {
+        ownership: "explicit" as const,
+        defaults: { authInheritance: { agentId: "other" } },
+        entries: { main: {}, bystander: {}, other: {} },
+      },
+    },
+    next: {
+      agents: {
+        ownership: "explicit" as const,
+        defaults: { authInheritance: { agentId: "main" } },
+        entries: { main: {}, bystander: {} },
+      },
+    },
+  },
+  {
+    name: "inherited auth owner shifts between surviving agents without agent removal",
+    previous: {
+      agents: {
+        ownership: "explicit" as const,
+        defaults: { authInheritance: { agentId: "other" } },
+        entries: { main: {}, bystander: {}, other: {} },
+      },
+    },
+    next: {
+      agents: {
+        ownership: "explicit" as const,
+        defaults: { authInheritance: { agentId: "main" } },
+        entries: { main: {}, bystander: {}, other: {} },
+      },
+    },
+  },
+  {
     name: "a non-agent model ref changes alongside agent removal",
     previous: {
       agents: {
@@ -218,6 +252,7 @@ it.each<[changedPaths: string[], invalidates: boolean, reloadPlugins?: boolean]>
   [["agents.list"], true],
   [["agents.defaults"], true],
   [["agents.defaults.model"], true],
+  [["agents.defaults.authInheritance.agentId"], true],
   [["agents.defaults.compaction"], true],
   [["agents.defaults.compaction.model"], true],
   [["agents.defaults.compaction.provider"], true],

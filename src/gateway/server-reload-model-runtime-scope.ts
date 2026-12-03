@@ -96,20 +96,19 @@ export function createGatewayModelRuntimeReload() {
           collectConfiguredModelRefs(nextConfig),
         );
       const agentIds =
-        activeAgentIds === undefined
+        activeAgentIds === undefined || defaultAgentChanged
           ? undefined
           : removalOnly
             ? activeAgentIds
             : removedAgentIds.size > 0 &&
-                (defaultAgentChanged ||
-                  addedImplicitAgent ||
-                  inheritedAuthAgentRemoved ||
-                  activeAgentIds.size === 0)
+                (addedImplicitAgent || inheritedAuthAgentRemoved || activeAgentIds.size === 0)
               ? undefined
               : activeAgentIds;
       const required =
         !removalOnly &&
-        (pending !== undefined || doesReloadAffectProviderAuth(plan, previousConfig, nextConfig));
+        (pending !== undefined ||
+          defaultAgentChanged ||
+          doesReloadAffectProviderAuth(plan, previousConfig, nextConfig));
       const refreshContextWindows =
         pending !== undefined || (!removalOnly && shouldRefreshContextWindowCache(plan));
       return {
