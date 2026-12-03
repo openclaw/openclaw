@@ -20,9 +20,13 @@ import {
   type DesktopConnectionRailOptions,
 } from "./desktop-panel-rail.tsx";
 import type { DesktopPanelState } from "./desktop-panel-state.ts";
-import { DesktopStatusSurface, DesktopViewerHint } from "./desktop-panel-status.tsx";
+import {
+  DesktopHostSetupNotice,
+  DesktopStatusSurface,
+  DesktopViewerHint,
+} from "./desktop-panel-status.tsx";
 import { desktopSourceForEnvironment } from "./desktop-source.ts";
-import { hostDesktopSetupCopy, type DesktopHostSetup } from "./host-desktop-setup.ts";
+import type { DesktopHostSetup } from "./host-desktop-setup.ts";
 
 export { DesktopSizing } from "./desktop-panel-rail.tsx";
 export type { DesktopSizingOptions } from "./desktop-panel-rail.tsx";
@@ -175,73 +179,6 @@ export function DesktopPanelContent(props: {
       <Show when={props.state === "connecting" || props.state === "connected"}>
         {(shown) => shown() && props.connection()}
       </Show>
-    </div>
-  );
-}
-
-// Systems hints sit under the selected machine's row; the panel names the Gateway host instead.
-const HOST_SETUP_HINTS: Record<string, string> = {
-  "systems.desktopSetupEnableHint": "desktop.hostDesktopEnableHint",
-  "systems.screenSharingSetupHint": "desktop.hostScreenSharingSetupHint",
-  "systems.desktopServerSetupHint": "desktop.hostDesktopServerSetupHint",
-};
-
-function DesktopHostSetupNotice(props: { setup: DesktopHostSetup; loading: boolean }) {
-  const state = () => props.setup.environment.desktopSetup?.state;
-  const ready = () => state() === "ready" || state() === "managed";
-  const mac = () => props.setup.environment.platform === "darwin";
-  const copy = () => hostDesktopSetupCopy(state(), mac(), false);
-  return (
-    <div class="desktop-status" role="status">
-      <div>{t("desktop.hostDesktopOff")}</div>
-      <h2>{t(copy().title)}</h2>
-      <div>{t(HOST_SETUP_HINTS[copy().hint] ?? copy().hint)}</div>
-      {state() === "needs-server" || state() === "ready" ? (
-        <div>{t(mac() ? "desktop.screenSharingNetwork" : "desktop.desktopServerNetwork")}</div>
-      ) : null}
-      {state() === "ready" ? (
-        <div>
-          {t(mac() ? "desktop.hostScreenSharingAccount" : "desktop.hostDesktopServerAccount")}
-        </div>
-      ) : null}
-      {state() === "unsupported" && props.setup.environment.desktopSetup?.detail ? (
-        <div>{props.setup.environment.desktopSetup.detail}</div>
-      ) : null}
-      {props.setup.error ? (
-        <div class="desktop-note--error" role="alert">
-          {props.setup.error}
-        </div>
-      ) : null}
-      {ready() ? (
-        <>
-          <button
-            class="desktop-button desktop-button--primary"
-            type="button"
-            disabled={!props.setup.canEnable || props.setup.busy}
-            onClick={() => props.setup.onEnable()}
-          >
-            {t(props.setup.busy ? "systems.desktopSetupEnabling" : "systems.enableDesktopAccess")}
-          </button>
-          <div>
-            {t(
-              props.setup.canEnable
-                ? "systems.desktopSetupApplyHint"
-                : "systems.desktopSetupAdminHint",
-            )}
-          </div>
-        </>
-      ) : null}
-      {/* Systems polls; the panel retests on request whenever it cannot enable here. */}
-      {!ready() || !props.setup.canEnable ? (
-        <button
-          class="desktop-button"
-          type="button"
-          disabled={props.loading}
-          onClick={() => props.setup.onCheckAgain()}
-        >
-          {t(props.loading ? "desktop.refreshing" : "systems.desktopSetupCheckAgain")}
-        </button>
-      ) : null}
     </div>
   );
 }
