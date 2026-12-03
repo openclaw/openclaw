@@ -392,7 +392,10 @@ process.exit(result.status ?? 1);
       await fs.writeFile(path.join(packedRoot, "pnpm-workspace.yaml"), "packages:\n  - ui\n");
       const installed = path.join(root, "dependencies-installed");
       await fs.mkdir(path.join(root, "etc"));
-      await fs.writeFile(path.join(root, "etc", "npmrc"), "registry=https://fixture.invalid/\n");
+      await fs.writeFile(
+        path.join(root, "etc", "npmrc"),
+        `prefix=${path.join(root, "global")}\nregistry=https://fixture.invalid/\n`,
+      );
       await fs.writeFile(
         path.join(packedRoot, "production.mjs"),
         `import fs from 'node:fs'; import runtime from 'fixture-runtime';
@@ -460,7 +463,7 @@ if (args[0] === 'pack') {
           SystemRoot: process.env.SystemRoot,
           OPENCLAW_UPDATE_IN_PROGRESS: "1",
           NODE_OPTIONS: "--no-deprecation",
-          npm_config_prefix: root,
+          PREFIX: root,
           npm_config_offline: "true",
           npm_config_cache: path.join(root, "cache"),
         },

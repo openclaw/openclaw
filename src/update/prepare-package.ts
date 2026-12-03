@@ -178,10 +178,20 @@ export async function preparePackage(params: {
       if (!policy) {
         throw new Error("Unable to determine the npm version for package installation.");
       }
-      // --prefix also redirects npm's default global npmrc. Keep the owning npm's settings.
-      const globalConfig = readPackageManagerProbeValue(
-        await run([...params.npm, "config", "get", "globalconfig", "--global"], prefix),
+      // Distinguish an explicit global npmrc from the default without reading any settings.
+      let globalConfig = readPackageManagerProbeValue(
+        await run(
+          [...params.npm, "config", "get", "globalconfig", "--global", "--prefix", prefix],
+          prefix,
+        ),
       );
+      if (globalConfig === path.join(prefix, "etc", "npmrc")) {
+        // A global npmrc can set prefix itself. Ask for the prefix *before* loading that file.
+        const ownerPrefix = readPackageManagerProbeValue(
+          await run([...params.npm, "prefix", "--global", "--globalconfig", globalConfig], prefix),
+        );
+        globalConfig = path.join(ownerPrefix, "etc", "npmrc");
+      }
       const install = (spec: string) =>
         run(
           [
@@ -205,6 +215,11 @@ export async function preparePackage(params: {
       if (policy !== "unflagged" && spec.includes(",")) {
         // Commas separate identities in npm's script allowlist. Install the same admitted bytes.
         await withInstallWorkspace("openclaw-update-", async (workspace) => {
+          if (workspace.includes(",")) {
+            throw new Error(
+              "npm needs a private temporary directory without commas to approve the release's install scripts.",
+            );
+          }
           const copy = path.join(workspace, "openclaw.tgz");
           await fs.copyFile(spec, copy);
           await install(copy);
