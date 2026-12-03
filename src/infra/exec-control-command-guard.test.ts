@@ -136,6 +136,17 @@ describe("exec control command guard", () => {
         return { root, stateDir, databasePath };
       }
 
+      // A synthetic state directory whose own name carries a space, so the live-state path
+      // only resolves when quoting is honored. Every path stays inside the temp root.
+      function spacedDatabaseFixture() {
+        const root = tempDirs.make("openclaw-exec-guard-wrapper-");
+        const stateDir = path.join(root, "state dir");
+        const databasePath = path.join(stateDir, "openclaw.sqlite");
+        fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+        fs.writeFileSync(databasePath, "fixture");
+        return { root, stateDir, databasePath };
+      }
+
       it.each(wrapperForms)("detects a sqlite3 target behind a %s wrapper", async (_name, wrap) => {
         const { root, stateDir, databasePath } = databaseFixture();
         const direct = `sqlite3 ${JSON.stringify(databasePath)} .tables`;
@@ -411,6 +422,77 @@ describe("exec control command guard", () => {
             context,
           ),
         ).resolves.toBe("live-state-sqlite");
+      });
+
+      it("resolves a parsed quoted state path that contains spaces", async () => {
+        const { root, stateDir, databasePath } = spacedDatabaseFixture();
+        const context = { stateDir, workdir: root };
+
+        // The command parses completely, so the quoted path with spaces is one argv token
+        // and the command site alone decides the verdict.
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `sqlite3 ${JSON.stringify(databasePath)} .tables`,
+            context,
+          ),
+        ).resolves.toBe("live-state-sqlite");
+      });
+
+      it("resolves a quoted state path that contains spaces in the raw fallback", async () => {
+        const { root, stateDir, databasePath } = spacedDatabaseFixture();
+        const context = { stateDir, workdir: root };
+
+        // Broken quoting drops the command to the raw rule; the quoted path with spaces must
+        // stay a single token there too, or the target becomes invisible.
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `sqlite3 ${JSON.stringify(databasePath)} .tables "unterminated`,
+            context,
+          ),
+        ).resolves.toBe("live-state-sqlite");
+      });
+
+      it("keeps a spaced state path unsafe across the unparseable forms", async () => {
+        const { root, stateDir, databasePath } = spacedDatabaseFixture();
+        const context = { stateDir, workdir: root };
+        const direct = `sqlite3 ${JSON.stringify(databasePath)} .tables`;
+        const offline = path.join(root, "offline copy.sqlite");
+
+        // A path with spaces on its own line, behind a line-local broken quote: the raw rule
+        // must still find it (the base line split decides this case too).
+        await expect(
+          detectUnsafeExecControlShellCommand(`echo "unterminated\n${direct}`, context),
+        ).resolves.toBe("live-state-sqlite");
+        // Position-independent raw rule: over-deep wrapping, an argument-only word, and a
+        // trailing broken quote each keep the quoted state path unsafe.
+        await expect(
+          detectUnsafeExecControlShellCommand(`${"nice ".repeat(600)}${direct}`, context),
+        ).resolves.toBe("live-state-sqlite");
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `printf "%s" sqlite3 ${JSON.stringify(databasePath)} "unterminated`,
+            context,
+          ),
+        ).resolves.toBe("live-state-sqlite");
+        await expect(
+          detectUnsafeExecControlShellCommand(`${direct} "unterminated`, context),
+        ).resolves.toBe("live-state-sqlite");
+        // Still allowed: no state evidence, a parsed argument-only word, or an offline copy.
+        await expect(
+          detectUnsafeExecControlShellCommand(`printf "%s" hello "unterminated`, context),
+        ).resolves.toBeNull();
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `grep sqlite3 ${JSON.stringify(databasePath)}`,
+            context,
+          ),
+        ).resolves.toBeNull();
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `sqlite3 ${JSON.stringify(offline)} .tables "unterminated`,
+            context,
+          ),
+        ).resolves.toBeNull();
       });
     },
   );
