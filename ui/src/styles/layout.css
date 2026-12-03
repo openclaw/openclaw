@@ -1630,6 +1630,11 @@ div.shell.shell--onboarding {
   overflow-anchor: none;
 }
 
+/* Let the browser anchor the focused group, not an earlier group growing above it. */
+.sidebar-recent-sessions:focus-within > .sidebar-recent-sessions__group:not(:focus-within) {
+  overflow-anchor: none;
+}
+
 .sidebar-recent-sessions__list {
   min-height: 12px;
 }
