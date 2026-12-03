@@ -153,6 +153,28 @@ test.skipIf(process.platform === "win32")(
   },
 );
 
+test.skipIf(process.platform === "win32")(
+  "process write eof ends a canonical PTY read after a partial line",
+  async () => {
+    const run = await startProcess({ command: "stty icanon -echo && echo READY && wc -c" });
+    markBackgrounded(run.session);
+    try {
+      await expect.poll(() => run.session.aggregated, { timeout: 5_000 }).toContain("READY");
+      await createProcessTool().execute("partial-eof", {
+        action: "write",
+        sessionId: run.session.id,
+        data: "abc",
+        eof: true,
+      });
+      const outcome = await run.promise;
+      expect(outcome).toMatchObject({ status: "completed", exitCode: 0 });
+      expect(outcome.aggregated.replace("READY", "").trim()).toBe("3");
+    } finally {
+      await stopProcess(run);
+    }
+  },
+);
+
 test("PTY cursor queries and key modes survive output chunk boundaries", async () => {
   const script = `
     process.stdin.setRawMode(true);
