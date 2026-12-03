@@ -388,6 +388,7 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
           GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT,
           GATEWAY_SERVER_CAPS.CHAT_CURSOR_SUBSCRIBE_PIPELINE,
           GATEWAY_SERVER_CAPS.MODEL_CATALOG_REVISION,
+          GATEWAY_SERVER_CAPS.CLIENT_PROCESS_PROVENANCE,
         ],
       },
     });
