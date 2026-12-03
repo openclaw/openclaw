@@ -94,31 +94,34 @@ describe("wake (cron timer)", () => {
     expect(fixture.enqueueSessionEvent).not.toHaveBeenCalled();
   });
 
-  it("skips a one-shot with an empty window and accepts a later receiver", async () => {
-    const job = receiverJob({ schedule: oneShot, activeHours: { start: "09:00", end: "09:00" } });
-    const { state, enqueueSessionEvent, deferSessionEvent } = createState([job]);
-    const opts = { mode: "next-heartbeat", text: "ping" } as const;
-    expect(await wake(state, opts)).toEqual(noReceiver);
-    expect(deferSessionEvent).not.toHaveBeenCalled();
-    expect(enqueueSessionEvent).not.toHaveBeenCalled();
-    const later = receiverJob({
-      id: "later",
-      schedule: { kind: "at", at: new Date(120_000).toISOString() },
-      state: { nextRunAtMs: 120_000 },
-    });
-    state.store!.jobs.push(later);
-    expect(await wake(state, opts)).toEqual({ ok: true });
-    expect(deferSessionEvent).toHaveBeenCalledExactlyOnceWith(
-      "ping",
-      later,
-      undefined,
-      expect.any(Function),
-      120_000,
-      undefined,
-      undefined,
-    );
-    expect(enqueueSessionEvent).not.toHaveBeenCalled();
-  });
+  it.each<CronJob["schedule"]>([oneShot, { kind: "every", everyMs: 120_000 }])(
+    "skips an empty-window receiver and accepts a later receiver (%j)",
+    async (schedule) => {
+      const job = receiverJob({ schedule, activeHours: { start: "09:00", end: "09:00" } });
+      const { state, enqueueSessionEvent, deferSessionEvent } = createState([job]);
+      const opts = { mode: "next-heartbeat", text: "ping" } as const;
+      expect(await wake(state, opts)).toEqual(noReceiver);
+      expect(deferSessionEvent).not.toHaveBeenCalled();
+      expect(enqueueSessionEvent).not.toHaveBeenCalled();
+      const later = receiverJob({
+        id: "later",
+        schedule: { kind: "at", at: new Date(120_000).toISOString() },
+        state: { nextRunAtMs: 120_000 },
+      });
+      state.store!.jobs.push(later);
+      expect(await wake(state, opts)).toEqual({ ok: true });
+      expect(deferSessionEvent).toHaveBeenCalledExactlyOnceWith(
+        "ping",
+        later,
+        undefined,
+        expect.any(Function),
+        120_000,
+        undefined,
+        undefined,
+      );
+      expect(enqueueSessionEvent).not.toHaveBeenCalled();
+    },
+  );
 
   it("rechecks requester authority after resolving the origin route", async () => {
     const { state, enqueueSessionEvent } = createState();
