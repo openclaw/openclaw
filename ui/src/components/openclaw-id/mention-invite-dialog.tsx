@@ -45,6 +45,7 @@ export function showMentionInviteDialog(params: {
       const [email, setEmail] = createSignal(EMAIL.test(params.email) ? params.email : "");
       const [selected, setSelected] = createSignal<MemberRole>();
       const [confirmAdmin, setConfirmAdmin] = createSignal(false);
+      const [confirmMember, setConfirmMember] = createSignal(false);
       const [busy, setBusy] = createSignal(false);
       const [error, setError] = createSignal<string | null>(null);
       const [created, setCreated] = createSignal<{
@@ -71,10 +72,19 @@ export function showMentionInviteDialog(params: {
           (failure: unknown) => setError(peopleError(failure, "load", (text) => text).message),
         );
       });
+      // Reported member emails are display facts; they only ask the owner to double-check.
+      const existingMember = () => {
+        const address = email().trim().toLowerCase();
+        return link()?.members?.find((member) => member.email?.trim().toLowerCase() === address);
+      };
       const submit = async (confirmedAdmin: boolean) => {
         const address = email().trim().toLowerCase();
         const chosen = role();
         if (busy() || !chosen || !EMAIL.test(address)) {
+          return;
+        }
+        if (existingMember() && !confirmMember()) {
+          setConfirmMember(true);
           return;
         }
         if (chosen.defined && chosen.admin && !confirmedAdmin) {
@@ -141,6 +151,7 @@ export function showMentionInviteDialog(params: {
                     onInput={(event) => {
                       setEmail(event.currentTarget.value);
                       setConfirmAdmin(false);
+                      setConfirmMember(false);
                     }}
                   />
                   <RolePicker
@@ -152,6 +163,15 @@ export function showMentionInviteDialog(params: {
                       setConfirmAdmin(false);
                     }}
                   />
+                  <Show when={confirmMember() && existingMember()}>
+                    {(member) => (
+                      <p class="ocid-access__role-notice" role="note">
+                        {t("chat.mentions.inviteExistingMember", {
+                          name: member().displayName || member().email || "",
+                        })}
+                      </p>
+                    )}
+                  </Show>
                   <Show when={confirmAdmin()}>
                     <p class="ocid-access__role-notice" role="note">
                       {administratorWarning(role()?.name)}
@@ -176,7 +196,9 @@ export function showMentionInviteDialog(params: {
                     >
                       {confirmAdmin()
                         ? t("chat.mentions.inviteConfirmAdmin")
-                        : t("chat.mentions.inviteCreate")}
+                        : confirmMember()
+                          ? t("chat.mentions.inviteAnyway")
+                          : t("chat.mentions.inviteCreate")}
                     </button>
                   </openclaw-modal-actions>
                 </form>
