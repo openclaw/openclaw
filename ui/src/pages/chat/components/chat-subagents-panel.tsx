@@ -151,13 +151,14 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
         </Loading>
       </Errored>
     );
+    const canShowEmpty = () =>
+      data().hasResult && !data().hasMore && !data().pageError && !data().stopError;
     const Empty = () => (
       <Show when={!data().nativeSnapshot && !data().nativeError}>
         <Show
           when={!data().hasResult && isPending(readiness.read)}
           fallback={
-            data().hasResult &&
-            !data().stopError && (
+            canShowEmpty() && (
               <PanelEmptyState
                 presentation={props.mobile === true ? "mobile" : undefined}
                 icon={<Icon name="bot" />}
@@ -173,20 +174,9 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
     );
     // An applied request must not reopen detail after the user returns to the list.
     let appliedRequest: Props["showRequest"];
-    // Keep a local choice until the authoritative roster removes it or denies access.
-    const [selected, setSelected] = createSignal<{ key: string; agentId: string } | null>(
-      (previous) => {
-        const owner = data();
-        return previous &&
-          !owner.loading &&
-          ((owner.error && !owner.rows.length) ||
-            (owner.hasResult &&
-              !owner.error &&
-              !owner.rows.some((row) => row.session.key === previous.key)))
-          ? null
-          : (previous ?? null);
-      },
-    );
+    const selected = () => data().selection.target;
+    const setSelected = (target: { key: string; agentId: string } | null) =>
+      data().selection.select(target?.key ?? null, target?.agentId);
     const subagentAgentId = (key: string) =>
       data().rows.find((row) => row.session.key === key)?.session.agentId ??
       parseAgentSessionKey(key)?.agentId ??
@@ -322,6 +312,48 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
             : undefined,
       };
     };
+    const formatCount = (count: number) =>
+      data().hasCompleteRoster
+        ? String(count)
+        : t("chat.subagentsPanel.loadedCount", { count: String(count) });
+    const moreLabel = () =>
+      t(
+        data().nextPageView === "working"
+          ? "chat.subagentsPanel.showMoreWorking"
+          : "chat.subagentsPanel.showMoreFinished",
+      );
+    const PageNotice = () => (
+      <Show when={data().pageError}>
+        {(error) => (
+          <div class="chat-subagents__error" role="alert">
+            <span>{error()}</span>
+            <button class="btn btn--sm" type="button" onClick={() => void data().retryPage()}>
+              {t("common.retry")}
+            </button>
+          </div>
+        )}
+      </Show>
+    );
+    const MoreRows = () => (
+      <>
+        <PageNotice />
+        <Show when={data().hasMore}>
+          <button
+            class="btn btn--sm chat-subagents__more"
+            type="button"
+            disabled={data().loadingMore}
+            onClick={() => {
+              if (data().nextPageView === "finished") {
+                setFinishedOpen(true);
+              }
+              void data().loadMore();
+            }}
+          >
+            {moreLabel()}
+          </button>
+        </Show>
+      </>
+    );
     const mobileRunning = createMemo(() =>
       props.mobile === true ? running().map(mobileItem) : [],
     );
@@ -382,6 +414,9 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                   </>
                 }
                 empty={<Empty />}
+                hasMore={data().hasMore}
+                formatCount={formatCount}
+                more={<MoreRows />}
               />
             </ReadBoundary>
           </div>
@@ -396,6 +431,13 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
               emptyLoading={emptyLoading()}
               error={data().stopError}
               hasResult={data().hasResult}
+              nextPageView={data().nextPageView}
+              canShowEmpty={canShowEmpty()}
+              formatCount={formatCount}
+              pageNotice={<PageNotice />}
+              moreLabel={moreLabel()}
+              loadingMore={data().loadingMore}
+              onLoadMore={() => data().loadMore()}
               nativeSnapshot={data().nativeSnapshot}
               nativeError={data().nativeError}
               active={!selected() && props.presented}
@@ -436,11 +478,12 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                     snapshot={data().nativeSnapshot}
                     error={data().nativeError}
                   />
-                  <Show when={data().rows.length} fallback={<Empty />}>
+                  <Show when={data().rows.length || data().hasMore} fallback={<Empty />}>
                     <SessionPanelGroups
                       kind="subagents"
                       running={running()}
                       finished={finished()}
+                      formatCount={formatCount}
                       keyFor={(row) => row.session.key}
                       finishedId={finishedId}
                       finishedOpen={finishedOpen()}
@@ -541,6 +584,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                       }}
                     </SessionPanelGroups>
                   </Show>
+                  <MoreRows />
                 </div>
               </ReadBoundary>
             </Show>

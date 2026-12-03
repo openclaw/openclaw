@@ -20,6 +20,7 @@ import {
   resolveUiSessionRowAgentId,
 } from "../../lib/sessions/session-key.ts";
 import { parseSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
+import type { SessionConnectionScope } from "../../lib/sessions/session-types.ts";
 import { requestChatAbort } from "./chat-abort-request.ts";
 import { requestSharedHistory } from "./chat-history-request.ts";
 import { historySessionId, isHistoryCursor } from "./chat-history-snapshot.ts";
@@ -34,7 +35,9 @@ import {
 import {
   SubagentsPanelChildren,
   type SubagentsPanelChildrenSnapshot,
+  type SubagentsPanelDepths,
 } from "./subagents-panel-children.ts";
+import { SubagentsPanelSelection } from "./subagents-panel-selection.ts";
 import { buildToolStreamIdentity, toolStreamIdentityRunId } from "./tool-stream-identity.ts";
 
 const MAX_RETAINED_CALLS = 1024;
@@ -118,6 +121,17 @@ export class SubagentsPanelData {
     return this.lifetime.promise;
   }
   hasResult = false;
+  nextPageView: SubagentsPanelChildrenSnapshot["nextPageView"];
+  get hasMore(): boolean {
+    return this.nextPageView !== undefined;
+  }
+  pageError: string | null = null;
+  get hasCompleteRoster(): boolean {
+    return this.selection.complete;
+  }
+  loadingMore = false;
+  readonly selection: SubagentsPanelSelection;
+  private hiddenPages?: { scope: SessionConnectionScope; depths: SubagentsPanelDepths };
 
   private input: SubagentsPanelInput | null = null;
   private scope: ReturnType<SessionCapability["captureConnectionScope"]> = null;
@@ -146,6 +160,7 @@ export class SubagentsPanelData {
     private readonly context: ApplicationContext,
     private readonly changed: () => void,
   ) {
+    this.selection = new SubagentsPanelSelection(context.sessions, changed);
     this.narrationSource = {
       subscribeMessages: async (key, options) => {
         const generation = this.generation;
@@ -215,7 +230,7 @@ export class SubagentsPanelData {
     const visible = this.input?.presented && this.visibilityDocument?.visibilityState !== "hidden";
     const scope = visible ? this.context.sessions.captureConnectionScope() : null;
     if (!scope || !this.input?.sessionKey) {
-      this.retire();
+      this.retire(!visible);
       this.publish();
       return;
     }
@@ -230,14 +245,37 @@ export class SubagentsPanelData {
     this.loading = true;
     this.failure = null;
     this.syncReadCompletion();
+    const saved = this.hiddenPages;
+    this.hiddenPages = undefined;
+    const query = this.childQuery(this.input);
     this.children = new SubagentsPanelChildren(this.context.sessions, {
-      query: this.childQuery(this.input),
+      revealedDepths:
+        saved && this.context.sessions.isConnectionScopeCurrent(saved.scope)
+          ? saved.depths
+          : undefined,
+      query,
       includeDescendants: this.input.includeDescendants === true,
       isCurrent: () => this.current(generation),
       changed: (snapshot) => this.applyList(snapshot),
     });
+    this.selection.attach(
+      {
+        agentId: this.input.agentId,
+        includeDescendants: this.input.includeDescendants === true,
+        query,
+      },
+      scope,
+      this.children,
+    );
     this.children.start();
     void this.readNative();
+  }
+
+  async retryPage(): Promise<void> {
+    await this.children?.retryPage();
+  }
+  async loadMore(): Promise<void> {
+    await this.children?.loadMore();
   }
 
   private childQuery(input: SubagentsPanelInput) {
@@ -270,6 +308,9 @@ export class SubagentsPanelData {
     }
     this.failure = null;
     await Promise.all([this.children?.refresh() ?? Promise.resolve(), this.readNative()]);
+    if (this.current(generation)) {
+      this.selection.refresh();
+    }
   }
 
   private readNative(): Promise<void> {
@@ -321,6 +362,10 @@ export class SubagentsPanelData {
   }
 
   private applyList(snapshot: SubagentsPanelChildrenSnapshot): void {
+    this.selection.accept(snapshot);
+    this.nextPageView = snapshot.nextPageView;
+    this.pageError = snapshot.pageError;
+    this.loadingMore = snapshot.loadingMore;
     this.loading = snapshot.loading;
     this.failure = snapshot.error ? { kind: "read", message: snapshot.error } : null;
     this.hasResult = snapshot.hasResult;
@@ -550,6 +595,7 @@ export class SubagentsPanelData {
     if (!this.current(this.generation)) {
       return;
     }
+    this.selection.handleEvent(event);
     if (event.event === "chat") {
       const payload = asOptionalRecord(event.payload);
       if (
@@ -805,7 +851,25 @@ export class SubagentsPanelData {
     );
   }
 
-  private retire(): void {
+  private retire(hidden = false): void {
+    if (
+      hidden &&
+      this.scope &&
+      this.children &&
+      this.context.sessions.isConnectionScopeCurrent(this.scope)
+    ) {
+      const depths = this.children.revealedDepths();
+      this.hiddenPages = depths.size ? { scope: this.scope, depths } : undefined;
+    } else if (
+      !hidden ||
+      (this.hiddenPages && !this.context.sessions.isConnectionScopeCurrent(this.hiddenPages.scope))
+    ) {
+      this.hiddenPages = undefined;
+    }
+    this.selection.retire();
+    this.nextPageView = undefined;
+    this.pageError = null;
+    this.loadingMore = false;
     this.lifetime.resolve();
     this.lifetime = Promise.withResolvers<void>();
     this.readCompletion?.resolve();

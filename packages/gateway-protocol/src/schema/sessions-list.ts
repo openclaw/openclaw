@@ -101,6 +101,8 @@ export const SessionsListParamsSchema = closedObject({
    */
   includeOwnerSessionCounts: Type.Optional(Type.Boolean()),
   spawnedBy: Type.Optional(NonEmptyString),
+  /** Select child subagents by their presented work state before paging. Requires spawnedBy. */
+  subagentView: Type.Optional(stringLiteralUnion(["working", "finished"])),
   agentId: Type.Optional(NonEmptyString),
   search: Type.Optional(Type.String()),
   /** Match session titles instead of model, provider, key, or other metadata. */

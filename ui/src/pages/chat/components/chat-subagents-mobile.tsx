@@ -35,6 +35,9 @@ export type ChatSubagentsMobileListProps = {
   noRunningLabel: string;
   finishedId: string;
   finishedOpen: boolean;
+  hasMore: boolean;
+  formatCount: (count: number) => string;
+  more: JSX.Element;
   onToggleFinished: () => void;
   onOpen: (key: string) => void;
   /** Parent-owned loading/error/retry and empty feedback. */
@@ -151,11 +154,14 @@ export function ChatSubagentsMobileList(props: ChatSubagentsMobileListProps) {
       aria-busy={props.loading ? "true" : "false"}
     >
       {props.notice}
-      <Show when={props.running.length + props.finished.length} fallback={props.empty}>
+      <Show
+        when={props.running.length + props.finished.length || props.hasMore}
+        fallback={props.empty}
+      >
         <section class="chat-subagents-mobile__group">
           <h3 class="chat-subagents-mobile__heading">
             <span>{props.runningLabel}</span>
-            <span>{props.running.length}</span>
+            <span>{props.formatCount(props.running.length)}</span>
           </h3>
           <Show
             when={props.running.length}
@@ -188,7 +194,7 @@ export function ChatSubagentsMobileList(props: ChatSubagentsMobileListProps) {
           >
             <span class="chat-subagents-mobile__heading">
               <span>{props.finishedLabel}</span>
-              <span>{props.finished.length}</span>
+              <span>{props.formatCount(props.finished.length)}</span>
             </span>
             <Icon name={props.finishedOpen ? "chevronDown" : "chevronRight"} />
           </button>
@@ -214,6 +220,7 @@ export function ChatSubagentsMobileList(props: ChatSubagentsMobileListProps) {
           </div>
         </section>
       </Show>
+      {props.more}
     </div>
   );
 }
