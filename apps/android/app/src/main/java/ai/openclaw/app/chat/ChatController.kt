@@ -8122,10 +8122,8 @@ class ChatController internal constructor(
     // Byte limits can split even a small window. Follow the fresh paging cursors
     // only as far as the previous physical boundary; a placed activity may display earlier.
     val seen = mutableSetOf<String>()
-    // Hidden rows before the first visible message still require current exhaustion evidence.
-    val floor = if (throughBeginning) 0L else target?.rawSeq ?: 0L
     var visibleRemaining = firstOverlap.toLong()
-    var remaining = if (positioned) boundary.rawSeq - floor else visibleRemaining
+    var remaining = if (positioned) boundary.rawSeq - target.rawSeq else visibleRemaining
     var batchVisiblePrefix = false
     val pages = mutableListOf<List<ChatMessage>>()
     var page = tail
@@ -8135,9 +8133,12 @@ class ChatController internal constructor(
       if (!seen.add(cursor)) throw InvalidHistoryCursor()
       val pageSize =
         when {
-          !batchVisiblePrefix -> remaining
-          throughBeginning && visibleRemaining <= 0 -> CHAT_HISTORY_DEFAULT_ENTRIES.toLong()
-          else -> visibleRemaining
+          // The beginning was loaded: only the fresh cursor, not an estimated row count, tells us when to stop.
+          throughBeginning -> CHAT_HISTORY_MAX_ENTRIES.toLong()
+
+          batchVisiblePrefix -> visibleRemaining
+
+          else -> remaining
         }
       val count = pageSize.coerceIn(1L, CHAT_HISTORY_MAX_ENTRIES.toLong()).toInt()
 
@@ -8157,7 +8158,7 @@ class ChatController internal constructor(
       val next = page.oldestPagingRow()?.displayPosition
       if (positioned && next != null) {
         if (next.source != target.source) throw InvalidHistoryCursor()
-        remaining = next.rawSeq - floor
+        remaining = next.rawSeq - target.rawSeq
       } else if (!positioned) {
         remaining = visibleRemaining
       } else if (visibleRemaining.coerceAtMost(CHAT_HISTORY_MAX_ENTRIES.toLong()) > remaining) {

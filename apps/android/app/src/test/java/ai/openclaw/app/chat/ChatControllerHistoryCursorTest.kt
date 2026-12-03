@@ -113,8 +113,7 @@ class ChatControllerHistoryCursorTest {
       val activity =
         """{"role":"assistant","content":"Task finished","__openclaw":{"id":"activity","transcriptPosition":{"source":"history","rawSeq":5,"activity":{"afterRawSeq":1,"scopeId":"task","startOrder":0}}}}"""
       val controller =
-        openChatAndLoadOlder { cursor, limit ->
-          if (cursor == "fresh-older") assertEquals(3, limit)
+        openChatAndLoadOlder { cursor, _ ->
           when (cursor) {
             null -> tail.await()
             "older" -> page(positioned("reading-here", 1, """, "provider":"private", "model":"old-model""""))
@@ -296,6 +295,9 @@ class ChatControllerHistoryCursorTest {
   @Test
   fun rewrittenImportedPrefixLeavesTheNextOlderPageAvailable() = checkMixedPageRefresh(listOf(100, 201), appended = 101, firstLoaded = 100, initialSize = 499, expectedReads = 3) { subList(100, 199).clear() }
 
+  @Test
+  fun exhaustedImportedHistoryBatchesBackdatedRows() = checkMixedPageRefresh(emptyList(), appended = 0, firstLoaded = 1, initialSize = 16, pageCap = 8) { addAll(4, listOf("late-a", "late-b", "late-c", "late-d")) }
+
   private fun checkMixedPageRefresh(
     localNotes: List<Int>,
     appended: Int,
@@ -327,7 +329,8 @@ class ChatControllerHistoryCursorTest {
     assertEquals("First loaded row", "note-$firstLoaded", loaded.first())
     assertEquals(ids.drop(firstLoaded - 1), loaded)
     assertEquals(expectedReads, olderReads)
-    assertTrue(controller.historyPaging.value.hasOlder)
+    assertEquals(firstLoaded > 1, controller.historyPaging.value.hasOlder)
+    assertEquals(firstLoaded == 1, controller.historyPaging.value.olderComplete)
     controller.loadHistoryPage(older = true)
     runCurrent()
     assertEquals(ids, controller.messages.value.map { it.entryId })
