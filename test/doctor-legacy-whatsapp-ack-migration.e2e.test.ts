@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import { stripVTControlCharacters } from "node:util";
-import { expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
 import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
 
 it(
@@ -33,6 +33,7 @@ it(
       const backups = [...text.matchAll(/^\s*Backup: (.+)$/gmu)];
       expect(backups.length).toBeGreaterThan(0);
       for (const [, backup] of backups) {
+        assert(backup, "Doctor printed a backup line without a path");
         const path = backup.replace(/^(?:\$OPENCLAW_HOME|~)(?=[/\\])/u, () => instance.homeDir);
         expect(await fs.readFile(path)).toEqual(original);
       }
