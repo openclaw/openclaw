@@ -19,7 +19,7 @@ export type SpillOwner = { agentId: string; sessionId: string };
  * One temp directory per chat, so a footer stays readable after a Gateway restart; the OS temp
  * cleanup still removes it. The ids are hashed, never used as path segments.
  */
-export function resolveSpillDir(owner: SpillOwner): string {
+function resolveSpillDir(owner: SpillOwner): string {
   const id = createHash("sha256")
     .update(JSON.stringify([owner.agentId, owner.sessionId]))
     .digest("hex")
