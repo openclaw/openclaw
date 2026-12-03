@@ -476,12 +476,16 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
       ...baseDispatchResult(queuedFinal),
       ...(state.turnLedger.hasObservedDelivery() ? { observedReplyDelivery: true } : {}),
     });
-    // A run that started before this abort was stopped, unless it already failed.
+    // A run that started before this abort was stopped, unless the operation
+    // recorded a failure first (a watchdog stall) or the run already failed.
     const agentRunOutcome = state.getAgentRunTerminalOutcome();
     if (agentRunOutcome) {
       recordAgentRunTerminalOutcome(
         result,
-        combineAgentRunTerminalOutcomes(agentRunOutcome, "aborted"),
+        combineAgentRunTerminalOutcomes(
+          agentRunOutcome,
+          operation?.result?.kind === "failed" ? "failed" : "aborted",
+        ),
       );
     }
     return result;
