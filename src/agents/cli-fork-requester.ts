@@ -3,13 +3,28 @@ import type { SessionEntryReadSource } from "../config/sessions/session-entry-re
 import type { SessionEntry } from "../config/sessions/types.js";
 import { LruCache } from "../infra/lru-cache.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import type { OperationalRunInstanceRef } from "./operational-run-instance.js";
 
 const CLAUDE_CLI = "claude-cli";
+
+export type CliForkReplay = {
+  checkpointSessionId: string;
+  checkpointId: string;
+  userEntryIds: ReadonlySet<string>;
+};
+
+type OpeningFork = CliForkReplay & { sourceSessionId: string; successorSessionId?: string };
+export const openingCliForks = resolveGlobalSingleton(
+  Symbol.for("openclaw.openingCliForks"),
+  () => new WeakMap<OperationalRunInstanceRef, OpeningFork>(),
+);
+
+export type LiveCliForkRequester = { runId: string; opening?: OpeningFork };
 
 // A fork may start after its parent settles. Keep only IDs and bound abandoned forks.
 const requesters = resolveGlobalSingleton(
   Symbol.for("openclaw.liveCliForkRequesters"),
-  () => new LruCache<{ userEntryId: string; runId: string }>(1024),
+  () => new LruCache<LiveCliForkRequester & { userEntryId: string }>(1024),
   (cache) => cache.clear(),
 );
 
@@ -26,11 +41,11 @@ function forkKey(target: SessionTranscriptRuntimeTarget, provider: string): stri
 export function rememberCliForkRequester(
   target: { agentId: string; canonicalKey: string; readSource?: SessionEntryReadSource },
   child: Pick<SessionEntry, "sessionId" | "cliSessionBindings">,
-  requester: { userEntryId: string; runId?: string } | undefined,
+  requester: { userEntryId: string; run?: OperationalRunInstanceRef } | undefined,
 ): void {
   if (
     target.readSource &&
-    requester?.runId &&
+    requester?.run &&
     child.cliSessionBindings?.[CLAUDE_CLI]?.forkNextResume
   ) {
     // Replay uses the selected database. Its configured sessions.json address can also move.
@@ -43,7 +58,11 @@ export function rememberCliForkRequester(
       },
       CLAUDE_CLI,
     );
-    requesters.set(key, { userEntryId: requester.userEntryId, runId: requester.runId });
+    requesters.set(key, {
+      userEntryId: requester.userEntryId,
+      runId: requester.run.runId,
+      opening: openingCliForks.get(requester.run),
+    });
   }
 }
 
@@ -54,11 +73,11 @@ export function forgetLiveCliForkRequester(
   requesters.delete(forkKey(target, provider));
 }
 
-export function readLiveCliForkRequesterRunId(
+export function readLiveCliForkRequester(
   target: SessionTranscriptRuntimeTarget,
   provider: string,
   userEntryId: string,
-): string | undefined {
+): LiveCliForkRequester | undefined {
   const requester = requesters.peek(forkKey(target, provider));
-  return requester?.userEntryId === userEntryId ? requester.runId : undefined;
+  return requester?.userEntryId === userEntryId ? requester : undefined;
 }
