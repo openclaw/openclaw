@@ -19,10 +19,7 @@ import {
   createChatHistoryByteCounter,
   replaceOversizedChatHistoryMessages,
 } from "./chat-history-budget.js";
-import {
-  decodeChatHistoryPageCursor,
-  resolveChatHistoryPageCursors,
-} from "./chat-history-page-cursor.js";
+import { resolveChatHistoryPageCursors } from "./chat-history-page-cursor.js";
 import {
   readChatHistoryMessageId,
   readChatHistoryMessageSeq,
@@ -300,8 +297,7 @@ export function isChatHistoryResponsePageByteLimited(
   return normalized.some((message) => !survivors.has(message));
 }
 
-/** Keep physical groups together until the caller owns the final display order. */
-function prepareChatHistoryResponseInCursorOrder(
+export function prepareChatHistoryResponsePage(
   ...args: Parameters<typeof selectChatHistoryResponsePage>
 ): ChatHistoryResponsePage {
   const [historyPage] = args;
@@ -334,7 +330,7 @@ function prepareChatHistoryResponseInCursorOrder(
   const survivors = new Set(capped);
   const omittedCount = normalized.reduce<number>(
     (count, message) => count + (survivors.has(message) ? 0 : 1),
-    historyPage.replacedSourceRows ?? 0,
+    0,
   );
   const selectedActivity: NonNullable<ChatHistoryResponsePage["activity"]> = [];
   if (activity.size) {
@@ -346,7 +342,7 @@ function prepareChatHistoryResponseInCursorOrder(
     }
   }
   return {
-    messages: capped,
+    messages: composeTranscriptDisplay(capped),
     ...(selectedActivity.length ? { activity: selectedActivity } : {}),
     // Group costs include one separator per message, including the first.
     messagesBytes:
@@ -368,68 +364,16 @@ function prepareChatHistoryResponseInCursorOrder(
   };
 }
 
-export function prepareChatHistoryResponsePage(
-  ...args: Parameters<typeof selectChatHistoryResponsePage>
-): ChatHistoryResponsePage {
-  const response = prepareChatHistoryResponseInCursorOrder(...args);
-  response.messages = composeTranscriptDisplay(response.messages);
-  return response;
-}
-
-/** Retain the bounded physical page before reading another source chunk. */
-export function retainChatHistoryPageForContinuation(
+export function encodeChatHistoryResponsePage(
   page: ChatHistoryPage,
   params: ChatHistoryPageParams,
-  readSequence: (message: unknown) => number | undefined,
-) {
-  const response = prepareChatHistoryResponseInCursorOrder(page, params, readSequence);
-  const cursor = decodeChatHistoryPageCursor(response.olderCursor);
+): ChatHistoryPage {
+  if (!params.encodeResponse) {
+    return page;
+  }
+  // Bundled display adapters can exist without a running channel account.
+  // Keep webchat on the worker-encoded fast path; channel views are viewer-bound.
   if (
-    !cursor ||
-    cursor.messageId !== page.anchor?.oldestMessageId ||
-    response.omission?.byteLimited ||
-    (response.omission && needsChannelUserDisplay(page, params))
-  ) {
-    return undefined;
-  }
-  // Short text slices can still pin their original strings. Own only the previews,
-  // references and activity that fit together, leaving final display order to the publisher.
-  const retained = structuredClone({ messages: response.messages, activity: response.activity });
-  page.messages = retained.messages;
-  page.activity = retained.activity;
-  if (response.omission) {
-    page.replacedSourceRows = response.omission.omittedCount;
-  }
-  return cursor;
-}
-
-export function tryPrepareChatHistoryResponsePage(
-  page: ChatHistoryPage,
-  params: ChatHistoryPageParams,
-  measureJsonBytes = jsonUtf8Bytes,
-): ChatHistoryResponsePage | undefined {
-  const response = prepareChatHistoryResponsePage(page, params, undefined, measureJsonBytes);
-  const range = page.verifiedRange;
-  if (!range) {
-    return response;
-  }
-  const next = decodeChatHistoryPageCursor(response.olderCursor);
-  const nextSeq = next && page.anchor?.messageSequences?.[`id:${next.messageId}`];
-  const atStart = response.messages.some(
-    (message) => readChatHistoryMessageId(message) === params.restoreRange?.startMessageId,
-  );
-  if (atStart) {
-    return nextSeq === range.startSeq || (!next && range.startSeq === 1) ? response : undefined;
-  }
-  // The index admitted an unambiguous span. Only the cursor actually issued by
-  // this page can prove partial progress, even if the fallback would fit as many rows.
-  return nextSeq != null && nextSeq > range.startSeq && nextSeq < range.endSeq
-    ? { ...response, restoreRangeContinues: true }
-    : undefined;
-}
-
-function needsChannelUserDisplay(page: ChatHistoryPage, params: ChatHistoryPageParams) {
-  return Boolean(
     params.deferChannelUserDisplay &&
     page.messages.some((value) => {
       const message = asOptionalRecord(value);
@@ -440,20 +384,8 @@ function needsChannelUserDisplay(page: ChatHistoryPage, params: ChatHistoryPageP
         typeof transport.accountId === "string" &&
         isNormalizedMessageChannel(transport.channel)
       );
-    }),
-  );
-}
-
-export function encodeChatHistoryResponsePage(
-  page: ChatHistoryPage,
-  params: ChatHistoryPageParams,
-): ChatHistoryPage {
-  if (!params.encodeResponse) {
-    return page;
-  }
-  // Bundled display adapters can exist without a running channel account.
-  // Keep webchat on the worker-encoded fast path; channel views are viewer-bound.
-  if (needsChannelUserDisplay(page, params)) {
+    })
+  ) {
     return page;
   }
   // Budgeting and transport consume the same synchronous plain-data projection.
@@ -465,17 +397,13 @@ export function encodeChatHistoryResponsePage(
     }
     return serialized.get(value);
   };
-  const response = tryPrepareChatHistoryResponsePage(page, params, (value) => {
+  const response = prepareChatHistoryResponsePage(page, params, undefined, (value) => {
     try {
       return Buffer.byteLength(serialize(value) ?? String(value), "utf8");
     } catch {
       return Buffer.byteLength(String(value), "utf8");
     }
   });
-  if (!response) {
-    // The request owner will read the ordinary fallback; do not transfer rejected rows.
-    return { messages: [], verifiedRange: page.verifiedRange };
-  }
   const encoder = new TextEncoder();
   let modelRangeCount = 0;
   const encodeArray = (values: unknown[], modelRanges?: number[]) => {
