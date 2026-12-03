@@ -1529,4 +1529,3 @@ describe("OpenResponses HTTP API (e2e)", () => {
     }
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

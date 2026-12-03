@@ -2069,5 +2069,3 @@ it("partitions enterprise main DM sessions by account and workspace", async () =
     route: { mainSessionKey: second.sessionKey },
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -842,4 +842,3 @@ export function describeProbeSummary(summary: Awaited<ReturnType<typeof runAuthP
   }
   return `Checked ${summary.totalTargets} target${summary.totalTargets === 1 ? "" : "s"} in ${formatMs(summary.durationMs)}`;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

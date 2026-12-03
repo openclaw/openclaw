@@ -768,4 +768,3 @@ function isAsyncStartedToolResult(result: AgentToolResult<unknown>): boolean {
   const details = result.details;
   return isRecord(details) && details.async === true && details.status === "started";
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

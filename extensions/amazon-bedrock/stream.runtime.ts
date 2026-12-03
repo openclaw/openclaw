@@ -1172,5 +1172,3 @@ function decodeBedrockBase64(data: string, errorMessage: string): Uint8Array {
   }
   return bytes;
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
