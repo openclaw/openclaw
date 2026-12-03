@@ -82,8 +82,7 @@ it("reports an older or missing process endpoint as unavailable rather than empt
 it("does not send requester-process operations to an older supervisor", async () => {
   const record = environment();
   const nodeTransport = transport();
-  const invoke = vi.fn(nodeTransport.invoke);
-  nodeTransport.invoke = invoke;
+  const invoke = vi.spyOn(nodeTransport, "invoke");
   const manager = createManager(record, { getTransport: () => nodeTransport });
   await expect(
     manager.observeProcesses(

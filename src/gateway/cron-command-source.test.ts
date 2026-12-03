@@ -248,7 +248,7 @@ it("the role writer settles the selected direct Cron process tree and preserves 
         await vi.waitFor(
           () => {
             if (!files.every((f) => fs.existsSync(f.start))) {
-              throw Error(JSON.stringify(jobs.map((j) => cron.getJob(j.id)?.state)));
+              throw new Error(JSON.stringify(jobs.map((j) => cron.getJob(j.id)?.state)));
             }
           },
           { timeout: 15000 },

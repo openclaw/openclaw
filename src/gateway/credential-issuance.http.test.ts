@@ -390,7 +390,8 @@ it.each(["operator.admin", "operator.read"])(
           const opened = createDeferred();
           const open = fs.open;
           let held = false;
-          using spy = vi.spyOn(fs, "open").mockImplementation(async (name, flags, perms) => {
+          using openSpy = vi.spyOn(fs, "open");
+          openSpy.mockImplementation(async (name, flags, perms) => {
             const handle = await open(name, flags, perms);
             if (name === file && !held) {
               held = true;
