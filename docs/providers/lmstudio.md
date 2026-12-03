@@ -325,6 +325,13 @@ connection and credentials still match. A successful empty response clears disco
 explicitly configured models remain available without discovery. Restore the server connection
 or correct its credentials, then refresh the model list.
 
+### Server answers without an LM Studio model list
+
+If setup reports that the server answered without an LM Studio model list, check the base URL.
+It must point to an LM Studio server that serves its native `/api/v1/models` endpoint.
+An HTML sign-in page or an OpenAI-compatible `data` list is not an LM Studio model list.
+Correct the base URL, then re-run setup.
+
 ### LM Studio not detected
 
 Make sure LM Studio is running:
