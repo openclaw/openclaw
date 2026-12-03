@@ -22,6 +22,7 @@ Referral link for MiniMax Coding Plan (10% off): [MiniMax Coding Plan](https://p
 | Model                        | Type             | Description                                                                    |
 | ---------------------------- | ---------------- | ------------------------------------------------------------------------------ |
 | `MiniMax-M3`                 | Chat (reasoning) | Default hosted reasoning model                                                 |
+| `MiniMax-M4`                 | Chat (reasoning) | Adjustable effort, 1M context                                                  |
 | `MiniMax-M3.1-Flash`         | Chat (reasoning) | Adjustable effort, 1M context                                                  |
 | `MiniMax-M3.1-Flash-Preview` | Chat (reasoning) | Legacy Preview id for saved configurations                                     |
 | `MiniMax-VL-01`              | Vision           | Image understanding model                                                      |
@@ -350,14 +351,14 @@ See [MiniMax Search](/tools/minimax-search) for full web search configuration an
 
     MiniMax-M3 is exempt: M3 returns an empty `content` array with `stop_reason: "end_turn"` when thinking is disabled, so OpenClaw removes the implicit disabled default for M3 and, when a thinking level is set, forces `thinking: { type: "adaptive" }` instead.
 
-    `MiniMax-M3.1-Flash` and the legacy `MiniMax-M3.1-Flash-Preview` id require adaptive thinking. OpenClaw sends the selected level as `output_config.effort`; `/think low` through `/think max` select their five supported efforts. The default is `max`, and `off` is not offered because MiniMax rejects disabled thinking with HTTP 400. See [MiniMax's Anthropic API contract](https://platform.minimax.io/docs/api-reference/text-anthropic-api).
+    `MiniMax-M4`, `MiniMax-M3.1-Flash`, and the legacy `MiniMax-M3.1-Flash-Preview` id require adaptive thinking. OpenClaw sends the selected level as `output_config.effort`; `/think low` through `/think max` select their five supported efforts. The default is `max`, and `off` is not offered because MiniMax rejects disabled thinking with HTTP 400. See [MiniMax's Anthropic API contract](https://platform.minimax.io/docs/api-reference/text-anthropic-api).
 
     Available thinking levels per model family:
 
     | Model family   | Levels                                   | Default    |
     | -------------- | ----------------------------------------- | ---------- |
     | `MiniMax-M3`   | `off`, `adaptive`                        | `adaptive` |
-    | `MiniMax-M3.1-Flash` | `low`, `medium`, `high`, `xhigh`, `max` | `max` |
+    | `MiniMax-M4`, `MiniMax-M3.1-Flash` | `low`, `medium`, `high`, `xhigh`, `max` | `max` |
     | `MiniMax-M2.x` | `off`, `minimal`, `low`, `medium`, `high` | `off`      |
 
   </Accordion>
