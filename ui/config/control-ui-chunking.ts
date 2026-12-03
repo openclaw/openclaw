@@ -658,6 +658,8 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 // Keep existing cross-route config writers in their shared boot chunk.
                 modules.add("ui/src/lib/config/config-mutation-runner.ts");
                 modules.add("ui/src/lib/plugins/index.ts");
+                // Settings deep links use reduced-motion scrolling without loading Chat.
+                modules.add("ui/src/lib/scroll-behavior.ts");
                 // Shared roster and dialog controls copy without loading Chat.
                 modules.add("ui/src/lib/clipboard.ts");
                 modules.add("ui/src/components/copy-button-state.ts");

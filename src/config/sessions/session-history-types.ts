@@ -1,3 +1,4 @@
+import type { ChatHistoryParams } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { SerializedJsonArrayIndex } from "../../gateway/serialized-json.js";
 import type {
   SessionArtifactReadQuery,
@@ -43,6 +44,7 @@ import type {
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
 export type ChatHistoryResponsePage = {
+  restoreRangeContinues?: true;
   messages: unknown[];
   activity?: AgentHistoryActivity[];
   messagesBytes: number;
@@ -72,6 +74,10 @@ export type ChatHistoryPageAnchor = Pick<ChatHistoryPageCursor, "sessionId" | "s
 };
 
 export type ChatHistoryPage = {
+  /** Source rows already reduced to references in an earlier bounded chunk. */
+  replacedSourceRows?: number;
+  /** One-based merged positions from the same current index as this page. */
+  verifiedRange?: { startSeq: number; endSeq: number };
   messageModelIndex?: SerializedJsonArrayIndex;
   encodedResponse?: Omit<ChatHistoryResponsePage, "messages" | "activity"> & {
     messages: Uint8Array<ArrayBuffer>;
@@ -117,6 +123,7 @@ export type ChatHistoryPageParams = {
   offset: number | undefined;
   messageId: string | undefined;
   pageCursor?: ChatHistoryPageCursor;
+  restoreRange?: ChatHistoryParams["restoreRange"];
   ignoreCliSessionImports?: boolean;
   cliHistoryProjectsDir?: string;
 };

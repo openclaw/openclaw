@@ -259,6 +259,10 @@ runtime.
 
 ### Startup and crash recovery
 
+Missing launch history alone does not restart a healthy Gateway that already
+uses this app’s bundled runtime. A recorded update or unfinished repair still
+runs even if the Gateway is reachable.
+
 After a child process crashes, the app retries after 1, 2, 4, and 8 seconds.
 The failure count resets after 60 healthy seconds. A fifth rapid failure stops
 restarts and displays the error with the Gateway log tail.
