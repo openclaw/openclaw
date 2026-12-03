@@ -16,6 +16,8 @@ import {
 } from "./jobs-scheduling.js";
 import {
   resolveCronNotificationQueueOwner,
+  resolveCronFailureAlertSessionRoute,
+  type CronFailureAlertRoute,
   type CronNotificationJob,
   type CronNotificationRouting,
 } from "./notification-intents.js";
@@ -59,14 +61,16 @@ export async function enqueueCronNotification(
   text: string,
   kind: "auto-disabled" | "failure-alert",
   routing: CronNotificationRouting,
-  options?: { privateFallback?: boolean },
+  options?: { privateFallback?: boolean; failureAlertRoute?: CronFailureAlertRoute },
 ): Promise<void> {
   const owner = resolveCronNotificationQueueOwner(job, kind);
-  const { sessionKey } = owner;
   const agentId = owner.agentId ?? normalizeOptionalAgentId(routing.defaultAgentId);
   if (!agentId) {
     throw new CronAgentSelectionRequiredError();
   }
+  const sessionKey = options?.failureAlertRoute
+    ? resolveCronFailureAlertSessionRoute(job, agentId, options.failureAlertRoute).sessionKey
+    : owner.sessionKey;
   const deliveryContext = options?.privateFallback
     ? { channel: INTERNAL_MESSAGE_CHANNEL }
     : sessionKey || (kind === "auto-disabled" && agentId)

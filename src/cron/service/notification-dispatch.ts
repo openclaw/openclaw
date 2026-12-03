@@ -189,6 +189,7 @@ async function transportFailureAlert(
       params.payload.text ?? "",
       "failure-alert",
       routing,
+      { failureAlertRoute: params.route },
     );
     return;
   }
@@ -220,6 +221,7 @@ async function transportFailureAlert(
             "failure-alert",
             routing,
             {
+              failureAlertRoute: params.route,
               privateFallback:
                 params.route.target === "owner" || params.route.directPolicy === "block",
             },

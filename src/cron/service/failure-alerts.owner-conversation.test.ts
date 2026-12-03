@@ -1,5 +1,6 @@
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import type { OpenClawConfig } from "../../config/config.js";
 import {
   loadTranscriptEvents,
   replaceSessionEntry,
@@ -133,9 +134,10 @@ it.each([
 type FailureAlert = Parameters<typeof sendGatewayCronFailureAlert>[0];
 const otherKey = "agent:main:dashboard:another";
 
-function sendImplicitAlert(
-  cfg: { session: { store: string } },
+function sendAlert(
+  cfg: OpenClawConfig,
   job: Pick<FailureAlert["job"], "sessionTarget" | "owner" | "sourceConversation">,
+  route?: Pick<FailureAlert, "channel">,
 ) {
   const onDeliverySettled = vi.fn<FailureAlert["onDeliverySettled"]>(async () => {});
   const sent = sendGatewayCronFailureAlert({
@@ -144,6 +146,7 @@ function sendImplicitAlert(
     payload: { text: "Automation failed" },
     channel: "last",
     mode: "announce",
+    ...route,
     onDeliverySettled,
     deps: createCliDeps(),
     logger: createNoopLogger(),
@@ -163,7 +166,7 @@ it.each([
   "uses the authoritative conversation even when the owner differs ($sessionTarget)",
   async (job) => {
     await withOwnerConversation(async ({ cfg, transcript }) => {
-      const { sent, onDeliverySettled } = sendImplicitAlert(cfg, job);
+      const { sent, onDeliverySettled } = sendAlert(cfg, job);
       await sent;
       expect(onDeliverySettled).toHaveBeenCalledWith({ delivered: true, status: "delivered" });
       expect(await transcript()).toContain("Automation failed");
@@ -197,7 +200,7 @@ it.each(["sent", "refused"] as const)(
           return { channel: "telegram", messageId: "alert-receipt" };
         });
         installCompletionChannel("telegram", { deliveryMode: "direct", sendText });
-        const { sent, onDeliverySettled } = sendImplicitAlert(cfg, {
+        const { sent, onDeliverySettled } = sendAlert(cfg, {
           sessionTarget: "isolated",
           owner: { agentId: "main", sessionKey },
         });
@@ -226,7 +229,7 @@ it.each(["sent", "refused"] as const)(
 
 it("keeps a missing captured conversation owed without using the owner's transcript", async () => {
   await withOwnerConversation(async ({ cfg, transcript }) => {
-    const { sent, onDeliverySettled } = sendImplicitAlert(cfg, {
+    const { sent, onDeliverySettled } = sendAlert(cfg, {
       sessionTarget: "isolated",
       owner: { agentId: "main", sessionKey },
       sourceConversation: { sessionKey: otherKey, sessionId: "removed" },
@@ -236,6 +239,56 @@ it("keeps a missing captured conversation owed without using the owner's transcr
       expect.objectContaining({ status: "not-delivered" }),
     );
     expect(await transcript()).not.toContain("Automation failed");
+  });
+});
+
+it("inherits the named recipient for an explicit channel even if the source conversation differs", async () => {
+  await withOwnerConversation(async ({ cfg }) => {
+    for (const [key, to] of [
+      [sessionKey, "12345"],
+      [otherKey, "67890"],
+    ] as const) {
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey: key, storePath: cfg.session.store },
+        {
+          sessionId: key === sessionKey ? "owner-session" : "named-session",
+          updatedAt: 2,
+          delivery: normalizeSessionDeliveryState({ context: { channel: "telegram", to } }),
+        },
+      );
+    }
+    const registry = captureActivePluginRegistrySnapshot();
+    try {
+      const sendText = vi.fn(async () => ({ channel: "telegram", messageId: "alert-receipt" }));
+      installCompletionChannel("telegram", { deliveryMode: "direct", sendText });
+      const { sent } = sendAlert(
+        cfg,
+        {
+          sessionTarget: `session:${otherKey}`,
+          sourceConversation: { sessionKey, sessionId: "owner-session" },
+        },
+        { channel: "telegram" },
+      );
+      await sent;
+      expect(sendText).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to: "67890" }));
+    } finally {
+      restoreActivePluginRegistrySnapshot(registry);
+    }
+  });
+});
+
+it("commits an explicitly named main session to its configured global transcript", async () => {
+  await withOwnerConversation(async ({ cfg }) => {
+    const scope = { agentId: "main", sessionKey: "global", storePath: cfg.session.store };
+    await replaceSessionEntry(scope, { sessionId: "global-session", updatedAt: 1 });
+    const { sent } = sendAlert(
+      { session: { ...cfg.session, scope: "global" } },
+      { sessionTarget: "session:main", owner: { agentId: "main", sessionKey } },
+    );
+    await sent;
+    expect(
+      JSON.stringify(await loadTranscriptEvents({ ...scope, sessionId: "global-session" })),
+    ).toContain("Automation failed");
   });
 });
 

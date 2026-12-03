@@ -12,7 +12,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { redactCronCommandSummaryForExternalDelivery } from "../cron/command-output-summary.js";
 import { commitCronConversationResult } from "../cron/conversation-result.js";
-import { hasExplicitCronDeliveryTarget } from "../cron/delivery-target-validation.js";
 import { resolveCronDeliveryPlan, sendCronAnnouncePayloadStrict } from "../cron/delivery.js";
 import { retryTransientDirectCronDelivery } from "../cron/isolated-agent/delivery-dispatch-policy.js";
 import {
@@ -22,11 +21,9 @@ import {
 import { resolveCronAgentSessionKey } from "../cron/isolated-agent/session-key.js";
 import { createCronExecutionId } from "../cron/run-id.js";
 import type { CronEvent, CronService } from "../cron/service.js";
+import { resolveCronFailureAlertSessionRoute } from "../cron/service/notification-intents.js";
 import type { CronFailureRepairRequest, CronServiceDeps } from "../cron/service/state.js";
-import {
-  resolveCronDeliverySessionKey,
-  resolveCronSessionTargetSessionKey,
-} from "../cron/session-target.js";
+import { resolveCronSessionTargetSessionKey } from "../cron/session-target.js";
 import type {
   CronFailureNotificationDelivery,
   CronJob,
@@ -452,33 +449,6 @@ export async function sendGatewayCronFailureAlert(params: CronFailureAlertParams
   });
 }
 
-function failureAlertConversationKey(
-  job: CronFailureAlertParams["job"],
-  agentId: string,
-  sessionKey: string | undefined,
-  cfg: OpenClawConfig,
-): string | undefined {
-  if (job.sessionTarget === "current" || job.sourceConversation) {
-    return sessionKey;
-  }
-  if (sessionKey && resolveCronSessionTargetSessionKey(job.sessionTarget)) {
-    const key = resolveCronAgentSessionKey({
-      sessionKey,
-      agentId,
-      mainKey: cfg.session?.mainKey,
-      cfg,
-    });
-    return parseAgentSessionKey(key)?.agentId === agentId ? key : undefined;
-  }
-  const ownerKey = job.owner?.sessionKey?.trim();
-  return ownerKey &&
-    (!sessionKey || ownerKey === sessionKey) &&
-    (!job.owner?.agentId || job.owner.agentId === agentId) &&
-    parseAgentSessionKey(ownerKey)?.agentId === agentId
-    ? ownerKey
-    : undefined;
-}
-
 type FailureAlertTransportResult =
   | { kind: "settled"; outcome: CronFailureNotificationDelivery }
   | { kind: "failed"; error: unknown; outcome: CronFailureNotificationDelivery };
@@ -523,7 +493,6 @@ async function sendGatewayCronFailureAlertUnderAdmission(
 
     const abortController = new AbortController();
     const deliveryTimeoutError = new Error("cron: failure alert announcement timed out");
-    const sessionKey = resolveCronDeliverySessionKey(params.job);
     const payload = {
       ...params.payload,
       text: appendCronFailureAlertDetails(params.payload.text ?? "", params.runAtMs, runtimeConfig),
@@ -542,17 +511,26 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           accountId: params.accountId,
           threadId: params.threadId,
         };
-        const conversationKey = hasExplicitCronDeliveryTarget(route)
-          ? undefined
-          : failureAlertConversationKey(params.job, agentId, sessionKey, runtimeConfig);
+        const session = resolveCronFailureAlertSessionRoute(params.job, agentId, route);
+        const conversationKey =
+          session.conversationKey &&
+          !session.sourceConversation &&
+          resolveCronSessionTargetSessionKey(params.job.sessionTarget)
+            ? resolveCronAgentSessionKey({
+                sessionKey: session.conversationKey,
+                agentId,
+                mainKey: runtimeConfig.session?.mainKey,
+                cfg: runtimeConfig,
+              })
+            : session.conversationKey;
         const resolved = await resolveDeliveryTarget(
           runtimeConfig,
           agentId,
           {
             ...route,
-            sessionKey: sessionKey ?? conversationKey,
+            sessionKey: session.sessionKey,
             sessionTarget: params.job.sessionTarget,
-            sourceConversation: params.job.sourceConversation,
+            sourceConversation: session.sourceConversation,
           },
           {
             inheritSessionThread: params.inheritSessionThread,
@@ -562,6 +540,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
         if (!resolved.ok) {
           if (
             !conversationKey ||
+            (parseAgentSessionKey(conversationKey)?.agentId ?? agentId) !== agentId ||
             resolved.sourceConversationUnavailable ||
             requiresExternalCronDelivery(route, resolved)
           ) {

@@ -1,7 +1,11 @@
 /** Cloneable facts needed to deliver one committed cron notification. */
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { normalizeOptionalAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
-import { resolveCronDeliverySessionKey } from "../session-target.js";
+import { hasExplicitCronDeliveryTarget } from "../delivery-target-validation.js";
+import {
+  resolveCronDeliverySessionKey,
+  resolveCronSessionTargetSessionKey,
+} from "../session-target.js";
 import type { CronDelivery, CronJob, CronMessageChannel, CronStoredJob } from "../types.js";
 
 export type CronNotificationRouting = { defaultAgentId?: string };
@@ -59,7 +63,10 @@ export function resolveCronNotificationQueueOwner(
   const ownerSessionKey = owner?.sessionKey?.trim() || undefined;
   const sessionKey =
     kind === "failure-alert"
-      ? resolveCronDeliverySessionKey(job)
+      ? resolveCronDeliverySessionKey({
+          sessionTarget: job.sessionTarget,
+          sessionKey: job.sessionKey,
+        })
       : (ownerSessionKey ?? job.sessionKey);
   const agentId =
     normalizeOptionalAgentId(owner?.agentId) ??
@@ -69,7 +76,7 @@ export function resolveCronNotificationQueueOwner(
   return { agentId, sessionKey };
 }
 
-type CronFailureAlertRoute = {
+export type CronFailureAlertRoute = {
   target?: CronDelivery["target"];
   directPolicy?: CronDelivery["directPolicy"];
   channel: CronMessageChannel;
@@ -79,6 +86,45 @@ type CronFailureAlertRoute = {
   threadId?: string | number;
   alternateRoute: boolean;
 };
+
+/** Select the same destination for the transport and its paired failure notice. */
+export function resolveCronFailureAlertSessionRoute(
+  job: CronNotificationJob,
+  agentId: string,
+  route: Pick<
+    CronFailureAlertRoute,
+    "mode" | "target" | "channel" | "to" | "accountId" | "threadId"
+  >,
+) {
+  if (route.mode === "webhook" || hasExplicitCronDeliveryTarget(route)) {
+    // Explicit alerts inherit any missing recipient/account from the job's selected session.
+    return {
+      sessionKey: resolveCronDeliverySessionKey({
+        sessionTarget: job.sessionTarget,
+        sessionKey: job.sessionKey,
+      }),
+    };
+  }
+  const sessionKey = resolveCronDeliverySessionKey(job);
+  if (
+    job.sessionTarget === "current" ||
+    job.sourceConversation ||
+    resolveCronSessionTargetSessionKey(job.sessionTarget)
+  ) {
+    return { sessionKey, conversationKey: sessionKey, sourceConversation: job.sourceConversation };
+  }
+  const owner = job.owner;
+  const ownerKey = owner?.sessionKey?.trim();
+  if (
+    ownerKey &&
+    (!sessionKey || ownerKey === sessionKey) &&
+    (!owner?.agentId || owner.agentId === agentId) &&
+    parseAgentSessionKey(ownerKey)?.agentId === agentId
+  ) {
+    return { sessionKey: ownerKey, conversationKey: ownerKey };
+  }
+  return { sessionKey };
+}
 
 export type ResolvedFailureAlert = CronFailureAlertRoute & {
   after: number;

@@ -237,6 +237,32 @@ describe("CronService failure alerts", () => {
       { useFallback: true },
     ));
 
+  it("keeps the fallback after a rejected implicit alert in its isolated job's owner session", () =>
+    withAlerts(async ({ cron, enqueueSessionEvent, sendCronFailureAlert, addJob }) => {
+      const sessionKey = "agent:work:conversation:creator";
+      const job = await addJob("watcher", {
+        sessionTarget: "isolated",
+        agentId: "work",
+        owner: { agentId: "work", sessionKey },
+        delivery: { mode: "none" },
+        failureAlert: { channel: "last" },
+      });
+      await cron.run(job.id, "force");
+      await alertCallArg(sendCronFailureAlert).onDeliverySettled({
+        delivered: false,
+        status: "not-delivered",
+        error: "recipient unavailable",
+      });
+      expect(enqueueSessionEvent).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          agentId: "work",
+          sessionKey,
+          contextKey: `cron:${job.id}:failure-alert`,
+        }),
+      );
+    }));
+
   it("groups an incident, alerts on a changed cause, and recovers silently", () =>
     withAlerts(
       async ({ cron, sendCronFailureAlert, runIsolatedAgentJob, addJob, runJob }) => {

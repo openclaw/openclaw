@@ -230,6 +230,45 @@ describe("resolveDeliveryTarget", () => {
     expect(result).toMatchObject({ ok: true, channel: "alpha", to: "room-allowed" });
   });
 
+  it.each(["reject", "replace"] as const)(
+    "keeps a bound alert owed when its channel tries to %s the remembered recipient",
+    async (policy) => {
+      if (policy === "replace") {
+        const channel = plugin("alpha");
+        setPlugins({
+          ...channel,
+          config: { ...channel.config, resolveAllowFrom: () => ["room-allowed"] },
+          outbound: {
+            ...createStubOutbound("Alpha"),
+            resolveTarget: ({ to, mode }) =>
+              to
+                ? { ok: true, to: mode === "implicit" ? "room-allowed" : to.trim() }
+                : { ok: false, error: new Error("missing test target") },
+          },
+        });
+      }
+      const sessionKey = `agent:${AGENT_ID}:conversation`;
+      setSessionEntry(sessionKey, { channel: "alpha", to: "room-denied" });
+      const cfg = makeCfg({ channels: { alpha: { allowFrom: ["room-allowed"] } } });
+      expect(
+        await resolveTarget({ channel: "last", sessionKey }, cfg, { boundConversation: true }),
+      ).toMatchObject({
+        ok: false,
+        channel: "alpha",
+      });
+    },
+  );
+
+  it("never selects even one otherwise usable channel for a bound alert", async () => {
+    vi.mocked(resolveMessageChannelSelection).mockClear();
+    const sessionKey = `agent:${AGENT_ID}:conversation`;
+    const resolved = await resolveTarget({ channel: "last", sessionKey }, makeCfg(), {
+      boundConversation: true,
+    });
+    expect(resolved).toMatchObject({ ok: false, channel: undefined });
+    expect(resolveMessageChannelSelection).not.toHaveBeenCalled();
+  });
+
   const accountCases = [
     { input: undefined, explicit: undefined },
     { input: " \t ", explicit: undefined },

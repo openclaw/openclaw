@@ -368,7 +368,7 @@ export async function resolveDeliveryTarget(
     const allowFromOverride = uniqueStrings(configuredAllowFrom);
     effectiveAllowFrom = allowFromOverride;
 
-    if (toCandidate && allowFromOverride.length > 0) {
+    if (!options?.boundConversation && toCandidate && allowFromOverride.length > 0) {
       // Implicit delivery must stay within channel allow-from policy; if the
       // remembered target is outside that set, fall back to the first allowed peer.
       const currentTargetResolution = await resolveOutboundTargetWithRuntime({
@@ -416,6 +416,29 @@ export async function resolveDeliveryTarget(
     mode,
     allowFrom: effectiveAllowFrom,
   });
+  if (options?.boundConversation && mode === "implicit") {
+    // An allowed alternate peer cannot acknowledge delivery to this conversation.
+    if (!docked.ok) {
+      return failTarget(docked.error);
+    }
+    if (!toCandidate) {
+      return failTarget(new Error("The alert conversation has no remembered recipient."));
+    }
+    if (effectiveAllowFrom?.length) {
+      const expected = await resolveOutboundTargetWithRuntime({
+        channel,
+        to: toCandidate,
+        cfg,
+        accountId,
+        mode: "explicit",
+      });
+      if (!expected.ok || expected.to !== docked.to) {
+        return failTarget(
+          new Error("The alert conversation's remembered recipient is unavailable."),
+        );
+      }
+    }
+  }
   if (!docked.ok) {
     if (!toCandidate || !isReservedTargetLiteralError(docked.error)) {
       return failTarget(docked.error);
