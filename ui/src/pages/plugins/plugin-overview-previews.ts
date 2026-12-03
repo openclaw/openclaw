@@ -29,9 +29,8 @@ export function installedState(
     : null;
 }
 
-// Channels keeps the registry's curated lineup, including channels shipped with the Gateway.
-export function isPinnedChannel(plugin: PluginDiscoveryEntry, shelf: string | null) {
-  return shelf === "channels" && plugin.catalog.categoryRanks?.channels !== undefined;
+export function isPinnedInCategory(plugin: PluginDiscoveryEntry, shelf: string | null) {
+  return shelf !== null && plugin.catalog.categoryRanks?.[shelf] !== undefined;
 }
 
 /** Best-effort continuations belong to one cached overview, never to View all or Search. */
@@ -108,7 +107,7 @@ export function createOverviewPreviews(options: {
       const available = items.filter(
         (item) =>
           item.catalog.categories.includes(shelf.slug) &&
-          (isPinnedChannel(item, shelf.slug) || !installedState(item, installed)),
+          (isPinnedInCategory(item, shelf.slug) || !installedState(item, installed)),
       );
       if (available.length >= PLUGIN_PREVIEW_SIZE) {
         continue;
