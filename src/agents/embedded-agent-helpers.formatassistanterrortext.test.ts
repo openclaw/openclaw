@@ -1,9 +1,14 @@
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
+import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
 import {
   formatRawAssistantErrorForUi,
   MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE,
 } from "../shared/assistant-error-format.js";
+import {
+  registerProviderPlugins,
+  requireRegisteredProvider,
+} from "../test-utils/plugin-registration.js";
 import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
 import {
   formatAssistantErrorText,
@@ -45,6 +50,22 @@ describe("formatAssistantErrorText", () => {
     expect(formatAssistantErrorText(msg)).toBe(expected);
     expect(formatUserFacingAssistantErrorText(msg)).toBe(expected);
   };
+
+  it("renders the registered Ollama recovery text without changing model_not_found classification", async () => {
+    const providers = await registerProviderPlugins(await loadBundledProviderPlugin("ollama"));
+    const providerOwner = requireRegisteredProvider(providers, "ollama");
+    const msg = makeAssistantMessageFixture({
+      api: "ollama",
+      provider: "ollama",
+      model: "qwen3:8b",
+      errorMessage: `404 ${JSON.stringify({ error: "model 'qwen3:8b' not found" })}`,
+    });
+
+    expect(classifyAssistantFailoverReason(msg, { providerOwner })).toBe("model_not_found");
+    expect(formatUserFacingAssistantErrorText(msg, { providerOwner })).toBe(
+      'Ollama model "qwen3:8b" was not found. Run `ollama pull qwen3:8b` on the configured Ollama host. Choose another model in the OpenClaw app instead.',
+    );
+  });
 
   it("retains affordability from structured provider details without exposing the body", () => {
     const message = makeAssistantMessageFixture({
