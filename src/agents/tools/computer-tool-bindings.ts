@@ -141,8 +141,13 @@ export async function resolveComputerBinding(params: {
       invoke: (request) => sessionTransport.invoke({ ...request, nodeId: node.nodeId }),
     };
   }
-  // Published remote Gateways select paired nodes without the newer computer RPCs.
-  if (params.target !== "node" && params.node === undefined) {
+  // Only a hosted run can control the Gateway desktop; other callers select a paired node
+  // directly, which also keeps published Gateways without computer.status working.
+  if (
+    params.target !== "node" &&
+    params.node === undefined &&
+    (params.target === "gateway" || hasInProcessGatewayToolCaller())
+  ) {
     const assertHostedCaller = () => {
       if (
         !hasInProcessGatewayToolCaller() ||

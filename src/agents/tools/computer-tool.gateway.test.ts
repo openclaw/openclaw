@@ -89,6 +89,38 @@ describe("computer Gateway and node targets", () => {
     expect(callGatewayToolMock.mock.calls[2]?.[2].generation).toBe("live-generation");
   });
 
+  it("selects a paired node on a published remote Gateway without computer RPCs", async () => {
+    const [nodes, computer] = await Promise.all([
+      vi.importActual<typeof import("./nodes-utils.js")>("./nodes-utils.js"),
+      vi.importActual<typeof import("./computer-tool-gateway.js")>("./computer-tool-gateway.js"),
+    ]);
+    listNodesMock.mockImplementation(nodes.listNodes);
+    gatewayComputerStatusMock.mockImplementation(computer.loadGatewayComputerStatus);
+    // v2026.9.4 exposes these paired-node methods, but no computer.status/invoke.
+    callGatewayToolMock.mockImplementation(async (method, _options, request) => {
+      if (method === "node.list") {
+        return { nodes: [macComputerNode()] };
+      }
+      if (method === "node.invoke") {
+        return request.command === "screen.snapshot"
+          ? screenshotPayload()
+          : { payload: { ok: true } };
+      }
+      throw new Error(`unknown method: ${method}`);
+    });
+    const tool = createVisionComputerTool();
+    const screenshot = await tool.execute("observe", { action: "screenshot" });
+    expect(screenshot.details).toMatchObject({ node: "mac-1" });
+    await tool.execute("input", { action: "type", text: "fixture" });
+    expect(callGatewayToolMock.mock.calls.map(([method]) => method)).toEqual([
+      "node.list",
+      "node.invoke",
+      "node.invoke",
+      "node.invoke",
+    ]);
+    expect(gatewayComputerStatusMock).not.toHaveBeenCalled();
+  });
+
   it.each([undefined, "gateway"] as const)(
     "refreshes failed prepared discovery for target %s",
     async (target) => {

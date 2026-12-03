@@ -39,6 +39,9 @@ export function createMessageToolGateway(
     hasScheduledAuthority: boolean;
   },
 ): MessageActionGateway | undefined {
+  // Agent tools take no per-call Gateway; keep the retired fields away from channel plugins.
+  delete params.gatewayUrl;
+  delete params.gatewayToken;
   if (options?.conversationReadOrigin === "direct-operator") {
     return undefined;
   }
