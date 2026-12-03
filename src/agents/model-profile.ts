@@ -8,10 +8,6 @@ import {
   resolveAgentProfileV2,
 } from "agentprofiles";
 import { z } from "zod";
-import {
-  prepareModelProfilePrompt,
-  type PreparedModelProfilePrompt,
-} from "./model-profile-prompt.js";
 
 const PROFILE_OWNER_NAMESPACE = "openclaw.ai";
 
@@ -51,7 +47,6 @@ type ProfileSelection = {
 };
 export type PreparedModelProfile = Readonly<{
   resolved: AgentProfileV2Resolved;
-  prompt: PreparedModelProfilePrompt;
   toolSearch?: ToolSearchProjection;
 }>;
 
@@ -147,9 +142,8 @@ export function prepareOpenClawModelProfiles(
       );
     }
 
-    const prompt = prepareModelProfilePrompt(resolved);
     if (context.runtime !== "embedded") {
-      return Object.freeze({ resolved, prompt });
+      return Object.freeze({ resolved });
     }
 
     const defaults: Partial<ModelProfileToolSearchDefaults> = {};
@@ -173,7 +167,7 @@ export function prepareOpenClawModelProfiles(
       defaults: Object.freeze(defaults),
       origins: Object.freeze(origins),
     };
-    return Object.freeze({ resolved, prompt, toolSearch: Object.freeze(toolSearch) });
+    return Object.freeze({ resolved, toolSearch: Object.freeze(toolSearch) });
   }
 
   return resolveOpenClawModelProfile;

@@ -6,7 +6,7 @@ import {
   GPT5_BEHAVIOR_CONTRACT,
   GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY,
 } from "./gpt5-prompt-overlay.js";
-import { resolveModelProfilePrompt } from "./model-profile-prompt.js";
+import { prepareModelProfilePrompt, resolveModelProfilePrompt } from "./model-profile-prompt.js";
 import { prepareOpenClawModelProfiles } from "./model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "./model-profiles/base.generated.js";
 import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
@@ -84,7 +84,7 @@ describe("model profile prompt projection", () => {
         runtime,
       });
       expect(profile.resolved.profileId).toBe(matches ? "openclaw/gpt-5" : "openclaw/base");
-      expect(profile.prompt.contribution?.stablePrefix).toBe(
+      expect(prepareModelProfilePrompt(profile.resolved).contribution?.stablePrefix).toBe(
         matches ? GPT5_BEHAVIOR_CONTRACT : undefined,
       );
     }
@@ -92,52 +92,55 @@ describe("model profile prompt projection", () => {
 
   it("inherits Tool Search defaults and renders the selected prompt through the existing renderer", () => {
     const profile = resolveBuiltInModelProfile(context);
+    const prompt = prepareModelProfilePrompt(profile.resolved);
     expect(profile.toolSearch.defaults).toEqual({
       enabled: true,
       mode: "tools",
       searchDefaultLimit: 8,
       maxSearchLimit: 20,
     });
-    expect(profile.prompt.origins).toEqual({
+    expect(prompt.origins).toEqual({
       instructions: "openclaw/gpt-5",
       sectionReplacements: { interaction_style: "openclaw/gpt-5" },
     });
     const rendered = buildAgentHarnessBasePrompt({
       toolNames: [],
-      promptContribution: profile.prompt.contribution,
+      promptContribution: prompt.contribution,
     });
     expect(rendered).toContain(GPT5_BEHAVIOR_CONTRACT);
     expect(rendered).toContain(GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY);
   });
 
   it("applies personality off only to the shared default style and the existing provider scope", () => {
-    const shared = resolveBuiltInModelProfile(context);
-    expect(resolveModelProfilePrompt(shared.prompt, offConfig, "openai")).toEqual({
+    const shared = prepareModelProfilePrompt(resolveBuiltInModelProfile(context).resolved);
+    expect(resolveModelProfilePrompt(shared, offConfig, "openai")).toEqual({
       stablePrefix: GPT5_BEHAVIOR_CONTRACT,
       sectionOverrides: {},
     });
-    expect(
-      resolveModelProfilePrompt(shared.prompt, offConfig, "openrouter")?.sectionOverrides,
-    ).toEqual({
+    expect(resolveModelProfilePrompt(shared, offConfig, "openrouter")?.sectionOverrides).toEqual({
       interaction_style: GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY,
     });
-    const authored = resolveAuthoredPrompt({
-      sectionReplacements: { interaction_style: { text: "Authored style." } },
+    const authored = prepareModelProfilePrompt(
+      resolveAuthoredPrompt({
+        sectionReplacements: { interaction_style: { text: "Authored style." } },
+      }).resolved,
+    );
+    expect(resolveModelProfilePrompt(authored, offConfig, "openai")?.sectionOverrides).toEqual({
+      interaction_style: "Authored style.",
     });
-    expect(
-      resolveModelProfilePrompt(authored.prompt, offConfig, "openai")?.sectionOverrides,
-    ).toEqual({ interaction_style: "Authored style." });
-    expect(authored.prompt.origins.instructions).toBe("openclaw/gpt-5");
-    expect(authored.prompt.origins.sectionReplacements?.interaction_style).toBe("test/authored");
+    expect(authored.origins.instructions).toBe("openclaw/gpt-5");
+    expect(authored.origins.sectionReplacements?.interaction_style).toBe("test/authored");
   });
 
   it("keeps explicit null provenance even when no common prompt remains to render", () => {
-    const profile = resolveAuthoredPrompt({
-      instructions: null,
-      sectionReplacements: { interaction_style: null },
-    });
-    expect(profile.prompt.contribution).toBeUndefined();
-    expect(profile.prompt.origins).toEqual({
+    const prompt = prepareModelProfilePrompt(
+      resolveAuthoredPrompt({
+        instructions: null,
+        sectionReplacements: { interaction_style: null },
+      }).resolved,
+    );
+    expect(prompt.contribution).toBeUndefined();
+    expect(prompt.origins).toEqual({
       instructions: "test/authored",
       sectionReplacements: { interaction_style: "test/authored" },
     });
@@ -145,7 +148,9 @@ describe("model profile prompt projection", () => {
 
   it("rejects unresolved prompt files instead of silently dropping their instructions", () => {
     expect(() =>
-      resolveAuthoredPrompt({ instructions: { file: { path: "prompts/fixture.md" } } }),
+      prepareModelProfilePrompt(
+        resolveAuthoredPrompt({ instructions: { file: { path: "prompts/fixture.md" } } }).resolved,
+      ),
     ).toThrow("Model profile prompt files require a pack-local file loader.");
   });
 });

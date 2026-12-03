@@ -10,7 +10,7 @@ import type {
 type ProfilePromptOrigins = NonNullable<
   ProviderSystemPromptContributionContext["profilePromptOrigins"]
 >;
-export type PreparedModelProfilePrompt = Readonly<{
+type PreparedModelProfilePrompt = Readonly<{
   contribution?: ProviderSystemPromptContribution;
   origins: ProfilePromptOrigins;
 }>;
@@ -33,7 +33,7 @@ function inlinePromptText(
   return source.text;
 }
 
-/** Project once from canonical values and origins; null still has an authoritative origin. */
+/** Render canonical values with their origins; null still has an authoritative origin. */
 export function prepareModelProfilePrompt(
   resolved: AgentProfileV2Resolved,
 ): PreparedModelProfilePrompt {

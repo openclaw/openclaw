@@ -6,7 +6,10 @@ import {
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { getRegisteredAgentHarness } from "../agents/harness/registry.js";
-import { resolveModelProfilePrompt } from "../agents/model-profile-prompt.js";
+import {
+  prepareModelProfilePrompt,
+  resolveModelProfilePrompt,
+} from "../agents/model-profile-prompt.js";
 import type { PreparedModelProfile } from "../agents/model-profile.js";
 import { resolveBuiltInModelProfile } from "../agents/model-profiles/built-in.js";
 import {
@@ -174,12 +177,14 @@ export function resolveProviderSystemPromptContribution(
         runtime: "embedded",
         task: "chat",
       });
+  // Resolved values are the input contract; callers need no duplicate prompt metadata.
+  const prompt = profile ? prepareModelProfilePrompt(profile.resolved) : undefined;
   const baseOverlay = resolveModelProfilePrompt(
-    profile?.prompt,
+    prompt,
     params.context.config ?? params.config,
     params.context.provider ?? params.provider,
   );
-  const context = { ...params.context, profilePromptOrigins: profile?.prompt.origins ?? {} };
+  const context = { ...params.context, profilePromptOrigins: prompt?.origins ?? {} };
   const providerOverlay =
     plugin?.resolvePromptOverlay?.({
       ...context,
