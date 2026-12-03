@@ -121,6 +121,7 @@ export function createSessionRowChildActivity(
   return {
     // Cold selection has committed links even before their parent has a display row.
     hasVisibleActiveChild(
+      this: void,
       parent: ChildIdentity,
       context: SessionListRowContext,
       now: number,

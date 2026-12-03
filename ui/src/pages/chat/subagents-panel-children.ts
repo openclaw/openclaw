@@ -1,5 +1,6 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { childSessionListQuery } from "../../lib/sessions/child-session-data.ts";
 import type { SessionCapability, SessionListSnapshot } from "../../lib/sessions/index.ts";
 import { isSubagentsPanelSession } from "./chat-spawned-subagent.ts";
@@ -201,9 +202,13 @@ export class SubagentsPanelChildren {
             this.detailParent = { key: inspected, parent };
           }
           rows.push({ session, depth });
-          // The active flag also covers the worker's own run. Visible child links
-          // are the evidence that this row actually has a branch to observe.
-          if (this.options.includeDescendants && session.childSessions?.length) {
+          // A live worker sets the activity flag for its own run. An idle
+          // coordinator can still announce a working child before links arrive.
+          if (
+            this.options.includeDescendants &&
+            (session.childSessions?.length ||
+              (session.hasActiveSubagentRun && !isSessionRunStateActive(session)))
+          ) {
             visit(childSessionListQuery(session.key), depth + 1);
           }
         }
