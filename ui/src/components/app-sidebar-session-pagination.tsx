@@ -37,9 +37,16 @@ export default function SessionPagination(params: {
     const heading = button
       .closest("[data-session-section]")
       ?.querySelector<HTMLElement>(".sidebar-session-group-toggle");
+    // A joined read may remove several controls. Only the last focused one restores focus.
+    let moved = false;
+    const onBlur = (event: FocusEvent) => {
+      moved = event.relatedTarget !== null;
+    };
+    button.addEventListener("blur", onBlur, { once: true });
     await showMore();
     requestAnimationFrame(() => {
-      if (button.isConnected || document.activeElement !== document.body) return;
+      button.removeEventListener("blur", onBlur);
+      if (moved || button.isConnected || document.activeElement !== document.body) return;
       (heading?.isConnected
         ? heading
         : sidebar?.querySelector<HTMLElement>(".sidebar-session-sort")
