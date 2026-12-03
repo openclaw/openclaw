@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getAdmittedRunDelegatedAuthority } from "../agents/admitted-run-context.js";
 import {
   captureCronRequesterGrantIssuer,
@@ -18,6 +18,7 @@ import {
   revokeMcpLoopbackClientGrant,
 } from "../gateway/mcp-grant-store.js";
 import { prepareAdmission } from "../gateway/mcp-http-request.test-support.js";
+import { createTestCronOperatorSource } from "./execution-context.test-support.js";
 import { cronTestDeps, cronTestInput } from "./service.fixture-builders.test-support.js";
 import { CronService } from "./service.js";
 import { setupCronServiceSuite } from "./service.test-harness.js";
@@ -230,6 +231,86 @@ it("keeps the recorded requester when the job is disabled and enabled again", as
     await cron.update(created.id, { enabled });
     expect(await readJob()).toMatchObject({ enabled, toolsAllowProvenance: nativeProvenance });
   }
+});
+
+describe("runtime-only inference rebind", () => {
+  const codexBinding = {
+    version: 1 as const,
+    provider: "openai",
+    profileId: "openai:subscription",
+    authorizationId: "a".repeat(64),
+    authRequirement: "subscription" as const,
+    source: "user" as const,
+    runtime: "codex",
+  };
+  const operatorSource = {
+    ...createTestCronOperatorSource(requesterOwner.sessionKey).source,
+    agentId: requesterOwner.agentId,
+  };
+  // What a CLI edit with no requester of its own captures.
+  const cliProvenance: CronToolsAllowProvenance = {
+    version: 1,
+    source: "authenticated-requester",
+    callerOrigin: { kind: "unknown" },
+  };
+  const addWithAuthority = () =>
+    cron.add(
+      requesterDeclaration({
+        agentId: requesterOwner.agentId,
+        sessionTarget: `session:${requesterOwner.sessionKey}`,
+      }),
+      {
+        scheduledToolPolicy: requesterPolicy,
+        toolsAllowProvenance: fullRequesterProvenance,
+        inferenceBinding: codexBinding,
+        operatorSource,
+      },
+    );
+
+  it("keeps who the job runs for when only the recorded runtime changes", async () => {
+    const created = await addWithAuthority();
+    const before = (await readJob())!;
+    expect(before.operatorSource?.source).toEqual(operatorSource);
+    expect(before.toolsAllowProvenance).toEqual(fullRequesterProvenance);
+
+    await cron.update(
+      created.id,
+      {},
+      {
+        inferenceBinding: { ...codexBinding, runtime: "openclaw" },
+        toolsAllowProvenance: cliProvenance,
+      },
+    );
+
+    const after = (await readJob())!;
+    expect(after.inferenceBinding?.runtime).toBe("openclaw");
+    expect(after.toolsAllowProvenance).toEqual(fullRequesterProvenance);
+    expect(after.operatorSource?.source).toEqual(operatorSource);
+    expect(after.operatorSource?.executionRevision).not.toBe(
+      before.operatorSource?.executionRevision,
+    );
+  });
+
+  it("still refreshes requester facts when the edit also changes the account", async () => {
+    const created = await addWithAuthority();
+
+    await cron.update(
+      created.id,
+      {},
+      {
+        inferenceBinding: {
+          ...codexBinding,
+          profileId: "openai:platform",
+          runtime: "openclaw",
+        },
+        toolsAllowProvenance: cliProvenance,
+      },
+    );
+
+    const after = (await readJob())!;
+    expect(after.toolsAllowProvenance?.channelRequester).toBeUndefined();
+    expect(after.operatorSource).toBeUndefined();
+  });
 });
 
 it("keeps the requester of a job created disabled", async () => {

@@ -411,11 +411,17 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
   // move the route to OpenClaw's own runtime (and remove the Codex plugin), its scheduled runs
   // still ask for Codex. Only an explicit rebind moves it; a plain account edit keeps Codex.
   it.each([
-    { edit: "account edit", rebindRuntime: false, runtime: "codex" },
-    { edit: "account edit with rebindRuntime", rebindRuntime: true, runtime: "openclaw" },
+    { edit: "account edit", accountEdit: true, rebindRuntime: false, runtime: "codex" },
+    {
+      edit: "account edit with rebindRuntime",
+      accountEdit: true,
+      rebindRuntime: true,
+      runtime: "openclaw",
+    },
+    { edit: "runtime-only rebind", accountEdit: false, rebindRuntime: true, runtime: "openclaw" },
   ])(
     "runs a Codex-recorded job on $runtime after an $edit once its route moved to openclaw",
-    async ({ rebindRuntime, runtime }) => {
+    async ({ accountEdit, rebindRuntime, runtime }) => {
       await saveProfiles({ [subscriptionId]: oauth() });
       const cfg = config();
       const ref = "openai/gpt-4.1";
@@ -437,7 +443,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       const job = makeAuthJob({ payload, inferenceBinding: recorded });
       const edited = await captureCronUpdatedInferenceBinding(
         job,
-        { payload },
+        accountEdit ? { payload } : {},
         cfg,
         {} as Parameters<typeof captureCronUpdatedInferenceBinding>[3],
         { rebindRuntime },

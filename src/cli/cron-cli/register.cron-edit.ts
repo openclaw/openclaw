@@ -114,7 +114,7 @@ export function registerCronEditCommand(cron: Command) {
       )
       .option(
         "--rebind-runtime",
-        "With --model <provider/model>@<profileId>, record the runtime the model's route selects now instead of the job's recorded runtime",
+        "Record the runtime the job's model route selects now, keeping its recorded account (or the account in --model <provider/model>@<profileId>)",
         false,
       )
       .option("--no-light-context", "Disable lightweight bootstrap context for agent jobs")
@@ -377,9 +377,6 @@ export function registerCronEditCommand(cron: Command) {
           const model = normalizeOptionalString(opts.model);
           if (hasModel && opts.clearModel) {
             throw new CronCliError("Use --model or --clear-model, not both");
-          }
-          if (opts.rebindRuntime && !model) {
-            throw new CronCliError("--rebind-runtime needs --model <provider/model>@<profileId>");
           }
           const hasThinking = typeof opts.thinking === "string";
           const thinking = normalizeOptionalString(opts.thinking);

@@ -118,7 +118,71 @@ export function resolveCronReminderAccountEdit(currentJob: CronStoredJob, patch:
 }
 
 export const CRON_REBIND_RUNTIME_USAGE =
-  "Rebinding the runtime needs an agent-turn automation edited with --model <provider/model>@<profileId>.";
+  "Rebinding the runtime needs an agent-turn automation with a recorded account, or an edit with --model <provider/model>@<profileId>.";
+
+/**
+ * Re-resolve only the runtime of a recorded account. The job keeps its model, account and
+ * account source, so the edit changes where the job runs, not who it runs for.
+ */
+async function captureCronRebindRuntimeOnly(
+  nextJob: CronStoredJob,
+  cfg: OpenClawConfig,
+  caller: InferenceCaller,
+  agentId: string,
+) {
+  const recorded = nextJob.inferenceBinding;
+  if (!recorded || nextJob.payload.kind !== "agentTurn") {
+    throw new TypeError(CRON_REBIND_RUNTIME_USAGE);
+  }
+  const executionKey = resolveCronSessionTargetSessionKey(nextJob.sessionTarget);
+  const executionEntry = executionKey
+    ? (await loadGatewaySessionEntryReadOnlyInWorker({ cfg, key: executionKey, agentId }))?.entry
+    : undefined;
+  const runtimeSessionEntry = await loadCronRuntimeSessionEntry({
+    cfg,
+    job: nextJob,
+    agentId,
+    executionEntry,
+  });
+  // Select the recorded account the way an inherited creator selection would, so capture
+  // resolves the job's own model and the route's current runtime without picking an account.
+  const inference = await captureCronInferenceForCaller(
+    {
+      cfg,
+      agentId,
+      model: nextJob.payload.model,
+      runtimeSessionEntry,
+      sessionEntry: {
+        sessionId: "",
+        updatedAt: 0,
+        authProfileOverride: recorded.profileId,
+        authProfileOverrideSource: "user",
+      },
+    },
+    caller,
+    recorded.profileId,
+  );
+  const captured = inference.inferenceBinding;
+  if (
+    !captured ||
+    captured.provider !== recorded.provider ||
+    captured.profileId !== recorded.profileId ||
+    captured.authorizationId !== recorded.authorizationId
+  ) {
+    inference.disposeInferenceAuthorization();
+    throw new TypeError(
+      `The automation's model no longer runs on its recorded account ${recorded.profileId}. Select an account with --model <provider/model>@<profileId> --rebind-runtime.`,
+    );
+  }
+  return {
+    ...inference,
+    inferenceBinding: {
+      ...recorded,
+      authRequirement: captured.authRequirement,
+      ...(captured.runtime !== undefined ? { runtime: captured.runtime } : {}),
+    },
+  };
+}
 
 /** Account edits replace ownership; a plain-model edit can release a deleted account onto a key. */
 export async function captureCronUpdatedInferenceBinding(
@@ -140,10 +204,18 @@ export async function captureCronUpdatedInferenceBinding(
     options.rebindRuntime &&
     (nextJob.runtimeAuthority !== undefined ||
       nextJob.payload.kind !== "agentTurn" ||
-      !model ||
+      model === null ||
       patch.agentId !== undefined)
   ) {
     throw new TypeError(CRON_REBIND_RUNTIME_USAGE);
+  }
+  if (options.rebindRuntime && model === undefined) {
+    return captureCronRebindRuntimeOnly(
+      nextJob,
+      cfg,
+      caller,
+      resolveCronJobEffectiveAgentId(nextJob, tryResolveAmbientOwnerAgentId(cfg)),
+    );
   }
   if (
     nextJob.runtimeAuthority !== undefined ||

@@ -125,8 +125,8 @@ it("asks the Gateway to rebind the runtime with an account edit", async () => {
   );
 });
 
-it("rejects --rebind-runtime without --model before Gateway access", async () => {
-  await rejectEdit(["--rebind-runtime"], "--rebind-runtime needs --model");
+it("asks the Gateway to rebind only the runtime", async () => {
+  await edit(["--rebind-runtime"], {}, { rebindRuntime: true });
 });
 
 it.each(["display-name", "agent", "session-key", "model", "thinking", "thread-id"])(

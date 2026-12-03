@@ -179,18 +179,15 @@ describe("cron handler inference binding persistence", () => {
     routeRuntime("openclaw");
     await fixture.invoke("cron.update", { id: created.id, patch: accountEdit });
     expect((await fixture.reload()).inferenceBinding).toMatchObject({ runtime: "codex" });
-    await fixture.invoke("cron.update", {
-      id: created.id,
-      patch: accountEdit,
-      rebindRuntime: true,
-    });
+    // A runtime-only rebind keeps the job's model, account and account source.
+    await fixture.invoke("cron.update", { id: created.id, patch: {}, rebindRuntime: true });
     const rebound = await fixture.reload();
     expect(rebound).toMatchObject({
       id: created.id,
       schedule: created.schedule,
       payload: created.payload,
-      inferenceBinding: { profileId: subscriptionId, source: "user", runtime: "openclaw" },
     });
+    expect(rebound.inferenceBinding).toEqual({ ...created.inferenceBinding, runtime: "openclaw" });
 
     await fixture.invoke(
       "cron.update",
@@ -203,6 +200,34 @@ describe("cron handler inference binding persistence", () => {
       { expectedSuccess: false },
     );
     expect(await fixture.reload()).toEqual(rebound);
+
+    // The same rebind can also select the account explicitly.
+    routeRuntime("codex");
+    await fixture.invoke("cron.update", {
+      id: created.id,
+      patch: accountEdit,
+      rebindRuntime: true,
+    });
+    expect((await fixture.reload()).inferenceBinding).toMatchObject({
+      profileId: subscriptionId,
+      runtime: "codex",
+    });
+  });
+
+  it("refuses a runtime rebind for an automation without a recorded account", async ({
+    fixture,
+  }) => {
+    await fixture.invoke("cron.add", {
+      ...createParams(),
+      sessionTarget: "main",
+      payload: { kind: "systemEvent", text: "Reminder" },
+    });
+    const created = await fixture.reload();
+    expect(created.inferenceBinding).toBeUndefined();
+    await fixture.invoke("cron.update", { id: created.id, patch: {}, rebindRuntime: true }, null, {
+      expectedSuccess: false,
+    });
+    expect(await fixture.reload()).toEqual(created);
   });
 
   it("recovers a bound system event onto an environment key after account removal", async ({
