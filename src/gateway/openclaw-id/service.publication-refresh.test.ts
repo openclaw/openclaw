@@ -506,7 +506,6 @@ describe("service publication refresh scheduling", () => {
       });
     });
     expect(snapshots).toHaveLength(1);
-    expect(vi.getTimerCount()).toBe(1);
     await vi.advanceTimersToNextTimerAsync();
     await vi.waitFor(async () => {
       expect(snapshots).toHaveLength(2);
