@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { parseUnixGatewayUrl } from "../../packages/gateway-client/src/unix-target.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import {
   parseWorkerConnectionEndpoint as parseEndpoint,
@@ -25,7 +26,7 @@ const maxEndpoint = {
 };
 
 it.each([
-  { kind: "unix", socketPath: "/tmp/gateway:sock" },
+  { kind: "unix", socketPath: "/tmp/gateway\0sock" },
   ...[
     "https://gateway.example/__openclaw__/worker",
     "ws://user@gateway.example/__openclaw__/worker",
@@ -61,7 +62,7 @@ function expectBounded(input: unknown) {
 
 it("bounds maximal control endpoint and Access fields", () => {
   expectBounded(maxEndpoint);
-  expectBounded({ kind: "unix", socketPath: `/${"\0".repeat(255)}` });
+  expectBounded({ kind: "unix", socketPath: `/${"\u0001".repeat(255)}` });
 });
 
 it("omits explicitly undefined optional credentials", () => {
@@ -93,9 +94,10 @@ it("rejects Access credentials on plaintext worker endpoints", () => {
 });
 
 it("uses Unix transport without TCP fallback and masks its path in worker errors", () => {
-  const socketPath = "/tmp/oc-node-worker-private/gateway.sock";
-  const target = resolveTarget({ kind: "unix", socketPath, path: "/__openclaw__/worker" });
-  expect(target.url).toBe(`ws+unix:${socketPath}:/__openclaw__/worker`);
+  const socketPath = "/tmp/oc-node:#%23/gateway.sock";
+  const path = "/__openclaw__/worker";
+  const target = resolveTarget(parseEndpoint({ kind: "unix", socketPath, path })!);
+  expect(parseUnixGatewayUrl(target.url)).toEqual({ socketPath, path });
   expect(redactSensitiveText(`connect ENOENT ${socketPath}`, { mode: "tools" })).not.toContain(
     socketPath,
   );

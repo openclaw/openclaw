@@ -84,7 +84,7 @@ describe.skipIf(!hasBinding)("native OpenClaw ID node transport", () => {
   const finiteClosed = Promise.withResolvers<Buffer>();
 
   beforeAll(async () => {
-    dir = await fs.mkdtemp(path.join(os.tmpdir(), "oc node-"));
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), "oc #?:%23-"));
     const servers: http.Server[] = [];
     const spy = vi.spyOn(http.Server.prototype, "emit").mockImplementation(function (
       this: http.Server,
