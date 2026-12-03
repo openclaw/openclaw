@@ -22,6 +22,7 @@ import { generateUUID } from "../../lib/uuid.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { loadChatBranches } from "./chat-history-branches.ts";
 import {
+  getAcceptedChatHistorySession,
   getChatHistoryLoadState,
   isExpiredIncognitoSession,
   isInitialChatHistoryUnavailable,
@@ -158,25 +159,25 @@ export function waitForQueuedChatHistory(
   | Promise<{ item: ChatQueueItem; expectedLeafEntryId: string | null | undefined } | null>
   | undefined {
   const sessionKey = item.sessionKey ?? queuedSessionKey;
-  if (
-    !host.connected ||
-    !host.client ||
-    !visibleSessionMatches(host, sessionKey, item.agentId) ||
-    (!host.chatLoading && !isInitialChatHistoryUnavailable(host))
-  ) {
+  if (!host.connected || !host.client || !visibleSessionMatches(host, sessionKey, item.agentId)) {
+    return undefined;
+  }
+  const historyReady = !host.chatLoading && !isInitialChatHistoryUnavailable(host);
+  if (historyReady && !options?.queueModePendingHistory) {
     return undefined;
   }
   const connectionIsCurrent = captureChatConnectionOwner(host);
   const sessions = host.sessions;
   const history = getChatHistoryLoadState(host);
   // Background outbox wakeups cannot take over the transcript's visible Retry action.
-  if (history.phase === "failed") {
+  if (!historyReady && history.phase === "failed") {
     return Promise.resolve(null);
   }
   // The outbox already owns the draft. Join startup before reusing cached
   // session/branch identity, without issuing a competing history request.
-  const loading =
-    history.phase === "in-flight"
+  const loading = historyReady
+    ? Promise.resolve(true)
+    : history.phase === "in-flight"
       ? history.promise
       : loadChatHistory(host, {
           startup: isInitialChatHistoryUnavailable(host),
@@ -195,7 +196,19 @@ export function waitForQueuedChatHistory(
     ) {
       return null;
     }
-    return { item: current, expectedLeafEntryId: resolveQueuedChatLeaf(host, current, options) };
+    const ready =
+      options?.queueModePendingHistory &&
+      current.queueMode &&
+      getAcceptedChatHistorySession(host)?.hasActiveRun === false &&
+      !hasDirectSessionRun(host)
+        ? updateQueuedSendItem(host, options.storageMode ?? "durable", current.id, (entry) => ({
+            ...entry,
+            queueMode: undefined,
+          }))
+        : current;
+    return ready
+      ? { item: ready, expectedLeafEntryId: resolveQueuedChatLeaf(host, ready, options) }
+      : null;
   });
 }
 

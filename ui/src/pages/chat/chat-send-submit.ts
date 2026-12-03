@@ -539,7 +539,8 @@ export async function handleSendChat(
     }
     let pendingSettings = getPendingChatPickerPatch(host, submittedSessionKey);
     const initialTurnPending = host.hasPendingInitialTurn?.(submittedSessionKey) === true;
-    const applyRunPolicy = hasDirectSessionRun(host) || isInitialChatHistoryUnavailable(host);
+    const awaitingInitialHistory = isInitialChatHistoryUnavailable(host);
+    const applyRunPolicy = hasDirectSessionRun(host) || awaitingInitialHistory;
     // The edited row hands its place to the replacement and is retired by the same
     // store write, so a rejected write leaves the original queued and editable.
     const resumedEdit =
@@ -673,7 +674,8 @@ export async function handleSendChat(
         deliverChatQueueItem(host, deliveryItem, {
           ...cleared,
           previousGoalDraftMode,
-          ...(allowActiveRunSend ? { allowActiveRunSend: true } : {}),
+          queueModePendingHistory: Boolean(activeRunQueueMode && awaitingInitialHistory),
+          ...(allowActiveRunSend && !activeRunQueueMode ? { allowActiveRunSend: true } : {}),
           ...(expectedLeafEntryId !== undefined ? { expectedLeafEntryId } : {}),
           ...(pendingSettings ? { pendingSettings } : {}),
           restoreOnTerminalFailure: Boolean(rawParsedCommand || intent),
