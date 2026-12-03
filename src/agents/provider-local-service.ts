@@ -213,10 +213,13 @@ async function acquireProviderLocalService(
       assertCurrentServiceAcquisition(key, managed, signal);
       assertAuthCurrent?.();
       // Startup failure retires the shared process. No caller may acquire a
-      // healthy lease until that startup has settled successfully.
+      // lease until that startup has settled successfully.
+      // Another live lease outweighs a failed health probe on a busy process.
+      // A hung server stays alive while a stuck request holds its lease; that
+      // request's own timeout releases it so a later idle acquire can restart.
       if (
         !managed.starting &&
-        healthy &&
+        (healthy || managed.active > 1) &&
         currentProcess &&
         managed.process === currentProcess &&
         !managed.processStop &&

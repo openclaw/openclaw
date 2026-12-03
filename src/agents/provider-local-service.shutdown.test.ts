@@ -235,6 +235,25 @@ describe("provider local service shutdown", () => {
     },
   );
 
+  it("restarts an exited local service even while another request holds a lease", async ({
+    signal,
+  }) => {
+    const port = await fixture.claimPort();
+    const target = serviceTarget(port, "local-exited-with-lease");
+    const firstLease = await acquireService(target);
+    const firstPid = captureServicePid(target.service.healthUrl);
+
+    await killOwnedServices(new Set([firstPid]), signal);
+    const secondLease = await acquireService(target);
+    const secondPid = captureServicePid(target.service.healthUrl);
+    expect(secondPid).not.toBe(firstPid);
+    expect((await fetch(target.service.healthUrl)).ok).toBe(true);
+
+    firstLease.release();
+    expect(isPidAlive(secondPid)).toBe(true);
+    secondLease.release();
+  });
+
   it("keeps a replacement service owned when a retired lease releases late", async () => {
     const port = await fixture.claimPort();
     const healthUrl = `http://127.0.0.1:${port}/v1/models`;

@@ -14,7 +14,7 @@ title: "Local model services"
 1. A model or embedding request resolves to a configured provider.
 2. If that provider has `localService`, OpenClaw checks `healthUrl`.
 3. On a successful check, OpenClaw uses the already-running server.
-4. On a failed check, OpenClaw spawns `command` with `args`.
+4. On a failed check, OpenClaw reuses its live managed process if another request still holds a lease and no startup or stop is in progress. Otherwise, it restarts an unhealthy managed process or spawns `command` with `args`.
 5. OpenClaw polls the health endpoint until `readyTimeoutMs` expires.
 6. The request goes through the normal model or embedding transport.
 7. If OpenClaw started the process and `idleStopMs` is set, it stops the process after the last in-flight request has been idle that long.
@@ -22,6 +22,8 @@ title: "Local model services"
 OpenClaw does not install launchd, systemd, Docker, or any daemon for this. The server is a plain child process of whichever OpenClaw process first needed it.
 
 Startup is serialized per configured provider and command/argument/env set, so concurrent chat and embedding requests for the same service do not spawn duplicate servers. Each request holds its own lease until response handling completes, so idle shutdown waits for every in-flight model and embedding request. Configured provider aliases remain distinct: two aliases can point at different GPU hosts without collapsing onto the same Ollama, LM Studio, or OpenAI-compatible adapter id.
+
+A failed health check does not interrupt another request on a live managed process. If the server is genuinely hung, it stays running while a stuck request holds a lease; that request's own timeout releases the lease. After all leases are released, the next request can restart the unhealthy server. An exited process is still replaced even if older leases have not been released.
 
 OpenClaw waits for any idle shutdown already in progress when it closes local services. A new request for the same service waits for that stop before acquiring a replacement. Shutdown errors remain visible; subsequent requests recheck the owned process before starting a replacement.
 

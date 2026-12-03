@@ -552,6 +552,69 @@ describe("provider local service", () => {
     }
   });
 
+  it("keeps a busy local service alive for overlapping leases and restarts it once idle", async ({
+    signal,
+  }) => {
+    const port = await fixture.claimPort();
+    const healthUrl = `${baseUrl(port)}/models`;
+    const tempDir = tempDirs.make("openclaw-local-service-busy-");
+    const startsPath = path.join(tempDir, "starts.txt");
+    const statusPath = path.join(tempDir, "status.txt");
+    const service = scriptService(
+      port,
+      [
+        `const fs=require("node:fs");const http=require("node:http");`,
+        `fs.appendFileSync(${JSON.stringify(startsPath)},process.pid+"\\n");`,
+        `fs.writeFileSync(${JSON.stringify(statusPath)},"ok");`,
+        `let stream;`,
+        `const server=http.createServer((req,res)=>{`,
+        `  if(req.url==="/stream"){stream=res;res.write("first\\n");return;}`,
+        `  if(req.url==="/finish"){stream.end("last\\n");res.end(String(process.pid));return;}`,
+        `  res.statusCode=fs.readFileSync(${JSON.stringify(statusPath)},"utf8")==="ok"?200:503;`,
+        `  res.end("health");`,
+        `});`,
+        `server.listen(${port},"127.0.0.1");`,
+        `process.on("SIGTERM",()=>process.exit(0));`,
+      ].join("\n"),
+      { idleStopMs: 0 },
+    );
+    const model = serviceModel(port, "local-busy", service);
+    const firstLease = expectDefined(
+      await withSpawnReadyHealthProbe(() => ensureModelProviderLocalService(model)),
+      "Expected first lease",
+    );
+    const firstPid = Number((await fs.readFile(startsPath, "utf8")).trim());
+    const response = await fetch(`http://127.0.0.1:${port}/stream`, { signal });
+    const reader = expectDefined(response.body, "Expected streaming response").getReader();
+    onTestFinished(() => reader.cancel().catch(() => {}));
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe("first\n");
+
+    await fs.writeFile(statusPath, "down");
+    expect((await fetch(healthUrl, { signal })).status).toBe(503);
+    const secondLease = expectDefined(
+      await ensureProviderLocalService(serviceTarget(port, "local-busy", service)),
+      "Expected overlapping lease",
+    );
+    expect((await fs.readFile(startsPath, "utf8")).trim().split("\n")).toEqual([String(firstPid)]);
+    expect(isPidAlive(firstPid)).toBe(true);
+    expect((await fetch(healthUrl, { signal })).status).toBe(503);
+    const finished = await fetch(`http://127.0.0.1:${port}/finish`, { signal });
+    expect(await finished.text()).toBe(String(firstPid));
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe("last\n");
+    expect((await reader.read()).done).toBe(true);
+
+    firstLease.release();
+    secondLease.release();
+    const thirdLease = expectDefined(
+      await withSpawnReadyHealthProbe(() => ensureModelProviderLocalService(model)),
+      "Expected restarted lease",
+    );
+    expect(isPidAlive(firstPid)).toBe(false);
+    expect((await fs.readFile(startsPath, "utf8")).trim().split("\n")).toHaveLength(2);
+    expect((await fetch(healthUrl, { signal })).ok).toBe(true);
+    thirdLease.release();
+  });
+
   it.each([
     ["signal SIGTERM", "process.kill(process.pid, 'SIGTERM')", true],
     [
