@@ -1,3 +1,4 @@
+import { waitForAbortSignal } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { GatewayScheduledJob } from "../infra/gateway-scheduler.js";
 import type { UpdateCheckLifecycle } from "../infra/update-check-lifecycle.js";
@@ -32,6 +33,7 @@ export function startUpdateRunWatcher(params: {
   lifecycle: UpdateCheckLifecycle;
   broadcast: GatewayBroadcastFn;
   log: { warn: (message: string) => void };
+  waitForNoticeRecovery?: () => Promise<unknown>;
 }): { stop: () => Promise<void> } {
   const work = new AsyncWorkScope();
   const scheduler = params.lifecycle.scheduler.scope();
@@ -41,12 +43,75 @@ export function startUpdateRunWatcher(params: {
     | { runId: string; revision?: number; phase?: UpdateRunPhase; sentinelDeadline?: number }
     | undefined;
   let notices = Promise.resolve();
+  const activeNoticeRuns = new Set<string>();
   let reconciled: UpdateRunRecord[] = [];
   let polling = false;
   let pollAgain = false;
   let scanning: Promise<void> | undefined;
   let scanRequested = false;
   let reconcileAllRequested = false;
+  let historyRequested = false;
+  let history: Promise<void> | undefined;
+  const waitForNoticeRecovery = async () => {
+    if (params.waitForNoticeRecovery) {
+      await waitForAbortSignal(work.signal, params.waitForNoticeRecovery());
+    }
+  };
+  const recoverPendingNotices = () => {
+    historyRequested = true;
+    if (history || work.isClosing) {
+      return;
+    }
+    // Historical delivery has its own bounded chain: it cannot publish old UI
+    // activity or hold an active update's notice behind a slow transport.
+    history = work
+      .track(async () => {
+        // Deferred plugins must attach before an absent route can become a final skip.
+        await waitForNoticeRecovery();
+        while (historyRequested && !work.isClosing) {
+          historyRequested = false;
+          let before: { createdAtMs: number; runId: string } | undefined;
+          while (!work.isClosing) {
+            const [run] = await listUpdateRunsAsync({
+              completedStep: "notice:ack",
+              pendingNotice: true,
+              limit: 1,
+              before,
+              ...(activeNoticeRuns.size ? { excludeRunIds: [...activeNoticeRuns] } : {}),
+            });
+            if (!run || work.isClosing) {
+              break;
+            }
+            before = { createdAtMs: run.createdAtMs, runId: run.runId };
+            const { notifyUpdateRunPhase } = await import("./update-run-notice.runtime.js");
+            if (work.isClosing) {
+              break;
+            }
+            // A query may finish while an active scan is still admitting its notice.
+            if (activeNoticeRuns.has(run.runId)) {
+              continue;
+            }
+            try {
+              await notifyUpdateRunPhase(run);
+            } catch (error) {
+              params.log.warn(`update run notice failed: ${formatErrorMessage(error)}`);
+            }
+          }
+        }
+      })
+      .catch((error: unknown) => {
+        historyRequested = false;
+        if (!work.isClosing) {
+          params.log.warn(`update history notice failed: ${formatErrorMessage(error)}`);
+        }
+      })
+      .finally(() => {
+        history = undefined;
+        if (historyRequested && !work.isClosing) {
+          recoverPendingNotices();
+        }
+      });
+  };
 
   const schedulePublication = async () => {
     publicationTimer?.cancel();
@@ -100,14 +165,12 @@ export function startUpdateRunWatcher(params: {
       if (work.isClosing) {
         return;
       }
-      const nextActive = watched?.sentinelDeadline
-        ? (await listUpdateRunsAsync({ active: true, limit: 1 }))[0]
-        : undefined;
+      const nextActive =
+        watched?.sentinelDeadline || (!watched && reconciled.length === 0)
+          ? (await listUpdateRunsAsync({ active: true, limit: 1 }))[0]
+          : undefined;
       const run =
-        nextActive ??
-        (watched
-          ? await getUpdateRunAsync(watched.runId)
-          : (reconciled.shift() ?? (await listUpdateRunsAsync({ active: true, limit: 1 }))[0]));
+        nextActive ?? (watched ? await getUpdateRunAsync(watched.runId) : reconciled.shift());
       if (work.isClosing) {
         return;
       }
@@ -120,6 +183,10 @@ export function startUpdateRunWatcher(params: {
         watched = { runId: run.runId };
       }
       const terminal = run.status !== "running";
+      // Claim the observed run before sentinel reads can yield to history recovery.
+      if (!terminal) {
+        activeNoticeRuns.add(run.runId);
+      }
       params.lifecycle.campaign?.reconcileRun(run);
       let awaitingSentinel = false;
       if (watched.revision !== run.updatedAtMs || terminal) {
@@ -167,9 +234,11 @@ export function startUpdateRunWatcher(params: {
           (step) => step.step === "notice:ack" && step.status === "completed",
         );
         if (run.phase === "activating" || (terminal && acknowledged)) {
-          notices = work.track(() =>
-            notices
+          const previousNotices = notices;
+          const noticeWork = work.track(() =>
+            previousNotices
               .then(async () => {
+                await waitForNoticeRecovery();
                 if (work.isClosing) {
                   return;
                 }
@@ -182,6 +251,24 @@ export function startUpdateRunWatcher(params: {
                 params.log.warn(`update run notice failed: ${formatErrorMessage(error)}`);
               }),
           );
+          notices = noticeWork;
+          activeNoticeRuns.add(run.runId);
+          const releaseNoticeRuns = () => {
+            // The entire active chain owns its runs until the last milestone settles.
+            if (notices === noticeWork) {
+              activeNoticeRuns.clear();
+              if (watched && watched.phase !== "finished") {
+                activeNoticeRuns.add(watched.runId);
+              }
+              recoverPendingNotices();
+            }
+          };
+          void noticeWork.then(releaseNoticeRuns, releaseNoticeRuns);
+        } else if (terminal) {
+          activeNoticeRuns.delete(run.runId);
+        }
+        if (terminal) {
+          recoverPendingNotices();
         }
       }
       if (terminal && !awaitingSentinel) {
@@ -295,6 +382,7 @@ export function startUpdateRunWatcher(params: {
   };
   wakeCurrentWatcher = wake;
   wake();
+  recoverPendingNotices();
   return {
     stop: async () => {
       work.beginClose();

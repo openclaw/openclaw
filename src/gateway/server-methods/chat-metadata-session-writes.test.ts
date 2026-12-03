@@ -54,10 +54,10 @@ async function invokeMetadata(
   });
 }
 
-function expectSuperseded(error: unknown, access = false) {
+function expectSuperseded(error: unknown) {
   expect(error).toBeInstanceOf(PreparedModelRuntimePublicationSupersededError);
   expect(error).toMatchObject({
-    message: `${access ? "Chat metadata access" : "Session"} changed while preparing its metadata. Retry the request.`,
+    message: "Session changed while preparing its metadata. Retry the request.",
   });
 }
 
@@ -75,7 +75,7 @@ const cases = [
   { write: "committed selected fully restored recreation", allowed: true },
   { write: "committed selected recreated sessionId", allowed: false },
   { write: "committed selected recreated lifecycle", allowed: false },
-  { write: "runtime config replacement", allowed: false },
+  { write: "runtime config replacement", allowed: true },
   { write: "profile alias change", allowed: true },
 ] as const;
 
@@ -241,7 +241,7 @@ it.each(cases)("metadata read across $write", ({ write, allowed }) =>
         }
       }
     } else {
-      expectSuperseded(error, write === "runtime config replacement");
+      expectSuperseded(error);
       expect(respond).not.toHaveBeenCalled();
     }
     await cleanupSessionStateForTest({ stateDir: state.stateDir });

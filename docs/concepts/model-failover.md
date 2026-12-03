@@ -187,6 +187,11 @@ another model. Changing providers cannot repair stale session state.
 The `model-fallback/decision` logger records `local_runtime_coordination` for
 these stops and `transcript_not_continuable` when the transcript cannot continue.
 
+When a turn needs to resume from recorded tool results, OpenClaw skips CLI
+backends and native runtimes that can only start a new turn. It tries the remaining
+configured candidates in order and reports the runtime's continuation error if
+the chain runs out without a successful continuation.
+
 Fallback requests reuse the original user turn and its attachments exactly once.
 Fresh plugin context for the fallback model is added separately, preserving the
 user turn and the prompt prefix already sent to the primary model.
@@ -597,6 +602,13 @@ messages remain held for individual review and retry.
 
 Continuation sends the acknowledged message exactly once as the next user turn.
 Runtime context stays separate, and existing transcript messages remain unchanged.
+
+To drop a pending review instead, reset the chat: choose **Reset chat** in the
+review dialog in the Control UI, or send `/reset` in a channel conversation. A
+reset starts a fresh session lifecycle, like a new chat: it sends nothing to the
+provider, discards the pending review and its findings, and does not continue
+the reviewed turn. Ordinary sends, Talk, and queued input stay paused until the
+review is continued or the chat is reset.
 
 Ordinary API-key Responses and incognito conversations do not offer continuation.
 Missing or incomplete findings also cannot authorize one. A stopped conversation

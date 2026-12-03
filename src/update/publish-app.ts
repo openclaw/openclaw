@@ -9,7 +9,7 @@ import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { VERSION } from "../version.js";
 import { attachLauncher } from "./attach-launcher.js";
-import { runCheckRelease } from "./run.js";
+import { PREPARE_DEADLINE_MS, runCheckRelease } from "./run.js";
 import {
   allocateStaging,
   createTrialPending,
@@ -55,7 +55,7 @@ export async function publishAppRelease(
   if (inFlight?.target === target && ["pending", "trial", "restoring"].includes(inFlight.phase)) {
     return inFlight;
   }
-  const verdict = await runCheckRelease(release, process.execPath, env);
+  const verdict = await runCheckRelease(release, process.execPath, env, PREPARE_DEADLINE_MS);
   if (!verdict.ok) {
     throw new Error(`The new version failed its checks: ${verdict.reason ?? verdict.detail}`);
   }

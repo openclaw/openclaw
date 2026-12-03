@@ -211,7 +211,7 @@ async function captureManagedUpdateRequester(
         config: readCurrentConfig(),
       }).catch((error: unknown) => {
         // Post-install Doctor runs these migrations, so their channel plugins cannot load before
-        // its authority check. Owner matching then uses bundled channel metadata (#178291).
+        // its authority check. Owner matching then uses bundled channel metadata.
         if (!(error instanceof PluginLoadFailureError && error.onlyPendingStateMigrations)) {
           throw error;
         }

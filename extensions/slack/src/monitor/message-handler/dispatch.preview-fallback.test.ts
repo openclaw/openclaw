@@ -2579,4 +2579,3 @@ it.each([
     expect(draftStream.forceNewMessage).toHaveBeenCalled();
   },
 );
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

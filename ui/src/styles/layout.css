@@ -2253,6 +2253,14 @@ div.shell.shell--onboarding {
   margin-block-start: var(--sidebar-group-gap);
 }
 
+/* The failure dot opens the group's first failed automation, so it keeps a tappable box. */
+.sidebar-list-group .sidebar-session-group-status {
+  align-self: stretch;
+  justify-content: center;
+  min-width: var(--sidebar-session-group-action-size);
+  margin-right: 0;
+}
+
 /* Each automation reads as one unit: a strong name tight over a quieter byline, with more
    room between automations than inside one. The shared nav-item rules own the inline
    padding (desktop and drawer), so the copy owns the vertical padding. */
