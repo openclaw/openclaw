@@ -128,7 +128,9 @@ export async function resolveCodexTurnStartError(params: {
   rateLimitsRevisionBeforeTurnStart?: number;
   timeoutMs?: number;
   signal?: AbortSignal;
-}): Promise<(CodexUsageLimitErrorResult & { promptError: Error }) | undefined> {
+}): Promise<
+  (Omit<CodexUsageLimitErrorResult, "promptError"> & { promptError: Error }) | undefined
+> {
   const source = readCodexTurnStartUsageLimitErrorSource(
     params.client,
     params.error,

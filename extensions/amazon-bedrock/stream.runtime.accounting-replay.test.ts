@@ -564,6 +564,9 @@ describe("Bedrock tool-result images", () => {
       const expectedImage = {
         image: { format: "png", source: { bytes: new Uint8Array(Buffer.from(png, "base64")) } },
       };
+      const result = (toolUseId: string, status: "success" | "error", content: unknown[]) => ({
+        toolResult: { toolUseId, status, content },
+      });
       const placeholder = (toolCallId: string) => ({
         text: `(see attached images labeled "Images from tool result ${toolCallId}")`,
       });
@@ -571,27 +574,9 @@ describe("Bedrock tool-result images", () => {
         {
           role: ConversationRole.USER,
           content: [
-            {
-              toolResult: {
-                toolUseId: "call_first",
-                status: "success",
-                content: [{ text: "first result" }, placeholder("call_first")],
-              },
-            },
-            {
-              toolResult: {
-                toolUseId: "call_second",
-                status: "error",
-                content: [placeholder("call_second")],
-              },
-            },
-            {
-              toolResult: {
-                toolUseId: "call_text",
-                status: "success",
-                content: [{ text: "plain result" }],
-              },
-            },
+            result("call_first", "success", [{ text: "first result" }, placeholder("call_first")]),
+            result("call_second", "error", [placeholder("call_second")]),
+            result("call_text", "success", [{ text: "plain result" }]),
             { text: "Images from tool result call_first:" },
             expectedImage,
             expectedImage,
@@ -611,21 +596,13 @@ describe("Bedrock tool-result images", () => {
         {
           role: ConversationRole.USER,
           content: [
-            {
-              toolResult: {
-                toolUseId: "call_first",
-                status: "success",
-                content: [{ text: "first result" }, expectedImage, expectedImage],
-              },
-            },
-            { toolResult: { toolUseId: "call_second", status: "error", content: [expectedImage] } },
-            {
-              toolResult: {
-                toolUseId: "call_text",
-                status: "success",
-                content: [{ text: "plain result" }],
-              },
-            },
+            result("call_first", "success", [
+              { text: "first result" },
+              expectedImage,
+              expectedImage,
+            ]),
+            result("call_second", "error", [expectedImage]),
+            result("call_text", "success", [{ text: "plain result" }]),
           ],
         },
       ]);

@@ -154,17 +154,18 @@ describe("markAuthProfileFailure", () => {
   });
 
   it("does not extend a new failure to a stale self-managed capacity deadline", async () => {
-    const profileId = "local:default";
+    const managedProfileId = "local:default";
     const until = Date.now() + 3600_000;
     const { store, agentDir } = fixture({
-      [profileId]: { cooldownUntil: until, cooldownReason: "overloaded", errorCount: 3 },
+      [managedProfileId]: { cooldownUntil: until, cooldownReason: "overloaded", errorCount: 3 },
     });
     await withPluginMetadataSnapshotScope(
       managedSnapshot,
-      () => markAuthProfileFailure({ store, agentDir, profileId, reason: "timeout" }),
+      () =>
+        markAuthProfileFailure({ store, agentDir, profileId: managedProfileId, reason: "timeout" }),
       { trustConfigIdentity: true },
     );
-    const stats = ensureAuthProfileStore(agentDir).usageStats?.[profileId];
+    const stats = ensureAuthProfileStore(agentDir).usageStats?.[managedProfileId];
     expect(stats?.cooldownReason).toBe("timeout");
     expect(stats?.cooldownUntil).toBeLessThan(until);
   });

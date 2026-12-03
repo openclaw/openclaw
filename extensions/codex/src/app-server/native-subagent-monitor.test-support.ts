@@ -48,6 +48,25 @@ export function directSpawnItem(
       };
 }
 
+export function resumedChildCompletionNotification(): CodexServerNotification {
+  return {
+    method: "item/completed",
+    params: {
+      threadId: "parent-thread",
+      turnId: "parent-turn",
+      item: {
+        type: "collabAgentToolCall",
+        id: "resume-child",
+        tool: "resumeAgent",
+        status: "completed",
+        senderThreadId: "parent-thread",
+        receiverThreadIds: ["child-thread"],
+        agentsStates: { "child-thread": { status: "completed", message: "Earlier result" } },
+      },
+    },
+  };
+}
+
 export function successfulSendInputOutput(params: {
   callId: string;
   submissionId: string;

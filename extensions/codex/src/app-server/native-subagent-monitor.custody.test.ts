@@ -27,6 +27,7 @@ import {
   nativeCompletionNotification,
   registerParent,
   successfulSendInputOutput,
+  resumedChildCompletionNotification,
   turnStartedNotification,
   registerCodexNativeSubagentMonitor,
   threadRead,
@@ -320,22 +321,7 @@ describe("native assignment completion custody", () => {
     try {
       const parent = await registerParent(monitor);
       parent.bindTurn("parent-turn");
-      await client.notify({
-        method: "item/completed",
-        params: {
-          threadId: "parent-thread",
-          turnId: "parent-turn",
-          item: {
-            type: "collabAgentToolCall",
-            id: "resume-child",
-            tool: "resumeAgent",
-            status: "completed",
-            senderThreadId: "parent-thread",
-            receiverThreadIds: ["child-thread"],
-            agentsStates: { "child-thread": { status: "completed", message: "Earlier result" } },
-          },
-        },
-      });
+      await client.notify(resumedChildCompletionNotification());
       await submitFollowup(client);
       await startTurn(client, "turn-b");
       expect(source.executions.size).toBeGreaterThan(1);

@@ -55,7 +55,7 @@ it("redacts credential-bearing errors after calling the Google video SDK", async
       status: 403,
     }),
   );
-  const error = await generateVideo().catch((error: unknown) => error);
+  const error = await generateVideo().catch((caught: unknown) => caught);
   expect(error).toMatchObject({
     status: 403,
     message: expect.stringContaining("provider diagnostic"),

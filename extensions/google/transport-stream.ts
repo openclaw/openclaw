@@ -53,6 +53,7 @@ import {
   isGoogleGemini25ThinkingBudgetModel,
   isGoogleGemini3FlashModel,
   isGoogleGemini3ProModel,
+  isGoogleGemini3ThinkingLevelModel,
   resolveGoogleGemini3ThinkingLevel,
   stripInvalidGoogleThinkingBudget,
   type GoogleThinkingInputLevel,
