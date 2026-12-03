@@ -1,9 +1,13 @@
+import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import "../../styles.css";
 import { createMediaQueryList } from "../../test-helpers/media-query.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import { formatIsoDate } from "./helpers.ts";
 import { usageState } from "./view-render.test-support.ts";
+import { projectUsageData, usageSession } from "./view.test-support.ts";
 import { renderUsage } from "./view.tsx";
 
 const today = formatIsoDate(new Date(), "local");
@@ -41,6 +45,39 @@ describe("Usage at phone width", () => {
   ])("marks the trigger for %s", (_name, filters, active) => {
     const { root } = mountPhoneUsage({ ...todayRange, ...filters });
     expect(trigger(root)!.classList.contains("active")).toBe(active);
+  });
+
+  it("keeps the report in place when the partial-results notice appears and clears", async () => {
+    await page.viewport(390, 844);
+    const session = usageSession("agent:main:test", "main", "example");
+    const report = projectUsageData([session]);
+    const [notice, setNotice] = createSignal<string | null>(null);
+    const { usage } = usageState(todayRange, (base) => ({
+      ...base,
+      ...report,
+      partialNotice: notice(),
+      cacheRefresh: notice() ? "retrying" : "complete",
+    }));
+    const { container } = mountSolid(() => renderUsage(usage));
+    flush();
+    const positions = () =>
+      [".usage-trend-section", ".usage-grid"].map((selector) => {
+        const rect = container.querySelector(selector)!.getBoundingClientRect();
+        expect(rect.height).toBeGreaterThan(0);
+        return rect.top;
+      });
+    const completePositions = positions();
+
+    setNotice("Some session totals are still being summarized.");
+    flush();
+    const button = page.getByRole("button", { name: "Partial results" });
+    await expect.element(button).toBeVisible();
+    expect(positions()).toEqual(completePositions);
+
+    setNotice(null);
+    flush();
+    await expect.element(button).not.toBeInTheDocument();
+    expect(positions()).toEqual(completePositions);
   });
 
   it("keeps chart selections and query terms visible on the page", () => {

@@ -193,11 +193,7 @@ function UsageView(props: UsageControlsProps & { loading: boolean; read: UsageRe
                   </div>
                 )}
               </For>
-              {phone() ? (
-                <Show when={controls.partialNotice()}>
-                  <div class="usage-summary-strip__actions">{controls.partialStatus()}</div>
-                </Show>
-              ) : (
+              {!phone() && (
                 <div class="usage-summary-strip__actions">
                   {controls.partialStatus()}
                   <Menu

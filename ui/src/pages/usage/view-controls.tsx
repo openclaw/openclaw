@@ -165,7 +165,7 @@ export function createUsageControls(
     />
   );
   const partialStatus = () => (
-    /* One fixed slot: the incomplete-data chip, laid out even when hidden so nothing reflows. */
+    /* Keep the slot in the current row even when the chip is hidden. */
     <span class="usage-summary-strip__status">
       <openclaw-tooltip
         open-on-click
@@ -345,6 +345,7 @@ export function createUsageControls(
           {presetsControl()}
           <div class="usage-toolbar__row">
             {props.agentScope?.()}
+            {partialStatus()}
             <UsageDisplayMenu usage={props} phone />
             <UsageFilterSheet active={filtersActive()}>
               <div class="usage-filter-sheet__fields">
@@ -412,5 +413,5 @@ export function createUsageControls(
       )}
     </>
   );
-  return { toolbar, appliedFilters, querySection, partialStatus, partialNotice };
+  return { toolbar, appliedFilters, querySection, partialStatus };
 }

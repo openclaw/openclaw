@@ -156,7 +156,7 @@
   padding: 0 12px;
 }
 
-/* Fixed width: loading status and the lower-bound chip swap without moving Pin or Export. */
+/* The desktop slot keeps Export fixed as the notice appears and clears. */
 .usage-summary-strip__status {
   display: inline-flex;
   align-items: center;
@@ -1798,7 +1798,7 @@
     padding: 6px 12px;
   }
 
-  .usage-summary-strip__status {
+  .usage-summary-strip__actions .usage-summary-strip__status {
     justify-content: flex-start;
     margin-right: auto;
   }
@@ -1929,6 +1929,20 @@
 
   .usage-toolbar__row .settings-segmented {
     flex: none;
+  }
+
+  .usage-toolbar__row .usage-summary-strip__status {
+    width: auto;
+    min-width: 0;
+    height: auto;
+  }
+
+  .usage-toolbar__row .usage-partial-notice__chip {
+    min-width: 0;
+    min-height: 26px;
+    line-height: 1.15;
+    overflow-wrap: anywhere;
+    white-space: normal;
   }
 
   .usage-filter-sheet__trigger.btn--sm,
