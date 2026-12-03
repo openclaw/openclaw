@@ -315,7 +315,7 @@ export const worktreesHandlers: GatewayRequestHandlers = {
             })
           : undefined;
       owner?.authorization?.release?.();
-      if (!owner || owner.error) {
+      if (owner?.error || !owner?.authorization?.admittedTarget) {
         respondError(
           respond,
           ErrorCodes.FORBIDDEN,
