@@ -341,7 +341,9 @@ export async function validateOllamaNonInteractive(
   const availableModelNames = discovery.models.map((model) => model.name);
   if (requestedModel && isOllamaCloudModel(requestedModel)) {
     const cloudAuth = await checkOllamaCloudAuth(baseUrl);
-    if (cloudAuth.status === "unavailable") throw new Error(OLLAMA_CLOUD_AUTH_UNAVAILABLE);
+    if (cloudAuth.status === "unavailable") {
+      throw new Error(OLLAMA_CLOUD_AUTH_UNAVAILABLE);
+    }
     if (cloudAuth.status === "signed-out") {
       throw new Error(
         `Cloud models on this Ollama host need \`ollama signin\`.\n${

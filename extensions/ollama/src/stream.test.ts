@@ -241,7 +241,9 @@ describe("createOllamaStreamFn thinking events", () => {
       );
       expect(result.stopReason).toBe(retry || status === 200 ? "stop" : "error");
       expect(release).toHaveBeenCalledTimes(status === 200 ? 0 : 1);
-      if (retry) expect(bodies[1]).toEqual({ ...bodies[0], model: "qwen2.5:0.5b" });
+      if (retry) {
+        expect(bodies[1]).toEqual({ ...bodies[0], model: "qwen2.5:0.5b" });
+      }
     },
   );
 

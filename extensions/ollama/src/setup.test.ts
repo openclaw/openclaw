@@ -57,7 +57,9 @@ function createOllamaFetchMock(params: {
       return jsonResponse({ models: (params.tags ?? []).map((name) => ({ name })) });
     }
     if (url.endsWith("/api/show")) {
-      if (params.showUnavailable) return new Response(null, { status: 404 });
+      if (params.showUnavailable) {
+        return new Response(null, { status: 404 });
+      }
       const body = JSON.parse(requestBodyText(init?.body)) as { model?: string };
       const contextWindow = body.model ? params.show?.[body.model] : undefined;
       const capabilities = body.model
