@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it } from "vitest";
 import { prepareCandidateModelProfile } from "../../../agents/model-profile-selection.js";
 import { makeCronJob } from "../../../cron/delivery.test-helpers.js";
@@ -318,16 +319,19 @@ describe("refreshQueuedFollowupSession", () => {
   );
 
   it.each([undefined, "default"] as const)("resets implicit thinking (%s)", (override) => {
-    const run = retarget(
-      { thinkLevel: "ultra", thinkingExplicit: true, thinkLevelOverride: override },
-      {
-        nextProvider: "openai",
-        nextModel: "gpt-5.6-sol",
-        nextThinking: {
-          agentRuntime: "codex",
-          level: override === "default" ? "high" : undefined,
+    const run = expectDefined(
+      retarget(
+        { thinkLevel: "ultra", thinkingExplicit: true, thinkLevelOverride: override },
+        {
+          nextProvider: "openai",
+          nextModel: "gpt-5.6-sol",
+          nextThinking: {
+            agentRuntime: "codex",
+            level: override === "default" ? "high" : undefined,
+          },
         },
-      },
+      ),
+      "retargeted queued run",
     );
 
     expect(run.thinkingExplicit).toBe(false);

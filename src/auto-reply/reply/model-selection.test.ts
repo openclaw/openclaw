@@ -298,7 +298,7 @@ describe("catalog and thinking selection", () => {
   it("keeps profile defaults and declared backing identities apart in the reply cache", async () => {
     const provider = "fixture-provider";
     const model = "fixture-model";
-    const resolve: PreparedThinkingPolicy["resolve"] = vi.fn((context) => ({
+    const resolve = vi.fn<PreparedThinkingPolicy["resolve"]>((context) => ({
       levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
       defaultLevel: context.modelProfileDefaultThinkingLevel ?? "medium",
       requestedDefaultLevel: context.modelProfileDefaultThinkingLevel,
@@ -316,7 +316,7 @@ describe("catalog and thinking selection", () => {
       hasModelDirective: true,
       preparedModelCatalog: preparedCatalog([row]),
     });
-    vi.mocked(resolve).mockClear();
+    resolve.mockClear();
     const selection = { provider, model, agentRuntime: "openclaw" };
     const fixture = {
       provider,

@@ -162,7 +162,9 @@ describe("executeAgentTurn: provider failures", () => {
       ]);
       using select = vi
         .spyOn(profileSelection, "prepareCandidateModelProfile")
-        .mockImplementation(({ modelId }) => expectDefined(profiles.get(modelId)));
+        .mockImplementation(({ modelId }) =>
+          expectDefined(profiles.get(modelId), `prepared profile for ${modelId}`),
+        );
       const thinkLevel =
         source === "admission"
           ? resolveThinkingDefault({
@@ -258,9 +260,9 @@ describe("executeAgentTurn: provider failures", () => {
       expect(seen.map(({ thinkLevel }) => thinkLevel)).toEqual(expected);
       expect(
         seen.map(
-          ({ preparedModelProfile }) =>
-            expectDefined(preparedModelProfile).modelProfile.resolved.common?.behavior?.chat
-              ?.defaults?.reasoning?.level,
+          ({ model, preparedModelProfile }) =>
+            expectDefined(preparedModelProfile, `prepared profile for ${model}`).modelProfile
+              .resolved.common?.behavior?.chat?.defaults?.reasoning?.level,
         ),
       ).toEqual([undefined, undefined]);
     },
