@@ -113,7 +113,22 @@ export async function createUpdateRunNotifier(
           },
           { env },
         );
-      const unconfirmedDelivery = "delivery intent settled without a confirmed send";
+      const recordFinalCustody = async (
+        custody: Awaited<ReturnType<typeof findDeliveryIntentOwner>>,
+        delivered = false,
+      ) => {
+        if (custody?.status === "completed") {
+          await recordNoticeStep(
+            "completed",
+            delivered ? undefined : "delivery intent settled without a confirmed send",
+          );
+        } else if (custody?.status === "failed") {
+          await recordNoticeStep(
+            "skipped",
+            "delivery intent failed; outcome retained in update history",
+          );
+        }
+      };
       const message = renderUpdateRunNotice(run, kind);
       if (!message) {
         return { delivered: false, owned: false };
@@ -123,12 +138,10 @@ export async function createUpdateRunNotifier(
       const deliveryIntentId = `update-run-${milestone}:${run.runId}`;
       if (kind === "finished") {
         const custody = await findDeliveryIntentOwner(deliveryIntentId, undefined, context);
-        if (custody?.status === "completed") {
-          // Queue completion includes suppression; it does not prove a platform send.
-          await recordNoticeStep("completed", unconfirmedDelivery);
-          return { delivered: false, owned: true };
-        }
-        if (custody?.status === "pending") {
+        if (custody) {
+          // Every queue state retains this ID, including failed settlement. Only
+          // the queue may settle it; completion alone does not prove a send.
+          await recordFinalCustody(custody);
           return { delivered: false, owned: true };
         }
         if (
@@ -211,14 +224,12 @@ export async function createUpdateRunNotifier(
         currentTarget.kind === "route"
           ? await findDeliveryIntentOwner(deliveryIntentId, undefined, context)
           : null;
-      const owned = delivered || custody?.status === "pending" || custody?.status === "completed";
+      const owned = delivered || custody !== null;
       if (kind === "finished") {
         if (delivered) {
           await recordUpdateRunVerification(run.runId, { noticeDelivered: true }, { env });
         }
-        if (custody?.status === "completed") {
-          await recordNoticeStep("completed", delivered ? undefined : unconfirmedDelivery);
-        }
+        await recordFinalCustody(custody, delivered);
       }
       if (owned && kind !== "finished") {
         await recordNoticeStep("completed");

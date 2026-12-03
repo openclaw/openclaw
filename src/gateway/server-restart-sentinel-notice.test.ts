@@ -4,7 +4,10 @@ import type { ChannelOutboundAdapter } from "../channels/plugins/types.public.js
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { captureDeliveryQueueStateContext } from "../infra/delivery-queue-sqlite.js";
-import { getDeliveryQueueEntryStatus } from "../infra/delivery-queue-sqlite.test-support.js";
+import {
+  getDeliveryQueueEntryStatus,
+  seedDeliveryQueueEntry,
+} from "../infra/delivery-queue-sqlite.test-support.js";
 import { runOutboundDeliveryInternal } from "../infra/outbound/deliver-queue.js";
 import { PlatformMessageNotDispatchedError } from "../infra/outbound/deliver-types.js";
 import { attachOutboundDeliveryCommitHook } from "../infra/outbound/delivery-commit-hooks.js";
@@ -281,6 +284,52 @@ describe("restart sentinel notice recovery", () => {
         }
       }
       expect(recover).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([false, true])(
+    "settles exhausted completion custody (settlement pending=%s)",
+    async (settlementPending) => {
+      const { createUpdateRunNotifier } = await import("./update-run-notice.runtime.js");
+      const run = runs.createUpdateRun({ trigger: "chat" });
+      runs.recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" });
+      const finished = runs.finishUpdateRun(run.runId, { status: "succeeded" });
+      const id = `update-run-finished:${run.runId}`;
+      seedDeliveryQueueEntry({
+        queueName: OUTBOUND_DELIVERY_QUEUE_NAME,
+        stateDir,
+        status: "failed",
+        entry: {
+          id,
+          enqueuedAt: Date.now(),
+          retryCount: 3,
+          ...(settlementPending ? { recoveryState: "settlement_pending" } : {}),
+        },
+      });
+      const notify = await createUpdateRunNotifier(
+        finished,
+        () => ({}),
+        {},
+        {
+          kind: "none",
+          reason: "old route is unavailable",
+        },
+      );
+      expect(await notify(finished, "finished")).toEqual({ delivered: false, owned: true });
+      const settled = runs.getUpdateRun(run.runId)!;
+      expect(settled.steps).toContainEqual(
+        expect.objectContaining({
+          step: "notice:finished",
+          status: "skipped",
+          detail: "delivery intent failed; outcome retained in update history",
+        }),
+      );
+      expect(settled.verification.noticeDelivered).not.toBe(true);
+      expect(await runs.listUpdateRunsAsync({ pendingNotice: true })).toEqual([]);
+      expect(await notify(settled, "finished")).toEqual({ delivered: false, owned: true });
+      expect(sendBatch).not.toHaveBeenCalled();
+      expect(recover).not.toHaveBeenCalled();
+      expect(queueStatus(id)).toBe("failed");
     },
   );
 

@@ -1336,6 +1336,43 @@ describe("scheduleRestartSentinelWake", () => {
     },
   );
 
+  it.each([false, true])(
+    "consumes a failed completion owner without resending (settlement pending=%s)",
+    async (settlementPending) => {
+      const run = createUpdateRun({
+        trigger: "chat",
+        origin: {
+          sessionKey: "agent:main:main",
+          deliveryContext: { channel: "telegram", to: "room-77", accountId: "bot" },
+        },
+      });
+      recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" });
+      finishUpdateRun(run.runId, { status: "succeeded" });
+      mocks.readRestartSentinel.mockResolvedValue(
+        sentinelFixture({
+          kind: "update",
+          status: "ok",
+          ts: 123,
+          stats: { mode: "npm", runId: run.runId },
+        }),
+      );
+      mocks.findDeliveryIntentOwner.mockResolvedValue({
+        status: "failed",
+        ...(settlementPending ? { settlementPending: true } : {}),
+      });
+      await wakeRestartSentinel();
+      expect(mocks.clearSentinel).toHaveBeenCalledWith(123, queueContext.environment);
+      expect(mocks.enqueueDeliveryOnce).not.toHaveBeenCalled();
+      expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
+      expect(getUpdateRun(run.runId)?.steps).toContainEqual(
+        expect.objectContaining({
+          step: "notice:finished",
+          status: "skipped",
+        }),
+      );
+    },
+  );
+
   it("preserves an explicit targetless CLI note", async () => {
     const sessionKey = "agent:ops:main";
     const entry = { sessionId: "system-note", updatedAt: 1 };

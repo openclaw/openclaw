@@ -1,5 +1,5 @@
-# PR #211125: 592 net test lines minus the standard 400-line allowance.
+# PR #211125: 678 net test lines minus the standard 400-line allowance.
 # Real Git/SQLite preparation covers committed and rolled-back receipts before replacement.
 # Gateway tests cover late readiness, restart discovery, active delivery isolation, and old UI events.
 # Notice tests cover Slack thread scope, pinned accounts, replaced internal sessions, completed queue custody, and retained final skips.
-192
+278
