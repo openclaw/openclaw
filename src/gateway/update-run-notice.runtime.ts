@@ -115,6 +115,9 @@ export async function createUpdateRunNotifier(
           await recordUpdateRunVerification(run.runId, { noticeDelivered: true }, { env });
           return { delivered: false, owned: true };
         }
+        if (custody?.status === "pending") {
+          return { delivered: false, owned: true };
+        }
         if (
           currentTarget.kind === "internal" &&
           run.steps.some((step) => step.step === "notice:ack" && step.status === "completed")
