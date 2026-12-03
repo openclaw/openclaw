@@ -37,6 +37,8 @@ export type SpeechTelephonySynthesisRequest = Omit<SpeechSynthesisRequest, "targ
 
 /** Provider hook input for applying persona/config before synthesis. */
 export type SpeechProviderPrepareSynthesisContext = SpeechSynthesisRequest & {
+  /** True for Gateway-synthesized Talk replies. */
+  isTalk?: boolean;
   persona?: ResolvedTtsPersona;
   personaProviderConfig?: SpeechProviderConfig;
 };
@@ -78,8 +80,6 @@ export type SpeechProviderResolveTalkConfigContext = {
 
 /** Provider hook input for per-call talk-command overrides. */
 export type SpeechProviderResolveTalkOverridesContext = {
-  /** Effective speech settings for a Talk reply; absent for standalone TTS overrides. */
-  providerConfig?: SpeechProviderConfig;
   talkProviderConfig: TalkProviderConfig;
   params: Record<string, unknown>;
 };

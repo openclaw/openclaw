@@ -427,7 +427,6 @@ export const talkHandlers: GatewayRequestHandlers = {
           normalizeOptionalString(params.voiceId),
         );
         const providerOverrides = speechProvider.resolveTalkOverrides({
-          providerConfig: setup.cfg.tts?.providers?.[setup.provider],
           talkProviderConfig: setup.providerConfig,
           params: {
             ...params,

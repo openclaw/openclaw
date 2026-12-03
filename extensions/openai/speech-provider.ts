@@ -375,20 +375,25 @@ export function buildOpenAISpeechProvider(): SpeechProviderPlugin {
         responseFormat: responseFormat ?? base.responseFormat,
       };
     },
-    resolveTalkOverrides: ({ params, providerConfig }) => {
-      const voice = normalizeOptionalString(params.voiceId);
-      let model = normalizeOptionalString(params.modelId);
-      if (providerConfig) {
-        const config = normalizeOpenAIProviderConfig(providerConfig, "resolved");
-        const selected = model ?? config.model;
-        if (
-          !isCustomOpenAITtsBaseUrl(config.baseUrl) &&
-          (selected === "tts-1" || selected === "tts-1-hd") &&
-          MINI_TTS_ONLY_VOICES.has(voice ?? config.voice)
-        ) {
-          model = "gpt-4o-mini-tts";
-        }
+    prepareSynthesis: ({ isTalk, providerConfig, providerOverrides }) => {
+      if (!isTalk) {
+        return undefined;
       }
+      const config = normalizeOpenAIProviderConfig(providerConfig, "resolved");
+      const model = normalizeOptionalString(providerOverrides?.model) ?? config.model;
+      const voice = normalizeOptionalString(providerOverrides?.voice) ?? config.voice;
+      if (
+        !isCustomOpenAITtsBaseUrl(config.baseUrl) &&
+        (model === "tts-1" || model === "tts-1-hd") &&
+        MINI_TTS_ONLY_VOICES.has(voice)
+      ) {
+        return { providerOverrides: { model: "gpt-4o-mini-tts" } };
+      }
+      return undefined;
+    },
+    resolveTalkOverrides: ({ params }) => {
+      const voice = normalizeOptionalString(params.voiceId);
+      const model = normalizeOptionalString(params.modelId);
       const speed = asFiniteNumber(params.speed);
       return {
         ...(voice ? { voice } : {}),
