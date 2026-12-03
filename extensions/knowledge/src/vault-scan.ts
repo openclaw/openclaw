@@ -96,11 +96,9 @@ export class VaultScanner {
     private readonly cache?: ScanCache,
   ) {}
   private read(relative: string) {
-    return readText(
-      this.root,
-      relative,
-      relative.endsWith(".md") ? RECORD_MAX_BYTES : AUXILIARY_MAX_BYTES,
-    );
+    return readText(this.root, relative, {
+      maxBytes: relative.endsWith(".md") ? RECORD_MAX_BYTES : AUXILIARY_MAX_BYTES,
+    });
   }
   /** Current catalog. Reuses the cached scan when no record, ontology or cited
    * file changed; otherwise scans, observes and caches a frozen result. Overlay
