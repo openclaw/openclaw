@@ -28,9 +28,9 @@ export class AcpTranslatorDisconnects {
       runId: string,
     ) => AcpPendingPrompt | undefined,
     private readonly settleRecoveredPrompt: (
-      sessionId: string,
       pending: AcpPendingPrompt,
       result: AcpAgentWaitResult,
+      disconnectContext: AcpDisconnectContext,
     ) => Promise<void>,
     private readonly rejectPendingPrompt: (
       pending: AcpPendingPrompt,
@@ -207,7 +207,7 @@ export class AcpTranslatorDisconnects {
           (disposition === "visible" ||
             (result.endedAt !== undefined && (disposition !== undefined || deadlineExpired))))
       ) {
-        await this.settleRecoveredPrompt(sessionId, currentPending, result);
+        await this.settleRecoveredPrompt(currentPending, result, disconnectContext);
         continue;
       }
       if (this.disconnectGeneration !== observedDisconnectGeneration) {

@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 import OpenClawKit
-import OpenClawProtocol
 
 /// Who has this Gateway open and which chats they show, read on the chat's own connection, and
 /// the chat this presentation last told the Gateway it shows.
@@ -28,6 +27,9 @@ final class ChatSessionPresence {
     var mentionCandidates: [OpenClawChatMentionCandidate] = []
     @ObservationIgnored var mentionTask: Task<Void, Never>?
     @ObservationIgnored var mentionPicks: [ChatMentionPick] = []
+    /// Who has access to the chat, as the owner's `session.members.listEvidence` reports it.
+    var members: ChatSessionMembers?
+    @ObservationIgnored var membersTask: Task<Void, Never>?
     /// Nil until the first declaration; then the chat last declared, nil once it stopped.
     @ObservationIgnored var declared: OpenClawChatSessionTarget??
 
@@ -40,6 +42,8 @@ final class ChatSessionPresence {
         self.people.disconnect()
         self.typistExpiry?.cancel()
         if !self.typists.isEmpty { self.typists = [] }
+        self.membersTask?.cancel()
+        if self.members != nil { self.members = nil }
         if !keepingDeclaration { self.declared = nil }
     }
 }

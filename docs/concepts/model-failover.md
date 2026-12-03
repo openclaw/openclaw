@@ -370,7 +370,7 @@ Use `openai:*` for both ChatGPT/Codex OAuth profiles and OpenAI API-key profiles
 
 Use a user-pinned profile to make one account/key the durable first preference for that session. If it becomes unavailable, OpenClaw temporarily rotates through the remaining eligible `auth.order.openai` profiles and returns to the pinned profile after recovery.
 
-Some providers keep automatic turns on one billing class, such as the Google AI Ultra plan rather than API-key billing. A plan limit or sign-in failure stops the turn instead of silently switching classes. To allow crossing, configure an explicit auth order such as `auth.order.google` that lists accounts from both classes.
+Some providers keep automatic turns on one billing class, such as a subscription plan rather than API-key billing. A plan limit or sign-in failure stops the turn instead of silently switching classes. To allow crossing, configure an explicit auth order such as `auth.order.google` that lists accounts from both classes.
 
 ## Cooldowns
 
@@ -690,6 +690,18 @@ That cooldown summary is model-aware:
 When chat skips its only model, it shows a provider reset date if the stored
 provider deadline matches the cooldown for that account and model. Older
 cooldowns without a recorded provider deadline still enforce their saved wait.
+
+A provider entry bound to one saved account reports only that account’s reset;
+a different saved key becoming available does not make the bound route usable.
+When every eligible account for that model is rate-limited and each has its own
+provider reset, chat names the account that resets first and the one that
+resets last, for example "Retry with account 1 in 10 minutes. Account 2 resets
+in 60 minutes." To try sooner, choose another model or set up fallbacks in Settings.
+Accounts are numbered in auth profile ID order among the
+accounts OpenClaw could use for that model; `openclaw models auth list --provider <id>`
+lists saved profiles in the same ID order. Chat never shows profile IDs, emails,
+or keys. With a single account, a direct credential, a missing provider reset,
+or another block such as billing, chat keeps the single model-wide reset above.
 
 ## Related config
 

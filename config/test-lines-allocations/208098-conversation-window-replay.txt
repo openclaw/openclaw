@@ -1,2 +1,2 @@
-# The real cron deletion, terminal settlement and durable replay regression for #208098.
+# The real cron deletion, terminal settlement and durable replay regression.
 191

@@ -1,5 +1,5 @@
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
-import { SESSIONS_PATCH_MANY_MAX_TARGETS } from "../../../../packages/gateway-protocol/src/index.js";
+import { SESSIONS_PATCH_MANY_MAX_TARGETS } from "../../../../packages/gateway-protocol/src/schema/sessions-patch.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { formatUiError } from "../format-error.ts";
 import { readSessionMethodAccess } from "../session-method-access.ts";
