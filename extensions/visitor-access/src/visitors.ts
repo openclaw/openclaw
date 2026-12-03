@@ -595,7 +595,7 @@ export class VisitorAccessService {
           .toSorted((left, right) => left - right);
         return {
           text: removed
-            ? `Revoked visitor access for ${who}.${stop.status === "unconfirmed" ? (workerIds.length ? ` Background-command termination on worker ${workerIds.join(", ")} is unconfirmed.` : " Background-command termination is unconfirmed.") : ""}`
+            ? `Revoked visitor access for ${who}.${stop.status === "unconfirmed" ? `${workerIds.length ? ` Background-command termination on worker ${workerIds.join(", ")} is unconfirmed.` : " Background-command termination is unconfirmed."} Inspect the affected session's worker placement and use placement Stop or reclaim to end any remaining commands. Access remains revoked.` : ""}`
             : `No visitor grant found for ${who}; nothing to revoke.`,
           details: {
             outcome: removed ? "revoked" : "not_found",

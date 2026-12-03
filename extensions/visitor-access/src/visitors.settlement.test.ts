@@ -33,6 +33,8 @@ describe("Visitor grant termination outcomes", () => {
     expect(result.text).toContain(
       "Background-command termination on worker worker-A is unconfirmed",
     );
+    expect(result.text).toContain("use placement Stop or reclaim");
+    expect(result.text).toContain("Access remains revoked.");
     expect(authority.signal.aborted).toBe(true);
     expect(fixture.authorize([original.email])).toBeUndefined();
     expect(fixture.grants.has(original.email)).toBe(false);
