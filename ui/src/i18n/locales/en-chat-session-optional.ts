@@ -330,6 +330,8 @@ const catalog = {
       desktopFor: "for",
       desktopShowMore: "Show more",
       loadedCount: "{count} loaded",
+      rosterOutdated:
+        "The gateway returned an older subagent list. Retry to check the current status.",
       showMoreWorking: "Show more working agents",
       showMoreFinished: "Show more finished agents",
       mobileFinished: "Finished",

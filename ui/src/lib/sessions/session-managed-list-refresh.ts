@@ -189,6 +189,7 @@ export function createSessionManagedListRefresh(
     const pageEnd = (response.offset ?? requestParams.offset ?? 0) + response.sessions.length;
     const hasMore = response.hasMore ?? (totalCount !== undefined && pageEnd < totalCount);
     const pagination = {
+      prefixSampledAt: !requestParams.offset ? response.ts : undefined,
       count: receivedKeys.size,
       totalCount,
       hasMore,

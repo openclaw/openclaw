@@ -1,5 +1,6 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { t } from "../../lib/reactive/i18n.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { childSessionListQuery } from "../../lib/sessions/child-session-data.ts";
 import type { SessionCapability, SessionListSnapshot } from "../../lib/sessions/index.ts";
@@ -16,8 +17,9 @@ type ChildList = {
   retryContinuation?: boolean;
   verifyThrough?: number;
   requestedRows?: number;
-  missing?: Map<string, number>;
-  covering?: boolean;
+  handoff?: { after: number; visible: Set<string> };
+  covering?: Promise<void>;
+  retryCoverage?: boolean;
 };
 type Branch = {
   key: string;
@@ -27,7 +29,7 @@ type Branch = {
   windows: Partial<Record<ChildView, ChildList>>;
   refreshing?: Promise<void>;
   conflictingRows?: boolean;
-  absence?: { confirmed: boolean };
+  absence?: { confirmed: boolean; window?: ChildList };
 };
 
 type RevealedDepth = { sessionId?: string; limits: Partial<Record<ChildView, number>> };
@@ -51,8 +53,15 @@ function rememberDepth(branch: Branch, saved: Map<string, RevealedDepth>): void 
 // Windows can publish opposite sides of a transition in either order. Never
 // merge run fields across session generations or draw Stop from an ambiguous row.
 function branchRows(branch: Branch): { rows: readonly GatewaySessionRow[]; conflict: boolean } {
-  const working = branch.windows.working?.snapshot?.result;
-  const finished = branch.windows.finished?.snapshot?.result;
+  const visible = (list?: ChildList) => {
+    const result = list?.snapshot?.result;
+    const handoff = list?.handoff;
+    return result && handoff
+      ? { ...result, sessions: result.sessions.filter((row) => handoff.visible.has(row.key)) }
+      : result;
+  };
+  const working = visible(branch.windows.working);
+  const finished = visible(branch.windows.finished);
   if (!working?.sessions.length || !finished?.sessions.length) {
     return {
       rows: working?.sessions.length ? working.sessions : (finished?.sessions ?? []),
@@ -136,7 +145,7 @@ export class SubagentsPanelChildren {
   private applying = false;
   private disposed = false;
   private more: Partial<Record<ChildView, ChildList>> = {};
-  private appending?: Promise<void>;
+  private appending?: { list: ChildList; done: Promise<void> };
   private retry?: ChildList;
 
   constructor(
@@ -197,9 +206,13 @@ export class SubagentsPanelChildren {
           list.error = snapshot.error ?? undefined;
           if (!list.error) {
             list.retryContinuation = false;
+            if (list.handoff && (this.coveringSample(list) ?? -Infinity) > list.handoff.after) {
+              list.handoff = undefined;
+              list.retryCoverage = false;
+            }
             this.checkDepartures(branch, list, previous);
           }
-          this.coverDepartures(list);
+          void this.coverDepartures(list);
         }
         this.publish();
       }
@@ -208,66 +221,75 @@ export class SubagentsPanelChildren {
     return list;
   }
 
+  private coveringSample(list: ChildList): number | undefined {
+    const page = list.snapshot?.pagination;
+    return page && (!page.hasMore || page.count >= (list.requestedRows ?? list.query.limit))
+      ? page.prefixSampledAt
+      : undefined;
+  }
+
   private checkDepartures(branch: Branch, list: ChildList, previous?: SessionListSnapshot): void {
     const before = previous?.result;
     const after = list.snapshot?.result;
     const other = branch.windows[list.query.subagentView === "working" ? "finished" : "working"];
-    const opposite = other?.snapshot?.result;
     if (
       !before?.sessions.length ||
       !after ||
       before === after ||
       !completeWindow(list) ||
-      previous?.pagination?.hasMore ||
       !other ||
-      !opposite ||
-      other.error ||
-      opposite.ts > after.ts
+      (this.coveringSample(other) ?? -Infinity) > after.ts
     ) {
       return;
     }
-    const present = new Set([...after.sessions, ...opposite.sessions].map((row) => row.key));
+    const present = new Set(after.sessions.map((row) => row.key));
     for (const row of before.sessions) {
-      // Expanded coordinators already confirm the branch before releasing descendants.
-      if (!present.has(row.key) && !this.branches.has(row.key)) {
-        (other.missing ??= new Map()).set(row.key, after.ts);
+      if (!present.has(row.key)) {
+        // Keep unaffected visible rows. Memory stays bounded by the already-held
+        // opposite page even if more workers settle while its gateway is stale.
+        const handoff = (other.handoff ??= {
+          after: after.ts,
+          visible: new Set(other.snapshot?.result?.sessions.map((session) => session.key)),
+        });
+        handoff.after = Math.max(handoff.after, after.ts);
+        handoff.visible.delete(row.key);
+        const descendant = this.branches.get(row.key);
+        if (descendant?.parent === branch) {
+          descendant.absence = { confirmed: false, window: other };
+        }
       }
     }
-    this.coverDepartures(other);
+    void this.coverDepartures(other);
   }
 
-  private coverDepartures(list: ChildList): void {
-    if (!list.missing || list.covering || list.snapshot?.loading || !this.current(list)) {
-      return;
+  // A departure gets one automatic offset-zero read of the held window. Only
+  // its Gateway sample can confirm the held window; an older reply exposes Retry.
+  private coverDepartures(list: ChildList, retry = false): Promise<void> | undefined {
+    if (
+      list.covering ||
+      !list.handoff ||
+      !list.snapshot?.result ||
+      list.snapshot.loading ||
+      !this.current(list) ||
+      (!retry && (list.error || list.retryCoverage))
+    ) {
+      return list.covering;
     }
-    // One bounded read covers this window's missing siblings. If the opposite
-    // read is already underway, its observer first gets to satisfy the request.
-    list.covering = true;
-    void Promise.resolve()
+    list.retryCoverage = false;
+    list.covering = Promise.resolve()
       .then(async () => {
-        const latest = list.snapshot?.result;
-        const missing = list.missing;
-        if (list.snapshot?.loading || !missing || !this.current(list)) {
-          return;
-        }
-        list.missing = undefined;
-        if (!latest || list.error) {
-          return;
-        }
-        for (const row of latest.sessions) {
-          missing.delete(row.key);
-        }
-        if ([...missing.values()].some((at) => latest.ts <= at)) {
-          await this.read(list);
+        if (this.current(list) && list.handoff && !list.snapshot?.loading) {
+          await this.read(list, undefined, list.requestedRows);
+          list.retryCoverage = Boolean(list.handoff);
         }
       })
       .finally(() => {
-        list.covering = false;
+        list.covering = undefined;
         if (this.current(list)) {
-          this.coverDepartures(list);
           this.publish();
         }
       });
+    return list.covering;
   }
 
   private async read(list: ChildList, offset?: number, minimumRows?: number): Promise<void> {
@@ -319,9 +341,13 @@ export class SubagentsPanelChildren {
   }
 
   async refresh(): Promise<void> {
-    await this.appending;
+    await this.appending?.done;
     if (this.current()) {
-      await Promise.all([...this.branches.values()].map((branch) => this.refreshBranch(branch)));
+      const branches = [...this.branches.values()];
+      await Promise.all(branches.map((branch) => this.refreshBranch(branch)));
+      await Promise.all(
+        branches.flatMap((branch) => Object.values(branch.windows).map((list) => list.covering)),
+      );
     }
   }
 
@@ -329,7 +355,8 @@ export class SubagentsPanelChildren {
     const branch = this.branches.get(parentKey);
     return Boolean(
       branch &&
-      (branch.refreshing ||
+      (!this.presented.has(parentKey) ||
+        branch.refreshing ||
         Object.values(branch.windows).some((list) => list.covering || list.snapshot?.loading)),
     );
   }
@@ -370,7 +397,9 @@ export class SubagentsPanelChildren {
   async retryPage(): Promise<void> {
     const list = this.retry;
     if (list && this.current(list)) {
-      if (list.retryContinuation || list.verifyThrough !== undefined) {
+      if (list.handoff && list.retryCoverage) {
+        await this.coverDepartures(list, true);
+      } else if (list.retryContinuation || list.verifyThrough !== undefined) {
         await this.continuePage(list);
       } else {
         await this.read(list);
@@ -387,9 +416,14 @@ export class SubagentsPanelChildren {
 
   private async continuePage(list: ChildList): Promise<void> {
     if (this.appending) {
-      return this.appending;
+      const pending = this.appending;
+      await pending.done;
+      if (pending.list !== list && this.current(list)) {
+        return this.continuePage(list);
+      }
+      return;
     }
-    this.appending = Promise.resolve()
+    const done = Promise.resolve()
       .then(async () => {
         if (list.snapshot?.loading) {
           await this.sessions.refreshList(list.query);
@@ -437,8 +471,9 @@ export class SubagentsPanelChildren {
         this.appending = undefined;
         this.publish();
       });
+    this.appending = { list, done };
     this.publish();
-    return this.appending;
+    return done;
   }
 
   private publish(): void {
@@ -530,10 +565,12 @@ export class SubagentsPanelChildren {
     }
     const failures = lists.filter((list) => list.error);
     const failedRead = failures.find((list) => !this.recoverablePage(list));
-    this.retry = failures.find(this.recoverablePage);
+    this.retry = failures.find(this.recoverablePage) ?? lists.find((list) => list.retryCoverage);
     const error = failedRead?.error ?? null;
-    const pageError = this.retry?.error ?? null;
-    const covering = lists.some((list) => list.missing || list.covering);
+    const pageError =
+      this.retry?.error ??
+      (this.retry?.retryCoverage ? t("chat.subagentsPanel.rosterOutdated") : null);
+    const covering = lists.some((list) => list.handoff || list.covering);
     const hasResult =
       Boolean(root.working?.snapshot?.result) &&
       (rows.length > 0 ||
@@ -583,6 +620,12 @@ export class SubagentsPanelChildren {
         (!failed.length && windows.some((list) => list.snapshot?.readSucceeded === false))
       ) {
         return;
+      }
+      if (branch.absence?.window) {
+        if (!failed.length && branch.absence.window.handoff) {
+          return;
+        }
+        branch.absence.confirmed = true;
       }
       if (!failed.length && !branch.absence?.confirmed) {
         // Working and finished can replace their windows in either order.
