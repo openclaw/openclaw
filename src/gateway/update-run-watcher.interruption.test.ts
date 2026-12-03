@@ -180,11 +180,16 @@ it("recovers an acknowledged terminal notice hidden by newer update history", as
   const newer = createUpdateRun({ trigger: "cli" });
   finishUpdateRun(newer.runId, { status: "failed", reason: "no-target" });
   vi.mocked(notifyUpdateRunPhase).mockReset().mockResolvedValue(undefined);
-  watcher = startUpdateRunWatcher({ lifecycle, broadcast: vi.fn(), log: { warn: vi.fn() } });
+  const broadcast = vi.fn();
+  watcher = startUpdateRunWatcher({ lifecycle, broadcast, log: { warn: vi.fn() } });
   await vi.waitFor(() => expect(notifyUpdateRunPhase).toHaveBeenCalledOnce());
   await watcher.stop();
   expect(notifyUpdateRunPhase).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ runId: previous.runId, status: "failed" }),
+  );
+  expect(broadcast).not.toHaveBeenCalledWith(
+    "update.run.changed",
+    expect.objectContaining({ runId: previous.runId }),
   );
 });
 
@@ -200,11 +205,17 @@ it("observes an active update while historical notice delivery is pending", asyn
   try {
     await vi.waitFor(() => expect(notifyUpdateRunPhase).toHaveBeenCalledOnce());
     const active = createUpdateRun({ trigger: "cli" });
+    recordUpdateRunPhase(active.runId, "activating");
     wakeUpdateRunWatcher(active.runId);
     await vi.waitFor(() =>
       expect(broadcast).toHaveBeenCalledWith(
         "update.run.changed",
         expect.objectContaining({ runId: active.runId, status: "running" }),
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(notifyUpdateRunPhase).toHaveBeenCalledWith(
+        expect.objectContaining({ runId: active.runId, phase: "activating" }),
       ),
     );
   } finally {

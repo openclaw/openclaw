@@ -47,9 +47,55 @@ export function startUpdateRunWatcher(params: {
   let scanning: Promise<void> | undefined;
   let scanRequested = false;
   let reconcileAllRequested = false;
-  let scanPendingNotices = true;
-  let recoveringNotice = false;
-  let noticeCursor: { createdAtMs: number; runId: string } | undefined;
+  let historyRequested = false;
+  let history: Promise<void> | undefined;
+  const recoverPendingNotices = () => {
+    historyRequested = true;
+    if (history || work.isClosing) {
+      return;
+    }
+    // Historical delivery has its own bounded chain: it cannot publish old UI
+    // activity or hold an active update's notice behind a slow transport.
+    history = work
+      .track(async () => {
+        while (historyRequested && !work.isClosing) {
+          historyRequested = false;
+          let before: { createdAtMs: number; runId: string } | undefined;
+          while (!work.isClosing) {
+            const [run] = await listUpdateRunsAsync({
+              completedStep: "notice:ack",
+              pendingNotice: true,
+              limit: 1,
+              before,
+            });
+            if (!run || work.isClosing) {
+              break;
+            }
+            before = { createdAtMs: run.createdAtMs, runId: run.runId };
+            const { notifyUpdateRunPhase } = await import("./update-run-notice.runtime.js");
+            if (work.isClosing) {
+              break;
+            }
+            try {
+              await notifyUpdateRunPhase(run);
+            } catch (error) {
+              params.log.warn(`update run notice failed: ${formatErrorMessage(error)}`);
+            }
+          }
+        }
+      })
+      .catch((error: unknown) => {
+        if (!work.isClosing) {
+          params.log.warn(`update history notice failed: ${formatErrorMessage(error)}`);
+        }
+      })
+      .finally(() => {
+        history = undefined;
+        if (historyRequested && !work.isClosing) {
+          recoverPendingNotices();
+        }
+      });
+  };
 
   const schedulePublication = async () => {
     publicationTimer?.cancel();
@@ -107,31 +153,8 @@ export function startUpdateRunWatcher(params: {
         watched?.sentinelDeadline || (!watched && reconciled.length === 0)
           ? (await listUpdateRunsAsync({ active: true, limit: 1 }))[0]
           : undefined;
-      let pendingNotice: UpdateRunRecord | undefined;
-      // Drain historical acknowledgements once per startup with a bounded cursor.
-      // Active work wins; failed delivery cannot spin on the same historical row.
-      if (
-        !watched &&
-        !nextActive &&
-        reconciled.length === 0 &&
-        scanPendingNotices &&
-        !recoveringNotice
-      ) {
-        [pendingNotice] = await listUpdateRunsAsync({
-          completedStep: "notice:ack",
-          pendingNotice: true,
-          limit: 1,
-          before: noticeCursor,
-        });
-        if (pendingNotice) {
-          noticeCursor = { createdAtMs: pendingNotice.createdAtMs, runId: pendingNotice.runId };
-        } else {
-          scanPendingNotices = false;
-        }
-      }
       const run =
-        nextActive ??
-        (watched ? await getUpdateRunAsync(watched.runId) : (reconciled.shift() ?? pendingNotice));
+        nextActive ?? (watched ? await getUpdateRunAsync(watched.runId) : reconciled.shift());
       if (work.isClosing) {
         return;
       }
@@ -207,20 +230,11 @@ export function startUpdateRunWatcher(params: {
               }),
           );
         }
+        if (terminal) {
+          recoverPendingNotices();
+        }
       }
       if (terminal && !awaitingSentinel) {
-        if (pendingNotice) {
-          // One historical delivery at a time; its transport must not block active scans.
-          recoveringNotice = true;
-          void notices.finally(() => {
-            recoveringNotice = false;
-            void scan(false);
-          });
-        } else {
-          // Preparation can settle an older trial after the initial history scan.
-          scanPendingNotices = true;
-          noticeCursor = undefined;
-        }
         watched = undefined;
         void scan(reconcileAll);
         return;
@@ -331,6 +345,7 @@ export function startUpdateRunWatcher(params: {
   };
   wakeCurrentWatcher = wake;
   wake();
+  recoverPendingNotices();
   return {
     stop: async () => {
       work.beginClose();
