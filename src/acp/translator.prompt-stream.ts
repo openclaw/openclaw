@@ -12,7 +12,6 @@ import type { AcpSessionStore } from "@openclaw/acp-core/session";
 import type { AcpServerOptions } from "@openclaw/acp-core/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-stream-message.js";
-import { recoverTerminalReply } from "../../packages/gateway-client/src/run-recovery-text.js";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import type { GatewayClient } from "../gateway/client.js";
 import { normalizeTerminalChatSendAckStatus } from "../shared/chat-send-ack-status.js";
@@ -22,6 +21,7 @@ import { extractAttachmentsFromPrompt, extractTextFromPrompt } from "./event-map
 import { parseSessionMeta } from "./session-mapper.js";
 import { AcpTranslatorAgentEvents } from "./translator.agent-events.js";
 import { AcpTranslatorDisconnects } from "./translator.disconnects.js";
+import { readCommittedReply } from "./translator.prompt-recovery.js";
 import type {
   AcpAgentWaitResult,
   AcpDisconnectContext,
@@ -518,7 +518,8 @@ export class AcpTranslatorPromptStream {
     if (state === "final") {
       if (payload.message === undefined && runId === pending.idempotencyKey) {
         // Queued final frames leave the committed reply to the transcript.
-        const fullText = (await this.readCommittedReply(pending)).outputText?.trimEnd() ?? "";
+        const reply = await readCommittedReply(this.gateway, this.sessionStore, pending);
+        const fullText = reply.outputText?.trimEnd() ?? "";
         if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending) {
           return;
         }
@@ -643,27 +644,13 @@ export class AcpTranslatorPromptStream {
     });
   }
 
-  private readCommittedReply(pending: AcpPendingPrompt, result?: AcpAgentWaitResult) {
-    const signal =
-      this.sessionStore.getSession(pending.sessionId)?.abortController?.signal ??
-      new AbortController().signal;
-    return recoverTerminalReply({
-      runId: pending.idempotencyKey,
-      scope: { sessionKey: pending.sessionKey },
-      result,
-      request: (method, params, requestSignal) =>
-        this.gateway.request(method, params, { signal: requestSignal }),
-      signal,
-    }).catch(() => ({ outputText: undefined, unavailable: "recovery-cancelled" }));
-  }
-
   private async settleRecoveredPrompt(
     sessionId: string,
     pending: AcpPendingPrompt,
     result: AcpAgentWaitResult,
     context: AcpDisconnectContext,
   ): Promise<void> {
-    const reply = await this.readCommittedReply(pending, result);
+    const reply = await readCommittedReply(this.gateway, this.sessionStore, pending, result);
     if (
       reply.unavailable === "history-request-failed" &&
       pending.disconnectContext &&
