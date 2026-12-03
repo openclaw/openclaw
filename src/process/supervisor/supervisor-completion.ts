@@ -8,8 +8,8 @@ export async function waitForExecRootCompletion(
   isCancelled: () => boolean,
 ) {
   if (
-    input.executionIntent !== "agent-tool" ||
     input.mode !== "child" ||
+    !input.boundRootExitDrain ||
     process.platform === "win32" ||
     input.cleanupOwnership === "external"
   ) {

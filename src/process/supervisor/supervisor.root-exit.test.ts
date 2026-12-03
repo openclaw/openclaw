@@ -25,7 +25,7 @@ it
     const run = await supervisor.spawn({
       mode: "child",
       argv: ["synthetic-command"],
-      executionIntent: scenario === "internal" ? "gateway-internal" : "agent-tool",
+      boundRootExitDrain: scenario !== "internal",
       ...(scenario === "external" ? { cleanupOwnership: "external" } : {}),
     });
     const settled = vi.fn();

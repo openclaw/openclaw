@@ -824,6 +824,7 @@ export async function runExecProcess({
       managedRun = await spawn({
         ...spawnBase,
         mode: "child",
+        boundRootExitDrain: !opts.sandbox,
         argv: spawnSpec.argv,
         stdinMode: spawnSpec.stdinMode,
       });

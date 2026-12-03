@@ -144,6 +144,8 @@ type SpawnBaseInput = {
 type SpawnChildInput = SpawnBaseInput & {
   mode: "child";
   argv: string[];
+  /** Bound inherited output draining after the root exits for ordinary host exec. */
+  boundRootExitDrain?: boolean;
   /** Append invocation arguments after queued scope admission, immediately before child construction. */
   resolveArgs?: () => string[];
   /** Preserve a distinct invocation name while executing argv[0]. */

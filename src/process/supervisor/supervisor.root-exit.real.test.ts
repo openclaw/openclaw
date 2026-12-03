@@ -10,7 +10,7 @@ it.skipIf(process.platform === "win32").each([false, true])(
     const run = await supervisor.spawn({
       mode: "child",
       argv: ["sh", "-c", "sleep 30 & echo done"],
-      executionIntent: "agent-tool",
+      boundRootExitDrain: true,
       stdinMode: "pipe-closed",
       ...(serviceRelay ? { memoryLimitBytes: 1024 ** 3 } : {}),
     });
