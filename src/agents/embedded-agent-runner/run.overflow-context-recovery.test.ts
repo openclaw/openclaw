@@ -226,6 +226,30 @@ describe("recoverEmbeddedRunOverflow", () => {
     mocks.warn.mockReset();
   });
 
+  it("keeps no-limit overflow copy unchanged when only catalog capacity is known", async () => {
+    const requestModel = {
+      ...testModel,
+      id: "catalog-only-capacity",
+      provider: "catalog-only-provider",
+      api: "openai-completions",
+      baseUrl: "http://127.0.0.1:21166/v1",
+      servingContextLimit: {
+        id: "catalog-only-capacity",
+        api: "openai-completions",
+        baseUrl: "http://127.0.0.1:21166/v1",
+        tokens: 16_384,
+        observedAt: Date.now(),
+      },
+    };
+    const input = makeInput({ requestModel, contextTokenBudget: 16_384 });
+    input.state.overflowCompactionAttempts = 3;
+    expect(await recoverEmbeddedRunOverflow(input)).toMatchObject({
+      action: "surface",
+      userText:
+        "Context overflow: prompt too large for the model. Try /reset (or /new) to start a fresh session, or use a larger-context model.",
+    });
+  });
+
   it("recovers a nine-message chat using the server limit and keeps it for later same-route turns", async () => {
     const model = {
       ...testModel,

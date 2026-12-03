@@ -8,10 +8,7 @@ import {
   type AssistantHistoryMessage,
   type Model,
 } from "../../../llm/types.js";
-import {
-  readLiveServingContextLimit,
-  recordLiveServingContextLimit,
-} from "../../../plugins/provider-catalog-expiry.js";
+import { recordLiveServingContextLimit } from "../../../plugins/provider-catalog-expiry.js";
 import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
   formatContextOverflowLimitGuidance,
@@ -31,6 +28,10 @@ import { isLikelyContextOverflowError } from "../../failover/context-overflow.js
 import { readProviderRequestSizeCeiling } from "../../failover/message-patterns.js";
 import { resolveRetryAfterMs } from "../../failover/retry-evidence.js";
 import type { FailoverClassification, FailoverReason } from "../../failover/signal.js";
+import {
+  readModelServingContextWindow,
+  readRecordedModelServingContextLimit,
+} from "../../model-serving-context.js";
 import { compactionEstimateLimit } from "../../sessions/context-token-pressure.js";
 import { sessionManagerReadToolResultProjectionEntries } from "../../sessions/session-manager-view-types.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
@@ -278,8 +279,8 @@ async function recoverContextPressure(
   input.assertRecoveryActive();
   const statedContextWindow =
     extractObservedOverflowContextWindow(contextOverflowError.text) ??
-    (input.requestModel?.baseUrl
-      ? readLiveServingContextLimit(input.requestModel)?.tokens
+    (input.requestModel && readRecordedModelServingContextLimit(input.requestModel)
+      ? readModelServingContextWindow(input.requestModel)
       : undefined);
   const contextTokenBudget = Math.min(input.contextTokenBudget, statedContextWindow ?? Infinity);
   if (statedContextWindow !== undefined && statedContextWindow < input.contextTokenBudget) {
