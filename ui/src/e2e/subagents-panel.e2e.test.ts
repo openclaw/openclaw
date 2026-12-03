@@ -810,7 +810,8 @@ suite.define(() => {
         await detail.getByRole("button", { name: "Close Review", exact: true }).click();
         await detail.getByRole("button", { name: "Back to Subagents", exact: true }).click();
         await row.waitFor();
-        await expect.poll(() => openRow.ariaSnapshot()).toContain("2 calls");
+        // The current run can include a bounded suffix of unpersisted calls.
+        await expect.poll(() => openRow.ariaSnapshot()).toContain("2+ calls");
         await gateway.deferNext("sessions.abort");
         const stop = otherRow.locator(".subagents-desktop__stop");
         await stop.click();

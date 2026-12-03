@@ -4,7 +4,7 @@ import type {
   NativeSubagentsSnapshot,
   SessionsResolveResult,
 } from "../../../../packages/gateway-protocol/src/index.js";
-import type { GatewayEventFrame } from "../../api/gateway.ts";
+import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { createStandaloneSidebarNarration } from "../../components/app-sidebar-session-narration.ts";
@@ -51,6 +51,25 @@ import { buildToolStreamIdentity, toolStreamIdentityRunId } from "./tool-stream-
 
 const MAX_RETAINED_CALLS = 1024;
 
+// One invalidation token per client also covers panels opened during the fresh read.
+const historyRevisions = new WeakMap<GatewayBrowserClient, string>();
+// Gateway frames carry a per-connection sequence. Unsequenced transports
+// still deliver the same publication payload to all of their consumers.
+const unsequencedChanges = new WeakMap<object, number>();
+let nextChange = 0;
+function historyRevision(event: GatewayEventFrame): string {
+  if (event.seq !== undefined) {
+    return `seq:${event.seq}`;
+  }
+  const change = asOptionalRecord(event.payload) ?? event;
+  let id = unsequencedChanges.get(change);
+  if (id === undefined) {
+    id = ++nextChange;
+    unsequencedChanges.set(change, id);
+  }
+  return `change:${id}`;
+}
+
 export type SubagentsPanelRow = {
   session: GatewaySessionRow;
   modelLabel?: string;
@@ -71,6 +90,7 @@ export type SubagentsPanelInput = {
   agentId: string;
   presented: boolean;
   includeDescendants?: boolean;
+  mobile?: boolean;
 };
 
 type DetailConfirmation = {
@@ -84,7 +104,10 @@ type DetailConfirmation = {
 };
 
 type Metrics = SubagentActivitySnapshot & {
+  sessionId?: string;
+  parentKey?: string;
   history: "unread" | "ready" | "failed";
+  countOnly?: Set<string>;
   liveToolObserved: boolean;
   preparedCalls: Set<string>;
   unidentifiedCall: boolean;
@@ -183,12 +206,7 @@ export class SubagentsPanelData {
             const metrics = this.metrics.get(key);
             const row = this.sessions.find((session) => session.key === key);
             if (metrics && row && isSessionRunStateActive(row)) {
-              if (this.metricsRead?.metrics === metrics) {
-                this.metricsRead.controller.abort();
-                this.metricsRead = undefined;
-              }
-              metrics.complete = false;
-              metrics.history = "unread";
+              this.endMetricCoverage(metrics);
               this.publish();
             }
           }
@@ -216,6 +234,7 @@ export class SubagentsPanelData {
       normalizeAgentId(input.agentId) !== normalizeAgentId(this.input?.agentId);
     const changed =
       parentChanged ||
+      Boolean(input.mobile) !== Boolean(this.input?.mobile) ||
       Boolean(input.includeDescendants) !== Boolean(this.input?.includeDescendants);
     if (!changed && input.presented === this.input?.presented) {
       return;
@@ -378,10 +397,21 @@ export class SubagentsPanelData {
       const row = placement.session;
       this.placements.set(row.key, placement);
       const held = previous.get(row.key);
-      previous.delete(row.key);
       const sameRun = held && runIdentity(held) === runIdentity(row);
-      if (!sameRun) {
-        this.metrics.delete(row.key);
+      const metrics = this.metrics.get(row.key);
+      if (metrics) {
+        metrics.parentKey = placement.parentKey;
+      }
+      if (!sameRun && metrics) {
+        if (row.sessionId && row.sessionId === metrics.sessionId) {
+          // Call counts span runs of the same transcript; the current step does not.
+          this.endMetricCoverage(metrics);
+          if (!held?.activeRunIds?.some((id) => row.activeRunIds?.includes(id))) {
+            metrics.unidentifiedCall = false;
+          }
+        } else {
+          this.metrics.delete(row.key);
+        }
       }
       const sameSample = sameRun && held.runtimeMs === row.runtimeMs;
       return Object.assign({}, row, {
@@ -390,8 +420,14 @@ export class SubagentsPanelData {
           row.runtimeSampledAt ?? (sameSample ? held.runtimeSampledAt : undefined) ?? sampledAt,
       });
     });
-    for (const removedKey of previous.keys()) {
-      this.metrics.delete(removedKey);
+    // A settling child can leave Working before the same branch publishes Finished.
+    for (const [key, metrics] of this.metrics) {
+      if (
+        !this.placements.has(key) &&
+        (snapshot.error || !this.children?.isRevalidating(metrics.parentKey))
+      ) {
+        this.metrics.delete(key);
+      }
     }
     this.checkInspectedMembership();
     this.syncNarration();
@@ -411,7 +447,7 @@ export class SubagentsPanelData {
         startedAt: row.startedAt,
         updatedAt: row.updatedAt,
       })),
-      openSessionKey: this.inspectedKey ?? "",
+      openSessionKey: this.input?.mobile ? "" : (this.inspectedKey ?? ""),
       agentId: this.input?.agentId ?? "main",
     });
   }
@@ -427,6 +463,10 @@ export class SubagentsPanelData {
       this.inspectedAgentId = agent;
       this.missingInspection = undefined;
       this.checkInspectedMembership();
+      const metrics = sessionKey ? this.metrics.get(sessionKey) : undefined;
+      if (metrics?.history === "failed") {
+        metrics.history = "unread";
+      }
       this.syncNarration();
       this.readMetrics();
     }
@@ -638,12 +678,28 @@ export class SubagentsPanelData {
     );
   }
 
-  private metricsFor(key: string): Metrics {
+  private endMetricCoverage(metrics: Metrics): void {
+    if (this.metricsRead?.metrics === metrics) {
+      this.metricsRead.controller.abort();
+      this.metricsRead = undefined;
+    }
+    metrics.countOnly = new Set(metrics.calls.keys());
+    metrics.preparedCalls.clear();
+    metrics.tool = undefined;
+    metrics.liveToolObserved = false;
+    metrics.complete = false;
+    metrics.history = "unread";
+  }
+
+  private metricsFor(row: GatewaySessionRow): Metrics {
+    const key = row.key;
     const held = this.metrics.get(key);
     if (held) {
       return held;
     }
     const metrics: Metrics = {
+      sessionId: row.sessionId,
+      parentKey: this.placements.get(key)?.parentKey,
       calls: new Map(),
       complete: false,
       history: "unread",
@@ -656,10 +712,11 @@ export class SubagentsPanelData {
   }
 
   private readMetrics(): void {
-    const row = this.inspectedKey
-      ? this.sessions.find((candidate) => candidate.key === this.inspectedKey)
-      : undefined;
-    const metrics = row && this.metricsFor(row.key);
+    const row =
+      this.inspectedKey && !this.input?.mobile
+        ? this.sessions.find((candidate) => candidate.key === this.inspectedKey)
+        : undefined;
+    const metrics = row && this.metricsFor(row);
     if (this.metricsRead) {
       if (this.metricsRead.metrics === metrics) {
         return;
@@ -685,7 +742,13 @@ export class SubagentsPanelData {
       !controller.signal.aborted &&
       this.current(generation) &&
       this.metrics.get(row.key) === metrics;
-    const requestKey = `subagent-panel\u0000${row.key}\u0000${row.sessionId ?? ""}`;
+    const previous = new Map(metrics.calls);
+    const requestKey = JSON.stringify([
+      "subagent-panel",
+      row.key,
+      row.sessionId,
+      historyRevisions.get(scope.client),
+    ]);
     void requestSharedHistory(
       null,
       scope.client,
@@ -706,31 +769,60 @@ export class SubagentsPanelData {
           return;
         }
         const snapshot = readSubagentActivitySnapshot(history);
+        // A complete persisted page can still carry only a byte-bounded suffix of live events.
+        const fullPage = snapshot.complete && !history.inFlightRun;
+        snapshot.complete = fullPage && snapshot.calls.size <= MAX_RETAINED_CALLS;
+        for (const id of snapshot.calls.keys()) {
+          if (snapshot.calls.size <= MAX_RETAINED_CALLS) {
+            break;
+          }
+          snapshot.calls.delete(id);
+        }
+        let countOnly: Set<string> | undefined;
         for (const [id, item] of metrics.calls) {
-          if (snapshot.calls.get(id)?.phase !== "end" || item.phase === "end") {
+          const recorded = snapshot.calls.get(id);
+          if (!recorded) {
+            const stale = metrics.countOnly?.has(id);
+            if (
+              stale &&
+              fullPage &&
+              !row.activeRunIds?.includes(toolStreamIdentityRunId(id) ?? "")
+            ) {
+              continue;
+            }
+            if (snapshot.calls.size >= MAX_RETAINED_CALLS) {
+              snapshot.complete = false;
+              continue;
+            }
+            snapshot.calls.set(id, item);
+            if (stale) {
+              (countOnly ??= new Set()).add(id);
+              snapshot.complete = false;
+            }
+            continue;
+          }
+          // History owns the label unless this inspector saw a new update while waiting.
+          if (previous.get(id) !== item && (recorded.phase !== "end" || item.phase === "end")) {
             const prepared = metrics.preparedCalls.has(id);
             const update = readSubagentToolEvent(
               prepared ? "item" : "tool",
               prepared ? item : { ...item, phase: item.phase === "end" ? "result" : item.phase },
-              snapshot.calls.get(id),
+              recorded,
             );
             if (update) {
               snapshot.calls.set(id, update);
             }
           }
         }
-        if (snapshot.calls.size > MAX_RETAINED_CALLS) {
-          snapshot.calls.clear();
-          metrics.preparedCalls.clear();
-          snapshot.complete = false;
-        }
+        metrics.preparedCalls.clear();
         metrics.calls = snapshot.calls;
+        metrics.countOnly = countOnly;
         metrics.complete = snapshot.complete && !metrics.unidentifiedCall;
         metrics.tool = snapshot.tool;
         metrics.history = "ready";
       })
       .catch(() => {
-        // Counts are optional. Explicit refresh retries unavailable history.
+        // Counts are optional. A new inspection or explicit refresh may retry.
       })
       .finally(() => {
         if (this.metricsRead?.controller !== controller) {
@@ -803,10 +895,11 @@ export class SubagentsPanelData {
         const row = this.sessions.find((candidate) =>
           areUiSessionKeysEquivalent(candidate.key, info.key),
         );
-        if (row) {
+        if (row && this.scope) {
+          historyRevisions.set(this.scope.client, historyRevision(event));
           this.metrics.delete(row.key);
-          this.publish();
           this.readMetrics();
+          this.publish();
         }
       }
       return;
@@ -841,7 +934,7 @@ export class SubagentsPanelData {
       this.narration.handleEvent(event);
       return;
     }
-    const metrics = this.metricsFor(row.key);
+    const metrics = this.metricsFor(row);
     const fallback =
       !metrics.liveToolObserved && metrics.tool && !this.narration.read().tools.has(row.key);
     const activity = readSidebarToolActivity(stream, payload.data, metrics.tool);
@@ -856,7 +949,9 @@ export class SubagentsPanelData {
     const item = readSubagentToolEvent(
       payload.stream,
       payload.data,
-      callIdentity ? metrics.calls.get(callIdentity) : undefined,
+      callIdentity && !metrics.countOnly?.has(callIdentity)
+        ? metrics.calls.get(callIdentity)
+        : undefined,
     );
     if (!item) {
       if (fallback && activity !== undefined && !this.narration.read().tools.has(row.key)) {
@@ -874,6 +969,10 @@ export class SubagentsPanelData {
       return;
     }
     const id = buildToolStreamIdentity(runId, item.toolCallId);
+    if (metrics.countOnly?.has(id) && item.suppressChannelProgress) {
+      return;
+    }
+    metrics.countOnly?.delete(id);
     if (metrics.calls.size >= MAX_RETAINED_CALLS && !metrics.calls.has(id)) {
       metrics.complete = false;
     } else {
@@ -903,6 +1002,7 @@ export class SubagentsPanelData {
                 .filter(([identity, item]) => {
                   const runId = toolStreamIdentityRunId(identity);
                   return (
+                    !metrics.countOnly?.has(identity) &&
                     runId !== undefined &&
                     session.activeRunIds?.includes(runId) &&
                     !item.hideFromChannelProgress &&
