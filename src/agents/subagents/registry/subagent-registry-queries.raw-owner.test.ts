@@ -167,37 +167,6 @@ describe("suspended descendant accounting", () => {
   );
 });
 
-it.each([false, true])(
-  "lets a yielded batch own in-flight delivery in projected=%s reads",
-  (projected) => {
-    const now = Date.now();
-    const parent = makeRun({ runId: "yielded-parent", endedAt: now - 2_000 });
-    const child = makeRun({
-      runId: "in-flight-child",
-      requesterSessionKey: parent.childSessionKey,
-      endedAt: now - 1_000,
-      delivery: { status: "in_progress" },
-      requesterSettleWake: { status: "pending", attemptCount: 0, afterRequesterYield: true },
-    });
-    const runs = [parent, child];
-    const count = (rows: SubagentRunRecord[]) =>
-      buildSubagentRunReadIndexFromRuns({
-        runs: projected
-          ? new Map(rows.map((run) => [run.runId, projectSubagentRunForSessionList(run)]))
-          : toRunMap(rows),
-      });
-    const index = count(runs);
-    expect(index.countPendingDescendantRuns(parent.childSessionKey)).toBe(1);
-    expect(
-      index.countPendingDescendantRuns(parent.childSessionKey, { excludeSettledDelivery: true }),
-    ).toBe(0);
-    const ordinary = count([parent, { ...child, requesterSettleWake: undefined }]);
-    expect(
-      ordinary.countPendingDescendantRuns(parent.childSessionKey, { excludeSettledDelivery: true }),
-    ).toBe(1);
-  },
-);
-
 it("does not block completion admission on a delivered descendant's unfinished cleanup", () => {
   const parent = makeRun({
     runId: "parent",

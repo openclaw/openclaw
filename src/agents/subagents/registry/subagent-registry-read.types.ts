@@ -123,8 +123,6 @@ export type SubagentRunReadRecord = {
   cleanupCompletedAt?: number;
   /** Durable outbox marker for parent/external completion delivery. */
   delivery?: SubagentCompletionDeliveryState;
-  /** Only the yielded batch ownership fact is needed by read-side descendant accounting. */
-  requesterSettleWake?: { afterRequesterYield?: true };
   execution: {
     status: "queued" | "running" | "interrupted" | "terminal";
     /** Retained after restart settlement; an interrupted execution is not a task failure. */
