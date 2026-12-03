@@ -113,7 +113,9 @@ export async function stopWorkerProcessesStartedBy(
       const workerId = environmentId
         ? (environments.get?.(environmentId)?.nodeDeviceId ?? environmentId)
         : undefined;
-      if (workerId) workerIds.add(workerId);
+      if (workerId) {
+        workerIds.add(workerId);
+      }
       context.logGateway.warn(
         `Background-command termination${workerId ? ` on worker ${workerId}` : ""} is unconfirmed: ${String(error)}`,
       );

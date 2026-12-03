@@ -180,7 +180,9 @@ it("the role writer settles the selected direct Cron process tree and preserves 
           ensureCanonicalUserProfileForEmail(x + "-cron@example.test"),
         ),
       );
-      for (const person of people) await setCanonicalUserProfileRole(person.id, "admin");
+      for (const person of people) {
+        await setCanonicalUserProfileRole(person.id, "admin");
+      }
       const sources = await Promise.all(
         people.map((p, i) =>
           recoveryFixture(stateDir, p.id, {
@@ -245,8 +247,9 @@ it("the role writer settles the selected direct Cron process tree and preserves 
         }
         await vi.waitFor(
           () => {
-            if (!files.every((f) => fs.existsSync(f.start)))
+            if (!files.every((f) => fs.existsSync(f.start))) {
               throw Error(JSON.stringify(jobs.map((j) => cron.getJob(j.id)?.state)));
+            }
           },
           { timeout: 15000 },
         );
@@ -259,7 +262,9 @@ it("the role writer settles the selected direct Cron process tree and preserves 
             client: createOperatorClient({ profileId: admin.id, scopes: ["operator.admin"] }),
           },
         );
-        for (const f of files) fs.writeFileSync(f.release, "go");
+        for (const f of files) {
+          fs.writeFileSync(f.release, "go");
+        }
         await Promise.all(runs);
         const selectedFiles = expectDefined(files[0], "selected files");
         const otherFiles = expectDefined(files[1], "other files");
@@ -272,7 +277,9 @@ it("the role writer settles the selected direct Cron process tree and preserves 
         await cron.run(selectedJob.id, "force");
         expect(fs.existsSync(selectedFiles.effect)).toBe(false);
       } finally {
-        for (const f of files) fs.writeFileSync(f.release, "cleanup");
+        for (const f of files) {
+          fs.writeFileSync(f.release, "cleanup");
+        }
         await Promise.allSettled(runs);
         cron.stop();
       }
