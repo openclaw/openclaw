@@ -251,6 +251,25 @@ public struct OpenClawChatComposerCapabilityCatalog: Equatable, Sendable {
     }
 }
 
+/// Only the shape of the Add menu, never permission to perform an action.
+struct ChatComposerAddRows: Equatable {
+    let skills: Bool
+    let connectors: Bool
+    let settings: Bool
+
+    init(_ catalog: OpenClawChatComposerCapabilityCatalog) {
+        self.settings = catalog.sessionSettingsAvailable
+        self.skills = self.settings && (!catalog.skillsAvailable || catalog.skills.contains(where: \.isUsable))
+        self.connectors = self.settings && (!catalog.connectorsAvailable || !catalog.connectors.isEmpty)
+    }
+}
+
+extension OpenClawChatComposerSkill {
+    var isUsable: Bool {
+        self.baseEnabled && !self.missingDependencies && !self.blocked
+    }
+}
+
 @MainActor
 @Observable
 final class OpenClawChatComposerCapabilityState {
@@ -265,6 +284,7 @@ final class OpenClawChatComposerCapabilityState {
     var loadGeneration: UInt64 = 0
     var mutationGeneration: UInt64 = 0
     var phase = Phase.idle
+    var addRows: ChatComposerAddRows?
     var catalog = OpenClawChatComposerCapabilityCatalog()
     var isMutating = false
     var notice: String?

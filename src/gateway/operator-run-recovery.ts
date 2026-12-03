@@ -73,20 +73,37 @@ export async function restoreTalkConsultOperator(params: QueuedRecoveryParams) {
 }
 
 /** Scheduled automations start on the grant that creates them: operator.cron, or write. */
-export async function restoreScheduledAutomationOperator(params: QueuedRecoveryParams) {
-  return admitStart(params, "operator.cron", "run this automation");
+export async function restoreScheduledAutomationOperator(
+  params: QueuedRecoveryParams & { hostCommand?: boolean },
+) {
+  return admitStart(
+    params,
+    params.hostCommand ? "operator.write" : "operator.cron",
+    "run this automation",
+    "operator.cron",
+  );
+}
+
+/** First allocation needs the create grant; an uncertain committed allocation is reconciled. */
+export async function restoreWorkerProvisionOperator(
+  params: QueuedRecoveryParams & { committed: boolean },
+) {
+  return params.committed
+    ? admitQueuedSource(params)
+    : admitStart(params, "operator.write", "create this worker");
 }
 
 /** Admission only narrows scopes; a start also needs its grant. Channel senders need none. */
 async function admitStart(
   params: QueuedRecoveryParams,
-  grant: "operator.sessions.write" | "operator.talk" | "operator.cron",
+  grant: "operator.sessions.write" | "operator.talk" | "operator.cron" | "operator.write",
   action: string,
+  originStartGrant?: "operator.cron",
 ): Promise<RestoredGatewayOperatorAuthority> {
-  const admitted = await admitQueuedSource(params);
+  const admitted = await admitQueuedSource(params, originStartGrant);
   const { channelRecoverySource, scopes } = admitted.authority;
   if (
-    !channelRecoverySource &&
+    (!channelRecoverySource || grant === "operator.write") &&
     !operatorScopeSatisfied(
       admitted.authority.participationCeiling && grant === "operator.sessions.write"
         ? "operator.sessions.read"
@@ -102,6 +119,7 @@ async function admitStart(
 
 async function admitQueuedSource(
   params: QueuedRecoveryParams,
+  originStartGrant = params.liveAuthority?.originStartGrant,
 ): Promise<RestoredGatewayOperatorAuthority> {
   params.assertCurrent();
   const captured = decodeQueuedOperatorRecoverySource(params.source);
@@ -122,7 +140,7 @@ async function admitQueuedSource(
   if (capturedFacts.kind === "unavailable" || capturedFacts.kind === "channel-owner") {
     throw new Error("Queued operator authority cannot be recovered; submit a new request.");
   }
-  const facts = { ...capturedFacts, agentId: params.agentId };
+  const facts = { ...capturedFacts, agentId: params.agentId, originStartGrant };
   const prepared = await prepareOperatorAdmission(facts, params.context);
   try {
     // This producer's custody fence checks the claim/occurrence, not requester policy.
@@ -157,6 +175,7 @@ async function admitQueuedSource(
       ...retainGatewayOperatorInvocation(admitted, {
         participationCeiling: participation.ceiling,
         assertCurrent: participation.assertCurrent,
+        assertFenceCurrent: participation.assertCurrent,
         release: participation.release,
       }),
     };

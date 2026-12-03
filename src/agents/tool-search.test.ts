@@ -1040,7 +1040,6 @@ describe("Tool Search", () => {
       unavailable,
     );
     await expect(runtime.callValue(target.name)).rejects.toThrow(unavailable);
-    expect(runtime.isReplaySafeExactId("openclaw:fake-catalog:diagnostic_target")).toBe(false);
     expect(target.execute).toHaveBeenCalledOnce();
     expect(runtime.telemetry()).toEqual(expected);
   });
@@ -1426,7 +1425,6 @@ describe("Tool Search", () => {
     expect(second.catalogReused).toBe(false);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 function createCatalog(count: number) {
   const config = { tools: { toolSearch: { enabled: true, mode: "tools" as const } } };

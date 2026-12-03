@@ -4,13 +4,12 @@ import SwiftUI
 
 struct RootSidebar: View {
     @Environment(NodeAppModel.self) private var appModel
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var model: RootSidebarModel
     @State private var scrollAnchor = RootSidebarScrollAnchor()
     @State private var pullToSearch = RootSidebarPullTracker()
     @State private var collapsedParents: Set<String> = []
+    @State private var shownChildren: [String: Int] = [:]
     @State private var presentedAttention: OpenClawChatAttentionPresentation?
     @State private var hasShownStartupSkeleton = false
     @AppStorage("sidebar.pinnedSessionsCollapsed") private var pinnedSessionsCollapsed = false
@@ -72,10 +71,15 @@ struct RootSidebar: View {
 
     private var agentHeader: some View {
         HStack(spacing: 8) {
-            // Until the first roster answer there is no agent to name; a placeholder word would swap.
             if let selectedAgent = self.selectedAgent {
-                self.agentIdentity(selectedAgent)
-                self.attentionBadges(for: self.model.sessions, targetID: "agent:\(selectedAgent.id)")
+                RootSidebarAgentIdentity(selectedAgent: selectedAgent)
+            } else {
+                Image("OpenClawHorizontal")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 112)
+                    .frame(minHeight: 44, alignment: .leading)
+                    .accessibilityLabel(Text(verbatim: "OpenClaw"))
             }
             Spacer(minLength: 0)
             self.headerIconButton(
@@ -89,68 +93,12 @@ struct RootSidebar: View {
         .padding(.vertical, 8)
     }
 
-    @ViewBuilder
-    private func agentIdentity(_ selectedAgent: AgentSummary) -> some View {
-        if self.selectableAgents.count > 1 {
-            Menu {
-                Picker(selection: Binding(
-                    get: { selectedAgent.id },
-                    set: { self.appModel.setSelectedAgentId($0) }))
-                {
-                    ForEach(self.selectableAgents, id: \.id) { agent in
-                        Label {
-                            Text(verbatim: AgentIdentityPresentation.displayName(for: agent))
-                                .font(OpenClawType.subheadSemiBold)
-                        } icon: {
-                            self.agentMenuAvatarImage(agent)
-                                .renderingMode(.original)
-                        }
-                        .tag(agent.id)
-                    }
-                } label: {
-                    Text(String(localized: "Agent"))
-                        .font(OpenClawType.subheadSemiBold)
-                }
-                .pickerStyle(.inline)
-            } label: {
-                self.agentSelectorLabel(selectedAgent, showsPicker: true)
-            }
-            .menuIndicator(.hidden)
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("RootTabs.Sidebar.AgentSelector")
-            .accessibilityLabel(String(localized: "Agent"))
-            .accessibilityValue(AgentIdentityPresentation.displayName(for: selectedAgent))
-        } else {
-            self.agentSelectorLabel(selectedAgent, showsPicker: false)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("RootTabs.Sidebar.AgentIdentity")
-        }
-    }
-
     private var selectableAgents: [AgentSummary] {
         self.appModel.displayAgents
     }
 
     private var selectedAgent: AgentSummary? {
         self.selectableAgents.first(where: { $0.id == self.currentAgentID })
-    }
-
-    private func agentSelectorLabel(_ agent: AgentSummary, showsPicker: Bool) -> some View {
-        HStack(spacing: 9) {
-            self.agentAvatarBadge(agent, size: 36)
-            Text(verbatim: AgentIdentityPresentation.displayName(for: agent))
-                .font(OpenClawType.subheadSemiBold)
-                .foregroundStyle(OpenClawSidebarPalette.textStrong)
-                .lineLimit(1)
-            if showsPicker {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(OpenClawSidebarPalette.muted)
-                    .accessibilityHidden(true)
-            }
-        }
-        .frame(minHeight: 44, alignment: .leading)
-        .contentShape(Rectangle())
     }
 
     private var newChatButton: some View {
@@ -203,43 +151,6 @@ struct RootSidebar: View {
         // A cold start draws the sidebar before the routing identity restores the default agent.
         return self.appModel.gatewayDefaultAgentId?.trimmingCharacters(in: .whitespacesAndNewlines)
             ?? self.appModel.cachedAgentIdentities.defaultAgentID ?? ""
-    }
-
-    private func agentAvatarBadge(_ agent: AgentSummary, size: CGFloat) -> some View {
-        ZStack {
-            if let image = self.appModel.agentAvatarImage(for: agent.id) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                Circle()
-                    .fill(OpenClawSidebarPalette.elevated)
-                    .overlay(Circle().strokeBorder(OpenClawSidebarPalette.hairline, lineWidth: 1))
-                // Initials only once the portrait is known to be missing, so they never flash before it.
-                if self.appModel.knowsAgentAvatar(for: agent.id) {
-                    Text(verbatim: AgentIdentityPresentation.badge(
-                        avatarText: agent.identity?["emoji"]?.value as? String,
-                        displayName: AgentIdentityPresentation.displayName(for: agent)))
-                        .font(OpenClawType.caption2Bold)
-                        .foregroundStyle(OpenClawSidebarPalette.textStrong)
-                        .minimumScaleFactor(0.65)
-                        .lineLimit(1)
-                }
-            }
-        }
-        .frame(width: size, height: size)
-        .clipShape(Circle())
-        .accessibilityHidden(true)
-    }
-
-    private func agentMenuAvatarImage(_ agent: AgentSummary) -> Image {
-        let renderer = ImageRenderer(content: agentAvatarBadge(agent, size: 24)
-            .environment(\.colorScheme, self.colorScheme))
-        renderer.scale = self.displayScale
-        guard let image = renderer.uiImage else {
-            return Image(systemName: "person.crop.circle")
-        }
-        return Image(uiImage: image)
     }
 
     private func sessionArea(rowPass: SessionRowPass) -> some View {
@@ -315,7 +226,8 @@ struct RootSidebar: View {
         showsAllSessions: Bool,
         rowPass: SessionRowPass) -> some View
     {
-        VStack(alignment: .leading, spacing: 4) {
+        let pendingOwner = self.isSidebarVisible ? self.model.pendingRosterOwner(appModel: self.appModel) : nil
+        return VStack(alignment: .leading, spacing: 4) {
             if let failure = self.appModel.sessionGroups.failure {
                 Text(verbatim: failure).font(OpenClawType.captionMedium).foregroundStyle(OpenClawBrand.warn)
             }
@@ -341,17 +253,26 @@ struct RootSidebar: View {
                 }
                 .padding(.horizontal, 10)
             }
-            HStack(spacing: 0) {
-                self.sessionSectionHeader(
-                    String(localized: "Sessions"),
-                    isCollapsed: self.$sessionsCollapsed,
-                    id: "RootTabs.Sidebar.SessionsSection")
-                self.attentionBadges(
-                    for: Self.flattened(sections.flatMap(\.nodes)).map(\.session),
-                    targetID: "section:recent")
-            }
+            self.sessionSectionHeader(
+                String(localized: "Sessions"),
+                isCollapsed: self.$sessionsCollapsed,
+                id: "RootTabs.Sidebar.SessionsSection")
+                .overlay(alignment: .trailing) {
+                    if self.model.showsRefreshIndicator(for: pendingOwner) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(.secondary)
+                            .padding(.trailing, 10)
+                            .allowsHitTesting(false)
+                            .accessibilityIdentifier("RootTabs.Sidebar.SessionsRefreshProgress")
+                    }
+                }
+                .task(id: pendingOwner) { await self.model.delayRefreshIndicator(for: pendingOwner) }
             if !self.sessionsCollapsed {
-                let rows = Self.sessionRows(in: sections, collapsedParents: self.collapsedParents)
+                let rows = Self.sessionRows(
+                    in: sections,
+                    collapsedParents: self.collapsedParents,
+                    shownChildren: self.shownChildren)
                 if self.model.isRefreshing, self.model.sessions.isEmpty {
                     self.loadingSessionsRow
                 } else if rows.isEmpty, !hasPinnedSessions {
@@ -475,7 +396,9 @@ struct RootSidebar: View {
                 needsApproval: needsApproval))
             .contextMenu { self.editPagesAction }
             .tint(.primary)
-            self.attentionBadges(for: mainSession.map { [$0] } ?? [], targetID: "home")
+            if let mainSession {
+                self.questionBadge(for: mainSession)
+            }
         }
     }
 
@@ -547,7 +470,7 @@ struct RootSidebar: View {
             query: "",
             currentSessionKey: self.appModel.chatSessionKey,
             mainSessionKey: self.appModel.mainSessionKey,
-            activeAgentID: self.appModel.chatAgentId,
+            activeAgentID: self.appModel.sidebarOwner?.agentID ?? self.appModel.chatAgentId,
             groups: categories.enumerated().map { offset, name in
                 OpenClawChatSessionGroup(name: name, position: offset)
             },
@@ -581,13 +504,23 @@ struct RootSidebar: View {
         nodes.flatMap { [$0] + self.flattened($0.children) }
     }
 
+    /// The drawer lists families newest first, and stops before the family that would pass the cap, so a parent
+    /// never shows without the children it has open.
     static func sessionRows(
-        in sections: [ChatSessionSidebarModel.Section], collapsedParents: Set<String>) -> [ChatSessionSidebarModel.Row]
+        in sections: [ChatSessionSidebarModel.Section],
+        collapsedParents: Set<String>,
+        shownChildren: [String: Int] = [:]) -> [SessionFamilyRow]
     {
-        let rows = ChatSessionSidebarModel.rows(sections.flatMap(\.nodes), byConversationActivity: true) {
-            !collapsedParents.contains($0.id)
+        let roots = ChatSessionSidebarModel.rows(sections.flatMap(\.nodes), byConversationActivity: true) { _ in
+            false
+        }.map(\.node)
+        var rows: [SessionFamilyRow] = []
+        for root in roots {
+            let family = SessionFamilyRows.rows([root], collapsed: collapsedParents, shownChildren: shownChildren)
+            guard rows.isEmpty || rows.count + family.count <= Self.recentSessionCap else { break }
+            rows += family
         }
-        return Array(rows.prefix(Self.recentSessionCap))
+        return rows
     }
 
     static let recentSessionCap = 15
@@ -600,35 +533,51 @@ struct RootSidebar: View {
         let approvals: [OpenClawChatAttentionRequest]
     }
 
-    private func displayRows(_ nodes: [ChatSessionSidebarModel.Node]) -> [ChatSessionSidebarModel.Row] {
-        ChatSessionSidebarModel.rows(nodes) { node in
-            !self.collapsedParents.contains(node.id)
-        }
+    private func displayRows(_ nodes: [ChatSessionSidebarModel.Node]) -> [SessionFamilyRow] {
+        SessionFamilyRows.rows(nodes, collapsed: self.collapsedParents, shownChildren: self.shownChildren)
     }
 
+    /// Each level of children moves in by this much.
+    static let familyIndent: CGFloat = 18
+
+    @ViewBuilder
     private func sessionTreeRow(
-        _ row: ChatSessionSidebarModel.Row,
+        _ row: SessionFamilyRow,
         rowPass: SessionRowPass) -> some View
     {
-        HStack(spacing: 0) {
-            self.sessionButton(row.node, rowPass: rowPass)
-            if !row.node.children.isEmpty {
-                Button {
-                    if !self.collapsedParents.insert(row.id).inserted {
-                        self.collapsedParents.remove(row.id)
+        switch row {
+        case let .session(node, depth):
+            HStack(spacing: 0) {
+                self.sessionButton(node, rowPass: rowPass)
+                if !node.children.isEmpty {
+                    SessionFamilyDisclosure(
+                        parentID: node.id,
+                        childCount: node.children.count,
+                        isExpanded: !self.collapsedParents.contains(node.id),
+                        chevronFont: .system(size: 11, weight: .semibold))
+                    {
+                        withAnimation(self.reduceMotion ? nil : .snappy(duration: 0.24)) {
+                            if !self.collapsedParents.insert(node.id).inserted {
+                                self.collapsedParents.remove(node.id)
+                            }
+                        }
                     }
-                } label: {
-                    Image(systemName: self.collapsedParents.contains(row.id) ? "chevron.right" : "chevron.down")
-                        .font(OpenClawType.captionSemiBold)
-                        .frame(width: 32, height: 44)
+                    .font(OpenClawType.caption2Medium)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(self.collapsedParents.contains(row.id)
-                    ? String(localized: "Show Sub-sessions") : String(localized: "Hide Sub-sessions"))
             }
+            .padding(.leading, CGFloat(depth) * Self.familyIndent)
+            .modifier(RootSidebarAnchoredRow(id: node.id, anchor: self.scrollAnchor))
+        case let .showMore(parentID, depth, _, nextLimit):
+            SessionFamilyShowMoreButton(
+                leading: CGFloat(depth) * Self.familyIndent + 10)
+            {
+                withAnimation(self.reduceMotion ? nil : .snappy(duration: 0.24)) {
+                    self.shownChildren[parentID] = nextLimit
+                }
+            }
+            .font(OpenClawType.captionMedium)
+            .accessibilityIdentifier("RootTabs.Sidebar.ShowMore.\(parentID)")
         }
-        .padding(.leading, CGFloat(row.depth) * 12)
-        .modifier(RootSidebarAnchoredRow(id: row.id, anchor: self.scrollAnchor))
     }
 
     private func sessionButton(
@@ -650,7 +599,7 @@ struct RootSidebar: View {
                 performMutation: self.performSessionMutation,
                 fork: self.forkSession)
                 .equatable()
-            self.attentionBadges(for: Self.flattened([node]).map(\.session), targetID: "session:\(session.key)")
+            self.questionBadge(for: session)
         }
     }
 
@@ -668,25 +617,21 @@ struct RootSidebar: View {
         }
     }
 
-    private func attentionBadges(for sessions: [OpenClawChatSessionEntry], targetID: String) -> some View {
-        let questions = self.appModel.chatPresentation.isCurrent(appModel: self.appModel)
-            ? self.appModel.chatPresentation.viewModel?.pendingQuestionAttentionRequests ?? []
-            : []
-        let scopedSessions = sessions.filter {
-            ChatSessionSidebarModel.isSessionInActiveAgentScope(
-                key: $0.key, agentID: $0.agentId, activeAgentID: self.appModel.chatAgentId)
-        }
-        let summary = ChatSessionSidebarModel.attentionSummary(
-            requests: questions,
-            sessions: scopedSessions,
-            mainSessionKey: self.resolvedMainSessionKey,
-            activeAgentID: self.appModel.chatAgentId,
-            sessionRoutingContract: self.appModel.chatSessionRoutingContract)
-        return HStack(spacing: 0) {
-            if let summary {
-                OpenClawChatAttentionBadge(
-                    summary: summary, targetID: targetID, presentation: self.$presentedAttention)
-            }
+    @ViewBuilder
+    private func questionBadge(for session: OpenClawChatSessionEntry) -> some View {
+        if self.appModel.chatPresentation.isCurrent(appModel: self.appModel),
+           ChatSessionSidebarModel.isSessionInActiveAgentScope(
+               key: session.key, agentID: session.agentId, activeAgentID: self.appModel.chatAgentId),
+           let questions = self.appModel.chatPresentation.viewModel?.pendingQuestionAttentionRequests,
+           let summary = ChatSessionSidebarModel.attentionSummary(
+               requests: questions,
+               sessions: [session],
+               mainSessionKey: self.resolvedMainSessionKey,
+               activeAgentID: self.appModel.chatAgentId,
+               sessionRoutingContract: self.appModel.chatSessionRoutingContract)
+        {
+            OpenClawChatAttentionBadge(
+                summary: summary, targetID: session.key, presentation: self.$presentedAttention)
         }
     }
 
@@ -814,6 +759,110 @@ struct RootSidebar: View {
 
     private func selectSidebarDestination(_ destination: RootTabs.SidebarDestination) {
         self.selectDestination(destination)
+    }
+}
+
+/// Session updates redraw the drawer and its attention badges, not the presented native menu.
+private struct RootSidebarAgentIdentity: View {
+    @Environment(NodeAppModel.self) private var appModel
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let selectedAgent: AgentSummary
+
+    var body: some View {
+        let selectedAgent = self.selectedAgent
+        let agents = self.appModel.displayAgents
+        if agents.count > 1 {
+            Menu {
+                Picker(selection: Binding(
+                    get: { selectedAgent.id },
+                    set: { self.appModel.setSelectedAgentId($0) }))
+                {
+                    ForEach(agents, id: \.id) { agent in
+                        Label {
+                            Text(verbatim: AgentIdentityPresentation.displayName(for: agent))
+                                .font(OpenClawType.subheadSemiBold)
+                        } icon: {
+                            self.agentMenuAvatarImage(agent)
+                                .renderingMode(.original)
+                        }
+                        .tag(agent.id)
+                    }
+                } label: {
+                    Text(String(localized: "Agent"))
+                        .font(OpenClawType.subheadSemiBold)
+                }
+                .pickerStyle(.inline)
+            } label: {
+                self.agentSelectorLabel(selectedAgent, showsPicker: true)
+            }
+            .menuIndicator(.hidden)
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("RootTabs.Sidebar.AgentSelector")
+            .accessibilityLabel(String(localized: "Agent"))
+            .accessibilityValue(AgentIdentityPresentation.displayName(for: selectedAgent))
+        } else {
+            self.agentSelectorLabel(selectedAgent, showsPicker: false)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("RootTabs.Sidebar.AgentIdentity")
+        }
+    }
+
+    private func agentSelectorLabel(_ agent: AgentSummary, showsPicker: Bool) -> some View {
+        HStack(spacing: 9) {
+            self.agentAvatarBadge(agent, size: 36)
+            Text(verbatim: AgentIdentityPresentation.displayName(for: agent))
+                .font(OpenClawType.subheadSemiBold(growingBelowDefaultBy: 2))
+                .foregroundStyle(OpenClawSidebarPalette.textStrong)
+                .lineLimit(1)
+            if showsPicker {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(OpenClawSidebarPalette.muted)
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    private func agentAvatarBadge(_ agent: AgentSummary, size: CGFloat) -> some View {
+        ZStack {
+            if let image = self.appModel.agentAvatarImage(for: agent.id) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Circle()
+                    .fill(OpenClawSidebarPalette.elevated)
+                    .overlay(Circle().strokeBorder(OpenClawSidebarPalette.hairline, lineWidth: 1))
+                // Initials only once the portrait is known to be missing, so they never flash before it.
+                if self.appModel.knowsAgentAvatar(for: agent.id) {
+                    Text(verbatim: AgentIdentityPresentation.badge(
+                        avatarText: agent.identity?["emoji"]?.value as? String,
+                        displayName: AgentIdentityPresentation.displayName(for: agent)))
+                        .font(OpenClawType.caption2Bold)
+                        .foregroundStyle(OpenClawSidebarPalette.textStrong)
+                        .minimumScaleFactor(0.65)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+        .accessibilityHidden(true)
+    }
+
+    private func agentMenuAvatarImage(_ agent: AgentSummary) -> Image {
+        let renderer = ImageRenderer(content: agentAvatarBadge(agent, size: 24)
+            .environment(\.colorScheme, self.colorScheme)
+            .environment(\.dynamicTypeSize, self.dynamicTypeSize))
+        renderer.scale = self.displayScale
+        guard let image = renderer.uiImage else {
+            return Image(systemName: "person.crop.circle")
+        }
+        return Image(uiImage: image)
     }
 }
 

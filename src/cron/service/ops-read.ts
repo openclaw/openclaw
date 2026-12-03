@@ -24,7 +24,6 @@ import { sortCronJobs } from "./list-page-sort.js";
 import type { CronListPageOptions, CronListPageResult } from "./list-page-types.js";
 import { locked } from "./locked.js";
 import { normalizeOptionalAgentId } from "./normalize.js";
-import { reloadProvisionedCronJobs } from "./ops-lifecycle.js";
 import { ensureLoadedForRead, resolveCurrentDefaultAgentId } from "./ops-shared.js";
 import { prepareCronServiceStore, type CronServiceState } from "./state.js";
 import { captureCronJobMutationSource, ensureLoaded } from "./store.js";
@@ -80,20 +79,7 @@ export async function list(state: CronServiceState, opts?: { includeDisabled?: b
 /** Reads one cron job by id without advancing due schedules. */
 export async function readJob(state: CronServiceState, id: string) {
   return await locked(state, async () => {
-    if (
-      state.deps.cronEnabled &&
-      state.schedulerStarted &&
-      !state.stopped &&
-      !state.store?.jobs.some((job) => job.id === id)
-    ) {
-      // Setup acknowledges its newly committed ID through cron.get; no tick exists in an empty scheduler.
-      const generation = state.lifecycleGeneration;
-      const previousIds = new Set(state.store?.jobs.map((job) => job.id));
-      await ensureLoaded(state, { forceReload: true });
-      await reloadProvisionedCronJobs(state, generation, previousIds);
-    } else {
-      await ensureLoadedForRead(state);
-    }
+    await ensureLoadedForRead(state);
     return state.store?.jobs.find((job) => job.id === id);
   });
 }

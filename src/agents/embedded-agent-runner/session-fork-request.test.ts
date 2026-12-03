@@ -1,5 +1,9 @@
 import { expect, it } from "vitest";
-import { applySessionForkRequest } from "./session-fork-request.js";
+import { isAgentToolExecutionAvailable } from "../agent-tool-availability.js";
+import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
+import { COMPUTER_TOOL_ACTIONS, createComputerToolSchema } from "../tools/computer-tool-schema.js";
+import { applySessionForkRequest, listSessionForkTools } from "./session-fork-request.js";
+import { describeSessionToolDefinition } from "./session-tool-definition.js";
 
 const responses = { api: "openai-responses" as const, allowedTools: [] };
 const user = (text: string) => ({ role: "user", content: [{ type: "input_text", text }] });
@@ -114,4 +118,29 @@ it("keeps the session's tool choice in a cache prewarm", () => {
   applySessionForkRequest(payload, { ownOutputLimit: false, cachePrewarm: true }, responses);
   // A tool_choice change would change the cached prefix the prewarm exists to read.
   expect(payload).toEqual(request());
+});
+
+it("replays only the source tool definitions when discovery changes before a cache prewarm", () => {
+  const computer = {
+    ...createStubTool("computer"),
+    parameters: createComputerToolSchema(COMPUTER_TOOL_ACTIONS),
+  };
+  const updated = {
+    ...computer,
+    parameters: createComputerToolSchema([...COMPUTER_TOOL_ACTIONS, "get_browser_state"]),
+  };
+  const missing = createStubTool("source_only");
+  const extra = createStubTool("fork_only");
+  const pin = { prefix: "System", tools: [missing, computer].map(describeSessionToolDefinition) };
+  const rebuilt = [extra, updated];
+
+  const prewarm = listSessionForkTools(pin, rebuilt, { cachePrewarm: true });
+  expect(prewarm.map(describeSessionToolDefinition)).toEqual(pin.tools);
+  expect(prewarm.some(isAgentToolExecutionAvailable)).toBe(false);
+
+  const ordinary = listSessionForkTools(pin, rebuilt);
+  expect(ordinary.map(describeSessionToolDefinition)).toEqual(
+    [missing, updated, extra].map(describeSessionToolDefinition),
+  );
+  expect(ordinary.map(isAgentToolExecutionAvailable)).toEqual([false, true, true]);
 });

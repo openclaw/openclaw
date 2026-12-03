@@ -103,6 +103,9 @@ export function planCronJobMutation(
           ? undefined
           : decodePluginCommandSchedule(options.pluginCommand);
       const key = normalizeOptionalString(mutation.input.declarationKey);
+      if (mutation.input.activationPending && key) {
+        throw new TypeError("A script copy cannot replace an existing declaration.");
+      }
       const matches = key
         ? previous.jobs.filter((job) => {
             if (
@@ -136,7 +139,11 @@ export function planCronJobMutation(
         const candidate = createJob(
           { deps: { nowMs: () => existingCommandJob.createdAtMs, defaultAgentId, cronConfig } },
           mutation.input,
-          { ...validation, scheduledToolPolicy: options.scheduledToolPolicy ?? undefined },
+          {
+            ...validation,
+            createdActor: previousJob.createdActor ?? options.createdActor,
+            scheduledToolPolicy: options.scheduledToolPolicy ?? undefined,
+          },
         );
         applyCronStreamSandboxTarget(candidate, options.streamSandbox);
         if (
@@ -210,6 +217,7 @@ export function planCronJobMutation(
           {
             ...validation,
             createdAtMs: mutation.createdAtMs,
+            createdActor: options.createdActor,
             scheduledToolPolicy: options.scheduledToolPolicy ?? undefined,
           },
         );

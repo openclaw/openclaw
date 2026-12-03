@@ -5,6 +5,8 @@ import { registerSessionMenuEnglish } from "../i18n/locales/en-session-menu.ts";
 import { registerSessionPeopleEnglish } from "../i18n/locales/en-session-people.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { createIntersectionObserver } from "../lib/reactive/observers.ts";
+import { sessionOwnerInitials, type SessionOwnerOption } from "../lib/session-owner.ts";
 import { nativeListener } from "../lib/solid-native-listener.ts";
 import type {
   SessionMenuActions,
@@ -19,6 +21,37 @@ import { SessionOwnerAvatar } from "./solid/session-owner-chip.tsx";
 
 registerSessionMenuEnglish();
 registerSessionPeopleEnglish();
+
+function AssignmentAvatar(props: { owner: SessionOwnerOption }) {
+  let slot!: HTMLSpanElement;
+  const [nearby, setNearby] = createSignal(typeof IntersectionObserver === "undefined");
+  createIntersectionObserver(
+    () => (nearby() ? [] : [slot]),
+    (entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        setNearby(true);
+      }
+    },
+    { scrollMargin: "64px 0px" },
+  );
+  return (
+    <span class="session-menu__avatar" aria-hidden="true" ref={(element) => (slot = element)}>
+      <Show
+        when={nearby()}
+        fallback={
+          <span
+            class="viewer-avatar viewer-avatar--session"
+            style={{ background: "var(--secondary)", color: "var(--secondary-foreground)" }}
+          >
+            {sessionOwnerInitials(props.owner)}
+          </span>
+        }
+      >
+        <SessionOwnerAvatar owner={props.owner} />
+      </Show>
+    </span>
+  );
+}
 
 export function useSessionMenuDetails(
   actions: SessionMenuActions,
@@ -126,11 +159,7 @@ export function useSessionMenuDetails(
           checked,
           disabled: actions.actionDisabled("assign-owner") || checked,
           attributes: { title: readState().actionDisabledReasons["assign-owner"] },
-          icon: (
-            <span class="session-menu__avatar" aria-hidden="true">
-              <SessionOwnerAvatar owner={owner} />
-            </span>
-          ),
+          icon: <AssignmentAvatar owner={owner} />,
           content: <span class="session-menu__text">{label}</span>,
           details: checked ? (
             <span class="session-menu__check" aria-hidden="true">

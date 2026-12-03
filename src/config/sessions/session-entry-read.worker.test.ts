@@ -647,6 +647,53 @@ it.each(["selected", "listing"] as const)(
     }),
 );
 
+it("returns only matching session summaries from the worker across key namespaces", () =>
+  withDatabase(async (database, env) => {
+    const supervision = "harness:codex:supervision:requested";
+    const keys = [
+      "agent:main:discord:channel:999",
+      "agent:other:discord:channel:111:thread:999:branch",
+      "agent:main:discord:channel:99900",
+      "agent:main:discord:channel:1999",
+      `agent:main:${supervision}`,
+      `agent:other:${supervision}`,
+      `agent:other:${supervision}:other`,
+      "global",
+      "agent:other:zalouser:group:peer",
+      "agent:other:zalouser:groups:peer",
+    ];
+    for (const sessionKey of keys) {
+      writeSessionEntry(database, sessionKey, { sessionId: sessionKey, updatedAt: 1 });
+    }
+    const scope = { agentId: "main", storePath: database.path, env };
+    const full = await readSessionEntrySummariesInWorker(scope);
+    expect(full.map(({ sessionKey }) => sessionKey)).toEqual(keys.toSorted());
+    await expect(
+      readSessionEntrySummariesInWorker({
+        ...scope,
+        keySelection: { kind: "segment", segment: "999" },
+      }),
+    ).resolves.toEqual(full.filter(({ sessionKey }) => /:999(?::|$)/i.test(sessionKey)));
+    await expect(
+      readSessionEntrySummariesInWorker({
+        ...scope,
+        keySelection: { kind: "agent-rest", rests: [supervision] },
+      }),
+    ).resolves.toEqual(full.filter(({ sessionKey }) => sessionKey.endsWith(`:${supervision}`)));
+    await expect(
+      readSessionEntrySummariesInWorker({
+        ...scope,
+        keySelection: { kind: "agent-namespace", namespace: "zalouser:group" },
+      }),
+    ).resolves.toEqual(full.filter(({ sessionKey }) => sessionKey === keys[8]));
+    await expect(
+      readSessionEntrySummariesInWorker({
+        ...scope,
+        keySelection: { kind: "exact", keys: [keys[4]!, "agent:main:absent", keys[4]!] },
+      }),
+    ).resolves.toEqual(full.filter(({ sessionKey }) => sessionKey === keys[4]));
+  }));
+
 it("reads retained headers and entries from one committed sharing snapshot", () =>
   withDatabase(async (database, env) => {
     const sessionKey = "agent:main:retained-snapshot";

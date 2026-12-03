@@ -325,8 +325,8 @@ connection closes.
 When the full `gateway` tool is available in chat, use `users.getRole` with an exact email alias or profile ID to inspect the assigned role, effective role, and source. An administrator can then use `users.setRole` with that profile ID and a configured role name, or an explicit `null` to clear the assignment and return to the mapped or default role. These actions use the requesting operator on the current Gateway, not a remote URL or token. A maintenance-only tool profile does not expose them.
 
 The Control UI distinguishes a role ceiling from limited browser pairing. When
-the authenticated role does not allow administrator access, its limited-access
-notice explains that device approval cannot grant it and does not offer
+the authenticated role does not allow administrator access, **Settings > Profile > Your access**
+explains that device approval cannot grant it and does not offer
 **Request admin**. Ask a Gateway administrator to change the role if more access
 is needed, then reconnect. A role that permits administrator access can still
 request an upgrade for a pairing-limited browser; approval and RPC authorization
@@ -402,7 +402,9 @@ receive reusable device or bootstrap tokens: those tokens are not bound to a
 person and could bypass the role ceiling. Device-token or bootstrap-token
 authentication without a verified user identity is rejected for operator
 Gateway connections and HTTP requests. Reconnect through the trusted proxy or
-another supported verified identity, such as Tailscale. Node connections,
+another supported verified identity, such as Tailscale. A device-token operator
+connection that arrives through Tailscale Serve carries the verified Tailscale
+identity. Node connections,
 shared-secret/password access, and Gateways without named-role enforcement retain
 their existing behavior.
 
@@ -430,19 +432,25 @@ administrative session access.
 
 Connection scopes and draft/incognito restrictions remain in force.
 
-A collaborator whose role has `sessions.others: "invited"` and who holds a
-session membership may only tighten that session's permission mode
+A collaborator whose role has `sessions.others: "invited"` or
+`sessions.maxInvitedAccess` and who holds a session membership may only tighten
+that session's permission mode
 (`read-only` < `guarded` < `workspace` < `full`). They cannot clear an explicit
 override to Default; from an unset default, only `read-only` is provably tighter.
-This restriction does not apply to the creator, administrators, or teammates
-with role-wide `view`, `suggest`, or `write` access, even if they are also members.
+This restriction does not apply to the creator, administrators, teammates with
+role-wide `write` access, or members whose `view` or `suggest` role has no
+`maxInvitedAccess`.
 Existing scope checks still apply: `full` and `sandboxMode` changes require
 `operator.admin`. See [Session permission modes](/gateway/permission-modes).
 
 The opt-in Participate policy adds `sessions.maxInvitedAccess` (`"read"`,
-`"suggest"`, or `"send"`) only to roles with `sessions.others: "invited"`.
-Its per-session resolver uses the lower of the stored invitation level and this
-ceiling, treating an unspecified invitation level as `"read"`. Omitting the field
+`"suggest"`, or `"send"`) to roles with `sessions.others` set to `"invited"`,
+`"view"`, or `"suggest"`. Its per-session resolver uses the lower of the stored
+invitation level and this ceiling, treating an unspecified invitation level as
+`"read"`. On a `"view"` or `"suggest"` role, the ceiling applies only to
+sessions where the person is a member; other sessions keep the role-wide
+access. A `"suggest"` role keeps the suggestion flow in member sessions whose
+visibility allows it. Omitting the field
 preserves existing membership behavior. A `"send"` invitation permits bounded
 participation with a session-read scope, not general operator write authority.
 
@@ -465,8 +473,8 @@ level. The role's own unsandboxed sessions remain blocked; roles without this
 opt-in keep the existing sandbox requirement for all sessions.
 
 Set `sessions.invitedTools` to replace the participant tool defaults, or
-`sessions.invitedAlsoAllow` to add to them. Both require `maxInvitedAccess` and
-`sessions.others: "invited"`. Configuring both fields is an error, even if either
+`sessions.invitedAlsoAllow` to add to them. Both require `maxInvitedAccess`.
+Configuring both fields is an error, even if either
 list is empty. With neither field set, the defaults are:
 `read`, `write`, `edit`, `apply_patch`, `ls`, `exec`, `process`, `sessions_spawn`,
 `sessions_yield`, `github_publish`, `skills_search`, `skills_read`, `web_search`,
@@ -591,7 +599,8 @@ To enable invitation-only discovery, set the guest role's `sessions.others` to
 `"invited"` after upgrading. Existing role definitions keep their current behavior.
 Assign the intended profiles to that role, then reconnect them. The creator or an
 admin can add members directly or select a human @mention in an ordinary chat.
-The committed message grants membership to recipients with `"invited"` access.
+The committed message grants membership to recipients with `"invited"` access
+or with a `"view"` or `"suggest"` role that sets `maxInvitedAccess`.
 Removing a member revokes access; replaying the old message cannot regrant it.
 
 Explicitly published sessions remain readable through their sanitized public
@@ -678,8 +687,17 @@ per-member migration marker prevents later starts or admissions from restoring a
 cleared assignment. Removing and inviting a member again assigns the new invite's
 role. Role changes immediately disconnect the person's connections, including
 tunnels, and revoke their active runs, queued input, child runs, and resumed runs.
-An individual request already admitted may finish. Automations and other fresh
-starts recheck their saved source before running. Owner-device authority is unchanged.
+An individual request already admitted may finish, including a pending history
+or file read. An open history stream can receive later canonical messages, and a
+previously issued connection-bound file ticket may start a later HTTP read within
+its resource, ingress, visibility, and expiry limits. A session membership change
+stops selected work only in the original agent, physical session store, and session
+incarnation; the same person may keep working in another conversation. General
+config reloads and role-policy edits apply to the next request. An admitted request
+may issue an assistant-media ticket after credential rotation, or replace a newer
+Gateway authentication credential using the current config revision. Fresh requests
+must authenticate again and satisfy their method scopes. Automations and other fresh starts
+recheck their saved source before running. Owner-device authority is unchanged.
 
 Enabling OpenClaw ID, or starting a Gateway with it enabled, installs missing
 `admin`, `operator`, `viewer`, and `guest` presets. Existing definitions, defaults, and assignments
@@ -1026,6 +1044,12 @@ actions. Session restrictions do not turn that scope into a per-person
 isolation boundary. Use separate Gateways when mutually untrusted people must
 not share diagnostics or control-plane write authority.
 
+A linked channel sender always runs under its role. When that role has no scopes,
+or its access policy refuses the person, a message that would start a turn (a
+mention, a direct message or a command) gets one refusal and runs nothing; other
+group messages get no reply. A sender in `commands.ownerAllowFrom` keeps owner
+authority.
+
 ## Identity scope grants
 
 `gateway.auth.identityScopes` grants operator scopes to verified user
@@ -1198,6 +1222,20 @@ independent of the connecting client's `client.id` or `client.mode`. Client
 identity can still affect connection and device-auth policy, but it neither
 grants nor removes session mutation authority.
 
+At the Gateway boundary, native app UI connections can receive the same
+capability-supported presentation commands and display-safe plugin guidance as
+browser Control UI connections. Agent UI commands target only the requesting
+connection, never another person’s tab or device. Native dashboard command
+recipients must also advertise UI-command support; an operator connection alone
+does not prove that the app renders dashboards. Native node connections remain
+separate and do not gain operator authority.
+
+Native mobile shells retain their chat-first presentation policy and do not
+advertise agent-driven UI commands. This is separate from operator permissions:
+OS device access, browser-origin authentication, and host-owned navigation remain
+platform-specific. Native and CLI avatar responses also retain their inline-image
+contract instead of requiring browser-authenticated image requests.
+
 `audit.run.inspect` intentionally uses `operator.read`. Every client with that
 scope in a Gateway operator domain may receive the retained execution-identity
 context, including bounded pseudonymized references and secret-redacted display
@@ -1213,7 +1251,7 @@ that asks for a broader role or broader scopes creates a new pending upgrade
 request.
 
 A connected limited Control UI with broad read access can file that same pending request through
-**Inbox > System > Limited access > Request admin** without attempting a broader
+**Settings > Profile > Your access > Request admin** without attempting a broader
 reconnect. The request is bound to the signed device identity on the live connection. Approval still
 comes from `device.pair.approve` and therefore requires `operator.pairing` plus
 authority for every requested scope. After approval rotates the operator token,

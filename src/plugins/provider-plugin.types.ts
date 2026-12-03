@@ -11,7 +11,11 @@ import type {
   OAuthCredentials as SessionOAuthCredentials,
   OAuthLoginCallbacks,
 } from "../llm/utils/oauth/types.js";
-import type { ProviderFastModePolicyContext } from "../plugin-sdk/provider-model-types.js";
+import type {
+  ProviderFastModePolicyContext,
+  ProviderModelProfileClassesContext,
+  ProviderModelProfileExtraParamsContext,
+} from "../plugin-sdk/provider-model-types.js";
 import type { PluginTextTransforms } from "./cli-backend.types.js";
 import type {
   ProviderAuthMethod,
@@ -95,6 +99,15 @@ import type {
 } from "./provider-transport.types.js";
 
 export type ProviderPlugin = {
+  /** Pure selection facts, shared with the provider's lightweight policy artifact. */
+  resolveModelProfileClasses?: (
+    ctx: ProviderModelProfileClassesContext,
+  ) => readonly string[] | undefined;
+  /** Pure portable-default lowering before per-call overrides; never performs I/O. */
+  prepareModelProfileExtraParams?: (
+    ctx: ProviderModelProfileExtraParamsContext,
+  ) => Record<string, unknown>;
+
   id: string;
   pluginId?: string;
   /** Loader-owned dependency root, shared by lightweight and full registration. */
@@ -429,6 +442,8 @@ export type ProviderPlugin = {
    * overflow shape that generic heuristics would miss.
    */
   matchesContextOverflowError?: (ctx: ProviderFailoverErrorContext) => boolean | undefined;
+  /** Opt in to matching the code from the primary API error envelope, independently of prose. */
+  matchesPrimaryResponseContextOverflow?: (code: string) => boolean;
   /**
    * Provider-owned failover error classification.
    *
@@ -621,6 +636,11 @@ export type ProviderPlugin = {
    * effective config; prefer it over reading global runtime config.
    */
   refreshOAuth?: (cred: OAuthCredential, config?: OpenClawConfig) => Promise<OAuthCredential>;
+  /** Optional local prerequisite check for status and Doctor. Never refresh or probe here. */
+  isOAuthRefreshConfigured?: (
+    profile: Pick<OAuthCredential, "tokenEndpoint">,
+    config?: OpenClawConfig,
+  ) => boolean;
   /**
    * Provider-owned auth-doctor hint.
    *

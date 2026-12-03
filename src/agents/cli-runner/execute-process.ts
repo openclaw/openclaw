@@ -20,7 +20,11 @@ import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import type { RunExit } from "../../process/supervisor/types.js";
 import { truncateUtf8Suffix } from "../../utils/utf8-truncate.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
-import type { CliOutput, CliTerminalInterruption } from "../cli-output-contracts.js";
+import type {
+  CliNativeReplyCallbacks,
+  CliOutput,
+  CliTerminalInterruption,
+} from "../cli-output-contracts.js";
 import { transformCliResultText } from "../cli-output-results.js";
 import { createCliJsonlStreamingParser } from "../cli-output-stream.js";
 import { formatCliOutputError, parseCliOutput } from "../cli-output.js";
@@ -28,6 +32,7 @@ import { EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS } from "../embedded-agent-runner/run
 import { FailoverError, resolveFailoverStatus } from "../failover-error.js";
 import { classifyFailoverReason } from "../failover/classify.js";
 import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
+import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { createCliContextPublisher } from "./context-usage.js";
 import type { CliEventHandlers } from "./execute-events.js";
 import { createCliAbortError, executeNodeClaudeRun } from "./execute-node-claude.js";
@@ -52,7 +57,7 @@ import type { NodeClaudePlacement, PreparedCliRunContext } from "./types.js";
 const CLI_RUNNER_OUTPUT_PARSE_BYTES = 1024 * 1024;
 const CLI_RUNNER_OUTPUT_TAIL_BYTES = 64 * 1024;
 
-type ExecuteCliProcessOptions = {
+type ExecuteCliProcessOptions = CliNativeReplyCallbacks & {
   onPhase?: (phase: "send" | "resolve" | "cleanup") => void;
 };
 
@@ -203,11 +208,17 @@ export async function executeCliProcess(params: {
     runParams.executionMode !== "side-question"
       ? createCliContextPublisher(runParams.publishContext)
       : undefined;
+  const manualCompaction =
+    runParams.controlOperation === "compact" ? context.backendResolved.manualCompaction : undefined;
+  const compactionValidator = hasJsonlOutput
+    ? manualCompaction?.createJsonlValidator?.()
+    : undefined;
   const streamingParser = hasJsonlOutput
     ? createCliJsonlStreamingParser({
         backend: params.backend,
         providerId: context.backendResolved.id,
         parseJsonlEvent: context.backendResolved.parseJsonlEvent,
+        onJsonlLine: compactionValidator?.observeLine.bind(compactionValidator),
         parseJsonlLifecycleEvent: context.backendResolved.parseJsonlLifecycleEvent,
         onAssistantDelta: params.events.emitCliAssistantDelta,
         onCompletedReply: params.events.emitCliCompletedReply,
@@ -225,7 +236,22 @@ export async function executeCliProcess(params: {
             : undefined,
         onSessionId: params.observeForkSuccessor,
         onNativeTools: context.preparedBackend.mcpClientGrantCapture?.captureNativeTools,
-        onAssistantMessage: params.diagnostics?.observeAssistantMessage,
+        onAssistantMessage: (message) => {
+          params.toolTracking.onAssistantRecord();
+          params.diagnostics?.observeAssistantMessage(message);
+        },
+        onNativeReplyRejected: params.options?.onNativeReplyRejected,
+        onNativeReply: (reply) => {
+          if (!params.toolTracking.shouldSuppressAssistantOutput()) {
+            params.options?.onNativeReply?.({
+              ...reply,
+              text: applyPluginTextReplacements(
+                reply.text,
+                context.backendResolved.textTransforms?.output,
+              ),
+            });
+          }
+        },
         onUsage: params.diagnostics?.observeUsage,
         onContextTokens: contextPublisher?.observe,
         onAttributedSubagentProgress: (parentToolUseId) => {
@@ -296,6 +322,16 @@ export async function executeCliProcess(params: {
     model: context.modelId,
     backend: context.backendResolved.id,
   });
+  const interruptedOutput = () => {
+    streamingParser?.finish();
+    const output = streamingParser?.getOutput();
+    if (output?.partialOutputRejected && output.errorText) {
+      throw refuseStream(output.errorText, output, {
+        code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE,
+      });
+    }
+    return output;
+  };
   let managedRunPid: number | undefined;
   let nodeRunAbortSignal: AbortSignal | undefined;
   let nodeRunTruncated = false;
@@ -366,13 +402,7 @@ export async function executeCliProcess(params: {
           pluginTimeout.error = error;
         },
         onInterrupted: (reason) => {
-          streamingParser?.finish();
-          const partialOutput = streamingParser?.getOutput();
-          if (partialOutput?.partialOutputRejected && partialOutput.errorText) {
-            throw refuseStream(partialOutput.errorText, partialOutput, {
-              code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE,
-            });
-          }
+          const partialOutput = interruptedOutput();
           if (
             !partialOutput?.text.trim() ||
             partialOutput.errorText ||
@@ -413,7 +443,7 @@ export async function executeCliProcess(params: {
         cliSessionId: params.useResume ? params.resolvedSessionId : undefined,
       });
       if (runParams.abortSignal?.aborted) {
-        throw createCliAbortError();
+        throw createCliAbortError(runParams.abortSignal);
       }
       // Startup can wait behind another scoped run. Reserve cancellation under
       // the caller's run id before awaiting the child or replacement fence.
@@ -486,7 +516,8 @@ export async function executeCliProcess(params: {
     result.reason === "manual-cancel" &&
     !terminalInterruption
   ) {
-    throw createCliAbortError();
+    interruptedOutput();
+    throw createCliAbortError(runParams.abortSignal);
   }
   params.options?.onPhase?.("resolve");
   streamingParser?.finish();
@@ -650,7 +681,7 @@ export async function executeCliProcess(params: {
     });
   }
 
-  if (stdoutCapture.truncatedBytes > 0 && !streamedJsonlOutput) {
+  if (stdoutCapture.truncatedBytes > 0 && !streamedJsonlOutput && !compactionValidator) {
     throw createCliFailoverError(
       `CLI stdout exceeded ${CLI_RUNNER_OUTPUT_PARSE_BYTES} bytes; refusing to parse truncated output.`,
       "format",
@@ -658,19 +689,23 @@ export async function executeCliProcess(params: {
     );
   }
   if (runParams.controlOperation === "compact") {
-    const manualCompaction = context.backendResolved.manualCompaction;
     if (!manualCompaction) {
       throw new Error(
         `CLI backend ${context.backendResolved.id} does not support manual compaction`,
       );
     }
-    const validation = manualCompaction.validateOutput(readStdout());
+    const validation =
+      compactionValidator?.finish() ?? manualCompaction.validateOutput(readStdout());
     if (!validation.ok) {
       throw createCliFailoverError(validation.reason, "unknown", failoverContext);
     }
     return {
       text: "",
       rawText: "",
+      sessionId: parsedStructuredOutput?.sessionId,
+      ...(validation.compacted === false
+        ? { nativeCompaction: { compactionCount: 0, compactionSkipReason: validation.reason } }
+        : { resumeCheckpointId: validation.resumeCheckpointId }),
       diagnostics: { process: processDiagnostics },
       finalPromptText: params.prompt,
     };

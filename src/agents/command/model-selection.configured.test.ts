@@ -24,7 +24,9 @@ import * as harnessRuntime from "../harness/runtime-plugin.js";
 import { loadManifestModelCatalog } from "../model-catalog.js";
 import { loadProviderScopedThinkingCatalog } from "../model-catalog.runtime.js";
 import type { ModelCatalogEntry } from "../model-catalog.types.js";
+import * as modelProfiles from "../model-profile-selection.js";
 import { buildConfiguredModelCatalog } from "../model-selection-shared.js";
+import * as modelThinking from "../model-thinking-default.js";
 import { prepareOperatorModelPolicy } from "../operator-model-policy.js";
 import { resolveCommandAuthProfileSelection } from "./attempt-auth-selection.js";
 import * as sessionPersistence from "./attempt-execution.shared.js";
@@ -206,6 +208,24 @@ function createRestrictedFixture() {
 }
 
 describe("command selection with configured model facts", () => {
+  it("prepares the selected model profile before returning its thinking selection", async () => {
+    const fixture = createFixture();
+    const profilePreparation = vi.spyOn(modelProfiles, "prepareCandidateModelProfile");
+    const thinkingSelection = vi.spyOn(modelThinking, "resolveThinkingSelection");
+    const selected = await fixture.unchanged();
+    expect(profilePreparation.mock.invocationCallOrder[0]).toBeLessThan(
+      expectDefined(thinkingSelection.mock.invocationCallOrder[0], "thinking selection call"),
+    );
+    expect(selected.preparedModelProfile.modelProfile.resolved.context).toMatchObject({
+      providerId: "custom",
+      canonicalModelId: "child",
+      wireModelId: "child",
+      runtime: "embedded",
+      task: "chat",
+    });
+    expect(selected.effectiveTurnThinkLevel).toBe("off");
+  });
+
   it.each([
     { previous: null, observed: "max", configured: undefined, supported: true },
     { previous: "max", observed: null, configured: undefined, supported: false },
@@ -473,6 +493,7 @@ describe("command selection with configured model facts", () => {
     };
     fixture.store[sessionKey] = sessionEntry();
     if (mode === "wildcard") {
+      fixture.defaults.model = { primary: "custom/base", fallbacks: ["remote/z-first"] };
       fixture.defaults.modelPolicy = { allow: ["remote/*"] };
       fixture.inventory.mockReturnValue([
         catalogEntry("remote", "z-first"),
@@ -508,6 +529,7 @@ describe("command selection with configured model facts", () => {
     try {
       const fixture = createFixture();
       fixture.store[sessionKey] = sessionEntry();
+      fixture.defaults.model = { primary: "custom/base", fallbacks: ["remote/z-first"] };
       fixture.defaults.modelPolicy = { allow: ["remote/*"] };
       fixture.inventory.mockReturnValue([
         catalogEntry("remote", "z-first"),

@@ -63,6 +63,16 @@ type CronCreatorAuthorityGrantEntry = {
 };
 
 const grantsByToken = new Map<string, CronCreatorAuthorityGrantEntry>();
+// This records the fresh dashboard read surface for a job. The run's existing host/MCP grant is unchanged.
+const dashboardReadCreators = new WeakSet<CronCreatorAuthorityRunScope>();
+export function recordCronDashboardReadOrigin(scope: CronCreatorAuthorityRunScope): void {
+  dashboardReadCreators.add(scope);
+}
+function storedCallerOrigin(scope: CronCreatorAuthorityRunScope): CronScheduledToolCallerOrigin {
+  return scope.callerOrigin.kind === "unknown" && dashboardReadCreators.has(scope)
+    ? { kind: "control-ui" }
+    : scope.callerOrigin;
+}
 const channelRequestersByScope = new WeakMap<
   CronCreatorAuthorityRunScope,
   CronAuthenticatedChannelRequester
@@ -87,9 +97,11 @@ export function createCronCreatorAuthorityRunScope(
 ): CronCreatorAuthorityRunScope {
   const abortController = new AbortController();
   const requester = normalizeCronAuthenticatedChannelRequester(channelRequester);
+  const origin = normalizeCronScheduledToolCallerOrigin(callerOrigin);
   const scope: CronCreatorAuthorityRunScope = {
     runId,
-    callerOrigin: normalizeCronScheduledToolCallerOrigin(callerOrigin),
+    // A stored dashboard origin must not be replayed as a live creator/management grant.
+    callerOrigin: origin.kind === "control-ui" ? { kind: "unknown" } : origin,
     signal: abortController.signal,
     grantTokens: new Set(),
     ...(managementEntitlement ? { managementEntitlement } : {}),
@@ -229,10 +241,11 @@ export function resolveCronCreatorAuthorityGrantProvenance(
     capturesRuntimeAuthority: entry.capturesRuntimeAuthority,
     ...(scope.callerScopedCreation ? { callerScopedCreation: true as const } : {}),
     ...(entry.creatorProfileId ? { creatorProfileId: entry.creatorProfileId } : {}),
-    ...(scope.callerOrigin.kind === "local" ||
+    ...(dashboardReadCreators.has(scope) ||
+    scope.callerOrigin.kind === "local" ||
     (scope.callerOrigin.kind === "external" &&
       scope.managementEntitlement?.source === "channel-owner")
-      ? { callerOrigin: { ...scope.callerOrigin } }
+      ? { callerOrigin: { ...storedCallerOrigin(scope) } }
       : {}),
     ...(channelRequester ? { channelRequester: { ...channelRequester } } : {}),
   };
@@ -458,8 +471,8 @@ export async function withCronManagementGrant<T>(
       assertActive,
       // The admitted turn's server-authenticated origin. An owner's edit from a
       // channel chat must keep that channel, or account-scoped runs lose their account.
-      ...(entry.scope.callerOrigin.kind !== "unknown"
-        ? { callerOrigin: { ...entry.scope.callerOrigin } }
+      ...(dashboardReadCreators.has(entry.scope) || entry.scope.callerOrigin.kind !== "unknown"
+        ? { callerOrigin: { ...storedCallerOrigin(entry.scope) } }
         : {}),
       channelRequester: channelRequestersByScope.get(entry.scope),
       execPolicy: entry.execPolicy,

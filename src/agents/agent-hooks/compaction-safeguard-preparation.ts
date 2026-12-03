@@ -250,7 +250,7 @@ export function prepareCompactionSafeguardSummary(params: {
     recentTurnsPreserve: params.recentTurnsPreserve,
     splitTurnContextChars: params.splitTurnContextChars,
   });
-  const { reconcile, ...summaryFacts } = prepareCompactionSafeguardSummaryFacts({
+  const summaryFacts = prepareCompactionSafeguardSummaryFacts({
     previousSummary,
     requestSelection,
     latestUnresolvedUserRequest,
@@ -262,13 +262,10 @@ export function prepareCompactionSafeguardSummary(params: {
     turnPrefixMessageCount: turnPrefixMessages.length,
     qualityGuardEnabled: params.qualityGuardEnabled,
   });
-  // Retained excerpts cannot update an older decision by themselves.
-  const reconciliationMessages = reconcile ? oracleMessages : [];
   return {
     ...context,
     turnPrefixMessages,
     oracleMessages,
-    reconciliationMessages,
     ...summaryFacts,
     identifiers,
   };

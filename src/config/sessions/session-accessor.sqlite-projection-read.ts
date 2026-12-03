@@ -1,6 +1,7 @@
 import { sql, type InferResult, type RawBuilder } from "kysely";
+import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import type { TranscriptDisplayPosition } from "../../chat/transcript-display-position.js";
-import { jsonArrayElements } from "../../infra/database-engine/json-values.js";
+import { jsonArrayElements, jsonPathValue } from "../../infra/database-engine/json-values.js";
 import {
   createSqliteQueryCache,
   executeSqliteQuerySync,
@@ -13,6 +14,7 @@ import type { EngineConnection } from "../../infra/sql-connection.js";
 import { captureSqliteReaderOwner } from "../../infra/sqlite-reader-lifecycle.js";
 import { getSqliteReadScopeRevision } from "../../infra/sqlite-schema-facts.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
+import { oversizedTranscriptStandIn } from "../../sessions/transcript-display-row.js";
 import type { TranscriptReadWindow } from "../../sessions/transcript-read-window.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -37,7 +39,13 @@ import type {
   SessionTranscriptProjectionFacts,
 } from "./session-transcript-projection-facts.types.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
-import { readTranscriptPayload, type TranscriptPayloadRecord } from "./transcript-payload.js";
+import {
+  readTranscriptPayload,
+  transcriptEventDependencyNavigationSql,
+  transcriptEventResetNavigationSql,
+  transcriptPredicateSql,
+  type TranscriptPayloadRecord,
+} from "./transcript-payload.js";
 
 type ActiveTranscriptDatabase = Pick<
   OpenClawAgentKyselyDatabase,
@@ -180,15 +188,86 @@ export function selectActiveTranscriptMetadataRows(database: Pick<TranscriptRead
     ]);
 }
 
+/** Reset navigation omits placement data; the active-facts owner (else its bodiless projection) supplies it. */
+export function selectResetPlacementFactsSql(
+  database: Pick<TranscriptReadDatabase, "db">,
+  sessionId: string,
+) {
+  // Sessions without a placement marker read reset navigation alone, as before placement.
+  const marker = getActiveTranscriptKysely(database)
+    .selectFrom("transcript_event_identities as identity")
+    .innerJoin("transcript_events as event", (join) =>
+      join
+        .onRef("event.session_id", "=", "identity.session_id")
+        .onRef("event.seq", "=", "identity.seq"),
+    )
+    .select("identity.seq")
+    .where("identity.session_id", "=", sessionId)
+    .where("identity.event_type", "=", "custom")
+    .where(
+      jsonPathValue(
+        database.db,
+        transcriptEventResetNavigationSql(database.db, "event"),
+        sql.lit("$.customType"),
+      ),
+      "=",
+      BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+    );
+  const facts = getActiveTranscriptKysely(database)
+    .selectFrom("session_transcript_active_event_facts as facts")
+    .select("facts.dependency_navigation_json")
+    .where("facts.session_id", "=", sql.ref<string>("transcript_events.session_id")) // kysely-allow-raw: fixed outer column
+    .where("facts.seq", "=", sql.ref<number>("transcript_events.seq")); // kysely-allow-raw: fixed outer column
+  const eligible = getActiveTranscriptKysely(database)
+    .selectFrom("session_transcript_active_events as active")
+    .select("active.context_eligible")
+    .where("active.session_id", "=", sql.ref<string>("transcript_events.session_id")) // kysely-allow-raw: fixed outer column
+    .where("active.event_seq", "=", sql.ref<number>("transcript_events.seq")); // kysely-allow-raw: fixed outer column
+  const fallback = transcriptEventDependencyNavigationSql(
+    database.db,
+    sql.lit(0),
+    "transcript_events",
+  );
+  const type = transcriptPredicateSql(database.db, "navigation_type");
+  // Placement lives on custom rows and on results kept out of context (or not yet classified).
+  return /* kysely-allow-raw: facts row first, else the same bodiless projection the facts owner stores. */ sql<
+    string | null
+  >`CASE WHEN EXISTS ${marker} AND (${type} = 'custom'
+      OR (${type} = 'message' AND ${transcriptPredicateSql(database.db, "message_role")} = 'assistant' AND coalesce((${eligible}), 0) = 0))
+    THEN coalesce((${facts}), ${fallback}) END`;
+}
+
 /** Materialize only physical events already selected in the caller's admitted snapshot. */
 export function readSnapshotEventRows(
   projection: CurrentTranscriptProjection,
   eventSeqs: readonly number[],
+  identitiesOnly = false,
 ) {
   const sessionId = projection.resolved.sessionId;
   const query = getActiveTranscriptKysely(projection.database)
     .selectFrom("transcript_events as event")
-    .select(["event.seq", "event.event_json", "event.event_zstd", "event.event_utf8_bytes"])
+    .$if(identitiesOnly, (identities) =>
+      identities
+        .leftJoin("transcript_event_identities as identity", (join) =>
+          join
+            .onRef("identity.session_id", "=", "event.session_id")
+            .onRef("identity.seq", "=", "event.seq"),
+        )
+        .select([
+          "identity.event_id",
+          "identity.parent_id",
+          "identity.event_type",
+          transcriptPredicateSql(projection.database.db, "message_role", "event").as(
+            "message_role",
+          ),
+        ]),
+    )
+    .select((eb) => [
+      "event.seq",
+      (identitiesOnly ? eb.val(null) : eb.ref("event.event_json")).as("event_json"),
+      (identitiesOnly ? eb.val(null) : eb.ref("event.event_zstd")).as("event_zstd"),
+      "event.event_utf8_bytes",
+    ])
     .where("event.session_id", "=", sessionId);
   const rows = executeSqliteQuerySync(
     projection.database.db,
@@ -199,7 +278,8 @@ export function readSnapshotEventRows(
       sql<number>`(SELECT CAST(value AS BIGINT) FROM ${jsonArrayElements(projection.database.db, sql.val(JSON.stringify(eventSeqs)))})`,
     ),
   ).rows;
-  if (projection.readColdPayload) {
+  // Identity-only rows intentionally omit payloads; never refill them from cold storage.
+  if (!identitiesOnly && projection.readColdPayload) {
     for (const row of rows) {
       if (row.event_json === null && row.event_zstd === null) {
         row.event_json = projection.readColdPayload(row.seq);
@@ -207,6 +287,39 @@ export function readSnapshotEventRows(
     }
   }
   return rows;
+}
+
+type OversizedRowIdentity = {
+  event_id?: string | null;
+  parent_id?: string | null;
+  event_type?: string | null;
+  message_role?: string | null;
+};
+
+/** Indexed identities for rows a page serves as stand-ins; never selects a payload. */
+export function readSnapshotEventStandIns(
+  projection: CurrentTranscriptProjection,
+  eventSeqs: readonly number[],
+): Map<number, TranscriptEvent> {
+  if (eventSeqs.length === 0) {
+    return new Map();
+  }
+  return new Map(
+    readSnapshotEventRows(projection, eventSeqs, true).map((row) => [
+      row.seq,
+      oversizedRowStandIn(row),
+    ]),
+  );
+}
+
+function oversizedRowStandIn(row: OversizedRowIdentity): TranscriptEvent {
+  // Non-message rows keep the untyped stand-in the boundary reader serves.
+  return oversizedTranscriptStandIn({
+    id: row.event_id,
+    parentId: row.parent_id,
+    type: row.event_type === "message" ? "message" : undefined,
+    role: row.message_role,
+  });
 }
 
 export function readProjectionTranscriptPayload(
@@ -223,16 +336,18 @@ export function parseActiveTranscriptMessageRow(
   row: Pick<TranscriptPayloadRecord, "event_json" | "event_zstd" | "event_utf8_bytes"> & {
     event_seq: number;
     message_position: number | null;
-  },
+    /** Set by selectBoundedMessagePayload when the payload was not selected. */
+    oversized?: number | null;
+  } & OversizedRowIdentity,
   projection: Pick<CurrentTranscriptProjection, "readColdPayload">,
 ): SessionTranscriptMessageEvent {
   if (row.message_position === null) {
     throw new Error("Active transcript message row is missing its message position");
   }
-  const eventJson = readProjectionTranscriptPayload(projection, row, row.event_seq);
   return {
-    // SAFETY: The active projection indexes serialized TranscriptEvent rows.
-    event: JSON.parse(eventJson) as TranscriptEvent,
+    event: row.oversized
+      ? oversizedRowStandIn({ ...row, event_type: "message" })
+      : JSON.parse(readProjectionTranscriptPayload(projection, row, row.event_seq)),
     eventSeq: row.event_seq,
     // Gateway cursors use the visible-message ordinal, matching the JSONL index.
     // Raw event seq includes headers/control rows and would make pages overlap.
@@ -278,6 +393,49 @@ export function selectMessagePayload(query: ReturnType<typeof selectMessageRows>
     "event.event_zstd",
     "event.event_utf8_bytes",
   ]);
+}
+
+/**
+ * Display pages select an oversized message's indexed identity, never its payload, so
+ * the stand-in bound page admission charged is also all the reader holds in memory.
+ * Compressed and cold rows are capped below every stand-in threshold by the schema.
+ */
+export function selectBoundedMessagePayload(
+  database: Pick<TranscriptReadDatabase, "db">,
+  query: ReturnType<typeof selectMessageRows>,
+  standInAboveBytes: number,
+) {
+  return query
+    .leftJoin("transcript_event_identities as identity", (join) =>
+      join
+        .onRef("identity.session_id", "=", "active.session_id")
+        .onRef("identity.seq", "=", "active.event_seq"),
+    )
+    .select((eb) => {
+      // Page admission charges recorded bytes plus one JSONL separator.
+      const oversized = eb(
+        eb(transcriptEventReadBytesSql("event"), "+", 1),
+        ">",
+        standInAboveBytes,
+      );
+      return [
+        "active.event_seq",
+        "active.message_position",
+        eb
+          .case()
+          .when(oversized)
+          .then(null)
+          .else(eb.ref("event.event_json"))
+          .end()
+          .as("event_json"),
+        "event.event_zstd",
+        "event.event_utf8_bytes",
+        eb.case().when(oversized).then(1).else(0).end().as("oversized"),
+        "identity.event_id",
+        "identity.parent_id",
+        transcriptPredicateSql(database.db, "message_role", "event").as("message_role"),
+      ];
+    });
 }
 
 export function selectMessageMetadata(query: ReturnType<typeof selectMessageRows>) {

@@ -387,13 +387,17 @@ export function isBrowserScreencastUnsupportedError(error: unknown): boolean {
   );
 }
 
-export async function captureBrowserScreenshot(client: BrowserRequestClient, targetId: string) {
+export async function captureBrowserScreenshot(
+  client: BrowserRequestClient,
+  targetId: string,
+  selectMenuId?: string,
+) {
   const result = asRecord(
     await browserRequest(client, {
       method: "POST",
       path: "/screenshot",
       query: { operatorInput: false },
-      body: { targetId, type: "png" },
+      body: { targetId, type: "png", ...(selectMenuId && { selectMenuId }) },
     }),
   );
   const path = stringOrEmpty(result?.path);
@@ -402,6 +406,9 @@ export async function captureBrowserScreenshot(client: BrowserRequestClient, tar
   }
   return {
     path,
+    ...(typeof result?.closedSelectMenuId === "string" && {
+      closedSelectMenuId: result.closedSelectMenuId,
+    }),
     url: stringOrEmpty(result?.url),
   };
 }
@@ -441,7 +448,31 @@ export async function insertBrowserText(
   }
 }
 
+function readSelectMenu(value: unknown) {
+  const menu = asRecord(value);
+  if (typeof menu?.id !== "string" || !Array.isArray(menu.options)) {
+    return undefined;
+  }
+  const options = menu.options.flatMap((raw: unknown) => {
+    const option = asRecord(raw);
+    return typeof option?.index === "number" && typeof option.label === "string"
+      ? [
+          {
+            index: option.index,
+            label: option.label,
+            group: typeof option.group === "string" ? option.group : "",
+            disabled: option.disabled === true,
+            selected: option.selected === true,
+          },
+        ]
+      : [];
+  });
+  return { id: menu.id, options };
+}
+export type BrowserSelectMenu = NonNullable<ReturnType<typeof readSelectMenu>>;
+
 export type BrowserOperatorInput =
+  | { kind: "selectOption"; menuId: string; index: number | null }
   | { kind: "press"; key: string }
   | { kind: "insertText"; text: string }
   | { kind: "clickCoords"; x: number; y: number };
@@ -455,7 +486,10 @@ export function isBrowserOperatorInputUnsupportedError(error: unknown): boolean 
 }
 
 // Transport errors can echo request bodies containing pasted passwords.
-function redactOperatorInputError(error: unknown, inputs: BrowserOperatorInput[]): unknown {
+function redactOperatorInputError(
+  error: unknown,
+  inputs: (BrowserOperatorInput | { kind: "dismissPasskey" })[],
+): unknown {
   return isBrowserOperatorInputUnsupportedError(error) ||
     !inputs.some((input) => input.kind === "insertText")
     ? error
@@ -465,8 +499,13 @@ function redactOperatorInputError(error: unknown, inputs: BrowserOperatorInput[]
 /** Send one ordered burst of operator input; reports whether a navigation withheld the rest. */
 export async function sendBrowserOperatorInput(
   client: BrowserRequestClient,
-  params: { targetId: string; inputs: BrowserOperatorInput[] },
-): Promise<{ sent: number; navigated: boolean; blockedByDialog: boolean }> {
+  params: { targetId: string; inputs: (BrowserOperatorInput | { kind: "dismissPasskey" })[] },
+): Promise<{
+  sent: number;
+  navigated: boolean;
+  blockedByDialog: boolean;
+  selectMenu?: BrowserSelectMenu;
+}> {
   const result = asRecord(
     await browserRequest(client, {
       method: "POST",
@@ -488,6 +527,7 @@ export async function sendBrowserOperatorInput(
     sent: typeof result?.sent === "number" ? result.sent : 0,
     navigated: result?.navigated === true,
     blockedByDialog: result?.blockedByDialog === true,
+    ...(result?.selectMenu ? { selectMenu: readSelectMenu(result.selectMenu) } : {}),
   };
 }
 

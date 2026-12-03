@@ -50,6 +50,7 @@ import {
   buildTalkRealtimeConfig,
   buildTalkTranscriptionConfig,
   resolveConfiguredRealtimeTranscriptionProvider,
+  resolveTalkRealtimeControl,
   resolveTalkRealtimeProviderInstructions,
 } from "../session-config.js";
 import {
@@ -212,10 +213,10 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
       }
 
       if (mode === "realtime") {
-        if (transport !== "gateway-relay" || brain !== "agent-consult") {
+        if (transport !== "gateway-relay" || brain === "direct-tools") {
           return respondInvalidRequest(
             respond,
-            `realtime talk.session.create requires transport="gateway-relay" and brain="agent-consult"`,
+            'realtime talk.session.create requires transport="gateway-relay" and brain="agent-consult" or "none"',
           );
         }
         const replacement = prepareTalkVoiceReplacement({
@@ -277,8 +278,23 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           return respondInvalidRequest(respond, launchError);
         }
         const capabilities = resolution.capabilities;
-        const controlSource =
-          capabilities?.handlesAgentConsult === true ? "delegation" : "transcript";
+        // Shipped clients request agent-consult even for direct providers.
+        const { brain: effectiveBrain, controlSource } = resolveTalkRealtimeControl(
+          capabilities,
+          "gateway-relay",
+        );
+        if (brain === "none" && effectiveBrain !== "none") {
+          return respondInvalidRequest(
+            respond,
+            'This realtime provider requires brain="agent-consult"',
+          );
+        }
+        if (effectiveBrain === "none" && forceAgentConsultOnFinalTranscript) {
+          return respondInvalidRequest(
+            respond,
+            "This realtime provider does not support forced agent consult routing",
+          );
+        }
         const providerInstructions = await resolveTalkRealtimeProviderInstructions({
           config: runtimeConfig,
           agentId,
@@ -360,12 +376,12 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
               initialItems,
               voiceSelectionVoices: voices,
               instructions:
-                (controlSource === "delegation"
+                (controlSource !== "transcript"
                   ? (providerInstructions ?? "")
                   : buildRealtimeInstructions(providerInstructions)) +
                 buildTalkRealtimeHistoryInstructions(initialItems),
               tools:
-                controlSource === "delegation"
+                controlSource !== "transcript"
                   ? []
                   : [REALTIME_VOICE_AGENT_CONSULT_TOOL, REALTIME_VOICE_AGENT_CONTROL_TOOL],
               model: launchOptions.model,
@@ -395,7 +411,7 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           sessionId: session.relaySessionId,
           voiceSessionId: session.relaySessionId,
           mode,
-          brain,
+          brain: effectiveBrain,
         });
       }
 
@@ -432,7 +448,10 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           params.model,
           target?.agentId,
         );
-        if (transcriptionConfig.file && !transcriptionConfig.file.ready) {
+        if (
+          transcriptionConfig.source === "media-understanding" &&
+          !transcriptionConfig.file?.ready
+        ) {
           throw new Error(
             "No configured audio transcription provider is available; check tools.media.models",
           );

@@ -9,6 +9,8 @@ import type {
 import type { ReplyPayload as AgentRuntimeReplyPayload } from "../../shared/reply-payload.types.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import type { ModelFallbackResultClassification } from "../model-fallback.types.js";
+import type { PreparedCandidateModelProfile } from "../model-profile-selection.js";
+import type { PreparedModelProfile } from "../model-profile.js";
 import type { EmbeddedRunTrigger } from "../run-trigger.js";
 import type { AgentTool } from "../runtime/index.js";
 import type { ProviderSystemPromptContribution } from "../system-prompt-contribution.js";
@@ -179,6 +181,8 @@ export type AgentRuntimeDeliveryPlan = {
 
 export type AgentRuntimePlan = {
   resolvedRef: AgentRuntimeResolvedRef;
+  /** Selected once for this attempt; native owners may intentionally leave it unresolved. */
+  readonly modelProfile?: PreparedModelProfile;
   providerRuntimeHandle?: PreparedAgentRuntimeProviderHandle;
   auth: AgentRuntimeAuthPlan;
   prompt: {
@@ -188,8 +192,10 @@ export type AgentRuntimePlan = {
       input?: AgentRuntimeTextReplacement[];
       output?: AgentRuntimeTextReplacement[];
     };
+    /** A supplied profile keeps native model selection separate from this provider hook owner. */
     resolveSystemPromptContribution(
       context: AgentRuntimeSystemPromptContributionContext,
+      prepared?: { modelProfile: PreparedModelProfile | undefined },
     ): ProviderSystemPromptContribution | undefined;
     transformSystemPrompt(
       context: AgentRuntimeSystemPromptContributionContext & {
@@ -251,6 +257,10 @@ export type BuildAgentRuntimeDeliveryPlanParams = {
 };
 
 export type BuildAgentRuntimePlanParams = BuildAgentRuntimeDeliveryPlanParams & {
+  /** Selected transport profile, including when native prompt selection remains deferred. */
+  preparedModelProfile?: PreparedCandidateModelProfile;
+  /** An existing selection, or explicit undefined when the native owner has not selected yet. */
+  modelProfile?: PreparedModelProfile;
   /** Current transport/auth config; prompt and tool policy retain the admitted config. */
   transportConfig?: unknown;
   model?: AgentRuntimeModel;

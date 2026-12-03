@@ -12,7 +12,7 @@ import { loadSessionEntry, upsertSessionEntryCore } from "./session-accessor.js"
 import { useTempSessionsFixture } from "./test-helpers.js";
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry, type SessionGoal } from "./types.js";
 
-const goalState = (overrides: Partial<SessionGoal> = {}): SessionGoal => ({
+const goalState = (overrides: Partial<SessionGoal>): SessionGoal => ({
   schemaVersion: 1,
   id: "goal-1",
   objective: "finish",

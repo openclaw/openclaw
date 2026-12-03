@@ -5,10 +5,12 @@ import {
   unwrapToolCallForDisplay,
   unwrapToolResultTextForDisplay,
 } from "../../../../../src/agents/tool-display-call.js";
+import { resolveWebSearchDetail } from "../../../../../src/agents/tool-display-web-search.js";
+import { AUTOMATIONS_TOOL_NAME } from "../../../../../src/agents/tools/automations-tool-name.js";
 import { truncateUtf16WithEllipsis } from "../../../../../src/shared/text-truncate.js";
-import type { IconName } from "../../../components/icon-data.ts";
 import { registerChatToolOperationsEnglish } from "../../../i18n/locales/en-chat-tool-operations.ts";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
+import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 
 registerEnglishCatalog(registerChatToolOperationsEnglish);
@@ -16,183 +18,16 @@ registerEnglishCatalog(registerChatToolOperationsEnglish);
 const catalog: Readonly<Record<string, object>> =
   registerChatToolOperationsEnglish.catalog.chat.toolCards.operationLabels;
 
-const operationIcons = new Map<string, IconName>([
-  ["automations", "calendarClock"],
-  ["openclaw", "settings"],
-  ["structured_output", "braces"],
-  ["dispatch_action", "zap"],
-  ["tool_call", "puzzle"],
-  ["tool_call_update", "puzzle"],
-  ["autoreview", "fileDiff"],
-  ["github_read", "github"],
-  ["github_search", "github"],
-  ["llm-task", "braces"],
-  ["lobster", "workflow"],
-  ["mcp_events", "activity"],
-  ["node_inference", "server"],
-  ["onepassword", "key"],
-  ["visitor_invite", "userPlus"],
-  ["visitor_revoke", "userPlus"],
-  ["visitor_list", "userPlus"],
-  ["workboard_list", "kanban"],
-  ["workboard_create", "kanban"],
-  ["workboard_link", "kanban"],
-  ["workboard_read", "kanban"],
-  ["workboard_claim", "kanban"],
-  ["workboard_heartbeat", "kanban"],
-  ["workboard_complete", "kanban"],
-  ["workboard_attachment_add", "kanban"],
-  ["workboard_attachment_read", "kanban"],
-  ["workboard_attachment_delete", "kanban"],
-  ["workboard_block", "kanban"],
-  ["workboard_boards", "kanban"],
-  ["workboard_board_create", "kanban"],
-  ["workboard_board_archive", "kanban"],
-  ["workboard_board_delete", "kanban"],
-  ["workboard_sessions_board_read", "kanban"],
-  ["workboard_sessions_board_update", "kanban"],
-  ["workboard_sessions_board_move", "kanban"],
-  ["workboard_stats", "kanban"],
-  ["workboard_runs", "kanban"],
-  ["workboard_specify", "kanban"],
-  ["workboard_decompose", "kanban"],
-  ["workboard_notify_subscribe", "kanban"],
-  ["workboard_notify_list", "kanban"],
-  ["workboard_notify_events", "kanban"],
-  ["workboard_notify_advance", "kanban"],
-  ["workboard_notify_unsubscribe", "kanban"],
-  ["workboard_promote", "kanban"],
-  ["workboard_reassign", "kanban"],
-  ["workboard_reclaim", "kanban"],
-  ["workboard_dispatch", "kanban"],
-  ["workboard_release", "kanban"],
-  ["workboard_comment", "kanban"],
-  ["workboard_proof", "kanban"],
-  ["workboard_verify", "kanban"],
-  ["workboard_worker_log", "kanban"],
-  ["workboard_protocol_violation", "kanban"],
-  ["workboard_unblock", "kanban"],
-  ["workboard_move", "kanban"],
-  ["memory_search", "brain"],
-  ["personal_instructions", "fileText"],
-  ["knowledge_annotate", "book"],
-  ["knowledge_attach", "book"],
-  ["knowledge_attach_file", "book"],
-  ["knowledge_attachment", "book"],
-  ["knowledge_chronicle_day", "book"],
-  ["knowledge_chronicle_last_seen", "book"],
-  ["knowledge_chronicle_since", "book"],
-  ["knowledge_connections", "book"],
-  ["knowledge_correct", "book"],
-  ["knowledge_create_claim", "book"],
-  ["knowledge_create_relationship", "book"],
-  ["knowledge_diagnostics", "book"],
-  ["knowledge_edit_body", "book"],
-  ["knowledge_evidence_read", "book"],
-  ["knowledge_extract_section", "book"],
-  ["knowledge_grep", "book"],
-  ["knowledge_history", "book"],
-  ["knowledge_lookup", "book"],
-  ["knowledge_merge", "book"],
-  ["knowledge_mutation", "book"],
-  ["knowledge_ontology", "book"],
-  ["knowledge_publish_batch", "book"],
-  ["knowledge_recall", "book"],
-  ["knowledge_reconcile_evidence", "book"],
-  ["knowledge_record", "book"],
-  ["knowledge_records", "book"],
-  ["knowledge_relink", "book"],
-  ["knowledge_remember", "book"],
-  ["knowledge_resume", "book"],
-  ["knowledge_revision", "book"],
-  ["knowledge_save_page", "book"],
-  ["knowledge_source_check", "book"],
-  ["knowledge_status", "book"],
-  ["knowledge_supersede", "book"],
-  ["knowledge_timeline", "book"],
-  ["knowledge_unmerge", "book"],
-  ["knowledge_verify", "book"],
-  ["knowledge_withdraw", "book"],
-  ["intent", "brain"],
-  ["memory_forget", "brain"],
-  ["memory_recall", "brain"],
-  ["memory_store", "brain"],
-  ["wiki_apply", "book"],
-  ["wiki_get", "book"],
-  ["wiki_lint", "book"],
-  ["wiki_search", "book"],
-  ["wiki_status", "book"],
-  ["local_image", "image"],
-  ["discussion", "messageSquare"],
-  ["facetime_call", "audioLines"],
-  ["feishu_app_scopes", "fileText"],
-  ["feishu_bitable_create_app", "fileText"],
-  ["feishu_bitable_create_field", "fileText"],
-  ["feishu_bitable_create_record", "fileText"],
-  ["feishu_bitable_get_meta", "fileText"],
-  ["feishu_bitable_get_record", "fileText"],
-  ["feishu_bitable_list_fields", "fileText"],
-  ["feishu_bitable_list_records", "fileText"],
-  ["feishu_bitable_update_record", "fileText"],
-  ["feishu_chat", "fileText"],
-  ["feishu_doc", "fileText"],
-  ["feishu_drive", "fileText"],
-  ["feishu_perm", "fileText"],
-  ["feishu_wiki", "fileText"],
-  ["google_meet", "users"],
-  ["slack_huddles", "users"],
-  ["talk_voice", "audioLines"],
-  ["teams_meetings", "users"],
-  ["voice_call", "audioLines"],
-  ["whatsapp_call", "messageCircle"],
-  ["whatsapp_login", "messageCircle"],
-  ["zalouser", "messageCircle"],
-  ["zoom_meetings", "users"],
-  ["facetime_end_call", "audioLines"],
-  ["openclaw_end_call", "audioLines"],
-  ["x_search", "search"],
-  ["theme", "pipette"],
-  ["portal", "panelsTopLeft"],
-  ["canvas", "panelsTopLeft"],
-  ["show_widget", "layoutDashboard"],
-  ["deep_research", "search"],
-  ["firecrawl_search", "globe"],
-  ["firecrawl_scrape", "globe"],
-  ["tavily_search", "globe"],
-  ["tavily_extract", "globe"],
-  ["code_execution", "search"],
-  ["crabbox", "box"],
-  ["diffs", "fileDiff"],
-  ["file_fetch", "file"],
-  ["dir_list", "file"],
-  ["dir_fetch", "file"],
-  ["file_write", "file"],
-  ["qa_restart_wait", "bug"],
-  ["qa_restart_unsafe_probe", "bug"],
-  ["decision_evaluate", "scale"],
-  ["sessions_create", "messageSquarePlus"],
-  ["sessions_list", "messageCircle"],
-  ["sessions_history", "messageCircle"],
-  ["conversations_list", "messageCircle"],
-  ["conversations_turn", "messageCircle"],
-  ["github_identity_status", "github"],
-  ["session_project", "folder"],
-  ["sessions_yield", "clock"],
-  ["suggest_task", "listTodo"],
-  ["dismiss_task", "listTodo"],
-  ["agents_list", "bot"],
-  ["skill_workshop", "book"],
-  ["codex_threads", "squareTerminal"],
-  ["codex_plugins", "squareTerminal"],
-  ["codex_endpoint_probe", "squareTerminal"],
-  ["codex_sessions_list", "squareTerminal"],
-  ["codex_session_read", "squareTerminal"],
-  ["codex_session_send", "squareTerminal"],
-  ["codex_session_interrupt", "squareTerminal"],
-]);
-
-export function catalogToolIcon(name: string): IconName | undefined {
-  return operationIcons.get(name.trim().toLowerCase());
+/** A prepared history row may keep the tool's identity but no recorded action. */
+export function preparedAutomationLabel(
+  name: string | undefined,
+  title: string,
+): string | undefined {
+  const normalizedTitle = title.trim().toLowerCase();
+  return name?.trim().toLowerCase() === AUTOMATIONS_TOOL_NAME &&
+    (!normalizedTitle || normalizedTitle === AUTOMATIONS_TOOL_NAME)
+    ? t("chat.toolCards.operationLabels.automations.default.action")
+    : undefined;
 }
 
 function readMessageReceipt(card: ToolCard): Record<string, unknown> | undefined {
@@ -265,6 +100,32 @@ function completedMediaGenerationPhase(card: ToolCard, kind: string) {
     : "action";
 }
 
+function completedCrabboxPhase(card: ToolCard, operation: "create" | "stop") {
+  const details = asNullableRecord(card.details);
+  const receipt = asNullableRecord(asNullableRecord(details?.result)?.details) ?? details;
+  if (operation === "create" && typeof receipt?.reused === "boolean") {
+    return receipt.reused ? "reused" : "done";
+  }
+  if (operation === "stop" && receipt?.stopped === true && asNullableRecord(receipt.environment)) {
+    return "done";
+  }
+  // History can omit structured details but retain the tool's result sentence.
+  const output = unwrapToolResultTextForDisplay(card.outputText ?? "");
+  if (operation === "create") {
+    if (/^Reusing Crabbox \S+\.(?:\r?\n|$)/u.test(output)) {
+      return "reused";
+    }
+    return /^Created Crabbox \S+\.(?:\r?\n|$)/u.test(output) ? "done" : "action";
+  }
+  if (/^Crabbox \S+ is detached from this conversation\.(?:\r?\n|$)/u.test(output)) {
+    return "done";
+  }
+  return receipt?.stopped === true ||
+    output.trim() === "No Crabbox is attached to this conversation. Nothing to stop."
+    ? "nothingToStop"
+    : "action";
+}
+
 // These labels describe the publication, not merely a successful tool call.
 const knowledgePublicationTools = new Set([
   "knowledge_annotate",
@@ -314,10 +175,14 @@ export function catalogToolOperation(
   card: ToolCard,
   outcome: ToolCardOutcome,
   addressed?: { name?: string },
-): { label: string; showOutcome?: true } | undefined {
+): { label: string; hasTarget?: boolean; showOutcome?: true } | undefined {
   const call = unwrapToolCallForDisplay(card);
   const name = call.name.trim().toLowerCase();
-  const args = asNullableRecord(call.args);
+  const args = asNullableRecord(
+    name === AUTOMATIONS_TOOL_NAME && typeof call.args === "string"
+      ? safeParseJsonRecord(call.args)
+      : call.args,
+  );
   const mediaGenerator =
     name === "image_generate" || name === "music_generate" || name === "video_generate";
   if (name === "toolsearch" || name === "tool_search") {
@@ -343,6 +208,18 @@ export function catalogToolOperation(
       label: t(
         `chat.toolCards.${outcome === "running" ? "listingChats" : outcome === "succeeded" ? "listedChats" : "listChats"}`,
       ),
+    };
+  }
+  const model = name === "session_status" ? normalizeOptionalString(args?.model) : undefined;
+  if (model) {
+    // This overload can set an override. A status label would imply a read-only call.
+    return {
+      label: t("chat.toolCards.namedOperation", {
+        action: resolveToolDisplayIdentity(call.name).label,
+        name: model,
+      }),
+      hasTarget: true,
+      showOutcome: true,
     };
   }
   // A completed tool call is not a delivery receipt. A turn can also finish without a reply.
@@ -412,6 +289,13 @@ export function catalogToolOperation(
             ? action?.trim().toLowerCase() || "generate"
             : action?.replaceAll(".", "_");
   let operation = key && Object.hasOwn(labels, key) ? key : "default";
+  if (name === "browser" && operation === "navigate" && outcome === "succeeded") {
+    const details = asNullableRecord(card.details);
+    const receipt = asNullableRecord(asNullableRecord(details?.result)?.details) ?? details;
+    if (receipt?.browserDownload === true || asNullableRecord(receipt?.download)) {
+      operation = "download";
+    }
+  }
   if (name === "knowledge_attach" && args?.final === true) {
     operation = "final";
   } else if (
@@ -426,14 +310,19 @@ export function catalogToolOperation(
     return undefined;
   }
   let qualifier: ReturnType<typeof knowledgePublicationQualifier>;
-  let phase =
-    outcome === "running"
+  const preview = args?.dryRun === true && operation !== "preview";
+  let phase = preview
+    ? "action"
+    : outcome === "running"
       ? "running"
-      : outcome === "succeeded" && !(name === "message" && args?.dryRun === true)
+      : outcome === "succeeded"
         ? "done"
         : "action";
   if (mediaGenerator && operation === "generate" && phase === "done") {
     phase = completedMediaGenerationPhase(card, name.slice(0, -"_generate".length));
+  }
+  if (name === "crabbox" && phase === "done" && (operation === "create" || operation === "stop")) {
+    phase = completedCrabboxPhase(card, operation);
   }
   if (name === "message" && operation === "reply" && phase === "done") {
     const receipt = readMessageReceipt(card);
@@ -500,8 +389,12 @@ export function catalogToolOperation(
     }
   }
   // Searches and page reads stay distinguishable by what they looked for.
+  const queryBatch =
+    name === "web_search" && Array.isArray(args?.queries) && args.queries.length > 1;
   const input =
-    (name === "web_search" || name === "memory_search") && typeof args?.query === "string"
+    !queryBatch &&
+    (name === "web_search" || name === "memory_search") &&
+    typeof args?.query === "string"
       ? args.query
       : name === "wiki_get" && typeof args?.lookup === "string"
         ? args.lookup
@@ -510,19 +403,24 @@ export function catalogToolOperation(
     ? truncateUtf16WithEllipsis(input.replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, " ").trim(), 120) ||
       undefined
     : undefined;
-  const label = t(
+  const actionLabel = t(
     `chat.toolCards.operationLabels.${name}.${operation}.${phase}${query ? "WithQuery" : ""}`,
     query ? { query } : undefined,
   );
-  const target =
-    name === "nodes" && operation === "describe"
+  const label = preview
+    ? t("chat.toolCards.operationPreview", { action: actionLabel })
+    : actionLabel;
+  const target = queryBatch
+    ? resolveWebSearchDetail(args)
+    : name === "nodes" && operation === "describe"
       ? describedNodeName(args?.node, card.details)
       : addressed?.name;
   const named = target
     ? t("chat.toolCards.namedOperation", { action: label, name: target })
     : label;
+  const hasTarget = Boolean(query || target);
   // A publication receipt qualifies a completed call; the row's outcome slot covers the rest.
   return qualifier
-    ? { label: t(`chat.toolCards.${qualifier}`, { action: named }) }
-    : { label: named, showOutcome: true };
+    ? { label: t(`chat.toolCards.${qualifier}`, { action: named }), hasTarget }
+    : { label: named, hasTarget, showOutcome: true };
 }

@@ -1035,9 +1035,6 @@ resolveGlobalSingleton(
   () => clearSharedCodexAppServerClientAndWait,
   (dispose) => dispose(),
 );
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
-
 /** Captures physical ownership, independently of unrelated thread and reader leases. */
 export function captureCodexAppServerClientLifetime(
   client: CodexAppServerClient,

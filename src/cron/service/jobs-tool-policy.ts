@@ -1,7 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
+import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { isCronScriptClonerSource } from "../human-owner.js";
 import { resolveCronRunAdmissionSource } from "../run-authority.js";
 import { cloneCronRuntimeAuthority, type CronRuntimeAuthority } from "../runtime-authority.js";
 import {
@@ -23,6 +25,7 @@ import type {
   CronToolsAllowExecTargetRequirement,
   CronToolsAllowProvenance,
 } from "../types.js";
+import { isTimeScheduledJob } from "./jobs-scheduling.js";
 import type { CronAddOptions, CronUpdateOptions } from "./state.js";
 
 function resolveCronJobScheduledMessagePolicy(job: CronStoredJob) {
@@ -94,6 +97,29 @@ export function resolveCronOperatorExecutionRevision(job: CronStoredJob): string
   return resolveCronRequesterExecutionRevision({ ...job, enabled: true });
 }
 
+/**
+ * Compare executable inputs using the copy's previous label and timing. The stored revision
+ * still binds the actual name and schedule.
+ */
+export function resolveCronScriptCopyEditRevision(
+  previous: CronStoredJob,
+  next: CronStoredJob,
+): string {
+  return resolveCronOperatorExecutionRevision({
+    ...next,
+    name: previous.name,
+    ...(isTimeScheduledJob(previous) && isTimeScheduledJob(next)
+      ? {
+          schedule: previous.schedule,
+          deleteAfterRun: previous.deleteAfterRun,
+          pacing: previous.pacing,
+          activeHours: previous.activeHours,
+          idleOnly: previous.idleOnly,
+        }
+      : {}),
+  });
+}
+
 /** Executable edits cannot borrow the previous creator's authenticated source. */
 export function reconcileCronOperatorSource(params: {
   job: CronStoredJob;
@@ -106,7 +132,7 @@ export function reconcileCronOperatorSource(params: {
   defaultAgentId?: string;
 }): void {
   const { job, previousJob } = params;
-  if (!params.captured && !previousJob?.operatorSource) {
+  if (!params.captured && !previousJob?.operatorSource && !job.requiresOperatorSource) {
     delete job.operatorSource;
     return;
   }
@@ -116,9 +142,37 @@ export function reconcileCronOperatorSource(params: {
       ? params.captured
       : undefined;
   const previous = previousJob?.operatorSource;
+  if (
+    job.requiresOperatorSource &&
+    job.enabled &&
+    (job.schedule.kind === "on-exit" || job.schedule.kind === "stream")
+  ) {
+    throw new TypeError(
+      "Choose a time-based schedule before enabling this script copy. Its process watcher needs separate execution authority.",
+    );
+  }
   const source = captured ?? previous?.source;
+  if (job.requiresOperatorSource && !isCronScriptClonerSource(job, source)) {
+    // Pausing a broken copy or transferring management retires its source, never replaces it.
+    if (
+      previousJob &&
+      !params.captured &&
+      (!job.enabled || job.ownerProfileId !== previousJob.ownerProfileId)
+    ) {
+      delete job.operatorSource;
+      return;
+    }
+    throw new TypeError(
+      operatorRefusalText("automation-script-source-required", "authorize this script"),
+    );
+  }
   if (source?.kind === "gateway") {
-    if (!captured && previous?.executionRevision !== executionRevision) {
+    if (
+      !captured &&
+      previous?.executionRevision !== executionRevision &&
+      (!previousJob?.requiresOperatorSource ||
+        previous?.executionRevision !== resolveCronScriptCopyEditRevision(previousJob, job))
+    ) {
       throw new TypeError(
         "This automation needs current authenticated source authority for an executable edit.",
       );
@@ -190,10 +244,11 @@ export function reconcileCronChannelRequesterAuthority(params: {
         ? previous
         : undefined;
 
+  // Pausing or resuming does not change what runs, so it keeps the recorded requester.
   const executionUnchanged =
     previousJob !== undefined &&
-    resolveCronRequesterExecutionRevision(previousJob) ===
-      resolveCronRequesterExecutionRevision(job) &&
+    resolveCronOperatorExecutionRevision(previousJob) ===
+      resolveCronOperatorExecutionRevision(job) &&
     isDeepStrictEqual(previousJob.state.triggerState, job.state.triggerState);
   const acceptsCapture = !executionUnchanged || params.reauthorize === true;
   const acceptsCallerOriginCapture = !executionUnchanged || params.reauthorizeCallerOrigin === true;
@@ -306,6 +361,11 @@ function reconcileScheduledToolPolicy(params: {
   scheduledToolPolicy?: CronScheduledToolPolicy | null;
 }): void {
   const { job } = params;
+  // Script copies derive their message grant at each start from the cloner, never the stored cap.
+  if (job.requiresOperatorSource) {
+    delete job.scheduledToolPolicy;
+    return;
+  }
   const current = resolveCronScheduledToolPolicy({
     toolsAllow: job.payload.toolsAllow ?? [],
     scheduledToolPolicy: job.scheduledToolPolicy,

@@ -244,38 +244,35 @@ function hasInterSessionPromptPrefix(message: AgentMessage): boolean {
   );
 }
 
-export function projectPersistedSenderContext(
-  messages: AgentMessage[],
-  transcriptMessages?: readonly (AgentMessage | undefined)[],
-): AgentMessage[] {
+export function projectPersistedSenderContext(messages: AgentMessage[]): AgentMessage[] {
   let changed = false;
-  const nextMessages = messages.map((message, index) => {
-    if (message.role !== "user" || message.operatorMessage) {
-      return message;
-    }
-    const transcriptMessage = transcriptMessages?.[index] ?? message;
-    // Inter-session provenance must remain the first model-facing safety text.
-    // Its own source envelope already identifies the routed origin.
-    if (
-      hasInterSessionUserProvenance(message) ||
-      hasInterSessionUserProvenance(transcriptMessage) ||
-      hasInterSessionPromptPrefix(message) ||
-      hasInterSessionPromptPrefix(transcriptMessage)
-    ) {
-      return message;
-    }
-    // Group/channel persistence is the product boundary that opts into these
-    // existing sender fields. Project every turn, including the active one, so
-    // provider bytes stay stable when that same turn becomes historical.
-    const sender = readPersistedSender(transcriptMessage);
-    if (!sender) {
-      return message;
-    }
-    const nextMessage = prependContextToUserMessage(message, sender);
+  const nextMessages = messages.map((message) => {
+    const nextMessage = projectPersistedSenderMessage(message);
     changed ||= nextMessage !== message;
     return nextMessage;
   });
   return changed ? nextMessages : messages;
+}
+
+export function projectPersistedSenderMessage(
+  message: AgentMessage,
+  transcriptMessage = message,
+): AgentMessage {
+  if (message.role !== "user" || message.operatorMessage) {
+    return message;
+  }
+  // Inter-session provenance must remain the first model-facing safety text.
+  if (
+    hasInterSessionUserProvenance(message) ||
+    hasInterSessionUserProvenance(transcriptMessage) ||
+    hasInterSessionPromptPrefix(message) ||
+    hasInterSessionPromptPrefix(transcriptMessage)
+  ) {
+    return message;
+  }
+  // Group/channel persistence opts into sender projection for current and historical turns.
+  const sender = readPersistedSender(transcriptMessage);
+  return sender ? prependContextToUserMessage(message, sender) : message;
 }
 
 export function findActiveUserMessageIndex(messages: AgentMessage[]): number {

@@ -1,10 +1,35 @@
 import { resolveSessionSkillExecutionWorkspace } from "../../skills/loading/workspace-skill-roots.js";
 import { resolveReusableWorkspaceSkillSnapshot } from "../../skills/runtime/session-snapshot.js";
-import type { SkillUsagePath } from "../../skills/types.js";
+import type { SkillSnapshot, SkillUsagePath } from "../../skills/types.js";
 import { resolveAgentWorkspaceDir } from "../agent-scope-config.js";
+import {
+  findSkillUsageMatch,
+  recordSkillUsed,
+} from "../agent-tools.before-tool-call.diagnostics.js";
 import { resolveRuntimeSkillsPrompt } from "../embedded-agent-runner/skills-prompt.js";
 import { ensureSandboxWorkspaceForSession } from "../sandbox/context.js";
-import type { RunCliAgentParams } from "./types.js";
+import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
+
+export function recordCliMcpSkillRead(
+  context: PreparedCliRunContext,
+  call: { args: unknown; result?: unknown; correlationId?: string },
+): void {
+  const toolName = "read";
+  const match = findSkillUsageMatch({
+    toolName,
+    toolParams: call.args,
+    ctx: { cwd: context.cwd ?? context.workspaceDir, ...context.mcpSkillReadContext },
+  });
+  if (match) {
+    recordSkillUsed({
+      ctx: context.params,
+      match,
+      toolName,
+      toolCallId: call.correlationId,
+      result: call.result,
+    });
+  }
+}
 
 export async function resolveCliSkillsPrompt(params: {
   agentId: string;
@@ -13,7 +38,7 @@ export async function resolveCliSkillsPrompt(params: {
   run: Pick<RunCliAgentParams, "skillsSnapshot" | "sessionEntry">;
   workspaceDir: string;
   executionWorkspaceDir: string;
-}): Promise<{ prompt: string; usagePaths?: SkillUsagePath[] }> {
+}): Promise<{ prompt: string; usagePaths?: SkillUsagePath[]; skillsSnapshot?: SkillSnapshot }> {
   const agentWorkspaceDir = resolveAgentWorkspaceDir(params.config ?? {}, params.agentId);
   const executionWorkspace = resolveSessionSkillExecutionWorkspace(
     params.run.sessionEntry,

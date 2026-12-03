@@ -39,7 +39,7 @@ import type { ChatPageHost } from "./chat-state-host.ts";
 import { createPageState } from "./chat-state-page.ts";
 import type { ChatTypingActorState } from "./chat-typing-presence.ts";
 import type { ChatProps } from "./chat-view.tsx";
-import { createSessionWorkspaceProps } from "./components/chat-session-workspace.ts";
+import { createSessionWorkspaceProps } from "./components/chat-session-workspace-panel.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
 
 type PaneHeaderWorkspace = ReturnType<typeof createChatPaneRails>["sessionWorkspace"];
@@ -342,6 +342,10 @@ class RenderTestChatPane extends ChatPaneRuntime {
       },
     );
     return this.state;
+  }
+
+  override render(...args: Parameters<ChatPaneRuntime["render"]>) {
+    return { ...super.render(...args) };
   }
 
   protected override renderChatPaneLayout(params: { chatProps: ChatProps }) {

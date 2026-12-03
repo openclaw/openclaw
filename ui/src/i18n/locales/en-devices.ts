@@ -52,7 +52,6 @@ const enDevices = {
       showDetails: "Show details",
       requestedAccessLabel: "Requested access",
       approvedAccessLabel: "Approved access",
-      desktopOpenWindow: "Open this desktop in a new window",
       desktopOpenWindowTooltip: "Open in new window",
       desktopEnableHint:
         "Desktop sharing starts enabled on desktop devices. In the desktop app on that device, check the Desktop sharing switch under Settings. Approve any pending desktop access request here. If sharing still doesn’t work, ask an admin to check the desktop policy. The device needs Screen Sharing or an authenticated local VNC server.",
@@ -74,13 +73,16 @@ const enDevices = {
       autoPaired: "auto-paired",
       openclawIdLabel: "Access",
       openclawIdManaged:
-        "Connects through OpenClaw ID. Manage people on the Access page, and your own browsers under Your devices in the account menu.",
+        "Connects through OpenClaw ID. Manage people on the Access page, and your own browsers under Signed-in devices in the account menu.",
       openclawIdOpen: "Open Access",
       versionDrift: "Version drift",
       versionDriftTitle:
         "Device {nodeVersion}; Gateway {gatewayVersion}. Update the older version to match.",
       workerVersion: "Device software {version}",
       workerMissing: "Device software missing",
+      backgroundStopUnavailable: "Background Stop limited",
+      backgroundStopUnavailableTitle:
+        "Update OpenClaw on this device and reconnect it to confirm background-command termination when someone loses access. Run openclaw update, then openclaw node restart on a headless node.",
       workerMissingTitle:
         "Required device software is missing. Start a new session on this device to reinstall it.",
       manualWake: "Manual wake required",
@@ -114,6 +116,7 @@ const enDevices = {
       rejectNodePromptTitle: "Reject this device pairing request?",
       rejectPromptBody: "The device must send a new pairing request before it can connect.",
       revokePromptTitle: "Revoke this token?",
+      revokeNamedPromptTitle: "Revoke the token for {name}?",
       revokePromptBody: "This token stops working immediately and can’t be restored.",
       rotatePromptTitle: "New token",
       rotatePromptBody:
@@ -174,7 +177,6 @@ const enDevices = {
       allowlist: "Allowlist",
       allowlistHint: "Case-insensitive glob patterns.",
       addPattern: "Add pattern",
-      emptyAllowlist: "No allowlist entries yet.",
       newPattern: "New pattern",
       lastUsed: "Last used: {time}",
       pattern: "Pattern",
@@ -191,7 +193,6 @@ const enDevices = {
     },
     pairing: {
       subtitle: "Connect a mobile app or another device.",
-      noApp: "Don’t have the app yet?",
       getApps: "Get the apps",
       generating: "Creating a secure setup code…",
       accessTitle: "Setup type",

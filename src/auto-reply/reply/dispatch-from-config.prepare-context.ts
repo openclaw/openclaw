@@ -5,6 +5,10 @@ import { resolveReplyCompletion } from "../../agents/reply-completion.js";
 import { throwAgentRunRestartAbortReason } from "../../agents/run-termination.js";
 import { withPreparedSessionCapabilityRead } from "../../agents/subagents/spawn/subagent-session-store.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
+import {
+  combineAgentRunTerminalOutcomes,
+  recordAgentRunTerminalOutcome,
+} from "../../channels/turn/agent-run-terminal-outcome.js";
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import { prepareSessionPendingInputDedupeRecovery } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { logVerbose } from "../../globals.js";
@@ -468,10 +472,23 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     markIdle("message_completed");
     state.completeDispatchReplyOperation();
     throwAgentRunRestartAbortReason(operation?.abortSignal.reason);
-    return attachSourceReplyDeliveryMode({
+    const result = attachSourceReplyDeliveryMode({
       ...baseDispatchResult(queuedFinal),
       ...(state.turnLedger.hasObservedDelivery() ? { observedReplyDelivery: true } : {}),
     });
+    // A run that started before this abort was stopped, unless the operation
+    // recorded a failure first (a watchdog stall) or the run already failed.
+    const agentRunOutcome = state.getAgentRunTerminalOutcome();
+    if (agentRunOutcome) {
+      recordAgentRunTerminalOutcome(
+        result,
+        combineAgentRunTerminalOutcomes(
+          agentRunOutcome,
+          operation?.result?.kind === "failed" ? "failed" : "aborted",
+        ),
+      );
+    }
+    return result;
   };
 
   const bindingState: {

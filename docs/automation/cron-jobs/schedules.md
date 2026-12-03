@@ -86,8 +86,10 @@ timezone. The window uses local wall-clock time across daylight saving changes,
 independently of the cron expression's schedule timezone.
 
 A one-shot `at` job due outside its active hours stays pending until the window
-opens. Recurring `every` and `cron` schedules skip that occurrence and advance
-to the next scheduled time.
+opens. If you edit its active hours, or change `agents.defaults.userTimezone`
+while the job is waiting on a `user` window, the scheduler checks the new window
+without waiting for the old retry time. Recurring `every` and `cron`
+schedules skip an out-of-window occurrence and advance to the next scheduled time.
 
 ```bash
 openclaw automations add \
@@ -106,7 +108,9 @@ openclaw automations add \
 The same flags work with `automations edit`. Supply both window endpoints when
 adding a window; edits can change one field of an existing window. Use
 `--clear-active-hours` to remove the window, `--no-idle-only` to turn off the
-idle-only policy, or `--clear-idle-only` to remove that stored policy.
+idle-only policy, or `--clear-idle-only` to remove that stored policy. Turning
+off idle-only on a waiting one-shot makes the scheduler check it again without
+waiting for the busy retry. Its active hours still apply.
 
 Keep instructions explicit: name the sources or checklist, do not infer old
 tasks from past chats, and report changes that need attention. A human check-in
@@ -182,6 +186,15 @@ This support requires a supported local Docker Unix socket. Other sandbox backen
 OpenClaw checks current session, operator, exec, and sandbox authority before each start and while the stream is active. A revoked grant, removed session, explicit exec denial, or changed sandbox configuration cannot inherit the old approval. Active streams prevent idle pruning. Explicit sandbox removal or recreation removes the associated stream containers and settles workspace changes before retiring their workspace owner.
 
 A stream can continue running after a controller crash or lost connection until OpenClaw recovers and cleans it up. There is no autonomous execution lease inside the container. Recovery removes the exact recorded stream container through its original Docker daemon and confirms its absence before settling the workspace, deleting cleanup records, or starting a replacement. An unreachable or changed Docker daemon blocks replacement; restore access to the original daemon so cleanup can finish.
+
+Doctor lists configured, paused, and quarantined Docker streams by job ID. It
+also identifies stored definitions the Gateway did not load. To see the inventory
+in structured output, run
+`openclaw doctor --lint --only core/doctor/legacy-cron-store --severity-min info --json`.
+Doctor also reports container cleanup that the Gateway recorded as uncertain,
+even after job deletion or a change of cron store. For a stream outside the
+selected store, the warning includes its full cleanup reference. Doctor reads
+these records without contacting Docker or changing any jobs.
 
 After a Linux or macOS host reboot, recovery requires the same recorded machine identity before reclaiming a previous controller's cleanup work. Missing, changed, or unreadable machine identity keeps cleanup blocked; a hostname alone cannot establish that the previous controller is gone. OpenClaw retains only an application-specific hash of the OS machine identifier.
 
@@ -320,9 +333,12 @@ returns `fire: false`, so no model turn or visible update is produced. Observati
 errors throw and remain actionable scheduler failures; do not convert them to
 `fire: false`. A failed evaluation records the thrown message as the run's error
 and keeps no command output, so the message must carry what you need to diagnose
-it. A trigger's `exec` always waits for its command to finish within the
-trigger's time limit and returns `status: "completed"` or `"failed"`, never a
-running process; `yieldMs` and `background` have no effect there. A successful
+it. A trigger's `exec` waits for its command to finish within the trigger's time
+limit and returns `status: "completed"` or `"failed"`; `yieldMs` has no effect
+there. Only an explicit `background: true`, with the `process` tool allowed,
+returns `status: "running"` with a `sessionId` at once and leaves the command
+running after the trigger or script job ends. Without `process` it waits like
+any other command. A successful
 command's `aggregated` is exactly what the command wrote. When a command leaves a
 process running (`gh`, for example, can start a helper that outlives it),
 OpenClaw reports that in `response.warningText`, not in the output. Keep this example within the 16 KiB state limit by scoping large
@@ -334,7 +350,7 @@ Manual runs evaluate this gate like a scheduled run: `openclaw automations run <
 
 `openclaw doctor --fix` converts persisted trigger scripts that call `tools.call('exec', args)` and read the `.result.details` envelope. Doctor leaves custom or ambiguous scripts unchanged and identifies each affected job for manual conversion; standalone script payloads are not converted.
 
-The script must return `{ fire, message?, state? }`. The previous JSON state is available as the deeply frozen `trigger.state`; stream gates also receive the current batch as `trigger.streamBatch`. Return a new `state` value to persist it. State is capped at 16 KB. When a firing result includes `message`, the scheduler appends it to the system-event text or agent-turn message before execution. `once: true` disables the job after its first successful fired payload.
+The script must return `{ fire, message?, state? }`. The previous JSON state is available as the deeply frozen `trigger.state`; stream gates also receive the current batch as `trigger.streamBatch`. Return a new `state` value to persist it. State is capped at 16 KB. When a firing result includes `message`, the scheduler appends it to the system-event text or agent-turn message before execution. `once: true` disables the watcher after its first fired run completes successfully. If required delivery fails, the watcher stays armed and keeps its previous condition state. A later scheduled check can fire the payload again; it does not just resend the previous output.
 
 Changing a running watcher's condition or saved state protects that edit from the
 old evaluation's state updates and `once` completion, including after a Gateway
