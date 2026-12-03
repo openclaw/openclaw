@@ -633,6 +633,10 @@ export function dispatchGatewayCronFinishedNotifications(params: {
       const { agentId, cfg } = resolveCronAgent(job.owner?.agentId ?? job.agentId);
       const sessionKey = job.owner?.sessionKey ?? resolveCronDeliverySessionKey(job);
       if (
+        // The same opt-outs as failure alerts: operators who keep failure notices
+        // out of chats must not get the raw failure text here instead.
+        job.failureAlert === false ||
+        (!job.failureAlert && cfg.cron?.failureAlert?.enabled === false) ||
         !sessionKey ||
         params.evt.runAtMs === undefined ||
         (params.evt.status === "skipped" && params.evt.triggerFired === false)

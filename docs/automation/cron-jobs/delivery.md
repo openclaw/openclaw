@@ -217,6 +217,7 @@ Failure notification routes resolve in this order:
 
 - `job.failureAlert: false` disables execution and required-delivery failure alerts for that job.
 - Global `cron.failureAlert.enabled: false` disables inherited notifications. A per-job `failureAlert` object explicitly re-enables that job; `enabled: true` explicitly enables the global policy.
+- When a run is skipped or does not start, the owner conversation gets an "Automation did not start" notice. Both opt-outs above also turn that notice off.
 - A per-job `failureAlert` object or any global `cron.failureAlert` object activates and tunes the policy even when the job had no existing route.
 - `delivery.bestEffort: true` suppresses inherited/default execution-failure alerts. An explicit per-job `failureAlert` remains authoritative.
 - `delivery.failureDestination` is only supported on `sessionTarget="isolated"` jobs unless the primary delivery mode is `webhook`.

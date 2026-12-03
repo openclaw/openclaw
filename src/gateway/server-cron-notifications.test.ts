@@ -251,6 +251,36 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
   );
 
   it.each([
+    { name: "job opt-out", failureAlert: false, enabled: undefined, notice: false },
+    { name: "global opt-out", failureAlert: undefined, enabled: false, notice: false },
+    { name: "job re-enable", failureAlert: { after: 1 }, enabled: false, notice: true },
+  ] as const)(
+    "follows the $name failure-notice policy for an unstarted run",
+    async ({ failureAlert, enabled, notice }) => {
+      const job = makeCronJob({ sessionKey: "agent:main:owner", failureAlert });
+      const logger = { warn: vi.fn() };
+      dispatchCompletion(job, {
+        evt: {
+          jobId: job.id,
+          action: "finished",
+          status: "error",
+          runAtMs,
+          error: 'Agent harness runtime "codex" is unavailable. Run "openclaw doctor --fix".',
+        },
+        runNotStarted: true,
+        resolveCronAgent: () => ({
+          agentId: "main",
+          cfg: enabled === undefined ? {} : { cron: { failureAlert: { enabled } } },
+        }),
+        logger,
+      });
+      await waitForFast(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+      expect(mocks.commitCronConversationResult).toHaveBeenCalledTimes(notice ? 1 : 0);
+      expect(logger.warn).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
     ["captured default", undefined, undefined, "alpha", "alpha"],
     ["explicit job owner", "gamma", "agent:session-owner:main", "alpha", "gamma"],
     ["session owner", undefined, "agent:session-owner:main", "alpha", "session-owner"],
