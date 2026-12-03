@@ -6,6 +6,12 @@ const SENTENCES = {
     "I did not start this request. Changing command or on-exit automations needs a Control UI administrator or the configured channel owner. Ask one of them in chat, or use the Automations page.",
   "automation-agent-admin-only":
     "I did not start this request. Only a Control UI administrator or the configured channel owner can assign an automation to another agent. Ask one of them in chat, or use the Automations page.",
+  "access-ended":
+    "I did not start this request. Your access to this Gateway has ended. Ask a Gateway admin to restore it.",
+  "access-check-unavailable":
+    "I did not start this request. Your access to this Gateway cannot be checked right now. Try again in a moment.",
+  "role-denies":
+    "I did not start this request. Your role on this Gateway does not allow it. Ask a Gateway admin to do it, or to add the permission to your role.",
   "automation-owner-unrecorded":
     "I did not start this request. The automation's human owner is not recorded. Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
   "automation-owner-catalog-unavailable":

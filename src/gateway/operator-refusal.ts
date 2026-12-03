@@ -5,6 +5,14 @@ export const automationAccountUnrecordedRefusalText =
   "For eligible host-managed accounts, `openclaw doctor --fix` can record the account.";
 
 const refusalCauses = {
+  "access-ended": {
+    why: "Your access to this Gateway has ended.",
+    nextStep: "Ask a Gateway admin to restore it.",
+  },
+  "access-check-unavailable": {
+    why: "Your access to this Gateway cannot be checked right now.",
+    nextStep: "Try again in a moment.",
+  },
   "role-denies": {
     why: "Your role on this Gateway does not allow it.",
     nextStep: "Ask a Gateway admin to do it, or to add the permission to your role.",
