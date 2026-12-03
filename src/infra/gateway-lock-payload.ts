@@ -63,7 +63,7 @@ type GatewayLockHolder = Partial<Pick<LockPayload, "pid" | "processNamespace">> 
   heartbeatAt?: number;
 };
 
-function readLockHeartbeat(lockPath: string): number | undefined {
+export function readLockHeartbeat(lockPath: string): number | undefined {
   try {
     return fs.statSync(lockPath).mtimeMs;
   } catch {
