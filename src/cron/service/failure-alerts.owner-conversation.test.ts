@@ -277,14 +277,18 @@ it("inherits the named recipient for an explicit channel even if the source conv
   });
 });
 
-it.each(["session:global", "session:main"] as const)(
-  "commits %s to its configured global transcript",
-  async (sessionTarget) => {
+it.each([
+  { sessionTarget: "session:global", sessionScope: "global", key: "global" },
+  { sessionTarget: "session:main", sessionScope: "global", key: "global" },
+  { sessionTarget: "session:global", sessionScope: "per-sender", key: "agent:main:global" },
+] as const)(
+  "commits $sessionTarget to the matching $sessionScope transcript",
+  async ({ sessionTarget, sessionScope, key }) => {
     await withOwnerConversation(async ({ cfg }) => {
-      const scope = { agentId: "main", sessionKey: "global", storePath: cfg.session.store };
+      const scope = { agentId: "main", sessionKey: key, storePath: cfg.session.store };
       await replaceSessionEntry(scope, { sessionId: "global-session", updatedAt: 1 });
       const { sent } = sendAlert(
-        { session: { ...cfg.session, scope: "global" } },
+        { session: { ...cfg.session, scope: sessionScope } },
         { sessionTarget, owner: { agentId: "main", sessionKey } },
       );
       await sent;
