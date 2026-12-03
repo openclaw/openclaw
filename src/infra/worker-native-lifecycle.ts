@@ -10,7 +10,7 @@ import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { createSpawnBrokerHost, type SpawnBrokerHost } from "../process/spawn-broker/host.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
-import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { resolveNativeWorkerSingleton } from "../shared/global-singleton.js";
 import { captureSqliteWorkerEnvironmentData } from "./bun-sqlite-library.js";
 import { runWithMainThreadTask } from "./main-thread-stall.js";
 import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
@@ -68,7 +68,7 @@ type NativeSource = RetainedNativeWorkerSource & {
   close(): Promise<void>;
 };
 
-const lifetime = resolveGlobalSingleton(
+const lifetime = resolveNativeWorkerSingleton(
   Symbol.for("openclaw.nativeWorkerLifetimes"),
   (): {
     nextId: number;
@@ -79,7 +79,6 @@ const lifetime = resolveGlobalSingleton(
     sources: new WeakMap(),
   }),
   closeDefaultRetainedNativeWorkerSource,
-  "native-workers",
 );
 
 /** Terminal process cleanup joins the existing unbound owner without starting another. */

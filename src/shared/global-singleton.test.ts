@@ -5,6 +5,7 @@ import {
   readGlobalSingleton,
   resolveGlobalMap,
   resolveGlobalSingleton,
+  resolveNativeWorkerSingleton,
 } from "./global-singleton.js";
 
 const TEST_KEY = Symbol("global-singleton:test");
@@ -126,7 +127,7 @@ describe("global singleton lifecycle resets", () => {
           throw ownerFailure;
         },
       );
-      resolveGlobalSingleton(nativeKey, () => ({}), nativeReset, "native-workers");
+      resolveNativeWorkerSingleton(nativeKey, () => ({}), nativeReset);
       const pending = drainGlobalSingletonLifecycleState(event);
       const outcome = expect(pending).rejects.toMatchObject({
         errors: expect.arrayContaining([ownerFailure, nativeFailure]),
@@ -143,11 +144,10 @@ describe("global singleton lifecycle resets", () => {
             () => ({}),
             () => {},
           );
-          resolveGlobalSingleton(
+          resolveNativeWorkerSingleton(
             nativeKey,
             () => ({}),
             () => {},
-            "native-workers",
           );
         }
       }

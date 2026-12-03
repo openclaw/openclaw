@@ -8,11 +8,11 @@ type GlobalSingletonLifecycle =
   | "close-and-restart"
   | "close-only"
   | "plugin-registry"
-  | "shared-state"
-  | "native-workers";
+  | "shared-state";
+type InternalSingletonLifecycle = GlobalSingletonLifecycle | "native-workers";
 type GlobalSingletonReset<T> = (value: T) => void | Promise<void>;
 type RegisteredGlobalSingletonReset = {
-  lifecycle: GlobalSingletonLifecycle;
+  lifecycle: InternalSingletonLifecycle;
   reset: () => void | Promise<void>;
 };
 
@@ -40,6 +40,24 @@ export function resolveGlobalSingleton<T>(
   create: () => T,
   reset?: GlobalSingletonReset<T>,
   lifecycle: GlobalSingletonLifecycle = "close-and-restart",
+): T {
+  return resolveLifecycleSingleton(key, create, reset, lifecycle);
+}
+
+/** Internal registration for the native worker owner, which drains after its clients. */
+export function resolveNativeWorkerSingleton<T>(
+  key: symbol,
+  create: () => T,
+  reset: GlobalSingletonReset<T>,
+): T {
+  return resolveLifecycleSingleton(key, create, reset, "native-workers");
+}
+
+function resolveLifecycleSingleton<T>(
+  key: symbol,
+  create: () => T,
+  reset: GlobalSingletonReset<T> | undefined,
+  lifecycle: InternalSingletonLifecycle,
 ): T {
   const globalStore = globalThis as Record<PropertyKey, unknown>;
   let value: T;
