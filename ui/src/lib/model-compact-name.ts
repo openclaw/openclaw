@@ -17,46 +17,10 @@ const MAKER_FAMILIES: Readonly<Record<string, string>> = {
   openai: "gpt",
 };
 
-/** Tier and release words. Without a model name next to them, a version and a tier name nothing. */
-const GENERIC_WORDS = new Set([
-  "alpha",
-  "base",
-  "beta",
-  "chat",
-  "exp",
-  "experimental",
-  "fast",
-  "fastest",
-  "flash",
-  "high",
-  "highspeed",
-  "instruct",
-  "large",
-  "latest",
-  "lite",
-  "low",
-  "max",
-  "medium",
-  "micro",
-  "mini",
-  "nano",
-  "plus",
-  "preview",
-  "pro",
-  "reasoning",
-  "small",
-  "stable",
-  "thinking",
-  "tiny",
-  "turbo",
-  "ultra",
-  "vision",
-]);
-
 const squash = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 
 /**
- * The name without its family word when `maker` is the visible maker and the rest still names a model.
+ * The name without its family word when `maker` is the visible maker and more than a version remains.
  * `maker` is the provider whose mark sits beside the name; omit it when none does.
  */
 export function compactModelName(name: string, modelId: string, maker: string | undefined): string {
@@ -82,9 +46,7 @@ function compactName(full: string, modelId: string, maker: string | undefined): 
   if (id !== spelled && !(id.startsWith(spelled) && /^\d{6,}$/u.test(id.slice(spelled.length)))) {
     return full;
   }
+  // "GPT-5.5" would leave a bare version; "5.4 Pro" still names a model beside the mark.
   const rest = match[1]!.trim();
-  const namesModel = rest
-    .split(/\s+/u)
-    .some((word) => /^\p{L}{2,}$/u.test(word) && !GENERIC_WORDS.has(word.toLowerCase()));
-  return namesModel ? rest : full;
+  return rest.split(/\s+/u).some((word) => /^\p{L}{2,}$/u.test(word)) ? rest : full;
 }

@@ -15,14 +15,7 @@ public enum ChatModelCompactName {
         "openai": "gpt",
     ]
 
-    /// Tier and release words. Without a model name next to them, a version and a tier name nothing.
-    private static let genericWords: Set<String> = [
-        "alpha", "base", "beta", "chat", "exp", "experimental", "fast", "fastest", "flash", "high", "highspeed",
-        "instruct", "large", "latest", "lite", "low", "max", "medium", "micro", "mini", "nano", "plus", "preview",
-        "pro", "reasoning", "small", "stable", "thinking", "tiny", "turbo", "ultra", "vision",
-    ]
-
-    /// The name without its family word when `maker` is the visible maker and the rest still names a model.
+    /// The name without its family word when `maker` is the visible maker and more than a version remains.
     /// `maker` is the provider whose mark sits beside the name; nil when none does.
     public static func name(_ name: String, modelID: String, maker: String?) -> String {
         // "Claude Opus 5.5 · anthropic": detail added to tell apart equal names stays as it is.
@@ -46,10 +39,11 @@ public enum ChatModelCompactName {
         let snapshot = id.hasPrefix(spelled) ? String(id.dropFirst(spelled.count)) : ""
         guard id == spelled || (snapshot.count >= 6 && snapshot.allSatisfy(\.isNumber)) else { return full }
         let rest = full[match.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        // "GPT-5.5" would leave a bare version; "5.4 Pro" still names a model beside the mark.
         let namesModel = rest.split(whereSeparator: \.isWhitespace).contains { word in
-            word.count >= 2 && word.allSatisfy(\.isLetter) && !self.genericWords.contains(word.lowercased())
+            word.count >= 2 && word.allSatisfy(\.isLetter)
         }
-        return namesModel && !rest.isEmpty ? rest : full
+        return namesModel ? rest : full
     }
 
     private static func squash(_ value: String) -> String {
