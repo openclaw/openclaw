@@ -197,6 +197,13 @@ build `llama-server` on that Mac and set
 `models.providers.llama-cpp.localService.command` to its absolute path; see
 [Local model services](/gateway/local-model-services).
 
+Managed Linux builds require glibc 2.34 or later on x64 and 2.38 or later on
+arm64. They also load OpenMP (`libgomp1` on Debian/Ubuntu) and OpenSSL 3
+(`libssl3t64` or `libssl3` on Debian/Ubuntu) from the system. Minimal server
+installs may not include `libgomp1`; install it on the Gateway host with your
+system package manager before managed setup. On a fresh install, setup reports
+a missing library only after downloading the runtime.
+
 If no recommendation fits, setup explains whether to free memory, free disk
 space, or fix cache-directory permissions. Cancelling or failing guided
 verification leaves the previous default model selected. A setup candidate has
