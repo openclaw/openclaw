@@ -1,4 +1,5 @@
 import type { MediaImageLayout } from "../../../agents/embedded-agent-runner/run/prompt-image-metadata.js";
+import type { PreparedCandidateModelProfile } from "../../../agents/model-profile-selection.js";
 import type {
   FollowupRun,
   ReplyOperationRunState,
@@ -42,6 +43,8 @@ export function bindReplyOperationQueueDisposition(
 
 /** Admission-owned image facts stay out of the public FollowupRun contract. */
 export type InternalFollowupRun = FollowupRun & {
+  /** Prepared policy callbacks are process-local and never part of the queued wire payload. */
+  run: FollowupRun["run"] & { preparedModelProfile?: PreparedCandidateModelProfile };
   /** Concrete transport destination captured alongside the logical reply target. */
   originatingDeliveryTo?: string;
   /** Bounded background data expires with this turn; retries attach it only once. */

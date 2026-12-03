@@ -579,6 +579,7 @@ export async function executePreparedReplyRun(
       authProfileId,
       authProfileIdSource,
       thinkingCatalog,
+      preparedModelProfile: params.preparedModelProfile,
       thinkLevel: resolvedThinkLevel,
       thinkingExplicit: params.thinkingExplicit,
       cyberAccessProgram:

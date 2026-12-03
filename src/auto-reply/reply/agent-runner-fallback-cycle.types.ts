@@ -4,6 +4,7 @@ import type { RunEntryCandidateOptions } from "../../agents/embedded-agent-runne
 import type { DeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
+import type { PreparedCandidateModelProfile } from "../../agents/model-profile-selection.js";
 import type { CompactionRequestBudget } from "../../agents/sessions/compaction/preparation.types.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -46,6 +47,7 @@ export type AgentFallbackCandidateCommonParams = RunEntryCandidateOptions &
     provider: string;
     model: string;
     candidateThinkLevel?: ThinkLevel;
+    preparedModelProfile: PreparedCandidateModelProfile;
     candidateFastMode: Pick<RunEmbeddedAgentParams, "fastMode" | "fastModeAutoOnSeconds">;
     runLane: RunEmbeddedAgentParams["lane"];
     suppressQueuedUserPersistenceForCandidate: boolean;

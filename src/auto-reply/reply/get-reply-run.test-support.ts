@@ -156,6 +156,7 @@ export function baseParams(
     blockStreamingEnabled: false,
     resolvedBlockStreamingBreak: "message_end",
     modelState: {
+      allowedModelCatalog: [],
       resolveDefaultThinkingLevel: async () => "medium",
       resolveThinkingCatalog: async () => [],
     } as never,
