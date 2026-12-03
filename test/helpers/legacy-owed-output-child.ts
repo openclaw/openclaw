@@ -15,10 +15,14 @@ runOpenClawAgentWriteTransaction(
       },
       () => {},
     );
-    if (crash === "before") process.kill(process.pid, "SIGKILL");
+    if (crash === "before") {
+      process.kill(process.pid, "SIGKILL");
+    }
   },
   { agentId: target.agentId, path: target.storePath },
   { operationLabel: "test.legacy-output" },
 );
-if (crash === "after") process.kill(process.pid, "SIGKILL");
+if (crash === "after") {
+  process.kill(process.pid, "SIGKILL");
+}
 await closeOpenClawAgentDatabasesAsync();
