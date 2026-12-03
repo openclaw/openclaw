@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -820,3 +821,29 @@ verify_published_release() {
     }
   },
 );
+
+describe("core roster readback loader", () => {
+  it("loads the TypeScript plugin roster with the core-start Node flags", () => {
+    const run = step("Start core npm publication").run!;
+    const lines = run.split("\n");
+    const importIndex = lines.findIndex((line) =>
+      line.includes("./.release-harness/scripts/plugin-npm-prepared-release.mjs"),
+    );
+    const invocation = lines[importIndex - 1]!.trim();
+    expect(invocation).toMatch(/^node .*<<'NODE'$/u);
+    const flags = invocation
+      .replace(/^node /u, "")
+      .replace(/<<'NODE'$/u, "")
+      .trim()
+      .split(/\s+/u);
+    // The publish job runs Node with only these flags; the test worker may be Bun.
+    const { NODE_OPTIONS: _nodeOptions, ...env } = process.env;
+    const result = spawnSync(resolveTestNodeExecPath(), flags, {
+      encoding: "utf8",
+      env,
+      input: 'await import("./scripts/plugin-npm-publication-readback.mjs");\n',
+    });
+    expect(result.stderr).not.toContain("ERR_MODULE_NOT_FOUND");
+    expect(result.status, result.stderr).toBe(0);
+  });
+});
