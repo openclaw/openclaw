@@ -9,6 +9,9 @@ enum ChatEndPullShortcut: String, CaseIterable, Identifiable {
     case newChat
 
     static let storageKey = "openclaw.chat.endPullShortcut"
+    /// Set once the preview in Settings > Chat is closed, or once the swipe has opened something:
+    /// by then the person knows the gesture. Resetting onboarding clears it.
+    static let previewDismissedKey = "openclaw.chat.endPullPreviewDismissed"
     /// Off until the person turns it on in Settings > Chat; while off, the pull does nothing.
     static let enabledKey = "openclaw.chat.endPullEnabled"
 
@@ -32,6 +35,18 @@ enum ChatEndPullShortcut: String, CaseIterable, Identifiable {
         case .chatInfo: "info"
         case .newChat: "plus.bubble"
         }
+    }
+
+    static func dismissPreview(defaults: UserDefaults = .standard) {
+        defaults.set(true, forKey: self.previewDismissedKey)
+    }
+
+    static func isPreviewDismissed(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: self.previewDismissedKey)
+    }
+
+    static func resetPreview(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: self.previewDismissedKey)
     }
 
     /// The saved value as Settings shows it. An unknown value reads as Sessions; that includes

@@ -91,6 +91,24 @@ struct SettingsFeaturePreview<Stage: View>: View {
     }
 }
 
+/// The close button in a preview's corner: a small glyph in a 44 pt target, like a system tip's.
+struct SettingsFeaturePreviewCloseButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: self.action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Close"))
+        .accessibilityIdentifier("settings-feature-preview-close")
+    }
+}
+
 extension View {
     /// The preview fills its Settings row edge to edge; the grouped row keeps its own shape and color.
     /// No separator under it: the inset line would start mid-card, because the row has no leading text.

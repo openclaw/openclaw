@@ -13,6 +13,9 @@ struct NativeChatSettingsScreen: View {
     @AppStorage(OpenClawChatTaskProgress.showKey) private var showsTaskProgress = true
     @AppStorage(ChatEndPullShortcut.storageKey) private var endPullShortcut = ChatEndPullShortcut.sessions.rawValue
     @AppStorage(ChatEndPullShortcut.enabledKey) private var endPullEnabled = false
+    /// Read once per visit; a change through UserDefaults would skip the closing animation.
+    @State private var showsEndPullPreview = !ChatEndPullShortcut.isPreviewDismissed()
+    @AccessibilityFocusState private var endPullToggleFocused: Bool
 
     @State private var snapshot: VerbositySnapshot?
     @State private var verbosity = "off"
@@ -166,22 +169,33 @@ struct NativeChatSettingsScreen: View {
         }
     }
 
-    /// The preview leads the screen. While the shortcut is off it moves through every destination;
-    /// once it is on, it shows the chosen one.
+    /// The preview leads the screen until it is closed or the swipe has been used once.
     private var endPullSection: some View {
         Section {
-            ChatEndPullPreview(
-                destination: self.endPullShortcutBinding.wrappedValue,
-                isEnabled: self.endPullEnabled,
-                avatar: self.appModel.agentAvatarImage(for: self.appModel.chatAgentId),
-                userAccent: ColorHexSupport.color(fromHex: self.appModel.gatewayAccentColorHex) ?? OpenClawBrand.accent)
-                .settingsFeaturePreviewRow()
-                .accessibilityIdentifier("chat-end-pull-preview")
+            if self.showsEndPullPreview {
+                ChatEndPullPreview(
+                    destination: self.endPullShortcutBinding.wrappedValue,
+                    isEnabled: self.endPullEnabled,
+                    avatar: self.appModel.agentAvatarImage(for: self.appModel.chatAgentId),
+                    userAccent: ColorHexSupport.color(fromHex: self.appModel.gatewayAccentColorHex) ??
+                        OpenClawBrand.accent)
+                    .overlay(alignment: .topTrailing) {
+                        SettingsFeaturePreviewCloseButton {
+                            ChatEndPullShortcut.dismissPreview()
+                            withAnimation(.smooth(duration: 0.32)) { self.showsEndPullPreview = false }
+                            // VoiceOver stays in the section instead of jumping to the top.
+                            self.endPullToggleFocused = true
+                        }
+                    }
+                    .settingsFeaturePreviewRow()
+                    .transition(.opacity)
+            }
             Toggle(isOn: self.$endPullEnabled.animation()) {
                 Text("Swipe up shortcut").font(SettingsType.label)
             }
             .tint(OpenClawBrand.switchOn)
             .accessibilityIdentifier("chat-end-pull-enabled")
+            .accessibilityFocused(self.$endPullToggleFocused)
             if self.endPullEnabled {
                 Picker(selection: self.endPullShortcutBinding) {
                     ForEach(ChatEndPullShortcut.allCases) { shortcut in

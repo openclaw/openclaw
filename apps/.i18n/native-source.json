@@ -3215,6 +3215,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel+StatusStrip.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.619a4fddd9261568","source":"Couldn’t turn on Web search."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel+StatusStrip.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.4dc7cffbe94a7859","source":"Couldn’t update connectors."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel+StatusStrip.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.d4693fe5e971933d","source":"Couldn’t update skills."},
+    {"path":"apps/ios/Sources/Design/SettingsFeaturePreviewCard.swift","kind":"ui-call","surface":"apple","id":"native.apple.50ae97042e9ad1b0","source":"Close"},
     {"path":"apps/macos/Sources/OpenClaw/GatewayBrowserOnboardingController.swift","kind":"ui-call","surface":"apple","id":"native.apple.addaba7d7374d016","source":"Cancel"},
     {"path":"apps/macos/Sources/OpenClaw/GatewayBrowserOnboardingController.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.778ee016f8779750","source":"Gateway sign-in"},
     {"path":"apps/ios/Sources/Gateway/GatewayQuickSetupSheet.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.53925d6f2160184d","source":"Local"},

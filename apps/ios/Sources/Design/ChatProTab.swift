@@ -284,7 +284,10 @@ struct ChatProTab: View {
 
     /// Lifts the chat out and brings the destination up, the way RootTabs opens Sessions.
     private func handOff(waitsForArrival: Bool = false, _ open: @escaping @MainActor () -> Void) {
-        guard let handoff = self.endPullHandoff else { return open() }
+        guard let handoff = self.endPullHandoff else {
+            ChatEndPullShortcut.dismissPreview()
+            return open()
+        }
         handoff.open(reduceMotion: self.reduceMotion, waitsForArrival: waitsForArrival, open)
     }
 

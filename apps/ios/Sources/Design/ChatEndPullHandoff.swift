@@ -23,6 +23,8 @@ final class ChatEndPullHandoff {
     /// page joins the window a few run loop turns after the push; anything else is drawn on the next one.
     func open(reduceMotion: Bool, waitsForArrival: Bool = false, _ open: @escaping @MainActor () -> Void) {
         guard !self.isRunning else { return }
+        // Using the swipe once retires the preview in Settings > Chat.
+        ChatEndPullShortcut.dismissPreview()
         self.isRunning = true
         self.generation += 1
         let generation = self.generation

@@ -93,4 +93,17 @@ struct ChatEndPullShortcutTests {
         #expect(destination(.newChat, isMainChat: true) == .newChat)
         #expect(destination(.newChat, canStartNewChat: false) == .sessions)
     }
+
+    @Test func `the closed preview stays closed after a relaunch and comes back with an onboarding reset`() throws {
+        let suite = "ChatEndPullPreviewTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(!ChatEndPullShortcut.isPreviewDismissed(defaults: defaults))
+        ChatEndPullShortcut.dismissPreview(defaults: defaults)
+        defaults.synchronize()
+        let relaunched = try #require(UserDefaults(suiteName: suite))
+        #expect(ChatEndPullShortcut.isPreviewDismissed(defaults: relaunched))
+        ChatEndPullShortcut.resetPreview(defaults: relaunched)
+        #expect(!ChatEndPullShortcut.isPreviewDismissed(defaults: relaunched))
+    }
 }
