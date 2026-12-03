@@ -1987,9 +1987,12 @@ try {
           [
             "$ErrorActionPreference = 'Stop'",
             "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)",
-            ...["Test-NodeVersionSupported", "Test-NodeSqliteSupported", "Check-Node"].map(
-              (name) => `function ${name} {\n${extractFunctionBody(source, name)}}`,
-            ),
+            ...[
+              "Test-NodeVersionSupported",
+              "Test-NodeSqliteSupported",
+              "Test-NodePackageEngine",
+              "Check-Node",
+            ].map((name) => `function ${name} {\n${extractFunctionBody(source, name)}}`),
             "if (-not (Check-Node)) { exit 1 }",
           ].join("\n"),
         );
@@ -2213,9 +2216,11 @@ describe("install.ps1 stale Winget repair", () => {
       "Test-BooleanSuccessResult",
       "Test-NodeVersionSupported",
       "Test-NodeSqliteSupported",
+      "Test-NodePackageEngine",
       "Check-Node",
       "Invoke-NodePackageManagerInstall",
       "Install-Node",
+      "Ensure-Node",
       "Main",
     ]
       .map((name) => `function ${name} {\n${extractFunctionBody(source, name)}}`)
@@ -2306,6 +2311,7 @@ function Test-PreviousGitWrapper { return $false }
 function Get-NpmCommandPath { return 'fixture-npm' }
 function Get-WindowsCommandSafeDirectory { return $env:USERPROFILE }
 function Invoke-NpmCommand { return $env:USERPROFILE }
+function Resolve-NodePackageEngine { $script:NodePackageEngine = '>=24.16.0 <25 || >=26.1.0' }
 function Install-OpenClaw { $global:Advanced++; return $true }
 function Ensure-OpenClawOnPath { return $true }
 function Refresh-GatewayServiceIfLoaded { }

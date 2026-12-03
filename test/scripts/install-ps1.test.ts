@@ -28,6 +28,20 @@ describe("install.ps1 source contracts", () => {
     expect(gitInstallBody).toContain("Assert-GitCheckoutHasCommit -RepoDir $RepoDir");
   });
 
+  it("checks Git Node compatibility after checkout and before pnpm", () => {
+    const engine = extractFunctionBody(source, "Resolve-NodePackageEngine");
+    const install = extractFunctionBody(source, "Install-OpenClawFromGit");
+    const checkout = install.indexOf("Update-GitCheckoutBestEffort -RepoDir $RepoDir");
+    const resolve = install.indexOf("Resolve-NodePackageEngine -RepoDir $RepoDir");
+    const ensure = install.indexOf("Ensure-Node");
+    const pnpm = install.indexOf("Ensure-Pnpm");
+    expect(engine).toContain("$package.engines.node");
+    expect(checkout).toBeGreaterThanOrEqual(0);
+    expect(resolve).toBeGreaterThan(checkout);
+    expect(ensure).toBeGreaterThan(resolve);
+    expect(pnpm).toBeGreaterThan(ensure);
+  });
+
   it("runs Windows command shims from a Windows-local cwd", () => {
     const commandSafeBody = extractFunctionBody(source, "Invoke-CommandFromWindowsSafeDirectory");
     const npmCommandBody = extractFunctionBody(source, "Invoke-NpmCommand");
