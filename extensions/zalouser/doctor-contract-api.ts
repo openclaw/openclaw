@@ -101,13 +101,13 @@ async function collectLegacyZalouserDmEntries(
       keySelection: { kind: "agent-namespace", namespace: LEGACY_ZALOUSER_DM_NAMESPACE },
     });
     const legacy = storedEntries.flatMap(({ sessionKey, entry }) => {
-      const { agentId, rest } = parseAgentSessionKey(sessionKey)!;
+      const { agentId: entryAgentId, rest } = parseAgentSessionKey(sessionKey)!;
       const peerId = rest.slice(LEGACY_ZALOUSER_DM_NAMESPACE.length + 1);
       if (entry.chatType !== "direct" || !peerId) {
         return [];
       }
       const canonicalKey = buildAgentSessionKey({
-        agentId,
+        agentId: entryAgentId,
         channel: "zalouser",
         accountId: deliveryContextFromSession(entry)?.accountId?.trim() || fallbackAccountId,
         peer: { kind: "direct", id: peerId },
