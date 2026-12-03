@@ -17,6 +17,7 @@ export type ChatSubagentMobileItem = {
   key: string;
   title: string;
   modelLabel?: string;
+  modelCompactLabel?: string;
   modelProvider?: string;
   status: "running" | "waiting" | "queued" | "finished" | "failed" | "stopped";
   statusLabel: string;
@@ -111,6 +112,7 @@ function MobileRow(props: {
                   {!finished() && props.item.elapsed && <span aria-hidden="true">·</span>}
                   <SubagentModel
                     label={props.item.modelLabel}
+                    compactLabel={props.item.modelCompactLabel}
                     provider={props.item.modelProvider}
                   />
                 </>

@@ -355,14 +355,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                     if let replacement = await StaleGatewayServiceReplacement.detect() {
                         self.credentialLogger
-                            .info("Replacing the previous build's Gateway service before credential preparation")
-                        if let error = try await replacement.run(prepareCredentials: prepare) {
-                            self.credentialLogger
-                                .error("Stale Gateway service replacement failed: \(error, privacy: .public)")
-                        }
-                    } else {
-                        try await prepare()
+                            .info("Moving the previous build's Gateway to this build before credential preparation")
+                        try await replacement.run()
                     }
+                    try await prepare()
                 }
                 try Task.checkCancellation()
                 // Independent native identities retain their native import owner.
@@ -395,16 +391,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard !Task.isCancelled else { return }
                 self.credentialLogger
                     .error("Credential startup failed: \(error.localizedDescription, privacy: .public)")
-                self.showCredentialStartupFailure(schemaMismatch: error as? NewerStateSchemaError)
+                self.showCredentialStartupFailure(
+                    schemaMismatch: error as? NewerStateSchemaError,
+                    gatewayUpdate: error as? StaleGatewayServiceReplacement.Failure)
             }
         }
     }
 
-    private func showCredentialStartupFailure(schemaMismatch: NewerStateSchemaError?) {
-        let title = schemaMismatch == nil
-            ? "OpenClaw client credentials need recovery"
+    private func showCredentialStartupFailure(
+        schemaMismatch: NewerStateSchemaError?,
+        gatewayUpdate: LocalizedError? = nil)
+    {
+        let title = gatewayUpdate != nil ? "OpenClaw could not update its Gateway"
+            : schemaMismatch == nil ? "OpenClaw client credentials need recovery"
             : "OpenClaw app update required"
-        let message = schemaMismatch?.localizedDescription ??
+        let message = gatewayUpdate?.errorDescription ?? schemaMismatch?.localizedDescription ??
             ("Quit OpenClaw, run openclaw doctor --fix with the matching CLI, then reopen OpenClaw. " +
                 "If you restored a backup, restore its matching client credentials too.")
         self.credentialLogger.error("\(title, privacy: .public). \(message, privacy: .public)")

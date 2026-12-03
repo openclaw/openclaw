@@ -287,6 +287,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
         key: row.session.key,
         title,
         modelLabel: row.modelLabel,
+        modelCompactLabel: row.modelCompactLabel,
         modelProvider: row.modelProvider,
         status,
         statusLabel,
