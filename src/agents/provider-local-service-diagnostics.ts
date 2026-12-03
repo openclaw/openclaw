@@ -8,17 +8,12 @@ import { collectRequestHeaderSecretValues } from "../infra/request-header-secret
 import { isSensitiveFieldKey, redactSensitiveText } from "../logging/redact.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { truncateUtf8Suffix } from "../utils/utf8-truncate.js";
-import { LocalServiceError } from "./provider-local-service-error.js";
+import { LocalServiceError, type LocalServiceExit } from "./provider-local-service-error.js";
 import type { ProviderLocalServiceLease } from "./provider-local-service-target.js";
 import { redactProviderResponseErrorText } from "./provider-request-header-redaction.js";
 
 const LOCAL_SERVICE_OUTPUT_TAIL_MAX_BYTES = 8 * 1024;
 const LOCAL_SERVICE_OUTPUT_TAIL_MAX_LINES = 64;
-
-export type LocalServiceExit = {
-  code: number | null;
-  signal: NodeJS.Signals | null;
-};
 
 export type LocalServiceDiagnostics = {
   providerId: string;

@@ -1,5 +1,9 @@
 import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
-import type { LocalServiceExit } from "./provider-local-service-diagnostics.js";
+
+export type LocalServiceExit = {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+};
 
 /** Only the service owner creates this error; stderr is redacted before construction. */
 export class LocalServiceError extends Error {
