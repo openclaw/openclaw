@@ -395,6 +395,19 @@ export function createGatewayCronTargetResolver(
       job.state.runningAtMs !== undefined && isJobEnabled(job)
         ? restoreAndEnqueueNotices(job)
         : undefined,
+    rescheduleDeferredSessionEvents(jobId: string, fromMs: number, toMs: number) {
+      const key = jobKey(jobId);
+      return turns.enqueue(key, async () => {
+        const store = inbox(key);
+        for (const { key: id, value } of await store.entries()) {
+          if (value.notBeforeRunAtMs === fromMs) {
+            await store.register(id, { ...value, notBeforeRunAtMs: toMs });
+            // Restore from the updated row rather than coalescing with the old live cutoff.
+            withdrawAutomationSystemEvents("durableKey", id);
+          }
+        }
+      });
+    },
     discardDeferredSessionEvents(jobId: string) {
       const key = jobKey(jobId);
       return turns.enqueue(key, async () => {

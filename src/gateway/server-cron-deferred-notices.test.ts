@@ -98,6 +98,27 @@ it("retains the notice until adoption, not preparation, and never replays it aft
   }
 });
 
+it("keeps a one-shot notice for the edited time, not an earlier forced run", async () => {
+  const adapter = gateway();
+  const cron = new CronService(
+    cronTestDeps({
+      storePath: resolveDefaultCronStorePath(process.env),
+      cronEnabled: false,
+      defaultAgentId: "main",
+      ...adapter,
+    }),
+  );
+  const earlier = Date.now() + 60_000;
+  const at = (ms: number) => ({ kind: "at" as const, at: new Date(ms).toISOString() });
+  const job = await cron.add(cronTestInput({ ...receiver, schedule: at(earlier + 60_000) }));
+  await adapter.deferSessionEvent("Bring the umbrella", job, undefined, () => {}, earlier + 60_000);
+  const edited = await cron.update(job.id, { schedule: at(earlier) });
+  expect(await occurrenceNotices(edited, earlier - 1, false, adapter)).toEqual([]);
+  expect(await occurrenceNotices(edited, earlier, false, adapter)).toEqual(["Bring the umbrella"]);
+  resetSystemEventsForTest();
+  expect(await occurrenceNotices(edited, earlier)).toEqual(["Bring the umbrella"]);
+});
+
 it.each(["disable", "remove", "replace conversation"] as const)(
   "does not deliver a retired notice: %s",
   async (action) => {
