@@ -225,7 +225,7 @@ export function createSessionStatusTool(opts?: {
         effectiveRequesterKey,
         mainSessionKey,
         restrictToSpawned,
-        sessionVisibility,
+        resolveSessionVisibility,
         a2aPolicy,
         creatorReads,
       } =
@@ -238,6 +238,7 @@ export function createSessionStatusTool(opts?: {
         sessionKey: opts?.agentSessionKey ?? effectiveRequesterKey,
         agentId: opts?.requesterAgentIdOverride,
       }).sessionAgentId;
+      const sessionVisibility = resolveSessionVisibility(requesterAgentId);
       const visibilityRequesterKey = (opts?.agentSessionKey ?? effectiveRequesterKey).trim();
       const usesLegacyMainAlias = alias === mainKey;
       const isLegacyMainVisibilityKey = (sessionKey: string) => {

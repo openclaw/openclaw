@@ -111,7 +111,11 @@ export async function searchRecallSessionTranscripts(params: {
     if (privateCreatorReads !== canReadCreated) {
       privateCreatorReads = canReadCreated;
       const creatorReads: SessionCreatorReads | undefined = canReadCreated
-        ? { visibility: resolveSessionToolsVisibility(cfg), privateAudience: true, config: cfg }
+        ? {
+            visibility: resolveSessionToolsVisibility(cfg, recall.requesterAgentId),
+            privateAudience: true,
+            config: cfg,
+          }
         : undefined;
       const checker = (
         visibility: SessionVisibilityDecisionMode,
@@ -128,7 +132,11 @@ export async function searchRecallSessionTranscripts(params: {
           a2aPolicy,
           creatorReads,
         });
-      current = checker(context.sessionVisibility, context.mainSessionKey, context.a2aPolicy);
+      current = checker(
+        context.resolveSessionVisibility(recall.requesterAgentId),
+        context.mainSessionKey,
+        context.a2aPolicy,
+      );
       requested =
         recall.visibility && requestedPolicy
           ? checker(recall.visibility, recall.mainSessionKey, requestedPolicy)

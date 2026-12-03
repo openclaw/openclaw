@@ -298,7 +298,11 @@ export async function resolveSessionToolAccess(params: {
         : params.mainSessionKey,
       explicitTargetAgentOwnership: !parseAgentSessionKey(authorizationTargetSessionKey),
       visibility: cfg
-        ? resolveEffectiveSessionToolsVisibility({ cfg, sandboxed: params.sandboxed === true })
+        ? resolveEffectiveSessionToolsVisibility({
+            cfg,
+            sandboxed: params.sandboxed === true,
+            requesterAgentId: params.requesterAgentId,
+          })
         : params.visibility,
       a2aPolicy: cfg
         ? createAgentToAgentPolicy(cfg, { sandboxed: params.sandboxed })

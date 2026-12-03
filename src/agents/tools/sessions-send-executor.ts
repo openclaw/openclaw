@@ -110,7 +110,7 @@ export async function executeSessionsSend(
     effectiveRequesterKey,
     mainSessionKey,
     restrictToSpawned,
-    sessionVisibility,
+    resolveSessionVisibility,
     a2aPolicy,
   } = resolveSessionToolContext(opts);
   const readConfig = createRuntimeConfigReader(cfg);
@@ -124,6 +124,7 @@ export async function executeSessionsSend(
   } catch (err) {
     return sendFailure("forbidden", formatErrorMessage(err));
   }
+  const sessionVisibility = resolveSessionVisibility(requesterAgentId);
   const { readTarget: readSession, readRequester } = createSessionsSendSessionReaders(cfg);
 
   const targetInput = readSessionsSendTarget(params);

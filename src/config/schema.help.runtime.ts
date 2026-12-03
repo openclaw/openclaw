@@ -124,6 +124,8 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Per-stage exec reviewer timeout in milliseconds for model preparation and completion before falling back to human approval (default: 30000).",
   "tools.exec.node":
     "Node binding configuration for exec tooling when command execution is delegated through connected nodes. Use explicit node binding only when multi-node routing is required.",
+  "agents.entries.*.tools.sessions.visibility":
+    "Overrides tools.sessions.visibility for this agent. Omit to inherit the global setting. Cross-agent access remains governed by tools.agentToAgent and sandbox limits.",
   "agents.entries.*.tools.agentToAgent":
     "Outbound-only agent messaging policy. Explicit send destinations do not grant session reads or status access, and remain bounded by global agent-to-agent participation and sandbox restrictions.",
   "agents.entries.*.tools.agentToAgent.send":

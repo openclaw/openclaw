@@ -162,7 +162,7 @@ export function createSessionsListTool(opts?: {
         effectiveRequesterKey,
         mainSessionKey,
         restrictToSpawned,
-        sessionVisibility: visibility,
+        resolveSessionVisibility,
         a2aPolicy,
         creatorReads,
       } = await resolveSessionReadToolContext(
@@ -174,6 +174,7 @@ export function createSessionsListTool(opts?: {
         sessionKey: effectiveRequesterKey,
         agentId: opts?.requesterAgentIdOverride,
       }).sessionAgentId;
+      const visibility = resolveSessionVisibility(requesterAgentId);
       const kindsRaw = readStringArrayParam(params, "kinds")?.map((value) => value.toLowerCase());
       const requestedKinds = params.kinds;
       const allowedKinds =

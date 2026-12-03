@@ -576,7 +576,7 @@ export function createSessionsHistoryTool(opts?: {
         effectiveRequesterKey,
         mainSessionKey,
         restrictToSpawned,
-        sessionVisibility: visibility,
+        resolveSessionVisibility,
         a2aPolicy,
         creatorReads,
       } = await resolveSessionReadToolContext(opts, gatewayCall);
@@ -585,6 +585,7 @@ export function createSessionsHistoryTool(opts?: {
         sessionKey: effectiveRequesterKey,
         agentId: opts?.requesterAgentIdOverride,
       }).sessionAgentId;
+      const visibility = resolveSessionVisibility(requesterAgentId);
       const normalizedInputKey = sessionKeyParam.trim();
       const isCurrentSession = normalizedInputKey === "current";
       const isSessionIdInput =
