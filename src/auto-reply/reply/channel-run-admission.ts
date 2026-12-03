@@ -23,6 +23,7 @@ import {
   readGatewayLocalUserIngressFacts,
   type GatewayLocalUserIngress,
 } from "../../gateway/local-user-ingress.js";
+import { isChannelOwner } from "../../gateway/operator-admission.js";
 import { admitUnlinkedChannelRequester } from "../requester-profile.js";
 
 /** Adapt reply ingress to admission; authenticated Gateway attach has no plugin-channel decision. */
@@ -90,6 +91,8 @@ export function prepareChannelRunAdmission(params: {
   gatewayLocalUserIngress?: GatewayLocalUserIngress;
   assertSourceCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
+  /** Captured transport identity used to decide configured-owner audience once at ingress. */
+  channelOwnerIdentity?: import("../../state/user-profiles.types.js").UserChannelIdentity;
   onAdmitted?: (context: AdmittedRunContext) => void;
 }): PreparedAgentRunAdmission {
   const operationalRunInstance = createOperationalRunInstanceRef(params.runId);
@@ -132,6 +135,10 @@ export function prepareChannelRunAdmission(params: {
           assertSourceCurrent: params.assertSourceCurrent,
           operationalRunInstance,
           operatorAuthority: params.operatorAuthority,
+          channelOwner:
+            params.channelOwnerIdentity === undefined
+              ? undefined
+              : isChannelOwner(params.cfg, params.channelOwnerIdentity),
           facts: {
             runId: params.runId,
             agentId: params.agentId,

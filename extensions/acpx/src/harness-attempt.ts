@@ -134,7 +134,9 @@ export async function runAcpHarnessAttempt(params: {
   let loopbackMcp:
     | Awaited<
         ReturnType<
-          NonNullable<NonNullable<AgentHarnessAttemptParamsV2["hostCapabilities"]>["prepareLoopbackMcpBridge"]>
+          NonNullable<
+            NonNullable<AgentHarnessAttemptParamsV2["hostCapabilities"]>["prepareLoopbackMcpBridge"]
+          >
         >
       >
     | undefined;
@@ -167,6 +169,7 @@ export async function runAcpHarnessAttempt(params: {
       cwd: input.cwd ?? input.workspaceDir,
       signal,
     });
+    assertActive();
     const target = {
       agentId,
       sessionKey: `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`,
@@ -569,6 +572,10 @@ export async function runAcpHarnessAttempt(params: {
     assistant = written.result.message;
     assistantIdempotencyKey = assistantItemId;
     terminalAnchor = written.result.anchor;
+    // The transcript commit settles the prompt; later hydration cannot turn it into a timeout.
+    settled = true;
+    clearTimeout(timer);
+    signal.removeEventListener("abort", stopDelivery);
     messages = (
       await SessionManager.openModelContextAsync(transcript, {
         cwd: input.workspaceDir,

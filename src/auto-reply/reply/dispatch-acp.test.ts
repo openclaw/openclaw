@@ -411,6 +411,22 @@ describe("tryDispatchAcpReplyCore", () => {
       await runDispatch({ bodyForAgent: "hello", ctxOverrides: { SenderId: "participant" } });
     });
   });
+  it.each([
+    { senderId: "owner-1", expected: true },
+    { senderId: "member-1", expected: false },
+  ])("passes the admitted owner audience fact for $senderId", async ({ senderId, expected }) => {
+    const acpLoopbackMcp = await import("../../acp/control-plane/acp-loopback-mcp.js");
+    const { dispatcher } = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "hello",
+      cfg: createAcpTestConfig({ commands: { ownerAllowFrom: ["discord:owner-1"] } }),
+      dispatcher,
+      ctxOverrides: { SenderId: senderId },
+    });
+    expect(
+      vi.mocked(acpLoopbackMcp.prepareAcpTurnLoopbackMcp).mock.calls.at(-1)?.[0].senderIsOwner,
+    ).toBe(expected);
+  });
   beforeEach(() => {
     loopbackMcpMocks.didSendViaMessagingTool = false;
     loopbackMcpMocks.cleanup.mockClear();
@@ -1060,7 +1076,7 @@ describe("tryDispatchAcpReplyCore", () => {
       mediaUnderstandingMocks.applyMediaUnderstanding.mock.calls[0]?.[0],
       "media understanding",
     );
-    expect(input.agentDir).toBe(agentDir);
+    expect(input.agentDir).toBe(path.resolve(agentDir));
     expect(input.selfServeLocalPaths).toBeUndefined();
   });
 
@@ -2002,19 +2018,21 @@ describe("tryDispatchAcpReplyCore", () => {
 
       expect(result.queuedFinal).toBe(true);
       expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
-      expect(loopbackMcpMocks.cleanup).toHaveBeenCalled();
+      expect(loopbackMcpMocks.cleanup).toHaveBeenCalledTimes(1);
     } finally {
       loopbackMcpMocks.didSendViaMessagingTool = false;
     }
   });
   it("injects persona context into acpManager.runTurn while keeping transcript clean and running agent_end side effects", async () => {
     const acpPromptBootstrap = await import("../../acp/control-plane/acp-prompt-bootstrap.js");
+    const acpLoopbackMcp = await import("../../acp/control-plane/acp-loopback-mcp.js");
     const agentEndSideEffects = await import("../../agents/harness/agent-end-side-effects.js");
 
     const bootstrapSpy = vi
       .spyOn(acpPromptBootstrap, "prepareAcpTurnPromptContext")
       .mockResolvedValueOnce({
-        promptText: "<openclaw-agent-persona>\nSOUL: Be brief.\n</openclaw-agent-persona>\n\nhello world",
+        promptText:
+          "<openclaw-agent-persona>\nSOUL: Be brief.\n</openclaw-agent-persona>\n\nhello world",
         transcriptPromptText: "hello world",
         bootstrapFingerprint: "fp-123",
         injectedBootstrap: true,
@@ -2044,15 +2062,27 @@ describe("tryDispatchAcpReplyCore", () => {
       idempotencyKey: "idem-1",
     } as never);
 
+    managerMocks.resolveSessionAsync.mockResolvedValueOnce({
+      kind: "ready",
+      sessionKey,
+      agentId: "codex-acp",
+      meta: createAcpSessionMeta({ cwd: "/tmp/acp-cwd" }),
+    });
+
     mockVisibleTextTurn("final reply");
     const { dispatcher } = createDispatcher();
     await runDispatch({
       bodyForAgent: "hello world",
       cfg: createAcpTestConfig({ acp: { enabled: true } }),
       dispatcher,
+      ctxOverrides: { MediaUnderstandingTranscriptText: "recognized media text" },
     });
 
     expect(bootstrapSpy).toHaveBeenCalledTimes(1);
+    expect(bootstrapSpy.mock.calls[0]?.[0]).toMatchObject({ workspaceDir: "/tmp/acp-cwd" });
+    expect(
+      vi.mocked(acpLoopbackMcp.prepareAcpTurnLoopbackMcp).mock.calls.at(-1)?.[0],
+    ).toMatchObject({ workspaceDir: "/tmp/ws-acp" });
     const turnInput = managerMocks.runTurn.mock.calls.at(-1)?.[0] as {
       text?: string;
       mcpServers?: unknown[];
@@ -2076,5 +2106,22 @@ describe("tryDispatchAcpReplyCore", () => {
         workspaceDir: "/tmp/ws-acp",
       },
     });
+  });
+
+  it("persists the clean user prompt after a failed dispatched turn", async () => {
+    managerMocks.runTurn.mockRejectedValueOnce(new Error("synthetic ACP failure"));
+    const { dispatcher } = createDispatcher();
+
+    await runDispatch({
+      bodyForAgent: "original user text",
+      cfg: createAcpTestConfig({ acp: { enabled: true } }),
+      dispatcher,
+      ctxOverrides: { MediaUnderstandingTranscriptText: "recognized media text" },
+    });
+
+    const transcriptInput = transcriptMocks.persistAcpDispatchTranscript.mock.calls.at(-1)?.[0] as {
+      promptText?: string;
+    };
+    expect(transcriptInput?.promptText).toBe("original user text");
   });
 });

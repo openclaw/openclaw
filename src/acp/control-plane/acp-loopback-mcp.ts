@@ -7,12 +7,12 @@ import {
   bindCronManagementToolConstruction,
   captureCronRequesterGrantIssuer,
 } from "../../agents/cron-creator-authority-context.js";
-import { resolveEmbeddedAttemptMemoryAudience } from "../../agents/embedded-agent-runner/run/attempt-memory-audience.js";
 import {
   isMessagingToolDeliveryAction,
   isMessagingToolTargetEvidenceAction,
 } from "../../agents/embedded-agent-messaging.js";
 import type { MessagingToolSend } from "../../agents/embedded-agent-messaging.types.js";
+import { resolveEmbeddedAttemptMemoryAudience } from "../../agents/embedded-agent-runner/run/attempt-memory-audience.js";
 import { prepareLoopbackBundleMcpShared } from "../../agents/loopback-bundle-mcp-shared.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -133,7 +133,10 @@ function buildAcpLoopbackMcpServerDescriptor(params: {
   };
 }
 
-function extractStringField(record: Record<string, unknown>, keys: readonly string[]): string | undefined {
+function extractStringField(
+  record: Record<string, unknown>,
+  keys: readonly string[],
+): string | undefined {
   for (const key of keys) {
     const value = record[key];
     if (typeof value === "string" && value.trim()) {
@@ -192,7 +195,16 @@ export async function prepareAcpTurnLoopbackMcp(
   });
   const bundledToolsCleanup = bundledMcp?.takeCleanup();
 
-  let memoryAudienceLease: { memoryAudience?: Awaited<ReturnType<typeof resolveEmbeddedAttemptMemoryAudience>>["memoryAudience"]; release: () => void } | undefined;
+  let memoryAudienceLease:
+    | {
+        memoryAudience?: Awaited<
+          ReturnType<typeof resolveEmbeddedAttemptMemoryAudience>
+        >["memoryAudience"];
+        release: () => void;
+      }
+    | undefined;
+  let grantTransferred = false;
+  let grantCaptureActivated = false;
   try {
     memoryAudienceLease = await resolveEmbeddedAttemptMemoryAudience({
       run: {
@@ -279,6 +291,7 @@ export async function prepareAcpTurnLoopbackMcp(
       revokeMcpLoopbackClientGrant(turnGrant.token);
       throw new Error("prepareAcpTurnLoopbackMcp: failed to transfer turn grant to session bearer");
     }
+    grantTransferred = true;
 
     const activated = activateMcpLoopbackClientGrantCapture({
       token: sessionIdentity.token,
@@ -288,9 +301,9 @@ export async function prepareAcpTurnLoopbackMcp(
       assertCurrent: params.assertCurrent ?? (() => {}),
     });
     if (!activated) {
-      revokeMcpLoopbackClientGrant(sessionIdentity.token);
       throw new Error("prepareAcpTurnLoopbackMcp: failed to activate session grant capture");
     }
+    grantCaptureActivated = true;
 
     let didSendViaMessagingTool = false;
     const messagingToolSentTexts: string[] = [];
@@ -339,7 +352,9 @@ export async function prepareAcpTurnLoopbackMcp(
       }
       cleanedUp = true;
       await Promise.allSettled([
-        waitForMcpLoopbackToolCallCaptureIdle(sessionIdentity.captureKey, { timeoutMs: 2_000 }),
+        Promise.resolve().then(() =>
+          waitForMcpLoopbackToolCallCaptureIdle(sessionIdentity.captureKey, { timeoutMs: 2_000 }),
+        ),
       ]);
       deactivateMcpLoopbackClientGrantCapture({
         token: sessionIdentity.token,
@@ -366,8 +381,24 @@ export async function prepareAcpTurnLoopbackMcp(
       cleanup,
     };
   } catch (error) {
-    await bundledToolsCleanup?.().catch(() => {});
-    memoryAudienceLease?.release();
+    if (grantCaptureActivated) {
+      await Promise.allSettled([
+        waitForMcpLoopbackToolCallCaptureIdle(sessionIdentity.captureKey, { timeoutMs: 2_000 }),
+      ]);
+      deactivateMcpLoopbackClientGrantCapture({
+        token: sessionIdentity.token,
+        runtimeOwnerToken: runtime.ownerToken,
+        captureKey: sessionIdentity.captureKey,
+      });
+      clearMcpLoopbackToolCallCapture(sessionIdentity.captureKey);
+    }
+    if (grantTransferred) {
+      revokeMcpLoopbackClientGrant(sessionIdentity.token);
+    }
+    await Promise.allSettled([
+      Promise.resolve().then(() => bundledToolsCleanup?.()),
+      Promise.resolve().then(() => memoryAudienceLease?.release()),
+    ]);
     throw error;
   }
 }

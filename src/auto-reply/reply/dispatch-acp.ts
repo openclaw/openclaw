@@ -8,19 +8,18 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
-import { resolveAcpAgentPolicyError, resolveAcpDispatchPolicyError } from "../../acp/policy.js";
-import { prepareAcpTurnPromptContext } from "../../acp/control-plane/acp-prompt-bootstrap.js";
-import { upsertAcpSessionMeta } from "../../acp/runtime/session-meta.js";
-import { runAgentEndSideEffectsAsync } from "../../agents/harness/agent-end-side-effects.js";
 import {
   prepareAcpTurnLoopbackMcp,
   type PreparedAcpTurnLoopbackMcp,
 } from "../../acp/control-plane/acp-loopback-mcp.js";
+import { prepareAcpTurnPromptContext } from "../../acp/control-plane/acp-prompt-bootstrap.js";
+import { resolveAcpAgentPolicyError, resolveAcpDispatchPolicyError } from "../../acp/policy.js";
 import {
   AcpRuntimeError,
   formatAcpRuntimeErrorText,
   toAcpRuntimeError,
 } from "../../acp/runtime/errors.js";
+import { upsertAcpSessionMeta } from "../../acp/runtime/session-meta.js";
 import {
   closeAdmittedRunDelegatedAuthority,
   getAdmittedRunDelegatedAuthority,
@@ -32,6 +31,7 @@ import {
   resolveAgentWorkspaceDir,
   resolveSessionAgentId,
 } from "../../agents/agent-scope.js";
+import { runAgentEndSideEffectsAsync } from "../../agents/harness/agent-end-side-effects.js";
 import {
   PreparedQuestionAnswerRefusedError,
   QuestionAnswerUnconfirmedError,
@@ -49,7 +49,6 @@ import { generateSecureUuid } from "../../infra/secure-random.js";
 import { markDiagnosticSessionProgress } from "../../logging/diagnostic.js";
 import { stripExtractedFileImageMetadata } from "../../media-understanding/extracted-file-images.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
-import { resolveCommandAuthorization } from "../command-auth.js";
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import { prepareChannelParticipantObservation } from "../../sessions/session-participant-input.js";
 import { classifySessionStateActor } from "../../sessions/session-state-events.js";
@@ -397,7 +396,9 @@ export async function tryDispatchAcpReplyCore(
   // Hoisted so the failure path can persist the same user turn the success path
   // records: a bound ACP session must not silently diverge from the channel.
   let transcriptPromptText = "";
-  let preparedWorkspaceDir = resolveAgentWorkspaceDir(params.cfg, acpAgentId);
+  let preparedWorkspaceDir =
+    (acpResolution.kind === "ready" ? acpResolution.meta.cwd : undefined) ??
+    resolveAgentWorkspaceDir(params.cfg, acpAgentId);
   const turnStartedAt = Date.now();
   let turnFailure: unknown;
   // Set once the turn is actually dispatched. Attachment-only turns carry an
@@ -438,7 +439,8 @@ export async function tryDispatchAcpReplyCore(
             { role: "user", content: transcriptPromptText, timestamp: turnStartedAt },
             { role: "assistant", content: finalText, timestamp: Date.now() },
           ],
-          success: !turnFailure && auditResultStatus !== "cancelled" && !params.abortSignal?.aborted,
+          success:
+            !turnFailure && auditResultStatus !== "cancelled" && !params.abortSignal?.aborted,
           ...(turnFailure ? { error: formatErrorMessage(turnFailure) } : {}),
           durationMs: Date.now() - turnStartedAt,
         },
@@ -468,6 +470,7 @@ export async function tryDispatchAcpReplyCore(
   };
   let admittedRunContext: AdmittedRunContext | undefined;
   let loopbackMcp: PreparedAcpTurnLoopbackMcp | undefined;
+  let messagingEvidence: ReturnType<PreparedAcpTurnLoopbackMcp["getMessagingEvidence"]> | undefined;
   let nativeActionEvidenceRecorded = false;
   const recordUnsupportedNativeActionEvidence = () => {
     if (nativeActionEvidenceRecorded) {
@@ -627,6 +630,7 @@ export async function tryDispatchAcpReplyCore(
       channelId: normalizedDispatchChannel ?? undefined,
     });
     preparedWorkspaceDir = preparedPrompt.workspaceDir;
+    transcriptPromptText = preparedPrompt.transcriptPromptText;
 
     admittedRunContext = await prepareChannelRunAdmission({
       cfg: params.cfg,
@@ -636,6 +640,11 @@ export async function tryDispatchAcpReplyCore(
       boundary: "auto-reply.acp",
       evidence: readChannelContextAdmissionEvidence(params.ctx),
       gatewayLocalUserIngress: getGatewayLocalUserIngress(params.ctx),
+      channelOwnerIdentity: {
+        channelId: params.ctx.Provider ?? params.ctx.Surface ?? "",
+        accountId: effectiveDispatchAccountId ?? "",
+        senderId: params.ctx.SenderId ?? "",
+      },
     }).admit("acp");
     recordAcceptedSessionParticipantInput(params.ctx, participantTarget);
     const turnAdmission = admittedRunContext;
@@ -663,9 +672,6 @@ export async function tryDispatchAcpReplyCore(
       logVerbose(`dispatch-acp: start reply lifecycle failed: ${formatErrorMessage(error)}`);
     }
     await assertPreparedConversationBindingRouteCurrent(params.ctx);
-    const acpWorkspaceDir =
-      (acpResolution.kind === "ready" ? acpResolution.meta.cwd : undefined) ??
-      resolveAgentWorkspaceDir(params.cfg, acpAgentId);
     try {
       loopbackMcp = await prepareAcpTurnLoopbackMcp({
         cfg: params.cfg,
@@ -673,16 +679,12 @@ export async function tryDispatchAcpReplyCore(
         agentId: acpAgentId,
         sessionId: transcriptSessionId,
         runId: requestId,
-        workspaceDir: acpWorkspaceDir,
+        workspaceDir: preparedWorkspaceDir,
         cwd: acpResolution.kind === "ready" ? acpResolution.meta.cwd : undefined,
         admittedRunContext,
         sessionEntry: acpResolution.kind === "ready" ? acpResolution.entry : undefined,
         senderId: params.ctx.SenderId,
-        senderIsOwner: resolveCommandAuthorization({
-          ctx: params.ctx,
-          cfg: params.cfg,
-          commandAuthorized: Boolean(params.ctx.CommandAuthorized),
-        }).senderIsOwner,
+        senderIsOwner: admittedRunContext.channelOwner === true,
         messageProvider: params.ctx.Provider ?? params.ctx.Surface,
         accountId: effectiveDispatchAccountId,
         currentChannelId: params.ctx.To,
@@ -744,15 +746,18 @@ export async function tryDispatchAcpReplyCore(
         await projector.onEvent(event);
       },
     };
-    await input.withCurrent(() => {
-      if (getAdmittedRunDelegatedAuthority(turnAdmission) === undefined) {
-        throw new Error("ACP turn admission ended before input dispatch.");
-      }
-      turnDispatched = true;
-      return acpManager.runTurn(turnInput);
-    });
+    try {
+      await input.withCurrent(() => {
+        if (getAdmittedRunDelegatedAuthority(turnAdmission) === undefined) {
+          throw new Error("ACP turn admission ended before input dispatch.");
+        }
+        turnDispatched = true;
+        return acpManager.runTurn(turnInput);
+      });
+    } finally {
+      messagingEvidence = loopbackMcp?.getMessagingEvidence();
+    }
 
-    const messagingEvidence = loopbackMcp?.getMessagingEvidence();
     if (!messagingEvidence?.didSendViaMessagingTool) {
       await projector.flush();
       await delivery.flushBlockText();
@@ -795,6 +800,7 @@ export async function tryDispatchAcpReplyCore(
     await persistTranscript(delivery.getAccumulatedTranscriptText());
 
     const activeMeta = acpResolution.kind === "ready" ? acpResolution.meta : undefined;
+    const activeEntry = acpResolution.kind === "ready" ? acpResolution.entry : undefined;
     try {
       const flushOutcome = await maybeRunAcpMemoryFlush({
         cfg: params.cfg,
@@ -804,14 +810,24 @@ export async function tryDispatchAcpReplyCore(
         meta: activeMeta,
         summaryText: delivery.getAccumulatedTranscriptText(),
       });
-      if (activeMeta && (preparedPrompt.injectedBootstrap || flushOutcome.nextTurnCount !== activeMeta.memoryFlushTurnCount)) {
+      if (
+        activeMeta &&
+        (preparedPrompt.injectedBootstrap ||
+          flushOutcome.nextTurnCount !== activeMeta.memoryFlushTurnCount)
+      ) {
         await upsertAcpSessionMeta({
           cfg: params.cfg,
           sessionKey: canonicalSessionKey,
           agentId: acpAgentId,
-          mutate: (current) => {
-            if (!current) {
-              return null;
+          mutate: (current, entry) => {
+            if (
+              !current ||
+              !entry ||
+              !activeEntry ||
+              entry.sessionId !== activeEntry.sessionId ||
+              entry.lifecycleRevision !== activeEntry.lifecycleRevision
+            ) {
+              return undefined;
             }
             return {
               ...current,
@@ -824,7 +840,9 @@ export async function tryDispatchAcpReplyCore(
         });
       }
     } catch (error) {
-      logVerbose(`dispatch-acp: post-turn memory flush/meta update failed: ${formatErrorMessage(error)}`);
+      logVerbose(
+        `dispatch-acp: post-turn memory flush/meta update failed: ${formatErrorMessage(error)}`,
+      );
     }
 
     const result = finishAttempt(queuedFinal);
@@ -839,9 +857,11 @@ export async function tryDispatchAcpReplyCore(
       fallbackMessage: "ACP turn failed before completion.",
     });
     emitAuditTerminal(acpError);
-    await projector.flush();
-    await delivery.flushBlockText();
-    queuedFinal = (await deliverDeferredTextFallback()) || queuedFinal;
+    if (!messagingEvidence?.didSendViaMessagingTool) {
+      await projector.flush();
+      await delivery.flushBlockText();
+      queuedFinal = (await deliverDeferredTextFallback()) || queuedFinal;
+    }
     await maybeUnbindStaleBoundConversations({
       targetSessionKey: canonicalSessionKey,
       error: acpError,
@@ -850,10 +870,12 @@ export async function tryDispatchAcpReplyCore(
     // Snapshot streamed output before delivering the error: delivery accumulates
     // what it sends, so reading after would fold the error text in twice.
     const partialText = delivery.getAccumulatedTranscriptText();
-    const delivered = await delivery.deliver("final", {
-      text: errorText,
-      isError: true,
-    });
+    const delivered = messagingEvidence?.didSendViaMessagingTool
+      ? false
+      : await delivery.deliver("final", {
+          text: errorText,
+          isError: true,
+        });
     // Record what the channel actually showed. Without this a failed bound turn
     // leaves the ACP transcript empty while the user sees the reply, and the next
     // turn resumes from history that never mentions it. Setup failures before

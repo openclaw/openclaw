@@ -457,7 +457,9 @@ export class AcpxRuntime implements CompleteAcpRuntime {
             }
             const injectedServers = this.mcpHttpBridgeEnabled
               ? (this.sessionMcpServersScope.getStore() ??
-                (target?.sessionKey ? this.sessionMcpServersByKey.get(target.sessionKey) : undefined))
+                (target?.sessionKey
+                  ? this.sessionMcpServersByKey.get(target.sessionKey)
+                  : undefined))
               : undefined;
             if (injectedServers?.length) {
               return mergeSessionMcpServers(servers, injectedServers);
@@ -1016,30 +1018,32 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     const restoredInput = restoration?.resumeSessionId
       ? { ...ensureInput, resumeSessionId: restoration.resumeSessionId }
       : ensureInput;
-    const bridgeSessionKey = resolveBridgeSession(logicalInput)?.sessionKey ?? logicalInput.sessionKey;
-    if (logicalInput.mcpServers?.length && bridgeSessionKey) {
-      this.sessionMcpServersByKey.set(bridgeSessionKey, logicalInput.mcpServers);
+    const bridgeSessionKey =
+      resolveBridgeSession(logicalInput)?.sessionKey ?? logicalInput.sessionKey;
+    if (bridgeSessionKey) {
+      // A serverless turn must replace the previous turn's registration too.
+      this.sessionMcpServersByKey.set(bridgeSessionKey, logicalInput.mcpServers ?? []);
     }
     const handle = await this.sessionMcpServersScope.run(logicalInput.mcpServers, () =>
       this.runWithLaunchLease({
-      agent: restoredInput.agent,
-      sessionKey: ensureInput.sessionKey,
-      command: stableLaunchCommand,
-      reusableCommand: restoration?.reusableCommand,
-      run: () =>
-        this.withCodexWrapperDiagnostics({
-          command: stableLaunchCommand,
-          fallbackCode: "ACP_SESSION_INIT_FAILED",
-          run: () => {
-            this.generationRegistry.assertCurrentGeneration(generation);
-            return codexModelOverride
-              ? delegate.ensureSession(withAcpxSessionOptions(restoredInput))
-              : ensureSessionWithModelRef((request) => {
-                  this.generationRegistry.assertCurrentGeneration(generation);
-                  return delegate.ensureSession(request);
-                }, restoredInput);
-          },
-        }),
+        agent: restoredInput.agent,
+        sessionKey: ensureInput.sessionKey,
+        command: stableLaunchCommand,
+        reusableCommand: restoration?.reusableCommand,
+        run: () =>
+          this.withCodexWrapperDiagnostics({
+            command: stableLaunchCommand,
+            fallbackCode: "ACP_SESSION_INIT_FAILED",
+            run: () => {
+              this.generationRegistry.assertCurrentGeneration(generation);
+              return codexModelOverride
+                ? delegate.ensureSession(withAcpxSessionOptions(restoredInput))
+                : ensureSessionWithModelRef((request) => {
+                    this.generationRegistry.assertCurrentGeneration(generation);
+                    return delegate.ensureSession(request);
+                  }, restoredInput);
+            },
+          }),
       }),
     );
     return {
@@ -1355,6 +1359,9 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         } finally {
           await cleanup();
         }
+        const bridgeSessionKey =
+          resolveBridgeSession(input.handle)?.sessionKey ?? input.handle.sessionKey;
+        this.sessionMcpServersByKey.delete(bridgeSessionKey);
         // Oneshot sessions can share the logical key without sharing physical
         // records. Closing one handle cannot retire another record's live lane.
         const recordId =

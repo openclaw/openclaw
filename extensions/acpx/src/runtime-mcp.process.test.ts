@@ -334,3 +334,52 @@ it("merges per-session input.mcpServers and skips legacy openclaw bridges when o
     },
   );
 });
+
+it("does not reuse a closed injected bridge on the next serverless turn", async () => {
+  await withProcessRuntime(
+    "acpx-session-mcp-serverless",
+    async ({ runtime }) => {
+      const target = {
+        ...fixtureSession("session-mcp-serverless", "persistent"),
+        agentId: "main",
+        mcpServers: [
+          {
+            name: "openclaw",
+            command: process.execPath,
+            args: ["-e", "process.exit(0)"],
+            env: [{ name: "OPENCLAW_MCP_TOKEN", value: "turn-one-token" }],
+          },
+        ],
+      };
+      const first = await runtime.ensureSession(target);
+      const firstResult = await promptJson(runtime, first, "first turn", "first-turn");
+      expect(firstResult.mcpServers).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            env: expect.arrayContaining([expect.objectContaining({ value: "turn-one-token" })]),
+          }),
+        ]),
+      );
+      await runtime.close({ handle: first, reason: "reconnect serverless" });
+
+      const second = await runtime.ensureSession({ ...target, mcpServers: undefined });
+      const result = await promptJson(runtime, second, "serverless turn", "serverless-turn");
+      expect(result.loadedMcpServers).not.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            env: expect.arrayContaining([expect.objectContaining({ value: "turn-one-token" })]),
+          }),
+        ]),
+      );
+      expect(result.loadedMcpServers).toEqual(
+        expect.arrayContaining([expect.objectContaining({ name: "user-server" })]),
+      );
+      await runtime.close({ handle: second, reason: "serverless complete" });
+    },
+    {
+      pluginToolsMcpBridgeEnabled: true,
+      openClawToolsMcpBridgeEnabled: true,
+      mcpServers: mcpServers(),
+    },
+  );
+});

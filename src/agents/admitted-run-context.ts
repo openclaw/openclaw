@@ -53,6 +53,8 @@ export {
 /** Exact context carried by one admitted execution and every retry/fallback it owns. */
 export type AdmittedRunContext = Readonly<{
   operationalRunInstance: OperationalRunInstanceRef;
+  /** Configured channel-owner result captured once at channel ingress. */
+  channelOwner?: boolean;
   /** Scheduler-authored ingress authority, independent of optional audit collection. */
   admissionSource?: "operator-schedule" | "requester-schedule";
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
@@ -524,6 +526,7 @@ export function prepareAgentRunAdmission(params: {
   onAdmitted?: (context: AdmittedRunContext) => void | Promise<void>;
   assertSourceCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
+  channelOwner?: boolean;
 }): PreparedAgentRunAdmission {
   const operationalRunInstance = params.operationalRunInstance;
   if (operationalRunInstance.runId !== params.facts.runId) {
@@ -642,6 +645,7 @@ export function prepareAgentRunAdmission(params: {
             facts,
             operationalRunInstance,
             runtimeInstanceId: admittedRuntimeInstanceId,
+            channelOwner: params.channelOwner,
           });
           bindAdmittedRunDelegatedAuthority(context, assertSourceCurrent, operatorAuthority);
           admittedContext = context;
@@ -698,6 +702,7 @@ function admitPreparedAgentRun(params: {
   facts: ExecutionIdentityAdmissionFacts;
   operationalRunInstance: OperationalRunInstanceRef;
   runtimeInstanceId?: string;
+  channelOwner?: boolean;
 }): AdmittedRunContext {
   if (params.operationalRunInstance.runId !== params.facts.runId) {
     throw new Error("operational run instance disagrees with prepared admission");
@@ -705,6 +710,7 @@ function admitPreparedAgentRun(params: {
   const operationalRunInstance = params.operationalRunInstance;
   const admitted = {
     operationalRunInstance,
+    ...(params.channelOwner === undefined ? {} : { channelOwner: params.channelOwner }),
     ...(params.admissionSource ? { admissionSource: params.admissionSource } : {}),
   };
   if (!isExecutionIdentityCollectionEnabled(params.cfg)) {

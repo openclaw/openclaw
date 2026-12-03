@@ -2,10 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { closeAdmittedRunDelegatedAuthority } from "../../agents/admitted-run-context.js";
 import type { AnyAgentTool } from "../../agents/tools/common.js";
 import { prepareChannelRunAdmission } from "../../auto-reply/reply/channel-run-admission.js";
-import {
-  closeMcpLoopbackServer,
-  ensureMcpLoopbackServer,
-} from "../../gateway/mcp-http.js";
+import { closeMcpLoopbackServer, ensureMcpLoopbackServer } from "../../gateway/mcp-http.js";
 import { getActiveMcpLoopbackRuntime } from "../../gateway/mcp-http.loopback-runtime.js";
 import { prepareAcpTurnLoopbackMcp } from "./acp-loopback-mcp.js";
 
@@ -43,7 +40,9 @@ vi.mock("../../gateway/tool-resolution.js", () => ({
   }),
 }));
 
-const admissionsToClose: Array<Awaited<ReturnType<ReturnType<typeof prepareChannelRunAdmission>["admit"]>>> = [];
+const admissionsToClose: Array<
+  Awaited<ReturnType<ReturnType<typeof prepareChannelRunAdmission>["admit"]>>
+> = [];
 
 afterEach(async () => {
   vi.clearAllMocks();
@@ -66,6 +65,69 @@ async function createAdmittedContext(runId: string) {
 }
 
 describe("prepareAcpTurnLoopbackMcp", () => {
+  it.each([
+    { senderIsOwner: true, expected: true },
+    { senderIsOwner: false, expected: false },
+  ])(
+    "passes owner audience=$expected into memory audience resolution",
+    async ({ senderIsOwner, expected }) => {
+      const memoryAudienceRuntime =
+        await import("../../agents/embedded-agent-runner/run/attempt-memory-audience.js");
+      const memoryAudienceSpy = vi
+        .spyOn(memoryAudienceRuntime, "resolveEmbeddedAttemptMemoryAudience")
+        .mockResolvedValue({ release: () => {} });
+      prepareBundleMock.mockResolvedValue({ tools: [], takeCleanup: () => async () => {} });
+      try {
+        const admittedRunContext = await createAdmittedContext(`run-owner-${expected}`);
+        await prepareAcpTurnLoopbackMcp({
+          cfg: {},
+          sessionKey: `agent:main:acp:owner-${expected}`,
+          agentId: "main",
+          runId: `run-owner-${expected}`,
+          workspaceDir: process.cwd(),
+          admittedRunContext,
+          senderIsOwner,
+        });
+        expect(memoryAudienceSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ run: expect.objectContaining({ senderIsOwner: expected }) }),
+        );
+      } finally {
+        memoryAudienceSpy.mockRestore();
+      }
+    },
+  );
+
+  it("cleans bundle resources when turn memory preparation fails", async () => {
+    const memoryAudienceRuntime =
+      await import("../../agents/embedded-agent-runner/run/attempt-memory-audience.js");
+    const memoryAudienceSpy = vi
+      .spyOn(memoryAudienceRuntime, "resolveEmbeddedAttemptMemoryAudience")
+      .mockRejectedValueOnce(new Error("synthetic memory audience failure"));
+    const disposeBundled = vi.fn(async () => {});
+    prepareBundleMock.mockResolvedValue({
+      tools: [],
+      takeCleanup: () => disposeBundled,
+      [Symbol.asyncDispose]: disposeBundled,
+    });
+
+    try {
+      const admittedRunContext = await createAdmittedContext("run-loopback-cleanup");
+      await expect(
+        prepareAcpTurnLoopbackMcp({
+          cfg: {},
+          sessionKey: "agent:main:acp:cleanup",
+          agentId: "main",
+          runId: "run-loopback-cleanup",
+          workspaceDir: process.cwd(),
+          admittedRunContext,
+        }),
+      ).rejects.toThrow("synthetic memory audience failure");
+      expect(disposeBundled).toHaveBeenCalledOnce();
+    } finally {
+      memoryAudienceSpy.mockRestore();
+    }
+  });
+
   it("rejects agent:harness: session keys and accepts canonical sessionKey", async () => {
     const admittedRunContext = await createAdmittedContext("run-harness-reject");
     await expect(

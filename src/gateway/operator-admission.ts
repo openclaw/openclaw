@@ -333,7 +333,7 @@ export type ChannelSenderFacts = Readonly<
   UserChannelIdentity & { authentication: "verified" | "asserted" }
 >;
 
-const isChannelOwner = (config: OpenClawConfig, sender: UserChannelIdentity) =>
+export const isChannelOwner = (config: OpenClawConfig, sender: UserChannelIdentity) =>
   isConfiguredCommandOwner(config, { ...sender, channel: sender.channelId });
 
 /** Gather a channel sender's link, operator profile and command-owner policy once, at ingress. */

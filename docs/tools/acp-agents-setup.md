@@ -645,7 +645,13 @@ You can bind distinct OpenClaw agent workspaces (`agentId`) to separate Telegram
 forum topics while running all of them on `acp.agent: "antigravity"`. Each
 agent keeps its own workspace (`IDENTITY.md`, `SOUL.md`, `USER.md`,
 `MEMORY.md`, and `memory-wiki`), and top-level `mcp.servers` entries in
-`openclaw.json` are exposed to ACP sessions automatically:
+`openclaw.json` are exposed to ACPX sessions through the Gateway Loopback MCP
+Bridge, which is enabled by default with the acpx plugin. Set
+`plugins.entries.acpx.config.mcpHttpBridge` to `false` to disable it. The
+configured servers still pass through the normal tool policy, including
+`tools.allow` and `tools.deny` at the global and agent levels. This bridge
+applies to sessions using the acpx backend; other ACP backends need their own
+MCP support.
 
 ```json5
 {

@@ -252,3 +252,22 @@ it("does not consume a cancelled pre-admission carrier", async () => {
   );
   expect(consumeChannelAdmissionEvidence(evidence)).toMatchObject({ ingressState: "present" });
 });
+
+it.each([
+  { senderId: "owner-1", expected: true },
+  { senderId: "member-1", expected: false },
+])(
+  "freezes configured channel-owner audience fact for $senderId",
+  async ({ senderId, expected }) => {
+    const cfg = { commands: { ownerAllowFrom: ["discord:owner-1"] } };
+    const prepared = prepare({
+      cfg,
+      channelOwnerIdentity: { channelId: "discord", accountId: "default", senderId },
+    });
+    // Policy changes after admission starts do not change the captured audience fact.
+    const admittedPromise = prepared.admit("acp");
+    cfg.commands.ownerAllowFrom = [];
+    const admitted = await admittedPromise;
+    expect(admitted.channelOwner).toBe(expected);
+  },
+);
