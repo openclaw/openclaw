@@ -105,6 +105,7 @@ const MAX_CONCURRENT_TRIGGER_EVALS = 3;
 const MAX_CACHED_TRIGGER_RUNTIMES = 128;
 const HEADLESS_TRIGGER_WALL_CLOCK_MS = 30_000;
 const HEADLESS_TRIGGER_TOOL_BUDGET = 5;
+const MIN_TRIGGER_PREPARATION_TIMEOUT_MS = 120_000;
 // Holds a finished evaluation for MCP teardown at most this long; a hung connect or shutdown
 // keeps retiring as tracked work instead of holding the result and trigger slot.
 const CRON_SCRIPT_MCP_CLEANUP_GRACE_MS = 1_000;
@@ -397,6 +398,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
   const resolveCachedRuntime = async (
     request: Parameters<PrepareTriggerRuntime>[0],
     scope: ReturnType<typeof createHeadlessDeadlineScope>,
+    limits: { cancelSignal?: AbortSignal; wallClockMs: number },
   ): Promise<{ runtime: CachedTriggerRuntime; release: () => void }> => {
     const agentId = resolveTriggerAgentId(request.runtimeConfig, request.agentId);
     const toolsAllowKey = JSON.stringify([
@@ -423,7 +425,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
           // A different caller owned and ended the shared cold preparation.
           // Retry under this still-live caller instead of inheriting its abort.
           retireRuntime(request.jobId, cached);
-          return await resolveCachedRuntime(request, scope);
+          return await resolveCachedRuntime(request, scope, limits);
         }
         throw error;
       }
@@ -431,7 +433,8 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
     if (cached) {
       retireRuntime(request.jobId, cached);
     }
-    const promise = prepareRuntime({ ...request, signal: scope.signal }).then((runtime) => {
+    const preparation = new AbortController();
+    const promise = prepareRuntime({ ...request, signal: preparation.signal }).then((runtime) => {
       entry.lifetime.publish(runtime);
       const registry = runtime.pluginRegistry;
       const registryCurrent =
@@ -458,10 +461,30 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
     if (runtimeCache.size > MAX_CACHED_TRIGGER_RUNTIMES && oldest) {
       retireRuntime(...oldest);
     }
-    // Failed preparations evict themselves so the next tick retries cold.
-    void promise.catch(() => {
+    const { cancelSignal } = limits;
+    const cancel = () => {
+      preparation.abort(new CodeModeHeadlessAbortError());
       retireRuntime(request.jobId, entry);
-    });
+    };
+    const timer = setTimeout(
+      () => {
+        preparation.abort(new CodeModeHeadlessTimeoutError("cron script preparation timed out"));
+        retireRuntime(request.jobId, entry);
+      },
+      Math.max(MIN_TRIGGER_PREPARATION_TIMEOUT_MS, limits.wallClockMs),
+    );
+    timer.unref();
+    cancelSignal?.addEventListener("abort", cancel, { once: true });
+    if (cancelSignal?.aborted) {
+      cancel();
+    }
+    // An evaluation deadline releases only that borrow; preparation owns its own expiry.
+    void promise
+      .catch(() => retireRuntime(request.jobId, entry))
+      .finally(() => {
+        clearTimeout(timer);
+        cancelSignal?.removeEventListener("abort", cancel);
+      });
     return await retainRuntime(entry, scope);
   };
 
@@ -515,7 +538,10 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       }
       for (let refresh = 0; ; refresh += 1) {
         try {
-          const retainedRuntime = await resolveCachedRuntime(request, evaluationScope);
+          const retainedRuntime = await resolveCachedRuntime(request, evaluationScope, {
+            cancelSignal: params.abortSignal,
+            wallClockMs: params.wallClockMs,
+          });
           runtime = retainedRuntime.runtime;
           releaseRuntime = retainedRuntime.release;
           if (!runtime.isCurrent()) {

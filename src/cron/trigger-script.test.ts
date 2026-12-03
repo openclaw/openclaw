@@ -336,20 +336,12 @@ describe("cron trigger script evaluator", () => {
     expect(runHeadless).toHaveBeenCalledOnce();
   });
 
-  it("retries shared runtime preparation after an earlier evaluator reaches its deadline", async () => {
+  it("retains shared runtime preparation after its first evaluator reaches its deadline", async () => {
     vi.useFakeTimers();
     try {
       const config = {} as OpenClawConfig;
-      const prepareRuntime = vi.fn(async (params: PrepareParams) => {
-        if (prepareRuntime.mock.calls.length === 1) {
-          return await new Promise<never>((_resolve, reject) => {
-            params.signal?.addEventListener("abort", () => reject(abortReason(params.signal)), {
-              once: true,
-            });
-          });
-        }
-        return createPreparedRuntime(config);
-      });
+      const prepared = createDeferred<ReturnType<typeof createPreparedRuntime>>();
+      const prepareRuntime = vi.fn(async (_params: PrepareParams) => prepared.promise);
       const runHeadless = vi.fn(async () => completed({ value: { fire: false } }));
       const evaluate = createCronTriggerEvaluator({ config, prepareRuntime, runHeadless });
       const first = evaluate({
@@ -368,8 +360,10 @@ describe("cron trigger script evaluator", () => {
       await vi.advanceTimersByTimeAsync(29_000);
 
       await expect(first).resolves.toMatchObject({ kind: "error", code: "timeout" });
+      expect(prepareRuntime.mock.calls[0]?.[0].signal?.aborted).toBe(false);
+      prepared.resolve(createPreparedRuntime(config));
       await expect(second).resolves.toEqual({ kind: "evaluated", fire: false });
-      expect(prepareRuntime).toHaveBeenCalledTimes(2);
+      expect(prepareRuntime).toHaveBeenCalledOnce();
       expect(runHeadless).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();
