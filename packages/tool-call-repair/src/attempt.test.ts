@@ -1,5 +1,9 @@
 import { expect, it } from "vitest";
-import { detectToolCallShapedText, findPlainTextToolCallName } from "./attempt.js";
+import {
+  classifyPlainTextToolCall,
+  detectToolCallShapedText,
+  findPlainTextToolCallName,
+} from "./attempt.js";
 
 const hasToolName = (name: string) => name === "write" || name === "read";
 const call = '{"name":"write","arguments":{"path":"proof.txt","content":"OK"}}';
@@ -76,6 +80,23 @@ it.each([
 ])("preserves prose, examples, and unknown tools: %s", (text) =>
   expect(findPlainTextToolCallName(text, hasToolName)).toBeUndefined(),
 );
+
+const historyCall = '[tool call id=r1 name=read] {"path":"notes.txt"}';
+const historyPair = historyCall + "\n[tool result id=r1 name=read] A fixture result.";
+it.each([
+  "Here is an example:\n" + historyPair,
+  "```\n" + historyPair + "\n```",
+  "> " + historyPair.replaceAll("\n", "\n> "),
+  historyCall + "\nThis is how a call is represented.",
+  historyPair.replace("result id=r1", "result id=r2"),
+  historyPair.replace("name=read] A", "name=other] A"),
+  historyPair.replace('{"path":"notes.txt"}', "{incomplete}"),
+  historyCall.replace("name=read", "name=unavailable"),
+])("keeps replay notation literal outside a standalone call or matching result: %s", (text) => {
+  expect(
+    classifyPlainTextToolCall(text, new Set(["read"]), (name) => (name === "read" ? name : null)),
+  ).toBeUndefined();
+});
 
 it("uses only the current offered tool names", () => {
   expect(findPlainTextToolCallName(fenced, (name) => name === "read")).toBeUndefined();
