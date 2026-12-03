@@ -208,11 +208,12 @@ export async function handleWindowAct(
 ): Promise<string> {
   const input = params as CuaComputerActParams & Record<string, unknown>;
   if (
+    platform !== "darwin" &&
     input.action === "mouse_move" &&
     (input.windowRef || input.elementRef || input.observationId)
   ) {
     throw new Error(
-      "COMPUTER_UNSUPPORTED_ACTION: mouse_move controls the desktop pointer. Take a desktop screenshot and use its frameId and pixel coordinates without window or element references.",
+      "COMPUTER_UNSUPPORTED_ACTION: mouse_move cannot hover a window with the real pointer using a window observation. Take a desktop screenshot and use only its frameId and pixel coordinates.",
     );
   }
   if (
