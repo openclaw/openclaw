@@ -91,6 +91,7 @@ it("represents a required manual step through the existing attributed question c
       reason: "The desktop is waiting for a manual device step.",
       instructions: "Complete the visible step, then return for a fresh check.",
       url: "https://example.test/manual-step",
+      desktop: { source: { kind: "environment", environmentId: "worker:manual-step" } },
     },
   });
   expect(result).toMatchObject({
@@ -100,6 +101,7 @@ it("represents a required manual step through the existing attributed question c
         questionId: "required_action",
         header: "Manual step",
         url: "https://example.test/manual-step",
+        desktop: { source: { kind: "environment", environmentId: "worker:manual-step" } },
         isOther: false,
         options: [{ label: "Ready to recheck" }, { label: "Stop this task" }],
       },
@@ -109,6 +111,36 @@ it("represents a required manual step through the existing attributed question c
 });
 
 it.each([
+  { kind: "host" },
+  { kind: "node", nodeId: "exact-node" },
+  { kind: "environment", environmentId: "exact-environment" },
+])("preserves the exact selected desktop source: %j", (source) => {
+  const result = normalizeAskUserParams({
+    requiredAction: {
+      reason: "Blocked",
+      instructions: "Complete the visible manual step",
+      desktop: { source },
+    },
+  });
+  expect(result.questions[0]?.desktop?.source).toEqual(source);
+});
+
+it.each([
+  ...[
+    { kind: "other" },
+    { kind: "host", nodeId: "unexpected" },
+    { kind: "node", nodeId: "" },
+    { kind: "node", nodeId: " " },
+    { kind: "node" },
+    { kind: "environment", environmentId: " " },
+    { kind: "environment", environmentId: "" },
+  ].map((source) => ({
+    requiredAction: {
+      reason: "Blocked",
+      instructions: "Complete the manual step",
+      desktop: { source },
+    },
+  })),
   {
     requiredAction: {
       reason: "Blocked",

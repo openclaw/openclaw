@@ -45,6 +45,7 @@ import { questionShapeError } from "../question-validation.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { isGatewayAdmin } from "../session-sharing.js";
 import { resolveStoredSessionKeyForAgentStore } from "../session-store-key.js";
+import { assertQuestionDesktopSource } from "./question.desktop.js";
 import { managerError, QuestionRequestValidationError } from "./question.errors.js";
 import { respondError } from "./response.js";
 import type { SecretStoreWriteService } from "./secrets.js";
@@ -144,6 +145,7 @@ export function createQuestionHandlers(
       }
       let request = params;
       const storeBound = request.questions.some((question) => question.secretStore);
+      const desktop = request.questions.find((question) => question.desktop)?.desktop;
       const authority = readGatewayRequestMutationAuthority(options);
       authority.assertCurrent();
       const narrow = usesOwnRunQuestionAccess(client);
@@ -165,7 +167,7 @@ export function createQuestionHandlers(
       }
       const identity = client?.internal?.agentRuntimeIdentity;
       const validateAuthority = context.validateAgentRuntimeApprovalAuthority;
-      if ((storeBound || narrow) && (!identity || !validateAuthority)) {
+      if ((storeBound || desktop || narrow) && (!identity || !validateAuthority)) {
         respondError(
           respond,
           ErrorCodes.INVALID_REQUEST,
@@ -254,6 +256,21 @@ export function createQuestionHandlers(
                 sessionKey: request.sessionKey,
               })
             : undefined;
+        if (desktop) {
+          // Admit the presentation target before entering the synchronous question
+          // snapshot. Existing attachment/placement owners retain desktop authority.
+          if (!requester || isRequesterActive?.() !== true) {
+            throw new QuestionRequestValidationError("Desktop handoffs require a live agent task.");
+          }
+          await assertQuestionDesktopSource({
+            desktop,
+            requester,
+            sessionKey,
+            context,
+            assertCurrent: authority.assertCurrent,
+          });
+          authority.assertCurrent();
+        }
         const create = (prepared?: PreparedQuestionSession) => {
           if (sessionKey && requiresSharing()) {
             const authorizationError = prepared?.authorizeMutation(client);

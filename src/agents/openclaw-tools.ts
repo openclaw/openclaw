@@ -535,6 +535,7 @@ function* createOpenClawToolsSteps(
             agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
             agentId: sessionAgentId,
             githubIdentitySettingsAvailable: githubSettingsOffered,
+            clientCaps: options.listingClientCaps,
           }),
           createThemeTool(),
           ...(options?.sandboxed

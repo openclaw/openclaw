@@ -975,3 +975,26 @@ describe("gateway client capability tool filtering", () => {
     ).toBe(false);
   });
 });
+
+it("offers a stable desktop-only screen to native clients and gates disconnected execution", async () => {
+  const listingClientCaps = ["ui-desktop-commands"];
+  const assemble = (clientCaps: string[]) =>
+    createTestOpenClawTools({
+      githubPublicationAvailable: false,
+      listingClientCaps,
+      clientCaps,
+      agentSessionKey: "agent:main:native-desktop",
+      wrapBeforeToolCallHook: false,
+    });
+  const connected = expectToolNamed(assemble(listingClientCaps), "screen");
+  const disconnected = expectToolNamed(assemble([]), "screen");
+  expect(connected.parameters).toMatchObject({
+    properties: { action: { enum: ["desktop_show", "desktop_hide"] } },
+  });
+  expect(disconnected.parameters).toEqual(connected.parameters);
+  expect(disconnected.description).toBe(connected.description);
+  const args = { action: "desktop_show", environmentId: "gateway" };
+  const result = await disconnected.execute("show", args);
+  expect(result.details).toMatchObject({ gated: true });
+  expect(JSON.stringify(result)).toContain("connected requesting client");
+});

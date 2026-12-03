@@ -1,10 +1,14 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { Value } from "typebox/value";
 import {
   ErrorCodes,
   missingScopeErrorShape,
   validateNodeInvokeParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { ComputerTakeControlParamsSchema } from "../../agents/tools/computer-tool-control.js";
+import { isComputerObservationAction } from "../../agents/tools/computer-tool-shared.js";
+import { validateAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
 import { captureNodePairingGeneration } from "../../infra/device-pairing-node-state.js";
 import {
   isAdminOnlyNodeInvokeCommand,
@@ -12,6 +16,8 @@ import {
   isPrivateNodeInvokeCommand,
 } from "../../infra/node-commands.js";
 import { awaitWithinDeadline, ABSOLUTE_DEADLINE_EXPIRED } from "../../utils/absolute-deadline.js";
+import { computerRunOwner } from "../desktop/computer-owner.js";
+import { getNodeDesktopService } from "../desktop/node-source-context.js";
 import { isForbiddenBrowserProxyMutation } from "../node-browser-proxy-policy.js";
 import { isNodeCommandAllowed, resolveNodeCommandAllowlist } from "../node-command-policy.js";
 import { applyPluginNodeInvokePolicy } from "../node-invoke-plugin-policy.js";
@@ -348,6 +354,48 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
           }
         }
 
+        const computerParams =
+          command === "computer.act" ? asOptionalObjectRecord(p.params) : undefined;
+        const desktopService = getNodeDesktopService(context);
+        if (computerParams?.action === "__take_control") {
+          if (!Value.Check(ComputerTakeControlParamsSchema, p.params) || !p.idempotencyKey) {
+            throw new Error("Invalid computer takeover request");
+          }
+          if (!desktopService) {
+            throw new Error("Node desktop takeover is unavailable");
+          }
+          const identity = client?.internal?.agentRuntimeIdentity;
+          if (identity && !validateAgentRunDelegatedAuthority(identity.delegatedAuthority)) {
+            throw new Error("Computer takeover run is no longer current");
+          }
+          client?.internal?.agentToolCaller?.assertCurrent?.();
+          invocationLifecycle.throwIfAborted();
+          desktopService.takeControl(
+            nodeId,
+            JSON.stringify([
+              client?.internal?.agentRuntimeIdentity
+                ? computerRunOwner(client.internal.agentRuntimeIdentity.delegatedAuthority)
+                : client?.connId,
+              computerParams.executionId,
+              p.idempotencyKey,
+            ]),
+          );
+          respondWithInvocationResult({ payload: { ok: true } }, "original");
+          return;
+        }
+        const isComputerInput =
+          command === "computer.act" &&
+          computerParams?.action !== "__close_execution" &&
+          !isComputerObservationAction(
+            typeof computerParams?.action === "string" ? computerParams.action : undefined,
+            computerParams?.action === "browser_dialog" ? computerParams.dialogAction : undefined,
+          );
+        const assertComputerInputAllowed = () => {
+          if (isComputerInput) {
+            desktopService?.assertComputerInputAllowed(nodeId);
+          }
+        };
+        assertComputerInputAllowed();
         const forwardedParams = await sanitizeNodeInvokeParamsForForwarding({
           nodeId,
           command,
@@ -413,7 +461,10 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
                 lifecycle: wakeLifecycle,
               })) && isUploadAllowed(),
             // Carry the upload gate through to the policy's final send.
-            isApprovalAuthorityActive: isUploadAllowed,
+            isApprovalAuthorityActive: () => {
+              assertComputerInputAllowed();
+              return isUploadAllowed();
+            },
             ...(nodeInvokeStream ? { nodeInvokeStream } : {}),
           }),
         );
@@ -490,8 +541,10 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
             onProgress: nodeInvokeStream.onProgress,
             idleTimeoutMs: nodeInvokeStream.idleTimeoutMs,
           }),
-          isDispatchAuthorized: () =>
-            isUploadAllowed() && (nodeInvokeStream?.isRuntimeCurrent() ?? true),
+          isDispatchAuthorized: () => {
+            assertComputerInputAllowed();
+            return isUploadAllowed() && (nodeInvokeStream?.isRuntimeCurrent() ?? true);
+          },
           onDispatchReady: (invokeId) => {
             nodeCommandDispatched = true;
             nodeInvokeStream?.onDispatchReady(invokeId);

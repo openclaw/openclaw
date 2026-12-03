@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { Value } from "typebox/value";
 import type { ComputerInvokeParams } from "../../../packages/gateway-protocol/src/schema/computer.js";
+import { ComputerTakeControlParamsSchema } from "../../agents/tools/computer-tool-control.js";
+import { isComputerObservationAction } from "../../agents/tools/computer-tool-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { AgentRunDelegatedAuthority } from "../../infra/agent-run-authority.types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -311,6 +314,11 @@ export function createGatewayComputerService(options: {
     async invoke(request: ComputerInvokeRequest): Promise<unknown> {
       const isClose =
         request.command === "computer.act" && request.params.action === "__close_execution";
+      const isTakeControl =
+        request.command === "computer.act" && request.params.action === "__take_control";
+      if (isTakeControl && !Value.Check(ComputerTakeControlParamsSchema, request.params)) {
+        throw new Error("Invalid computer takeover request");
+      }
       const input = parseNodeWorkerComputerInput(
         JSON.stringify(
           isClose
@@ -320,9 +328,12 @@ export function createGatewayComputerService(options: {
                 reason: request.params.reason ?? "completion",
               }
             : {
-                operation: request.command === "screen.snapshot" ? "snapshot" : "act",
+                operation:
+                  request.command === "screen.snapshot" || isTakeControl ? "snapshot" : "act",
                 providerGeneration: request.generation,
-                params: request.params,
+                params: isTakeControl
+                  ? { executionId: request.params.executionId }
+                  : request.params,
               },
         ),
       );
@@ -373,6 +384,25 @@ export function createGatewayComputerService(options: {
       request.assertCurrent();
       request.signal?.throwIfAborted();
       request.ownerSignal?.throwIfAborted();
+      if (isTakeControl) {
+        if (!options.hostDesktopService) {
+          throw new Error("Gateway host desktop takeover is unavailable");
+        }
+        options.hostDesktopService.assertAvailable();
+        options.hostDesktopService.takeControl(
+          JSON.stringify([request.owner, logicalId, request.idempotencyKey]),
+        );
+        return { ok: true };
+      }
+      const isInput =
+        input.operation === "act" &&
+        !isComputerObservationAction(
+          input.params.action,
+          input.params.action === "browser_dialog" ? input.params.dialogAction : undefined,
+        );
+      if (isInput) {
+        options.hostDesktopService?.assertComputerInputAllowed();
+      }
       const onOwnerClosed = () => retireInBackground(runtime);
       const execution = (runtime.execution ??= {
         owner: request.owner,
@@ -405,6 +435,9 @@ export function createGatewayComputerService(options: {
         assertCurrent: () => {
           assertRuntime(runtime);
           request.assertCurrent();
+          if (isInput) {
+            options.hostDesktopService?.assertComputerInputAllowed();
+          }
         },
       });
       execution.requests.set(request.idempotencyKey, { input: signature, result });

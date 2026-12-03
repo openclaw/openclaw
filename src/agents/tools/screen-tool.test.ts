@@ -249,3 +249,34 @@ describe("screen tool", () => {
     },
   );
 });
+
+it("limits native desktop commands to explicit sources on the requesting conversation", async () => {
+  const { calls } = createGatewayRecorder();
+  const tool = createScreenTool({
+    clientCaps: [GATEWAY_CLIENT_CAPS.UI_DESKTOP_COMMANDS],
+    agentSessionKey: "agent:main:current",
+  });
+  expect(tool.requiredClientCaps).toEqual([GATEWAY_CLIENT_CAPS.UI_DESKTOP_COMMANDS]);
+  expect(tool.parameters).toMatchObject({
+    properties: { action: { enum: ["desktop_show", "desktop_hide"] } },
+  });
+  await expect(tool.execute("missing", { action: "desktop_show" })).rejects.toThrow(
+    "exact desktop source",
+  );
+  await expect(tool.execute("other", { action: "browser_show" })).rejects.toThrow(
+    "only desktop_show",
+  );
+  expect(calls).toEqual([]);
+  for (const environmentId of ["gateway", "node:mac-1", "worker:task"]) {
+    await tool.execute("show", { action: "desktop_show", environmentId });
+    expect(calls.at(-1)).toEqual([
+      "ui.command",
+      {
+        command: { kind: "panel", panel: "desktop", open: true, dock: "right", environmentId },
+        sessionKey: "agent:main:current",
+      },
+    ]);
+  }
+  await tool.execute("hide", { action: "desktop_hide" });
+  expect(calls.at(-1)?.[1]).toMatchObject({ command: { panel: "desktop", open: false } });
+});
