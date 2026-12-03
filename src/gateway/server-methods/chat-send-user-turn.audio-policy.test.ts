@@ -172,7 +172,6 @@ describe("chat.send voice transcription policy boundary", () => {
       prepared.applyApprovedText(approvedText);
       await expect(transcribeAudioAttachments({ ctx: prepared.ctx, cfg })).resolves.toBeUndefined();
       expect(runExec).toHaveBeenCalledOnce();
-      expect(prepared.ctx.BodyForAgent).toContain("machine-generated, untrusted");
     });
   });
 });

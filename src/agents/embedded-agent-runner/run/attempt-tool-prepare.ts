@@ -147,6 +147,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const isRawModelRun = attempt.modelRun === true || attempt.promptMode === "none";
   const toolSurfaceRuntime = createAgentHarnessToolSurfaceRuntimeCore(
     {
+      runtimePlan: attempt.runtimePlan,
       config: attempt.config,
       trigger: attempt.trigger,
       agentId: params.setup.sessionAgentId,

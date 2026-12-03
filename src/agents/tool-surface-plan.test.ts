@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { runWithAgentRingZeroTools } from "./agent-tools.ring-zero-context.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "./harness/tool-surface-bridge.js";
+import * as modelProfiles from "./model-profiles/built-in.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import {
   createToolSearchCatalogRef,
@@ -30,6 +31,33 @@ const basePlanParams: AgentToolSurfacePlanParams = {
 };
 
 describe("resolveAgentToolSurfacePlan", () => {
+  it("reuses the attempt profile and keeps native host-tool defaults without another selection", () => {
+    const modelProfile = modelProfiles.resolveBuiltInModelProfile({
+      runtime: "codex",
+      task: "chat",
+      providerId: "native-provider",
+      canonicalModelId: "native-model",
+    });
+    const resolve = vi.spyOn(modelProfiles, "resolveBuiltInModelProfile");
+    try {
+      for (const profile of [modelProfile, undefined]) {
+        const result = resolveAgentToolSurfacePlan({
+          ...basePlanParams,
+          config: {},
+          runtimePlan: { modelProfile: profile },
+        });
+        expect(result.toolSearchConfig).toMatchObject({
+          enabled: true,
+          mode: "tools",
+          searchDefaultLimit: 8,
+          maxSearchLimit: 20,
+        });
+      }
+      expect(resolve).not.toHaveBeenCalled();
+    } finally {
+      resolve.mockRestore();
+    }
+  });
   it.each(
     (["tools", "directory", "code"] as const).flatMap((mode) =>
       [false, true].map((prepared) => ({ mode, prepared })),

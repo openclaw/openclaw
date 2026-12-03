@@ -88,6 +88,12 @@ trial, and observed Gateway separately. An unavailable or remote Gateway is
 not treated as a verified local release. Saved update results are historical,
 not a current health check.
 
+An update requested in a chat can send one completion notice when the successor
+Gateway is ready. A run that finishes while the Gateway watches it can also send
+its completion notice. Startup does not send notices for older finished runs.
+If no route is available, the result remains in `openclaw update status` and the
+Control UI; no notice retry is added.
+
 If the CLI's update time limit ends while the Gateway is switching releases,
 the update continues without the CLI. Run `openclaw update status` to see the
 result; do not start another update just because the CLI stopped waiting.
@@ -330,13 +336,8 @@ keep these invariants. Implementation details and rationale are
   intentional schema, durability, retention, or permission changes, as required
   by `AGENTS.md`. Owners: `AGENTS.md`, `src/update/AGENTS.md`,
   `src/update/run.ts`, `src/update/store.ts`.
-- **Keep the updater small.** Non-test TypeScript under `src/update/` has a
-  line budget in `config/update-lines-baseline.txt`, enforced by
-  `pnpm check:update-lines-ratchet` and allowed only to fall.
-  Count literal LF lines, including blanks and comments, but exclude tests and
-  test-support files.
-  A change adding lines must name what it removes; lower the baseline whenever
-  the total shrinks.
+- **Keep the updater small.** Prefer fixing the existing update path to adding
+  a parallel branch that handles the same step.
 - **Prepare while the old Gateway serves.** Prepare the candidate separately
   and check it at its serving path with its own loader; candidate checks must
   not write live state the running build still reads.

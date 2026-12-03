@@ -31,7 +31,7 @@ function isMissingReference(
   skillDirs: ReadonlyMap<string, string>,
 ): boolean {
   let name = ref.target;
-  if (ref.kind === "link") {
+  if (ref.kind !== "path") {
     name = name.split(/[?#]/u, 1)[0] ?? "";
     try {
       name = decodeURIComponent(name);
@@ -69,10 +69,11 @@ function isMissingReference(
     }
   }
 
+  const checkType = ref.kind === "link" && name.endsWith("/") ? "isDirectory" : "isFile";
   return [...candidates].every(
     (candidate) =>
       isInScope(candidate, boundaries) &&
-      !fs.statSync(candidate, { throwIfNoEntry: false })?.isFile(),
+      !fs.statSync(candidate, { throwIfNoEntry: false })?.[checkType](),
   );
 }
 
@@ -139,9 +140,6 @@ export function findMissingSkillFiles(
     for (const ref of findMarkdownFileReferences(content)) {
       if (isMissingReference(ref, skill.baseDir, dir, collection, roots, skillDirs)) {
         findings.push({ skill: skill.name, file, line: ref.line, target: ref.target });
-        if (mode === "status") {
-          break;
-        }
       }
     }
   }

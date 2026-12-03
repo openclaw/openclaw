@@ -1490,4 +1490,3 @@ for (const engine of [chromium, webkit]) {
     },
   );
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
