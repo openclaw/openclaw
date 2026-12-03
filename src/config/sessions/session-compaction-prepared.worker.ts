@@ -55,6 +55,12 @@ import {
 } from "./session-entry-navigation.js";
 import { readSessionCompactionPreparation } from "./session-transcript-hydration.worker.js";
 
+/**
+ * Extraction retains a few KB of facts per event under the transcript worker's 512 MiB heap.
+ * A window since the last reset or compaction above this fails fast instead of exhausting it.
+ */
+const COMPACTION_PREPARATION_MAX_WINDOW_EVENTS = 50_000;
+
 /** One extraction pass; no model, credential, writer, or resident worker across inference. */
 export async function readPreparedSessionCompaction(
   request: SessionPreparedCompactionInput,
@@ -150,6 +156,7 @@ export async function readPreparedSessionCompaction(
           request.resolvedScope,
           {
             compaction: true,
+            maxWindowEvents: COMPACTION_PREPARATION_MAX_WINDOW_EVENTS,
             onEntry: (event, row) => {
               control.throwIfCancelled();
               extracted.extractedRows += 1;

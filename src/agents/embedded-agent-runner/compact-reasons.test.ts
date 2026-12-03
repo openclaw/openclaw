@@ -54,6 +54,14 @@ it.each([
   ['Authentication failed for "anthropic". Credentials may have expired.', "auth_failed"],
   ["Provider API error (429): too many requests", "provider_error_4xx"],
   ["OpenAI API error (500): upstream failed", "provider_error_5xx"],
+  [
+    "Session transcript has 128992 events since its last reset or compaction, over the compaction preparation limit of 50000",
+    "window_too_large",
+  ],
+  [
+    "Error [ERR_WORKER_OUT_OF_MEMORY]: Worker terminated due to reaching memory limit: JS heap out of memory [task=sessionTranscript.task admittedInputBytes=258720 exchanges=0 stage=running]",
+    "worker_out_of_memory",
+  ],
 ])("classifies compaction failure %s", (reason, expected) => {
   expect(classifyCompactionReason(reason)).toBe(expected);
 });

@@ -15,6 +15,7 @@ import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-sta
 import { CURRENT_SESSION_VERSION, SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
+import { SqliteJsonlReadBudgetExceededError } from "../../infra/sqlite-jsonl-budget-error.js";
 import { withSqliteReaderOwner } from "../../infra/sqlite-reader-lifecycle.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { openOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
@@ -997,3 +998,41 @@ it.for(["unbounded", "reset"] as const)(
     expect(readSessionTranscriptMessageEventCount(scope)).toBe(historyBefore + 1);
   },
 );
+
+it("refuses a compaction window over its event admission before decoding any payload", async ({
+  scope,
+}) => {
+  const marker = "window-admission:";
+  await persist(
+    scope,
+    Array.from({ length: 8 }, (_, index) =>
+      user(`row-${index}`, index === 0 ? null : `row-${index - 1}`, marker + index),
+    ),
+  );
+  await waitProjection(scope);
+  const { events } = boundedContext(scope, { compaction: true });
+  const database = openOpenClawAgentDatabase(scope);
+  const resolved = resolveSqliteTranscriptReadScope(scope);
+  const read = (maxWindowEvents: number) => {
+    let decoded = 0;
+    const plan = runSqliteReadSnapshotSync(database.db, () =>
+      readSessionTranscriptCompactionPlanInTransaction(database, resolved, {
+        compaction: true,
+        maxWindowEvents,
+        onEntry: () => {
+          decoded++;
+        },
+      }),
+    );
+    return { plan, decoded };
+  };
+  const window = events.length - 1;
+  expect(read(window).decoded).toBe(events.length);
+  const acquisition = observePayloadAcquisition(database.db, marker, () => {
+    expect(() => read(window - 1)).toThrow(SqliteJsonlReadBudgetExceededError);
+  });
+  expect(acquisition.decodedRows).toBe(0);
+  expect(() => read(window - 1)).toThrow(
+    `Session transcript has ${window} events since its last reset or compaction, over the compaction preparation limit of ${window - 1}`,
+  );
+});

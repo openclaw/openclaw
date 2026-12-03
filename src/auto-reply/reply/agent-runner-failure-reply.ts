@@ -199,6 +199,10 @@ export function buildPreflightCompactionFailureText(
   if (classification === "unshrinkable_request") {
     return `⚠️ ${reason}`;
   }
+  if (classification === "window_too_large") {
+    // Retrying or /compact reads the same window again; only a fresh session gets past it.
+    return "⚠️ This conversation is too long for OpenClaw to shorten. Use /new to start a fresh session.";
+  }
   const isTimeout = classification === "timeout";
   const reasonSuffix = options?.includeDetails && reason && !isTimeout ? ` Reason: ${reason}.` : "";
   const summary = isTimeout

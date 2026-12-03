@@ -158,6 +158,8 @@ function readIndexedLogicalParents(
 export type SessionTranscriptActiveContextReadOptions = SessionTranscriptContextSelection & {
   /** Opt-in graph admission; exceeding it never truncates the semantic window. */
   maxMaterializedBytes?: number;
+  /** Opt-in admission for consumers that retain facts per event; never truncates the window. */
+  maxWindowEvents?: number;
   ignoreReadFence?: boolean;
   /** Consume one decoded row inside this snapshot; retain facts, not its payload. */
   onEntry?: (event: TranscriptEvent, row: { rawSeq: number; serializedBytes: number }) => void;
@@ -503,6 +505,14 @@ export function createSessionTranscriptActiveContextReader(
     ) {
       throw new SqliteJsonlReadBudgetExceededError(
         "Session transcript exceeds the materialized preparation byte limit",
+      );
+    }
+    if (
+      options.maxWindowEvents !== undefined &&
+      contextSequences.length > options.maxWindowEvents
+    ) {
+      throw new SqliteJsonlReadBudgetExceededError(
+        `Session transcript has ${contextSequences.length} events since its last reset or compaction, over the compaction preparation limit of ${options.maxWindowEvents}`,
       );
     }
     truncated ||= fitted.truncated;

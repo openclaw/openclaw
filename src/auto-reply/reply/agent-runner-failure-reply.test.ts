@@ -52,6 +52,16 @@ it("shows unshrinkable request guidance without verbose diagnostics", () => {
   ).toBe(`⚠️ ${reason}`);
 });
 
+it("points an over-limit compaction window at /new instead of retrying", () => {
+  const reason =
+    "Session transcript has 128992 events since its last reset or compaction, over the compaction preparation limit of 50000";
+  expect(
+    buildPreflightCompactionFailureText(`Preflight compaction required but failed: ${reason}`),
+  ).toBe(
+    "⚠️ This conversation is too long for OpenClaw to shorten. Use /new to start a fresh session.",
+  );
+});
+
 it("keeps wrapped skill delivery-limit guidance visible without diagnostics", () => {
   const limit = new SkillResourceDeliveryLimitError();
   const error = new Error("private-diagnostic-canary", { cause: limit });

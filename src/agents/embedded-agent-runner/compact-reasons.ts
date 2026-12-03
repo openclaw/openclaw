@@ -20,6 +20,8 @@ const COMPACTION_TEXT_REASONS: ReadonlyArray<
     "unshrinkable_request",
     ["estimated foreground request budget still exceeds", "no complete recent message fits beside"],
   ],
+  ["window_too_large", ["over the compaction preparation limit"]],
+  ["worker_out_of_memory", ["err_worker_out_of_memory"]],
   ["no_compactable_entries", ["nothing to compact", "no real conversation messages"]],
   // Both backends' phrases mean the transcript is already small enough.
   ["below_threshold", ["below threshold", "already under target"]],
