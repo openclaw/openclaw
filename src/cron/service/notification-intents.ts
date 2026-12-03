@@ -116,7 +116,7 @@ export function resolveCronFailureAlertSessionRoute(
   // A name selects a run target, not a stored creator. Keep ordinary native
   // routing unless a captured conversation corroborates that exact name.
   if (
-    (sourceAgent && sourceAgent !== agentId) ||
+    (sourceKey && sourceAgent !== agentId) ||
     (named && (sourceKey !== named || (ownerKey && (!sameAgentOwner || ownerKey !== named))))
   ) {
     return { sessionKey };

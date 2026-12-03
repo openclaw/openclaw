@@ -125,8 +125,7 @@ it.each(["session replaced", "job removed"] as const)(
 );
 
 it("declines the private notice and repair turn when the recorded conversation now resolves elsewhere", async () => {
-  const config: OpenClawConfig = { session: { scope: "global" } };
-  setRuntimeConfigSnapshot(config);
+  setRuntimeConfigSnapshot({ session: { scope: "global" } });
   const sessionKey = "agent:main:main";
   for (const key of [sessionKey, "global"]) {
     replaceSessionEntrySync(
@@ -134,13 +133,11 @@ it("declines the private notice and repair turn when the recorded conversation n
       { sessionId: key === sessionKey ? "recorded" : "rebound", updatedAt: 1 },
     );
   }
-  const enqueue = createGatewayCronTargetResolver(process.env, {
-    warn: vi.fn(),
-  }).enqueueSessionEvent;
+  const resolver = createGatewayCronTargetResolver(process.env, { warn: vi.fn() });
   const handoff = vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost");
   try {
     expect(
-      await enqueue(NOTICE, {
+      await resolver.enqueueSessionEvent(NOTICE, {
         jobId: "watcher",
         agentId: "main",
         sessionKey,

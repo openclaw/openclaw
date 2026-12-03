@@ -176,13 +176,20 @@ function sendAlert(
   return { sent, onDeliverySettled };
 }
 
-it.each([undefined, { agentId: "main", sessionKey: otherKey }])(
-  "does not acknowledge a routeless named alert from a name alone",
-  async (owner) => {
+it.each(["no source", "different owner", "unqualified source"])(
+  "keeps a routeless named alert owed without a verified conversation (%s)",
+  async (binding) => {
     await withOwnerConversation(async ({ cfg, transcript }) => {
+      const key = binding === "unqualified source" ? "global" : sessionKey;
+      if (key === "global") {
+        await recordSession(cfg.session.store, key, "global-session");
+      }
       const { sent, onDeliverySettled } = sendAlert(cfg, {
-        sessionTarget: `session:${sessionKey}`,
-        owner,
+        sessionTarget: `session:${key}`,
+        owner:
+          binding === "different owner" ? { agentId: "main", sessionKey: otherKey } : undefined,
+        sourceConversation:
+          key === "global" ? { sessionKey: key, sessionId: "global-session" } : undefined,
       });
       await expect(sent).rejects.toThrow();
       expect(onDeliverySettled).toHaveBeenCalledWith(notDelivered);
