@@ -2328,4 +2328,3 @@ describe("runPreparedReply media-only handling", () => {
 
   registerSystemEventAdmissionCases({ runPrepared, requireRunReplyAgentCall });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

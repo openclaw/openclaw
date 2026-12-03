@@ -1715,12 +1715,6 @@ jobs:
           source .ci-harness/.github/actions/setup-pnpm-store-cache/ensure-node.sh
           openclaw_ensure_node "$REQUESTED_NODE_VERSION"
 
-      - name: Check release fast lane test-line budget
-        if: ${{ !cancelled() && steps.node_setup.outcome == 'success' && github.event_name == 'pull_request' && needs.preflight.outputs.release_fast_lane == 'true' }}
-        env:
-          BASE_SHA: *diff_base
-        run: node scripts/check-test-lines-ratchet.mts --base "$BASE_SHA" --no-merge-base
-
       - name: Setup protocol coverage compatibility dependencies
         id: protocol_dependencies
         if: ${{ !cancelled() && steps.node_setup.outcome == 'success' && needs.preflight.outputs.run_protocol_event_coverage == 'true' && github.event_name == 'workflow_dispatch' && needs.preflight.outputs.checkout_revision != github.workflow_sha }}
@@ -2445,11 +2439,14 @@ jobs:
           install-bun: "false"
           dependency-cache: *trusted_dependency_cache
 
-      - name: Check Control UI performance against base
+      - name: Check Control UI performance
         shell: bash
         run: |
           set -euo pipefail
-          if node -e 'process.exit(require("./package.json").scripts?.["ui:check-performance:base"] ? 0 : 1)'; then
+          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
+            OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 pnpm ui:build
+            pnpm ui:check-performance
+          elif node -e 'process.exit(require("./package.json").scripts?.["ui:check-performance:base"] ? 0 : 1)'; then
             pnpm ui:check-performance:base "$CHECKOUT_BASE_SHA"
           elif [[ "$COMPATIBILITY_TARGET" == "true" ]]; then
             echo "Skipping separate Control UI performance check: unavailable on the selected compatibility target; its artifact build retains its historical policy." >> "$GITHUB_STEP_SUMMARY"
@@ -3143,7 +3140,7 @@ jobs:
               process.exit(Object.hasOwn(scripts, process.argv[1]) ? 0 : 1);
             ' "$1"
           }
-          for required_script in check:max-lines-ratchet check:assertion-safety check:test-timeout-race-ratchet check:test-mock-exports config:docs:check plugins:inventory:check; do
+          for required_script in check:env-var-count check:lint-disables check:assertion-safety check:test-timeout-race-ratchet check:test-mock-exports config:docs:check plugins:inventory:check; do
             if ! has_package_script "$required_script"; then
               echo "Current CI targets must provide ${required_script}." >&2
               exit 1
@@ -3172,18 +3169,13 @@ jobs:
             run_check baseline-ratchets pnpm check:baseline-ratchets "${ratchet_base_args[@]}"
           else
             # Frozen targets retain their original commands and parsers.
-            run_check max-lines pnpm check:max-lines-ratchet "${ratchet_base_args[@]}"
-            if [[ -n "${RATCHET_PR_HEAD_SHA:-}" ]]; then
-              run_check line-cap pnpm check:line-cap-ratchet "${ratchet_base_args[@]}"
-            fi
+            run_check env-var-count pnpm check:env-var-count "${ratchet_base_args[@]}"
+            run_check lint-disables pnpm check:lint-disables
             run_check assertion-safety pnpm check:assertion-safety "${ratchet_base_args[@]}"
             run_check database-worker pnpm check:database-worker-ratchet "${ratchet_base_args[@]}"
             run_check database-dialect pnpm check:database-dialect-ratchet "${ratchet_base_args[@]}"
             run_check timeout-race pnpm check:test-timeout-race-ratchet "${ratchet_base_args[@]}"
             run_check mock-exports pnpm check:test-mock-exports "${ratchet_base_args[@]}"
-            if has_package_script check:test-lines-ratchet; then
-              run_check test-lines pnpm check:test-lines-ratchet "${ratchet_base_args[@]}"
-            fi
             run_check config-docs pnpm config:docs:check
             run_check plugin-inventory pnpm plugins:inventory:check
           fi

@@ -143,6 +143,77 @@ describe("minimax provider hooks", () => {
     );
   });
 
+  it.each(["minimax", "minimax-portal"])(
+    "uses the accepted account row on %s",
+    async (providerId) => {
+      const provider = providerId === "minimax" ? apiProvider : portalProvider;
+      vi.mocked(fetch).mockResolvedValueOnce(
+        Response.json({
+          data: [
+            {
+              id: "MiniMax-M3",
+              reasoning: true,
+              capabilities: { image_input: { supported: false }, thinking: { supported: false } },
+              architecture: { input_modalities: ["text", "image"] },
+              top_provider: { context_length: 8192, max_completion_tokens: 512 },
+            },
+            { id: "MiniMax-M3", deprecated: true, context_length: 64000 },
+            {
+              id: "minimax-test-fixture",
+              reasoning: true,
+              architecture: { input_modalities: ["text"] },
+              model_info: { context_length: 4096, output_token_limit: 256 },
+            },
+            {
+              id: "sample-media",
+              capabilities: { image_input: { supported: true }, thinking: { supported: true } },
+            },
+            { id: "retired-fixture", archived: true },
+          ],
+        }),
+      );
+      const result = await runCatalog(provider, {
+        resolveProviderApiKey: () => ({ apiKey: "synthetic-key" }),
+      });
+      const models = result && "provider" in result ? result.provider.models : [];
+      expect(models.map(({ id }) => id).toSorted()).toEqual([
+        "MiniMax-M3",
+        "minimax-test-fixture",
+        "sample-media",
+      ]);
+      expect(models.find(({ id }) => id === "sample-media")).toMatchObject({
+        reasoning: true,
+        input: ["text", "image"],
+      });
+      expect(models.find(({ id }) => id === "MiniMax-M3")).toMatchObject({
+        reasoning: false,
+        input: ["text"],
+        contextWindow: 8192,
+        maxTokens: 512,
+      });
+      expect(models.find(({ id }) => id === "minimax-test-fixture")).toMatchObject({
+        reasoning: true,
+        input: ["text"],
+        contextWindow: 4096,
+        maxTokens: 256,
+      });
+      expect(models.find(({ id }) => id === "minimax-test-fixture")?.compat).not.toHaveProperty(
+        "codeMode",
+      );
+    },
+  );
+
+  it("does not use anonymous discovery when a selected API secret is unresolved", async () => {
+    const result = await runCatalog(apiProvider, {
+      resolveProviderApiKey: () => ({ apiKey: "MINIMAX_API_KEY", profileId: "minimax:test" }),
+    });
+    expect(result).toMatchObject({
+      providers: {},
+      outcomes: [{ status: "unavailable", profileId: "minimax:test" }],
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it.each([
     [" ", undefined, "https://api.minimaxi.com/anthropic/v1/models"],
     ["https://api.minimax.io/v1", "openai-completions", "https://api.minimax.io/v1/models"],

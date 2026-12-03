@@ -57,6 +57,7 @@ export type ToolSearchToolContext = {
   modelContextWindowTokens?: number;
   config?: OpenClawConfig;
   runtimeConfig?: OpenClawConfig;
+  toolSearchConfig?: ToolSearchConfig;
   agentId?: string;
   sessionKey?: string;
   sessionId?: string;

@@ -1539,4 +1539,3 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
   };
   return manager;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

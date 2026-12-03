@@ -3833,4 +3833,3 @@ describe("runReplyAgent typing", () => {
 
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

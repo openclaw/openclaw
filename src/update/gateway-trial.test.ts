@@ -29,12 +29,8 @@ import {
   listUpdateRunsAsync,
 } from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
-import {
-  createUpdateRunAsync,
-  finishUpdateRunAsync,
-  recordUpdateRunStepAsync,
-} from "../infra/update-run-write.async.js";
-import * as updateWrites from "../infra/update-run-write.async.js";
+import { settleTrialHistory } from "../infra/update-run-trial.js";
+import * as writes from "../infra/update-run-write.async.js";
 import { hashStableJson } from "../plugins/installed-plugin-index-hash.js";
 import type * as ProcessExec from "../process/exec.js";
 import type { SpawnResult } from "../process/exec.js";
@@ -65,10 +61,7 @@ import {
 } from "./store.js";
 
 const notices = vi.hoisted(() => [] as Array<{ runId: string; kind: string; status: string }>);
-const backgroundWork = vi.hoisted(() => {
-  const jobs: Promise<void>[] = [];
-  return jobs;
-});
+const backgroundWork = vi.hoisted(() => [] as Promise<void>[]);
 const maintenanceWarning = vi.hoisted(() => vi.fn<(message: string) => void>());
 vi.mock("../logging/subsystem.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../logging/subsystem.js")>();
@@ -178,14 +171,10 @@ afterEach(async () => {
 
 async function bootReady(): Promise<void> {
   const dispose = registerGatewayInstallationReplacementHandler(() => {});
-  try {
-    await logGatewayReady({
-      getReadiness: createPreparedReadinessFixture(),
-      log: { info: vi.fn() },
-    });
-  } finally {
-    dispose();
-  }
+  await logGatewayReady({
+    getReadiness: createPreparedReadinessFixture(),
+    log: { info: vi.fn() },
+  }).finally(dispose);
 }
 
 it.each([undefined, "offline", "pending", "trial", "restoring"] as const)(
@@ -301,13 +290,13 @@ it.each([false, true])(
     openOpenClawStateDatabase({ env: process.env });
     let before: UpdateRunRecord | undefined;
     if (settled) {
-      const run = await createUpdateRunAsync({ trigger: "cli" });
-      await recordUpdateRunStepAsync(run.runId, {
+      const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+      await writes.recordUpdateRunStepAsync(run.runId, {
         step: "plugins",
         status: "completed",
         detail: "previously recorded plugin result",
       });
-      before = await finishUpdateRunAsync(run.runId, {
+      before = await writes.finishUpdateRunAsync(run.runId, {
         status: "succeeded",
         after: { version: VERSION },
       });
@@ -387,11 +376,15 @@ it("lets a launcher child exit naturally while its IPC peer remains connected", 
   }
 }, 15_000);
 
-it.each(["succeeded", "rolled-back"] as const)(
-  "settles a %s activation run when the serving Gateway becomes ready",
-  async (status) => {
+it.each([
+  ["succeeded", undefined],
+  ["rolled-back", undefined],
+  ["rolled-back", false],
+  ["rolled-back", true],
+] as const)(
+  "settles a %s activation run at readiness (already settled: %s)",
+  async (status, reported) => {
     await useState("openclaw-trial-");
-    vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "");
     const options = { env: process.env };
     openOpenClawStateDatabase(options);
     const releaseAdmission: NonNullable<UpdateRunRecord["origin"]["releaseAdmission"]> = {
@@ -400,12 +393,13 @@ it.each(["succeeded", "rolled-back"] as const)(
       verdict: "admit",
       warnings: [{ code: "configured-plugin-path-unavailable", message: "Plugin path is absent" }],
     };
-    const run = await createUpdateRunAsync(
+    const run = await writes.createUpdateRunAsync(
       { trigger: "cli", origin: { releaseAdmission } },
       options,
     );
     const trial: Trial = {
       ...trialFor(run.runId, status === "succeeded" ? "committed" : "rolled-back"),
+      reported,
       outcome: {
         status,
         reason: status === "rolled-back" ? "new build failed to start" : undefined,
@@ -417,20 +411,20 @@ it.each(["succeeded", "rolled-back"] as const)(
       },
     };
     await writeTrial(trial);
+    const historical = reported === undefined ? undefined : await settleTrialHistory(trial);
     await seedDeadPreparationLock(run.runId);
     const work = new AsyncWorkScope();
-    const dispose = registerGatewayInstallationReplacementHandler(() => {});
-    try {
-      await work.run(() =>
-        logGatewayReady({ getReadiness: createPreparedReadinessFixture(), log: { info: vi.fn() } }),
-      );
-      expect(await readUpdateLock()).toBeNull();
-    } finally {
-      dispose();
-    }
+    await work.run(bootReady);
+    expect(await readUpdateLock()).toBeNull();
     await Promise.all(backgroundWork);
     await work.drain();
     const finished = await getUpdateRunAsync(run.runId, options);
+    if (historical) {
+      expect(historical.verification.coreReady).toBeUndefined();
+      expect(finished?.after).toEqual(historical.after);
+      expect(finished?.finishedAtMs).toBe(historical.finishedAtMs);
+      expect(finished?.reason).toBe(historical.reason);
+    }
     expect(finished).toMatchObject({
       status: status === "succeeded" ? "succeeded" : "failed",
       phase: "finished",
@@ -448,7 +442,9 @@ it.each(["succeeded", "rolled-back"] as const)(
         },
       });
     } else {
-      expect(finished?.reason).toBe(`new build failed to start; v${VERSION} is still running`);
+      expect(finished?.reason).toBe(
+        historical?.reason ?? `new build failed to start; v${VERSION} is still running`,
+      );
       expect(finished?.verification).toMatchObject({
         runningVersion: VERSION,
         booted: true,
@@ -477,7 +473,7 @@ it.each(["acknowledgement", "disconnect"] as const)(
     await useState("openclaw-trial-ipc-");
     vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "1");
     openOpenClawStateDatabase({ env: process.env });
-    const run = await createUpdateRunAsync({ trigger: "cli" });
+    const run = await writes.createUpdateRunAsync({ trigger: "cli" });
     const trial = await createTrialPending({
       runId: run.runId,
       target: "releases/new/openclaw",
@@ -562,9 +558,8 @@ it.each(["pending", "trial", "restoring"] as const)(
   "leaves a %s trial running after its preparer exits",
   async (phase) => {
     await useState("openclaw-trial-");
-    vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "");
     openOpenClawStateDatabase({ env: process.env });
-    const run = await createUpdateRunAsync({ trigger: "cli" });
+    const run = await writes.createUpdateRunAsync({ trigger: "cli" });
     await writeTrial(trialFor(run.runId, phase));
     await seedDeadPreparationLock(run.runId);
     expect(await readUpdateLock()).toMatchObject({ runId: run.runId, dead: true });
@@ -577,8 +572,11 @@ it.each(["pending", "trial", "restoring"] as const)(
 it("keeps boot plugin maintenance when result notice preparation fails", async () => {
   await useState("openclaw-trial-notice-");
   openOpenClawStateDatabase({ env: process.env });
-  const run = await createUpdateRunAsync({ trigger: "control-ui" });
-  await recordUpdateRunStepAsync(run.runId, { step: "notice:ack", status: "completed" });
+  const run = await writes.createUpdateRunAsync({ trigger: "control-ui" });
+  await writes.recordUpdateRunStepAsync(run.runId, {
+    step: "notice:ack",
+    status: "completed",
+  });
   vi.spyOn(UpdateNotices, "createUpdateRunNotifier").mockRejectedValueOnce(
     new Error("notice preparation failed"),
   );
@@ -602,12 +600,12 @@ it.each([true, false])(
     await useState("openclaw-trial-");
     const options = { env: process.env };
     openOpenClawStateDatabase(options);
-    const run = await createUpdateRunAsync(
+    const run = await writes.createUpdateRunAsync(
       { trigger: "chat", origin: { sessionKey: "agent:main:telegram:dm:1" } },
       options,
     );
     if (acknowledged) {
-      await recordUpdateRunStepAsync(
+      await writes.recordUpdateRunStepAsync(
         run.runId,
         { step: "notice:ack", status: "completed", endedAtMs: Date.now() },
         options,
@@ -635,14 +633,13 @@ it.each(["dead", "reused-pid", "same-pid", "own-live", "live"] as const)(
   "settles interrupted preparation at Gateway start without taking a live lock (%s)",
   async (ownerState) => {
     await useState("openclaw-trial-");
-    vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "");
     const options = { env: process.env };
     openOpenClawStateDatabase(options);
-    const run = await createUpdateRunAsync(
+    const run = await writes.createUpdateRunAsync(
       { trigger: ownerState === "live" ? "cli" : "control-ui" },
       options,
     );
-    await recordUpdateRunStepAsync(
+    await writes.recordUpdateRunStepAsync(
       run.runId,
       { step: "prepare:install", status: "in_progress", startedAtMs: Date.now() },
       options,
@@ -697,11 +694,11 @@ it.each(["dead", "reused-pid", "same-pid", "own-live", "live"] as const)(
 it("preserves a new preparer while settling a previously observed dead run", async () => {
   await useState("openclaw-trial-");
   openOpenClawStateDatabase({ env: process.env });
-  const stale = await createUpdateRunAsync({ trigger: "cli" });
-  const successor = await createUpdateRunAsync({ trigger: "cli" });
+  const stale = await writes.createUpdateRunAsync({ trigger: "cli" });
+  const successor = await writes.createUpdateRunAsync({ trigger: "cli" });
   await seedDeadPreparationLock(stale.runId);
-  const finish = updateWrites.finishUpdateRunAsync;
-  vi.spyOn(updateWrites, "finishUpdateRunAsync").mockImplementation(async (runId, ...args) => {
+  const finish = writes.finishUpdateRunAsync;
+  vi.spyOn(writes, "finishUpdateRunAsync").mockImplementation(async (runId, ...args) => {
     const result = await finish(runId, ...args);
     if (runId === stale.runId) {
       // Another process publishes custody while the Gateway joins the old row's settlement.
@@ -728,8 +725,11 @@ it.each([undefined, true, false])(
     await useState("openclaw-trial-plugins-");
     const options = { env: process.env };
     openOpenClawStateDatabase(options);
-    const run = await createUpdateRunAsync({ trigger: "control-ui" }, options);
-    await recordUpdateRunStepAsync(run.runId, { step: "notice:ack", status: "completed" });
+    const run = await writes.createUpdateRunAsync({ trigger: "control-ui" }, options);
+    await writes.recordUpdateRunStepAsync(run.runId, {
+      step: "notice:ack",
+      status: "completed",
+    });
     const entered = Promise.withResolvers<void>();
     const command = Promise.withResolvers<SpawnResult>();
     const targets = [
@@ -937,7 +937,7 @@ process.stdout.write("maintenance-ready\\n");`,
     log: { warn: vi.fn() },
   });
   openOpenClawStateDatabase({ env: process.env });
-  const run = await createUpdateRunAsync({ trigger: "control-ui" });
+  const run = await writes.createUpdateRunAsync({ trigger: "control-ui" });
   try {
     await writeTrial({
       ...trialFor(run.runId, "committed"),
@@ -992,7 +992,7 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
   const selected = await publish("selected");
   await switchLink(path.relative(prefix, previous), prefix);
   openOpenClawStateDatabase();
-  const run = await createUpdateRunAsync({ trigger: "cli" });
+  const run = await writes.createUpdateRunAsync({ trigger: "cli" });
   const pending = await createTrialPending(
     {
       runId: run.runId,
@@ -1012,7 +1012,7 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
     },
     prefix,
   );
-  await finishUpdateRunAsync(run.runId, { status: "succeeded" });
+  await writes.finishUpdateRunAsync(run.runId, { status: "succeeded" });
   const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
   for (const release of [obsolete, previous, selected]) {
     await fs.utimes(path.dirname(release), past, past);
