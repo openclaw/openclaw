@@ -133,12 +133,6 @@
           "description": "Send media as document; no compression.",
           "type": "boolean"
         },
-        "gatewayToken": {
-          "type": "string"
-        },
-        "gatewayUrl": {
-          "type": "string"
-        },
         "groupId": {
           "type": "string"
         },
@@ -934,12 +928,6 @@
             "expectedRevision": {
               "minimum": 0,
               "type": "integer"
-            },
-            "gatewayToken": {
-              "type": "string"
-            },
-            "gatewayUrl": {
-              "type": "string"
             },
             "id": {
               "type": "string"
@@ -1739,12 +1727,6 @@
               "description": "users.getRole: exact email alias instead of profileId.",
               "type": "string"
             },
-            "gatewayToken": {
-              "type": "string"
-            },
-            "gatewayUrl": {
-              "type": "string"
-            },
             "note": {
               "description": "Short human note for the update or post-restart notice.",
               "type": "string"
@@ -1871,12 +1853,6 @@
             "fps": {
               "exclusiveMinimum": 0,
               "type": "number"
-            },
-            "gatewayToken": {
-              "type": "string"
-            },
-            "gatewayUrl": {
-              "type": "string"
             },
             "includeAudio": {
               "type": "boolean"

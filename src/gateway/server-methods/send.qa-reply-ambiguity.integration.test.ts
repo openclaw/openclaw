@@ -165,7 +165,6 @@ it("reports a lost HTTP response for an accepted QA reply and reuses its request
         async () => {
           const runtimeIdentity = expectDefined(
             await resolveMessageActionAgentRuntimeIdentity({
-              opts: {},
               target: "local",
               runId: identity.runId,
               sessionId: identity.sessionId,

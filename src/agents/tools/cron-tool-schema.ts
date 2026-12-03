@@ -643,8 +643,6 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
   if (options?.selfRemoveOnly) {
     return Type.Pick(schema, [
       "action",
-      "gatewayUrl",
-      "gatewayToken",
       "timeoutMs",
       "includeDisabled",
       "jobId",
