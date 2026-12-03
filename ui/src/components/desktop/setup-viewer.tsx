@@ -12,7 +12,7 @@ export function PrivateSetupViewer(props: { sessionId: string }) {
     const client = app?.gateway.snapshot.client;
     if (!client?.connected) {
       setPhase("closed");
-      return;
+      return undefined;
     }
     const { sessionId } = props;
     let retired = false;

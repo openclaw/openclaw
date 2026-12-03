@@ -158,12 +158,17 @@ export function createAntigravityFullFileBridge(
   async function read(input: Parameters<SandboxFsBridge["readFile"]>[0]) {
     const target = checkedPath(input, input.expectedPolicyPath);
     const requested = input.maxBytes ?? bytesLimit;
-    if (!Number.isSafeInteger(requested) || requested < 0) throw new Error("Invalid read limit.");
+    if (!Number.isSafeInteger(requested) || requested < 0) {
+      throw new Error("Invalid read limit.");
+    }
     const limit = Math.min(requested, bytesLimit);
     const result = await run("read", target, [String(limit)], input.signal);
-    if (result.code === 2) throw missing();
-    if (result.code !== 0 || result.stdout.length > limit)
+    if (result.code === 2) {
+      throw missing();
+    }
+    if (result.code !== 0 || result.stdout.length > limit) {
       throw new Error("Antigravity Full read refused or exceeded its byte limit.");
+    }
     return {
       data: result.stdout,
       canonicalPath: target,
@@ -184,8 +189,9 @@ export function createAntigravityFullFileBridge(
     const bytes = Buffer.isBuffer(input.data)
       ? input.data
       : Buffer.from(input.data, input.encoding ?? "utf8");
-    if (bytes.length > bytesLimit)
+    if (bytes.length > bytesLimit) {
       throw new Error("Antigravity Full write exceeds its byte limit.");
+    }
     const result = await run(
       kind,
       target,
@@ -193,9 +199,12 @@ export function createAntigravityFullFileBridge(
       input.signal,
       bytes,
     );
-    if (kind === "create" && result.code === 17) return "exists" as const;
-    if (result.code !== 0 || result.stdout.length !== 0)
+    if (kind === "create" && result.code === 17) {
+      return "exists" as const;
+    }
+    if (result.code !== 0 || result.stdout.length !== 0) {
       throw new Error("Antigravity Full mutation refused or unconfirmed.");
+    }
     return "created" as const;
   }
 
@@ -208,8 +217,9 @@ export function createAntigravityFullFileBridge(
     [SANDBOX_FILE_IDENTITY]: resolveIdentity,
     resolveReadPolicyPath: resolveIdentity,
     async resolvePinnedMutationTarget(input) {
-      if (input.action === "mkdir" || input.action === "copy-destination")
+      if (input.action === "mkdir" || input.action === "copy-destination") {
         throw new Error("Antigravity Full does not offer this file operation.");
+      }
       const target = await resolveIdentity(input);
       return { policyPath: target, pinnedPath: target };
     },
@@ -222,12 +232,16 @@ export function createAntigravityFullFileBridge(
         [],
         input.signal,
       );
-      if (result.code === 2) return null;
-      if (result.code !== 0 || result.stdout.length > 128)
+      if (result.code === 2) {
+        return null;
+      }
+      if (result.code !== 0 || result.stdout.length > 128) {
         throw new Error("Invalid Antigravity Full stat result.");
+      }
       const value: unknown = JSON.parse(result.stdout.toString("utf8"));
-      if (!Array.isArray(value) || value.length !== 3)
+      if (!Array.isArray(value) || value.length !== 3) {
         throw new Error("Invalid Antigravity Full stat result.");
+      }
       const [type, size, mtimeMs]: unknown[] = value;
       if (
         (type !== "file" && type !== "directory" && type !== "other") ||
@@ -236,28 +250,35 @@ export function createAntigravityFullFileBridge(
         size < 0 ||
         typeof mtimeMs !== "number" ||
         !Number.isFinite(mtimeMs)
-      )
+      ) {
         throw new Error("Invalid Antigravity Full stat result.");
+      }
       return { type, size, mtimeMs };
     },
     async readDirectory(input) {
       const result = await run("list", checkedPath(input), [String(directoryLimit)], input.signal);
-      if (result.code === 2) throw missing();
-      if (result.code !== 0 || result.stdout.length > 65_536)
+      if (result.code === 2) {
+        throw missing();
+      }
+      if (result.code !== 0 || result.stdout.length > 65_536) {
         throw new Error("Invalid or oversized Antigravity Full listing.");
+      }
       const value: unknown = JSON.parse(result.stdout.toString("utf8"));
-      if (!Array.isArray(value) || value.length > directoryLimit)
+      if (!Array.isArray(value) || value.length > directoryLimit) {
         throw new Error("Invalid Antigravity Full listing.");
+      }
       return value.map((entry: unknown) => {
-        if (!Array.isArray(entry) || entry.length !== 2)
+        if (!Array.isArray(entry) || entry.length !== 2) {
           throw new Error("Invalid Antigravity Full directory entry.");
+        }
         const [name, kind]: unknown[] = entry;
         if (
           typeof name !== "string" ||
           !safeSegment(name) ||
           (kind !== "file" && kind !== "directory")
-        )
+        ) {
           throw new Error("Invalid Antigravity Full directory entry.");
+        }
         return { name, isDirectory: kind === "directory", isFile: kind === "file" };
       });
     },
@@ -266,11 +287,16 @@ export function createAntigravityFullFileBridge(
     },
     createFileExclusive: (input) => mutate(input, "create"),
     async remove(input) {
-      if (input.recursive) throw new Error("Antigravity Full does not offer recursive removal.");
+      if (input.recursive) {
+        throw new Error("Antigravity Full does not offer recursive removal.");
+      }
       const result = await run("remove", checkedPath(input, input.pinnedPath), [], input.signal);
-      if (result.code === 2 && input.force !== false) return;
-      if (result.code !== 0 || result.stdout.length !== 0)
+      if (result.code === 2 && input.force !== false) {
+        return;
+      }
+      if (result.code !== 0 || result.stdout.length !== 0) {
         throw new Error("Antigravity Full removal refused or unconfirmed.");
+      }
     },
     async mkdirp() {
       throw new Error("Antigravity Full does not offer standalone mkdir.");

@@ -4,6 +4,7 @@
 # and private setup/viewer, guarded-resume, transcript admission and the inherited
 # permission default each enforce a different boundary. The exact default-route
 # Full consent and ordinary fork cover authority the non-default fixture missed.
-# Exact net 4589 less the default 400 and the existing 311 native-recovery record;
-# no unused allocation against CI base 51d7571134204905a7267e4f7518a2af2886456c.
-3878
+# Exact net 4640 less the default 400 and the existing 311 native-recovery record;
+# includes async checkout, native custody, test ownership, and Desktop regression proof.
+# No unused allocation against CI base 51d7571134204905a7267e4f7518a2af2886456c.
+3929

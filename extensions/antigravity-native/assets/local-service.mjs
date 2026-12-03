@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { createReadStream } from "node:fs";
-import { chmod, lstat, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -242,14 +242,7 @@ async function relayViewer(connection, input, viewer, signal) {
 
 // This factory accepts adapters only from trusted program code. The installed entry
 // below fixes all production paths and has no CLI, environment, or wire overrides.
-export async function startLocalService({
-  state,
-  runtime,
-  path,
-  executable,
-  browser = async (run, signal) =>
-    openPrivateBrowser(ownedChild, run, signal, await loadBrowserGuard()),
-}) {
+export async function startLocalService({ state, runtime, path, executable, browser }) {
   if (process.platform !== "linux" || !process.getuid?.()) {
     throw new Error("non-root Linux required");
   }
@@ -278,8 +271,22 @@ export async function startLocalService({
       }
     }
   }
+  let ownershipLost = false;
+  const startChild = (...args) =>
+    ownedChild(...args, () => {
+      if (ownershipLost) {
+        return;
+      }
+      ownershipLost = true;
+      process.exitCode = 1;
+      process.stderr.write("Managed Antigravity lost native process ownership.\n");
+      void close();
+    });
+  const openBrowser =
+    browser ??
+    (async (run, signal) => openPrivateBrowser(startChild, run, signal, await loadBrowserGuard()));
   const native = (args, run, signal, stdin = "pipe") =>
-    ownedChild(
+    startChild(
       executable,
       args,
       {
@@ -450,7 +457,7 @@ export async function startLocalService({
           // isolated Chrome process until setup commits, cancels, or expires.
           const browserScope = new AbortController();
           startupAbort = addAbortListener(signal, () => browserScope.abort());
-          const view = (startupView = await browser(run, browserScope.signal));
+          const view = (startupView = await openBrowser(run, browserScope.signal));
           const loginSignal = AbortSignal.any([signal, view.signal]);
           let models;
           try {
@@ -646,6 +653,10 @@ export async function startLocalService({
   }
 
   const server = createServer((socket) => {
+    if (stopping) {
+      socket.destroy();
+      return;
+    }
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
     const pending = handle(socket);

@@ -33,6 +33,7 @@ import {
   installDesktopClientFake,
   installScriptedRfbServer,
 } from "./desktop-rfb-test-support.ts";
+import { canvasPixel, desktopObservation } from "./panel-fixtures.test-support.ts";
 
 const captureUiProof = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
 
@@ -168,7 +169,12 @@ function coldOpenScenario(
           : [browserTabs(false)],
       },
       "environments.list": { environments: rows(populatedDesktop) },
-      ...(populated ? { [INVENTORY]: populatedDesktop } : {}),
+      ...(populated
+        ? {
+            [INVENTORY]: populatedDesktop,
+            [OBSERVE]: desktopObservation("/desktop/observe?token=" + "a".repeat(48)),
+          }
+        : {}),
       "session.discussion.info": {
         state: "open",
         ...(populated
@@ -312,6 +318,10 @@ async function readSlotColdOpenOutcome(
   try {
     const page = await context.newPage();
     const choices = await openColdSidebar(page, scenario);
+    const rfb =
+      label === "Desktop" && expectedOutcome === "content"
+        ? await installScriptedRfbServer(page)
+        : undefined;
     expect(
       await choices.locator(".side-panel-type-option__label").allTextContents(),
       `${label} cold-open offered slots`,
@@ -337,6 +347,12 @@ async function readSlotColdOpenOutcome(
       held?.release();
     }
 
+    if (rfb) {
+      const canvas = page.locator("openclaw-desktop-panel .desktop-surface canvas");
+      await expect.poll(rfb.events).toEqual(["authenticated:1"]);
+      await rfb.send([createRfbRawFrame()]);
+      await expect.poll(() => canvasPixel(canvas)).toEqual([24, 180, 160, 255]);
+    }
     if (label === "Processes") {
       const processes = page.locator("openclaw-chat-processes-panel");
       await processes

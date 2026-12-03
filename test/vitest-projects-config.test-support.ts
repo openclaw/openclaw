@@ -89,6 +89,12 @@ export async function auditFullSuiteTestFileOwnership(): Promise<{
         !file.startsWith("scripts/control-ui-retention/") &&
         // The iroh binding's node:test suites run in its own iroh-node workflow.
         !file.startsWith("crates/openclaw-iroh-node/") &&
+        // The Antigravity node:test suites run through antigravity-service-fixtures.test.ts.
+        ![
+          "extensions/antigravity-native/assets/local-service.test.mjs",
+          "extensions/antigravity-native/assets/local-service-verification.test.mjs",
+          "extensions/antigravity-native/assets/verification-guard/handoff.test.mjs",
+        ].includes(file) &&
         file !== "src/gateway/gateway.test.ts",
     )
     .toSorted((left, right) => left.localeCompare(right));

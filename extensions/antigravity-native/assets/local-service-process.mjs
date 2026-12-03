@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 const processOwner = fileURLToPath(new URL("./local-service-owner.py", import.meta.url));
 
-export function ownedChild(executable, args, options, signal) {
+export function ownedChild(executable, args, options, signal, onOwnershipLost) {
   signal.throwIfAborted();
   const [stdin, stdout, stderr, fd3 = "ignore"] = options.stdio;
   const child = spawn(
@@ -29,10 +29,9 @@ export function ownedChild(executable, args, options, signal) {
   child.stdin?.on("error", () => {});
   child.once("exit", (code) => {
     if (code !== 0 && code !== 1 && code !== 2) {
-      // We cannot safely reuse the profile or signal any saved PID. Exit now,
-      // before any socket can report success; systemd owns the whole cgroup.
-      process.stderr.write("Managed Antigravity lost native process ownership.\n");
-      process.exit(1);
+      // Invalidate the service before any socket can report success. The
+      // service owns socket shutdown and systemd owns the whole cgroup.
+      onOwnershipLost();
     }
   });
   const exited = new Promise((resolve) => {

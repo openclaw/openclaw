@@ -74,6 +74,7 @@ test(
         ],
         { cwd, env: { FIXTURE: output }, stdio: ["pipe", "pipe", "ignore", "pipe"] },
         AbortSignal.timeout(5000),
+        () => assert.fail("the synthetic native process owner lost custody"),
       );
       try {
         await proc.spawned;
@@ -93,6 +94,27 @@ test(
         await proc.dispose();
       }
     }
+  },
+);
+
+test(
+  "fatal process-owner loss reports refusal instead of terminating its caller",
+  options,
+  async () => {
+    let losses = 0;
+    const proc = ownedChild(
+      process.execPath,
+      ["-e", "setTimeout(() => {}, 600)"],
+      { cwd: process.cwd(), env: {}, stdio: ["ignore", "ignore", "ignore"] },
+      AbortSignal.timeout(5000),
+      () => {
+        losses += 1;
+      },
+    );
+    await proc.spawned;
+    assert.equal(proc.child.kill("SIGKILL"), true);
+    assert.equal(await proc.exited, false);
+    assert.equal(losses, 1);
   },
 );
 

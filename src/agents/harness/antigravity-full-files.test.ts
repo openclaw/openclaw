@@ -12,7 +12,7 @@ it.skipIf(process.platform !== "linux")(
   () =>
     withTempDir("openclaw-agy-full-files-", async (temp) => {
       const root = ANTIGRAVITY_FULL_PROJECTS + "/demo";
-      const executable = path.join(temp, "fixture-client");
+      const executable = path.join(temp, "fixture-client.cjs");
       const fixture = path.join(temp, "witness.txt");
       await fs.writeFile(fixture, "initial\n");
       await fs.writeFile(
@@ -56,7 +56,9 @@ it.skipIf(process.platform !== "linux")(
       });
       const run = (name: string, args: Record<string, unknown>) => {
         const tool = tools.find((candidate) => candidate.name === name);
-        if (!tool) throw new Error("Missing " + name);
+        if (!tool) {
+          throw new Error("Missing " + name);
+        }
         return tool.execute(name, args);
       };
       expect(getTextContent(await run("ls", { path: "." }))).toContain("witness.txt");
