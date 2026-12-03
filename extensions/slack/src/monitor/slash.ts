@@ -466,23 +466,19 @@ export function createSlackCommandHandler(params: {
       });
       const routingTeamId = (eventScope?.teamId ?? ctx.teamId) || undefined;
       const sessionTarget: {
-        isCurrent:
-          | typeof p.isSessionTargetCurrent
-          | Awaited<ReturnType<typeof captureSlackSessionTargetGuard>>["isCurrent"];
+        isCurrent?: Awaited<
+          ReturnType<typeof resolveSlackSessionEventRoutingContext>
+        >["isCurrentSession"];
         source?: Awaited<ReturnType<typeof captureSlackSessionTargetGuard>>["source"];
-      } = { isCurrent: p.isSessionTargetCurrent };
+      } = {};
       const resolveSlashRoute = async (): Promise<ResolvedAgentRoute> => {
         if (p.threadTs) {
           if (p.sessionTarget) {
-            const current = await captureSlackSessionTargetGuard(
-              ctx,
-              p.sessionTarget,
-              p.isSessionTargetCurrent,
-            );
+            const current = await captureSlackSessionTargetGuard(ctx, p.sessionTarget);
             sessionTarget.isCurrent = current.isCurrent;
             sessionTarget.source = current.source;
             releaseSessionTarget = current.release;
-            return p.sessionTarget;
+            return p.sessionTarget.route;
           }
           const routing = await resolveSlackSessionEventRoutingContext({
             intent: "stop",
