@@ -13,6 +13,7 @@ import type {
   PluginsPageCatalogDetail,
   PluginsPageDetail,
 } from "./plugins-page-model.ts";
+import { takePluginRecommendationPreview } from "./recommendation-preview.ts";
 import type { PluginsRouteData } from "./route-data.ts";
 import type { PluginToolPreview } from "./tool-preview.tsx";
 
@@ -63,6 +64,18 @@ export function createPluginDetailReads(options: {
   };
   const catalog = createReadReceipt();
   const { state, setState } = options;
+  let chatPreview: ReturnType<typeof takePluginRecommendationPreview>;
+  const clearChatPreview = () => {
+    chatPreview = undefined;
+  };
+  const retireChatPreview = () => {
+    if (chatPreview && !chatPreview.isCurrent(options.context)) {
+      clearChatPreview();
+      return true;
+    }
+    return false;
+  };
+  const catalogPreview = () => chatPreview?.identity ?? state.catalogDetail?.preview;
   /** Local inspection owns availability; optional metadata never delays the installed controls. */
   async function showDetails(pluginId: string | null, loadInspection = true): Promise<void> {
     inspection.reset();
@@ -191,6 +204,8 @@ export function createPluginDetailReads(options: {
     const entry = id && scope && !previous?.preview ? options.findCatalogEntry(id) : undefined;
     // Borrow only display facts from the same selection. Local state comes from inventory/detail.
     const preview = previous?.preview ?? (entry && { id: entry.id, catalog: entry.catalog });
+    chatPreview =
+      id && scope && !previous ? takePluginRecommendationPreview(context, id) : undefined;
     const detail: PluginsPageCatalogDetail | null = id
       ? { id, preview, result: previousResult ?? null }
       : null;
@@ -224,6 +239,7 @@ export function createPluginDetailReads(options: {
       catalog.observe(read);
       const result = await read;
       if (isCurrent()) {
+        clearChatPreview();
         const local = result.plugin.local;
         const currentInstalled = state.result?.plugins.find(
           (plugin) => plugin.installed && plugin.catalogId === detail.id,
@@ -241,9 +257,18 @@ export function createPluginDetailReads(options: {
       }
     } catch (error) {
       if (isCurrent()) {
+        clearChatPreview();
         setState({ catalogDetail: { ...detail, error: formatUiError(error) } });
       }
     }
   }
-  return { inspection, catalog, showDetails, showCatalogDetail };
+  return {
+    inspection,
+    catalog,
+    showDetails,
+    showCatalogDetail,
+    catalogPreview,
+    clearChatPreview,
+    retireChatPreview,
+  };
 }

@@ -91,6 +91,7 @@ export function createPluginsPage(options: {
     }
     if (patch.catalogDetail === null) {
       details.catalog.reset();
+      details.clearChatPreview();
     }
     Object.assign(state, patch);
     publish();
@@ -305,13 +306,19 @@ export function createPluginsPage(options: {
         discovery.read(),
         rendered,
         state.detail?.catalog ?? state.catalogDetail?.result,
-        state.catalogDetail?.preview?.catalog.imageUrl,
+        details.catalogPreview()?.catalog.imageUrl,
       ),
   );
   onSettled(() => {
     const stopKeydown = listen(document, "keydown", handleDocumentKeydown, true);
+    const stopAgentSelection = context.agentSelection.subscribe(() => {
+      if (details.retireChatPreview()) {
+        publish();
+      }
+    });
     return () => {
       stopKeydown();
+      stopAgentSelection();
       active = false;
       promptLaunch.reset();
       catalogTask.cancel();
@@ -373,6 +380,7 @@ export function createPluginsPage(options: {
   };
 
   function handleGatewaySnapshot(change: GatewayPageChange) {
+    details.retireChatPreview();
     const snapshot = change.snapshot;
     if (snapshot.phase === "connected") {
       const allowed = hasOperatorAdminAccess(snapshot.hello?.auth ?? null);
@@ -727,6 +735,7 @@ export function createPluginsPage(options: {
     canEditConfig,
     showDetails,
     showCatalogDetail,
+    catalogPreview: details.catalogPreview,
     installCatalogEntry: consent.installCatalogEntry,
     recommendedPrompts: promptLaunch,
     closeCatalogDetail,

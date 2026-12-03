@@ -1166,8 +1166,11 @@ If you use the `coding` tool profile, include `"message"` in `tools.alsoAllow`
 deny rules still apply. See [Tool access configuration](/gateway/config-tools).
 
 Select a card to open its listing inside the Control UI: plugins open in
-**Plugins**, and skills open in **Skills**. On an official plugin card,
-**Install** starts the installation in the conversation: the card shows
+**Plugins**, and skills open in **Skills**. If a plugin card has already loaded
+the listing, **Details** keeps its name and publisher visible while the overview
+loads. The overview still checks whether the plugin can be installed.
+
+On an official plugin card, **Install** starts the installation in the conversation: the card shows
 **Installing**, then the result, and you stay in the chat. On community plugin
 and skill cards, **Install** opens the capability details; select **Install**
 on the plugin overview to start installation. Configured install-policy

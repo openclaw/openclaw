@@ -24,11 +24,225 @@ import {
   teardownPluginsE2e,
 } from "../../plugins/plugins.e2e.test-support.ts";
 
+function recommendationDetail(plugin = calendarDiscoveryPlugin, packageName = "calendar-plus") {
+  return {
+    plugin: { ...plugin, catalog: { ...plugin.catalog, packageName } },
+    detail: {
+      origin: "clawhub",
+      packageName,
+      selectedRelease: { version: "1.2.3" },
+      topics: [],
+      configuration: [],
+      mcpServers: [],
+      skills: [],
+      versions: [],
+    },
+  };
+}
+
 // Exercise the application store, subscription and mounted transcript together.
 // The Gateway publishes the same event for every plugin install entry point.
 describeControlUiE2e("Chat plugin installation status", () => {
   beforeAll(setupPluginsE2e);
   afterAll(teardownPluginsE2e);
+
+  it("keeps chat plugin identity visible until the exact Details reply arrives", async () => {
+    const context = await newContext({ width: 1280, height: 900 });
+    const page = await context.newPage();
+    const { id, catalog } = calendarDiscoveryPlugin;
+    const detail = recommendationDetail();
+    const gateway = await installMockGateway(page, {
+      featureMethods: pluginMethods,
+      historyMessages: [
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "clawhub",
+              kind: "plugin",
+              id,
+              name: "Old chat label",
+              installed: false,
+              official: false,
+            },
+          ],
+          timestamp: 1_780_000_000_000,
+        },
+      ],
+      methodResponses: { ...pluginMethodResponses(), "plugins.catalog.get": detail },
+    });
+    const method = "plugins.catalog.get";
+    const match = { id };
+    const exact = { match, exactParams: true };
+    const card = page.locator("openclaw-chat-clawhub-card");
+    const surface = page.locator(".plugin-catalog-detail");
+    const heading = surface.getByRole("heading", { name: catalog.name, exact: true });
+    const install = surface.getByRole("button", { name: "Install", exact: true });
+    const openDetails = async () => {
+      await card.getByText("@calendar-author", { exact: true }).waitFor();
+      const after = await gateway.deferNext(method, match, exact);
+      await card.getByRole("button", { name: "Details", exact: true }).click();
+      await gateway.waitForRequest(method, { ...exact, after });
+    };
+    try {
+      await page.goto(server.baseUrl + "chat");
+      await card.getByText("Ready to install", { exact: true }).waitFor();
+      await openDetails();
+      await heading.waitFor();
+      await surface.getByText("@calendar-author", { exact: true }).waitFor();
+      await surface.getByText(catalog.summary, { exact: true }).waitFor();
+      expect(await install.count()).toBe(0);
+      expect(await gateway.getRequests("plugins.inspect")).toHaveLength(0);
+      if (process.env.OPENCLAW_UPDATE_E2E_SCREENSHOTS === "1") {
+        const artifacts = createControlUiE2eArtifactDir("chat-plugin-details-after");
+        const frame = await takeControlUiScreenshotFrame(page, surface, [heading], {
+          animations: "disabled",
+        });
+        await writeFile(artifacts + "/pending.png", frame.png);
+      }
+
+      // A failed read cannot leave the preview looking like an accepted listing.
+      await gateway.rejectDeferred(
+        method,
+        { code: "UNAVAILABLE", message: "Registry unavailable." },
+        exact,
+      );
+      const retry = page.getByRole("button", { name: "Try again", exact: true });
+      await retry.waitFor();
+      expect(await heading.count()).toBe(0);
+      expect(await install.count()).toBe(0);
+      const afterRetry = await gateway.deferNext(method, match, exact);
+      await retry.click();
+      await gateway.waitForRequest(method, { ...exact, after: afterRetry });
+      await surface.locator(".plugin-catalog-detail__loading-title").waitFor();
+      expect(await heading.count()).toBe(0);
+      await gateway.resolveDeferred(
+        method,
+        {
+          ...detail,
+          plugin: {
+            ...detail.plugin,
+            catalog: {
+              ...detail.plugin.catalog,
+              name: "Calendar and Tasks",
+              author: "calendar-team",
+            },
+          },
+          detail: { ...detail.detail, selectedRelease: { version: "2.0.0" } },
+        },
+        exact,
+      );
+      await surface.getByRole("heading", { name: "Calendar and Tasks", exact: true }).waitFor();
+      await surface.getByText("@calendar-team", { exact: true }).waitFor();
+      await install.waitFor();
+      expect(await install.isEnabled()).toBe(true);
+
+      expect(await gateway.getRequests("plugins.install")).toHaveLength(0);
+
+      // Opening the exact URL in a new document cannot replay the chat handoff.
+      const coldPage = await context.newPage();
+      const coldGateway = await installMockGateway(coldPage, {
+        featureMethods: pluginMethods,
+        heldMethods: [method],
+        methodResponses: { ...pluginMethodResponses(), [method]: detail },
+      });
+      await coldPage.goto(page.url());
+      await coldGateway.waitForRequest(method, exact);
+      const cold = coldPage.locator(".plugin-catalog-detail");
+      await cold.locator(".plugin-catalog-detail__loading-title").waitFor();
+      expect(await cold.getByRole("heading", { name: catalog.name, exact: true }).count()).toBe(0);
+      expect(await cold.getByRole("button", { name: "Install", exact: true }).count()).toBe(0);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("retires chat plugin previews on navigation and reconnect before showing read-only details", async () => {
+    const context = await newContext({ width: 1280, height: 900 });
+    const page = await context.newPage();
+    const method = "plugins.catalog.get";
+    const calendar = recommendationDetail();
+    const travel = recommendationDetail(
+      {
+        ...calendarDiscoveryPlugin,
+        id: "ch_dHJhdmVsLXRoZW1lcw",
+        catalog: {
+          ...calendarDiscoveryPlugin.catalog,
+          name: "Travel Themes",
+          author: "travel-author",
+        },
+      },
+      "travel-themes",
+    );
+    const listings = [calendar, travel];
+    const gateway = await installMockGateway(page, {
+      featureMethods: pluginMethods,
+      historyMessages: [
+        {
+          role: "assistant",
+          content: listings.map(({ plugin: { id } }) => ({
+            type: "clawhub",
+            kind: "plugin",
+            id,
+            name: "Old chat label",
+            installed: false,
+            official: false,
+          })),
+          timestamp: 1_780_000_000_000,
+        },
+      ],
+      methodResponses: {
+        ...pluginMethodResponses(),
+        [method]: {
+          cases: listings.map((response) => ({ match: { id: response.plugin.id }, response })),
+        },
+      },
+    });
+    const surface = page.locator(".plugin-catalog-detail");
+    const install = surface.getByRole("button", { name: "Install", exact: true });
+    const open = async ({ plugin: { id, catalog } }: typeof calendar) => {
+      const card = page.locator('[data-clawhub-id="' + id + '"]');
+      await card.getByText("@" + catalog.author, { exact: true }).waitFor();
+      const match = { id };
+      const exact = { match, exactParams: true };
+      const after = await gateway.deferNext(method, match, exact);
+      await card.getByRole("button", { name: "Details", exact: true }).click();
+      await gateway.waitForRequest(method, { ...exact, after });
+      await surface.getByRole("heading", { name: catalog.name, exact: true }).waitFor();
+      return exact;
+    };
+    try {
+      await page.goto(server.baseUrl + "chat");
+      const calendarRead = await open(calendar);
+      await page.goBack();
+      const travelRead = await open(travel);
+      await gateway.resolveDeferred(method, calendar, calendarRead);
+      const travelHeading = surface.getByRole("heading", {
+        name: travel.plugin.catalog.name,
+        exact: true,
+      });
+      await travelHeading.waitFor();
+      expect(await surface.getByText("@calendar-author", { exact: true }).count()).toBe(0);
+      expect(await install.count()).toBe(0);
+
+      // Return to the same URL on a new connection. The preview from the old hello must be gone.
+      await gateway.setOperatorScopes(["operator.read"]);
+      const after = await gateway.deferNext(method, travelRead.match, travelRead);
+      await gateway.closeLatest(1012, "Synthetic reconnect");
+      await gateway.waitForRequest(method, { ...travelRead, after });
+      await surface.locator(".plugin-catalog-detail__loading-title").waitFor();
+      expect(await travelHeading.count()).toBe(0);
+      expect(await install.count()).toBe(0);
+      await gateway.resolveDeferred(method, travel, travelRead);
+      await travelHeading.waitFor();
+      await install.waitFor();
+      expect(await install.isDisabled()).toBe(true);
+      expect(await gateway.getRequests("plugins.install")).toHaveLength(0);
+      expect(await gateway.getRequests("plugins.inspect")).toHaveLength(0);
+    } finally {
+      await context.close();
+    }
+  });
 
   it("updates mounted recommendations without navigation or reconnect", async () => {
     const context = await newContext(mobileViewport);

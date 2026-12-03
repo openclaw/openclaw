@@ -2,6 +2,7 @@ import { createRouter, type RouteLocation } from "@openclaw/uirouter";
 import { createComponent, createSignal, flush } from "solid-js";
 import { onTestFinished, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { createAgentSelectionCapability } from "../../app/agent-selection.ts";
 import type {
   ApplicationContext,
   ApplicationGateway,
@@ -457,9 +458,17 @@ export function createContext(
   ),
 ): ApplicationContext {
   const plugins = new ControlUiPluginRuntime(() => context);
-  onTestFinished(() => plugins.dispose());
+  const agentSelection = createAgentSelectionCapability(gateway, {
+    state: { agentsList: null },
+    subscribe: () => () => {},
+  });
+  onTestFinished(() => {
+    agentSelection.dispose();
+    plugins.dispose();
+  });
   const context = {
     gateway,
+    agentSelection,
     plugins,
     overlays: {
       snapshot: { updateRunning: false, updateReconciliationPending: false },

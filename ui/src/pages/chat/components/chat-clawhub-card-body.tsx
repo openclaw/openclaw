@@ -23,6 +23,12 @@ import { PluginIconOwner, pluginIconFetchContext } from "../../plugins/plugin-ic
 import { createPluginMcpLogin } from "../../plugins/plugin-mcp-login.ts";
 import { installRequestForDiscoveryDetail } from "../../plugins/plugins-page-model.ts";
 import { resolvePluginCatalogIconUrl } from "../../plugins/presentation.tsx";
+import {
+  capturePluginRecommendationScope,
+  navigateWithPluginRecommendationPreview,
+  pluginRecommendationPreview,
+  type PluginRecommendationPreview,
+} from "../../plugins/recommendation-preview.ts";
 import { installPluginFromChatCard } from "./chat-clawhub-card-install.ts";
 import { subscribeClawHubCardUpdates } from "./chat-clawhub-card-updates.ts";
 import type { ChatClawHubCardProps } from "./chat-clawhub-card.tsx";
@@ -40,6 +46,7 @@ type CardPresentation = Pick<
   inspection?: PluginsInspectResult;
 };
 type CardStatus = CardPresentation & {
+  recommendationDetails?: { agentId?: string; preview: PluginRecommendationPreview };
   installed: boolean;
   canInstall: boolean;
   /** Official plugins install from this card; the plugin page installs every other one. */
@@ -211,6 +218,7 @@ export function ChatClawHubCardBody(
                   disabled: false,
                 };
               }
+              const presentationCurrent = capturePluginRecommendationScope(context);
               const detail = await loadPluginDiscoveryDetail(client, card.id, signal);
               const { plugin } = detail;
               signal.throwIfAborted();
@@ -226,8 +234,10 @@ export function ChatClawHubCardBody(
                     )
                   : undefined;
               signal.throwIfAborted();
+              const preview = pluginRecommendationPreview(card.id, detail, presentationCurrent);
               return {
                 ...card,
+                recommendationDetails: preview && { agentId, preview },
                 name: plugin.catalog.name,
                 author: plugin.catalog.author,
                 description: plugin.catalog.summary,
@@ -498,6 +508,15 @@ export function ChatClawHubCardBody(
       props.onOpenListing(!result?.installed && result?.canInstall === true);
     }
   };
+  const openDetails = () => {
+    const result = readyStatus();
+    const details = result?.kind === "plugin" ? result.recommendationDetails : undefined;
+    if (details && result?.id === props.recommendation?.id && details.agentId === props.agentId) {
+      navigateWithPluginRecommendationPreview(context, details.preview, props.onOpenListing);
+    } else {
+      props.onOpenListing();
+    }
+  };
   const online = () => {
     read();
     return context.gateway.snapshot.phase === "connected";
@@ -529,11 +548,7 @@ export function ChatClawHubCardBody(
               statusPending() || iconPending() || installing() || authorizing() ? "true" : "false"
             }
           >
-            <button
-              class="chat-clawhub-card__listing"
-              type="button"
-              onClick={() => props.onOpenListing()}
-            >
+            <button class="chat-clawhub-card__listing" type="button" onClick={openDetails}>
               <span
                 class={["chat-clawhub-card__icon muted", { skeleton: iconPending() }]}
                 aria-hidden="true"
@@ -627,11 +642,7 @@ export function ChatClawHubCardBody(
             </button>
             <div class="chat-clawhub-card__actions">
               <Show when={!authorizing()}>
-                <button
-                  type="button"
-                  class="btn chat-clawhub-card__details"
-                  onClick={() => props.onOpenListing()}
-                >
+                <button type="button" class="btn chat-clawhub-card__details" onClick={openDetails}>
                   {t("chat.clawhub.details")}
                 </button>
               </Show>

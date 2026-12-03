@@ -456,7 +456,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
                     promptBlockedReason={page().recommendedPrompts.blockedReason()}
                     connected={page().gateway.connected}
                     skillsSection={catalogSkillsSection()}
-                    preview={page().state.catalogDetail?.preview}
+                    preview={page().catalogPreview()}
                     result={page().state.catalogDetail?.result ?? null}
                     error={page().state.catalogDetail?.error}
                     backHref={pathForRoute("plugins", page().context.basePath)}
