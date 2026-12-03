@@ -402,20 +402,12 @@ function resolveFallbackCandidatesUncached(
       continue;
     }
     // Fallbacks are explicit user intent; do not silently filter them by the
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
     // model allowlist. An explicit `@profile` travels with the candidate.
-    addCandidate(
-      resolved.profile ? { ...resolved.ref, profile: resolved.profile } : resolved.ref,
-      "configured-fallback",
-      "resolved",
-=======
-    // model allowlist.
     addCandidate(
       resolved.ref,
       "configured-fallback",
       "resolved",
       splitTrailingAuthProfile(raw).profile,
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
     );
   }
 
