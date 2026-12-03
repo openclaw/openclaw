@@ -16,6 +16,7 @@ import type { GatewayNodeWorkerBundleInstall } from "./node-worker-bundle-instal
 import type { WorkerSessionPlacementGate } from "./placement-worker-gate.js";
 import type { WorkerPreparationArtifacts } from "./preparation-identity.schema.js";
 import type { createWorkerProjectPreparation } from "./project-preparation.js";
+import type { UnassignedWorkerActivityReader } from "./provider-lease-activity.js";
 import type { WorkerSshIdentityResolver } from "./ssh.js";
 import type { WorkerEnvironmentState } from "./state.js";
 import type {
@@ -39,11 +40,7 @@ export type WorkerProviderLifecycleInputOptions = {
     options: { signal: AbortSignal; assertCurrent: () => void },
   ) => Promise<void>;
   getConfig: () => OpenClawConfig;
-  hasUnassignedWorkerActivity?: (
-    environmentId: string,
-    ownerEpoch: number,
-    signal: AbortSignal,
-  ) => Promise<boolean>;
+  hasUnassignedWorkerActivity?: UnassignedWorkerActivityReader;
   resolveProvider: (providerId: string) => WorkerProvider | undefined;
   prepareInstallation: (
     install: WorkerInstallationArtifact["install"],

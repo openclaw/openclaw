@@ -1,9 +1,7 @@
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { WorkerProvider } from "../../plugins/types.js";
-import type { WorkerProviderLifecycleOptions } from "./provider-lifecycle.types.js";
-import type { createWorkerProviderOwnerLifecycle } from "./provider-owner-lifecycle.js";
 import { isTerminalWorkerEnvironmentState } from "./state.js";
-import type { WorkerEnvironmentRecord } from "./store.js";
+import type { WorkerEnvironmentRecord, WorkerEnvironmentStore } from "./store.js";
 
 const log = createSubsystemLogger("gateway/worker-environments");
 
@@ -16,13 +14,25 @@ export function noteWorkerLeaseActivity(provider: WorkerProvider | undefined, le
   }
 }
 
+export type UnassignedWorkerActivityReader = (
+  environmentId: string,
+  ownerEpoch: number,
+  signal: AbortSignal,
+) => Promise<boolean>;
+
 export function createWorkerLeaseActivity(
-  options: Pick<WorkerProviderLifecycleOptions, "store" | "hasUnassignedWorkerActivity" | "now"> & {
+  options: {
+    store: WorkerEnvironmentStore;
+    now?: () => number;
+    hasUnassignedWorkerActivity?: UnassignedWorkerActivityReader;
     ownerSignal: AbortSignal;
   },
   isRefreshing: (id: string) => boolean,
   requireCurrentOwner: (record: WorkerEnvironmentRecord) => unknown,
-  resourceLease: ReturnType<typeof createWorkerProviderOwnerLifecycle>["lifecycleLease"],
+  resourceLease: (
+    record: WorkerEnvironmentRecord,
+    leaseId: string,
+  ) => Parameters<WorkerProvider["inspect"]>[0],
 ) {
   const { store, now = Date.now } = options;
   const idleProtection =
