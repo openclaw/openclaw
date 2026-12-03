@@ -5,7 +5,8 @@ import { cleanupSolid, mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { SubagentModel } from "./chat-subagent-model.tsx";
 
 const presentations = vi.hoisted(() => new Map<string, ProviderPresentation>());
-vi.mock("../../../lib/reactive/provider-presentation.tsx", () => ({
+vi.mock("../../../lib/reactive/provider-presentation.tsx", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../lib/reactive/provider-presentation.tsx")>()),
   useProviderPresentation: () => (provider: string) => presentations.get(provider),
 }));
 
