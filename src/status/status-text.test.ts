@@ -376,14 +376,14 @@ describe("prepared status", () => {
       expect(selection).toMatchObject({ requestedLevel: requested, level: effective });
       expect(selection.requestedProfileDefault).toBe(reasoning ? true : undefined);
 
-      const fallback = "claude-sonnet-4-6";
+      const fallbackModelId = "claude-sonnet-4-6";
       expect(
         resolveThinkingSelectionForModel({
           provider,
-          model: fallback,
+          model: fallbackModelId,
           agentRuntime: "openclaw",
           level: selection.requestedLevel,
-          catalog: [{ ...row, id: fallback, reasoning: true, thinkingLevelMap: undefined }],
+          catalog: [{ ...row, id: fallbackModelId, reasoning: true, thinkingLevelMap: undefined }],
         }).level,
       ).toBe(requested);
 
