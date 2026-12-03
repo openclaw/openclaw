@@ -110,18 +110,12 @@ structured-media delivery keep their existing rules.
 
 A send to the delivery target does not end the job's turn unless it sets `final: true`, so steps after the send, such as updating a state file, still run.
 
-Scheduled `message` actions use the Gateway that owns the live run. Keep the
-job's account, channel, target, and configured delivery route, but do not supply
-per-call `gatewayUrl` or `gatewayToken` fields. Ordinary and standalone message
-calls can still use those fields. To recover an existing trusted job whose
-prompt or template supplies them, edit only that prompt or template to remove
-the two fields, then run the same job again. A Gateway action reports
-`Scheduled message actions require the active bound Gateway. Remove per-call
-gatewayUrl and gatewayToken fields and retry.` until those fields are removed;
-without a scheduler-host binding it reports `Scheduled message actions require
-an active bound Gateway.` Run the job on its owning Gateway instead of copying
-connection fields into the prompt. The next send then uses the live binding,
-including current cancellation and tool-policy withdrawal.
+Scheduled `message` actions use the Gateway that owns the live run, including
+its current cancellation and tool-policy withdrawal. Agent tools have no
+per-call Gateway URL or token; a prompt or template that still names
+`gatewayUrl` or `gatewayToken` runs normally and those fields are ignored.
+Without a scheduler-host binding, a scheduled action reports `Scheduled message
+actions require an active bound Gateway.` Run the job on its owning Gateway.
 
 When an agent creates an isolated reminder from an active chat, OpenClaw stores the preserved live delivery target for the fallback announce route. If it must recover a saved route, it reads the selected agent’s session store—even when the session key is the unqualified `global` alias. Explicit delivery targets still take precedence. When a [default destination](#default-destinations) applies to the job's creator or agent, no chat route is stored and the default is used instead. Internal session keys may be lowercase; provider delivery targets are not reconstructed from those keys when current chat context is available.
 
@@ -191,6 +185,9 @@ Reasoning alone does not create a notification; omitting this setting keeps ordi
 final-output delivery.
 
 ### Failure notifications
+
+When you set a failure-alert webhook destination on an automation, use an HTTP
+or HTTPS URL. The Gateway rejects an invalid URL before saving the change.
 
 Failure-alert webhooks stay **Unknown** when the request may have reached the
 receiver but its response is lost. An explicit HTTP rejection or a failure proven

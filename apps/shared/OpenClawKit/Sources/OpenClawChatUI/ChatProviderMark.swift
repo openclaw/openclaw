@@ -84,6 +84,19 @@ public enum ChatProviderMarks {
         return UIImage(named: asset) == nil ? nil : asset
     }
 
+    /// The provider whose mark stands for one model: its maker when a routed id names one with a shipped mark
+    /// (ClawRouter serving `google/gemini-…` draws Google), else the provider serving it. Nil when neither
+    /// has a mark.
+    static func markProviderID(provider: String, modelID: String) -> String? {
+        if let slash = modelID.firstIndex(of: "/") {
+            let maker = String(modelID[..<slash])
+            if self.iconName(for: maker) != nil {
+                return maker
+            }
+        }
+        return self.iconName(for: provider) == nil ? nil : provider
+    }
+
     static func tint(for providerID: String) -> Color? {
         self.iconName(for: providerID).flatMap { self.tints[$0] }
     }

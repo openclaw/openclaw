@@ -27,6 +27,7 @@ const runtimeOnlyE2eFiles = new Set([
 
 // These selections need no compiled test-only fixtures.
 const runtimeOnlyUnitFiles = new Set([
+  "extensions/google-meet/src/transports/chrome-startup.test.ts",
   "src/agents/agent-tools.delegated-authority.test.ts",
   "src/agents/provider-auth-websocket.test.ts",
   "src/agents/session-placement-computer.test.ts",
@@ -43,10 +44,12 @@ const runtimeOnlyUnitFiles = new Set([
   "src/auto-reply/reply/dispatch-from-config.test.ts",
   "src/auto-reply/reply/followup-runner.test.ts",
   "src/auto-reply/reply/groups.test.ts",
+  "src/commands/agent.test.ts",
   "src/commands/doctor-config-preflight.container-upgrade.test.ts",
   "src/commands/doctor-maintenance.schema-preflight.test.ts",
   "src/commands/doctor-maintenance.stopped-systemd.test.ts",
   "src/commands/doctor-plugin-package-consent.test.ts",
+  "src/commands/doctor/shared/missing-configured-plugin-install.version-drift.test.ts",
   "src/config/io.load-async.test.ts",
   "src/cron/session-run.session-model-strictness.integration.test.ts",
   "src/flows/doctor-health.managed-admission.test.ts",
@@ -81,6 +84,7 @@ const runtimeOnlyUnitFiles = new Set([
   "src/gateway/server-methods/sessions-lifecycle-dormant.test.ts",
   "src/gateway/server-reload-hot.cron-lazy.test.ts",
   "src/gateway/server.beam-owned-view.test.ts",
+  "src/gateway/server.config-patch.test.ts",
   "src/gateway/server.cron-schedule-validation.test.ts",
   "src/gateway/server.cron.test.ts",
   "src/gateway/server.plugin-reload-send-continuation.product.test.ts",
@@ -99,8 +103,10 @@ const runtimeOnlyUnitFiles = new Set([
   "src/plugins/loader.runtime-registry.test.ts",
   "src/plugins/plugin-generation-source-inspection.worker.test.ts",
   "src/plugins/plugin-generation-worker.test.ts",
+  "src/plugins/update.test.ts",
   "src/state/dreaming-startup-admission.test.ts",
   "src/status/status-text.test.ts",
+  "src/update/prepare-failure.test.ts",
   "test/canonical-descendant.integration.test.ts",
   "test/codex-account-usage.integration.test.ts",
   "test/codex-settled-turn-finalization.integration.test.ts",
@@ -120,6 +126,7 @@ const runtimeOnlyUnitFiles = new Set([
   "test/scripts/eager-import-closure.test.ts",
   "test/scripts/lint-suppressions.test.ts",
   "test/scripts/plugin-sdk-surface-report.test.ts",
+  "test/scripts/pr-worktree-provision.test.ts",
   "test/scripts/pr-wrapper-source-closure.test.ts",
   "test/scripts/runtime-process-build-graph.test.ts",
   "test/scripts/type-suppression-inventory.test.ts",
@@ -154,6 +161,8 @@ const toolingOnlyUnitFiles = new Set([
   "test/scripts/ci-changed-node-test-plan.integration.test.ts",
   "test/scripts/ci-failed-tests.test.ts",
   "test/scripts/ci-workflow-cost.test.ts",
+  "test/scripts/ci-workflow-complete.test.ts",
+  "test/scripts/ci-test-runtime-trial.test.ts",
   "test/scripts/ci-test-timings.test.ts",
   "test/scripts/ci-ui-e2e-selection.test.ts",
   "test/scripts/database-worker-compat.test.ts",
@@ -170,6 +179,8 @@ const toolingOnlyUnitFiles = new Set([
   "test/scripts/extension-test-plan.test.ts",
   "test/scripts/test-extension.test.ts",
   "test/scripts/test-projects.test.ts",
+  "test/scripts/test-projects-routing.test.ts",
+  "test/scripts/native-glob-coordinates.test.ts",
   "test/scripts/plugin-sdk-surface-report.test.ts",
 ]);
 
@@ -200,6 +211,7 @@ export function resolveCiVitestWorkerPreset(
   const supports = (
     files: typeof areRuntimeOnlyVitestUnitFiles,
     selection: typeof shouldUseRuntimeOnlyVitestWorkers,
+    allowRuntimeBuild = false,
   ) =>
     !hasExtraArgs &&
     plans.length > 0 &&
@@ -211,7 +223,8 @@ export function resolveCiVitestWorkerPreset(
             (plan.includePatterns == null &&
               plan.configs[0] === "test/vitest/vitest.boundary.config.ts")) &&
           !plan.requiresDist &&
-          plan.pretestBuildMode === undefined &&
+          (plan.pretestBuildMode === undefined ||
+            (allowRuntimeBuild && plan.pretestBuildMode === "runtime")) &&
           selection(
             plan.configs[0]!,
             [],
@@ -227,6 +240,7 @@ export function resolveCiVitestWorkerPreset(
         files.length > 0 &&
         files.every((file) => runtimeOnlyUnitFiles.has(file) || runtimeOnlyE2eFiles.has(file)),
       shouldUseRuntimeOnlyVitestWorkers,
+      true,
     ),
     supports(areToolingOnlyVitestUnitFiles, shouldUseToolingOnlyVitestWorkers),
   );
@@ -292,6 +306,7 @@ export function shouldUseRuntimeOnlyVitestWorkers(
       config === "test/vitest/vitest.auto-reply.config.ts" ||
       config === "test/vitest/vitest.auto-reply-reply.config.ts" ||
       config === "test/vitest/vitest.commands.config.ts" ||
+      config === "test/vitest/vitest.extensions.config.ts" ||
       config === "test/vitest/vitest.cron.config.ts" ||
       config === "test/vitest/vitest.infra.config.ts" ||
       config === "test/vitest/vitest.runtime-config.config.ts" ||

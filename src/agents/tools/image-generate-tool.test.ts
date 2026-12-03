@@ -2110,6 +2110,74 @@ describe("createImageGenerateTool", () => {
     expect(resultText(result)).toContain("editing up to 14 refs depending on model");
   });
 
+  it("surfaces capabilitiesByModel overrides in list summary and catalog entries", async () => {
+    const baseCapabilities: ImageGenerationProvider["capabilities"] = {
+      generate: {
+        maxCount: 9,
+        supportsSize: false,
+        supportsAspectRatio: true,
+        supportsResolution: false,
+      },
+      edit: {
+        enabled: true,
+        maxCount: 9,
+        maxInputImages: 1,
+        supportsSize: false,
+        supportsAspectRatio: true,
+        supportsResolution: false,
+      },
+      geometry: { aspectRatios: ["1:1", "16:9"] },
+    };
+    const h3Capabilities: ImageGenerationProvider["capabilities"] = {
+      generate: {
+        maxCount: 10,
+        supportsSize: true,
+        supportsAspectRatio: true,
+        supportsResolution: true,
+      },
+      edit: {
+        enabled: true,
+        maxCount: 10,
+        maxInputImages: 16,
+        supportsSize: true,
+        supportsAspectRatio: true,
+        supportsResolution: true,
+      },
+      geometry: { aspectRatios: ["1:1", "16:9"], resolutions: ["1K", "2K", "4K"] },
+      output: { formats: ["png", "jpeg", "webp"] },
+    };
+    vi.spyOn(imageGenerationRuntime, "listRuntimeImageGenerationProviders").mockReturnValue([
+      {
+        id: "minimax",
+        label: "MiniMax",
+        defaultModel: "image-01",
+        models: ["image-01", "MiniMax-H3-Image"],
+        capabilities: baseCapabilities,
+        capabilitiesByModel: { "MiniMax-H3-Image": h3Capabilities },
+        generateImage: vi.fn(async () => {
+          throw new Error("not used");
+        }),
+      },
+    ]);
+    const tool = createToolWithPrimaryImageModel("minimax/image-01");
+
+    const result = await tool.execute("call-list-capabilities-by-model", { action: "list" });
+    const text = resultText(result);
+
+    expect(text).toContain("editing up to 16 refs depending on model");
+    expect(text).toContain(
+      "model MiniMax-H3-Image: modes=generate/edit, editing up to 16 refs; resolutions 1K/2K/4K; aspect ratios 1:1, 16:9; formats png/jpeg/webp",
+    );
+    const details = resultDetails(result);
+    const providers = details.providers as Array<Record<string, unknown>>;
+    const minimax = providers[0] as Record<string, unknown>;
+    expect(minimax.capabilitiesByModel).toEqual({ "MiniMax-H3-Image": h3Capabilities });
+    const catalog = minimax.catalog as Array<Record<string, unknown>>;
+    expect(catalog.find((entry) => entry.model === "MiniMax-H3-Image")?.capabilities).toEqual(
+      h3Capabilities,
+    );
+  });
+
   it("skips auth hints for prototype-like provider ids", async () => {
     vi.spyOn(imageGenerationRuntime, "listRuntimeImageGenerationProviders").mockReturnValue([
       {
@@ -2200,4 +2268,3 @@ describe("createImageGenerateTool", () => {
     );
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

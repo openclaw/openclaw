@@ -8,12 +8,21 @@ import {
 } from "../infra/runtime-worker-generation.js";
 import * as workers from "../infra/worker-native-lifecycle.js";
 import { NATIVE_WORKER_LIFETIMES_KEY } from "../infra/worker-native-lifecycle.types.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import * as singletons from "../shared/global-singleton.js";
 import * as database from "../state/openclaw-state-db-cache.js";
 import { STATE_DATABASE_LIFECYCLE_KEY } from "../state/openclaw-state-db-contract.js";
 import * as lifecycle from "./gateway-cli/run-loop.test-support.js";
-import { withCliCommandCleanup, withCliProcessScope } from "./runtime-cleanup-scope.js";
-import { runCliDisposer, waitForPendingCliDisposers } from "./runtime-cleanup.js";
+import {
+  retainCliRegistryHarnesses,
+  withCliCommandCleanup,
+  withCliProcessScope,
+} from "./runtime-cleanup-scope.js";
+import {
+  closeCliResources,
+  runCliDisposer,
+  waitForPendingCliDisposers,
+} from "./runtime-cleanup.js";
 
 const { resolveGlobalSingleton } = singletons;
 const resetDatabase = database.closeOpenClawStateDatabaseAsync;
@@ -106,6 +115,57 @@ it("keeps PostgreSQL services through generation settlement and native backend c
     backendClose.release();
     await closing;
   }
+});
+
+it("releases prepared model custody before retiring the CLI root plugin registry", async () => {
+  const reset = singletons.resetGlobalSingletonLifecycleState;
+  using resetModel = vi.spyOn(singletons, "resetGlobalSingletonLifecycleState");
+  resetModel.mockImplementation(async (key) => {
+    if (key === PREPARED_MODEL_RUNTIME_LIFETIMES_KEY) {
+      events.push("models");
+      return;
+    }
+    await reset(key);
+  });
+
+  await withCliProcessScope(() =>
+    withCliCommandCleanup(false, async (cleanup) => {
+      if (!cleanup) {
+        throw new Error("Executable CLI cleanup scope missing");
+      }
+      const registry = createEmptyPluginRegistry();
+      registry.agentHarnesses.push({
+        pluginId: "test",
+        source: "runtime",
+        harness: {
+          id: "test",
+          label: "Test",
+          supports: () => ({ supported: true }),
+          runAttempt: async () => {
+            throw new Error("cleanup-order fixture");
+          },
+        },
+      });
+      retainCliRegistryHarnesses(
+        registry,
+        async () => void events.push("harness"),
+        () => () => void events.push("claim"),
+      );
+      cleanup.closeRootPluginRegistry = async () => void events.push("registry");
+      await closeCliResources(cleanup);
+      await cleanup.pluginResources?.release();
+    }),
+  );
+
+  expect(events).toEqual([
+    "harness",
+    "claim",
+    "models",
+    "registry",
+    "database",
+    "workers",
+    "postgres",
+  ]);
 });
 
 it("closes shared resources in order after an overdue prepared model fails to close", async () => {

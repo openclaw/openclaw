@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { SESSION_REFRESH_GUIDANCE } from "../../../src/shared/run-failure-notice.js";
 import { waitForControlUiProofSurface } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import {
@@ -20,8 +21,7 @@ suite.define(() => {
     async (width) => {
       await suite.withPage({ viewport: { width, height: 900 } }, async ({ page }) => {
         const sessionKey = "agent:main:main";
-        const diagnostic =
-          "The model provider interrupted the connection before the reply finished. The example gateway returned upstream status 502.\nRequest ID: example-7942.";
+        const diagnostic = `${SESSION_REFRESH_GUIDANCE}\n\nDispatchSessionRefreshRequiredError: The conversation changed before dispatch.`;
         const draft = "Can you also pull out the action items?";
         const gateway = await installMockGateway(page, {
           sessionKey,

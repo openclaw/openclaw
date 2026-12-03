@@ -533,7 +533,10 @@
       "staleSessionReason": "关联会话近期未报告活动。",
       "emptyBoardsTitle": "暂无看板",
       "boardUnavailable": "看板不可用",
-      "viewAllBoards": "查看所有看板"
+      "viewAllBoards": "查看所有看板",
+      "linkedSession": "已关联的会话",
+      "untitledSession": "未命名会话",
+      "archivedSessionOption": "{name}（已归档）"
     }
   },
   "zh-TW": {
@@ -1070,7 +1073,10 @@
       "staleSessionReason": "連結的工作階段尚未回報近期活動。",
       "emptyBoardsTitle": "尚無看板",
       "boardUnavailable": "看板無法使用",
-      "viewAllBoards": "查看所有看板"
+      "viewAllBoards": "查看所有看板",
+      "linkedSession": "已連結的工作階段",
+      "untitledSession": "未命名的工作階段",
+      "archivedSessionOption": "{name}（已封存）"
     }
   },
   "pt-BR": {
@@ -1607,7 +1613,10 @@
       "staleSessionReason": "A sessão vinculada não registrou atividade recente.",
       "emptyBoardsTitle": "Ainda não há quadros",
       "boardUnavailable": "Quadro indisponível",
-      "viewAllBoards": "Ver todos os quadros"
+      "viewAllBoards": "Ver todos os quadros",
+      "linkedSession": "Sessão vinculada",
+      "untitledSession": "Sessão sem título",
+      "archivedSessionOption": "{name} (arquivada)"
     }
   },
   "de": {
@@ -2144,7 +2153,10 @@
       "staleSessionReason": "Die verknüpfte Sitzung hat in letzter Zeit keine Aktivität gemeldet.",
       "emptyBoardsTitle": "Noch keine Boards",
       "boardUnavailable": "Board nicht verfügbar",
-      "viewAllBoards": "Alle Boards anzeigen"
+      "viewAllBoards": "Alle Boards anzeigen",
+      "linkedSession": "Verknüpfte Sitzung",
+      "untitledSession": "Unbenannte Sitzung",
+      "archivedSessionOption": "{name} (archiviert)"
     }
   },
   "es": {
@@ -2681,7 +2693,10 @@
       "staleSessionReason": "La sesión vinculada no ha registrado actividad reciente.",
       "emptyBoardsTitle": "Aún no hay tableros",
       "boardUnavailable": "Tablero no disponible",
-      "viewAllBoards": "Ver todos los tableros"
+      "viewAllBoards": "Ver todos los tableros",
+      "linkedSession": "Sesión vinculada",
+      "untitledSession": "Sesión sin título",
+      "archivedSessionOption": "{name} (archivada)"
     }
   },
   "ja-JP": {
@@ -3218,7 +3233,10 @@
       "staleSessionReason": "リンクされたセッションから最近のアクティビティが報告されていません。",
       "emptyBoardsTitle": "ボードはまだありません",
       "boardUnavailable": "ボードを利用できません",
-      "viewAllBoards": "すべてのボードを表示"
+      "viewAllBoards": "すべてのボードを表示",
+      "linkedSession": "リンクされたセッション",
+      "untitledSession": "無題のセッション",
+      "archivedSessionOption": "{name}（アーカイブ済み）"
     }
   },
   "ko": {
@@ -3755,7 +3773,10 @@
       "staleSessionReason": "연결된 세션에서 최근 활동이 보고되지 않았습니다.",
       "emptyBoardsTitle": "아직 보드가 없습니다",
       "boardUnavailable": "보드를 사용할 수 없습니다",
-      "viewAllBoards": "모든 보드 보기"
+      "viewAllBoards": "모든 보드 보기",
+      "linkedSession": "연결된 세션",
+      "untitledSession": "제목 없는 세션",
+      "archivedSessionOption": "{name} (보관됨)"
     }
   },
   "fr": {
@@ -4292,7 +4313,10 @@
       "staleSessionReason": "La session associée n’a signalé aucune activité récente.",
       "emptyBoardsTitle": "Aucun tableau pour le moment",
       "boardUnavailable": "Tableau indisponible",
-      "viewAllBoards": "Voir tous les tableaux"
+      "viewAllBoards": "Voir tous les tableaux",
+      "linkedSession": "Session associée",
+      "untitledSession": "Session sans titre",
+      "archivedSessionOption": "{name} (archivée)"
     }
   },
   "hi": {
@@ -4829,7 +4853,10 @@
       "staleSessionReason": "जुड़े हुए सत्र ने हाल की किसी गतिविधि की सूचना नहीं दी है।",
       "emptyBoardsTitle": "अभी तक कोई बोर्ड नहीं है",
       "boardUnavailable": "बोर्ड उपलब्ध नहीं है",
-      "viewAllBoards": "सभी बोर्ड देखें"
+      "viewAllBoards": "सभी बोर्ड देखें",
+      "linkedSession": "लिंक किया गया सत्र",
+      "untitledSession": "बिना शीर्षक वाला सत्र",
+      "archivedSessionOption": "{name} (संग्रहीत)"
     }
   },
   "ar": {
@@ -5366,7 +5393,10 @@
       "staleSessionReason": "لم تُبلّغ الجلسة المرتبطة عن أي نشاط حديث.",
       "emptyBoardsTitle": "لا توجد لوحات بعد",
       "boardUnavailable": "اللوحة غير متاحة",
-      "viewAllBoards": "عرض جميع اللوحات"
+      "viewAllBoards": "عرض جميع اللوحات",
+      "linkedSession": "الجلسة المرتبطة",
+      "untitledSession": "جلسة بلا عنوان",
+      "archivedSessionOption": "{name} (مؤرشفة)"
     }
   },
   "it": {
@@ -5903,7 +5933,10 @@
       "staleSessionReason": "La sessione collegata non ha segnalato attività recenti.",
       "emptyBoardsTitle": "Ancora nessuna bacheca",
       "boardUnavailable": "Bacheca non disponibile",
-      "viewAllBoards": "Visualizza tutte le bacheche"
+      "viewAllBoards": "Visualizza tutte le bacheche",
+      "linkedSession": "Sessione collegata",
+      "untitledSession": "Sessione senza titolo",
+      "archivedSessionOption": "{name} (archiviata)"
     }
   },
   "tr": {
@@ -6440,7 +6473,10 @@
       "staleSessionReason": "Bağlı oturum son zamanlarda etkinlik bildirmedi.",
       "emptyBoardsTitle": "Henüz pano yok",
       "boardUnavailable": "Panoya erişilemiyor",
-      "viewAllBoards": "Tüm panoları görüntüle"
+      "viewAllBoards": "Tüm panoları görüntüle",
+      "linkedSession": "Bağlı oturum",
+      "untitledSession": "Başlıksız oturum",
+      "archivedSessionOption": "{name} (arşivlenmiş)"
     }
   },
   "uk": {
@@ -6977,7 +7013,10 @@
       "staleSessionReason": "Пов’язаний сеанс останнім часом не повідомляв про активність.",
       "emptyBoardsTitle": "Дощок поки немає",
       "boardUnavailable": "Дошка недоступна",
-      "viewAllBoards": "Переглянути всі дошки"
+      "viewAllBoards": "Переглянути всі дошки",
+      "linkedSession": "Пов’язаний сеанс",
+      "untitledSession": "Сеанс без назви",
+      "archivedSessionOption": "{name} (в архіві)"
     }
   },
   "id": {
@@ -7514,7 +7553,10 @@
       "staleSessionReason": "Sesi tertaut belum melaporkan aktivitas terbaru.",
       "emptyBoardsTitle": "Belum ada papan",
       "boardUnavailable": "Papan tidak tersedia",
-      "viewAllBoards": "Lihat semua papan"
+      "viewAllBoards": "Lihat semua papan",
+      "linkedSession": "Sesi tertaut",
+      "untitledSession": "Sesi tanpa judul",
+      "archivedSessionOption": "{name} (diarsipkan)"
     }
   },
   "pl": {
@@ -8051,7 +8093,10 @@
       "staleSessionReason": "Powiązana sesja nie zgłosiła ostatnio żadnej aktywności.",
       "emptyBoardsTitle": "Nie ma jeszcze żadnych tablic",
       "boardUnavailable": "Tablica niedostępna",
-      "viewAllBoards": "Wyświetl wszystkie tablice"
+      "viewAllBoards": "Wyświetl wszystkie tablice",
+      "linkedSession": "Powiązana sesja",
+      "untitledSession": "Sesja bez tytułu",
+      "archivedSessionOption": "{name} (zarchiwizowana)"
     }
   },
   "th": {
@@ -8588,7 +8633,10 @@
       "staleSessionReason": "เซสชันที่เชื่อมโยงไม่ได้รายงานกิจกรรมล่าสุด",
       "emptyBoardsTitle": "ยังไม่มีบอร์ด",
       "boardUnavailable": "บอร์ดไม่พร้อมใช้งาน",
-      "viewAllBoards": "ดูบอร์ดทั้งหมด"
+      "viewAllBoards": "ดูบอร์ดทั้งหมด",
+      "linkedSession": "เซสชันที่เชื่อมโยง",
+      "untitledSession": "เซสชันที่ไม่มีชื่อ",
+      "archivedSessionOption": "{name} (เก็บถาวรแล้ว)"
     }
   },
   "vi": {
@@ -9125,7 +9173,10 @@
       "staleSessionReason": "Phiên được liên kết chưa báo cáo hoạt động gần đây.",
       "emptyBoardsTitle": "Chưa có bảng nào",
       "boardUnavailable": "Bảng không khả dụng",
-      "viewAllBoards": "Xem tất cả bảng"
+      "viewAllBoards": "Xem tất cả bảng",
+      "linkedSession": "Phiên được liên kết",
+      "untitledSession": "Phiên chưa có tiêu đề",
+      "archivedSessionOption": "{name} (đã lưu trữ)"
     }
   },
   "nl": {
@@ -9662,7 +9713,10 @@
       "staleSessionReason": "De gekoppelde sessie heeft geen recente activiteit gemeld.",
       "emptyBoardsTitle": "Nog geen borden",
       "boardUnavailable": "Bord niet beschikbaar",
-      "viewAllBoards": "Alle borden bekijken"
+      "viewAllBoards": "Alle borden bekijken",
+      "linkedSession": "Gekoppelde sessie",
+      "untitledSession": "Naamloze sessie",
+      "archivedSessionOption": "{name} (gearchiveerd)"
     }
   },
   "fa": {
@@ -10199,7 +10253,10 @@
       "staleSessionReason": "نشست پیوندشده اخیراً فعالیتی گزارش نکرده است.",
       "emptyBoardsTitle": "هنوز هیچ تابلویی وجود ندارد",
       "boardUnavailable": "برد در دسترس نیست",
-      "viewAllBoards": "مشاهدهٔ همهٔ بردها"
+      "viewAllBoards": "مشاهدهٔ همهٔ بردها",
+      "linkedSession": "نشست مرتبط",
+      "untitledSession": "نشست بدون عنوان",
+      "archivedSessionOption": "{name} (بایگانی‌شده)"
     }
   },
   "ru": {
@@ -10736,7 +10793,10 @@
       "staleSessionReason": "От связанного сеанса давно не поступали сведения об активности.",
       "emptyBoardsTitle": "Пока нет досок",
       "boardUnavailable": "Доска недоступна",
-      "viewAllBoards": "Посмотреть все доски"
+      "viewAllBoards": "Посмотреть все доски",
+      "linkedSession": "Связанный сеанс",
+      "untitledSession": "Сеанс без названия",
+      "archivedSessionOption": "{name} (в архиве)"
     }
   },
   "sv": {
@@ -11214,7 +11274,10 @@
       "staleSessionReason": "Den länkade sessionen har inte rapporterat någon aktivitet på sistone.",
       "emptyBoardsTitle": "Inga tavlor ännu",
       "boardUnavailable": "Tavlan är inte tillgänglig",
-      "viewAllBoards": "Visa alla tavlor"
+      "viewAllBoards": "Visa alla tavlor",
+      "linkedSession": "Session länkad",
+      "untitledSession": "Namnlös session",
+      "archivedSessionOption": "{name} (arkiverad)"
     }
   },
   "ca": {
@@ -11692,7 +11755,10 @@
       "staleSessionReason": "La sessió enllaçada no ha notificat activitat recent.",
       "emptyBoardsTitle": "Encara no hi ha cap tauler",
       "boardUnavailable": "Tauler no disponible",
-      "viewAllBoards": "Mostra tots els taulers"
+      "viewAllBoards": "Mostra tots els taulers",
+      "linkedSession": "Sessió vinculada",
+      "untitledSession": "Sessió sense títol",
+      "archivedSessionOption": "{name} (arxivada)"
     }
   }
 }

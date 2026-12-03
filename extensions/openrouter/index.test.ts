@@ -332,7 +332,7 @@ describe("openrouter provider hooks", () => {
     });
   });
 
-  // Regression for #58012: OpenRouter proxies Mistral, which requires the
+  // OpenRouter proxies Mistral, which requires the
   // strict9 tool_call_id mode the direct `mistral` provider already applies.
   // Without strict9, replayed assistant turns fail with HTTP 400
   // `invalid_function_call` 3280. Other OpenRouter-routed models (Gemini,

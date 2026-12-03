@@ -28,6 +28,7 @@ import { captureChannelReadScope } from "../shared/channel-read-authority.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { pruneGeneratedHtmlProvenance } from "./generated-html-provenance.js";
 import { getMediaDir } from "./store-path.js";
+import { deleteInboundImageDerivatives } from "./store.image-derivatives.js";
 import { MEDIA_FILE_MODE, SaveMediaSourceError } from "./store.shared.js";
 
 // Keep the public media-runtime SDK export on its existing store path.
@@ -747,7 +748,7 @@ export async function readMediaBuffer(
 }
 
 /**
- * Deletes a stored attachment through the pinned media root.
+ * Deletes a stored attachment and its image derivatives through the pinned media root.
  * Errors propagate so the caller owns best-effort cleanup policy.
  */
 export async function deleteMediaBuffer(id: string, subdir = "inbound"): Promise<void> {
@@ -757,4 +758,7 @@ export async function deleteMediaBuffer(id: string, subdir = "inbound"): Promise
     rootDir: getMediaDir(),
     relativePath,
   });
+  if (subdir === "inbound") {
+    await deleteInboundImageDerivatives(id);
+  }
 }

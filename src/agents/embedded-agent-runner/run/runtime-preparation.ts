@@ -10,7 +10,10 @@ import {
   hasPreparedAuthAttemptModelMetadata,
   resolveCredentialScopedAuthAttemptModelDecision,
 } from "../../runtime-plan/credential-scoped-model.js";
-import { canRunPreparedAgentRuntimeAuthAttempt } from "../../runtime-plan/prepare-auth.js";
+import {
+  canRunPreparedAgentRuntimeAuthAttempt,
+  createAuthProfileCooldownError,
+} from "../../runtime-plan/prepare-auth.js";
 import type { PreparedAgentRuntimeAuthAttempt } from "../../runtime-plan/types.js";
 import { resolveCandidateThinkingLevel } from "../../thinking-runtime.js";
 import { log } from "../logger.js";
@@ -203,6 +206,13 @@ export async function prepareEmbeddedRunTransport(input: {
   const genericCompactionRecoveryAllowed =
     !pluginHarnessOwnsTransport && !params.disableCompactionRecovery;
   const profileCandidates = preparedAuthAttempts.map((attempt) => attempt.profileId);
+  const profileCooldownError = () =>
+    createAuthProfileCooldownError({
+      store: attemptAuthProfileStore,
+      provider,
+      modelId,
+      profileIds: profileCandidates.filter((id): id is string => Boolean(id)),
+    });
   const forwardedPluginHarnessProfileId = pluginHarnessOwnsTransport
     ? activePreparedAuthPlan.forwardedAuthProfileId
     : undefined;
@@ -271,9 +281,7 @@ export async function prepareEmbeddedRunTransport(input: {
         priorProfileAttempted: preparedProfileAttempted,
       })
     ) {
-      throw new Error(
-        `Prepared direct auth fallback cannot bypass unavailable profiles for ${provider}/${modelId}.`,
-      );
+      throw profileCooldownError();
     }
     const modelDecision = resolveCredentialScopedAuthAttemptModelDecision({
       attempt,
@@ -423,9 +431,7 @@ export async function prepareEmbeddedRunTransport(input: {
         !admitAuthProfile(initialAttempt?.kind === "profile" ? initialAttempt.profileId : undefined)
       ) {
         if (!(await advancePluginHarnessAuthAttempt())) {
-          throw new Error(
-            `Prepared auth profiles are temporarily unavailable for ${provider}/${modelId}.`,
-          );
+          throw profileCooldownError();
         }
       } else {
         preparedProfileAttempted = initialAttempt?.kind === "profile";

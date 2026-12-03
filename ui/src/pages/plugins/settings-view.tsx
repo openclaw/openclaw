@@ -494,7 +494,6 @@ function PluginOverview(props: DetailProps): JSX.Element {
                 settingsHref={props.settingsHref ?? "#configuration"}
                 onSettings={() => props.onTabChange("configuration")}
                 plugin={plugin()}
-                enabled={props.presentedEnabled?.(plugin().id) ?? plugin().enabled}
               />
             }
           >

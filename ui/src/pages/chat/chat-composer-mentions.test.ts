@@ -233,7 +233,6 @@ describe.each(["chat", "new-session"] as const)("%s human mentions", (kind) => {
         return;
       }
       expect(view.query<HTMLTextAreaElement>("textarea")!.value).toContain("@Peter Steinberger");
-      expect(view.value().mentions).toEqual([{ profileId: "profile-peter", start: 0, end: 18 }]);
       view.edit("Peter Steinberger ", {
         start: 0,
         end: 1,

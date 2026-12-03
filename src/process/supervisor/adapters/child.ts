@@ -592,7 +592,7 @@ export async function createChildAdapter(
       if (pid) {
         // Let the tree owner traverse the live root before directly killing it.
         // On Windows, killing the root first can make `taskkill /T` lose the
-        // descendant relationship. (#71662)
+        // descendant relationship.
         const previousSignal = treeSignaling;
         treeSignaling = (async () => {
           try {

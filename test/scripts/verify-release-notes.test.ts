@@ -2196,6 +2196,9 @@ console.log(JSON.stringify({ data }));
       );
       if (evidence !== "missing-record") {
         expect(() => validate(record.replace("(1 PRs: #12)", "(1 PRs: #14)"))).toThrow(
+          /absent from shipped baseline|both credits and excludes/u,
+        );
+        expect(() => validate(record.replace("(1 PRs: #12)", "(1 PRs: #99999)"))).toThrow(
           "absent from shipped baseline",
         );
       }

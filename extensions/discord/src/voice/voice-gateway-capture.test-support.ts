@@ -224,7 +224,9 @@ export function createDiscordGatewayCaptureFixture(params: {
       )
       .toBe(true);
     await Promise.all(
-      [...entries].flatMap((ownedEntry) => [ownedEntry.processingQueue, ownedEntry.playbackQueue]),
+      [...entries].flatMap(({ processingQueue, playbackQueue }) =>
+        playbackQueue ? [processingQueue, playbackQueue] : [processingQueue],
+      ),
     );
     // Retired capture queues can release before their WAV owner finishes disposal.
     await Promise.all(wavCleanups);

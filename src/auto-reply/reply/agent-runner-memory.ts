@@ -862,4 +862,3 @@ export async function runMemoryFlushIfNeeded(
     preparedAttempt.release();
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

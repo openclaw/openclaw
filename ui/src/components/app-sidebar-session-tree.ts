@@ -86,6 +86,7 @@ export function projectSessionTree(params: {
   roots: readonly GatewaySessionRow[];
   mainSessionKeys?: ReadonlySet<string>;
   rowsByKey: ReadonlyMap<string, GatewaySessionRow>;
+  childKeysByParent?: ReadonlyMap<string, readonly string[]>;
   loadingChildKeys: ReadonlySet<string>;
   isChildSessionVisible?: (parentKey: string, childKey: string, row?: GatewaySessionRow) => boolean;
   /** Orders each parent's children like the roots; omitted keeps link order. */
@@ -102,7 +103,8 @@ export function projectSessionTree(params: {
     resolveAttention,
     toSidebarSession,
   } = params;
-  const childKeysByParent = collectSidebarSessionChildKeys(rowsByKey, mainSessionKeys);
+  const childKeysByParent =
+    params.childKeysByParent ?? collectSidebarSessionChildKeys(rowsByKey, mainSessionKeys);
   const hasRootCategory = (row: GatewaySessionRow | undefined) =>
     typeof row?.category === "string" &&
     row.category.trim().length > 0 &&

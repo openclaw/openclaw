@@ -1,5 +1,8 @@
 import { estimateBase64DecodedBytes } from "@openclaw/media-core/base64";
-import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import {
+  asFiniteNumber,
+  asPositiveFiniteNumber,
+} from "@openclaw/normalization-core/number-coercion";
 import {
   asOptionalObjectRecord as readObjectRecord,
   asOptionalRecord as readRecord,
@@ -334,6 +337,10 @@ function sanitizeNumericMetadata(
     }
   }
   if (fields === USAGE_FIELDS) {
+    const generationRate = asPositiveFiniteNumber(record.generationTokensPerSecond);
+    if (generationRate !== undefined) {
+      projected.generationTokensPerSecond = generationRate;
+    }
     // Availability markers: whether usage, and its cache split, were reported at all.
     for (const key of ["usageReport", "cacheTelemetry"] as const) {
       const state = readObjectRecord(record[key])?.state;

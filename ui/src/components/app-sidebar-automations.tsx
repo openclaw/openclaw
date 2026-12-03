@@ -168,33 +168,47 @@ export function SidebarAutomations(props: {
     }
     return rows;
   });
-  const groupFailureIndicator = (jobs: CronCompactJob[]) =>
-    jobs.some(failing) ? (
-      <span
-        class="sidebar-session-group-attention sidebar-session-group-attention--danger"
-        role="img"
-        aria-label={t("common.failed")}
-      />
-    ) : undefined;
   // What the page has open, as the page records it for returning to Automations.
   const opened = () =>
     new URLSearchParams(sectionLocation(app.gateway, "automations")?.options.search ?? "");
   const openedJob = () => opened().get("job");
   const activityCurrent = () => props.host.activeRouteId === "cron" && opened().has("activity");
   const cronPath = () => pathForRoute("cron", props.host.basePath);
+  const jobSearch = (job: CronCompactJob) => `?job=${encodeURIComponent(job.id)}`;
+  const openJob = (job: CronCompactJob) =>
+    props.host.onNavigate?.("cron", { search: jobSearch(job) });
+  // The dot on a group's heading opens the group's first failed automation.
+  const groupFailureIndicator = (jobs: CronCompactJob[], open: () => void) => {
+    const job = jobs.find(failing);
+    const label = job && `${t("common.failed")} · ${job.displayName ?? job.name}`;
+    return job ? (
+      <a
+        class="sidebar-session-group-status"
+        href={`${cronPath()}${jobSearch(job)}`}
+        aria-label={label}
+        title={label}
+        onClick={(event) =>
+          handleNavigationClick(event, () => {
+            open();
+            openJob(job);
+          })
+        }
+      >
+        <span
+          class="sidebar-session-group-attention sidebar-session-group-attention--danger"
+          aria-hidden="true"
+        />
+      </a>
+    ) : undefined;
+  };
   const Row = (row: { job: CronCompactJob; group: AutomationGroup }) => {
-    const href = () => `${cronPath()}?job=${encodeURIComponent(row.job.id)}`;
     const current = () => props.host.activeRouteId === "cron" && openedJob() === row.job.id;
     return (
       <a
         class={["nav-item sidebar-automations__row", { "nav-item--active": current() }]}
-        href={href()}
+        href={`${cronPath()}${jobSearch(row.job)}`}
         aria-current={current() ? "page" : undefined}
-        onClick={(event) =>
-          handleNavigationClick(event, () =>
-            props.host.onNavigate?.("cron", { search: `?job=${encodeURIComponent(row.job.id)}` }),
-          )
-        }
+        onClick={(event) => handleNavigationClick(event, () => openJob(row.job))}
       >
         <span class="sidebar-automations__copy">
           <span class="sidebar-automations__name">{row.job.displayName ?? row.job.name}</span>
@@ -264,7 +278,9 @@ export function SidebarAutomations(props: {
             <Show when={groups()[group].length > 0}>
               <SidebarListGroup
                 label={t(`cron.tabs.${group}`)}
-                indicator={groupFailureIndicator(groups()[group])}
+                indicator={groupFailureIndicator(groups()[group], () =>
+                  (filtered() ? setShownOpen : setOpen)(true),
+                )}
                 open={shownOpen()}
                 onToggle={() => (filtered() ? setShownOpen : setOpen)(!shownOpen())}
               >

@@ -67,6 +67,7 @@ export type PluginCatalogResultsProps = PluginDiscoveryState & {
   onQueryChange: (query: string) => void;
   onOpenEntry: (id: string) => void;
   onInstall: (id: string) => void;
+  onRetryInstall: (id: string) => void;
   onLoadMore: () => void;
   onRetry: () => void;
 };
@@ -140,13 +141,19 @@ function CatalogCard(props: {
   const state = createMemo(() => installedState(props.plugin, props.state.installedByCatalogId));
   const progress = () => props.state.installProgress?.get(`install:${props.plugin.id}`);
   const installing = () => Boolean(progress() && progress()?.finishedAt === undefined);
-  const installed = () => state() !== null && !installing();
+  const retry = () => progress()?.retry;
+  const installed = () =>
+    state() !== null &&
+    !installing() &&
+    retry()?.kind !== "reload" &&
+    progress()?.operation !== "reload";
   const busy = () => Boolean(props.state.busy?.[`install:${props.plugin.id}`]);
   const canInstall = () =>
     props.state.canInstall &&
-    props.plugin.local.action === "install" &&
     !busy() &&
-    !props.state.messages?.[`install:${props.plugin.id}`]?.savedInstall;
+    (Boolean(retry()) ||
+      (props.plugin.local.action === "install" &&
+        !props.state.messages?.[`install:${props.plugin.id}`]?.savedInstall));
   return (
     <article
       class="plugin-catalog-card plugin-catalog-row plugin-catalog-entry"
@@ -192,17 +199,19 @@ function CatalogCard(props: {
                 disabled={!canInstall()}
                 progress={progress()}
                 onInstall={() => props.state.onInstall(props.plugin.id)}
+                onRetry={() => props.state.onRetryInstall(props.plugin.id)}
               />
             )}
           </div>
         </div>
-        {renderPluginRowMessage(props.state.messages?.[`install:${props.plugin.id}`], {
-          busy: busy(),
-          onContinue:
-            props.state.canInstall && props.state.onContinueInstall
-              ? (request) => props.state.onContinueInstall?.(props.plugin.id, request)
-              : undefined,
-        })}
+        {!retry() &&
+          renderPluginRowMessage(props.state.messages?.[`install:${props.plugin.id}`], {
+            busy: busy(),
+            onContinue:
+              props.state.canInstall && props.state.onContinueInstall
+                ? (request) => props.state.onContinueInstall?.(props.plugin.id, request)
+                : undefined,
+          })}
       </div>
     </article>
   );

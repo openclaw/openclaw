@@ -172,6 +172,43 @@ function interruptReadyPeer(
   return changed.promise;
 }
 
+it("bounds unacknowledged observations while normal RPCs continue on the same socket", async () => {
+  const { server, endpoint } = await listen();
+  const admitted = acceptHello(server);
+  const connection = makeConnection({ endpoint, requestTimeoutMs: 100 });
+  const [peer] = await Promise.all([admitted, connection.start()]);
+  using warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+  const frames: string[] = [];
+  peer.on("message", (data) => {
+    const frame = JSON.parse(rawDataToString(data)) as { id: string; method: string };
+    if (frame.method === "worker.model.observe") {
+      frames.push(frame.id);
+    } else if (frame.method === "worker.heartbeat") {
+      reply(peer, frame.id, { receivedAtMs: 1, status: "ok", ownerEpoch: 1 });
+    }
+  });
+  const observation = {
+    modelCallId: "00112233-4455-4677-8899-aabbccddeeff",
+    runEpoch: 1,
+    occurredAtMs: 1,
+    stage: "started" as const,
+  };
+  for (let i = 0; i < 20; i++) {
+    connection.rpc.sendModelObservation(observation);
+  }
+  const heartbeat = () => connection.rpc.request("heartbeat", { sentAtMs: 1, status: "busy" });
+  await expect(heartbeat()).resolves.toMatchObject({ ok: true });
+  expect(frames).toHaveLength(8);
+  expect(warning).toHaveBeenCalledOnce();
+  // A malformed observation ACK returns its slot and never closes the turn socket.
+  reply(peer, frames[0]!, { recorded: false });
+  await heartbeat();
+  connection.rpc.sendModelObservation({ ...observation, stage: "succeeded" });
+  await expect(heartbeat()).resolves.toMatchObject({ ok: true });
+  expect(frames).toHaveLength(9);
+  expect(connection.state.kind).toBe("ready");
+});
+
 it("keeps a presence read pending through both cold geolocation download windows", async () => {
   const { server, endpoint } = await listen();
   const admitted = acceptHello(server);

@@ -3,6 +3,7 @@ import { getProviderRateLimitState } from "../llm/provider-rate-limit.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { isProfileInCooldown } from "./auth-profiles/usage-state.js";
 import { isFailoverError } from "./failover-error.js";
+import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "./failover/error.js";
 import { isFallbackCandidateSkipped } from "./fallback-skip-cache.js";
 import { resolveAgentHarnessPolicy } from "./harness/policy.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
@@ -93,6 +94,24 @@ export function prepareModelFallbackRateLimit(
   );
   return {
     ...orderFallbackCandidatesByRateLimit(candidates, snapshot),
+    cooldownReset: (candidate: ModelFallbackCandidate, authStore: AuthProfileStore) => {
+      try {
+        // A planned direct or usable attempt is not an account-wide cooldown refusal.
+        prepareFallbackCandidateAuth({ ...context, candidate, authStore, preparedModels }, false);
+      } catch (error) {
+        if (
+          isFailoverError(error) &&
+          error.code === AUTH_PROFILE_COOLDOWN_ERROR_CODE &&
+          error.reason === "rate_limit"
+        ) {
+          return {
+            rateLimitResetAt: error.rateLimitResetAt,
+            rateLimitAccounts: error.rateLimitAccounts,
+          };
+        }
+      }
+      return {};
+    },
     isFinalAttempt(chain: ModelFallbackCandidate[], index: number, excluded: ReadonlySet<string>) {
       return !chain
         .slice(index + 1)
@@ -104,51 +123,65 @@ export function prepareModelFallbackRateLimit(
   };
 }
 
+type FallbackAuthContext = RateLimitContext & {
+  candidate: ModelFallbackCandidate;
+  preparedModels?: PreparedModelRuntimeSnapshot["fallbackRateLimitModels"];
+};
+
+function prepareFallbackCandidateAuth(
+  params: FallbackAuthContext,
+  allowTransientCooldownProbe: boolean,
+) {
+  const { candidate, cfg, authStore } = params;
+  const lookup = { provider: candidate.provider, modelId: candidate.model, cfg };
+  const routeKey = modelKey(candidate.provider, candidate.model);
+  const model = params.preparedModels?.has(routeKey)
+    ? params.preparedModels.get(routeKey)
+    : resolveFallbackRateLimitModel(lookup);
+  if (!model && allowTransientCooldownProbe) {
+    return undefined;
+  }
+  const runtime =
+    params.resolveAgentHarnessRuntimeOverride?.(candidate.provider, candidate.model) ??
+    resolveAgentHarnessPolicy({
+      ...lookup,
+      config: cfg,
+      modelApi: model?.api,
+      modelBaseUrl: model?.baseUrl,
+      agentId: params.agentId,
+      sessionKey: params.sessionKey,
+    }).runtime;
+  // Native harnesses select their own transport/account after admission.
+  if (allowTransientCooldownProbe && runtime !== "openclaw" && runtime !== "auto") {
+    return undefined;
+  }
+  const prepared = prepareAgentRuntimeAuth({
+    provider: candidate.provider,
+    modelId: candidate.model,
+    modelApi: model?.api,
+    modelBaseUrl: model?.baseUrl,
+    config: cfg,
+    agentId: params.agentId,
+    agentDir: params.agentDir,
+    authProfileStore: authStore ?? { version: 1, profiles: {} },
+    sessionAuthProfileId: params.userLockedAuthProfileId,
+    sessionAuthProfileSource: params.userLockedAuthProfileId ? "user" : undefined,
+    allowTransientCooldownProbe,
+    harnessId: allowTransientCooldownProbe ? "openclaw" : runtime,
+  });
+
+  return { prepared, model };
+}
+
 /** Reads shared health only from routes and accounts the auth owner can already identify. */
-function readFallbackCandidateRateLimit(
-  params: RateLimitContext & {
-    candidate: ModelFallbackCandidate;
-    preparedModels?: PreparedModelRuntimeSnapshot["fallbackRateLimitModels"];
-  },
-): CandidateRateLimit {
+function readFallbackCandidateRateLimit(params: FallbackAuthContext): CandidateRateLimit {
   const { candidate, cfg, authStore } = params;
   try {
-    const lookup = { provider: candidate.provider, modelId: candidate.model, cfg };
-    const routeKey = modelKey(candidate.provider, candidate.model);
-    const model = params.preparedModels?.has(routeKey)
-      ? params.preparedModels.get(routeKey)
-      : resolveFallbackRateLimitModel(lookup);
-    if (!model) {
+    const auth = prepareFallbackCandidateAuth(params, true);
+    if (!auth?.model) {
       return { eligible: true };
     }
-    const runtime =
-      params.resolveAgentHarnessRuntimeOverride?.(candidate.provider, candidate.model) ??
-      resolveAgentHarnessPolicy({
-        ...lookup,
-        config: cfg,
-        modelApi: model.api,
-        modelBaseUrl: model.baseUrl,
-        agentId: params.agentId,
-        sessionKey: params.sessionKey,
-      }).runtime;
-    // Native harnesses select their own transport/account after admission.
-    if (runtime !== "openclaw" && runtime !== "auto") {
-      return { eligible: true };
-    }
-    const prepared = prepareAgentRuntimeAuth({
-      provider: candidate.provider,
-      modelId: candidate.model,
-      modelApi: model.api,
-      modelBaseUrl: model.baseUrl,
-      config: cfg,
-      agentId: params.agentId,
-      agentDir: params.agentDir,
-      authProfileStore: authStore ?? { version: 1, profiles: {} },
-      sessionAuthProfileId: params.userLockedAuthProfileId,
-      sessionAuthProfileSource: params.userLockedAuthProfileId ? "user" : undefined,
-      allowTransientCooldownProbe: true,
-      harnessId: "openclaw",
-    });
+    const { model, prepared } = auth;
     const authScope = params.userLockedAuthProfileId ?? prepared.plan.forwardedAuthProfileId;
     if (
       candidate.routeOrigin !== "requested" &&

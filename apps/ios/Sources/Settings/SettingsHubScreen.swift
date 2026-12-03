@@ -9,6 +9,7 @@ struct SettingsHubScreen: View {
     @Environment(AppAppearanceModel.self) private var appearanceModel
     @Environment(GatewayConnectionController.self) private var gatewayController
     @AppStorage("screen.preventSleep") private var preventSleep = true
+    @AppStorage(LiveActivityPreference.key) private var liveActivitiesEnabled = false
     @State private var showApprovalNotificationSettings = false
     @State private var embedCompatibility = DashboardEmbedCompatibility()
     @Binding var navigationPath: [SettingsRoute]
@@ -57,6 +58,7 @@ struct SettingsHubScreen: View {
                 self.appearance
                 NativeNotificationSettingsRow()
                 self.link("Voice & Talk", icon: "mic", route: .voiceAndTalk)
+                self.liveActivitiesRow
                 self.link("Permissions", icon: "checkmark.shield", route: .permissions)
                 self.link("Accessories", icon: "applewatch", route: .accessories)
                 Toggle(isOn: self.$preventSleep) {
@@ -278,6 +280,20 @@ struct SettingsHubScreen: View {
         .accessibilityIdentifier("SettingsHub.Appearance")
     }
 
+    /// Like Notifications, the row stays quiet once the feature is on and says Off until then.
+    private var liveActivitiesRow: some View {
+        NavigationLink(value: SettingsRoute.liveActivities) {
+            HStack {
+                self.label("Live Activities", icon: "platter.filled.top.iphone")
+                if !self.liveActivitiesEnabled {
+                    Spacer(minLength: 8)
+                    SettingsValueText("Off")
+                }
+            }
+        }
+        .accessibilityIdentifier("SettingsHub.LiveActivities")
+    }
+
     private func label(_ title: LocalizedStringKey, icon: String) -> some View {
         Label {
             Text(title).font(SettingsType.label)
@@ -297,6 +313,8 @@ struct SettingsHubScreen: View {
             LocalDeviceSettingsScreen(layout: .voiceAndTalk)
                 .navigationTitle("Voice & Talk")
                 .navigationBarTitleDisplayMode(.inline)
+        case .liveActivities:
+            LiveActivitySettingsScreen()
         case .permissions:
             LocalDeviceSettingsScreen(layout: .permissions)
                 .navigationTitle("Permissions")

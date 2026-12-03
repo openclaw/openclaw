@@ -5,6 +5,7 @@ import {
   evaluateWorkflowExpression,
   readCiWorkflow,
   readWorkflow,
+  runWorkflowShellScript,
 } from "./ci-workflow.test-support.js";
 
 const auxiliary = [
@@ -137,6 +138,24 @@ describe("hourly main CI admission", () => {
       expect(evaluate(guards.if, { ...context, eventName })).toBe(false);
     }
     expect(evaluate(guards.if, { ...context, ciOnPush: "true" })).toBe(false);
+  });
+
+  it("fails hourly UI budget overages without failing PRs for unchanged base debt", () => {
+    const check = ci.jobs["control-ui-performance"].steps.find((step: { run?: string }) =>
+      step.run?.includes("ui:check-performance"),
+    );
+    const baseSha = "a".repeat(40);
+    const command = 'pnpm() { echo "$*"; [[ "$1" != ui:check-performance ]]; }\n' + check.run;
+    for (const [event, calls, status] of [
+      ["schedule", ["ui:build", "ui:check-performance"], 1],
+      ["pull_request", [`ui:check-performance:base ${baseSha}`], 0],
+    ] as const) {
+      const result = runWorkflowShellScript(command, {
+        env: { ...process.env, GITHUB_EVENT_NAME: event, CHECKOUT_BASE_SHA: baseSha },
+      });
+      expect(result.stdout.trim().split("\n"), event).toEqual(calls);
+      expect(result.status, event).toBe(status);
+    }
   });
 
   it("runs shutdown and suppression regressions on every main push", () => {

@@ -16,7 +16,6 @@ import {
 } from "../../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import * as turnCapability from "../../gateway/message-action-turn-capability.js";
-import { resolveMessageChannelSelection } from "../../infra/outbound/channel-selection.js";
 import {
   resolveMessageBroadcastAccountPlan,
   validateExplicitMessageAccountSelection,
@@ -69,6 +68,7 @@ import {
   normalizeMessageToolIdempotencyKeyPart,
 } from "./message-tool-idempotency.js";
 import {
+  prepareMessageActionAccount,
   projectScheduledMessageActionPartialResult,
   shouldRevalidateCompletedMessageAction,
 } from "./message-tool-scheduled-execution.js";
@@ -251,6 +251,7 @@ function* createMessageToolSteps(
         authorization: trustedTurnContext,
         currentPromptReaction,
         sourceReplyOperation,
+        sourceReplyProgress,
         config: rawConfig,
         scheduledRead,
         assertDashboardReadCurrent,
@@ -280,24 +281,16 @@ function* createMessageToolSteps(
           ? decisions.executionIdentityToken
           : undefined;
       const deliveryRunId = options?.runId ?? executionIdentityToken?.runId;
-      const scheduledWrite = isScheduledMessageWriteAction(action)
-        ? messageActionAuthorization.scheduled
-        : undefined;
-      const scheduledPolicy = (scheduledRead ?? scheduledWrite)?.policy;
-      const scheduledAccountId =
-        scheduledPolicy?.mode === "account" ? scheduledPolicy.ownerAccountId : undefined;
+      const scopedGrant =
+        scheduledRead ??
+        (isScheduledMessageWriteAction(action) ? messageActionAuthorization.scheduled : undefined);
       if (normalizeOptionalString(options?.messageActionTurnCapability) && !trustedTurnContext) {
         decisions.recordTurnCapabilityInactive();
         throw new Error("message action turn capability is no longer active");
       }
       const scheduled = messageActionAuthorization.scheduled;
       const assertActionCurrent = composeSessionSourceAssertion(
-        [
-          assertCaller,
-          (scheduledRead ?? scheduledWrite)
-            ? (scheduled?.assertSourceCurrent ?? scheduled?.assertCurrent)
-            : scheduled?.assertCurrent,
-        ],
+        [assertCaller, scopedGrant?.assertSourceCurrent ?? scheduled?.assertCurrent],
         (assertSources) => {
           turnAuthority.assertCurrent();
           assertSources();
@@ -430,16 +423,15 @@ function* createMessageToolSteps(
           checkResolvedAccount: false,
         }),
       );
-      if (action === "broadcast" && requestedChannel && requestedChannel !== "all") {
-        // Authorize and execute the same canonical provider. Otherwise an unavailable
-        // hint can fall back to the current provider only after account authorization.
-        const selection = await resolveMessageChannelSelection({
-          cfg: rawConfig,
-          channel: requestedChannel,
-          fallbackChannel: effectiveCurrentChannel.currentChannelProvider,
-        });
-        params.channel = selection.channel;
-      }
+      const scheduledAccountId = await prepareMessageActionAccount({
+        grant: scopedGrant,
+        cfg: rawConfig,
+        params,
+        action,
+        requestedChannel,
+        toolContext: effectiveCurrentChannel,
+        agentId: resolvedAgentId,
+      });
       const scope = resolveMessageSecretScope({
         channel: params.channel,
         target: params.target,
@@ -703,17 +695,14 @@ function* createMessageToolSteps(
             currentSourceReply,
           );
           groupThread.record(result, sourceReply, currentSourceReply, sourceReplyFinal);
-          if (
-            messageDelivery?.status === "settled" &&
-            !messageDelivery.partialDelivery &&
-            sourceReplyFinal !== false &&
-            !result.dryRun &&
-            currentSourceReply
-          ) {
-            messageDelivery.sourceReplyDelivered = true;
-            // A later stall cannot erase this answer; recovery and its notice read it.
-            sourceReplyOperation?.markSourceReplyDelivered();
-          }
+          embeddedMessageDelivery.recordSourceReplySettlement({
+            result,
+            delivery: messageDelivery,
+            currentSourceReply,
+            final: sourceReplyFinal,
+            operation: sourceReplyOperation,
+            progress: sourceReplyProgress,
+          });
           if (action === "poll-vote" && pollVoteEchoRoute && pollEchoSessionKey) {
             const details = toolResult?.details as { pollVotedOption?: unknown } | undefined;
             recordPollVote(pollEchoSessionKey, pollVoteEchoRoute, details?.pollVotedOption);

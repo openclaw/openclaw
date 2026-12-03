@@ -60,19 +60,6 @@ import { logWs, summarizeAgentEventForWsLog } from "./ws-log.js";
 // authoritative registry key, including malformed/sessionless agent events.
 const log = createSubsystemLogger("gateway/broadcast");
 
-const SESSION_SUBSCRIPTION_EVENTS = new Set([
-  "agent",
-  "chat",
-  "chat.side_result",
-  "session.observer",
-  "session.narration",
-  // Mirrors the raw agent tool event (full args/result snapshots) onto
-  // session subscribers; omitting it here would hand scoped clients the
-  // exact payload the registry gate suppresses on the `agent` event.
-  "session.tool",
-  "socket.drain",
-]);
-
 type EncodedSessionPayload = readonly Buffer[];
 type FramePayload = string | Buffer | EncodedSessionPayload;
 type RecipientFrames = Map<string | undefined, Map<number, SerializedGatewayFrame>>;
@@ -237,7 +224,7 @@ export function createGatewayBroadcaster(params: {
     );
     let sessionEventMetrics: ReturnType<typeof prepareSessionEventMetrics> | null = null;
     const sessionSubscriptionVerified = opts?.sessionSubscriptionVerified === true;
-    const isSessionSubscriptionEvent = SESSION_SUBSCRIPTION_EVENTS.has(event);
+    const unscopedConnIds = params.clients.unscopedSessionRecipients(event, payload);
     const sessionMessageSubscribers = params.sessionMessageSubscribers;
     const outputOnly =
       (event === "agent" || event === "session.tool") &&
@@ -249,11 +236,9 @@ export function createGatewayBroadcaster(params: {
     const subscriptionRequired = event === "session.typing" || sessionSubscriptionVerified;
     let sessionSubscriberConnIdsByKey: ReadonlySet<string>[] | undefined;
     let recipientConnIds = targetConnIds;
-    if (!retained && !recipientConnIds && (subscriptionRequired || isSessionSubscriptionEvent)) {
+    if (!retained && !recipientConnIds && (subscriptionRequired || unscopedConnIds)) {
       // The subscription owner supplies candidates; live authority is still checked at delivery.
-      const audience = new Set(
-        subscriptionRequired ? undefined : params.clients.unscopedSessionEventConnIds,
-      );
+      const audience = new Set(subscriptionRequired ? undefined : unscopedConnIds);
       sessionSubscriberConnIdsByKey = sessionMessageSubscribers
         ? sessionKeys.map((key) => sessionMessageSubscribers.get(key))
         : [];
@@ -363,8 +348,7 @@ export function createGatewayBroadcaster(params: {
         continue;
       }
       const requiresSessionSubscription =
-        subscriptionRequired ||
-        (isSessionSubscriptionEvent && !params.clients.unscopedSessionEventConnIds.has(c.connId));
+        subscriptionRequired || unscopedConnIds?.has(c.connId) === false;
       if (
         requiresSessionSubscription &&
         !(isTargeted && sessionSubscriptionVerified && !retained)

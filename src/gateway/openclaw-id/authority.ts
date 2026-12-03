@@ -50,7 +50,7 @@ import {
 import { nextPeopleExpiry } from "./invite-expiry.js";
 import { withSweptInvites, resolveReport, resolvedInvite } from "./invite-sweep.js";
 import { createBrowserRequestHandler, retainBrowserRequests } from "./member-browser-requests.js";
-import { canonicalMemberProfiles, type OpenClawIdMemberProfiles } from "./member-profiles.js";
+import { createCanonicalMemberProfiles, type OpenClawIdMemberProfiles } from "./member-profiles.js";
 import { retainMemberRecoveryUses } from "./member-recovery-uses.js";
 import {
   assertMemberRoleDefined,
@@ -113,8 +113,9 @@ export function createOpenClawIdAuthority(
     write: writeStoredClaw,
   },
   memberRolesEnabled: () => boolean = () => true,
+  onMemberAccessReduced?: (profileId: string) => Promise<void>,
 ) {
-  const profiles = store.profiles ?? canonicalMemberProfiles;
+  const profiles = store.profiles ?? createCanonicalMemberProfiles(onMemberAccessReduced);
   let record: StoredClaw | undefined;
   let loading: Promise<StoredClaw | undefined> | undefined;
   let writeFailure: Error | undefined;

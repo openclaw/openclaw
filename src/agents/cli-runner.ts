@@ -17,6 +17,7 @@ import {
 } from "./accepted-session-spawn.js";
 import { bindOperatorModelExecution, readRunOperatorAuthority } from "./admitted-run-context.js";
 import type { CliOutput } from "./cli-output-contracts.js";
+import { resolveCliAssistantRows } from "./cli-runner/assistant-identity.js";
 import { runCliBeforeAgentReply } from "./cli-runner/before-agent-reply.js";
 import { acceptsCliLiveSession } from "./cli-runner/cli-live-session-registry.js";
 import {
@@ -43,7 +44,6 @@ import {
   persistApprovedCliUserTurnTranscript,
   persistCliAssistantTranscript,
   persistCliRunBlock,
-  resolveCliAssistantRows,
   resolveCliAssistantStopReason,
   runCliAgentEndHook,
 } from "./cli-runner/cli-run-transcript.js";
@@ -205,7 +205,7 @@ async function runCliAgentInternal(
       userPrompt: context.params.prompt,
     });
     // Settlement owns post-commit tolerance: an authority loss after the final
-    // reply commits records a warning and stays successful (#170757); authority
+    // reply commits records a warning and stays successful; authority
     // checks live at the protected effect boundaries in the run params instead.
     return await runPreparedCliAgent(context, diagnosticLifecycle);
   } finally {
@@ -341,8 +341,8 @@ async function runPreparedCliAgentOwned(
   // or replay. Its flushed native session is the chat's only continuity, so bind
   // it into the still-empty binding. A first turn whose stream was refused as
   // unparseable is kept the same way so the fallback retry resumes it.
-  // Superseded, restarted, resumed, and forked runs keep the abort guards from
-  // #147139 and bind nothing here.
+  // Superseded, restarted, resumed, and forked runs keep their abort guards
+  // and bind nothing here.
   const persistStoppedFirstCliSession = async (
     error: unknown,
     output: CliOutput,
@@ -423,7 +423,7 @@ async function runPreparedCliAgentOwned(
       diagnosticLifecycle || promptImages || !turnSideEffectsDisabled
         ? {
             promptImages,
-            ...(turnSideEffectsDisabled ? {} : { onNativeReply: nativeReplies.add }),
+            ...(turnSideEffectsDisabled ? {} : nativeReplies.callbacks),
             ...(diagnosticLifecycle
               ? {
                   onPhase: diagnosticLifecycle.setPhase,
@@ -617,7 +617,9 @@ async function runPreparedCliAgentOwned(
             ...resultContext.preparedContextAgentMeta,
             ...(pricedUsage.costUsd !== undefined ? { costUsd: pricedUsage.costUsd } : {}),
           },
-          output,
+          output: assistantTranscript.committedCheckpointId
+            ? { ...output, resumeCheckpointId: assistantTranscript.committedCheckpointId }
+            : output,
           preparedReply,
           effectiveCliSessionId,
           bindingFlushOk,
