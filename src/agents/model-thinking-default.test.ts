@@ -715,6 +715,7 @@ it("uses the registered Qwen owner for the selected Flash profile default", asyn
         const row: ModelCatalogEntry = {
           provider,
           id: modelId,
+          name: modelId,
           reasoning: true,
           api: "openai-completions",
           thinkingLevelMap: { minimal: "low", high: "xhigh", max: "xhigh" },
