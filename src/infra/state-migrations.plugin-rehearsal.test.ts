@@ -3,7 +3,7 @@ import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { applyPluginDoctorCompatibilityMigrations } from "../plugins/doctor-contract-registry.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import { clearPluginDoctorContractRegistryCache } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import { waitForPluginCacheRetirement } from "../plugins/plugin-cache.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
@@ -141,7 +141,8 @@ it.each(["automatic", "post-session"] as const)(
     expect(readDeferredPluginMigrations({ env })).toEqual([
       expect.objectContaining({ pluginId: "external-owner", requiresStateMigration: true }),
     ]);
-    expect(applyPluginDoctorCompatibilityMigrations(config, { env }).changes).toContain(
+    const contracts = await readPluginDoctorContracts({ config, env, surface: "configRepair" });
+    expect(contracts.applyCompatibilityMigrations(config).changes).toContain(
       "external-owner config repaired",
     );
     // An update marker alone is also used by live Doctor and cannot defer work.

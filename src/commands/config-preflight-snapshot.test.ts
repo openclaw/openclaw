@@ -32,6 +32,7 @@ import {
   createAgentDatabaseInspectionRefusal,
   inspectAgentDatabaseAdmission,
 } from "../state/agent-database-admission.js";
+import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
 import * as databasePreflight from "../state/openclaw-database-preflight.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import {
@@ -126,6 +127,29 @@ it("reports plugin metadata work and state upgrade timing in startup admission t
         stderr.mockRestore();
       }
     });
+  });
+});
+
+it("projects an invalid included config for startup without rewriting its source", async () => {
+  await withDoctorConfigPreflightHome(async (home) => {
+    const configPath = writeConfig(home, { $include: "gateway.json", plugins: { enabled: false } });
+    const includePath = path.join(path.dirname(configPath), "gateway.json");
+    const includedRaw = '{ "gateway": { "mode": "local", "bind": "localhost" } }\n';
+    fs.writeFileSync(includePath, includedRaw);
+    const initial = await readCore();
+    expect(initial.valid).toBe(false);
+    await using snapshots = createConfigPreflightSnapshotReader();
+    const result = await withLiveStateReads(
+      () => snapshots.read({ ...metadataOptions, purpose: "startup" }),
+      { startupConfig: true },
+    );
+    expect(result.snapshot.valid).toBe(true);
+    expect(result.snapshot.config.gateway?.bind).toBe("loopback");
+    expect(result.snapshot.hash).toBe(initial.hash);
+    expect(result.snapshot.raw).toBe(initial.raw);
+    expect(fs.readFileSync(configPath, "utf8")).toBe(initial.raw);
+    expect(fs.readFileSync(includePath, "utf8")).toBe(includedRaw);
+    expect(fs.existsSync(`${configPath}.bak`)).toBe(false);
   });
 });
 

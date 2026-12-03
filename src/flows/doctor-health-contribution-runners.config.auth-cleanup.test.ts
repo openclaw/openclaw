@@ -34,7 +34,7 @@ vi.mock("../agents/auth-profiles.js", () => ({
 }));
 
 vi.mock("../commands/doctor/shared/config-flow-steps.js", () => ({
-  restoreDoctorConfigEnvRefs: (cfg: OpenClawConfig) => cfg,
+  restoreDoctorConfigReferences: (_contracts: unknown, cfg: OpenClawConfig) => cfg,
 }));
 
 vi.mock("../config/config.js", async (importOriginal) => ({

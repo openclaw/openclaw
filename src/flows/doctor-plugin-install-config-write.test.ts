@@ -30,7 +30,7 @@ vi.mock("../commands/onboard-helpers.js", () => ({
 }));
 
 vi.mock("../commands/doctor/shared/config-flow-steps.js", () => ({
-  restoreDoctorConfigEnvRefs: (config: unknown) => config,
+  restoreDoctorConfigReferences: (_contracts: unknown, config: unknown) => config,
 }));
 
 beforeEach(() => {
