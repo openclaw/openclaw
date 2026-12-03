@@ -70,8 +70,62 @@ describe("worktree Git size estimates", () => {
     await git(repo, "commit", "-m", "advance complete base");
     await expect(estimateWorktreeGitBytes(repo, "HEAD")).resolves.toBe(12_288);
 
-    expect(calls("ls-tree")).toHaveLength(1);
+    expect(calls("--format=%(objectsize)")).toHaveLength(1);
     expect(calls("--missing=print")).toHaveLength(1);
+  });
+
+  it("uses Git 2.34 tree sizes when formatted ls-tree is unavailable", async () => {
+    const root = tempDirs.make("openclaw-legacy-tree-size-");
+    const repo = await initializeGitFixture(root, "repo", "base.txt", "base\n");
+    const run = commandExec.runCommandBuffered;
+    const commands = vi
+      .spyOn(commandExec, "runCommandBuffered")
+      .mockImplementation(async (argv, options) => {
+        if (argv.includes("--format=%(objectsize)")) {
+          return {
+            stdout: Buffer.alloc(0),
+            stderr: Buffer.from("unbekannte Option"),
+            code: 129,
+            signal: null,
+            killed: false,
+            termination: "exit",
+          };
+        }
+        return await run(argv, options);
+      });
+
+    await expect(estimateWorktreeGitBytes(repo, "HEAD")).resolves.toBe(4096);
+    expect(commands.mock.calls.some(([argv]) => argv.includes("-l") && argv.includes("-z"))).toBe(
+      true,
+    );
+  });
+
+  it.each([
+    Buffer.from("100644 blob 0123456789012345678901234567890123456789       4\tsecret"),
+    Buffer.from("100644 blob invalid       4\tsecret\0"),
+    Buffer.from("\0"),
+  ])("rejects a malformed Git 2.34 tree inventory without disclosing it", async (stdout) => {
+    const root = tempDirs.make("openclaw-invalid-legacy-tree-size-");
+    const repo = await initializeGitFixture(root, "repo", "base.txt", "base\n");
+    const run = commandExec.runCommandBuffered;
+    vi.spyOn(commandExec, "runCommandBuffered").mockImplementation(async (argv, options) => {
+      if (!argv.includes("ls-tree")) {
+        return await run(argv, options);
+      }
+      return {
+        stdout: argv.includes("--format=%(objectsize)") ? Buffer.alloc(0) : Buffer.from(stdout),
+        stderr: Buffer.alloc(0),
+        code: argv.includes("--format=%(objectsize)") ? 129 : 0,
+        signal: null,
+        killed: false,
+        termination: "exit",
+      };
+    });
+
+    const error = await estimateWorktreeGitBytes(repo, "HEAD").catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain("Git tree inventory");
+    expect((error as Error).message).not.toContain("secret");
   });
 
   it.each(["blob", "commit"])("sizes the target when a cached %s is gone", async (missing) => {
@@ -219,11 +273,11 @@ describe("worktree Git size estimates", () => {
       expect(typeof input === "string" ? input : Buffer.from(input ?? []).toString("utf8")).toBe(
         `${missing.join("\n")}\n`,
       );
-      const sizes = bufferedSpy.mock.calls.filter(
-        ([argv]) => argv[0] === "git" && argv.includes("ls-tree"),
+      const sizeAttempts = bufferedSpy.mock.calls.filter(
+        ([argv]) => argv[0] === "git" && argv.includes("--format=%(objectsize)"),
       );
-      expect(sizes).toHaveLength(2);
-      expect(sizes[0]?.[1]?.env?.GIT_NO_LAZY_FETCH).toBe("1");
+      expect(sizeAttempts).toHaveLength(2);
+      expect(sizeAttempts[0]?.[1]?.env?.GIT_NO_LAZY_FETCH).toBe("1");
       // The worker boundary carries only missing IDs, not the complete checkout inventory.
       expect(censusBytes).toEqual([missing.reduce((bytes, oid) => bytes + oid.length + 2, 0)]);
       commandSpy.mockClear();
