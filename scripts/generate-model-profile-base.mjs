@@ -25,6 +25,11 @@ if (process.argv.includes("--check")) {
 // Keep SDK compatibility exports lightweight while YAML owns the profile data.
 for (const [name, exportName, sourcePath] of [
   ["gpt-5", "GPT5_MODEL_PROFILE", "../src/agents/model-profiles/gpt-5.yml"],
+  [
+    "google-gemini-3-5-flash",
+    "GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE",
+    "../extensions/google/model-profiles/gemini-3-5-flash.yml",
+  ],
   ["openai-gpt-5", "OPENAI_GPT5_MODEL_PROFILE", "../extensions/openai/model-profiles/gpt-5.yml"],
 ]) {
   const profileSource = new URL(sourcePath, import.meta.url);
