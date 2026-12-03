@@ -120,46 +120,52 @@ describe("OpenClaw model profiles", () => {
     ).toBe(baseProfileId);
   });
 
-  it("binds Sonnet 5.5 high to embedded Anthropic chat and inherits Tool Search", () => {
-    const profileId = "openclaw/anthropic-sonnet-5-5";
-    const context = {
-      ...selectedContext,
-      providerId: "anthropic",
-      canonicalModelId: "claude-sonnet-5-5",
-      wireModelId: "claude-sonnet-5-5",
-      classes: ["openclaw:anthropic-sonnet-5-5"],
-    };
-    const { resolved, toolSearch } = resolveBuiltInModelProfile(context);
-    expect(resolved.profileId).toBe(profileId);
-    expect(resolved.selection.source).toBe("class");
-    expect(resolved.ancestry.map(({ profileId: ancestor }) => ancestor)).toEqual([
-      baseProfileId,
-      profileId,
-    ]);
-    expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "high" });
-    expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
-      profileId,
-      packIdentity: "openclaw/built-in",
-      inherited: false,
-    });
-    expect(toolSearch.defaults).toMatchObject({
-      enabled: true,
-      searchDefaultLimit: 8,
-      maxSearchLimit: 20,
-    });
-    expect(toolSearch.origins.searchDefaultLimit).toMatchObject({
-      profileId: baseProfileId,
-      kind: "base",
-      inherited: true,
-    });
-    for (const other of [
-      { ...context, runtime: "claude-cli" },
-      { ...context, providerId: "amazon-bedrock" },
-      { ...context, classes: [] },
-    ]) {
-      expect(resolveBuiltInModelProfile(other).resolved.profileId).toBe(baseProfileId);
-    }
-  });
+  it.each([
+    { family: "sonnet", level: "high" },
+    { family: "haiku", level: "medium" },
+  ])(
+    "binds $family 5.5 $level to embedded Anthropic chat and inherits Tool Search",
+    ({ family, level }) => {
+      const profileId = `openclaw/anthropic-${family}-5-5`;
+      const context = {
+        ...selectedContext,
+        providerId: "anthropic",
+        canonicalModelId: `claude-${family}-5-5`,
+        wireModelId: `claude-${family}-5-5`,
+        classes: [`openclaw:anthropic-${family}-5-5`],
+      };
+      const { resolved, toolSearch } = resolveBuiltInModelProfile(context);
+      expect(resolved.profileId).toBe(profileId);
+      expect(resolved.selection.source).toBe("class");
+      expect(resolved.ancestry.map(({ profileId: ancestor }) => ancestor)).toEqual([
+        baseProfileId,
+        profileId,
+      ]);
+      expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level });
+      expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+        profileId,
+        packIdentity: "openclaw/built-in",
+        inherited: false,
+      });
+      expect(toolSearch.defaults).toMatchObject({
+        enabled: true,
+        searchDefaultLimit: 8,
+        maxSearchLimit: 20,
+      });
+      expect(toolSearch.origins.searchDefaultLimit).toMatchObject({
+        profileId: baseProfileId,
+        kind: "base",
+        inherited: true,
+      });
+      for (const other of [
+        { ...context, runtime: "claude-cli" },
+        { ...context, providerId: "amazon-bedrock" },
+        { ...context, classes: [] },
+      ]) {
+        expect(resolveBuiltInModelProfile(other).resolved.profileId).toBe(baseProfileId);
+      }
+    },
+  );
 
   it("keeps explicit agent precedence and inherits untouched owner defaults with base origin", () => {
     const leaf = fixtureProfile("leaf", toolSearchOwner({ searchDefaultLimit: 3 }), {
