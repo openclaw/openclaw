@@ -10,7 +10,9 @@ import {
   claimAgentRunContext,
   claimAgentRunDelegatedAuthority,
   clearAgentRunContext,
+  getActiveAgentRunDelegatedAuthority,
   getAgentRunContext,
+  readAgentRunDelegatedAuthorityFailure,
   registerAgentRunDelegatedAuthorityClosedHandler,
   releaseAgentRunContext,
   releaseAgentRunDelegatedAuthority,
@@ -150,6 +152,34 @@ test.each(["release", "abort"])(
     expect(() => claimAgentRunApprovalAuthority(worker, [])).toThrow("no longer active");
   },
 );
+
+test("names a retained delegated source failure through a derived approval lease", () => {
+  const instance = { instanceId: "source-failure-instance", runId: "source-failure-run" };
+  let fail = false;
+  const root = claimAgentRunDelegatedAuthority(instance, () => {
+    if (fail) {
+      throw Object.assign(
+        new Error(
+          "session changed before sessions.send; retry the request [lifecycle revision changed]",
+        ),
+        { name: "SessionMutationAuthorizationChangedError" },
+      );
+    }
+  });
+  onTestFinished(() => releaseAgentRunDelegatedAuthority(root));
+  const worker = claimAgentRunApprovalAuthority(root, [new AbortController().signal]);
+  fail = true;
+  // The registry retains the failure under the parent authority while refusing the exact source.
+  expect(getActiveAgentRunDelegatedAuthority(instance)).toBeUndefined();
+  // refuseOwner holds the derived lease, not the parent authority, so the lookup must reach under it.
+  const failure = readAgentRunDelegatedAuthorityFailure(worker);
+  expect(failure?.cause).toMatchObject({ name: "SessionMutationAuthorizationChangedError" });
+  expect((failure?.cause as Error)?.message).toContain("session changed before sessions.send");
+  // A sibling run never inherits another run's retained cause.
+  expect(
+    readAgentRunDelegatedAuthorityFailure(claimAuthority("other-instance", "other-run")),
+  ).toBeUndefined();
+});
 
 test("stale projection sweeping cannot retire a live delegated authority claim", () => {
   const clock = vi.spyOn(Date, "now").mockReturnValue(100);
