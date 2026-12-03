@@ -1,6 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { NativeSubagentsSnapshot } from "../../../../packages/gateway-protocol/src/index.js";
-import type { GatewayEventFrame } from "../../api/gateway.ts";
+import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { createStandaloneSidebarNarration } from "../../components/app-sidebar-session-narration.ts";
@@ -39,6 +39,8 @@ import { buildToolStreamIdentity, toolStreamIdentityRunId } from "./tool-stream-
 
 const MAX_RETAINED_CALLS = 1024;
 
+// One invalidation token per client also covers panels opened during the fresh read.
+const historyRevisions = new WeakMap<GatewayBrowserClient, string>();
 // Gateway frames carry a per-connection sequence. Unsequenced transports
 // still deliver the same publication payload to all of their consumers.
 const unsequencedChanges = new WeakMap<object, number>();
@@ -76,11 +78,11 @@ export type SubagentsPanelInput = {
   agentId: string;
   presented: boolean;
   includeDescendants?: boolean;
+  mobile?: boolean;
 };
 
 type Metrics = SubagentActivitySnapshot & {
   history: "unread" | "ready" | "failed";
-  historyRevision?: string;
   countOnly?: Set<string>;
   liveToolObserved: boolean;
   preparedCalls: Set<string>;
@@ -191,6 +193,7 @@ export class SubagentsPanelData {
       normalizeAgentId(input.agentId) !== normalizeAgentId(this.input?.agentId);
     const changed =
       parentChanged ||
+      Boolean(input.mobile) !== Boolean(this.input?.mobile) ||
       Boolean(input.includeDescendants) !== Boolean(this.input?.includeDescendants);
     if (!changed && input.presented === this.input?.presented) {
       return;
@@ -335,6 +338,9 @@ export class SubagentsPanelData {
         if (metrics && row.sessionId && row.sessionId === held?.sessionId) {
           // Call counts span runs of the same transcript; the current step does not.
           this.endMetricCoverage(metrics);
+          if (!held?.activeRunIds?.some((id) => row.activeRunIds?.includes(id))) {
+            metrics.unidentifiedCall = false;
+          }
         } else {
           this.metrics.delete(row.key);
         }
@@ -366,7 +372,7 @@ export class SubagentsPanelData {
         startedAt: row.startedAt,
         updatedAt: row.updatedAt,
       })),
-      openSessionKey: this.inspectedKey ?? "",
+      openSessionKey: this.input?.mobile ? "" : (this.inspectedKey ?? ""),
       agentId: this.input?.agentId ?? "main",
     });
   }
@@ -414,9 +420,10 @@ export class SubagentsPanelData {
   }
 
   private readMetrics(): void {
-    const row = this.inspectedKey
-      ? this.sessions.find((candidate) => candidate.key === this.inspectedKey)
-      : undefined;
+    const row =
+      this.inspectedKey && !this.input?.mobile
+        ? this.sessions.find((candidate) => candidate.key === this.inspectedKey)
+        : undefined;
     const metrics = row && this.metricsFor(row.key);
     if (this.metricsRead) {
       if (this.metricsRead.metrics === metrics) {
@@ -448,7 +455,7 @@ export class SubagentsPanelData {
       "subagent-panel",
       row.key,
       row.sessionId,
-      metrics.historyRevision,
+      historyRevisions.get(scope.client),
     ]);
     void requestSharedHistory(
       null,
@@ -470,34 +477,52 @@ export class SubagentsPanelData {
           return;
         }
         const snapshot = readSubagentActivitySnapshot(history);
+        // A complete persisted page can still carry only a byte-bounded suffix of live events.
+        const fullPage = snapshot.complete && !history.inFlightRun;
+        snapshot.complete = fullPage && snapshot.calls.size <= MAX_RETAINED_CALLS;
+        for (const id of snapshot.calls.keys()) {
+          if (snapshot.calls.size <= MAX_RETAINED_CALLS) {
+            break;
+          }
+          snapshot.calls.delete(id);
+        }
         let countOnly: Set<string> | undefined;
         for (const [id, item] of metrics.calls) {
-          if (previous.get(id) === item) {
-            // Prior evidence can extend a bounded tail's count, never its current step.
-            if (!snapshot.complete && !snapshot.calls.has(id)) {
-              snapshot.calls.set(id, item);
+          const recorded = snapshot.calls.get(id);
+          if (!recorded) {
+            const stale = metrics.countOnly?.has(id);
+            if (
+              stale &&
+              fullPage &&
+              !row.activeRunIds?.includes(toolStreamIdentityRunId(id) ?? "")
+            ) {
+              continue;
+            }
+            if (snapshot.calls.size >= MAX_RETAINED_CALLS) {
+              snapshot.complete = false;
+              continue;
+            }
+            snapshot.calls.set(id, item);
+            if (stale) {
               (countOnly ??= new Set()).add(id);
+              snapshot.complete = false;
             }
             continue;
           }
-          if (snapshot.calls.get(id)?.phase !== "end" || item.phase === "end") {
+          // History owns the label unless this inspector saw a new update while waiting.
+          if (previous.get(id) !== item && (recorded.phase !== "end" || item.phase === "end")) {
             const prepared = metrics.preparedCalls.has(id);
             const update = readSubagentToolEvent(
               prepared ? "item" : "tool",
               prepared ? item : { ...item, phase: item.phase === "end" ? "result" : item.phase },
-              snapshot.calls.get(id),
+              recorded,
             );
             if (update) {
               snapshot.calls.set(id, update);
             }
           }
         }
-        if (snapshot.calls.size > MAX_RETAINED_CALLS) {
-          snapshot.calls.clear();
-          countOnly = undefined;
-          metrics.preparedCalls.clear();
-          snapshot.complete = false;
-        }
+        metrics.preparedCalls.clear();
         metrics.calls = snapshot.calls;
         metrics.countOnly = countOnly;
         metrics.complete = snapshot.complete && !metrics.unidentifiedCall;
@@ -545,11 +570,9 @@ export class SubagentsPanelData {
         const row = this.sessions.find((candidate) =>
           areUiSessionKeysEquivalent(candidate.key, info.key),
         );
-        if (row) {
+        if (row && this.scope) {
+          historyRevisions.set(this.scope.client, historyRevision(event));
           this.metrics.delete(row.key);
-          if (this.inspectedKey === row.key) {
-            this.metricsFor(row.key).historyRevision = historyRevision(event);
-          }
           this.readMetrics();
           this.publish();
         }

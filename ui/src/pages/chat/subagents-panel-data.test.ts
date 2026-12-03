@@ -342,18 +342,17 @@ describe("Subagents panel data ownership", () => {
     const inspectedCount = () =>
       f.data.rows.find((entry) => entry.session.key === inspected.key)?.callCount;
     expect(inspectedCount()).toEqual({ count: 2, exact: false });
-    snapshot = [
+    const stepHistory = (ids: string[], progressText: string) => [
       {
         role: "assistant",
         runId: "run-1",
         content: [],
-        activity: [
-          readItem({ itemId: "item-0", toolCallId: "call-0", phase: "end", status: "completed" }),
-          readItem({ itemId: "item-2", toolCallId: "call-2", phase: "end", status: "completed" }),
-          readItem({ toolCallId: "call-1", progressText: "Fresh inspected step" }),
-        ],
+        activity: ids.map((toolCallId) =>
+          readItem({ itemId: toolCallId, toolCallId, progressText }),
+        ),
       },
     ];
+    snapshot = stepHistory(["call-0", "call-2", "call-1"], "Fresh inspected step");
     await f.data.refresh();
     expect(reads).toHaveLength(2);
     f.data.inspect(inspected.key);
@@ -361,6 +360,13 @@ describe("Subagents panel data ownership", () => {
     expect(inspectedCount()).toEqual({ count: 3, exact: true });
     expect(inspectedView()?.activity).toBe("Fresh inspected step");
     expect(reads).toEqual([inspected.key, inspected.key, inspected.key]);
+    f.data.inspect(null);
+    await vi.waitFor(() => expect(f.subscriptions.has(inspected.key)).toBe(false));
+    snapshot = stepHistory(["call-0", "call-1"], "Later inspected step");
+    f.data.inspect(inspected.key);
+    await f.when(() => inspectedView()?.activity === "Later inspected step");
+    expect(reads).toHaveLength(4);
+    expect(inspectedCount()).toEqual({ count: 3, exact: false });
   });
 
   it("retries a failed finished child only when inspected again", async () => {
@@ -394,6 +400,22 @@ describe("Subagents panel data ownership", () => {
     expect(reads).toBe(2);
   });
 
+  it("applies mobile input before a cached roster can restart the retained detail read", async () => {
+    const row = child("retained");
+    const read = vi.fn(() => history(row, 1));
+    const f = rowFixture(() => row, read);
+    const input = { sessionKey: parentKey, agentId: "main", presented: true };
+    f.data.sync({ ...input, includeDescendants: true });
+    const warm = f.sessions.observeList(childSessionListQuery(parentKey), () => {});
+    onTestFinished(() => warm.dispose());
+    f.data.inspect(row.key);
+    await f.when(() => view(f)?.callCount?.exact === true);
+    f.data.sync({ ...input, mobile: true });
+    await f.data.refresh();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(view(f)?.session.key).toBe(row.key);
+  });
+
   it("shares a fresh post-compaction history between two inspecting panels", async () => {
     const row = child("compacted");
     const before = createDeferred<ChatHistoryResult>();
@@ -422,15 +444,76 @@ describe("Subagents panel data ownership", () => {
       ts: 1,
       session: row,
     });
+    const late = new SubagentsPanelData(f.context, () => {});
+    onTestFinished(() => late.dispose());
+    late.sync({ sessionKey: parentKey, agentId: "main", presented: true });
+    await vi.waitFor(() => expect(late.rows).toHaveLength(1));
+    late.inspect(row.key);
     before.resolve(history(row, 1));
     after.resolve(history(row, 0));
     await vi.waitFor(() =>
-      expect([view(f)?.callCount, sibling.rows[0]?.callCount]).toEqual([
+      expect([view(f)?.callCount, sibling.rows[0]?.callCount, late.rows[0]?.callCount]).toEqual([
+        { count: 0, exact: true },
         { count: 0, exact: true },
         { count: 0, exact: true },
       ]),
     );
     expect(reads).toBe(2);
+  });
+
+  it.each([false, true])(
+    "shares observed calls with a late inspector (in-flight replay=%s)",
+    async (replay) => {
+      const row = runningChild("joined");
+      const response = createDeferred<ChatHistoryResult>();
+      const read = vi.fn(() => response.promise);
+      const f = fixture((params) => page(params.spawnedBy ? [row] : []), read);
+      const sibling = new SubagentsPanelData(f.context, () => {});
+      onTestFinished(() => sibling.dispose());
+      onTestFinished(() => response.resolve(history(row)));
+      await ready(f);
+      sibling.sync({ sessionKey: parentKey, agentId: "main", presented: true });
+      await vi.waitFor(() => expect(sibling.rows).toHaveLength(1));
+      f.data.inspect(row.key);
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+      f.publish(row, readItem({ toolCallId: "observed" }));
+      expect(sibling.rows[0]?.callCount).toEqual({ count: 1, exact: false });
+      sibling.inspect(row.key);
+      response.resolve({
+        ...history(row, 1),
+        ...(replay ? { inFlightRun: { runId: "run-1", events: [] } } : {}),
+      });
+      const expected = { count: 2, exact: !replay };
+      await vi.waitFor(() =>
+        expect([view(f)?.callCount, sibling.rows[0]?.callCount]).toEqual([expected, expected]),
+      );
+      expect(read).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("keeps the fresh page when retained calls exceed capacity", async () => {
+    let row = runningChild("capacity");
+    let result = history(row, 1024);
+    const f = rowFixture(
+      () => row,
+      () => result,
+    );
+    await inspectMetrics(f, row, () => view(f)?.callCount?.exact === true);
+    row = { ...row, activeRunIds: ["run-2"] };
+    result = {
+      ...history(row, [
+        {
+          role: "assistant",
+          runId: "run-2",
+          content: [],
+          activity: [readItem({ toolCallId: "fresh", progressText: "Fresh page" })],
+        },
+      ]),
+      hasMore: true,
+    };
+    await f.data.refresh();
+    await vi.waitFor(() => expect(view(f)?.activity).toBe("Fresh page"));
+    expect(view(f)?.callCount).toEqual({ count: 1024, exact: false });
   });
 
   it("retains observed calls when the inspected run settles after returning to the list", async () => {
@@ -601,8 +684,11 @@ describe("Subagents panel data ownership", () => {
   });
 
   it("withdraws an exact count on an item-only live frame without losing public activity", async () => {
-    const row = runningChild("activity");
-    const f = rowFixture(() => row);
+    let row = runningChild("activity");
+    const f = rowFixture(
+      () => row,
+      () => history(row, row.status === "done" ? 1 : 0),
+    );
     await inspectMetrics(f, row);
     const data = readItem();
     const publish = (item: Record<string, unknown>, seq: number) =>
@@ -610,8 +696,11 @@ describe("Subagents panel data ownership", () => {
     publish(data, 1);
     expect(view(f)?.callCount).toBeUndefined();
     expect(view(f)?.activity).toBe(READING);
-    publish({ ...data, phase: "update", toolCallId: "call-read" }, 2);
+    publish({ ...data, phase: "update", toolCallId: "call-0" }, 2);
     expect(view(f)).toMatchObject({ callCount: { count: 1, exact: false }, activity: READING });
+    row = { ...row, status: "done", hasActiveRun: false, activeRunIds: [] };
+    await f.data.refresh();
+    await vi.waitFor(() => expect(view(f)?.callCount).toEqual({ count: 1, exact: true }));
   });
 
   it("prefers public progress and tool purpose over the observer digest while hiding routine calls", async () => {
