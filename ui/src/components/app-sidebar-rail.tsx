@@ -1,18 +1,11 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, lazy, Show, onSettled } from "solid-js";
-import {
-  SESSION_ICON_GLYPH_IDS,
-  SESSION_ICON_SVG_DATA_URL_PREFIX,
-} from "../../../packages/gateway-protocol/src/session-agent-status.ts";
+import { createMemo, createSignal, For, Show, onSettled } from "solid-js";
 import {
   isPluginsHubRoute,
   isRailSectionPin,
   SIDEBAR_NAV_ROUTES,
-  USERS_SECTION_PLUGIN_PAGES,
-  normalizeSidebarEntries,
   sidebarSectionForRoute,
   parseSidebarEntry,
-  serializeSidebarEntry,
   titleForRoute,
   type SidebarZoneEntry,
 } from "../app-navigation.ts";
@@ -30,21 +23,25 @@ import { forgetSectionLocation } from "../lib/section-navigation.ts";
 import { nativeListener } from "../lib/solid-native-listener.ts";
 import { navigationItemCurrent } from "../plugins/navigation-sections.ts";
 import { isSidebarRouteActive } from "./app-sidebar-nav-menus.tsx";
+import { SidebarPagesMenu, sidebarNavigationClick } from "./app-sidebar-pages.tsx";
 import {
   sidebarCollapsedByChoice,
   renderSidebarAgentCard,
   renderAppSidebarFooterBar,
-  renderAppSidebarPluginTab,
+  renderAppSidebarPluginEntry,
+  sidebarNavigationDestinations,
   type AppSidebarRenderHost,
 } from "./app-sidebar-render.tsx";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import { personActivityLink, personActivityRouting } from "./person-activity-link.ts";
-import { SessionIconGraphic } from "./session-icon-glyph-solid.tsx";
-import { SidebarViewBoundary } from "./sidebar-view-boundary.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { Popover, type PopoverHandle } from "./solid/popover.tsx";
 import { SessionOwnerAvatar } from "./solid/session-owner-chip.tsx";
-import { SessionGlyph, renderSessionUnreadBadge } from "./solid/session-presentation.tsx";
+import {
+  SessionGlyph,
+  SessionIcon,
+  renderSessionUnreadBadge,
+} from "./solid/session-presentation.tsx";
 
 type SidebarZone = ReturnType<AppSidebarRenderHost["reconciledSidebarZone"]>;
 type RailPinTouchPress = {
@@ -54,31 +51,6 @@ type RailPinTouchPress = {
   timer?: ReturnType<typeof setTimeout>;
   opened: boolean;
 };
-
-const SidebarPagesMenu = lazy(() => import("./app-sidebar-pages.tsx"), {
-  export: "SidebarPagesMenu",
-});
-
-/**
- * Before a rail or menu destination opens. The page decides the sidebar, so choosing a section
- * only opens a sidebar the user had closed. Choosing the section already open returns to its
- * start: Automations and Dashboards forget the page they would otherwise reopen.
- */
-function revealDestination(host: AppSidebarRenderHost, entry: SidebarZoneEntry) {
-  if (host.onExitSettings) {
-    return;
-  }
-  const section = entry.type === "route" ? sidebarSectionForRoute(entry.route) : undefined;
-  if (!section) {
-    return;
-  }
-  if (host.navigationView === section && section === "automations") {
-    forgetSectionLocation(section);
-  }
-  if (!isMobileNavLayout() && sidebarCollapsedByChoice(host)) {
-    host.onToggleSidebar?.();
-  }
-}
 
 const PEEK_DELAY_MS = 300;
 
@@ -175,11 +147,27 @@ function attachRailPeek(host: AppSidebarRenderHost, rail: HTMLElement): () => vo
 }
 
 export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
+  // An explicit section choice reopens a collapsed sidebar. Choosing Automations again
+  // clears its remembered page before navigation.
+  function revealDestination(entry: SidebarZoneEntry | null) {
+    if (host.onExitSettings) {
+      return;
+    }
+    const section = entry?.type === "route" ? sidebarSectionForRoute(entry.route) : undefined;
+    if (!section) {
+      return;
+    }
+    if (host.navigationView === section && section === "automations") {
+      forgetSectionLocation(section);
+    }
+    if (!isMobileNavLayout() && sidebarCollapsedByChoice(host)) {
+      host.onToggleSidebar?.();
+    }
+  }
+
   const zone = createMemo(() => host.reconciledSidebarZone());
   const pins = createMemo(() =>
-    (normalizeSidebarEntries(host.sidebarSnapshot?.entries ?? host.sidebarEntries) ?? []).filter(
-      (entry) => !entry.startsWith("session:"),
-    ),
+    zone().sidebarEntries.filter((entry) => !entry.startsWith("session:")),
   );
   // Saved order is kept; the rail shows native sections first, then everything else.
   const sectionPins = createMemo(() => pins().filter(isRailSectionPin));
@@ -187,12 +175,12 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
   // The agent avatar above only switches agents; Sessions below it opens the session list, and
   // "more" below the sections opens a page menu. A page that brings its own sidebar list, like
   // Systems, is not the Sessions list.
-  const sessionsPressed = () =>
+  const viewPressed = (view: "sessions" | "online") =>
     host.navigationVisible &&
     !host.onExitSettings &&
     !host.navigationCollapsed &&
-    host.navigationView === "sessions" &&
-    !host.contextualSidebar;
+    host.navigationView === view &&
+    (view !== "sessions" || !host.contextualSidebar);
   // Focus returns to the open view's button, and shell chrome anchors to it.
   const registerView = (view: "sessions" | "online") =>
     elementRef((element: HTMLButtonElement) => {
@@ -203,11 +191,54 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
         }
       };
     });
-  const peoplePressed = () =>
-    host.navigationVisible &&
-    !host.onExitSettings &&
-    !host.navigationCollapsed &&
-    host.navigationView === "online";
+  const viewButton = (view: "sessions" | "online") => {
+    const sessions = view === "sessions";
+    const title = () => (sessions ? titleForRoute("sessions") : t("presence.peopleTitle"));
+    const open = () => {
+      const mobile = isMobileNavLayout();
+      let returnToSession = false;
+      if (sessions) {
+        const state = host.router?.getState();
+        const pending = state?.pendingMatches[0];
+        const route = (pending ?? state?.matches[0])?.routeId ?? host.activeRouteId;
+        returnToSession = !mobile && !isSessionRouteId(route);
+        if (viewPressed(view) && !(pending && returnToSession)) {
+          return;
+        }
+      }
+      host.navigationView = view;
+      if (host.onExitSettings) {
+        host.onExitSettings();
+      } else if (!mobile && sidebarCollapsedByChoice(host)) {
+        host.onToggleSidebar?.();
+      }
+      if (!sessions && !mobile) {
+        host.onNavigate?.("activity");
+      } else if (returnToSession && !host.onExitSettings) {
+        if (host.sessionKey) {
+          host.selectSession(host.sessionKey);
+        } else {
+          host.onNavigate?.("chat");
+        }
+      }
+      host.invalidate();
+    };
+    return (
+      <openclaw-tooltip prop:content={title()}>
+        <button
+          ref={registerView(view)}
+          type="button"
+          class="sidebar-rail__button"
+          data-navigation-view={view}
+          aria-label={title()}
+          aria-pressed={viewPressed(view) ? "true" : "false"}
+          onClick={open}
+        >
+          <Icon name={sessions ? "sessions" : "users"} filled={viewPressed(view)} />
+        </button>
+      </openclaw-tooltip>
+    );
+  };
   let pagesMenu: PopoverHandle | undefined;
   let moreButton: HTMLButtonElement | undefined;
   const [pagesMenuOpen, setPagesMenuOpen] = createSignal(false);
@@ -219,6 +250,17 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
     const stops = [app?.router.subscribe(changed), app?.plugins.subscribe(changed)];
     return () => stops.forEach((stop) => stop?.());
   });
+  const destinations = createMemo(() => {
+    opened();
+    return sidebarNavigationDestinations(host);
+  });
+  const current = (key: string, section: boolean) => {
+    const items = destinations();
+    const item = items.find((candidate) => candidate.key === key);
+    return item
+      ? navigationItemCurrent(items, item, window.location, section)
+      : host.activeRouteId === "plugin" && host.activePluginTabId === key;
+  };
   // "More" marks where you are when the open page lives in its menu and no rail item marks it,
   // read by the rule each item marks itself with.
   const moreHoldsPage = createMemo(() => {
@@ -226,13 +268,12 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
     const route = host.activeRouteId;
     const pluginPage = host.activePluginTabId;
     const menuRoute = route && isPluginsHubRoute(route) ? "plugins" : route;
-    const inMenu = pluginPage
-      ? !USERS_SECTION_PLUGIN_PAGES.has(pluginPage)
-      : menuRoute !== "sessions" && SIDEBAR_NAV_ROUTES.some((entry) => entry === menuRoute);
+    const inMenu =
+      Boolean(pluginPage) ||
+      (menuRoute !== "sessions" && SIDEBAR_NAV_ROUTES.some((entry) => entry === menuRoute));
     if (!inMenu) {
       return false;
     }
-    const registrations = host.pluginNavigation();
     return !pins().some((key) => {
       const entry = parseSidebarEntry(key);
       if (entry?.type === "route") {
@@ -241,29 +282,23 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
       if (entry?.type !== "plugin") {
         return false;
       }
-      const item = registrations.find((candidate) => candidate.key === entry.key);
-      return item
-        ? navigationItemCurrent(registrations, item, window.location, true)
-        : route === "plugin" && pluginPage === entry.key;
+      return current(entry.key, true);
     });
   });
   // A section's pin stands for its open children unless the open child is pinned itself:
   // the most specific pin marks where you are.
-  const sectionsYielding = createMemo(() => {
-    opened();
-    const registrations = host.pluginNavigation();
-    return new Set(
-      registrations
-        .filter(
-          (item) =>
-            item.value.parent &&
-            pins().includes(`plugin:${item.key}`) &&
-            navigationItemCurrent(registrations, item, window.location, false),
-        )
-        .map((item) => `${item.pluginId}/${item.value.parent}`),
+  const openChildren = createMemo(() => {
+    const items = destinations();
+    return items.filter(
+      (item) =>
+        item.parentKey &&
+        pins().includes(`plugin:${item.key}`) &&
+        navigationItemCurrent(items, item, window.location, false),
     );
   });
-  const standsForSection = (key: string) => !sectionsYielding().has(key);
+  const standsForSection = (key: string) =>
+    !openChildren().some((child) => child.parentKey === key);
+  const renderPin = (key: string) => renderRailPin(host, key, zone, standsForSection, current);
   return [
     <nav
       ref={elementRef((element: HTMLElement) => attachRailPeek(host, element))}
@@ -274,70 +309,8 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
     >
       {renderSidebarAgentCard(host)}
       <div class="sidebar-rail__views">
-        <openclaw-tooltip prop:content={titleForRoute("sessions")}>
-          <button
-            ref={registerView("sessions")}
-            type="button"
-            class="sidebar-rail__button"
-            data-navigation-view="sessions"
-            aria-label={titleForRoute("sessions")}
-            aria-pressed={sessionsPressed() ? "true" : "false"}
-            onClick={() => {
-              // Already showing its list, Sessions stays put rather than leaving the page.
-              if (sessionsPressed()) {
-                return;
-              }
-              host.navigationView = "sessions";
-              if (host.onExitSettings) {
-                host.onExitSettings();
-              } else if (!isMobileNavLayout() && sidebarCollapsedByChoice(host)) {
-                host.onToggleSidebar?.();
-              }
-              // Off a session page, Sessions returns to the session last open, in its preferred
-              // face; the mobile drawer closes on navigation, so there it only opens the list.
-              if (
-                !host.onExitSettings &&
-                !isMobileNavLayout() &&
-                !isSessionRouteId(host.activeRouteId)
-              ) {
-                if (host.sessionKey) {
-                  host.selectSession(host.sessionKey);
-                } else {
-                  host.onNavigate?.("chat");
-                }
-              }
-              host.invalidate();
-            }}
-          >
-            <Icon name="sessions" filled={sessionsPressed()} />
-          </button>
-        </openclaw-tooltip>
-        <openclaw-tooltip prop:content={t("presence.peopleTitle")}>
-          <button
-            ref={registerView("online")}
-            type="button"
-            class="sidebar-rail__button"
-            data-navigation-view="online"
-            aria-label={t("presence.peopleTitle")}
-            aria-pressed={peoplePressed() ? "true" : "false"}
-            onClick={() => {
-              // People is the Users section: Activity in the content, people in the sidebar.
-              host.navigationView = "online";
-              if (host.onExitSettings) {
-                host.onExitSettings();
-              } else if (!isMobileNavLayout() && sidebarCollapsedByChoice(host)) {
-                host.onToggleSidebar?.();
-              }
-              // The mobile drawer closes on navigation, so there People only opens the list.
-              if (!isMobileNavLayout()) {
-                host.onNavigate?.("activity");
-              }
-              host.invalidate();
-            }}
-          >
-            <Icon name="users" filled={peoplePressed()} />
-          </button>
-        </openclaw-tooltip>
+        {viewButton("sessions")}
+        {viewButton("online")}
       </div>
       <div
         class={[
@@ -346,45 +319,15 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
         ]}
         aria-label={t("nav.customize")}
         // Capture runs before the pin's own link navigates.
-        ref={nativeListener(
-          "click",
-          (event: MouseEvent) => {
-            if (
-              event.button !== 0 ||
-              event.metaKey ||
-              event.ctrlKey ||
-              event.shiftKey ||
-              event.altKey ||
-              !event
-                .composedPath()
-                .some(
-                  (target) =>
-                    target instanceof Element &&
-                    target.matches("a[href], button:not([disabled], [data-navigation-view])"),
-                )
-            ) {
-              return;
-            }
-            const pin = event
-              .composedPath()
-              .find(
-                (target): target is Element =>
-                  target instanceof Element && target.hasAttribute("data-sidebar-entry"),
-              );
-            const entry = pin ? parseSidebarEntry(pin.getAttribute("data-sidebar-entry")) : null;
-            if (entry) {
-              revealDestination(host, entry);
-            }
-          },
-          true,
+        ref={sidebarNavigationClick(
+          "a[href], button:not([disabled], [data-navigation-view])",
+          revealDestination,
         )}
         onDragOver={(event) => host.sessionOrganizer.handleSidebarZoneDragOver(event)}
         onDragLeave={(event) => host.sessionOrganizer.handleSidebarZoneDragLeave(event)}
         onDrop={(event) => host.sessionOrganizer.handleSidebarZoneDrop(event)}
       >
-        <For each={sectionPins()}>
-          {(key) => renderRailPin(host, parseSidebarEntry(key)!, zone, standsForSection)}
-        </For>
+        <For each={sectionPins()}>{renderPin}</For>
         <openclaw-tooltip prop:content={t("nav.pages")}>
           <button
             ref={(element) => (moreButton = element)}
@@ -407,13 +350,11 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
         <Show when={otherPins().length > 0}>
           <span class="sidebar-rail__separator" aria-hidden="true" />
         </Show>
-        <For each={otherPins()}>
-          {(key) => renderRailPin(host, parseSidebarEntry(key)!, zone, standsForSection)}
-        </For>
+        <For each={otherPins()}>{renderPin}</For>
       </div>
       <div class="sidebar-rail__bottom">{renderAppSidebarFooterBar(host)}</div>
     </nav>,
-    // Outside the rail so its rows keep full Pages styling instead of icon-only rail controls.
+    // Keep the rows unmounted until opening, but render the available links on the first open.
     <Popover
       id="sidebar-pages-menu"
       label={t("nav.pages")}
@@ -426,28 +367,28 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
       onOpenChange={setPagesMenuOpen}
       ref={(handle) => (pagesMenu = handle)}
     >
-      <SidebarViewBoundary>
-        <SidebarPagesMenu
-          host={host}
-          onNavigate={(entry) => {
-            pagesMenu?.hide();
-            if (entry) {
-              revealDestination(host, entry);
-            }
-          }}
-        />
-      </SidebarViewBoundary>
+      <SidebarPagesMenu
+        host={host}
+        destinations={destinations()}
+        openChild={openChildren()[0]}
+        current={current}
+        onNavigate={(entry) => {
+          pagesMenu?.hide();
+          revealDestination(entry);
+        }}
+      />
     </Popover>,
   ];
 }
 
 function renderRailPin(
   host: AppSidebarRenderHost,
-  entry: SidebarZoneEntry,
+  serialized: string,
   zone: () => SidebarZone,
   standsForSection: (key: string) => boolean,
+  isCurrent: (key: string, section: boolean) => boolean,
 ): JSX.Element {
-  const serialized = serializeSidebarEntry(entry);
+  const entry = parseSidebarEntry(serialized)!;
   const session = () => (entry.type === "session" ? zone().sessionRows.get(entry.key) : undefined);
   const owner = () =>
     entry.type === "person"
@@ -513,31 +454,18 @@ function renderRailPin(
         </Show>
       </a>
     ) : entry.type === "route" ? (
-      host.sidebarMenus.renderRoute(entry.route, host, triggerRef)
+      host.sidebarMenus.renderRoute(entry.route, host, triggerRef, { rail: true })
+    ) : entry.type === "plugin" ? (
+      renderAppSidebarPluginEntry(
+        host,
+        entry.key,
+        tab,
+        () => standsForSection(entry.key),
+        isCurrent,
+        triggerRef,
+      )
     ) : (
-      <Show
-        when={session()}
-        fallback={
-          entry.type === "plugin" ? (
-            <Show
-              when={tab()}
-              fallback={
-                <Show when={plugin()} fallback={undefined}>
-                  <openclaw-plugin-contributions
-                    prop:kind={"navigation"}
-                    prop:navigationKey={entry.key}
-                    prop:navigationChildren={false}
-                    prop:navigationSection={entry.type === "plugin" && standsForSection(entry.key)}
-                    prop:navigationMenus={host.sidebarMenus}
-                  />
-                </Show>
-              }
-            >
-              {(item) => renderAppSidebarPluginTab(host, item, triggerRef)}
-            </Show>
-          ) : undefined
-        }
-      >
+      <Show when={session()}>
         {(row) => (
           <a
             ref={triggerRef}
@@ -681,13 +609,7 @@ function RailSessionGlyph(props: { session: SidebarRecentSession; label: string 
   const subagentsWorking = createMemo(
     () => (props.session.subagentSummary?.runningChildCount ?? props.session.runningChildCount) > 0,
   );
-  const graphic = createMemo(() =>
-    Boolean(
-      props.session.icon &&
-      (props.session.icon.startsWith(SESSION_ICON_SVG_DATA_URL_PREFIX) ||
-        SESSION_ICON_GLYPH_IDS.some((id) => id === props.session.icon)),
-    ),
-  );
+  const ownRunActive = () => props.session.isRunVisuallyActive ?? props.session.hasActiveRun;
   const initials = () =>
     (props.label.match(/[\p{L}\p{N}]+/gu) ?? [])
       .slice(0, 2)
@@ -698,33 +620,15 @@ function RailSessionGlyph(props: { session: SidebarRecentSession; label: string 
     <SessionGlyph
       content={
         props.session.icon ? (
-          <span
-            class={graphic() ? "session-glyph__icon" : "session-glyph__emoji"}
-            aria-hidden="true"
-          >
-            {graphic() ? <SessionIconGraphic icon={props.session.icon} /> : props.session.icon}
-          </span>
+          <SessionIcon icon={props.session.icon} inlineGlyph />
         ) : (
           <span class="sidebar-rail__monogram" aria-hidden="true">
             {initials() || "?"}
           </span>
         )
       }
-      running={
-        (props.session.isRunVisuallyActive ?? props.session.hasActiveRun) ||
-        subagentsWorking() ||
-        (props.session.backgroundProcessCount ?? 0) > 0
-      }
-      queued={
-        (props.session.isRunVisuallyActive ?? props.session.hasActiveRun) &&
-        props.session.status === "queued" &&
-        !subagentsWorking()
-      }
-      background={
-        !(props.session.isRunVisuallyActive ?? props.session.hasActiveRun) &&
-        !subagentsWorking() &&
-        (props.session.backgroundProcessCount ?? 0) > 0
-      }
+      running={ownRunActive() || subagentsWorking()}
+      queued={ownRunActive() && props.session.status === "queued" && !subagentsWorking()}
       badge={props.session.unread ? renderSessionUnreadBadge() : undefined}
     />
   );

@@ -34,6 +34,7 @@ import { resolveSystemRunApprovalRequestContext } from "../../infra/system-run-a
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { normalizeCommandSpans } from "../../shared/exec-approval-command-spans.js";
 import type { ExecApprovalManager } from "../exec-approval-manager.js";
+import { prepareExecApprovalParticipation } from "../exec-approval-participation.js";
 import { InvalidApprovalIdError } from "../exec-approval-registration.js";
 import {
   buildCronExecOperationBinding,
@@ -41,11 +42,15 @@ import {
 } from "../operator-approval-standing-grants.js";
 import { listCronStandingGrants, revokeCronStandingGrant } from "../operator-approval-store.js";
 import { resolveGrantExpiryDaysConfig } from "../standing-grant-expiry-config.js";
+import { approvalReaderSessionPolicy } from "./approval-record-lookup.js";
 import {
   captureApprovalWorkerOwner,
   registerPendingApprovalRecord,
 } from "./approval-registration.js";
-import { createApprovalRequestAuthority } from "./approval-request-authority.js";
+import {
+  captureApprovalAuditBinding,
+  createApprovalRequestAuthority,
+} from "./approval-request-authority.js";
 import { handlePendingApprovalRequestWithDelivery } from "./approval-request-delivery.js";
 import {
   handleApprovalWaitDecision,
@@ -85,7 +90,7 @@ export function createExecApprovalHandlers(
         manager,
         inputId: params.id,
         client,
-        ...(client?.authenticatedUserProfile ? { getCfg: context.getRuntimeConfig } : {}),
+        ...approvalReaderSessionPolicy(client, context.getRuntimeConfig),
         exposeAmbiguousPrefixError: true,
       });
       authority.assertCurrent();
@@ -119,7 +124,7 @@ export function createExecApprovalHandlers(
         manager,
         client,
         approvalKind: "exec",
-        ...(client?.authenticatedUserProfile ? { getCfg: context.getRuntimeConfig } : {}),
+        ...approvalReaderSessionPolicy(client, context.getRuntimeConfig),
       });
       authority.assertCurrent();
       respond(true, approvals, undefined);
@@ -144,10 +149,11 @@ export function createExecApprovalHandlers(
           trustedAgentRuntime &&
           context.validateAgentRuntimeApprovalAuthority?.(trustedAgentRuntime) !== true
         ) {
-          rejectRequest("agent runtime approval authority is no longer active");
+          rejectRequest("The approval run ended. Start a new turn to request approval again.");
           return;
         }
         const workerOwner = captureApprovalWorkerOwner(trustedAgentRuntime);
+        const bindAudit = captureApprovalAuditBinding(trustedAgentRuntime);
         const approvalContext = resolveSystemRunApprovalRequestContext({
           host,
           command: p.command,
@@ -169,9 +175,11 @@ export function createExecApprovalHandlers(
           respond(
             false,
             undefined,
-            errorShape(ErrorCodes.INVALID_REQUEST, "approval run already aborted", {
-              details: { reason: "EXEC_APPROVAL_RUN_ABORTED" },
-            }),
+            errorShape(
+              ErrorCodes.INVALID_REQUEST,
+              "The approval run was stopped. Start a new turn to request approval again.",
+              { details: { reason: "EXEC_APPROVAL_RUN_ABORTED" } },
+            ),
           );
           return;
         }
@@ -345,7 +353,6 @@ export function createExecApprovalHandlers(
               })
             : null,
         };
-        // An abort that lands during preparation may leave this record pending until expiry.
         let record: ReturnType<typeof manager.create>;
         try {
           record = manager.create(request, timeoutMs, explicitId);
@@ -362,9 +369,18 @@ export function createExecApprovalHandlers(
           }
           throw error;
         }
+        record.participation = await prepareExecApprovalParticipation(
+          trustedAgentRuntime,
+          runtimeConfig,
+        );
         bindApprovalRequesterMetadata({ record, client });
         if (trustedAgentRuntime) {
           record.agentRuntimeDelegatedAuthority = trustedAgentRuntime.delegatedAuthority;
+          bindAudit?.(record, {
+            kind: "exec",
+            toolName: "exec",
+            toolCallId: request.toolCallId,
+          });
         }
         const trustedExecutionIdentity = trustedAgentRuntime?.executionIdentity;
         if (trustedExecutionIdentity && requestRunId === trustedExecutionIdentity.runId) {
@@ -389,6 +405,24 @@ export function createExecApprovalHandlers(
         if (!registration) {
           return;
         }
+        if (requestRunId && context.chatRunState.hasAbortMarker(requestRunId)) {
+          await manager.forceDenyDetailed(
+            record.id,
+            "run-aborted",
+            { kind: "system", id: null },
+            "cancelled",
+          );
+          respond(
+            false,
+            undefined,
+            errorShape(
+              ErrorCodes.INVALID_REQUEST,
+              "The approval run was stopped. Start a new turn to request approval again.",
+              { details: { reason: "EXEC_APPROVAL_RUN_ABORTED" } },
+            ),
+          );
+          return;
+        }
         await handlePendingApprovalRequestWithDelivery({
           approvalKind: "exec",
           manager,
@@ -401,8 +435,12 @@ export function createExecApprovalHandlers(
           suppressDelivery: p.suppressDelivery,
           // The gateway-derived cron fact wins even when an older in-process
           // caller omits the flag: cron cards belong on approval surfaces only.
+          // Participation approvals reach only the bound creator's connections;
+          // forwarders, push and channel routes cannot resolve them.
           deliverToApprovalClientsOnly:
-            p.deliverToApprovalClientsOnly === true || cronExecutionSource !== null,
+            p.deliverToApprovalClientsOnly === true ||
+            cronExecutionSource !== null ||
+            record.participation !== undefined,
           forwardRequest: opts?.forwarder?.handleRequested.bind(opts.forwarder),
           getIosPushDelivery: () => opts?.iosPushDelivery,
         });
@@ -416,7 +454,7 @@ export function createExecApprovalHandlers(
         manager,
         inputId: params.id,
         client,
-        ...(client?.authenticatedUserProfile ? { getCfg: context.getRuntimeConfig } : {}),
+        ...approvalReaderSessionPolicy(client, context.getRuntimeConfig),
         respond,
         resolveTerminalReason: (snapshot) => {
           const runId = normalizeOptionalString(snapshot.request.runId);
@@ -549,6 +587,7 @@ export function createExecApprovalHandlers(
           decision: decisionLocal,
           resolvedBy,
           resolver,
+          operatorReview,
           guard,
         }) => {
           if (autoReviewResolution) {
@@ -556,6 +595,7 @@ export function createExecApprovalHandlers(
           }
           const grantOptions = {
             guard,
+            operatorReview,
             ...(grantExpiresAtMs !== undefined ? { grantExpiresAtMs } : {}),
           };
           return resolver

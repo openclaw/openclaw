@@ -1,13 +1,14 @@
 import fs from "node:fs";
 import { prependShellPath } from "../infra/login-shell-path-carrier.js";
 import { resolveShellCommandLaunch } from "../infra/node-shell.js";
+import { carryShellScript } from "../infra/shell-script-carrier.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import type { RunResult } from "./invoke-types.js";
 
 const OUTPUT_CAP = 200_000;
 
 // libuv reports a failed pre-exec `chdir(cwd)` as `spawn <argv0> ENOENT`, which
-// blames the shell/command instead of the missing working directory (#85202).
+// blames the shell/command instead of the missing working directory.
 // When the spawn cwd is set but is not a usable directory, name the real cause.
 // Diagnostic only: the run still fails closed — the cwd is never dropped to fall
 // back to the node's default directory.
@@ -51,12 +52,17 @@ export async function runCommand(
   assertCurrent?.();
   try {
     const launch = resolveShellCommandLaunch(argv);
-    // Only OpenClaw's generated login-shell envelope needs service PATH restoration.
     const servicePath = env?.PATH;
-    let childEnv = env;
-    if (servicePath && argv.length === 3 && argv[0] === "/bin/sh" && argv[1] === "-lc") {
-      childEnv = { ...env };
-      launch.argv = [argv[0], argv[1], prependShellPath(argv[2] ?? "", childEnv, servicePath)];
+    let childEnv: NodeJS.ProcessEnv | undefined = env;
+    const [shell, flag, script] = argv;
+    // OpenClaw's generated shell envelope carries its script outside argv; only the
+    // login form needs service PATH restoration.
+    if (argv.length === 3 && shell === "/bin/sh" && (flag === "-lc" || flag === "-c") && script) {
+      const shellEnv: NodeJS.ProcessEnv = { ...(env ?? process.env) };
+      const carried =
+        servicePath && flag === "-lc" ? prependShellPath(script, shellEnv, servicePath) : script;
+      launch.argv = [shell, flag, carryShellScript(shell, carried, shellEnv)];
+      childEnv = shellEnv;
     }
     const result = await runCommandWithTimeout(launch.argv, {
       executionIntent: "agent-tool",

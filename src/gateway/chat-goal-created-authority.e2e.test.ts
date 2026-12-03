@@ -5,7 +5,10 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { expect, it } from "vitest";
-import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import {
+  isCompletionCheckRequest,
+  writeOpenAiResponsesText,
+} from "../../test/helpers/openai-responses-sse.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
@@ -84,7 +87,7 @@ function transcriptContent(messages: unknown[] | undefined) {
 
 // Fixed provider decisions; real identified operators, tools, authority and persisted effects.
 it(
-  "finishes admitted Goal returns, refuses revoked successors, and cancels on Stop",
+  "finishes started Goal returns after role loss, refuses the next start, and honors Stop",
   { timeout: 120_000 },
   async ({ signal }) => {
     const state = await createOpenClawTestState({
@@ -161,6 +164,11 @@ it(
           reply(scenario.childResult);
           return;
         }
+        // A completion check after a final reply is not a script step; nothing advances.
+        if (isCompletionCheckRequest(text)) {
+          reply("NO_REPLY");
+          return;
+        }
         scenario.parentCalls++;
         const body = JSON.parse(text) as { input?: Array<{ type?: string; output?: unknown }> };
         const output = body.input?.findLast((item) => item.type === "function_call_output")?.output;
@@ -183,8 +191,8 @@ it(
         } else if (scenario.parentCalls === 4) {
           expect(text).toContain(scenario.childResult);
           expect(text).toContain("Active goal:");
-          // Hold actual provider I/O only after the committed child return admitted
-          // requester completion. Only explicit Stop cancels this admitted turn.
+          // Hold actual provider I/O after the committed child return. Role loss
+          // must let this turn finish; explicit Stop must close the provider.
           response.once("close", () => {
             if (!response.writableFinished) {
               scenario.providerCancelled.resolve();
@@ -384,7 +392,6 @@ it(
           ).toBe(true);
           await admin.request("users.setRole", { profileId: scenario.profile.id, role: "revoked" });
           revokedEventBoundary = events.length;
-          // Release the admitted response; the next Goal turn checks current policy.
           scenario.releaseSettlement.resolve();
         } else if (scenario.stop) {
           expect(await admin.request("sessions.abort", { key: scenario.sessionKey })).toMatchObject(
@@ -408,6 +415,7 @@ it(
         });
         expect(sibling.sessions).toEqual([]);
         expect(scenario.childCalls).toBe(1);
+        // Refusal starts no successor; only an interrupted turn pauses the Goal.
         expect(
           loadSessionEntry({ agentId: "main", sessionKey: scenario.sessionKey })?.goal,
         ).toMatchObject(
@@ -502,7 +510,29 @@ it(
               );
             }),
           ).toEqual([]);
-          expect(scenario.parentCalls).toBe(beforeRevocation.parent + 1);
+          expect(scenario.parentCalls).toBe(5);
+          const revoked = await connectGatewayClient({
+            ...connection,
+            url: `wss://127.0.0.1:${gateway.port}`,
+            scopes,
+            edgeAuthHeaders: headers(scenario.name),
+            deviceIdentity: loadOrCreateDeviceIdentity({
+              path: state.path(scenario.name, "client", "credentials.sqlite"),
+            }),
+          });
+          cleanup.defer(() => disconnectGatewayClient(revoked));
+          // A session-read personal profile sends through session participation, which hides
+          // a session the revoked person can no longer join instead of naming the scope.
+          await expect(
+            revoked.request("chat.send", {
+              sessionKey: scenario.sessionKey,
+              message: `Try again: ${scenario.prompt}`,
+              idempotencyKey: randomUUID(),
+            }),
+          ).rejects.toThrow(`Session "${scenario.sessionKey}" was not found.`);
+          const refusedDrained = await wait(waitForGatewayActiveWork(30_000));
+          expect(refusedDrained.drained).toBe(true);
+          expect(scenario.parentCalls).toBe(5);
           expect(scenario.childCalls).toBe(beforeRevocation.child);
         } else if (scenario.stop) {
           expect(scenario.parentCalls).toBe(beforeRevocation.parent);

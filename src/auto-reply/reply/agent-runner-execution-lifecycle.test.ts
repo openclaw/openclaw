@@ -164,7 +164,7 @@ describe("executeAgentTurn: run lifecycle and ownership", () => {
         });
         expect(params.onCompactionAccounting).toEqual(expect.any(Function));
         params.onCompactionAccounting?.(fact);
-        throw createAgentRunDirectAbortError();
+        throw createAgentRunDirectAbortError("rpc");
       });
 
       try {
@@ -176,7 +176,8 @@ describe("executeAgentTurn: run lifecycle and ownership", () => {
           sessionWriter: fact.target,
           compaction: { count, durable: [fact] },
         });
-        expect(onAgentRunTerminalOutcome).not.toHaveBeenCalled();
+        // A user stop is its own terminal outcome, never completed or failed.
+        expect(onAgentRunTerminalOutcome).toHaveBeenCalledExactlyOnceWith("aborted");
         expect(isSessionRunActive(sessionId)).toBe(false);
         const terminals = terminalEvents(result.runId);
         expect(terminals).toHaveLength(1);

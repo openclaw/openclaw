@@ -3,6 +3,12 @@ import path from "node:path";
 import { summarizeGatewayServiceLayout } from "../../daemon/service-layout.js";
 import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
 import { hasErrnoCode } from "../../infra/errno.js";
+import {
+  GIT_RELEASE_LAUNCHER,
+  isGitReleaseForwardingPackage,
+  resolveGitReleasePrefix,
+  servingGitReleaseSlot,
+} from "../../infra/git-release-paths.js";
 import { readPackageReleaseSlotSync } from "../../infra/package-release-slot-path.js";
 import { restoreInterruptedNpmPackageRootLink } from "../../infra/package-update-npm-root.js";
 import { pathEntryExists, realpathOrResolve } from "../../infra/path-existence.js";
@@ -15,9 +21,12 @@ import { createUpdateFailureFact } from "../../infra/update-failure-facts.js";
 import type { ResolvedGlobalInstallTarget } from "../../infra/update-global.js";
 import {
   inspectNpmLauncher,
+  probeNpmGlobalPrefix,
   resolveNpmGlobalPrefixLayoutFromGlobalRoot,
 } from "../../infra/update-npm-prefix.js";
+import { runCommandWithTimeout } from "../../process/exec.js";
 import { UPDATE_FOREIGN_DESTINATION_REASON } from "../../shared/update-outcome.js";
+import { readPackageForwardingLauncher } from "../../update/installation-identity.js";
 import { formatCliCommand } from "../command-format.js";
 import { quoteCliArg, quotePowerShellArg } from "../quote-cli-arg.js";
 import {
@@ -25,6 +34,23 @@ import {
   isGatewayServiceManagementAllowedForUpdate,
   readManagedGatewayServiceForUpdate,
 } from "./update-command-service-plan.js";
+
+/** The selected package serves the version; the original global package still records its owner. */
+export async function resolvePreviewNpmFrontend(root: string, timeoutMs: number) {
+  const slot = readPackageReleaseSlotSync(servingGitReleaseSlot(resolveGitReleasePrefix()));
+  if (!slot || slot.releaseRoot !== (await realpathOrResolve(root))) {
+    return undefined;
+  }
+  const layout = await probeNpmGlobalPrefix(runCommandWithTimeout, timeoutMs);
+  if (!layout) {
+    return undefined;
+  }
+  const frontend = path.join(layout.globalRoot, "openclaw");
+  return (await readPackageForwardingLauncher(frontend)) ===
+    path.join(slot.prefix, GIT_RELEASE_LAUNCHER)
+    ? frontend
+    : undefined;
+}
 
 /** Inspect the same destination the package transaction will write after a Node switch. */
 export async function inspectNpmGlobalDestination(
@@ -97,9 +123,14 @@ export async function inspectNpmGlobalDestination(
       ? await readManagedGatewayServiceForUpdate(process.env)
       : null;
     const command = serviceInspection?.command ?? null;
+    // A Git release install leaves the package forwarding to its launcher (exact text only).
+    const forwardsToThisInstall =
+      packageRootReal !== null &&
+      isGitReleaseForwardingPackage(packageRootReal, resolveGitReleasePrefix());
     const ownsPackage =
       packageRootReal !== null &&
-      ((await realpathOrResolve(root)) === packageRootReal ||
+      (forwardsToThisInstall ||
+        (await realpathOrResolve(root)) === packageRootReal ||
         (await gatewayServiceCommandUsesRoot({ root: packageRootReal, command })) === true);
     const ownsLauncher =
       !launcherPresent ||

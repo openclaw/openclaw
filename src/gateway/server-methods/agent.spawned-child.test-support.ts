@@ -522,7 +522,7 @@ export function registerPluginSubagentAdmissionTests() {
             }
             committed = true;
             const admitted = requireValue(rpcSourceTesting.get(runId), "admitted controller");
-            requestRpcSourceCancellation(admitted);
+            requestRpcSourceCancellation(admitted, undefined);
             if (kind === "replacement") {
               replacement = createSubagentRunRecord({
                 ...entry,

@@ -5,13 +5,34 @@ import Testing
 
 @MainActor
 struct ClientCredentialStartupTests {
+    @Test func `settled CLI schema refusal carries its recovery suggestion`() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let refusal = "Refusing a forward database schema migration: this CLI is 2026.10.5 but the Gateway " +
+            "service runs 2026.10.4 from /opt/openclaw; run openclaw update (or the CLI from /opt/openclaw)."
+        var environment = fixture.environment
+        environment["TEST_EXIT_CODE"] = "1"
+        environment["TEST_STDERR"] = "[openclaw] Reason: \(refusal)\nother diagnostic"
+        do {
+            try await ClientCredentialStartup.prepare(
+                root: fixture.executionRoot,
+                configURL: fixture.configURL,
+                bundle: fixture.bundle,
+                profile: AppProfile(environment: [:]),
+                environment: environment)
+            Issue.record("Refused credential preparation was reported as ready")
+        } catch {
+            #expect((error as NSError).localizedRecoverySuggestion == refusal)
+        }
+    }
+
     @Test(arguments: ["default", "credential-fixture"])
     func `startup uses the matching bundled owner and explicit execution root`(_ profileName: String) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let profile = AppProfile(environment: ["OPENCLAW_PROFILE": profileName])
         try await ClientCredentialStartup.prepare(
-            executionRoot: fixture.executionRoot,
+            root: fixture.executionRoot,
             configURL: fixture.configURL,
             bundle: fixture.bundle,
             profile: profile,
@@ -37,7 +58,7 @@ struct ClientCredentialStartupTests {
         environment["TEST_EXIT_CODE"] = "7"
         do {
             try await ClientCredentialStartup.prepare(
-                executionRoot: fixture.executionRoot,
+                root: fixture.executionRoot,
                 configURL: fixture.configURL,
                 bundle: fixture.bundle,
                 profile: AppProfile(environment: [:]),
@@ -56,7 +77,7 @@ struct ClientCredentialStartupTests {
         try Data("{}".utf8).write(to: fixture.buildInfo)
         await #expect(throws: MacNodeHostWorker.WorkerError.self) {
             try await ClientCredentialStartup.prepare(
-                executionRoot: fixture.executionRoot,
+                root: fixture.executionRoot,
                 configURL: fixture.configURL,
                 bundle: fixture.bundle,
                 profile: AppProfile(environment: [:]),
@@ -71,7 +92,7 @@ struct ClientCredentialStartupTests {
         defer { fixture.remove() }
         let operation = Task { @MainActor in
             try await ClientCredentialStartup.prepare(
-                executionRoot: fixture.executionRoot,
+                root: fixture.executionRoot,
                 configURL: fixture.configURL,
                 bundle: fixture.bundle,
                 profile: AppProfile(environment: [:]),
@@ -85,6 +106,80 @@ struct ClientCredentialStartupTests {
         }
         await #expect(throws: CancellationError.self) { try await operation.value }
         #expect(!FileManager.default.fileExists(atPath: fixture.capture.path))
+    }
+
+    @Test func `newer shared state requires a compatible app`() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        var environment = fixture.environment
+        environment["TEST_EXIT_CODE"] = "1"
+        environment["TEST_STDERR"] =
+            "OpenClaw state database /fixture/state/openclaw.sqlite uses newer schema version 40; " +
+            "this build supports 36."
+
+        do {
+            try await ClientCredentialStartup.prepare(
+                root: fixture.executionRoot,
+                configURL: fixture.configURL,
+                bundle: fixture.bundle,
+                profile: AppProfile(environment: [:]),
+                environment: environment)
+            Issue.record("An incompatible build was admitted to credential startup")
+        } catch {
+            #expect(error.localizedDescription.contains("Install a compatible OpenClaw app"))
+            #expect(error.localizedDescription.contains("schema 40"))
+            #expect(error.localizedDescription.contains("schema 36"))
+            let alert = AppDelegate.credentialStartupAlert(for: error, installedService: nil)
+            #expect(alert.title == "OpenClaw app update required")
+            #expect(alert.message == error.localizedDescription)
+        }
+        #expect(!FileManager.default.fileExists(atPath: fixture.externalMarker.path))
+    }
+
+    @Test func `Gateway replacement failure retains its update error`() {
+        let failure = StaleGatewayServiceReplacement.Failure(message: "The replacement Gateway did not start.")
+        let alert = AppDelegate.credentialStartupAlert(for: failure, installedService: nil)
+        #expect(alert.title == "OpenClaw could not update its Gateway")
+        #expect(alert.message == failure.message)
+    }
+
+    @Test func `only a separately managed service is offered the CLI update`() {
+        let refusal = ClientCredentialStartup.GatewayServiceSchemaRefusal(
+            message: "Refusing a forward database schema migration: this CLI is 2026.10.5 but the Gateway " +
+                "service runs 2026.10.4 from /opt/openclaw; run openclaw update (or the CLI from /opt/openclaw).")
+        let external = GatewayLaunchAgentManager.InstalledServiceCLI(
+            prefix: ["/opt/homebrew/bin/node", "/opt/homebrew/lib/node_modules/openclaw/openclaw.mjs"],
+            sqliteLibrary: nil)
+        let alert = AppDelegate.credentialStartupAlert(for: refusal, installedService: external)
+        #expect(alert.title == "The macOS app and Gateway are on different versions")
+        #expect(alert.message == "Run openclaw update.")
+        let unknownService = AppDelegate.credentialStartupAlert(for: refusal, installedService: nil)
+        #expect(unknownService.title == "OpenClaw client credentials need recovery")
+        #expect(unknownService.message.contains("openclaw doctor --fix"))
+        let nativeError = AppDelegate.credentialStartupAlert(
+            for: OpenClawNativeStateError("Local client credential schema does not match version 1"),
+            installedService: external)
+        #expect(nativeError.title == unknownService.title)
+        #expect(nativeError.message == unknownService.message)
+    }
+
+    @Test(arguments: [true, false])
+    func `app-owned service keeps generic recovery when replacement is ineligible`(paused: Bool) {
+        let root = AppProfile.current.stateDirectoryURL().appendingPathComponent("runtime/old")
+        let installed = GatewayLaunchAgentManager.InstalledServiceCLI(
+            prefix: [root.appendingPathComponent("bin/bun").path,
+                     root.appendingPathComponent("lib/node_modules/openclaw/openclaw.mjs").path],
+            sqliteLibrary: nil)
+        #expect(installed.usesAppManagedCLI)
+        #expect(!StaleGatewayServiceReplacement.admits(
+            connectionMode: .local, hostsLocalGateway: true, isPaused: paused,
+            launchAgentUsesManagedCLI: installed.usesAppManagedCLI,
+            gatewayUpdateChannel: paused ? nil : "extended-stable", installPolicy: nil,
+            launchAgentWriteDisabled: false))
+        let refusal = ClientCredentialStartup.GatewayServiceSchemaRefusal(message: "run openclaw update")
+        let alert = AppDelegate.credentialStartupAlert(for: refusal, installedService: installed)
+        #expect(alert.title == "OpenClaw client credentials need recovery")
+        #expect(alert.message.contains("openclaw doctor --fix"))
     }
 
     private struct Fixture {
@@ -148,7 +243,7 @@ struct ClientCredentialStartupTests {
                 printf '%s\\n' "$OPENCLAW_STATE_DIR" "$OPENCLAW_CONFIG_PATH" "$OPENCLAW_PROFILE" \\
                   "$OPENCLAW_SQLITE_LIBRARY" "$@" > "$TEST_CAPTURE"
                 if [ "${TEST_EXIT_CODE:-0}" != 0 ]; then
-                  printf '%s\\n' 'synthetic preparation failure' >&2
+                  printf '%s\\n' "${TEST_STDERR:-synthetic preparation failure}" >&2
                   exit "$TEST_EXIT_CODE"
                 fi
                 """.write(to: package.appendingPathComponent("openclaw.mjs"), atomically: true, encoding: .utf8)

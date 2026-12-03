@@ -72,7 +72,7 @@ it("renders customization inline and recovers reload controls after failure or s
     basePath: "/console",
     navigate,
   } as unknown as ApplicationContext);
-  const { container: manager } = mountSolid(PluginManager, { wrapper: provider.wrapper });
+  const { container: manager } = mountSolid(() => PluginManager({}), { wrapper: provider.wrapper });
   const button = (label: string) => {
     const found = [...manager.querySelectorAll("button")].find(
       (element) => element.textContent?.trim() === label,
@@ -419,6 +419,7 @@ describe("native plugin session actions", () => {
       taskPresenters: 1,
       composerComposing: false,
       composerTextarea: null,
+      sendDraft: null,
     });
     element.composer = {
       draft: "stale render",

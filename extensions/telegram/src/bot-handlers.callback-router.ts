@@ -221,22 +221,28 @@ export function createTelegramCallbackRouter({
           }
         }
       };
+      // Callback data comes from the client and need not belong to the pressed message. A message
+      // whose keyboard lacks the data keeps its buttons and gets no notice.
+      const callbackKeyboard = callbackMessage.reply_markup?.inline_keyboard ?? [];
+      const callbackDataOnMessage = callbackKeyboard.some((row) =>
+        row.some((button) => "callback_data" in button && button.callback_data === callback.data),
+      );
       const terminalizeUnavailableCallback = async () => {
+        if (callbackKeyboard.length > 0 && !callbackDataOnMessage) {
+          logVerbose("telegram: ignoring typed callback whose data is not on the pressed message");
+          return;
+        }
         logVerbose("telegram: typed callback unavailable (handler missing or payload invalid)");
         await clearRoutedCallbackButtons();
         await actions.replyToCallbackChat("This action is no longer available.");
       };
 
-      if (
+      const unavailableTypedCallback =
         inlineButtonsUnavailable &&
         ((nativeCallbackCommand && !legacyApprovalCallback) ||
           hasReservedTypedPrefix ||
-          hasReservedModelPrefix)
-      ) {
-        await terminalizeUnavailableCallback();
-        return;
-      }
-      if (nativeCallbackCommand && nativeCommandCallbackDispatcher) {
+          hasReservedModelPrefix);
+      if (!unavailableTypedCallback && nativeCallbackCommand && nativeCommandCallbackDispatcher) {
         const dispatch = await nativeCommandCallbackDispatcher({
           botUser: ctx.me,
           callbackQuery: callback,
@@ -263,6 +269,10 @@ export function createTelegramCallbackRouter({
         context: eventAuthContext,
       });
       if (!senderAuthorization) {
+        return;
+      }
+      if (unavailableTypedCallback) {
+        await terminalizeUnavailableCallback();
         return;
       }
 
@@ -489,7 +499,9 @@ export function createTelegramCallbackRouter({
           const safePage = Math.max(1, Math.min(page, totalPages));
           const currentModel =
             sessionState.model ||
-            `${activeResolvedDefault.provider}/${activeResolvedDefault.model}`;
+            (activeResolvedDefault
+              ? `${activeResolvedDefault.provider}/${activeResolvedDefault.model}`
+              : undefined);
           const availability = modelData.modelMenu?.byProvider.get(provider);
           const buttons = buildModelsKeyboard({
             provider,
@@ -532,8 +544,8 @@ export function createTelegramCallbackRouter({
             agentId: sessionState.agentId,
           });
           const isDefaultSelection =
-            selection.provider === resolvedDefault.provider &&
-            selection.model === resolvedDefault.model;
+            selection.provider === resolvedDefault?.provider &&
+            selection.model === resolvedDefault?.model;
           const persistedSessionEntry = sessionState.sessionEntry;
           const sessionEntryMissing = persistedSessionEntry === undefined;
           const sessionEntry = persistedSessionEntry ?? {
@@ -560,10 +572,10 @@ export function createTelegramCallbackRouter({
               sessionEntry,
               sessionStore,
               allowCreate: sessionEntryMissing,
-              defaultProvider: resolvedDefault.provider,
-              defaultModel: resolvedDefault.model,
-              currentProvider: currentSelection.provider,
-              currentModel: currentSelection.model,
+              defaultProvider: resolvedDefault?.provider ?? selection.provider,
+              defaultModel: resolvedDefault?.model,
+              currentProvider: currentSelection?.provider,
+              currentModel: currentSelection?.model,
               modelCatalog: modelData.modelCatalog,
               canPersistStickyModelSelection: false,
               request: {
@@ -609,9 +621,7 @@ export function createTelegramCallbackRouter({
         return;
       }
 
-      const hasCallbackInlineKeyboard =
-        (callbackMessage.reply_markup?.inline_keyboard?.length ?? 0) > 0;
-      if (hasCallbackInlineKeyboard) {
+      if (callbackDataOnMessage) {
         await clearRoutedCallbackButtons();
       }
       const syntheticMessage = buildSyntheticTextMessage({

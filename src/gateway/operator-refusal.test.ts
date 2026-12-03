@@ -1,0 +1,110 @@
+import { describe, expect, it } from "vitest";
+import { ErrorCodes } from "../../packages/gateway-protocol/src/index.js";
+import { toToolDefinitions } from "../agents/agent-tool-definition-adapter.js";
+import { errorShapeFromError } from "./error-shape.js";
+import { OperatorRefusalError, type OperatorRefusalCause } from "./operator-refusal.js";
+import { unwrapGatewayMethodDispatchResponse } from "./server-in-process-dispatch.js";
+
+// Each refusal says what was not done, whose access stopped it and why, and one next step.
+const SENTENCES = {
+  "access-ended":
+    "I did not start this request. Your access to this Gateway has ended. Ask a Gateway admin to restore it.",
+  "sign-in-ended":
+    "I did not start this request. The sign-in it was started with is no longer valid. Reconnect to the Gateway, then send your message again.",
+  "role-denies":
+    "I did not start this request. Your role on this Gateway does not allow it. Ask a Gateway admin to do it, or to add the permission to your role.",
+  "owner-only":
+    "I did not start this request. It needs the Gateway owner's authority, and this turn does not run with it. Ask the Gateway owner to do it.",
+  "channel-unverified":
+    "I did not start this request. This channel cannot confirm who you are. Use Control UI, Discord or Telegram for this. If you are not the Gateway owner, ask an admin to link your channel account to your Gateway profile first.",
+  "agent-not-in-role":
+    "I did not start this request. Your role on this Gateway does not include this agent. Choose an allowed agent, or ask a Gateway admin to add it to your role.",
+  "sandbox-required":
+    "I did not start this request. Your role requires a sandboxed session. Create a new sandboxed session, then start the task there.",
+  "tool-policy-denies":
+    "I did not start this request. This session's current tool policy does not allow it. Ask a Gateway admin to change the session's tool policy, or use another session.",
+  "channel-access-ended":
+    "I did not start this request. The sender no longer has access to this channel. Review the channel access settings, then ask the sender to send it again.",
+  "owner-removed":
+    "I did not start this request. Your channel account is no longer listed as a Gateway owner. Ask the Gateway owner to add it back to commands.ownerAllowFrom, then send a new message.",
+  "requester-access-ended":
+    "I did not start this request. The access of the person who started it has ended. Ask them or a Gateway admin to restore that access, then start the task again.",
+  "invitation-ended":
+    "I did not start this request. The invitation you joined this session with has ended. Ask the session owner to invite you again.",
+  "github-not-linked":
+    "I did not start this request. Your Gateway profile has no linked GitHub account, so I cannot check that the PR is yours. Link it once in the Control UI under Settings → Profile → Identity, on the configured GitHub host, then ask again.",
+  "automation-script-source-required":
+    "I did not start this request. This copy needs the permissions of the person who made it. Choose Clone from the menu to run a new copy with your permissions.",
+  "automation-script-sign-in-ended":
+    "I did not start this request. The sign-in used to make this copy is no longer valid. Choose Clone from the menu to run a new copy with your permissions.",
+  "automation-script-source-unsupported":
+    "I did not start this request. This script runs outside a chat and cannot use the restricted environment your session requires. Use a conversation automation that supports these restrictions instead.",
+  "automation-channel-settings":
+    "I did not start this request. An agent created this automation in a conversation, so it cannot change channel settings. Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
+  "automation-command-admin-only":
+    "I did not start this request. Changing command or on-exit automations needs a Control UI administrator or the configured channel owner. Ask one of them in chat, or use the Automations page.",
+  "automation-agent-admin-only":
+    "I did not start this request. Only a Control UI administrator or the configured channel owner can assign an automation to another agent. Ask one of them in chat, or use the Automations page.",
+  "automation-account-unrecorded":
+    "I did not start this request. It has no recorded inference account, so OpenClaw refused the selected credentials. Select an authorized stored account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or use a configured provider key. For eligible host-managed accounts, `openclaw doctor --fix` can record the account.",
+  "automation-owner-unrecorded":
+    "I did not start this request. The automation's human owner is not recorded. Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
+  "automation-owner-catalog-unavailable":
+    "I did not start this request. The automation's human owner could not be checked because the profile catalog is not ready. Retry when the Gateway is ready.",
+  "automation-owner-removed":
+    "I did not start this request. The automation's human owner no longer exists. Ask an administrator to select a new owner on the Automations page before running it again.",
+  "workspace-not-owned":
+    "I did not start this request. Only the person who started this conversation or an administrator can restore its workspace. Ask an administrator to restore this workspace, or start a new conversation.",
+} satisfies Record<OperatorRefusalCause, string>;
+
+async function runRefusedTool(failure: () => unknown) {
+  const [definition] = toToolDefinitions([
+    {
+      name: "github_publish",
+      label: "github_publish",
+      description: "test tool",
+      parameters: { type: "object", properties: {} },
+      execute: async () => {
+        failure();
+        return { content: [], details: {} };
+      },
+    },
+  ]);
+  const result = await definition!.execute("call-1", {}, undefined, undefined, {} as never);
+  return result.details;
+}
+
+describe("operator refusals", () => {
+  it.each(Object.entries(SENTENCES) as [OperatorRefusalCause, string][])(
+    "%s tells the person the next step and the model not to retry",
+    async (cause, sentence) => {
+      const refusal = new OperatorRefusalError(cause);
+      expect(refusal.message).toBe(sentence);
+      await expect(
+        runRefusedTool(() => {
+          throw refusal;
+        }),
+      ).resolves.toEqual({
+        status: "error",
+        tool: "github_publish",
+        error: `${sentence} Do not retry.`,
+      });
+    },
+  );
+
+  it("keeps the refusal when a Gateway method returns it to an in-process tool", async () => {
+    const refusal = new OperatorRefusalError("role-denies", {
+      action: "run the merge action on this PR",
+    });
+    const response = {
+      ok: false,
+      error: errorShapeFromError(ErrorCodes.UNAVAILABLE, refusal, { message: refusal.message }),
+    } as const;
+    await expect(
+      runRefusedTool(() => unwrapGatewayMethodDispatchResponse("sessions.github.action", response)),
+    ).resolves.toMatchObject({
+      error:
+        "I did not run the merge action on this PR. Your role on this Gateway does not allow it. Ask a Gateway admin to do it, or to add the permission to your role. Do not retry.",
+    });
+  });
+});

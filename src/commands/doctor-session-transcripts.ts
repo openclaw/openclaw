@@ -38,6 +38,7 @@ import {
   collectSessionSqliteMigrationFindings,
   formatSessionSqliteMigrationWarnings,
 } from "./doctor-session-sqlite-warnings.js";
+import { repairStaleInvalidEntryWindows } from "./doctor-session-stale-windows.js";
 import { repairLegacySessionTitles } from "./doctor-session-title-repair.js";
 import { repairLegacySessionWorktreeWorkspaces } from "./doctor-session-worktree-workspace.js";
 import {
@@ -260,6 +261,7 @@ export async function noteSessionTranscriptHealth(options?: {
     const deliveryReport = await repairCanonicalSessionDeliveryStates(rowRepairParams);
     await repairLegacySessionExecPolicy(rowRepairParams);
     await repairLegacyDashboardChatTypes(rowRepairParams);
+    await repairStaleInvalidEntryWindows(rowRepairParams);
     const acpKeyReport = await repairAcpSessionMetaKeysForDoctor({
       ...rowRepairParams,
       authority: maintenanceAuthority,
@@ -439,6 +441,11 @@ export async function noteSessionTranscriptHealth(options?: {
     params.shouldRepair
       ? `- Renamed ${reservedKeyReport.repaired} durable session key(s) that collided with the reserved incognito namespace.`
       : `- Found ${reservedKeyReport.found} durable session key(s) that collide with the reserved incognito namespace. Run "openclaw doctor --fix" to rename them.`,
+  );
+  noteRepair(canonicalKeyReport.localPlacementKeys, "Session SQLite", () =>
+    params.shouldRepair
+      ? `- Updated the local placement for ${canonicalKeyReport.localPlacementKeys} Matrix thread session(s) to use the original thread key.`
+      : `- Found ${canonicalKeyReport.localPlacementKeys} Matrix thread session(s) with an outdated local placement key. Run "openclaw doctor --fix" to repair them.`,
   );
   noteRepair(canonicalKeyReport.foundGroups, "Session SQLite", () =>
     params.shouldRepair

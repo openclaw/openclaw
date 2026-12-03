@@ -197,11 +197,12 @@ export class TranscriptHistoryInput {
     this.touchY = null;
   }
 
-  isUpward(event: Event, transcript: HTMLElement | null): boolean {
+  isUpward(event: Event, transcript: HTMLElement): boolean {
     let upward =
-      (event instanceof WheelEvent && event.deltaY < 0) ||
+      (event instanceof WheelEvent &&
+        event.deltaY < 0 &&
+        isTranscriptScrollWheel(event, transcript)) ||
       (event instanceof KeyboardEvent &&
-        transcript !== null &&
         HISTORY_UPWARD_KEYS.has(event.key) &&
         isTranscriptScrollKey(event, transcript));
     if (typeof TouchEvent !== "undefined" && event instanceof TouchEvent) {

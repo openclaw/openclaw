@@ -16,12 +16,7 @@ import type { SessionOrganizer } from "./session-organizer.ts";
 type SidebarSessionAction = Exclude<
   SessionMenuAction,
   {
-    kind:
-      | "open-pr"
-      | Parameters<typeof runSessionNavigationAction>[0]
-      | "open-in"
-      | "move-session"
-      | "plugin";
+    kind: Parameters<typeof runSessionNavigationAction>[0] | "open-in" | "move-session" | "plugin";
   }
 >;
 
@@ -81,10 +76,7 @@ export async function runSessionAction(
         true,
       );
     case "toggle-pin":
-      return organizer.setPersonalSessionPin(
-        session.key,
-        !organizer.isPersonalSessionPin(session.key),
-      );
+      return organizer.setPersonalSessionPin(session.key);
     case "toggle-unread":
       return session.subagentSummary?.unreadHiddenRuns?.length
         ? runBatchSessionAction(organizer, action, [session], true)
@@ -106,10 +98,11 @@ export async function runSessionAction(
     case "move-to-top-level":
       return organizer.promoteSession(session);
     case "move-to-group":
-      if (action.category === null || session.category !== action.category) {
-        return organizer.assignSessionCategory(session, action.category);
-      }
-      return undefined;
+      return organizer.assignSessionCategory(
+        session,
+        action.category,
+        action.category !== null && organizer.isPersonalSessionPin(session.key),
+      );
     case "new-group":
       return createSessionGroup(organizer, [session]);
     case "wake":
@@ -208,6 +201,15 @@ export async function renameSessionGroupFromMenu(
       organizer.notify();
     });
   });
+}
+
+export function archiveSessionGroupFromMenu(
+  organizer: SessionOrganizer,
+  group: string,
+): Promise<void> {
+  return organizer.runOperation((operations, scope) =>
+    operations.archiveSessionGroupWithUndo(organizer.deps, group, scope),
+  );
 }
 
 export function deleteSessionGroupFromMenu(

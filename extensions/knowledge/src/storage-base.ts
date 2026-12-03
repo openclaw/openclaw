@@ -47,8 +47,8 @@ export class StorageBase {
     git?: GitHistory,
   ) {
     this.git = git ?? new GitHistory(config.root);
-    this.real = new RealVault(config, store, (records, access, evidence) =>
-      this.observe(records, access, evidence),
+    this.real = new RealVault(config, store, (records, access, evidence, manifest) =>
+      this.observe(records, access, evidence, manifest),
     );
   }
   async run<T>(access: VaultAccess, operation: (vault: SampleVault) => Promise<T>): Promise<T> {
@@ -114,7 +114,10 @@ export class StorageBase {
   protected checkReplay(row: Row, intent: string) {
     if (row.intent !== intent) {
       throw new Error(
-        "Request ID already belongs to a different payload. Use the original payload for retries.",
+        "Request ID already belongs to a different payload. Nothing was accepted for this call. " +
+          (row.state === "published"
+            ? `For a distinct write, use this new requestId: ${randomUUID()}. For a retry of the earlier write, use its original ID and payload.`
+            : "Inspect the original request with knowledge_mutation before proceeding."),
       );
     }
   }
@@ -252,7 +255,7 @@ export class StorageBase {
       );
       const jobAt = db.prepare("SELECT token,batch,state FROM git_jobs WHERE sequence=?");
       const updateJob = db.prepare(
-        "UPDATE git_jobs SET state=?,commit_id=?,message=? WHERE sequence=? AND state!='committed'",
+        "UPDATE git_jobs SET state=?,commit_id=?,message=?,batch=COALESCE(?,batch) WHERE sequence=? AND state!='committed'",
       );
       const receiptAt = db.prepare("SELECT receipt FROM mutations WHERE scope=? AND request=?");
       const updateReceipt = db.prepare(
@@ -265,8 +268,21 @@ export class StorageBase {
         }
         access.assertCurrent();
         let result: NonNullable<Receipt["git"]>;
+        const request = requests.get(String(job.token));
+        let settledBatch: string | null = null;
         try {
-          const commit = this.git.checkpoint(JSON.parse(String(job.batch)), this.hook);
+          const batch: GitBatch = JSON.parse(String(job.batch));
+          const commit = this.git.checkpoint(batch, this.hook);
+          // The checkpoint owns the exact blob now. Retain its hash in the outbox;
+          // pending jobs must be able to commit even if the vault file changes.
+          const excerpt =
+            typeof request === "string" &&
+            batch.changes.find((c) => c.path === `${scope}/artifacts/${request}/excerpt.txt`);
+          if (excerpt && typeof excerpt.raw === "string") {
+            excerpt.fileHash = digest(excerpt.raw);
+            excerpt.raw = null;
+            settledBatch = JSON.stringify(batch);
+          }
           result = { state: "committed", commit, message: "Local Git history recorded." };
         } catch (e) {
           result = {
@@ -275,14 +291,19 @@ export class StorageBase {
             message: (e as Error).message.slice(0, 500),
           };
         }
-        const request = requests.get(String(job.token));
         access.assertCurrent();
         // The checkpoint ref makes retries idempotent if this acknowledgement fails.
         runSqliteImmediateTransactionSync(
           db,
           () => {
             if (
-              !updateJob.run(result.state, result.commit ?? null, result.message, sequence!).changes
+              !updateJob.run(
+                result.state,
+                result.commit ?? null,
+                result.message,
+                settledBatch,
+                sequence!,
+              ).changes
             ) {
               return;
             }
@@ -358,11 +379,21 @@ export class StorageBase {
     }
     return sources;
   }
-  private observe(records: LoadedRecord[], access: VaultAccess, evidence: EvidenceInspector) {
+  private observe(
+    records: LoadedRecord[],
+    access: VaultAccess,
+    evidence: EvidenceInspector,
+    manifest: Manifest,
+  ) {
     const scope = access.scope;
     access.assertCurrent();
     this.store.withDatabase((db) => {
       const before = this.identity(db, new PublicationFiles(this.config.root));
+      // A scan can see a publisher's displaced file before observation starts.
+      // Reject that stale scan before it records a false deletion.
+      if (canonical(before) !== canonical(manifest)) {
+        throw new Error("Knowledge vault identity changed during scan; retry the read.");
+      }
       if (db.prepare("SELECT 1 FROM mutations WHERE state!='published' LIMIT 1").get()) {
         throw blocked();
       }

@@ -1,8 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { GatewayRequestError, type GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob, CronJobsListResult } from "../../api/types.ts";
 import { startCronClone } from "../../lib/cron/index.ts";
+import { clearCronInventory } from "../../lib/cron/inventory-connection.ts";
 import { updateCronRunsFilter } from "../../lib/cron/runs.ts";
 import * as dom from "./cron-assertions.test-support.ts";
 import * as harness from "./cron-page.test-support.tsx";
@@ -199,23 +200,23 @@ it.each(["visible", "later page"])("opens linked history for a job on %s", async
   const inventory = harness.cronListResponse(
     placement === "visible"
       ? [job]
-      : Array.from({ length: 50 }, (_, index) => ({
-          ...job,
-          id: `other-${index}`,
-          name: `Other automation ${index}`,
-        })),
+      : [
+          ...Array.from({ length: 50 }, (_, index) => ({
+            ...job,
+            id: `earlier-${index}`,
+            name: `Earlier automation ${index}`,
+          })),
+          job,
+        ],
   );
-  if (placement === "later page") {
-    inventory.total = 51;
-    inventory.hasMore = true;
-    inventory.nextOffset = 50;
-  }
   jobs.resolve(inventory);
   await waitFor(() => {
     expect(page.cron.cronEditingJob?.id).toBe(job.id);
     expectHistoryTab(page);
     expect(dom.text(page, ".cron-run-entry--highlighted")).toContain("Linked run");
+    expect(page.cron.cronJobsSnapshotRevision).not.toBeNull();
   });
+  expect(page.cron.cronJobs.some((row) => row.id === job.id)).toBe(placement === "visible");
   expect(page.querySelectorAll(".cron-run-entry--highlighted")).toHaveLength(1);
   expect(dom.callsFor(request, "models.list")).toHaveLength(0);
   expect(request).toHaveBeenCalledWith(
@@ -248,6 +249,47 @@ it.each(["visible", "later page"])("opens linked history for a job on %s", async
   expect(dom.callsFor(request, "models.list")).toHaveLength(0);
   dom.click(page, dom.testId("cron-edit"));
   await waitFor(() => expect(dom.callsFor(request, "models.list")).toHaveLength(1));
+});
+
+it("retries the failed history page without replacing runs or starting an automation", async () => {
+  const job = scheduledJob("garden", { name: "Garden inventory" });
+  const older = createDeferred<ReturnType<typeof cronRunsResponse>>();
+  let append = older.promise;
+  const request = cronRpc({
+    "cron.get": () => job,
+    "cron.list": () => harness.cronListResponse([job]),
+    "cron.runs": (params) => {
+      if ((params as { offset: number }).offset === 1) {
+        return append;
+      }
+      return { ...runPage(job.id, 2, "Latest inventory"), hasMore: true, nextOffset: 1 };
+    },
+  });
+  const { page } = mountCronPage(request);
+  page.routeSearch = "?job=garden";
+  await waitFor(() => expect(dom.text(page, ".cron-runs")).toContain("Latest inventory"));
+  getButtonByText(page, "Load more activity").click();
+  await expectRpc(request, "cron.runs", expect.objectContaining({ id: job.id, offset: 1 }));
+  older.reject(
+    new GatewayRequestError({
+      code: "UNAVAILABLE",
+      message: "History temporarily unavailable. Bearer abcdefghijkl",
+    }),
+  );
+  await waitFor(() =>
+    expect(dom.text(page, ".cron-runs [role=alert]") ?? "").toContain("load more"),
+  );
+  const detail = dom.text(page, ".cron-runs details:not([open]) code");
+  expect(detail).toBe("History temporarily unavailable. Bearer [redacted]");
+  append = Promise.resolve(runPage(job.id, 1, "Older inventory"));
+  const failed = dom.callsFor(request, "cron.runs").at(-1);
+  const inventoryReads = dom.callsFor(request, "cron.list").length;
+  getButtonByText(page, "Retry").click();
+  await waitFor(() => expect(dom.text(page, ".cron-runs")).toContain("Older inventory"));
+  expect(dom.text(page, ".cron-runs")).toContain("Latest inventory");
+  expect(dom.callsFor(request, "cron.runs").at(-1)).toEqual(failed);
+  expect(dom.callsFor(request, "cron.list")).toHaveLength(inventoryReads);
+  expect(dom.callsFor(request, "cron.run")).toHaveLength(0);
 });
 
 it.each(["selecting another job", "changing agent scope", "opening another link", "disconnecting"])(
@@ -287,25 +329,45 @@ it.each(["selecting another job", "changing agent scope", "opening another link"
   },
 );
 
-it("clears a failed job link when opening another link", async () => {
-  const job = createCronViewJob("current-job", { state: {} });
-  const request = cronRpc({
-    "cron.get": (params) => {
-      if ((params as { id: string }).id === "removed-job") {
-        throw new Error("Automation no longer exists");
-      }
-      return job;
-    },
-    "cron.list": () => harness.cronListResponse([job]),
+it("opens an explicitly linked automation directly in its settings", async () => {
+  const job = createCronViewJob("linked-job", { state: {} });
+  const { page } = mountCronPage(cronRpc({ "cron.get": () => job }));
+  page.routeSearch = "?job=linked-job&tab=settings";
+  await waitFor(() => {
+    expect(page.cron.cronEditingJob?.id).toBe(job.id);
+    expect(page.querySelector("#cron-payload-text")).not.toBeNull();
   });
-  const { page } = mountCronPage(request);
-  page.routeSearch = "?job=removed-job";
-  await waitFor(() => expect(page.textContent).toContain("Automation no longer exists"));
-  page.routeSearch = "?job=current-job";
-  await waitFor(() => expect(page.cron.cronEditingJob?.id).toBe(job.id));
-  expect(page.cron.cronError).toBeNull();
-  expect(page.textContent).not.toContain("Automation no longer exists");
 });
+
+it.each([
+  ["INVALID_REQUEST", "Automation no longer exists"],
+  ["FORBIDDEN", "You cannot access this automation"],
+])(
+  "preserves and clears a job-link %s failure when opening another link",
+  async (code, message) => {
+    const job = createCronViewJob("current-job", { state: {} });
+    const pending = createDeferred<CronJob>();
+    const request = cronRpc({
+      "cron.get": (params) =>
+        (params as { id: string }).id === "removed-job" ? pending.promise : job,
+      "cron.list": () => harness.cronListResponse([job]),
+    });
+    const { page } = mountCronPage(request);
+    page.routeSearch = "?job=current-job";
+    await waitFor(() => expect(page.cron.cronEditingJob?.id).toBe(job.id));
+    page.routeSearch = "?job=removed-job";
+    await expectRpc(request, "cron.get", { id: "removed-job" });
+    expect(page.cron.cronEditingJob).toBeNull();
+    expect(page.querySelector(dom.testId("cron-edit"))).toBeNull();
+    pending.reject(new GatewayRequestError({ code, message }));
+    await waitFor(() => expect(page.textContent).toContain(message));
+    expect(page.querySelector(dom.testId("cron-edit"))).toBeNull();
+    page.routeSearch = "?job=current-job";
+    await waitFor(() => expect(page.cron.cronEditingJob?.id).toBe(job.id));
+    expect(page.cron.cronError).toBeNull();
+    expect(page.textContent).not.toContain(message);
+  },
+);
 
 it("drops pending automation scratch when admin access is removed", async () => {
   const job = createCronViewJob("migrated-job", {
@@ -448,6 +510,52 @@ it.each([
     firstBeta.resolve(selected);
     await Promise.allSettled([run.promise, firstBeta.promise]);
   }
+});
+
+it("updates the open automation after a rename without replacing an active edit", async () => {
+  let job = scheduledJob("digest", { name: "Morning digest", configRevision: "original" });
+  const request = cronRpc({
+    "cron.get": () => job,
+    "cron.list": () => harness.cronListResponse([job]),
+  });
+  const { client, page, gateway } = mountCronPage(request);
+  page.routeSearch = "?job=digest";
+  await waitFor(() => expect(dom.text(page, ".cron-detail-title")).toBe("Morning digest"));
+  dom.click(page, dom.testId("cron-runs-filters-toggle"));
+  job = { ...job, name: "Release digest", configRevision: "renamed" };
+  emitEvent(gateway);
+  await waitFor(() => expect(dom.text(page, ".cron-detail-title")).toBe("Release digest"));
+  expect(
+    page.querySelector(dom.testId("cron-runs-filters-toggle"))?.getAttribute("aria-expanded"),
+  ).toBe("true");
+  request.mockClear();
+  dom.click(page, dom.testId("cron-edit"));
+  await dom.waitForElement(page, "#cron-name");
+  dom.expectCalls(request, ["cron.list", "cron.status", "cron.get", "cron.runs"], 0);
+  expect(dom.inputValue(page, "#cron-name")).toBe("Release digest");
+  dom.fillInput(page, "#cron-name", "My draft");
+  job = {
+    ...job,
+    name: "Evening digest",
+    schedule: { kind: "every", everyMs: 45 * 60_000 },
+    configRevision: "renamed-again",
+  };
+  emitEvent(gateway);
+  await waitFor(() => expect(page.cron.cronJobs[0]?.name).toBe("Evening digest"));
+  expect(dom.inputValue(page, "#cron-name")).toBe("My draft");
+  expect(page.cron.cronEditingJob?.configRevision).toBe("renamed");
+  // A warm inventory could hide an unnecessary table read on either tab change.
+  clearCronInventory(client);
+  request.mockClear();
+  dom.click(page, dom.testId("cron-cancel"));
+  await waitFor(() => expect(dom.text(page, ".cron-detail-title")).toBe("Evening digest"));
+  dom.expectCalls(request, ["cron.status", "cron.get", "cron.runs"], 1);
+  dom.click(page, dom.testId("cron-edit"));
+  await dom.waitForElement(page, "#cron-name");
+  expect(dom.inputValue(page, "#cron-name")).toBe("Evening digest");
+  expect(page.cron.cronForm.everyAmount).toBe("45");
+  expect(page.cron.cronEditingJob?.configRevision).toBe("renamed-again");
+  dom.expectCalls(request, ["cron.list"], 0);
 });
 
 it("syncs form enabled after header pause", async () => {
