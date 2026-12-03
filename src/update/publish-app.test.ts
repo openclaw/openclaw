@@ -5,17 +5,26 @@ import { afterEach, expect, it, vi } from "vitest";
 import { VERSION } from "../version.js";
 
 const mocks = vi.hoisted(() => ({ root: "", check: vi.fn(), attach: vi.fn() }));
-vi.mock("../infra/openclaw-root.js", () => ({
+vi.mock("../infra/openclaw-root.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/openclaw-root.js")>()),
   resolveOpenClawPackageRoot: async () => mocks.root,
 }));
-vi.mock("../infra/install-owner.js", () => ({
+vi.mock("../infra/install-owner.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/install-owner.js")>()),
   readInstallOwner: async () => ({ owner: "macos-app" }),
 }));
-vi.mock("../infra/update-git-runtime.js", () => ({
+vi.mock("../infra/update-git-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/update-git-runtime.js")>()),
   readBuiltGatewayBuildId: async () => "new-build",
 }));
-vi.mock("./run.js", () => ({ runCheckRelease: mocks.check }));
-vi.mock("./attach-launcher.js", () => ({ attachLauncher: mocks.attach }));
+vi.mock("./run.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./run.js")>()),
+  runCheckRelease: mocks.check,
+}));
+vi.mock("./attach-launcher.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./attach-launcher.js")>()),
+  attachLauncher: mocks.attach,
+}));
 import { publishAppRelease } from "./publish-app.js";
 import { readTrial, resolvePrefix, writeTrial, type Trial } from "./store.js";
 
