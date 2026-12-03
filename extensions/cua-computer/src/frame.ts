@@ -28,7 +28,8 @@ export type CuaLastFrame = {
 
 export type CuaFrameState = {
   generation: string;
-  lastFrame?: CuaLastFrame;
+  frames?: Map<string, CuaLastFrame>;
+  frameGeometry?: string;
   apps?: Map<string, CuaAppTarget>;
   windows?: Map<string, CuaWindowTarget>;
   observation?: CuaObservationState;
@@ -123,7 +124,7 @@ export function adoptGeneration(state: CuaFrameState, generation: string): void 
   // Native session replacement invalidates every authority-bearing reference,
   // even when the same window ids and display geometry reappear.
   if (state.generation !== generation) {
-    state.lastFrame = undefined;
+    invalidateDesktopFrames(state);
     state.apps = undefined;
     state.windows = undefined;
     state.observation = undefined;
@@ -133,6 +134,11 @@ export function adoptGeneration(state: CuaFrameState, generation: string): void 
     state.dialog = undefined;
   }
   state.generation = generation;
+}
+
+export function invalidateDesktopFrames(state: CuaFrameState): void {
+  state.frames = undefined;
+  state.frameGeometry = undefined;
 }
 
 export function verifyGeneration(state: CuaFrameState, generation: string): void {
@@ -343,13 +349,18 @@ export function issueFrame(
   geometry: CuaDesktopGeometry,
   capture: { width: number; height: number; referenceWidth: number },
 ): string {
+  const geometryKey = JSON.stringify(geometry);
+  if (state.frameGeometry !== geometryKey) {
+    invalidateDesktopFrames(state);
+    state.frameGeometry = geometryKey;
+  }
   // Snapshot encoding bounds both dimensions before issuing the frame, so direct
   // callers and the model receive the same bitmap without another coordinate projection.
   const digest = createHash("sha256")
     .update(JSON.stringify([state.generation, geometry, capture]))
     .digest("hex");
   const id = `cua:v1:${digest}`;
-  state.lastFrame = {
+  const frame = {
     id,
     referenceWidth: capture.referenceWidth,
     nativeWidth: geometry.screenshotWidth,
@@ -362,6 +373,17 @@ export function issueFrame(
       scaleFactor: geometry.scaleFactor,
     },
   };
+  // Viewers and agents can capture different bounded sizes of the same display.
+  // Retain only issued mappings; more than 16 distinct sizes requires a fresh capture.
+  const frames = (state.frames ??= new Map());
+  frames.delete(id);
+  frames.set(id, frame);
+  if (frames.size > 16) {
+    const oldest = frames.keys().next().value;
+    if (oldest) {
+      frames.delete(oldest);
+    }
+  }
   return id;
 }
 
@@ -375,9 +397,9 @@ export function verifyFrame(
   currentScreenSize: CuaScreenSize,
   refWidth: number | undefined,
 ): CuaLastFrame {
-  const frame = state.lastFrame;
-  if (!frame || !echoedId || echoedId !== frame.id) {
-    state.lastFrame = undefined;
+  const frame = echoedId ? state.frames?.get(echoedId) : undefined;
+  if (!frame) {
+    invalidateDesktopFrames(state);
     throw staleFrame("the coordinate frame is missing or no longer current");
   }
   const geometryMatches =
@@ -385,13 +407,13 @@ export function verifyFrame(
     currentScreenSize.height === frame.geometry.height &&
     currentScreenSize.scaleFactor === frame.geometry.scaleFactor;
   if (!geometryMatches) {
-    state.lastFrame = undefined;
+    invalidateDesktopFrames(state);
     throw staleFrame("the primary display geometry changed");
   }
   // Core echoes the requested cap; direct callers echo the returned bitmap width.
   // Both identify the same bounded image. Other widths cannot authorize input.
   if (refWidth !== frame.referenceWidth && refWidth !== frame.deliveredWidth) {
-    state.lastFrame = undefined;
+    invalidateDesktopFrames(state);
     throw staleFrame("the coordinate reference width changed");
   }
   return frame;

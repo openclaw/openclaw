@@ -1,5 +1,6 @@
 // Node-host plugin command contracts, including the opt-in duplex transport.
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { ComputerDesktopSession } from "./computer-desktop.js";
 
 export type OpenClawPluginNodeHostCommandAvailabilityContext = {
   /** Node-local configuration used to build this host's Gateway declaration. */
@@ -85,6 +86,11 @@ type OpenClawPluginNodeHostCommandBase = {
   hasActiveWork?: () => boolean;
   /** Synchronous Computer Use declaration; must not acquire a driver or probe native availability. */
   computerUse?: (context: OpenClawPluginNodeHostCommandAvailabilityContext) => unknown;
+  /** Borrow this command's capture/input owner for a paired desktop viewer. */
+  openDesktop?: (context: {
+    signal: AbortSignal;
+    assertCurrent(): void;
+  }) => Promise<ComputerDesktopSession>;
   agentTool?: {
     name: string;
     description: string;

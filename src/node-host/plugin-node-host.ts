@@ -8,6 +8,7 @@ import { assertCurrentUsageAuthorization } from "../infra/exec-approvals-authori
 import { prepareExecApprovalsCurrentRead } from "../infra/exec-approvals-store.js";
 import { createExecApprovalPolicySnapshot } from "../infra/exec-approvals.js";
 import { logDebug } from "../logger.js";
+import type { ComputerDesktopSession } from "../plugins/computer-desktop.js";
 import {
   parseComputerUseCapabilityDescriptor,
   type ComputerUseCapabilityDescriptor,
@@ -39,6 +40,81 @@ let nodeHostPluginRegistry: PluginRegistry | undefined;
 
 function resolveNodeHostPluginRegistry() {
   return nodeHostPluginRegistry ?? getActivePluginRegistry() ?? undefined;
+}
+
+/** Open the registered computer owner without creating a second provider runtime. */
+export async function openRegisteredNodeHostComputerDesktop(
+  signal: AbortSignal,
+): Promise<ComputerDesktopSession> {
+  const registry = resolveNodeHostPluginRegistry();
+  const match = registry?.nodeHostCommands.find(
+    (entry) => entry.command.command === "computer.act" && entry.command.openDesktop,
+  );
+  const plugin = registry?.plugins.find((entry) => entry.id === match?.pluginId);
+  const command = match?.command;
+  const assertCurrent = () => {
+    signal.throwIfAborted();
+    if (
+      !registry ||
+      resolveNodeHostPluginRegistry() !== registry ||
+      !match ||
+      !command ||
+      !registry.nodeHostCommands.includes(match) ||
+      match.command !== command ||
+      !plugin ||
+      !registry.plugins.includes(plugin) ||
+      !plugin.enabled ||
+      plugin.status !== "loaded" ||
+      command.isAvailable?.({ config: getRuntimeConfig(), env: process.env }) === false
+    ) {
+      throw new Error("COMPUTER_DRIVER_UNAVAILABLE: the paired computer provider is unavailable");
+    }
+  };
+  assertCurrent();
+  const openDesktop = command?.openDesktop;
+  if (!openDesktop) {
+    throw new Error(
+      "COMPUTER_DRIVER_UNAVAILABLE: the paired computer provider has no desktop capture",
+    );
+  }
+  const desktop = await withPluginRuntimeRegistryScope(registry, () =>
+    openDesktop({ signal, assertCurrent }),
+  );
+  try {
+    assertCurrent();
+  } catch (error) {
+    await desktop.close("admission-retired");
+    throw error;
+  }
+  let closed = false;
+  const assertOpen = () => {
+    assertCurrent();
+    if (closed) {
+      throw new Error("node plugin desktop authority is closed");
+    }
+  };
+  return {
+    snapshot: async (captureSignal) => {
+      assertOpen();
+      const result = await withPluginRuntimeRegistryScope(registry, () =>
+        desktop.snapshot(captureSignal),
+      );
+      assertOpen();
+      return result;
+    },
+    act: async (params, inputSignal) => {
+      assertOpen();
+      const result = await withPluginRuntimeRegistryScope(registry, () =>
+        desktop.act(params, inputSignal),
+      );
+      assertOpen();
+      return result;
+    },
+    close: async (reason) => {
+      closed = true;
+      await withPluginRuntimeRegistryScope(registry, () => desktop.close(reason));
+    },
+  };
 }
 
 /** Ensure plugin registry data is loaded before node-host command dispatch. */

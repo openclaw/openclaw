@@ -227,7 +227,9 @@ export function createNodeDesktopService(params: {
         assertAuthorized();
 
         let preauth: RfbPreauthDescriptor;
-        if (attached.auth === "vnc-password") {
+        if (attached.auth === "paired-native") {
+          preauth = { auth: "paired-native" };
+        } else if (attached.auth === "vnc-password") {
           const password = attached.vncPassword ?? request.credentials?.password;
           if (!password) {
             throw new DesktopCredentialsRequiredError(
@@ -248,7 +250,9 @@ export function createNodeDesktopService(params: {
           preauth = { auth: attached.auth, credentials: { username, password } };
         }
 
-        registerSecretValueForRedaction(preauth.credentials.password);
+        if (preauth.auth !== "paired-native") {
+          registerSecretValueForRedaction(preauth.credentials.password);
+        }
         const attachment = active.publish();
         if (!attachment) {
           throw new Error("node desktop session was superseded before publication");
@@ -268,7 +272,7 @@ export function createNodeDesktopService(params: {
           wsPath: `/desktop/observe?token=${minted.token}`,
           expiresAtMs: minted.expiresAtMs,
           control: request.control,
-          auth: attached.auth,
+          auth: attached.auth === "paired-native" ? ("none" as const) : attached.auth,
           preauthenticated: true as const,
         };
       } catch (error) {

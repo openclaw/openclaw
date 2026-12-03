@@ -5,6 +5,8 @@ import type { CloudflareAccessCredentials } from "../../packages/gateway-client/
 import type { DesktopHostConfig } from "../config/types.desktop.js";
 import { classifyRfbSecurity, connectRfbServer } from "../gateway/desktop/rfb-probe.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
+import type { ComputerDesktopSession } from "../plugins/computer-desktop.js";
+import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { NODE_DESKTOP_ATTACH_PATH } from "../shared/node-desktop-stream.js";
 import { isWorkerDesktopArdPassword } from "../shared/worker-desktop-descriptor.js";
 import { parseNodeWorkerDesktopStreamInput } from "../worker/node-desktop-protocol.js";
@@ -14,6 +16,7 @@ const DEFAULT_DESKTOP_PORT = 5900;
 const PROBE_TIMEOUT_MS = 1_500;
 const TICKET_PATTERN = /^[a-f0-9]{48}$/u;
 const MAX_VNC_PASSWORD_BYTES = 4 * 1024;
+const loadComputerRfb = createLazyRuntimeModule(() => import("./desktop-computer-rfb.js"));
 
 /** One node-local decision serves both the declaration and stream invocation. */
 export function resolveNodeDesktopHostConfig(params: {
@@ -177,6 +180,7 @@ export async function invokeNodeDesktopStream(params: {
   config?: DesktopHostConfig;
   signal?: AbortSignal;
   emitStatus?: (status: string) => Promise<void>;
+  openComputer?: () => Promise<ComputerDesktopSession>;
 }): Promise<void> {
   if (!params.gatewayUrl || !params.signal) {
     throw new Error("desktop stream gateway connection is unavailable");
@@ -185,6 +189,49 @@ export async function invokeNodeDesktopStream(params: {
     throw new Error("desktop host streaming is disabled on this node");
   }
   const command = decodeDesktopStreamParams(params.paramsJSON);
+  // Explicit external-server settings retain their existing ARD/VNC contract.
+  // Otherwise the paired native provider owns capture and input; a provider
+  // failure must not redirect the viewer to a different desktop transport.
+  if (params.config.port === undefined && params.config.passwordFile === undefined) {
+    if (!params.openComputer) {
+      throw new Error(
+        "native desktop capture is unavailable; enable the node's Computer Use provider and desktop sharing",
+      );
+    }
+    const computer = await params.openComputer();
+    let closing: Promise<void> | undefined;
+    const close = (reason: string) => (closing ??= computer.close(reason));
+    let stream: import("node:stream").Duplex | undefined;
+    try {
+      params.signal.throwIfAborted();
+      const { createDesktopComputerRfbStream } = await loadComputerRfb();
+      params.signal.throwIfAborted();
+      stream = createDesktopComputerRfbStream({
+        computer: {
+          snapshot: (signal) => computer.snapshot(signal),
+          act: (input, signal) => computer.act(input, signal),
+          close,
+        },
+        signal: params.signal,
+      });
+      await runNodeStreamTransport({
+        gatewayUrl: params.gatewayUrl,
+        gatewayTlsFingerprint: params.gatewayTlsFingerprint,
+        gatewayCloudflareAccess: params.gatewayCloudflareAccess,
+        attachPath: command.attachPath,
+        expectedAttachPath: NODE_DESKTOP_ATTACH_PATH,
+        target: { stream },
+        metadata: { auth: "paired-native" },
+        streamName: "desktop",
+        signal: params.signal,
+        emitStatus: params.emitStatus,
+      });
+    } finally {
+      stream?.destroy();
+      await close("desktop-disconnect");
+    }
+    return;
+  }
   await runNodeDesktopStreamCommand({
     command,
     gatewayUrl: params.gatewayUrl,

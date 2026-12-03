@@ -19,6 +19,15 @@ struct MacNodeRuntimeTests {
         private(set) var invokedCommands: [String] = []
         private(set) var invokedRequests: [BridgeInvokeRequest] = []
         private(set) var cancelledRequests: [String] = []
+        private(set) var consumerRequests: [BridgeInvokeRequest] = []
+
+        func invokeDesktopConsumer(
+            _ request: BridgeInvokeRequest,
+            parent _: MacNodeDesktopParent) async -> BridgeInvokeResponse
+        {
+            self.consumerRequests.append(request)
+            return BridgeInvokeResponse(id: request.id, ok: true, payloadJSON: self.payloadJSON)
+        }
 
         init(
             commands: Set<String>,
@@ -835,6 +844,44 @@ struct MacNodeRuntimeTests {
         #expect(result.ok == true)
         let object = try #require(JSONSerialization.jsonObject(with: Data(payloadJSON.utf8)) as? [String: Any])
         #expect(object.keys.sorted() == ["ok"])
+    }
+
+    @MainActor
+    @Test func `private CUA desktop uses the guarded consumer while agent commands retain their owner`() async {
+        let worker = ComputerProviderWorkerProbe(commands: ["screen.snapshot", "computer.act"])
+        let services = MainActorServicesProbe()
+        let runtime = MacNodeRuntime(
+            nodeHostWorker: worker,
+            desktopAvailability: services.desktopAvailability,
+            makeMainActorServices: { services },
+            computerControlEnabled: { true }, computerControlProvider: { .cua })
+        let parent = MacNodeDesktopParent(id: "viewer", processGeneration: UUID(), gatewayGeneration: 1)
+        let request = BridgeInvokeRequest(
+            id: "viewer-capture",
+            command: "screen.snapshot",
+            paramsJSON: #"{"executionId":"11111111-1111-4111-8111-111111111111"}"#)
+        #expect(await self.invoke(runtime, "agent-capture", "screen.snapshot").ok)
+        #expect(await runtime.handleDesktopConsumerInvoke(request, parent: parent).ok)
+        #expect(await worker.consumerRequests.map(\.command) == ["screen.snapshot"])
+        #expect(await worker.invokedCommands == ["screen.snapshot"])
+        #expect(services.snapshotCallCount == 0)
+        let close = BridgeInvokeRequest(
+            id: "viewer-close",
+            command: "computer.act",
+            paramsJSON: #"{"executionId":"11111111-1111-4111-8111-111111111111","action":"__close_execution"}"#)
+        #expect(await runtime.handleDesktopConsumerInvoke(close, parent: parent).ok)
+        #expect(await worker.consumerRequests.map(\.command) == ["screen.snapshot", "computer.act"])
+        #expect(await self.invoke(runtime, "agent-still-active", "screen.snapshot").ok)
+        #expect(await worker.invokedCommands == ["screen.snapshot", "screen.snapshot"])
+
+        services.permissionStates = [.screenRecording: .denied]
+        let denied = BridgeInvokeRequest(id: "denied", command: "screen.snapshot")
+        #expect(await !(runtime.handleDesktopConsumerInvoke(denied, parent: parent)).ok)
+        #expect(await worker.consumerRequests.count == 2)
+        services.permissionStates = [:]
+        services.desktopPlatform.state = .locked
+        #expect(await !(runtime.handleDesktopConsumerInvoke(denied, parent: parent)).ok)
+        #expect(await worker.consumerRequests.count == 2)
     }
 
     @Test func `provider selection owns both snapshot and action without cross-provider fallback`() async throws {

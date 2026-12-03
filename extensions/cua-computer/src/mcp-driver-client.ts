@@ -257,17 +257,18 @@ class McpCuaDriverSession implements CuaDriverSession {
     return sessionState(result);
   }
 
-  async getDesktopState(signal?: AbortSignal) {
-    return await this.sessionTool("get_desktop_state", {}, signal);
+  async getDesktopState(signal?: AbortSignal, assertAuthority?: () => void) {
+    return await this.sessionTool("get_desktop_state", {}, signal, assertAuthority);
   }
 
-  async getScreenSize(signal?: AbortSignal) {
-    return await this.sessionTool("get_screen_size", {}, signal);
+  async getScreenSize(signal?: AbortSignal, assertAuthority?: () => void) {
+    return await this.sessionTool("get_screen_size", {}, signal, assertAuthority);
   }
 
   async click(
     input: { x: number; y: number; button: ClickButton; count: number },
     signal?: AbortSignal,
+    assertAuthority?: () => void,
   ) {
     return await this.sessionTool(
       "click",
@@ -279,12 +280,14 @@ class McpCuaDriverSession implements CuaDriverSession {
         target: MCP_DESKTOP_TARGET,
       },
       signal,
+      assertAuthority,
     );
   }
 
   async drag(
     input: { fromX: number; fromY: number; toX: number; toY: number; durationMs?: bigint },
     signal?: AbortSignal,
+    assertAuthority?: () => void,
   ) {
     return await this.sessionTool(
       "drag",
@@ -297,20 +300,27 @@ class McpCuaDriverSession implements CuaDriverSession {
         target: MCP_DESKTOP_TARGET,
       },
       signal,
+      assertAuthority,
     );
   }
 
-  async moveCursor(input: { x: number; y: number }, signal?: AbortSignal) {
+  async moveCursor(
+    input: { x: number; y: number },
+    signal?: AbortSignal,
+    assertAuthority?: () => void,
+  ) {
     return await this.sessionTool(
       "move_cursor",
       { x: input.x, y: input.y, target: MCP_DESKTOP_TARGET },
       signal,
+      assertAuthority,
     );
   }
 
   async scroll(
     input: { x: number; y: number; direction: ScrollDirection; amount: bigint },
     signal?: AbortSignal,
+    assertAuthority?: () => void,
   ) {
     return await this.sessionTool(
       "scroll",
@@ -323,18 +333,29 @@ class McpCuaDriverSession implements CuaDriverSession {
         target: MCP_DESKTOP_TARGET,
       },
       signal,
+      assertAuthority,
     );
   }
 
-  async typeText(text: string, signal?: AbortSignal) {
-    return await this.sessionTool("type_text", { text, target: MCP_DESKTOP_TARGET }, signal);
+  async typeText(text: string, signal?: AbortSignal, assertAuthority?: () => void) {
+    return await this.sessionTool(
+      "type_text",
+      { text, target: MCP_DESKTOP_TARGET },
+      signal,
+      assertAuthority,
+    );
   }
 
-  async pressKey(input: { key: string; modifiers: string[] }, signal?: AbortSignal) {
+  async pressKey(
+    input: { key: string; modifiers: string[] },
+    signal?: AbortSignal,
+    assertAuthority?: () => void,
+  ) {
     return await this.sessionTool(
       "press_key",
       { key: input.key, modifiers: input.modifiers, target: MCP_DESKTOP_TARGET },
       signal,
+      assertAuthority,
     );
   }
 
@@ -368,15 +389,17 @@ class McpCuaDriverSession implements CuaDriverSession {
     name: string,
     args: Record<string, unknown>,
     signal?: AbortSignal,
+    assertAuthority?: () => void,
   ): Promise<CuaToolResult> {
     await this.ensureStarted(signal);
-    return await this.tool(name, args, signal);
+    return await this.tool(name, args, signal, assertAuthority);
   }
 
   private async tool(
     name: string,
     args: Record<string, unknown>,
     signal?: AbortSignal,
+    assertAuthority?: () => void,
   ): Promise<CuaToolResult> {
     const client = await this.client;
     return normalizeMcpToolResult(
@@ -387,7 +410,7 @@ class McpCuaDriverSession implements CuaDriverSession {
           name,
           arguments: { ...args, session: this.publicSession },
         },
-        { timeoutMs: MCP_REQUEST_TIMEOUT_MS, signal },
+        { timeoutMs: MCP_REQUEST_TIMEOUT_MS, signal, assertCurrent: assertAuthority },
       ),
     );
   }

@@ -1,0 +1,309 @@
+import { once } from "node:events";
+import type { Duplex } from "node:stream";
+import { crc32 } from "node:zlib";
+import { afterEach, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
+import type { ComputerDesktopSession } from "../plugins/computer-desktop.js";
+import { createDesktopComputerRfbStream } from "./desktop-computer-rfb.js";
+
+// Real 2x2 PNGs, independently encoded red and blue pixels.
+const RED =
+  "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==";
+const BLUE =
+  "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4nGNgYPgPRmAKABf2A/1+6zfzAAAAAElFTkSuQmCC";
+const streams: Duplex[] = [];
+afterEach(async () => {
+  await Promise.all(
+    streams.splice(0).map(async (stream) => {
+      if (stream.closed) {
+        return;
+      }
+      const closed = new Promise<void>((resolve) => {
+        stream.once("close", resolve);
+      });
+      stream.destroy();
+      await closed;
+    }),
+  );
+});
+
+function image(base64 = RED): Awaited<ReturnType<ComputerDesktopSession["snapshot"]>> {
+  return {
+    format: "png",
+    base64,
+    width: 2,
+    height: 2,
+    referenceWidth: 1600,
+    displayFrameId: `frame-${base64}`,
+  };
+}
+function fixture(snapshot = vi.fn<ComputerDesktopSession["snapshot"]>(async () => image())) {
+  const controller = new AbortController();
+  const computer = {
+    snapshot,
+    act: vi.fn<ComputerDesktopSession["act"]>(async () => ({ ok: true })),
+    close: vi.fn<ComputerDesktopSession["close"]>(async () => {}),
+  };
+  const stream = createDesktopComputerRfbStream({ computer, signal: controller.signal });
+  stream.on("error", () => {});
+  streams.push(stream);
+  return { computer, stream, controller };
+}
+async function read(stream: Duplex, count: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let length = 0;
+  while (length < count) {
+    const chunk: Buffer | null = stream.read(count - length);
+    if (chunk) {
+      chunks.push(chunk);
+      length += chunk.length;
+    } else {
+      await once(stream, "readable");
+    }
+  }
+  return Buffer.concat(chunks);
+}
+async function handshake(stream: Duplex) {
+  expect((await read(stream, 12)).toString()).toBe("RFB 003.008\n");
+  stream.write(Buffer.from("RFB 003.008\n"));
+  expect(await read(stream, 2)).toEqual(Buffer.from([1, 1]));
+  stream.write(Buffer.from([1]));
+  expect(await read(stream, 4)).toEqual(Buffer.alloc(4));
+  stream.write(Buffer.from([1]));
+  const init = await read(stream, 24);
+  expect([init.readUInt16BE(0), init.readUInt16BE(2)]).toEqual([2, 2]);
+  expect((await read(stream, init.readUInt32BE(20))).toString()).toBe("OpenClaw paired desktop");
+  stream.write(Buffer.from([2, 0, 0, 2, 0, 0, 0, 7, 255, 255, 254, 252]));
+}
+const request = Buffer.from([3, 1, 0, 0, 0, 0, 0, 2, 0, 2]);
+async function frame(stream: Duplex) {
+  const header = await read(stream, 17);
+  expect(header.subarray(0, 4)).toEqual(Buffer.from([0, 0, 0, 1]));
+  expect(header.readInt32BE(12)).toBe(-260);
+  expect(header[16]).toBe(0xa0);
+  let byte = (await read(stream, 1))[0]!;
+  let length = byte & 127;
+  if (byte & 128) {
+    byte = (await read(stream, 1))[0]!;
+    length |= (byte & 127) << 7;
+    if (byte & 128) {
+      length |= (await read(stream, 1))[0]! << 14;
+    }
+  }
+  return await read(stream, length);
+}
+function pointer(buttons: number, x: number, y: number): Buffer {
+  const message = Buffer.from([5, buttons, 0, 0, 0, 0]);
+  message.writeUInt16BE(x, 2);
+  message.writeUInt16BE(y, 4);
+  return message;
+}
+function key(down: boolean, symbol: number): Buffer {
+  const message = Buffer.alloc(8);
+  message[0] = 4;
+  message[1] = down ? 1 : 0;
+  message.writeUInt32BE(symbol, 4);
+  return message;
+}
+
+it("handshakes in-process and sends newly captured real PNG pixels only on update demand", async () => {
+  const snapshot = vi
+    .fn<ComputerDesktopSession["snapshot"]>(async () => image())
+    .mockResolvedValueOnce(image())
+    .mockResolvedValueOnce(image(RED))
+    .mockResolvedValueOnce(image(BLUE));
+  const { stream, computer } = fixture(snapshot);
+  await handshake(stream);
+  expect(snapshot).toHaveBeenCalledTimes(1);
+  expect(stream.readableLength).toBe(0);
+  stream.write(request);
+  expect(await frame(stream)).toEqual(Buffer.from(RED, "base64"));
+  expect(snapshot).toHaveBeenCalledTimes(2);
+  stream.write(request);
+  expect(await frame(stream)).toEqual(Buffer.from(BLUE, "base64"));
+  expect(snapshot).toHaveBeenCalledTimes(3);
+  expect(computer.act).not.toHaveBeenCalled();
+});
+
+it("coalesces requests behind one native capture and bounds unread frame output", async () => {
+  const png = Buffer.from(RED, "base64");
+  const text = Buffer.concat([Buffer.from("fixture\0"), Buffer.alloc(70_000, 65)]);
+  const chunk = Buffer.alloc(text.length + 12);
+  chunk.writeUInt32BE(text.length, 0);
+  chunk.write("tEXt", 4);
+  text.copy(chunk, 8);
+  chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4);
+  const large = image(
+    Buffer.concat([png.subarray(0, -12), chunk, png.subarray(-12)]).toString("base64"),
+  );
+  const captured = createDeferred();
+  const pending = createDeferred<ScreenSnapshotResult>();
+  const snapshot = vi
+    .fn<ComputerDesktopSession["snapshot"]>(async () => image())
+    .mockResolvedValueOnce(image())
+    .mockImplementationOnce(async () => {
+      captured.resolve();
+      return await pending.promise;
+    })
+    .mockResolvedValue(large);
+  const { stream } = fixture(snapshot);
+  await handshake(stream);
+  stream.write(request);
+  await captured.promise;
+  stream.write(Buffer.concat(Array.from({ length: 100 }, () => request)));
+  const readable = once(stream, "readable");
+  pending.resolve(large);
+  await readable;
+  expect(snapshot).toHaveBeenCalledTimes(2);
+  expect(stream.readableLength).toBeGreaterThan(64 * 1024);
+  await frame(stream);
+  await frame(stream);
+  expect(snapshot).toHaveBeenCalledTimes(3);
+});
+
+it("maps completed clicks, drags, wheel, text and key chords using the last captured frame", async () => {
+  const { stream, computer } = fixture();
+  await handshake(stream);
+  stream.write(request);
+  await frame(stream);
+  const acted = createDeferred();
+  computer.act.mockImplementation(async () => {
+    if (computer.act.mock.calls.length === 5) {
+      acted.resolve();
+    }
+    return { ok: true };
+  });
+  stream.write(
+    Buffer.concat([
+      pointer(1, 0, 0),
+      pointer(0, 0, 0),
+      pointer(1, 0, 0),
+      pointer(1, 1, 1),
+      pointer(0, 1, 1),
+      pointer(8, 1, 1),
+      pointer(0, 1, 1),
+      key(true, 0xffe3),
+      key(true, 99),
+      key(false, 99),
+      key(false, 0xffe3),
+      key(true, 49),
+      key(false, 49),
+    ]),
+  );
+  await acted.promise;
+  expect(computer.act.mock.calls.map(([action]) => action)).toEqual([
+    {
+      action: "left_click",
+      x: 0,
+      y: 0,
+      refWidth: 1600,
+      screenIndex: 0,
+      displayFrameId: image().displayFrameId,
+    },
+    {
+      action: "left_click_drag",
+      fromX: 0,
+      fromY: 0,
+      x: 1,
+      y: 1,
+      refWidth: 1600,
+      screenIndex: 0,
+      displayFrameId: image().displayFrameId,
+    },
+    {
+      action: "scroll",
+      x: 1,
+      y: 1,
+      scrollDirection: "up",
+      scrollAmount: 1,
+      refWidth: 1600,
+      screenIndex: 0,
+      displayFrameId: image().displayFrameId,
+    },
+    { action: "key", keys: "ctrl+c", refWidth: 1600, screenIndex: 0 },
+    { action: "type", text: "1", refWidth: 1600, screenIndex: 0 },
+  ]);
+});
+
+it("types completed Shift punctuation using the browser-resolved character", async () => {
+  const { stream, computer } = fixture();
+  await handshake(stream);
+  stream.write(request);
+  await frame(stream);
+  const acted = createDeferred();
+  computer.act.mockImplementation(async () => {
+    if (computer.act.mock.calls.length === 3) {
+      acted.resolve();
+    }
+    return { ok: true };
+  });
+  stream.write(
+    Buffer.concat([
+      key(true, 0xffe1),
+      ...["@", "!", ":"].flatMap((text) => [
+        key(true, text.codePointAt(0)!),
+        key(false, text.codePointAt(0)!),
+      ]),
+      key(false, 0xffe1),
+    ]),
+  );
+  await acted.promise;
+  expect(computer.act.mock.calls.map(([action]) => action)).toEqual(
+    ["@", "!", ":"].map((text) => ({ action: "type", text, refWidth: 1600, screenIndex: 0 })),
+  );
+});
+
+it.each([
+  ["oversized clipboard", Buffer.from([6, 0, 0, 0, 0, 1, 0, 0]), "clipboard text exceeds"],
+  ["oversized encoding list", Buffer.from([2, 0, 1, 1]), "too many encodings"],
+  ["out-of-frame request", Buffer.from([3, 0, 0, 1, 0, 0, 0, 2, 0, 2]), "request bounds"],
+  ["unsupported extension", Buffer.from([251]), "unsupported client message"],
+])("closes visibly for %s without dispatching native input", async (_label, bytes, error) => {
+  const { stream, computer } = fixture();
+  await handshake(stream);
+  const failed = once(stream, "error");
+  const closed = new Promise<void>((resolve) => {
+    stream.once("close", resolve);
+  });
+  stream.write(bytes);
+  expect(String((await failed)[0])).toContain(error);
+  await closed;
+  expect(computer.act).not.toHaveBeenCalled();
+  expect(computer.close).toHaveBeenCalledOnce();
+});
+
+it("refuses repeated key-down semantics instead of simulating a held key", async () => {
+  const { stream, computer } = fixture();
+  await handshake(stream);
+  stream.write(request);
+  await frame(stream);
+  const failed = once(stream, "error");
+  stream.write(Buffer.concat([key(true, 97), key(true, 97)]));
+  expect(String((await failed)[0])).toContain("held or simultaneous keys unsupported");
+  expect(computer.act).not.toHaveBeenCalled();
+});
+
+it("aborts an in-flight capture and closes the native owner once without late pixels", async () => {
+  const captured = createDeferred();
+  const pending = createDeferred<ScreenSnapshotResult>();
+  const snapshot = vi
+    .fn<ComputerDesktopSession["snapshot"]>(async () => image())
+    .mockResolvedValueOnce(image())
+    .mockImplementationOnce(async () => {
+      captured.resolve();
+      return await pending.promise;
+    });
+  const { stream, computer, controller } = fixture(snapshot);
+  await handshake(stream);
+  stream.write(request);
+  await captured.promise;
+  const closed = once(stream, "close");
+  controller.abort();
+  await closed;
+  expect(snapshot.mock.calls[1]![0].aborted).toBe(true);
+  pending.resolve(image(BLUE));
+  await pending.promise;
+  stream.destroy();
+  expect(computer.close).toHaveBeenCalledOnce();
+  expect(stream.readableLength).toBe(0);
+});

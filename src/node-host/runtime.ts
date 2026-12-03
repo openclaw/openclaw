@@ -23,6 +23,7 @@ import {
 import type { NodeWorkerProcessesChanged } from "../worker/worker-process-observation.js";
 import { createNodeInvokeResponder, type NodeHostClient } from "./client.js";
 import { resolveNodeDesktopHostConfig } from "./desktop-stream-command.js";
+import type { NodeHostInvokeRuntime } from "./invoke-agent-cli-claude-handler.js";
 import { requestsClaudeNodeSkillRuntime } from "./invoke-agent-cli-claude-params.js";
 import { handleInvoke, type NodeInvokeRequestPayload } from "./invoke.js";
 import { listEnabledNodeHostMcpServers } from "./mcp-server-config.js";
@@ -111,12 +112,10 @@ const MAX_PENDING_INVOKE_INPUT_BYTES = 64 * 1024;
 
 function ensureNodePathEnv(): string {
   ensureOpenClawCliOnPath();
-  const current = process.env.PATH ?? "";
-  if (current.trim()) {
-    return current;
-  }
-  process.env.PATH = DEFAULT_NODE_PATH;
-  return DEFAULT_NODE_PATH;
+  const inherited = process.env.PATH;
+  const current = inherited?.trim() ? inherited : DEFAULT_NODE_PATH;
+  process.env.PATH = current;
+  return current;
 }
 
 async function settleNodeHostCleanup(owners: Array<Promise<unknown> | undefined>): Promise<void> {
@@ -141,6 +140,7 @@ export async function prepareNodeHostRuntime(params?: {
   ephemeral?: boolean;
   installedAppsSharingEnabled?: boolean;
   desktopSharingEnabled?: boolean;
+  nativeDesktopComputer?: NodeHostInvokeRuntime["nativeDesktopComputer"];
   commands?: readonly string[];
 }) {
   const commandAllowlist = params?.commands === undefined ? undefined : new Set(params.commands);
@@ -614,14 +614,11 @@ export async function prepareNodeHostRuntime(params?: {
                   error === active.framedFailure &&
                   error === controller.signal.reason &&
                   activeInvokes.get(frame.id) === active,
-                ...(gatewayConnection?.url ? { gatewayUrl: gatewayConnection.url } : {}),
-                ...(gatewayConnection?.tlsFingerprint
-                  ? { gatewayTlsFingerprint: gatewayConnection.tlsFingerprint }
-                  : {}),
-                ...(gatewayConnection?.cloudflareAccess
-                  ? { gatewayCloudflareAccess: gatewayConnection.cloudflareAccess }
-                  : {}),
+                gatewayUrl: gatewayConnection?.url,
+                gatewayTlsFingerprint: gatewayConnection?.tlsFingerprint,
+                gatewayCloudflareAccess: gatewayConnection?.cloudflareAccess,
                 desktopHostConfig,
+                nativeDesktopComputer: params?.nativeDesktopComputer,
                 ...(progress ? { emitProgress: (text) => progress.write(text) } : {}),
                 installedAppsSharingEnabled,
                 pluginCommandContext,
@@ -728,13 +725,8 @@ export async function prepareNodeHostRuntime(params?: {
             mcpClose ??= startup.then((resolved) => resolved?.close());
             // Aborting an invocation does not settle its subprocess, stream or
             // finally block. Join those tails before registrations can be retired.
-            await settleNodeHostCleanup([
-              watcherClose,
-              disconnectClose,
-              supervisorClose,
-              mcpClose,
-              ...pendingInvokes,
-            ]);
+            const owners = [watcherClose, disconnectClose, supervisorClose, mcpClose];
+            await settleNodeHostCleanup([...owners, ...pendingInvokes]);
           };
           void closeOwners().then(completion.resolve, (error: unknown) => {
             closePromise = undefined;

@@ -24,7 +24,7 @@ vi.mock("../process/owned-stdio.js", async (importOriginal) => {
 const clients: McpStdioClient[] = [];
 const childCleanups: Array<() => void> = [];
 
-function createFixture(protocolVersion = "2025-06-18") {
+function createFixture(protocolVersion = "2025-06-18", initializeGate?: Promise<void>) {
   const fixture = createStdioProcessFixture();
   const { child, root, extinction, stdin, stdout } = fixture;
   const requested = createDeferred<string | number>();
@@ -36,7 +36,10 @@ function createFixture(protocolVersion = "2025-06-18") {
     while ((message = buffer.readMessage()) !== null) {
       messages.push(message);
       if ("method" in message && message.method === "initialize" && "id" in message) {
-        writeRpc(stdout, { jsonrpc: "2.0", id: message.id, result: { protocolVersion } });
+        const id = message.id;
+        void Promise.resolve(initializeGate).then(() => {
+          writeRpc(stdout, { jsonrpc: "2.0", id, result: { protocolVersion } });
+        });
       } else if ("method" in message && message.method === "tools/call" && "id" in message) {
         requested.resolve(message.id);
       }
@@ -89,6 +92,30 @@ afterEach(async () => {
 });
 
 describe("createMcpStdioClient", () => {
+  it("checks caller authority after startup before sending a protected request", async () => {
+    const release = createDeferred();
+    const { client, sent } = createFixture("2025-06-18", release.promise);
+    let allowed = true;
+    const pending = client.request(
+      "tools/call",
+      {},
+      {
+        timeoutMs: 1000,
+        assertCurrent() {
+          if (!allowed) {
+            throw new Error("viewer authority revoked");
+          }
+        },
+      },
+    );
+    const rejected = expect(pending).rejects.toThrow("viewer authority revoked");
+    allowed = false;
+    release.resolve();
+    await rejected;
+    expect(sent("tools/call")).toBe(false);
+    expect(client.isAvailable()).toBe(true);
+  });
+
   it("keeps the connection when one stdout chunk contains multiple bounded messages", async () => {
     vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValue(0.25);
     const { client, child, stdout, requested } = createFixture();

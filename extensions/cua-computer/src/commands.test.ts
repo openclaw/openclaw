@@ -604,14 +604,17 @@ describe("cua-computer desktop frames", () => {
       expect(input.click).toHaveBeenCalledExactlyOnceWith(
         { ...nativePoint, button: ClickButton.Left, count: 1 },
         undefined,
+        undefined,
       );
-      expect(input.moveCursor).toHaveBeenCalledExactlyOnceWith(nativePoint, undefined);
+      expect(input.moveCursor).toHaveBeenCalledExactlyOnceWith(nativePoint, undefined, undefined);
       expect(input.scroll).toHaveBeenCalledExactlyOnceWith(
         { ...nativePoint, direction: ScrollDirection.Down, amount: 4n },
+        undefined,
         undefined,
       );
       expect(input.drag).toHaveBeenCalledExactlyOnceWith(
         { fromX: 0, fromY: 0, toX: nativePoint.x, toY: nativePoint.y, durationMs: 500n },
+        undefined,
         undefined,
       );
       for (const [x, y] of [
@@ -636,7 +639,11 @@ describe("cua-computer desktop frames", () => {
       await computer.send(action, { ...frameTarget(screen), x: 10, y: 20 });
       expect(getDesktopState).toHaveBeenCalledOnce();
       expect(getScreenSize).toHaveBeenCalledOnce();
-      expect(click).toHaveBeenCalledExactlyOnceWith({ x: 10, y: 20, button, count }, undefined);
+      expect(click).toHaveBeenCalledExactlyOnceWith(
+        { x: 10, y: 20, button, count },
+        undefined,
+        undefined,
+      );
     },
   );
 
@@ -645,8 +652,12 @@ describe("cua-computer desktop frames", () => {
     const computer = await execution(session);
     await computer.send("type", { text: "hello" });
     await computer.send("key", { keys: "ctrl+enter" });
-    expect(typeText).toHaveBeenCalledWith("hello", undefined);
-    expect(pressKey).toHaveBeenCalledWith({ key: "enter", modifiers: ["ctrl"] }, undefined);
+    expect(typeText).toHaveBeenCalledWith("hello", undefined, undefined);
+    expect(pressKey).toHaveBeenCalledWith(
+      { key: "enter", modifiers: ["ctrl"] },
+      undefined,
+      undefined,
+    );
   });
 
   it("turns a direct SDK refusal into a typed computer error", async () => {
@@ -736,7 +747,7 @@ describe("cua-computer platform modifiers", () => {
     await computer.act(JSON.stringify({ action: "key", keys, ...target }));
 
     if (scope === "desktop") {
-      expect(native.pressKey).toHaveBeenCalledExactlyOnceWith(expected, undefined);
+      expect(native.pressKey).toHaveBeenCalledExactlyOnceWith(expected, undefined, undefined);
     } else {
       expect(native.callTool).toHaveBeenLastCalledWith(
         "press_key",
@@ -934,5 +945,80 @@ describe("execution authority preflight", () => {
     await rejected;
     await expect(closing).resolves.toBeUndefined();
     expect(callTool.mock.calls.some(([name]) => name === "stop_recording")).toBe(false);
+  });
+});
+
+describe("agent and viewer coordinate frames", () => {
+  it("keeps both issued capture sizes valid through the registered provider desktop consumer", async () => {
+    const native = driver();
+    native.getDesktopState.mockResolvedValue({
+      ...result({
+        platform: "linux",
+        display: "primary",
+        screenshot_width: 100,
+        screenshot_height: 50,
+        screen_width: 100,
+        screen_height: 50,
+        scale_factor: 1,
+      }),
+      images: [pngImage(100, 50)],
+    });
+    const commands: OpenClawPluginNodeHostCommand[] = [];
+    registerComputerUseProvider(
+      { registerNodeHostCommand: (command) => commands.push(command) },
+      createTestProvider(native.session),
+    );
+    const snapshot = commands.find((command) => command.command === "screen.snapshot")!;
+    const act = commands.find((command) => command.command === "computer.act")!;
+    const executionId = "123e4567-e89b-42d3-a456-426614174000";
+    const agent = JSON.parse(
+      await snapshot.handle(JSON.stringify({ executionId, format: "png", maxWidth: 50 })),
+    );
+    const signal = new AbortController().signal;
+    const viewer = await act.openDesktop!({ signal, assertCurrent() {} });
+    onTestFinished(async () => {
+      await viewer.close("test-complete");
+      await act.handle(JSON.stringify({ executionId, action: "__close_execution" }));
+    });
+    const live = await viewer.snapshot(signal);
+    expect(live).toMatchObject({ format: "jpeg", width: 100, height: 50, referenceWidth: 1600 });
+    expect(live.displayFrameId).not.toBe(agent.displayFrameId);
+    await act.handle(
+      JSON.stringify({
+        executionId,
+        action: "left_click",
+        displayFrameId: agent.displayFrameId,
+        refWidth: 50,
+        x: 10,
+        y: 10,
+      }),
+    );
+    await viewer.act(
+      {
+        action: "left_click",
+        displayFrameId: live.displayFrameId,
+        refWidth: live.referenceWidth,
+        x: 10,
+        y: 10,
+      },
+      signal,
+    );
+    expect(native.click.mock.calls.map(([input]) => ({ x: input.x, y: input.y }))).toEqual([
+      { x: 20, y: 20 },
+      { x: 10, y: 10 },
+    ]);
+    await viewer.snapshot(signal);
+    await act.handle(
+      JSON.stringify({
+        executionId,
+        action: "left_click",
+        displayFrameId: agent.displayFrameId,
+        refWidth: 50,
+        x: 10,
+        y: 10,
+      }),
+    );
+    expect(native.click).toHaveBeenCalledTimes(3);
+    expect(native.dispose).not.toHaveBeenCalled();
   });
 });

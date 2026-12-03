@@ -45,7 +45,7 @@ export type McpStdioClient = {
   request(
     method: string,
     params: Record<string, unknown>,
-    options: { timeoutMs: number; signal?: AbortSignal },
+    options: { timeoutMs: number; signal?: AbortSignal; assertCurrent?: () => void },
   ): Promise<Record<string, unknown>>;
   stop(): Promise<void>;
 };
@@ -209,7 +209,11 @@ export function createMcpStdioClient(params: McpStdioClientParams): McpStdioClie
   async function request(
     method: string,
     requestParams: Record<string, unknown>,
-    { timeoutMs, signal }: { timeoutMs: number; signal?: AbortSignal },
+    {
+      timeoutMs,
+      signal,
+      assertCurrent,
+    }: { timeoutMs: number; signal?: AbortSignal; assertCurrent?: () => void },
   ): Promise<Record<string, unknown>> {
     if (failure) {
       throw failure;
@@ -223,6 +227,7 @@ export function createMcpStdioClient(params: McpStdioClientParams): McpStdioClie
     if (inFlight >= params.maxPendingRequests) {
       throw errors.unavailable("proxy has too many pending requests");
     }
+    assertCurrent?.();
     inFlight += 1;
     const onAbort = () => fail(errors.unavailable("request was cancelled", signal?.reason));
     signal?.addEventListener("abort", onAbort, { once: true });

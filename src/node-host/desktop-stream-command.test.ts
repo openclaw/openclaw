@@ -51,6 +51,67 @@ describe("node desktop stream command", () => {
     ).rejects.toThrow("desktop host streaming is disabled on this node");
   });
 
+  it("uses the paired native carrier without an OS password and closes its owner", async () => {
+    const server = http.createServer();
+    const wss = new WebSocketServer({ server, path: "/node-desktop/attach" });
+    cleanups.push(async () => {
+      for (const client of wss.clients) {
+        client.terminate();
+      }
+      await new Promise<void>((resolve) => {
+        wss.close(() => server.close(() => resolve()));
+      });
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const received = new Promise<{ metadata: unknown; banner: string }>((resolve) => {
+      wss.once("connection", (ws) => {
+        ws.once("message", (data) => {
+          const metadata: unknown = JSON.parse(rawDataToString(data));
+          ws.once("message", (frame) => resolve({ metadata, banner: rawDataToString(frame) }));
+        });
+      });
+    });
+    const controller = new AbortController();
+    const close = vi.fn(async () => undefined);
+    const snapshot = vi.fn();
+    const running = invokeNodeDesktopStream({
+      paramsJSON: streamParams("desktop"),
+      gatewayUrl: `ws://127.0.0.1:${portOf(server)}`,
+      config: { enabled: true },
+      signal: controller.signal,
+      openComputer: async () => ({ snapshot, act: vi.fn(), close }),
+    });
+    void running.catch(() => undefined);
+    cleanups.push(async () => {
+      controller.abort();
+      await running.catch(() => undefined);
+    });
+    expect(await received).toEqual({
+      metadata: { auth: "paired-native" },
+      banner: "RFB 003.008\n",
+    });
+    expect(snapshot).not.toHaveBeenCalled();
+    controller.abort();
+    await running;
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not fall back to an external desktop when the native provider refuses", async () => {
+    await expect(
+      invokeNodeDesktopStream({
+        paramsJSON: streamParams("desktop"),
+        gatewayUrl: "ws://127.0.0.1:1",
+        config: { enabled: true },
+        signal: new AbortController().signal,
+        openComputer: async () => {
+          throw new Error("Computer Use permission denied");
+        },
+      }),
+    ).rejects.toThrow("Computer Use permission denied");
+  });
+
   it("explains how to enable the local desktop server when no RFB listener exists", async () => {
     const server = net.createServer();
     await new Promise<void>((resolve) => {

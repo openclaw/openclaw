@@ -99,6 +99,27 @@ async function prepareExpiry() {
 }
 
 describe("CUA Driver direct session", () => {
+  it("rechecks desktop authority after native session startup before input", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<Record<string, never>>();
+    mocks.startSession.mockImplementationOnce(async () => {
+      entered.resolve();
+      return await release.promise;
+    });
+    let allowed = true;
+    const acting = driver.click(clickInput, undefined, () => {
+      if (!allowed) {
+        throw new Error("viewer authority revoked");
+      }
+    });
+    const rejected = expect(acting).rejects.toThrow("viewer authority revoked");
+    await entered.promise;
+    allowed = false;
+    release.resolve({});
+    await rejected;
+    expect(mocks.click).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.isToolError.mockReturnValue(false);
