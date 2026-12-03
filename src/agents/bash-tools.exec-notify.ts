@@ -21,11 +21,7 @@ import {
   SystemEventQueueFullError,
 } from "../infra/system-events.js";
 import { logWarn } from "../logger.js";
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
-import { pluginInvocationContext } from "../plugins/plugin-instance-scope.js";
-=======
 import { isGatewayRestartDraining } from "../process/gateway-work-admission.js";
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { owe, readPendingOwed, withhold, type Owed } from "../sessions/owed.js";
@@ -352,40 +348,14 @@ async function notifyOnExit(
   // A yielded hidden subagent resumes through an ordinary wake turn; otherwise it gets a passive notice.
   if (session.resumesYieldedRun || (!subagentSession && !isSubagentSessionKey(sessionKey))) {
     const agentId = session.agentId ?? parseAgentSessionKey(eventSessionKey)?.agentId;
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
-    const notifyTarget = session.notifySessionTarget;
-    if (!agentId || !notifyTarget) {
-=======
     const target = session.notifySessionTarget;
     if (!agentId || !target?.storePath) {
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
       logWarn(
         `exec: completion ${session.id} has no admitted session destination; inspect its process result.`,
       );
       return;
     }
     try {
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
-      // Completion outlives the producing turn; this boundary owns fresh plugin calls,
-      // not the closed turn's finite invocation scope.
-      // Admission resolves the chat by key: a deleted chat refuses the wake.
-      const receipt = pluginInvocationContext.exit(() =>
-        enqueueExecExitNotification(
-          eventText,
-          notifyTarget,
-          processSessionInstanceId(session),
-          { ...eventOptions, sourceRunId: session.startedByRunId },
-        ),
-      );
-      recordNotifyOnExitRemoval(session, receipt.cancel);
-      const wake = { agentId, sessionKey: eventSessionKey };
-      pendingExitWakes.add(wake);
-      void receipt.settled.then((outcome) => {
-        pendingExitWakes.delete(wake);
-        if (outcome.status === "failed") {
-          logWarn(
-            `exec: completion delivery failed (${outcome.error}); inspect the process result.`,
-=======
       const commandOwner = readSessionEventTargetCommandOwner(target)?.requester;
       const operatorProfileId = readSessionEventTargetOperatorAuthority(target)?.profileId;
       // The result is stored before any delivery: a Goal check or restart sees it from here on.
@@ -414,7 +384,6 @@ async function notifyOnExit(
               );
               return false;
             },
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
           );
           // Admission resolves the chat by key: a deleted chat refuses the wake. The captured
           // target and request owners carry the requester's authority into the one retry too.
