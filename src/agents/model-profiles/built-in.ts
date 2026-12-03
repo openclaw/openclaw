@@ -12,6 +12,7 @@ import { BASE_MODEL_PROFILE_YAML } from "./base.generated.js";
 import { GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE } from "./google-gemini-3-5-flash.generated.js";
 import { GPT5_MODEL_PROFILE } from "./gpt-5.generated.js";
 import { OPENAI_GPT5_MODEL_PROFILE } from "./openai-gpt-5.generated.js";
+import { ZAI_GLM_53_MODEL_PROFILE } from "./zai-glm-5-3.generated.js";
 
 const BASE_PROFILE_ID = "openclaw/base";
 
@@ -23,6 +24,7 @@ const profiles = [
   ANTHROPIC_OPUS_55_MODEL_PROFILE,
   ANTHROPIC_SONNET_55_MODEL_PROFILE,
   ANTHROPIC_HAIKU_55_MODEL_PROFILE,
+  ZAI_GLM_53_MODEL_PROFILE,
 ];
 const profilesWithReasoningDefault = profiles.filter(
   (profile) => profile.spec.common?.behavior?.chat?.defaults?.reasoning?.level !== undefined,
@@ -59,6 +61,7 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
         selector: { classId: "openclaw:anthropic-haiku-5-5" },
         profileId: "openclaw/anthropic-haiku-5-5",
       },
+      { selector: { canonicalModelId: "glm-5.3" }, profileId: "openclaw/zai-glm-5-3" },
     ],
   },
   {
@@ -72,6 +75,7 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
       "openclaw/anthropic-opus-5-5": "openclaw/built-in",
       "openclaw/anthropic-sonnet-5-5": "openclaw/built-in",
       "openclaw/anthropic-haiku-5-5": "openclaw/built-in",
+      "openclaw/zai-glm-5-3": "openclaw/built-in",
     },
   },
 );

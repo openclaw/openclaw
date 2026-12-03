@@ -1,7 +1,62 @@
+import type { ProviderDefaultThinkingPolicyContext } from "openclaw/plugin-sdk/plugin-entry";
 import { describe, expect, it } from "vitest";
 import { resolveThinkingProfile, resolveZaiReasoningEffort } from "./provider-policy-api.js";
 
 describe("zai provider thinking policy", () => {
+  const selected: ProviderDefaultThinkingPolicyContext = {
+    provider: "zai",
+    modelId: "glm-5.3",
+    reasoning: true,
+    modelProfileDefaultThinkingLevel: "max",
+  };
+  const defaults: Array<{
+    name: string;
+    context: ProviderDefaultThinkingPolicyContext;
+    requested?: "low" | "max";
+  }> = [
+    { name: "authored max", context: selected, requested: "max" },
+    {
+      name: "alternate low",
+      context: { ...selected, modelProfileDefaultThinkingLevel: "low" },
+      requested: "low",
+    },
+    {
+      name: "no prepared default",
+      context: { ...selected, modelProfileDefaultThinkingLevel: undefined },
+    },
+    { name: "reasoning disabled", context: { ...selected, reasoning: false }, requested: "max" },
+    {
+      name: "reasoning unreported",
+      context: { ...selected, reasoning: undefined },
+      requested: "max",
+    },
+    {
+      name: "max unavailable",
+      context: { ...selected, thinkingLevelMap: { max: null } },
+      requested: "max",
+    },
+    { name: "preview sibling", context: { ...selected, modelId: "glm-5.3-preview" } },
+    { name: "Flash sibling", context: { ...selected, modelId: "glm-5.3-flash" } },
+    { name: "provider alias", context: { ...selected, provider: "z.ai" }, requested: "max" },
+  ];
+
+  it.each(defaults)("preserves the provider offer with $name", ({ context, requested }) => {
+    const profile = resolveThinkingProfile(context);
+    expect(profile).toMatchObject({
+      levels: [
+        { id: "low", label: "low" },
+        { id: "high", label: "high" },
+        { id: "max", label: "max" },
+      ],
+      defaultLevel: "max",
+    });
+    if (requested === undefined) {
+      expect(profile).not.toHaveProperty("requestedDefaultLevel");
+    } else {
+      expect(profile.requestedDefaultLevel).toBe(requested);
+    }
+  });
+
   it("exposes GLM 5.3 effort levels for preview models", () => {
     expect(resolveThinkingProfile({ provider: "zai", modelId: "glm-5.3-preview" })).toEqual({
       levels: [
