@@ -381,7 +381,7 @@ it.each([
           ok: true,
           value: {
             customType: "openclaw.project-move",
-            content: "Opened project carry",
+            content: "Moved to the carry project",
             details: { projectName: "carry" },
           },
         });

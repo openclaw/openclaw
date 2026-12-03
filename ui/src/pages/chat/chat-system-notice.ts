@@ -160,7 +160,8 @@ export function projectChatSystemNotice(
           key: item.key,
           timestamp: (normalized ?? safeNormalizeMessage(item.message))?.timestamp ?? 0,
           icon: "folder",
-          label: t("chat.systemNotice.openedProject", { project }),
+          label: t("chat.systemNotice.movedToProject", { project }),
+          sentenceCase: true,
           text: "",
         },
       ];

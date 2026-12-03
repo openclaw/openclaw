@@ -256,7 +256,7 @@ export async function moveSessionIntoProject(params: {
         customTypes: ["openclaw.project-move"],
         selectReport: () => ({
           customType: "openclaw.project-move",
-          content: `Opened project ${projectName}`,
+          content: `Moved to the ${projectName} project`,
           display: true,
           excludeFromContext: true,
           details: { projectName },

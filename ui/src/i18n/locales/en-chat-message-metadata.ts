@@ -91,7 +91,7 @@ const enChatMessageMetadata = {
     },
     systemNotice: {
       modelChanged: "Model changed from {from} to {to}.",
-      openedProject: "Opened project {project}",
+      movedToProject: "Moved to the {project} project",
       event: "{count} system event",
       events: "{count} system events",
       guardian: {
