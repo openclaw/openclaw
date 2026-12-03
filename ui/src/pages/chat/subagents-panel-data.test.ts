@@ -503,6 +503,7 @@ describe("Subagents panel data ownership", () => {
     { change: "archive", initiallyListed: true },
     { change: "reparent", initiallyListed: false },
     { change: "access loss", initiallyListed: false },
+    { change: "broad access loss", initiallyListed: false },
   ])(
     "tracks $change of an inspected off-page child (previously listed $initiallyListed)",
     async ({ change, initiallyListed }) => {
@@ -555,8 +556,16 @@ describe("Subagents panel data ownership", () => {
           : change === "reparent"
             ? { ...selected, childOwnerSessionKeys: [otherParentKey] }
             : null;
+      if (change === "broad access loss") {
+        f.connection.publishEvent("sessions.changed", {
+          reason: "patch",
+          agentId: "other",
+          ts: Date.now(),
+        });
+        expect(reads).toBe(1);
+      }
       f.connection.publishEvent("sessions.changed", {
-        sessionKey: selected.key,
+        ...(change === "broad access loss" ? {} : { sessionKey: selected.key }),
         agentId: selected.agentId,
         reason: change === "access loss" ? "owner" : "patch",
         ts: Date.now(),
@@ -567,6 +576,85 @@ describe("Subagents panel data ownership", () => {
       expect(histories()).toBe(previousHistories);
     },
   );
+
+  it.each(["global", parentKey])(
+    "applies the child query's physical agent scope when confirming an absent worker of %s",
+    async (root) => {
+      const foreign = runningChild("foreign", { spawnedBy: root, childOwnerSessionKeys: [root] });
+      const exact = createDeferred();
+      let readable = false;
+      const f = fixture(
+        (params) =>
+          page(readable && root !== "global" && params.subagentView === "working" ? [foreign] : []),
+        () => history(foreign),
+        (params) => {
+          if (params.key !== foreign.key) {
+            return { session: null };
+          }
+          readable = true;
+          exact.resolve();
+          return { session: foreign };
+        },
+      );
+      f.open(root);
+      await f.when(() => f.data.hasCompleteRoster);
+      f.request.mockClear();
+      f.data.inspect(foreign.key, foreign.agentId);
+      await exact.promise;
+      if (root === "global") {
+        await vi.waitFor(() => expect(f.data.detailAbsent(foreign.key)).toBe(true));
+        expect(f.request.mock.calls.filter(([m]) => m === "sessions.list")).toEqual([]);
+      } else {
+        await f.when(() => view(f)?.session.key === foreign.key);
+        expect(f.data.detailAbsent(foreign.key)).toBe(false);
+      }
+    },
+  );
+
+  it("repairs the containing window once when an exact child belongs to a previously childless coordinator", async () => {
+    const coordinator = runningChild("coordinator");
+    const nested = runningChild("new-worker", {
+      spawnedBy: coordinator.key,
+      childOwnerSessionKeys: [coordinator.key],
+    });
+    let attached = false;
+    const f = fixture(
+      (params) => {
+        if (params.subagentView !== "working") {
+          return page([]);
+        }
+        if (params.spawnedBy === parentKey) {
+          return page([{ ...coordinator, childSessions: attached ? [nested.key] : [] }]);
+        }
+        return page(params.spawnedBy === coordinator.key ? [nested] : []);
+      },
+      () => history(nested),
+      (params) => {
+        if (params.key !== nested.key) {
+          return { session: null };
+        }
+        attached = true;
+        return { session: nested };
+      },
+    );
+    f.data.sync({
+      sessionKey: parentKey,
+      agentId: "main",
+      presented: true,
+      includeDescendants: true,
+    });
+    await f.when(() => f.data.hasCompleteRoster && view(f)?.session.key === coordinator.key);
+    f.request.mockClear();
+    f.data.inspect(nested.key, nested.agentId);
+    await vi.waitFor(() =>
+      expect(f.data.rows.map((r) => r.session.key)).toEqual([coordinator.key, nested.key]),
+    );
+    const repaired = f.request.mock.calls.filter(
+      ([m, p]) => m === "sessions.list" && asOptionalRecord(p)?.spawnedBy === parentKey,
+    );
+    expect(repaired.map(([, p]) => asOptionalRecord(p)?.subagentView)).toEqual(["working"]);
+    expect(f.data.detailAbsent(nested.key)).toBe(false);
+  });
 
   it("ignores an old parent's missing-child confirmation after the same key reappears", async () => {
     const first = runningChild("same-key");
@@ -843,6 +931,62 @@ describe("Subagents panel data ownership", () => {
     expect(f.data.pageError).toBeNull();
   });
 
+  it("retries a failed covering read even after an append consumed the final cursor", async () => {
+    let workers = Array.from({ length: 35 }, (_, i) => child(`verify-${i}`));
+    const received = createDeferred();
+    const verification = createDeferred<SessionsListResult>();
+    let fail = true;
+    const reads: number[][] = [];
+    const f = fixture(
+      (params) => {
+        if (params.subagentView !== "finished") {
+          return page([]);
+        }
+        const start = Number(params.offset ?? 0),
+          limit = Number(params.limit),
+          end = start + limit;
+        reads.push([start, limit]);
+        if (limit > 10 && fail) {
+          received.resolve();
+          return verification.promise;
+        }
+        return page(workers.slice(start, end), {
+          offset: start,
+          totalCount: workers.length,
+          hasMore: end < workers.length,
+          nextOffset: end < workers.length ? end : null,
+        });
+      },
+      () => history(workers[0]!),
+    );
+    onTestFinished(() => verification.resolve(page([])));
+    await ready(f, () => f.data.rows.length === 10);
+    workers = workers.slice(1, 21);
+    const continuation = f.data.loadMore();
+    await received.promise;
+    expect(f.data.hasCompleteRoster).toBe(false);
+    verification.reject(
+      new GatewayRequestError({
+        code: "UNAVAILABLE",
+        message: "Verification temporarily unavailable",
+        retryable: true,
+      }),
+    );
+    await continuation;
+    expect(f.data.hasCompleteRoster).toBe(false);
+    expect(f.data.pageError).toContain("Verification temporarily unavailable");
+    fail = false;
+    await f.data.retryPage();
+    expect(reads).toEqual([
+      [0, 10],
+      [10, 10],
+      [0, 20],
+      [0, 20],
+    ]);
+    expect(f.data.rows.map((row) => row.session.key)).toEqual(workers.map((row) => row.key));
+    expect(f.data.hasCompleteRoster).toBe(true);
+  });
+
   it.each([false, true])(
     "retains an expanded descendant page when its coordinator settles off-page: %s",
     async (offPage) => {
@@ -850,8 +994,8 @@ describe("Subagents panel data ownership", () => {
       const children = Array.from({ length: 12 }, (_, i) =>
         child(`descendant-${i}`, { spawnedBy: running.key }),
       );
-      const coord = { ...running, childSessions: children.map((row) => row.key) };
-      const done = { ...coord, status: "done" as const, hasActiveRun: false, activeRunIds: [] };
+      let coord = { ...running, childSessions: children.map((row) => row.key) };
+      let done = { ...coord, status: "done" as const, hasActiveRun: false, activeRunIds: [] };
       const others = offPage
         ? Array.from({ length: 10 }, (_, i) => child(`other-family-${i}`))
         : [];
@@ -895,6 +1039,18 @@ describe("Subagents panel data ownership", () => {
         includeDescendants: true,
       });
       await f.when(() => f.data.rows.length === 11);
+      if (offPage) {
+        coord = { ...coord, sessionId: "new-coordinator", updatedAt: Date.now() + 1 };
+        done = { ...done, sessionId: coord.sessionId, updatedAt: coord.updatedAt };
+        await f.sessions.refreshList({
+          ...childSessionListQuery(parentKey),
+          subagentView: "working",
+          force: true,
+        });
+        await f.when(
+          () => f.data.rows.length === 11 && f.data.rows[0]?.session.sessionId === coord.sessionId,
+        );
+      }
       await f.data.loadMore();
       expect(f.data.rows.length).toBe(13);
       settling = true;
@@ -916,7 +1072,7 @@ describe("Subagents panel data ownership", () => {
         await f.data.loadMore();
       }
       await f.when(() => f.data.rows.length === others.length + 13);
-      expect(childLimits).toEqual(offPage ? [10, 20, 12] : [10, 20]);
+      expect(childLimits).toEqual(offPage ? [10, 10, 20, 12] : [10, 20]);
     },
   );
 

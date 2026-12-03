@@ -231,6 +231,56 @@ it("dismisses a confirmed deletion of the inspected incarnation while finished p
   await waitForSolid(() => expect(detail()).toBeNull());
 });
 
+it("holds an off-page successor detail until its own generation is known", async () => {
+  const successor = child("successor");
+  const other = {
+    ...child("other"),
+    status: "done" as const,
+    hasActiveRun: false,
+    activeRunIds: [],
+  };
+  const wait = createDeferred<{ session: GatewaySessionRow }>();
+  const started = createDeferred();
+  const f = mountPanel((method, params) => {
+    const q = asOptionalRecord(params);
+    if (method === "sessions.list") {
+      return q?.subagentView === "finished"
+        ? page([other], { hasMore: true, nextOffset: 1, totalCount: 20 })
+        : page([]);
+    }
+    if (method === "sessions.describe" && q?.key === successor.key) {
+      started.resolve();
+      return wait.promise;
+    }
+    return method === "chat.history" ? history(successor.sessionId) : {};
+  }, false);
+  onTestFinished(() => wait.resolve({ session: successor }));
+  await f.waitForCount(".subagents-desktop__open", 1);
+  f.panel.showRequest = () => successor.key;
+  await started.promise;
+  const detail = () => f.panel.querySelector("openclaw-chat-pane");
+  await waitForSolid(() => expect(detail()?.sessionKey).toBe(successor.key));
+  const deletion = vi
+    .spyOn(f.sessions, "deletionState")
+    .mockImplementation((key, agent, id) =>
+      key === successor.key && agent === successor.agentId && (!id || id === "old")
+        ? "confirmed"
+        : undefined,
+    );
+  onTestFinished(() => deletion.mockRestore());
+  detail()!.onSessionDeleted?.("single", successor.key, parentKey, false);
+  await f.sessions.refreshList({
+    ...childSessionListQuery(parentKey, 10),
+    subagentView: "finished",
+    force: true,
+  });
+  await f.panel.updateComplete;
+  expect(detail()?.sessionKey).toBe(successor.key);
+  wait.resolve({ session: successor });
+  await f.panel.updateComplete;
+  expect(detail()?.sessionKey).toBe(successor.key);
+});
+
 it.each([false, true])(
   "files a child paused on sessions_yield as waiting on what it waits for (mobile=%s)",
   async (mobile) => {

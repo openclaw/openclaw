@@ -424,13 +424,14 @@ export class SubagentsPanelData {
     const row =
       (check?.settled && !check.invalidated ? check.session : undefined) ??
       this.inspectedRow?.session;
-    const owner = row
-      ? resolveUiSessionRowAgentId(row, this.input?.agentId ?? "main")
-      : (this.inspectedAgentId ?? agentId);
+    // An off-page key can already name a successor while its descriptor is pending.
+    if (!row?.sessionId) {
+      return false;
+    }
+    const owner = resolveUiSessionRowAgentId(row, agentId ?? this.input?.agentId ?? "main");
     return (
       this.context.sessions.deletionState(key, owner) === "confirmed" &&
-      (!row?.sessionId ||
-        this.context.sessions.deletionState(key, owner, row.sessionId) === "confirmed")
+      this.context.sessions.deletionState(key, owner, row.sessionId) === "confirmed"
     );
   }
 
@@ -438,14 +439,20 @@ export class SubagentsPanelData {
     if (!session || session.archived || !isSubagentsPanelSession(session) || !this.input) {
       return undefined;
     }
-    const root = this.childQuery(this.input).spawnedBy;
+    const root = this.childQuery(this.input);
     const parents = session.childOwnerSessionKeys ?? [
       session.controlOwnerSessionKey ?? session.spawnedBy,
       session.parentSessionKey,
     ];
     for (const parent of parents) {
-      if (parent && areUiSessionKeysEquivalent(root, parent)) {
-        return root;
+      if (
+        parent &&
+        areUiSessionKeysEquivalent(root.spawnedBy, parent) &&
+        (!root.agentId ||
+          resolveUiSessionRowAgentId(session, this.inspectedAgentId ?? this.input.agentId) ===
+            normalizeAgentId(root.agentId))
+      ) {
+        return root.spawnedBy;
       }
       if (parent && this.input.includeDescendants && this.placements.has(parent)) {
         return parent;
@@ -498,11 +505,12 @@ export class SubagentsPanelData {
         previous.settled && !previous.requestedCover
           ? this.reachableParent(previous.session)
           : undefined;
-      if (parent && this.children?.parentComplete(parent)) {
-        // A move between separately sampled, complete views can miss both.
-        // Repair only the contradiction the selected descriptor established.
+      if (parent && this.children) {
+        // Mark before starting reads: a synchronous window publication can reenter here.
         previous.requestedCover = true;
-        void this.children.refreshParent(parent);
+        if (!this.children.repairMissingChild(parent, this.placements.get(parent)?.parentKey)) {
+          previous.requestedCover = false;
+        }
       }
       return;
     }
@@ -660,18 +668,23 @@ export class SubagentsPanelData {
     if (event.event === "sessions.changed") {
       const info = parseSessionChangedEvent(event.payload)?.[0];
       const inspected = this.inspectedKey;
+      const envelope = asOptionalRecord(event.payload);
+      const coversAgent = (agentId: unknown) =>
+        !agentId ||
+        (typeof agentId === "string" && normalizeAgentId(agentId) === this.inspectedAgentId);
       if (
         inspected &&
         !this.placements.has(inspected) &&
-        sessionChangedSnapshots(event.payload).some((payload) => {
-          const changed = parseSessionChangedEvent(payload)?.[0];
-          return (
-            changed &&
-            !changed.isAncestorReference &&
-            areUiSessionKeysEquivalent(inspected, changed.key) &&
-            (!changed.agentId || normalizeAgentId(changed.agentId) === this.inspectedAgentId)
-          );
-        })
+        ((!info && envelope && coversAgent(envelope.agentId)) ||
+          sessionChangedSnapshots(event.payload).some((payload) => {
+            const changed = parseSessionChangedEvent(payload)?.[0];
+            return (
+              changed &&
+              !changed.isAncestorReference &&
+              areUiSessionKeysEquivalent(inspected, changed.key) &&
+              coversAgent(changed.agentId)
+            );
+          }))
       ) {
         // A selected off-page row has no window publication to repair its descriptor.
         // Changes during its exact read coalesce into one following read.
