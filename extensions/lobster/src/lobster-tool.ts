@@ -1,6 +1,7 @@
 import { optionalPositiveIntegerSchema } from "openclaw/plugin-sdk/channel-actions";
 import { readPositiveIntegerParam } from "openclaw/plugin-sdk/param-readers";
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
+import type { AnyAgentTool } from "openclaw/plugin-sdk/plugin-entry";
 import { Type } from "typebox";
 import {
   createEmbeddedLobsterRunner,
@@ -31,7 +32,11 @@ const LobsterParameters = Type.Object({
   maxStdoutBytes: optionalPositiveIntegerSchema(),
 });
 
-export function createLobsterTool() {
+/** Explicit tool type keeps `sideEffect: true` on the returned object literal
+ * pinned to `true | number` instead of widening to `boolean`, which would make
+ * the factory incompatible with OpenClawPluginToolFactory in the extensions
+ * TypeScript lane (#204076 P2). */
+export function createLobsterTool(): AnyAgentTool {
   const runner = createEmbeddedLobsterRunner();
   return {
     name: "lobster",

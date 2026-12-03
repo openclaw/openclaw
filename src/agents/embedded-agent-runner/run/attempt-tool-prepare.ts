@@ -455,6 +455,8 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         includeCoreTools: toolConstructionPlan.includeCoreTools,
         includeToolSearchControls: toolSearchControlsEnabledForRun,
         toolSearchCatalogExecutor: params.toolSearchCatalogExecutor,
+        // Assembly-owned controls must charge the same run map as the Agent (#204076 P1).
+        sideEffectBudgetState: params.sideEffectBudgetState,
         toolConstructionPlan: toolConstructionPlan.codingToolConstructionPlan,
         computerContextEpoch,
         skillInstructionDeliveryCache,

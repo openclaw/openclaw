@@ -32,13 +32,14 @@ function outcome(
   result: AgentToolResult<unknown>,
   options: { isError?: boolean; executionStarted?: boolean } = {},
 ): FinalizedToolCallOutcome {
+  // Match FinalizedToolCallOutcome exactly: no extraneous `tool`/`args`
+  // fields (the explicit return type enforces excess-property checking in
+  // the packages TS lane; Vitest transpilation alone would not) (#204076 P2).
   return {
     toolCall,
-    tool: budgetedTool,
     result,
     isError: options.isError ?? false,
     executionStarted: options.executionStarted ?? true,
-    args: {},
   };
 }
 

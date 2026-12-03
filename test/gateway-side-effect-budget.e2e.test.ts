@@ -47,6 +47,8 @@ type ModelInput = {
   name?: string;
   call_id?: string;
   content?: unknown;
+  /** Wire field on function_call_output items; declared so the root test TS lane compiles. */
+  output?: unknown;
 };
 
 // Evidence redaction (public-attachable artifacts): mask loopback/private
@@ -196,6 +198,8 @@ const seqRefusedCallIds = new Set<string>();
 const seqSuccessCallIds = new Set<string>();
 // Phrases whose turn produced at least one settled budget refusal envelope.
 const seqRefusedPhrases = new Set<string>();
+// LATEREPLY leg phase machine; single accepted input, so a global suffices.
+let latereplyPhase: "idle" | "first" | "repeat" | "done" = "idle";
 const settledLog: Array<{ phrase: string; payload: string }> = [];
 
 async function startModel() {
@@ -513,6 +517,47 @@ async function startModel() {
         );
       } else {
         // Post-batch replay request: both results settled; complete the input.
+        final("BUDGET_DONE_OK");
+      }
+      return;
+    }
+
+    if (userText.includes("BUDGET_CHECK_LATEREPLY")) {
+      // The scenario sends exactly ONE accepted input, so phase is module-level:
+      // runtime-context user injections can shift curKey mid-turn and would let
+      // a per-key guard re-serve the first dispatch on a later replay request.
+      if (latereplyPhase === "done") {
+        final("BUDGET_DONE_OK");
+        return;
+      }
+      const seenKey = `seen:BUDGET_CHECK_LATEREPLY:${curKey}`;
+      const repKey = `lrrepeat:${curKey}`;
+      if (latereplyPhase === "idle" && !turnsServed.has(seenKey)) {
+        turnsServed.add(seenKey);
+        latereplyPhase = "first";
+        decisionLog.push(`req${reqNo}::latereply first working dispatch`);
+        // One accepted input, TWO model requests: request 1 issues the only
+        // budget-capacity call. This exercises refusal on a LATER response —
+        // after the first has settled and released every occupancy/reservation,
+        // so only completed-budget accounting can stop it (the assembly-bound
+        // shared map from #204076 P1; runtime-local occupancy alone would let
+        // this run).
+        tool(response, "dispatch_action", {
+          id: "lobster",
+          args: { action: "run", pipeline: PIPELINE },
+        });
+      } else if (latereplyPhase === "first" && settledInCurrentTurn >= 1 && !turnsServed.has(repKey)) {
+        turnsServed.add(repKey);
+        latereplyPhase = "repeat";
+        decisionLog.push(`req${reqNo}::latereply post-settle changed-args dispatch`);
+        tool(response, "dispatch_action", {
+          id: "lobster",
+          args: { action: "run", pipeline: PIPELINE, cwd: "." },
+        });
+      } else {
+        // The repeat has settled (refusal expected); close the turn and mark the
+        // scenario done so no replay re-serves a dispatch.
+        latereplyPhase = "done";
         final("BUDGET_DONE_OK");
       }
       return;
@@ -877,6 +922,22 @@ describe("Gateway Lobster side-effect budget proof (#204076)", () => {
           }
           for (const item of items) {
             if (item.type === "function_call_output" && item.call_id) {
+              // Pre-execution refusals on in-turn follow-up requests: the gateway
+              // may settle an issued call's refusal envelope before echoing its
+              // function_call item back into replayed history. Bind still-unbound
+              // ids to the NEWEST marker-carrying user phrase in THIS body (the
+              // accepted input whose turn owns every settled envelope it replays).
+              if (!acceptedPhraseOfCall.has(item.call_id)) {
+                for (let k2 = items.length - 1; k2 >= 0; k2--) {
+                  const cand = items[k2]!;
+                  if (cand.role !== "user") continue;
+                  const m = modelInputText(cand.content).match(/BUDGET_CHECK_[A-Z_0-9]+/);
+                  if (m) {
+                    acceptedPhraseOfCall.set(item.call_id, m[0]);
+                    break;
+                  }
+                }
+              }
               allEnvelopes.push({
                 phrase: acceptedPhraseOfCall.get(item.call_id) ?? "?",
                 payload: JSON.stringify(item.output ?? ""),
@@ -923,20 +984,6 @@ describe("Gateway Lobster side-effect budget proof (#204076)", () => {
         // text, instead of pattern-matching escaped JSON strings. status:"ok" in
         // the Lobster workflow JSON marks success; "Not executed:" wording with a
         // non-terminal result marks the real refusal stopResult.
-        type ResultEnvelope = {
-          tool?: { id?: string; name?: string };
-          result?: { content?: Array<{ type?: string; text?: string }>; terminate?: boolean };
-        };
-        const parseEnvelope = (payload: string): ResultEnvelope | undefined => {
-          try {
-            const outer = JSON.parse(payload) as unknown;
-            const inner = typeof outer === "string" ? JSON.parse(outer) : outer;
-            return inner as ResultEnvelope;
-          } catch {
-            return undefined;
-          }
-        };
-        const seqParsed = seqTurnEnvelopes.map((e) => ({ e, env: parseEnvelope(e.payload) }));
         // Settle-time ground truth SCOPED TO THE SEQ TURN: a call belongs to this
         // leg only if the accepted input open on the wire when it first appeared
         // carried BUDGET_CHECK_SEQ (acceptedPhraseOfCall binds every call_id once,
@@ -947,13 +994,16 @@ describe("Gateway Lobster side-effect budget proof (#204076)", () => {
           (c) => acceptedPhraseOfCall.get(c) === "BUDGET_CHECK_SEQ",
         );
         const seqSuccessIds = seqCallIds.filter((c) => seqSuccessCallIds.has(c));
+        // Refusal IDs initialised here, immediately after their input and before any
+        // use — the previous order hit a TDZ ReferenceError on the no-phrase path
+        // before the intended diagnostic could run (#204076 revision-6 P2).
+        const seqRefusalIds = seqCallIds.filter((c) => seqRefusedCallIds.has(c));
         // Refusal proof: the settled envelope for fc_budget_seq2 (the second
         // same-target call in the batch) carries the budget stopResult text.
         // phrase attribution backs it up; marker delta (+1 only) proves refusal
         // happened BEFORE execution rather than after a second side effect.
         const seqRefusalSeen =
           seqRefusedPhrases.has("BUDGET_CHECK_SEQ") || seqRefusalIds.length > 0;
-        const seqRefusalIds = seqCallIds.filter((c) => seqRefusedCallIds.has(c));
         if (seqSuccessIds.length < 1 || (!seqRefusalIds.length && !seqRefusalSeen)) {
           // Failure-path forensics (structured): per distinct SEQ call — phrase,
           // call id, parsed envelope facts (success/refusal/terminate), payload
@@ -1066,6 +1116,88 @@ describe("Gateway Lobster side-effect budget proof (#204076)", () => {
           );
         }
         // Evidence: settled envelopes for both recovery inputs (fail then ok).
+        // LATEREPLY proof: first input executes once (+1); the post-settle
+        // repeat in the SAME accepted turn is refused by completed-budget
+        // accounting only (no occupancy exists at that point). Refusal must be
+        // correlated to this scenario's own call id, not a nearby phrase.
+        const beforeLater = readMarker().split("\n").filter(Boolean).length;
+        await inputRequest("BUDGET_CHECK_LATEREPLY", "budget-latereply-1");
+        const afterLater = readMarker().split("\n").filter(Boolean).length;
+        if (afterLater !== beforeLater + 1) {
+          throw new Error(
+            `LATEREPLY LEG expected exactly one effect (post-settle same-turn repeat must be refused by completed budget), saw ${afterLater - beforeLater}`,
+          );
+        }
+        // Fresh correlation pass: the shared allEnvelopes snapshot above was taken
+        // before this leg ran. Re-derive call-id → phrase bindings over ALL wire
+        // bodies now, including every replay that settled after BUDGET_CHECK_LATEREPLY.
+        const freshPhraseOfCall = new Map<string, string>();
+        const freshEnvelopes: Array<{ phrase: string; payload: string; callId: string }> = [];
+        for (const body of model.rawBodies()) {
+          let items: ReqItem[] = [];
+          try {
+            items = (JSON.parse(body) as { input?: ReqItem[] }).input ?? [];
+          } catch {
+            continue;
+          }
+          let openPhrase2 = "?";
+          for (const item of items) {
+            if (item.role === "user") {
+              const m2 = modelInputText(item.content).match(/BUDGET_CHECK_[A-Z_0-9]+/);
+              if (m2) openPhrase2 = m2[0];
+            } else if (item.type === "function_call" && item.call_id) {
+              if (!freshPhraseOfCall.has(item.call_id)) freshPhraseOfCall.set(item.call_id, openPhrase2);
+            }
+          }
+          for (const item of items) {
+            if (item.type === "function_call_output" && item.call_id) {
+              if (!freshPhraseOfCall.has(item.call_id)) {
+                for (let k2 = items.length - 1; k2 >= 0; k2--) {
+                  const cand = items[k2]!;
+                  if (cand.role !== "user") continue;
+                  const m3 = modelInputText(cand.content).match(/BUDGET_CHECK_[A-Z_0-9]+/);
+                  if (m3) {
+                    freshPhraseOfCall.set(item.call_id, m3[0]);
+                    break;
+                  }
+                }
+              }
+              freshEnvelopes.push({
+                phrase: freshPhraseOfCall.get(item.call_id) ?? "?",
+                payload: JSON.stringify(item.output ?? ""),
+                callId: item.call_id,
+              });
+            }
+          }
+        }
+        const laterPhraseSeqCallIds = [...freshPhraseOfCall.entries()]
+          .filter(([, p]) => p === "BUDGET_CHECK_LATEREPLY")
+          .map(([c]) => c);
+        const laterRefusalId = laterPhraseSeqCallIds.find((c) => seqRefusedCallIds.has(c));
+        if (!laterRefusalId) {
+          throw new Error(
+            `LATEREPLY LEG expected a call-id-correlated refusal envelope inside the same accepted input; calls=${JSON.stringify(laterPhraseSeqCallIds)} refused=${JSON.stringify([...seqRefusedCallIds])}`,
+          );
+        }
+        fsSync.writeFileSync(
+          path.join(process.cwd(), ".artifacts", "latereply-evidence.json"),
+          redactEvidence(
+            JSON.stringify(
+              {
+                calls: laterPhraseSeqCallIds,
+                refusalCallId: laterRefusalId,
+                envelopes: freshEnvelopes.filter((e) => laterPhraseSeqCallIds.includes(e.callId)).map((e) => ({
+                  callId: e.callId,
+                  payloadHead: e.payload.slice(0, 260),
+                })),
+                markerDelta: afterLater - beforeLater,
+              },
+              null,
+              2,
+            ),
+          ),
+        );
+
         const recAll = model.settled().filter((e) => e.phrase.startsWith("BUDGET_CHECK_RECOVERY"));
         fsSync.mkdirSync(path.join(process.cwd(), ".artifacts"), { recursive: true });
         fsSync.writeFileSync(

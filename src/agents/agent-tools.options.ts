@@ -165,6 +165,12 @@ export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
    * turn. Omitted or "turn" keeps every background follow-up capped at this turn's tool list.
    */
   toolPolicyScope?: "conversation" | "turn";
+  /**
+   * Run-shared completed-effect budget map. Assembly-owned Tool Search controls
+   * charge catalog dispatches against this exact object so the agent loop and
+   * dispatcher share one occupancy/completion authority (#204076 P1).
+   */
+  sideEffectBudgetState?: import("./tool-search-types.js").SideEffectBudgetState;
 };
 
 export type PluginCodingToolsOptions = Omit<
