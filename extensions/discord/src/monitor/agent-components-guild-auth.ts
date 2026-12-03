@@ -140,6 +140,7 @@ export async function resolveAuthorizedComponentInteraction(params: {
       ...params,
       ...interactionCtx,
       ...guildContext,
+      groupPolicy: guildContext.groupPolicy,
       memberAllowed: member.memberAllowed,
     }))
   ) {
