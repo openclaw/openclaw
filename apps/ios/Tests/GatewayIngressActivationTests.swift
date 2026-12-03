@@ -9,6 +9,51 @@ import Testing
 @testable import OpenClaw
 
 extension GatewayIngressControllerTests {
+    @Test @MainActor
+    func `discovery diagnostics do not restart operator fleet reconciliation`() async throws {
+        let isolation = await GatewayRegistryTestIsolation()
+        defer { isolation.restore() }
+        let state = try TemporaryOpenClawState(instanceID: "discovery-reconcile-\(UUID().uuidString)")
+        defer { state.restore() }
+        let discovery = GatewayDiscoveryModel()
+        discovery.stop()
+        let model = NodeAppModel()
+        let controller = GatewayConnectionController(appModel: model, startDiscovery: false, discovery: discovery)
+        defer {
+            controller.setScenePhase(.background)
+            model.disconnectGateway()
+        }
+        controller.setScenePhase(.active)
+        let original = try #require(controller.operatorFleetReconcileTask)
+        await original.value
+
+        var replacements = 0
+        for index in 1...10 {
+            let previous = controller.operatorFleetReconcileTask
+            discovery.statusText = "Diagnostic status \(index)"
+            controller.setDiscoveryDebugLoggingEnabled(discovery.debugLog.isEmpty)
+            try await waitForIngress {
+                controller.discoveryStatusText == discovery.statusText && controller.discoveryDebugLog == discovery
+                    .debugLog
+            }
+            // Diagnostic getters can already be current while an observation callback is queued.
+            await Task { @MainActor in }.value
+            if controller.operatorFleetReconcileTask != previous { replacements += 1 }
+        }
+        #expect(replacements == 0)
+
+        let gateway = GatewayDiscoveryModel.DiscoveredGateway(
+            name: "Synthetic gateway",
+            endpoint: .service(name: "Synthetic", type: "_openclaw-gw._tcp", domain: "local.", interface: nil),
+            stableID: "synthetic-discovery", debugID: "synthetic", lanHost: nil, tailnetDns: nil,
+            gatewayPort: nil, tlsEnabled: true, tlsFingerprintSha256: nil, cliPath: nil)
+        let previous = controller.operatorFleetReconcileTask
+        discovery.gateways = [gateway]
+        try await waitForIngress {
+            controller.gateways == [gateway] && controller.operatorFleetReconcileTask != previous
+        }
+    }
+
     @Test(arguments: [false, true]) @MainActor
     func `certificate recovery follows the failed replacement and retains its setup receipt`(
         expiresBeforeRetry: Bool) async throws
@@ -1218,12 +1263,8 @@ extension GatewayIngressControllerTests {
         defer { model.disconnectGateway() }
         let delayGate = IngressTestGate()
         var delays: [Duration] = []
-        // Begin with stopped discovery so setScenePhase does not queue a status-only
-        // reconciliation that replaces the task this test is awaiting.
-        let discovery = GatewayDiscoveryModel()
-        discovery.stop()
         let controller = GatewayConnectionController(
-            appModel: model, startDiscovery: false, discovery: discovery,
+            appModel: model, startDiscovery: false,
             autoConnectRetryDelay: { duration in
                 delays.append(duration)
                 await delayGate.wait()

@@ -7,7 +7,6 @@ export const SYSTEM_AGENT_WIZARD_CANCEL = "openclaw-chat-wizard-cancel";
 export const GATEWAY_SERVER_CAPS = {
   AGENT_SESSION_ID_CREATE: "agent-session-id-create-v1",
   BOARD_WIDGET_PUT_CANVAS_DOC,
-  CHAT_HISTORY_RANGE_RESTORE: "chat-history-range-restore-v1",
   /** Queue modes and exact input receipts, not active-backend injection availability. */
   CHAT_INPUT_CUSTODY: "chat-input-custody-v1",
   CHAT_SEND_ROUTING_CONTRACT: "chat-send-routing-contract",
@@ -43,6 +42,7 @@ export const GATEWAY_SERVER_CAPS = {
   NODE_WORKER_NATIVE_INFERENCE: "node-worker-native-inference-v1",
   NODE_WORKER_PORTAL_STREAM: "node-worker-portal-stream-v1",
   NODE_WORKER_PROMPT_CONTEXT: "node-worker-prompt-context-v1",
+  NODE_WORKER_REQUESTER_PROCESS_STOP: "node-worker-requester-process-stop-v1",
   NODE_WORKER_STATUS_WAIT: "node-worker-status-wait-v1",
   PUBLISHED_MODEL_CATALOG: "published-model-catalog",
   PROFILE_BINDING: "profile-binding-v1",

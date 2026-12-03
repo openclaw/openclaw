@@ -29,10 +29,10 @@ Ask which decision the owner wants. Leaving Labs does not imply turning the feat
 
 ## Proof in the PR
 
-- Control UI screenshots, inspected for private data before upload: Labs before and after, and the enable path working on a real Gateway. Attach them with `gh pr comment <n> --attach '<file>#<alt text>'`.
+- Control UI screenshots, inspected for private data before upload: Labs before and after, and the enable path working on a real Gateway. Publish them through the [PR media workflow](../openclaw-pr-maintainer/references/media.md), which checks the available upload route.
 - The enable path tested end to end: the switch saves the expected config and takes effect without a restart.
-- The feature's tests and the Labs page tests pass; the test-lines ratchet does not grow.
-- Docs claims match code. ClawSweeper caught Advisor's "at most one review per `everyMinutes`", which was false with `everyToolCalls` on.
+- The feature's tests and the Labs page tests pass.
+- Check documented limits against all enabled triggers. For example, Advisor can run on a tool-call count as well as a timer.
 
 ## After merge
 

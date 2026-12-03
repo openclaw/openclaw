@@ -100,7 +100,7 @@ suite.define(() => {
       await page.locator('.sidebar-rail [data-navigation-view="sessions"]').click();
       await page.waitForURL((location) => /^\/(?:chat|new)(?:\/|$)/u.test(location.pathname));
       // A previous sidebar capture may already be saved while the pin writes settle.
-      await page.waitForFunction(async () => {
+      const hasSavedOperationsPin = async () => {
         const result = <T>(request: IDBRequest<T>) =>
           new Promise<T>((resolve, reject) => {
             request.addEventListener("success", () => resolve(request.result));
@@ -117,7 +117,8 @@ suite.define(() => {
         } finally {
           db.close();
         }
-      });
+      };
+      await expect.poll(() => page.evaluate(hasSavedOperationsPin)).toBe(true);
       await page.waitForFunction(() =>
         Object.keys(localStorage).some((key) => key.startsWith("openclaw.control.bootRecord.v1:")),
       );

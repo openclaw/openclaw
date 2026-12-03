@@ -800,4 +800,3 @@ export function buildStatusMessageParts(args: StatusArgs) {
 
   return { text, presentation };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

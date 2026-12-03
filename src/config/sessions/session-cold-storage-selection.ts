@@ -17,7 +17,7 @@ import type {
 import { readSessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.js";
 import { collectSessionStateIdsForEntry } from "./session-accessor.sqlite-references.js";
 import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
-import { readSessionColdStorageProtection } from "./session-cold-storage-eligibility.js";
+import { readSessionColdNodeProtection } from "./session-cold-storage-eligibility.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import { collectSessionAdmissionReferences } from "./session-history-eviction-candidates.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
@@ -67,7 +67,7 @@ export function selectSessionColdBatch(input: SessionColdBatchInput) {
                 .limit(1),
             ).rows.length > 0
           ) {
-            const excluded = readSessionColdStorageProtection(
+            const { protectedIds: excluded, busyKeys } = readSessionColdNodeProtection(
               database,
               input.beforeMs,
               new Set(input.liveSessionKeys),
@@ -89,6 +89,12 @@ export function selectSessionColdBatch(input: SessionColdBatchInput) {
                 .$if(excluded.size > 0, (query) =>
                   query.where("window.session_id", "not in", sqliteStringSet([...excluded])),
                 )
+                // Match window-owned protection here so recent or busy generations never
+                // leave the database just to be sent back as exclusions.
+                .$if(busyKeys.size > 0, (query) =>
+                  query.where("window.session_key", "not in", sqliteStringSet([...busyKeys])),
+                )
+                .where("window.updated_at", "<", input.beforeMs)
                 .where("window.transcript_updated_at", "<", input.beforeMs)
                 .where((eb) =>
                   eb.exists(

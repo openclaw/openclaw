@@ -1,4 +1,5 @@
 import { adoptGoalContinuationReturn } from "../../../auto-reply/reply/goal-continuation-return.js";
+import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import { captureOperatorToolGatewayContinuationContext } from "../../../gateway/server-plugin-in-process-dispatch.js";
 import {
@@ -372,6 +373,12 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
     const authority = refreshCompletionAuthority
       ? await captureOperatorToolGatewayContinuationContext(undefined, { retainRequester: true })
       : undefined;
+    const newTaskSource = preserveCompletedRun
+      ? (captureQueuedOperatorRecoverySource(authority?.operatorAuthority) ?? {
+          kind: "unavailable" as const,
+          reason: "no-source" as const,
+        })
+      : undefined;
     let custodyTransferred = false;
     const runIds = new Set([
       previousRunId,
@@ -493,6 +500,9 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             runId: nextRunId,
             // Completed follow-ups start a new task; steer retains its task's lineage.
             taskRunId: preserveCompletedRun ? nextRunId : (source.taskRunId ?? source.runId),
+            requesterOperatorSource: preserveCompletedRun
+              ? newTaskSource
+              : source.requesterOperatorSource,
             requesterTurnRunId: preserveCompletedRun ? undefined : source.requesterTurnRunId,
             requesterTurnYielded: preserveCompletedRun ? undefined : source.requesterTurnYielded,
             retireAfterSettle: preserveCompletedRun ? undefined : source.retireAfterSettle,
