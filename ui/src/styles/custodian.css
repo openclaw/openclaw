@@ -89,11 +89,6 @@ openclaw-custodian-page {
   font-size: 18px;
 }
 
-.custodian-surface--empty-error {
-  grid-template-rows: auto auto auto;
-  align-content: start;
-}
-
 .custodian > openclaw-custodian-surface {
   display: block;
   height: 100%;
@@ -472,6 +467,11 @@ openclaw-custodian-page {
   border-radius: var(--radius-lg);
   background: var(--danger-subtle);
   color: var(--danger);
+}
+
+.custodian-surface--empty-error .custodian__error {
+  /* Keep recovery near the composer without moving its grid row. */
+  margin-block-start: auto;
 }
 
 .custodian__history {
