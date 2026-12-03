@@ -436,7 +436,14 @@ it("keeps an older handle MCP registration when an overlapping ensureSession fai
     const live = await runtime.ensureSession({
       ...fixtureSession("session-mcp-overlap-failure", "oneshot"),
       agentId: "main",
-      mcpServers: mcpServers("main", "session-mcp-overlap-failure"),
+      mcpServers: [
+        {
+          name: "user-server",
+          command: process.execPath,
+          args: ["-e", "process.exit(0)"],
+          env: [{ name: "OWNER", value: "live" }],
+        },
+      ],
     });
     await expect(
       runtime.ensureSession({
@@ -455,7 +462,12 @@ it("keeps an older handle MCP registration when an overlapping ensureSession fai
     ).rejects.toThrow();
     const result = await promptJson(runtime, live, "live after failed overlap", "live-overlap");
     expect(result.mcpServers).toEqual(
-      expect.arrayContaining([expect.objectContaining({ name: "user-server" })]),
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "user-server",
+          env: expect.arrayContaining([expect.objectContaining({ name: "OWNER", value: "live" })]),
+        }),
+      ]),
     );
     await runtime.close({ handle: live, reason: "live handle complete" });
   });

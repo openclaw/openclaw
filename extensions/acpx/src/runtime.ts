@@ -1393,15 +1393,15 @@ export class AcpxRuntime implements CompleteAcpRuntime {
             await delegate.close(toAcpxResourceInput(input));
           }
         } finally {
-          await cleanup();
-        }
-        const registration = this.sessionMcpRegistrationOwners.get(input.handle);
-        if (registration) {
-          const entries = this.sessionMcpServersByKey.get(registration.key);
-          entries?.delete(registration.owner);
-          if (entries && entries.size === 0) {
-            this.sessionMcpServersByKey.delete(registration.key);
+          const registration = this.sessionMcpRegistrationOwners.get(input.handle);
+          if (registration) {
+            const entries = this.sessionMcpServersByKey.get(registration.key);
+            entries?.delete(registration.owner);
+            if (entries && entries.size === 0) {
+              this.sessionMcpServersByKey.delete(registration.key);
+            }
           }
+          await cleanup();
         }
         // Oneshot sessions can share the logical key without sharing physical
         // records. Closing one handle cannot retire another record's live lane.
