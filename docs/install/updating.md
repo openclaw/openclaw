@@ -606,7 +606,9 @@ Every attempt ends with one update run record. Its `cause` is one of `none`,
 `network`, `config-invalid`, `install-failed`, `state-migration-failed`,
 `plugin-failed`, `service-failed`, `interrupted`, `refused` or `unknown`.
 Reports print it as `Cause:`. It is a closed set, so redaction never hides it.
-`openclaw update status --json` shows it as `lastRun.origin.cause`.
+`openclaw update status --json` shows it as `lastRun.origin.cause`. If the updater
+could not find a release, the shared report also describes recognized Git or
+package registry errors without sharing repository addresses or private names.
 
 Starting with the release that adds [candidate-owned admission](/cli/update#candidate-owned-admission),
 package updates privately stage the target and let its code judge configuration,
