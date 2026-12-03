@@ -525,7 +525,7 @@ export async function configureLlamaCppNonInteractive(
 ) {
   if (ctx.opts.llamaCppEmbeddingOnly !== true) {
     throw new Error(
-      "Managed llama.cpp non-interactive setup requires --llama-cpp-embedding-only to consent to downloading the embedding model and verified server runtime.",
+      "Non-interactive managed llama.cpp setup is embedding-only and requires --llama-cpp-embedding-only to consent to downloading the embedding model and verified server runtime. For chat models, try interactive managed setup with openclaw onboard or connect to your own llama-server with --auth-choice llama-cpp-existing-server.",
     );
   }
   const result = await runLlamaCppSetup({
