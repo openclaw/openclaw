@@ -128,7 +128,15 @@ export function createTelegramCallbackRouter({
     }
 
     try {
-      const callbackMessage = callback.message;
+      // A channel post's buttons belong to that channel's conversation, as its posts do
+      // (bot-handlers.inbound-pipeline.ts treats channel posts as supergroup messages).
+      const callbackMessage =
+        callback.message?.chat.type === "channel"
+          ? {
+              ...callback.message,
+              chat: { ...callback.message.chat, type: "supergroup" as const },
+            }
+          : callback.message;
       if (!data || !callbackMessage) {
         return;
       }
@@ -260,7 +268,7 @@ export function createTelegramCallbackRouter({
         : !isGroup || (!isRuntimeControlCallback && inlineButtonsScope === "allowlist")
           ? "callback-allowlist"
           : "callback-scope";
-      const senderAuthorization = await authorizeTelegramEventSender({
+      const senderIngress = await authorizeTelegramEventSender({
         chatId,
         chatTitle: callbackMessage.chat.title,
         isGroup,
@@ -268,7 +276,7 @@ export function createTelegramCallbackRouter({
         mode: authorizationMode,
         context: eventAuthContext,
       });
-      if (!senderAuthorization) {
+      if (!senderIngress) {
         return;
       }
       if (unavailableTypedCallback) {
@@ -337,6 +345,7 @@ export function createTelegramCallbackRouter({
           isGroup,
           isForum,
           storeAllowFrom,
+          channelIngress: senderIngress,
           actions,
           messageRuntime,
           authorizeCallback,
@@ -641,6 +650,7 @@ export function createTelegramCallbackRouter({
           ...(nativeCallbackCommand ? { commandSource: "native" as const } : {}),
           forceWasMentioned: true,
           messageIdOverride: callback.id,
+          channelIngressResolvers: [senderIngress],
         },
       });
     } catch (err) {

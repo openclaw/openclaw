@@ -9,6 +9,8 @@ import { unwrapGatewayMethodDispatchResponse } from "./server-in-process-dispatc
 const SENTENCES = {
   "access-ended":
     "I did not start this request. Your access to this Gateway has ended. Ask a Gateway admin to restore it.",
+  "access-check-unavailable":
+    "I did not start this request. Your access to this Gateway cannot be checked right now. Try again in a moment.",
   "sign-in-ended":
     "I did not start this request. The sign-in it was started with is no longer valid. Reconnect to the Gateway, then send your message again.",
   "role-denies":
