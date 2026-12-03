@@ -21,12 +21,10 @@ import {
   CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
   type CodexDynamicToolSpec,
 } from "./protocol.js";
-import type { CodexThreadConfigurationOptions } from "./thread-configuration-options.js";
-
-export type PreparedCodexThreadPrompt = Readonly<
-  Pick<ReturnType<typeof buildAgentRuntimePlan>, "modelProfile"> &
-    Partial<Pick<ReturnType<typeof buildAgentRuntimePlan>, "prompt">>
->;
+import type {
+  CodexThreadConfigurationOptions,
+  PreparedCodexThreadPrompt,
+} from "./thread-configuration-options.js";
 
 /** Native selection owns the profile; an existing host prompt retains its provider policy. */
 export function prepareCodexThreadPrompt(

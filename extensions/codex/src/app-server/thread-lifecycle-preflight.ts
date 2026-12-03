@@ -55,6 +55,7 @@ import {
   type CodexAppServerBindingIdentity,
   type CodexAppServerThreadBinding,
 } from "./session-binding.js";
+import type { PreparedCodexThreadPrompt } from "./thread-configuration-options.js";
 import { buildContextEngineBinding } from "./thread-context-engine.js";
 import {
   codexLegacyDynamicToolsFingerprint as legacyFingerprintDynamicTools,
@@ -71,11 +72,7 @@ import type {
 } from "./thread-lifecycle-types.js";
 import { resolveCodexAppServerThreadModelSelection } from "./thread-model-selection.js";
 import { assertAdoptedCodexThreadResumeAllowed } from "./thread-policy.js";
-import {
-  prepareCodexThreadPrompt,
-  resolveCodexOpenClawBaseInstructions,
-  type PreparedCodexThreadPrompt,
-} from "./thread-prompt.js";
+import { prepareCodexThreadPrompt, resolveCodexOpenClawBaseInstructions } from "./thread-prompt.js";
 import {
   assertCodexManagedRequirementsDoNotOverrideToolPolicy,
   buildCodexRingZeroThreadConfigPatch,

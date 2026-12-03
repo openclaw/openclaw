@@ -1,3 +1,4 @@
+import type { buildAgentRuntimePlan } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { CodexAppServerRuntimeOptions } from "./config-contracts.js";
 import type {
   CodexConfigReadResponse,
@@ -5,8 +6,12 @@ import type {
   CodexTurnEnvironmentParams,
   JsonObject,
 } from "./protocol.js";
-import type { PreparedCodexThreadPrompt } from "./thread-prompt.js";
 import type { CodexNativeWebSearchSupport } from "./web-search.js";
+
+export type PreparedCodexThreadPrompt = Readonly<
+  Pick<ReturnType<typeof buildAgentRuntimePlan>, "modelProfile"> &
+    Partial<Pick<ReturnType<typeof buildAgentRuntimePlan>, "prompt">>
+>;
 
 export type CodexThreadConfigurationOptions = {
   cwd?: string;
