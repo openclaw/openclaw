@@ -174,6 +174,15 @@ function resolveLmstudioDiscoveryFailure(params: {
       reason: "LM Studio not reachable",
     };
   }
+  if (discovery.error !== undefined) {
+    return {
+      noteLines: [
+        `The server at ${baseUrl} answered, but OpenClaw couldn't read an LM Studio model list.`,
+        "Check the server address and your LM Studio version. Learn more: https://docs.openclaw.ai/providers/lmstudio#model-discovery-failures",
+      ],
+      reason: "Could not read the LM Studio model list",
+    };
+  }
   if (discovery.status !== undefined && discovery.status >= 400) {
     const retryable =
       discovery.status === 408 ||
@@ -343,7 +352,8 @@ export async function detectAppGuidedLmstudioAvailability(
   if (!connection) {
     return false;
   }
-  return (await fetchLmstudioModels(connection.discoveryRequest)).reachable;
+  const discovery = await fetchLmstudioModels(connection.discoveryRequest);
+  return discovery.reachable && discovery.error === undefined;
 }
 
 /** Interactive LM Studio setup with connectivity and model-availability checks. */

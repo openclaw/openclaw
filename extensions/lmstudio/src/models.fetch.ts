@@ -163,6 +163,8 @@ export async function fetchLmstudioModels(params: {
         status: response.status,
         models: validModels,
       };
+    } catch (error) {
+      return { reachable: true, status: response.status, models: [], error };
     } finally {
       await release();
     }
@@ -191,11 +193,11 @@ export async function discoverLmstudioModels(params: {
     fetchImpl: params.fetchImpl,
   });
   const quiet = params.quiet;
-  if (!fetched.reachable || (fetched.status !== undefined && fetched.status >= 400)) {
-    const error =
-      fetched.status === undefined
-        ? fetched.error
-        : new LiveModelCatalogHttpError("lmstudio", fetched.status);
+  const error =
+    fetched.status !== undefined && fetched.status >= 400
+      ? new LiveModelCatalogHttpError("lmstudio", fetched.status)
+      : fetched.error;
+  if (!fetched.reachable || error !== undefined) {
     if (params.discoveryMode === "strict") {
       throw error;
     }
@@ -252,7 +254,7 @@ export async function prepareLmstudioModelForInference(
     fetchImpl: params.fetchImpl,
   });
   params.signal?.throwIfAborted();
-  if (!preflight.reachable) {
+  if (!preflight.reachable || preflight.error !== undefined) {
     throw new Error(`LM Studio model discovery failed: ${String(preflight.error)}`);
   }
   if (preflight.status !== undefined && preflight.status >= 400) {

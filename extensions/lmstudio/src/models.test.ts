@@ -1,6 +1,9 @@
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import type { ProviderCatalogContext } from "openclaw/plugin-sdk/plugin-entry";
-import { capturePluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  capturePluginRegistration,
+  createNonExitingRuntimeEnv,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
@@ -26,7 +29,7 @@ import {
   resolveLmstudioReasoningCompat,
   type LmstudioModelWire,
 } from "./models.js";
-import { discoverLmstudioProvider } from "./setup.js";
+import { discoverLmstudioProvider, validateLmstudioNonInteractive } from "./setup.js";
 
 const guardedFetch = vi.hoisted(() => vi.fn());
 function expectRequest(mock: ReturnType<typeof vi.fn>, headers: Record<string, string>) {
@@ -224,11 +227,29 @@ describe("lmstudio-models", () => {
     for (const payload of [[], { models: {} }, { models: [null] }]) {
       const result = await fetchModels(vi.fn(async () => Response.json(payload)));
       expect(result).toMatchObject({
-        reachable: false,
+        reachable: true,
+        status: 200,
         error: { message: "LM Studio model list: malformed JSON response" },
       });
     }
   });
+
+  it.each(["<h1>Sign in</h1>", JSON.stringify({ data: [{ id: "proof-model" }] })])(
+    "points setup at the server address when the model list cannot be read: %s",
+    async (body) => {
+      vi.stubGlobal("fetch", async () => new Response(body));
+      await expect(
+        validateLmstudioNonInteractive({
+          authChoice: "lmstudio",
+          config: {},
+          baseConfig: {},
+          opts: { customBaseUrl: baseUrl },
+          runtime: createNonExitingRuntimeEnv(),
+          resolveApiKey: async () => null,
+        }),
+      ).rejects.toThrow(/model list[\s\S]*server address/i);
+    },
+  );
 
   it.each([false, true])("caps discovery timeout with guarded=%s", async (guarded) => {
     const response = Response.json({ models: [] });

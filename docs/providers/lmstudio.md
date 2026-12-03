@@ -319,6 +319,10 @@ embedding context per daemon with `LLMMAN_CONTEXT_LENGTH`.
 
 ### Model discovery failures
 
+If setup says the server answered but OpenClaw couldn't read an LM Studio model list,
+check that the address points to the LM Studio server, not a sign-in page or another service.
+Check that your LM Studio version supports `/api/v1/models`.
+
 When a configured server cannot list models, OpenClaw reports an unavailable catalog or a
 catalog authentication rejection. A refresh can keep the last successful inventory when the
 connection and credentials still match. A successful empty response clears discovered models;
