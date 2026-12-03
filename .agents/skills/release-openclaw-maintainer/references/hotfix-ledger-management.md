@@ -36,8 +36,8 @@ Send `Accept: application/json` and an identifying User-Agent, e.g.
    The API supports beta/stable channels: represent extended-stable as `stable`
    with its track explicit in `releaseKey`, `name`, and `gitRef`.
 2. **Discover:** load candidates, target assessments, and the same-line
-   predecessor's open work. Record the baseline and main intake cutoff. Continue
-   pinned-main, sibling-release, P0/P1, and authorized security discovery without
+   two previous releases' assessments. Pin the baseline and main intake window.
+   Continue pinned-main, sibling-release, P0/P1, and authorized security discovery without
    substituting a shortlist for the [scoped review](#scoped-ledger-review).
 3. **Assess/select:** deduplicate by canonical main commit `sourceUnitKey` and
    source refs; record the smallest complete fix/group, impact, eligibility,
@@ -82,7 +82,7 @@ publication or handoff.
 1. Resolve the configured release ref from the remote and record its exact SHA.
    GET the release record, then PATCH `observedHeadSha` with its current
    `expectedRevision`. A remote/ref mismatch or 409 stops the checkpoint.
-2. Identify missing or stale assessments within the [scoped review](#scoped-ledger-review).
+2. Reconcile missing or stale assessments against the pinned [review set](#scoped-ledger-review).
    Reassess them against the observed head using actual commit ancestry,
    destination lineage, diff/coverage evidence, and applicable release proof.
    Updating only `assessedSha` is not reassessment. Do not create or refresh
@@ -108,29 +108,43 @@ publication or handoff.
 
 ## Scoped ledger review
 
-Pin the previous release on the same line (P), its shipped or observed head
-as the baseline (B), this release's head (H), and the main commit used for
-preparation as the intake cutoff (K), unless the operator sets a different
-cutoff. For the first release cut from main, there is no P; B is its branch
-point on main. Use commit reachability, not ledger creation dates.
+Pin the two most recent earlier releases on the same line (P1 and P2),
+including any fast-track or hotfix release, regardless of channel. The baseline
+(B) is P1's shipped head. Record this release's head (H) and the main commit used
+to start preparation as the intake cutoff (K), unless the operator sets another.
+Start the intake window at P2's recorded cutoff; if it is unknown or there is
+only one earlier release, use P1's recorded cutoff. If neither cutoff is known,
+record an evidence-backed window start. With no earlier release, use the branch
+point on main as both the baseline and window start.
 
-Assess only these fixes:
+Review these fixes:
 
-- **Carry-forward:** fixes P left open (`needed`, `unknown`, or `blocked`,
-  including `deferred` and `policy_excluded`). Another line's decisions
-  do not settle this line's work.
-- **New intake:** eligible main fixes reachable from K but not from
-  `merge-base(B, main)`, excluding fixes P settled as `already_present` or
-  `not_affected`. For stable and extended-stable, eligible means
-  `beta_and_stable` or `needs_review`; beta also includes `beta`.
-- **Shipped changes:** fixes with a destination commit in `B..H`, including
-  release-only identities whose release commit is in that range. A fix past K
-  enters scope only as a confirmed release blocker with a destination commit.
+- **Previous releases:** every fix assessed on P1 or P2 that is not in B. Their
+  decisions are evidence, not exclusions. Decide again even if the earlier row
+  was deferred, policy-excluded, not affected, unknown, or blocked.
+- **Main intake:** every eligible main fix after the window start through K
+  (by commit reachability, not ledger dates) that is not in B. Stable and
+  extended-stable include `beta_and_stable` and `needs_review`; beta also includes `beta`.
+- **Shipped fixes:** every fix with a destination commit in `B..H`, including
+  release-only fixes.
 
-Fixes already in B by ancestry, `-x` provenance, or patch equivalence need
-no new row just to mark them `already_present`. Still record a fix with a new
-destination in `B..H`. The [release-track thresholds](backport-discovery.md#select-by-release-track)
+Ancestry, `-x` provenance, and patch equivalence establish baseline coverage.
+Do not create rows just to restate historical baseline coverage. Outside the
+window, a fix absent from P1 and P2 enters review before selection when backport
+discovery flags it as P0/P1, a security fix, or a confirmed release blocker.
+This includes newly found sibling release-only fixes without a main commit or
+release destination; do not wait for them to ship before recording a decision.
+The [release-track thresholds](backport-discovery.md#select-by-release-track)
 choose which `needed` fixes are picked, not which in-scope fixes are assessed.
+
+The shortlist reviews for [2026.11.11](https://github.com/openclaw/openclaw/pull/208114)
+and [2026.11.12](https://github.com/openclaw/openclaw/pull/208158) left
+[1,267 eligible fixes undecided](https://github.com/openclaw/openclaw/pull/208144),
+including sibling release-only fixes. The subsequent whole-ledger rule produced
+[11,646 assessments for 2026.11.13](https://github.com/openclaw/openclaw/pull/211003),
+8,190 for fixes older than the 11.x branch point; 2026.12.1 and its beta.3 and
+beta.4 records each reached roughly 11,600–12,700. Review the full window, not a
+shortlist or the entire historical ledger.
 
 Freeze and closeout require zero missing or `unknown` in-scope assessments.
 Only the release operator can waive specific named hotfixes; record each
@@ -140,10 +154,10 @@ waiver on its row.
 
 At closeout, review branch history from the recorded baseline through the
 published release SHA—not just existing ledger rows. Confirm the
-[scoped review](#scoped-ledger-review) is complete using the same intake cutoff;
-do not expand it to ledger records unrelated to what this release considered or
-shipped. Reconcile all landed hotfixes, including release blockers and
-release-first fixes, with source/destination commits, disposition, adaptations,
+[review set](#scoped-ledger-review) is complete using the same previous releases
+and intake window, with the published SHA as H. Reconcile all landed hotfixes,
+including release blockers and release-first fixes, with source/destination
+commits, disposition, adaptations,
 dependencies/exclusions, and proof. Account for reverts and partial or
 superseding fixes; don't count later branch commits as shipped. Leave every
 unshipped in-scope `needed` fix with a `deferred` or `policy_excluded` reason
@@ -171,7 +185,8 @@ canonical main commit can be established; do not guess lineage from titles.
    [review scope](#scoped-ledger-review), freeze its observed head and upsert an
    assessment. Use `unknown` when the release owner still needs to determine
    applicability or handling; do not manufacture certainty from PR-number
-   absence or a clean cherry-pick.
+   absence or a clean cherry-pick. Keep out-of-scope opportunities on the shared
+   candidate for later routing; do not add a row to this release solely to route them.
 3. After the ledger write succeeds, notify the corresponding ongoing release
    session with the hotfix ID, canonical SHA, optional PR, impact, target release
    and assessed head, requested disposition, timing, and authority. Ledger-first
