@@ -307,7 +307,8 @@ export function sanitizeOpenAIReasoningSignature(
   });
 }
 
-function sanitizeOpenAICompletionsToolSignature(value: string): string | undefined {
+/** Canonical form of a serialized `reasoning.encrypted` detail, or undefined when invalid. */
+export function sanitizeOpenAICompletionsToolSignature(value: string): string | undefined {
   const parsed = safeParseJsonRecord(value);
   if (
     !parsed ||
