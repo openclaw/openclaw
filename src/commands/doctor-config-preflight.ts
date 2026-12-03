@@ -16,6 +16,7 @@ import type {
 } from "../infra/state-migrations.types.js";
 import { resolveUpdateRehearsalRoot } from "../infra/update-rehearsal-paths.js";
 import { loadInstalledPluginIndexInstallRecordsSync } from "../plugins/installed-plugin-index-records.js";
+import { withPreparedPluginSetupRead } from "../plugins/plugin-setup-module.js";
 import { setActiveDegradedPlugins } from "../plugins/runtime-degraded-state.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { ensureOpenClawStatePermissions } from "../state/openclaw-state-db-permissions.js";
@@ -369,11 +370,15 @@ async function runDoctorConfigPreflightOperation(
     // Core migrations use the validated runtime projection; plugins retain source locators.
     postConvergenceStateConfig = automaticConfigRepair?.snapshot.config;
   }
-  const stateMigrationInput = resolveStateMigrationConfigInput({
-    snapshot,
-    baseConfig,
-    postConvergenceConfig: postConvergenceStateConfig,
-  });
+  // The post-convergence reread starts a fresh plugin cache; an invalid legacy config
+  // then runs synchronous plugin Doctor contracts that must be prepared first.
+  const stateMigrationInput = await withPreparedPluginSetupRead(() =>
+    resolveStateMigrationConfigInput({
+      snapshot,
+      baseConfig,
+      postConvergenceConfig: postConvergenceStateConfig,
+    }),
+  );
   const rosterMigrationOwnerId = stateMigrationInput?.cfg
     ? tryGetLegacyDefaultAgentId(stateMigrationInput.cfg)
     : undefined;
