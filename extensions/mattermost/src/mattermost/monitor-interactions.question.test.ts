@@ -26,7 +26,10 @@ vi.mock("./monitor-event-plan.js", async (importOriginal) => ({
   buildMattermostEventPlan: async () => ({
     channelDisplay: "town-square",
     kind: "channel",
-    finalizeContext: (ctx: Record<string, unknown>) => ctx,
+    turn: () => ({}),
+    buildContext: ({ message }: { message: { rawBody: string } }) => ({
+      BodyForAgent: message.rawBody,
+    }),
   }),
 }));
 vi.mock("./monitor-interaction-dispatch.js", async (importOriginal) => ({
@@ -185,7 +188,14 @@ it("still hands every other click to the model picker", async () => {
   expect(response?.ephemeral_text).toBe("picker");
 });
 
-it("gives the agent the value behind an agent button, without the mark", async () => {
+it("dispatches an admitted agent button under its admission, without the mark", async () => {
+  const authorization = await handlers.authorize({
+    payload: { channel_id: "chan-1", post_id: "post-1", user_id: "user-1", user_name: "ada" },
+    post: { id: "post-1" },
+    actionId: "pickb",
+  } as never);
+  // The post is already updated and acknowledged; a later policy read must not drop the turn.
+  authorizeMock.mockResolvedValue(denied);
   await handlers.click({
     channelId: "chan-1",
     userId: "user-1",
@@ -195,7 +205,9 @@ it("gives the agent the value behind an agent button, without the mark", async (
     callbackData: "::/pick b",
     postId: "post-1",
     post: { id: "post-1" },
+    admitted: authorization.ok ? authorization.admitted : undefined,
   } as never);
+  expect(authorizeMock).toHaveBeenCalledTimes(1);
   expect(dispatchReplyMock.mock.calls[0]?.[2]?.ctxPayload).toMatchObject({
     BodyForAgent: "callback_data: /pick b",
   });
