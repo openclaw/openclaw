@@ -210,6 +210,11 @@ describe("embedded run ownership", () => {
     expect(
       withSessionControllerOwner(other, () => prepareEmbeddedRunPermissionChange(target)).kind,
     ).toBe("unsupported");
+    // Once its own run starts, a runtime without permission support is refused as before.
+    operation.setPhase("running");
+    expect(
+      withSessionControllerOwner(operation, () => prepareEmbeddedRunPermissionChange(target)).kind,
+    ).toBe("unsupported");
   });
 
   it("keeps refusing a caller whose own turn runs without permission support", () => {

@@ -27,8 +27,8 @@ export function prepareEmbeddedRunPermissionChange(target: SessionTarget) {
       ? getControllerEmbeddedAttachment(operation)?.handle
       : undefined;
   const handle = currentHandle();
-  if (!handle && operation === getCurrentSessionControllerOwner()) {
-    // The caller's own turn (an inbound command) has no runtime yet; its run starts on the saved mode.
+  if (operation.phase === "queued" && operation === getCurrentSessionControllerOwner()) {
+    // The caller's own unstarted turn (an inbound command): its run, if any, starts on the saved mode.
     return { kind: "idle" as const };
   }
   if (!handle?.applyPermissionMode) {
