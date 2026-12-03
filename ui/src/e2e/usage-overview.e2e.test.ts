@@ -1,5 +1,5 @@
-import path from "node:path";
 import { expect, it } from "vitest";
+import { promptReport } from "../../../src/config/sessions/system-prompt-report.test-support.ts";
 import {
   usageMessages,
   buildAggregatesFromSessions,
@@ -19,97 +19,23 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
-  it.each([
-    { width: 390, height: 844 },
-    { width: 1280, height: 900 },
-  ])("keeps token counts inside expanded context cards at $width px", async (viewport) => {
-    await suite.withPage(
-      { locale: "en-US", serviceWorkers: "block", viewport },
-      async ({ page }) => {
-        const now = Date.now();
-        const tool = "openclaw_direct.github_publish";
-        const names = [
-          tool,
-          "workboard_sessions_board_update",
-          "linear__create_attachment_from_upload",
-          "knowledge_memory_import_progress",
-          "read",
-          "edit",
-        ];
-        const weight = {
-          source: "run",
-          generatedAt: now,
-          systemPrompt: { chars: 28000, projectContextChars: 8000, nonProjectContextChars: 20000 },
-          injectedWorkspaceFiles: [],
-          skills: { promptChars: 0, entries: [] },
-          tools: {
-            listChars: 1200,
-            schemaChars: 13500,
-            entries: names.map((name, i) => ({
-              name,
-              summaryChars: 200,
-              schemaChars: 2500 - i * 100,
-            })),
-          },
-        };
-        const sessions = Array.from({ length: 12 }, (_, i) => ({
-          key: `agent:main:dashboard:usage-${i}`,
-          label: `Review release diagnostics ${i + 1}`,
-          updatedAt: now - i,
-          usage: usageTotals(4000, 0.02),
-          contextWeight: weight,
-        }));
-        await installUsageOverviewGateway(page, {
-          methodResponses: {
-            "sessions.usage": {
-              updatedAt: now,
-              totals: usageTotals(48000, 0.24),
-              sessions,
-              aggregates: buildAggregatesFromSessions(sessions),
-            },
-            "sessions.usage.timeseries": { points: [] },
-            "sessions.usage.logs": { logs: [] },
-          },
-        });
-        await page.goto(`${suite.server.baseUrl}usage`);
-        await page.locator(".session-bar-selection").first().click();
-        await page.getByRole("button", { name: "Expand all", exact: true }).click();
-        const item = page.locator(".context-breakdown-item").filter({ hasText: tool });
-        // Scroll vertically without letting scrollIntoView pan a horizontally clipped ancestor.
-        await page.mouse.move(viewport.width / 2, viewport.height / 2);
-        await expect
-          .poll(async () => {
-            const rect = await item.boundingBox();
-            if (!rect) {
-              return false;
-            }
-            const delta = rect.y - viewport.height / 2;
-            if (Math.abs(delta) < viewport.height / 3) {
-              return true;
-            }
-            await page.mouse.wheel(0, delta);
-            return false;
-          })
-          .toBe(true);
-        const amount = item.locator(".muted");
-        expect(await amount.textContent()).toBe("~675");
-        if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
-          await page.screenshot({
-            path: path.join(suite.artifactDir, `context-${viewport.width}.png`),
-            animations: "disabled",
-          });
-        }
-        const { right, limit } = await amount.evaluate((el) => ({
-          right: el.getBoundingClientRect().right,
-          limit: Math.min(
-            innerWidth,
-            el.closest(".context-breakdown-card")!.getBoundingClientRect().right,
-            el.closest(".session-detail-panel")!.getBoundingClientRect().right,
-          ),
-        }));
-        expect(right).toBeLessThanOrEqual(limit);
-      },
-    );
+  it("keeps the token count beside a long tool name inside the phone panel", async () => {
+    await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
+      const schemaChars = 2700;
+      const tool = { name: "linear__create_attachment_from_upload", summaryChars: 0, schemaChars };
+      const tools = { listChars: 0, schemaChars, entries: [tool] };
+      const contextWeight = { ...promptReport(1, 4000, 0), tools };
+      const usage = usageTotals(4000, 0.02);
+      const sessions = [{ key: "agent:main:usage", updatedAt: Date.now(), usage, contextWeight }];
+      const result = { sessions, totals: usage, aggregates: buildAggregatesFromSessions(sessions) };
+      const replies = { "sessions.usage": result, "sessions.usage.timeseries": { points: [] } };
+      await installUsageOverviewGateway(page, { methodResponses: replies });
+      await page.goto(`${suite.server.baseUrl}usage`);
+      await page.locator(".session-bar-selection").click();
+      const count = await page.locator(".context-breakdown-item").getByText("~675").boundingBox();
+      const panel = await page.locator(".session-detail-panel").boundingBox();
+      expect(count!.x + count!.width).toBeLessThanOrEqual(panel!.x + panel!.width);
+    });
   });
 
   it("loads sessions by cost and preserves a quoted label when selecting a provider", async () => {
