@@ -29,12 +29,24 @@ describe("in-process agent caller lifetime", () => {
       const context = createContext();
       const release = createDeferredCore();
       const serverRequest = vi.fn(async () => "fixture result");
+      const expired = (current: () => boolean) => () => {
+        if (!current()) {
+          throw new Error("Tool call authorization expired");
+        }
+      };
       let continuation: Promise<string> | undefined;
       let launchingCallCurrent = true;
       startTurn.mockImplementation(({ io }) => {
         continuation = (async () => {
           io.emitAcceptance([true, { runId: "mcp-child", status: "accepted" }, undefined]);
           await release.promise;
+          // The child's own revoked authority still refuses its configured-server requests.
+          await expect(
+            runWithSessionMcpToolCallAuthority(
+              expired(() => false),
+              async () => await withSessionMcpCallerAuthority(serverRequest)(),
+            ),
+          ).rejects.toThrow("Tool call authorization expired");
           // The child's configured-server runtime binds requests to the ambient call authority.
           return await withSessionMcpCallerAuthority(serverRequest)();
         })();
@@ -42,21 +54,23 @@ describe("in-process agent caller lifetime", () => {
         return continuation;
       });
       try {
-        await runWithSessionMcpToolCallAuthority(
-          () => {
-            if (!launchingCallCurrent) {
-              throw new Error("Tool call authorization expired");
-            }
-          },
-          () =>
-            dispatchGatewayMethodInProcess(
-              "agent",
-              { message: "probe", idempotencyKey: "mcp-child", sessionKey: "agent:main:target" },
-              { forceSyntheticClient: true, resolveGatewayContext: () => context },
-            ),
+        const launchingCall = expired(() => launchingCallCurrent);
+        await runWithSessionMcpToolCallAuthority(launchingCall, () =>
+          dispatchGatewayMethodInProcess(
+            "agent",
+            { message: "probe", idempotencyKey: "mcp-child", sessionKey: "agent:main:target" },
+            { forceSyntheticClient: true, resolveGatewayContext: () => context },
+          ),
         );
         // The launching turn ends and its loopback grant is revoked.
         launchingCallCurrent = false;
+        // The revoked launching call itself stays refused.
+        await expect(
+          runWithSessionMcpToolCallAuthority(
+            launchingCall,
+            async () => await withSessionMcpCallerAuthority(serverRequest)(),
+          ),
+        ).rejects.toThrow("Tool call authorization expired");
         release.resolve();
         await expect(continuation).resolves.toBe("fixture result");
         expect(serverRequest).toHaveBeenCalledOnce();
