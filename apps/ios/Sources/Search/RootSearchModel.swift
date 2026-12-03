@@ -86,7 +86,11 @@ enum RootSearchRanking {
 
     /// Commands first, then at most ten catalog items; inside a rank, base items keep their
     /// alphabetical lead over catalog items, as the palette's stable sort does.
-    static func pages(base: [RootSearchPage], catalog: [RootSearchPage], query: String) -> [RootSearchPage] {
+    static func pages(
+        base: @autoclosure () -> [RootSearchPage],
+        catalog: @autoclosure () -> [RootSearchPage],
+        query: String) -> [RootSearchPage]
+    {
         let query = self.normalized(query)
         guard !query.isEmpty else { return [] }
 
@@ -98,7 +102,7 @@ enum RootSearchRanking {
                     return $0.page.title.localizedStandardCompare($1.page.title) == .orderedAscending
                 }
         }
-        let matches = ranked(base) + ranked(catalog).prefix(self.catalogLimit)
+        let matches = ranked(base()) + ranked(catalog()).prefix(self.catalogLimit)
         return matches.enumerated()
             .sorted { $0.element.rank == $1.element.rank ? $0.offset < $1.offset : $0.element.rank > $1.element.rank }
             .map(\.element.page)
