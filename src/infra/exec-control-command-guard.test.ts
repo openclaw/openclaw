@@ -896,6 +896,37 @@ describe.skipIf(process.platform === "win32")("exec control command guard raw-st
       command: () => brokenQuote(`sqlite3 "~/openclaw-home.sqlite" .tables`),
       stateRef: false,
     },
+    // Lookalike axis: a sibling that merely continues or embeds the state name is not a state
+    // path and must not read as one.
+    {
+      name: "lookalike: sibling continuing the state name",
+      fixture: "plain",
+      command: (f) =>
+        brokenQuote(`sqlite3 ${quoteDouble(`${f.stateDir}-backup/copy.sqlite`)} .tables`),
+      stateRef: false,
+    },
+    {
+      name: "lookalike: sibling appending to the state name",
+      fixture: "plain",
+      command: (f) => brokenQuote(`sqlite3 ${quoteDouble(`${f.stateDir}XYZ/copy.sqlite`)} .tables`),
+      stateRef: false,
+    },
+    {
+      name: "lookalike: sibling embedding the relative state name",
+      fixture: "plain",
+      command: (f) =>
+        brokenQuote(
+          `sqlite3 ${quoteDouble(path.join(f.root, `cold${path.basename(f.stateDir)}`, "copy.sqlite"))} .tables`,
+        ),
+      stateRef: false,
+    },
+    {
+      name: "lookalike: spaced sibling continuing the state name",
+      fixture: "spaced",
+      command: (f) =>
+        brokenQuote(`sqlite3 ${quoteDouble(`${f.stateDir}-backup/copy.sqlite`)} .tables`),
+      stateRef: false,
+    },
   ];
 
   it("holds the ruled verdict on every axis row", async () => {

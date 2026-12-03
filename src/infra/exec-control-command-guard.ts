@@ -363,11 +363,18 @@ function normalizeRawCommandText(
   );
 }
 
+// One path component: the characters that keep a name together. A state-dir needle may only
+// match at such a boundary, so a sibling that merely continues the component (`<state>-backup`,
+// `<state>XYZ`) or embeds the relative name (`coldstate`) is not a state reference. Quoting,
+// whitespace, shell separators, and the text edges are boundaries because none of them is a
+// path component character.
+const RAW_PATH_COMPONENT_PATTERN = "[A-Za-z0-9._~-]";
+
 // The state directory readings a shell could have written: the configured value, its
 // canonical form, and its workdir-relative form (a relative open resolves against the
-// workdir). The absolute readings count as a plain substring, because the raw text names the
-// directory itself; the relative reading is anchored by a separator or database ending so a
-// bare directory word does not count.
+// workdir). Every reading is anchored on both sides at a path component boundary; the
+// relative reading additionally needs a separator or database ending after it, so a bare
+// directory word does not count.
 function rawStateDirNeedles(context: ExecControlShellCommandContext): RegExp[] {
   const stateDir = context.stateDir?.trim();
   if (!stateDir) {
@@ -379,10 +386,19 @@ function rawStateDirNeedles(context: ExecControlShellCommandContext): RegExp[] {
   const absoluteForms = [...new Set([normalizedStateDir, normalizedCanonical])].filter(
     (form) => form.length > 0,
   );
-  const needles = absoluteForms.map((form) => new RegExp(escapeRegExp(form), "iu"));
+  const needles = absoluteForms.map(
+    (form) =>
+      new RegExp(
+        `(?<!${RAW_PATH_COMPONENT_PATTERN})${escapeRegExp(form)}(?!${RAW_PATH_COMPONENT_PATTERN})`,
+        "iu",
+      ),
+  );
   if (relative && !relative.startsWith("..")) {
     needles.push(
-      new RegExp(`${escapeRegExp(relative)}(?=$|[\\\\/]|${RAW_DB_ENDING_PATTERN})`, "iu"),
+      new RegExp(
+        `(?<!${RAW_PATH_COMPONENT_PATTERN})${escapeRegExp(relative)}(?=$|[\\\\/]|${RAW_DB_ENDING_PATTERN})`,
+        "iu",
+      ),
     );
   }
   return needles;
