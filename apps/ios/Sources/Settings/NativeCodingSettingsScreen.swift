@@ -11,16 +11,15 @@ struct NativeCodingSettingsScreen: View {
             Section {
                 Picker(selection: self.$openPullRequestsIn) {
                     Text("OpenClaw").font(OpenClawType.body).tag(OpenClawPullRequestOpenTarget.openClaw)
-                    Text("GitHub app").font(OpenClawType.body).tag(OpenClawPullRequestOpenTarget.gitHubApp)
-                    Text("Browser").font(OpenClawType.body).tag(OpenClawPullRequestOpenTarget.browser)
+                    Text("GitHub").font(OpenClawType.body).tag(OpenClawPullRequestOpenTarget.gitHub)
                 } label: {
                     Text("Open pull requests in").font(SettingsType.label)
                 }
                 .settingsMenuPicker()
                 .accessibilityIdentifier("coding-open-pull-requests")
             } footer: {
-                if self.openPullRequestsIn == .gitHubApp {
-                    SettingsFootnote("Without the GitHub app, pull requests open in your browser.")
+                if self.openPullRequestsIn == .gitHub {
+                    SettingsFootnote("Pull requests open in the GitHub app if it’s installed, or in your browser.")
                 }
             }
         }

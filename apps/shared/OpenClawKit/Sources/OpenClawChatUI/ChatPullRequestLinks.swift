@@ -4,14 +4,30 @@ import SwiftUI
 import UIKit
 #endif
 
-/// Where this device opens a pull request: the chat's PR sheet, the GitHub app, or the browser.
+/// Where this device opens a pull request: the chat's PR sheet or GitHub. GitHub opens the plain github.com
+/// link, so iOS shows it in the GitHub app when it is installed, or in the default browser otherwise.
 /// Settings › Coding sets it. Links in messages and the PR pills above the composer follow it.
-public enum OpenClawPullRequestOpenTarget: String, CaseIterable, Sendable {
-    case openClaw = "openclaw"
-    case gitHubApp = "github"
-    case browser
+public enum OpenClawPullRequestOpenTarget: RawRepresentable, CaseIterable, Sendable {
+    case openClaw
+    case gitHub
 
     public static let defaultsKey = "openclaw.coding.openPullRequestsIn"
+
+    /// "browser" was an earlier choice that now reads as GitHub.
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "openclaw": self = .openClaw
+        case "github", "browser": self = .gitHub
+        default: return nil
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .openClaw: "openclaw"
+        case .gitHub: "github"
+        }
+    }
 
     /// An unset or unknown value opens the sheet.
     public static func stored(in defaults: UserDefaults = .standard) -> Self {
@@ -33,15 +49,6 @@ struct ChatPullRequestLink: Equatable {
         }
         guard item.kind == .pullRequest else { return nil }
         return Self(id: item.reference, url: item.url)
-    }
-
-    /// Safari's own scheme for a web link. An installed GitHub app claims github.com links opened normally.
-    static func safariURL(_ url: URL) -> URL? {
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let scheme = components.scheme?.lowercased(), scheme == "https" || scheme == "http"
-        else { return nil }
-        components.scheme = "x-safari-" + scheme
-        return components.url
     }
 }
 
@@ -223,25 +230,12 @@ struct ChatPullRequestLinkSheet: ViewModifier {
 
 @MainActor
 enum ChatPullRequestOpener {
-    /// Opens "url" outside the app when the device's choice is the GitHub app or the browser. Returns false
-    /// when the choice is OpenClaw, so the caller presents the PR sheet.
+    /// Opens "url" on GitHub when that is the device's choice. Returns false when the choice is OpenClaw, so the
+    /// caller presents the PR sheet.
     static func openOutside(_ url: URL, target: OpenClawPullRequestOpenTarget = .stored()) -> Bool {
-        switch target {
-        case .openClaw:
-            return false
-        case .gitHubApp:
-            Task {
-                // Without the GitHub app no app claims the link, so it opens in the browser.
-                if await !UIApplication.shared.open(url, options: [.universalLinksOnly: true]) {
-                    await UIApplication.shared.open(url)
-                }
-            }
-        case .browser:
-            Task {
-                if let safari = ChatPullRequestLink.safariURL(url), await UIApplication.shared.open(safari) { return }
-                await UIApplication.shared.open(url)
-            }
-        }
+        guard target == .gitHub else { return false }
+        // The plain link: iOS hands it to the GitHub app when installed, or to the default browser otherwise.
+        UIApplication.shared.open(url)
         return true
     }
 }

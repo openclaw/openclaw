@@ -100,19 +100,21 @@ struct ChatPullRequestLinksTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let key = OpenClawPullRequestOpenTarget.defaultsKey
+        // A new install and an upgrade without a saved choice both open the sheet.
+        #expect(OpenClawPullRequestOpenTarget.stored(in: defaults) == .openClaw)
+        defaults.set("openclaw", forKey: key)
         #expect(OpenClawPullRequestOpenTarget.stored(in: defaults) == .openClaw)
         defaults.set("github", forKey: key)
-        #expect(OpenClawPullRequestOpenTarget.stored(in: defaults) == .gitHubApp)
-        defaults.set("browser", forKey: key)
-        #expect(OpenClawPullRequestOpenTarget.stored(in: defaults) == .browser)
+        #expect(OpenClawPullRequestOpenTarget.stored(in: defaults) == .gitHub)
         defaults.set("safari", forKey: key)
         #expect(OpenClawPullRequestOpenTarget.stored(in: defaults) == .openClaw)
     }
 
-    @Test func browserChoiceUsesSafarisScheme() {
-        let url = URL(string: "https://github.com/openclaw/openclaw/pull/210798/files?w=1")!
-        #expect(ChatPullRequestLink.safariURL(url)?.absoluteString
-            == "x-safari-https://github.com/openclaw/openclaw/pull/210798/files?w=1")
-        #expect(ChatPullRequestLink.safariURL(URL(string: "mailto:a@b.c")!) == nil)
+    @Test func earlierChoicesMoveToGitHub() {
+        // "github" was the GitHub app choice and "browser" the Browser choice; both now open GitHub.
+        #expect(OpenClawPullRequestOpenTarget(rawValue: "github") == .gitHub)
+        #expect(OpenClawPullRequestOpenTarget(rawValue: "browser") == .gitHub)
+        #expect(OpenClawPullRequestOpenTarget.gitHub.rawValue == "github")
+        #expect(OpenClawPullRequestOpenTarget.allCases == [.openClaw, .gitHub])
     }
 }
