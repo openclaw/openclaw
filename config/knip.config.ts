@@ -75,6 +75,8 @@ const repositoryScriptEntries = [
   "test/scripts/fixtures/mantis-telegram-failure.mts",
   // Spawned directly by beam-handoff.joined.e2e.test.ts.
   "test/fixtures/beam-live-handoff-client/beam.mjs",
+  // Run directly by the model profile parity fixture guide.
+  "test/fixtures/model-profile-parity/inventory.mjs!",
   // Spawned directly by fs-safe-drvfs-calls.test.ts under Node and Bun.
   "test/fixtures/fs-safe-drvfs-calls.mjs!",
   // Forked by update-command-doctor-child.test.ts to model the successor's state swap.
@@ -371,6 +373,8 @@ const repositoryScriptEntries = [
   "scripts/e2e/anthropic-cache-live.mts!",
   "scripts/e2e/lib/browser-cdp-snapshot/assert-snapshot.mjs!",
   "scripts/e2e/lib/browser-cdp-snapshot/fixture-server.mjs!",
+  // The browser profiles Docker scenario copies this script into the container and runs it.
+  "scripts/e2e/lib/browser-plugin-profiles/assert-tab-isolation.mjs!",
   // The Bun-only smoke runs this harness by path and loads the preload through BUN_OPTIONS.
   "scripts/e2e/lib/bun-only-runtime/harness.mjs!",
   "scripts/e2e/lib/bun-only-runtime/spawn-trace-preload.mjs!",
