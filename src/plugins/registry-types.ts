@@ -74,6 +74,7 @@ type PluginRegistrationOwner = {
 /** Agent tool factory registered by one plugin runtime. */
 export type PluginToolRegistration = PluginRegistrationOwner & {
   factory: import("./types.js").OpenClawPluginToolFactory;
+  verifyRead?: import("./tool-types.js").OpenClawPluginToolOptions["verifyRead"];
   /** Explicitly registered required-authority context, never inferred from plugin identity. */
   contextVersion?: 2;
   names: string[];
@@ -148,11 +149,6 @@ export type PluginAgentToolResultMiddlewareRegistration = PluginRegistrationOwne
   handler: AgentToolResultMiddleware;
   runtimes: AgentToolResultMiddlewareRuntime[];
   scopes?: AgentToolResultMiddlewareScope[];
-};
-export type PluginAgentToolResultMiddlewareOwner = {
-  pluginId: string;
-  runtimes: AgentToolResultMiddlewareRuntime[];
-  manifest: PluginManifestRecord;
 };
 export type PluginServiceRegistration = PluginRegistrationOwner & {
   readonly id: string;
@@ -337,7 +333,6 @@ export type PluginRegistry = {
   migrationProviders: PluginOwnedProviderRegistration<
     import("./types.js").MigrationProviderPlugin
   >[];
-  agentToolResultMiddlewareOwners: PluginAgentToolResultMiddlewareOwner[];
   agentToolResultMiddlewares: PluginAgentToolResultMiddlewareRegistration[];
   agentHarnesses: (PluginRegistrationOwner & {
     harness: AgentHarness;

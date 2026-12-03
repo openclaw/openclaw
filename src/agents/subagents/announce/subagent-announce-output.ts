@@ -26,7 +26,7 @@ import { isRequesterCompletionCohortCurrent } from "../registry/subagent-request
 import { recordLatestSubagentRun } from "../registry/subagent-run-generation.js";
 import type { SubagentRunOutcome } from "../subagent-run-outcome.types.js";
 import {
-  buildChildCompletionFindings,
+  prepareChildCompletionFindings,
   readSubagentRunAnnounceResultUsing,
   readSubagentRunFinalAnswerUsing,
   SubagentAnnouncePreparationConflictError,
@@ -370,6 +370,10 @@ export async function readSubagentRunAnnounceResult(
 export async function readSubagentRunFinalAnswer(
   child: SubagentRunRecord,
 ): Promise<string | undefined> {
+  return (await readSubagentRunFinalAnswerEvidence(child))?.text;
+}
+
+export async function readSubagentRunFinalAnswerEvidence(child: SubagentRunRecord) {
   return await readSubagentRunFinalAnswerUsing(child, {
     findTranscriptEvent,
     findSessionTranscriptArchiveEventReadOnly,
@@ -404,12 +408,12 @@ export async function readChildCompletionFindings(
       "A child result changed while preparing the completion batch.",
     );
   }
-  return {
-    text: buildChildCompletionFindings(
-      results.map(({ child, text }) => Object.assign({}, child, { announceResult: text })),
+  const findings = prepareChildCompletionFindings(
+    results.map(({ child, text, turnTainted }) =>
+      Object.assign({}, child, { announceResult: text, turnTainted }),
     ),
-    isCurrent,
-  };
+  );
+  return { text: findings?.text, turnTainted: findings?.turnTainted, isCurrent };
 }
 
 export function dedupeLatestChildCompletionRows<

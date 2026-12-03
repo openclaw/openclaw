@@ -1,3 +1,7 @@
+import {
+  getAgentToolExecutionContext,
+  resolveAgentAssistantTurnId,
+} from "../../../../packages/agent-core/src/tool-execution-context.js";
 import type { SessionPermissionMode } from "../../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { messageToolOwnsVisibleReply } from "../../../auto-reply/source-reply-delivery-mode.js";
 import type { DiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
@@ -24,6 +28,7 @@ import type { CodeModeSkill } from "../../code-mode-skills.js";
 import { loadPairedComputerUseAvailabilityForSurface } from "../../computer-use-node-capabilities.js";
 import { prepareConversationCapabilityProfile } from "../../conversation-capability-profile.js";
 import { projectConversationToolNames } from "../../conversation-tool-policy-pipeline.js";
+import { TOOL_CALL_RAW_TOOL_NAME } from "../../core-tool-facts.js";
 import { gateBoundTool } from "../../harness/host-bound-tool.js";
 import { isWorkspaceTool } from "../../harness/host-capability-workspace.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
@@ -33,7 +38,10 @@ import {
 } from "../../local-model-lean.js";
 import { supportsModelTools } from "../../model-tool-support.js";
 import { resolveNativeWebSearchRoute } from "../../native-web-search.js";
+import { participationAllowsTool } from "../../participation-ceiling.js";
+import { getPreparedModelRuntimePolicyConfigReader } from "../../prepared-model-runtime-auth.js";
 import { recordAgentCleanupFailure, runOwnedAgentCleanup } from "../../run-cleanup-timeout.js";
+import { prepareRunSessionPermissionPolicy } from "../../session-permission-policy.js";
 import { resolveSessionPlacementComputer } from "../../session-placement-computer.js";
 import {
   resolveSessionPermissionExecMode,
@@ -54,6 +62,7 @@ import { captureAgentWorkspaceReadiness } from "../../workspace-readiness.js";
 import { log } from "../logger.js";
 import { createAttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
 import type { EmbeddedAttemptSetup } from "./attempt-setup.js";
+import { createShellCallAdmission } from "./attempt-shell-call.js";
 import { resolveAttemptSpawnWorkspaceDir } from "./attempt-thread-helpers.js";
 import {
   applyEmbeddedAttemptToolsAllow,
@@ -68,6 +77,18 @@ type OpenClawCodingToolsOptions = NonNullable<
   Parameters<typeof createOpenClawCodingToolsInternalAsync>[0]
 >;
 type SkillUsagePaths = OpenClawCodingToolsOptions["skillUsagePaths"];
+
+// One structured dispatch invokes one child. Code Mode can invoke several distinct children.
+function knowledgeRememberCallKey(toolCallId: string) {
+  const call = getAgentToolExecutionContext();
+  return (
+    call &&
+    JSON.stringify([
+      resolveAgentAssistantTurnId(call.assistantMessage) ?? call.assistantMessage.timestamp,
+      call.toolCall.name === TOOL_CALL_RAW_TOOL_NAME ? call.toolCall.id : toolCallId,
+    ])
+  );
+}
 
 export async function prepareEmbeddedAttemptToolBase(params: {
   agentDir: string;
@@ -88,6 +109,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const { attempt } = params;
   let getRunAbortDeadlineAtMs: (() => number | undefined) | undefined;
   const pluginExecutionAuthority = readAdmittedRunOperatorAuthority(attempt.admittedRunContext);
+  const participationCeiling = pluginExecutionAuthority?.participationCeiling;
   const pluginExecutionSkillsSnapshot = attempt.skillsSnapshot;
   const workspaceReadiness = captureAgentWorkspaceReadiness(attempt.sessionKey);
   const captureBaseline = attempt.awaitSessionDiffBaseline;
@@ -123,30 +145,46 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const toolsAllowWithForcedRuntimeTools = toolRunContext.runtimeToolAllowlist;
   const toolsEnabled = supportsModelTools(attempt.model);
   const isRawModelRun = attempt.modelRun === true || attempt.promptMode === "none";
-  const toolSurfaceRuntime = createAgentHarnessToolSurfaceRuntimeCore({
-    config: attempt.config,
-    trigger: attempt.trigger,
-    agentId: params.setup.sessionAgentId,
-    sessionKey: params.setup.sandboxSessionKey,
-    forceMessageTool: forceDirectMessageTool,
-    model: attempt.model,
-    modelProvider: attempt.provider,
-    modelId: attempt.modelId,
-    codeModeOverride: attempt.codeModeOverride,
-    disableToolSearch: attempt.disableToolSearch,
-    modelToolsEnabled: toolsEnabled,
-    disableTools: attempt.disableTools,
-    isRawModelRun,
-    toolsAllow: attempt.toolsAllow,
-    runtimeToolAllowlist: toolsAllowWithForcedRuntimeTools,
-    sessionId: attempt.sessionId,
-    runId: attempt.runId,
-    contextTokenBudget: attempt.contextTokenBudget,
-    executeTool: params.toolSearchCatalogExecutor,
-  });
+  const toolSurfaceRuntime = createAgentHarnessToolSurfaceRuntimeCore(
+    {
+      runtimePlan: attempt.runtimePlan,
+      config: attempt.config,
+      trigger: attempt.trigger,
+      agentId: params.setup.sessionAgentId,
+      sessionKey: params.setup.sandboxSessionKey,
+      forceMessageTool: forceDirectMessageTool,
+      model: attempt.model,
+      modelProvider: attempt.provider,
+      modelId: attempt.modelId,
+      codeModeOverride: participationCeiling ? false : attempt.codeModeOverride,
+      // Without its controls, discovery would hide allowed tools or re-add forbidden ones.
+      disableToolSearch:
+        attempt.disableToolSearch ||
+        (participationCeiling && attempt.swarmCollector) ||
+        (participationCeiling &&
+          [...TOOL_SEARCH_CONTROL_TOOL_NAMES].some(
+            (name) => !participationAllowsTool(participationCeiling!, name),
+          ))
+          ? true
+          : undefined,
+      // The attempt's deferred-tool resolver loads on-demand tools on their first direct call.
+      loadsOnDemandTools: true,
+      modelToolsEnabled: toolsEnabled,
+      disableTools: attempt.disableTools,
+      isRawModelRun,
+      toolsAllow: attempt.toolsAllow,
+      runtimeToolAllowlist: toolsAllowWithForcedRuntimeTools,
+      sessionId: attempt.sessionId,
+      runId: attempt.runId,
+      contextTokenBudget: attempt.contextTokenBudget,
+      executeTool: params.toolSearchCatalogExecutor,
+    },
+    pluginExecutionAuthority,
+  );
   const {
     codeModeControlsEnabled: codeModeControlsEnabledForRun,
     toolSearchConfig,
+    toolSearchProfileDefaults,
     toolSearchControlsEnabled: toolSearchControlsEnabledForRun,
     toolSearchRuntimeConfig,
   } = toolSurfaceRuntime.plan;
@@ -195,6 +233,10 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   // Compaction summaries omit screenshot image blocks. Frames are bound to this
   // generation so retained tool-result text cannot authorize stale coordinates.
   const computerContextEpoch: ComputerContextEpoch = { value: 0 };
+  const spillOwner = {
+    agentId: params.setup.sessionAgentId,
+    sessionKey: attempt.sessionKey?.trim() || attempt.sessionId,
+  };
   const skillInstructionDeliveryCache = new Map<string, Promise<boolean>>();
   const toolSearchCatalogRef = toolSurfaceRuntime.toolSearchCatalogRef;
   const nestedToolActivityState = createAttemptNestedToolActivityState();
@@ -231,7 +273,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     requireExplicitMessageTarget,
     config: toolSearchRuntimeConfig,
     sessionKey: params.setup.sandboxSessionKey,
-    runSessionKey: attempt.sessionKey?.trim() || attempt.sessionId,
+    runSessionKey: spillOwner.sessionKey,
     sessionId: attempt.sessionId,
     runId: attempt.runId,
     agentDir: params.agentDir,
@@ -326,6 +368,22 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   };
   let webSearchUnconfigured = false;
   let messageToolAvailable = true;
+  const toolHookContext = {
+    getRunAbortDeadlineAtMs: () => getRunAbortDeadlineAtMs?.(),
+    awaitSessionDiffBaseline,
+    watchdogAttempt: getGatewayToolCallerIdentity()?.watchdogAttempt,
+    agentId: params.setup.sessionAgentId,
+    config: attempt.config,
+    cwd: params.setup.effectiveCwd,
+    sessionKey: params.setup.sandboxSessionKey,
+    sessionId: attempt.sessionId,
+    runId: attempt.runId,
+    approvalReviewerDeviceId: participationCeiling ? undefined : attempt.approvalReviewerDeviceId,
+    channelId: attempt.currentChannelId,
+    trace: toolRunContext.trace,
+    onToolOutcome: attempt.onToolOutcome,
+    allocateToolOutcomeOrdinal: attempt.allocateToolOutcomeOrdinal,
+  };
   const constructTools = async (
     sessionPermissionPolicy: PreparedSessionPermissionPolicy | undefined,
     abortSignal: AbortSignal,
@@ -342,15 +400,31 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       );
       const codingToolOptions: OpenClawCodingToolsOptions = {
         awaitSessionDiffBaseline,
-        getRunAbortDeadlineAtMs: () => getRunAbortDeadlineAtMs?.(),
-        pluginExecutionAuthority,
+        getRunAbortDeadlineAtMs: toolHookContext.getRunAbortDeadlineAtMs,
+        watchdogAttempt: toolHookContext.watchdogAttempt,
         pluginExecutionSkillsSnapshot,
         assertInvocationCurrent: assertActive,
         prepareHostFileMutation: assertActive?.prepareSessionSourceStorageEffect,
         agentId: params.setup.sessionAgentId,
+        spillOwner,
         ...buildConversationContext(),
+        toolBindings: {
+          ...attempt.toolBindings,
+          knowledge_remember: knowledgeRememberCallKey,
+          ...(attempt.prompt?.includes("knowledge_plan_conversations") && completionCheck
+            ? {
+                knowledge_conversation_history_after: (key: string) =>
+                  completionCheck.conversationScribe?.historyAfter(key),
+                knowledge_plan_conversations: (key: string, updatedAt: number) =>
+                  completionCheck.conversationScribe?.isListedAt(key, updatedAt) ?? true,
+                knowledge_finish_conversation: (key: string, through: number) =>
+                  completionCheck.conversationScribe?.publicationWindow(key, through),
+              }
+            : {}),
+        },
         exec: {
           ...attempt.execOverrides,
+          admitShellCall: createShellCallAdmission(attempt),
           ...(sessionPermissionPolicy
             ? { mode: resolveSessionPermissionExecMode(sessionPermissionPolicy) }
             : {}),
@@ -373,6 +447,9 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         codeModeSkills,
         installedSkills: params.installedSkills,
         preparedModelRuntime: attempt.preparedModelRuntime,
+        readDelegationConfig: getPreparedModelRuntimePolicyConfigReader(
+          attempt.preparedModelRuntime,
+        ),
         requireWorkspaceOnly: attempt.requireWorkspaceOnly,
         sessionReadScopeKey: attempt.sessionReadScopeKey,
         sessionConfigSource: attempt.oneShotCliRun ? "pinned" : "runtime",
@@ -384,14 +461,17 @@ export async function prepareEmbeddedAttemptToolBase(params: {
             resolveWebSearchRoute().kind === "managed";
         },
         githubPublicationAvailable: attempt.githubPublicationAvailable,
+        sessionProjectMoveEligible: attempt.sessionProjectMoveEligible,
         githubPublicationConfigurationAware:
           !isRawModelRun && attempt.operation !== "settled-tool-finalization" ? true : undefined,
         abortSignal,
+        deferToolAbortWrapping: true,
         skillLibraryAuthoring: attempt.skillLibraryAuthoring,
         modelCompat: extractModelCompat(attempt.model),
         delegationCapability: attempt.delegationCapability,
         includeCoreTools: toolConstructionPlan.includeCoreTools,
         includeToolSearchControls: toolSearchControlsEnabledForRun,
+        toolSearchConfig,
         toolSearchCatalogExecutor: params.toolSearchCatalogExecutor,
         toolConstructionPlan: toolConstructionPlan.codingToolConstructionPlan,
         computerContextEpoch,
@@ -486,22 +566,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       bindRunAbortDeadline: (source: () => number | undefined) => {
         getRunAbortDeadlineAtMs = source;
       },
-      toolHookContext: {
-        getRunAbortDeadlineAtMs: () => getRunAbortDeadlineAtMs?.(),
-        awaitSessionDiffBaseline,
-        watchdogAttempt: getGatewayToolCallerIdentity()?.watchdogAttempt,
-        agentId: params.setup.sessionAgentId,
-        config: attempt.config,
-        cwd: params.setup.effectiveCwd,
-        sessionKey: params.setup.sandboxSessionKey,
-        sessionId: attempt.sessionId,
-        runId: attempt.runId,
-        approvalReviewerDeviceId: attempt.approvalReviewerDeviceId,
-        channelId: attempt.currentChannelId,
-        trace: params.runTrace,
-        onToolOutcome: attempt.onToolOutcome,
-        allocateToolOutcomeOrdinal: attempt.allocateToolOutcomeOrdinal,
-      },
+      toolHookContext,
       get toolAbortSignal() {
         return toolAbortSignal;
       },
@@ -523,7 +588,15 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         ]);
         attempt.permissionMode = mode ?? undefined;
         attempt.execOverrides = { ...baseExecOverrides };
-        const permission = mode ? { root: params.setup.sessionPermissionRoot, mode } : undefined;
+        const permission = await prepareRunSessionPermissionPolicy({
+          root: params.setup.sessionPermissionRoot,
+          mode: attempt.permissionMode,
+          pluginExecutionAuthority,
+          config: attempt.config,
+          agentId: params.setup.sessionAgentId,
+          sandboxAvailable: params.setup.sandbox?.enabled === true,
+          execOverrides: attempt.execOverrides,
+        });
         const nextTools = await constructTools(permission, toolAbortSignal);
         toolsRaw.splice(0, toolsRaw.length, ...nextTools);
       },
@@ -542,6 +615,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       codeModeControlsEnabledForRun,
       codeModeSkills,
       computerContextEpoch,
+      spillOwner,
       skillInstructionDeliveryCache,
       get messageToolAvailable() {
         return messageToolAvailable;
@@ -562,6 +636,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       toolSurfaceRuntime,
       fixedListing,
       toolSearchConfig,
+      toolSearchProfileDefaults,
       toolSearchControlsEnabledForRun,
       toolSearchRuntimeConfig,
       nestedToolActivityState,

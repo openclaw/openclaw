@@ -80,6 +80,19 @@
     <string name="phone_unavailable_detail" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"पेयर किए गए फ़ोन को पास रखें और उससे मेल खाने वाला OpenClaw ऐप इंस्टॉल करें."</string>
     <string name="selection_not_found" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"चयन अब उपलब्ध नहीं है"</string>
     <string name="message_not_sent" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"कार्रवाई स्वीकार नहीं की गई"</string>
+    <string name="draft" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"ड्राफ़्ट"</string>
+    <string name="recovery_maybe" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"हो सकता है कि आपका संदेश नहीं पहुँचा हो।"</string>
+    <string name="recovery_first_may_arrive" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"आपका पहला संदेश अब भी पहुँच सकता है।"</string>
+    <string name="recovery_send_again" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"फिर से भेजें"</string>
+    <string name="recovery_send_new" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"नया संदेश भेजें"</string>
+    <string name="recovery_new_message" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"नया संदेश"</string>
+    <string name="recovery_edit_copy" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"नए संदेश के रूप में संपादित करें"</string>
+    <string name="draft_sent" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"संदेश भेजा गया"</string>
+    <string name="draft_sent_detail" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"उस चैट में भेज दिया गया है जहाँ से आपने शुरुआत की थी।"</string>
+    <string name="draft_saved" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"ड्राफ़्ट सहेजा गया"</string>
+    <string name="draft_saved_detail" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"इसे संपादित करने या भेजने के लिए मूल चैट खोलें।"</string>
+    <string name="draft_delivery_unconfirmed" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"संदेश पहुँचने की पुष्टि नहीं हुई"</string>
+    <string name="draft_delivery_unconfirmed_detail" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"दोबारा भेजने से पहले मूल चैट देखें।"</string>
     <string name="something_went_wrong" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"कुछ गड़बड़ी हुई"</string>
     <string name="refresh_and_try_again" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"सूचियाँ रीफ़्रेश करें और फिर से कोशिश करें."</string>
     <string name="model_catalog_refresh_failed" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"कुछ मॉडल रीफ़्रेश नहीं किए जा सके। सूची में मौजूद मॉडल अब भी उपलब्ध हैं।"</string>

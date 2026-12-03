@@ -42,6 +42,7 @@ export type WorkspaceManifestValueInputs = {
     root: string;
     baseCommit: string;
     buildCacheInputs: string[];
+    captureFingerprints?: boolean;
     previous?: { rawManifest: string; manifestRef: string; changedPaths: string[] };
   };
   "workspace.manifest.capture": {
@@ -122,7 +123,9 @@ export type WorkspaceStageInput<Raw = Uint8Array<ArrayBuffer>> = WorkspaceStageI
 };
 
 export type WorkspaceManifestValueOutputs = {
-  "workspace.manifest.template": Omit<WorkspaceManifestSnapshot, "manifest">;
+  "workspace.manifest.template": Omit<WorkspaceManifestSnapshot, "manifest"> & {
+    projectionFingerprints?: Uint8Array | null;
+  };
   "workspace.manifest.capture": WorkspaceComputationHashResult<WorkspaceManifestCapture>;
   "workspace.manifest.snapshot": WorkspaceComputationHashResult<WorkspaceManifestSnapshot>;
   "workspace.manifest.document": WorkspaceComputationHashResult<
@@ -257,14 +260,15 @@ export type WorkspaceManifestComputationOperations = {
         baseRaw: Uint8Array<ArrayBuffer>;
         baseRef: string;
         currentRaw: Uint8Array<ArrayBuffer>;
-        currentRef: string;
+        currentRef?: string;
+        enforceChangeLimit?: boolean;
       };
       output: {
         base: WorkerWorkspaceManifest;
         current: WorkerWorkspaceManifest;
+        currentRef: string;
         changed: boolean;
         entries: WorkerWorkspaceManifestEntry[];
-        paths: string[];
       };
     };
     "workspace.manifest.staged": {

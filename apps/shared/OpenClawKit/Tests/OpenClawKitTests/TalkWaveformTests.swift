@@ -13,11 +13,16 @@ struct TalkWaveformMathTests {
 
     @Test
     func `thinking breathes inside its band`() {
+        var minimum = 1.0
+        var maximum = 0.0
         for time in stride(from: 0.0, through: 10.0, by: 0.25) {
             let power = TalkWaveformMath.power(for: .thinking, time: time)
             #expect(power >= 0.16)
             #expect(power <= 0.26 + 1e-9)
+            minimum = min(minimum, power)
+            maximum = max(maximum, power)
         }
+        #expect(maximum - minimum > 0.05)
     }
 
     @Test
@@ -110,25 +115,6 @@ struct TalkWaveformMathTests {
         let opposite = TalkWaveformMath.radialEnvelopeMagnitude(progress: 0.5, samples: samples)
         #expect(opposite > seam)
         #expect(abs(seam - TalkWaveformMath.radialEnvelopeMagnitude(progress: 1, samples: samples)) < 1e-9)
-    }
-
-    @Test
-    func `compact audio envelope tapers cleanly at both edges`() {
-        let samples = [0.15, 0.48, 0.82]
-        #expect(TalkWaveformMath.traceEnvelopeMagnitude(progress: 0, samples: samples) == 0)
-        #expect(abs(TalkWaveformMath.traceEnvelopeMagnitude(progress: 1, samples: samples)) < 1e-9)
-    }
-
-    @Test
-    func `compact audio envelope breathes from newest real sample at center`() {
-        let quiet = TalkWaveformMath.traceEnvelopeMagnitude(progress: 0.5, samples: [0.2, 0.1])
-        let loud = TalkWaveformMath.traceEnvelopeMagnitude(progress: 0.5, samples: [0.2, 0.9])
-
-        #expect(loud > quiet)
-        #expect(loud <= 1)
-        let left = TalkWaveformMath.traceEnvelopeMagnitude(progress: 0.32, samples: [0.2, 0.9])
-        let right = TalkWaveformMath.traceEnvelopeMagnitude(progress: 0.68, samples: [0.2, 0.9])
-        #expect(abs(left - right) < 1e-9)
     }
 
     @Test

@@ -8,6 +8,7 @@ import {
 } from "./installed-plugin-index-store-write.js";
 import type { RefreshInstalledPluginIndexParams } from "./installed-plugin-index.js";
 import type { PluginMetadataLeaseContext } from "./plugin-lifecycle-lease.js";
+import { resolveControlPlaneRegistryParams } from "./plugin-registry-snapshot.js";
 export { recordPluginInstallInRecords } from "./installs.js";
 export {
   clearLoadInstalledPluginIndexInstallRecordsCache,
@@ -41,7 +42,7 @@ export async function writePersistedInstalledPluginIndexInstallRecordsWithLease(
   },
 ): Promise<InstalledPluginIndexWriteReceipt> {
   const { index: _index, ...receipt } = await refreshPersistedInstalledPluginIndexWithReceipt({
-    ...options,
+    ...resolveControlPlaneRegistryParams(options),
     reason: "source-changed",
     installRecords: records,
   });

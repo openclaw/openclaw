@@ -493,10 +493,7 @@ export function advanceTranscriptMutationAtInTransaction(
     }
     const db = getSessionKysely(database.db);
     const actor = readSessionActorTransactionState(database, { sessionId });
-    const publicationProjection = projectTranscriptMutationPublication(
-      options.rowTranscript,
-      options.publicationAssistant,
-    );
+    const publicationProjection = projectTranscriptMutationPublication(options);
     if (actor?.window && options.strictly) {
       transcriptUpdatedAt = Math.max(
         transcriptUpdatedAt,

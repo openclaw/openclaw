@@ -17,12 +17,15 @@ import {
   hasReplyChannelData,
   normalizeLegacyInteractiveReply,
   normalizeMessagePresentation,
-  renderMessagePresentationChartFallbackText,
-  renderMessagePresentationTableFallbackText,
+  renderMessagePresentationControlFallbackLabel,
   type LegacyInteractiveReply,
   type MessagePresentation,
   type ReplyPayloadDelivery,
 } from "../../interactive/payload.js";
+import {
+  renderMessagePresentationChartFallbackText,
+  renderMessagePresentationTableFallbackText,
+} from "../../interactive/presentation-data-fallback.js";
 import { indexFirstByKey } from "../../shared/dedupe-by-key.js";
 import type { SilentReplyConversationType } from "../../shared/silent-reply-policy.js";
 import { stripUnsupportedCitationControlMarkers } from "../../shared/text/citation-control-markers.js";
@@ -294,7 +297,8 @@ export function projectOutboundPayloadPlanForJson(
 ): OutboundPayloadJson[] {
   return plan.map((entry) => {
     const payload = entry.payload;
-    return {
+    // In-process callers (Talk consults) still read private payload metadata; it never serializes.
+    return copyReplyPayloadMetadata(payload, {
       text: entry.parts.text,
       isError: payload.isError,
       mediaUrl: payload.mediaUrl ?? null,
@@ -308,7 +312,7 @@ export function projectOutboundPayloadPlanForJson(
       interactive: payload.interactive,
       channelData: payload.channelData,
       ...(payload.location ? { location: payload.location } : {}),
-    };
+    });
   });
 }
 
@@ -356,13 +360,23 @@ export function normalizeReplyPayloadsForDelivery(
 }
 
 export function formatOutboundPayloadLog(
-  payload: Pick<NormalizedOutboundPayload, "text" | "channelData"> & {
+  payload: Pick<NormalizedOutboundPayload, "text" | "channelData" | "presentation"> & {
     mediaUrls: readonly string[];
   },
 ): string {
   const lines = payload.text ? [payload.text.trimEnd()] : [];
   for (const url of payload.mediaUrls) {
     lines.push(`Attachment: ${url}`);
+  }
+  // A terminal has no buttons; link buttons (for example a sign-in) print as "<label>: <url>".
+  for (const block of payload.presentation?.blocks ?? []) {
+    if (block.type === "buttons") {
+      for (const button of block.buttons) {
+        if (button.action?.type === "url") {
+          lines.push(renderMessagePresentationControlFallbackLabel(button));
+        }
+      }
+    }
   }
   return lines.join("\n");
 }

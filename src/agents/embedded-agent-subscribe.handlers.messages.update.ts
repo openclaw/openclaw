@@ -57,11 +57,11 @@ import {
   extractAssistantVisibleText,
   extractThinkingFromTaggedStream,
 } from "./embedded-agent-utils.js";
-import type { AgentEvent, AgentMessage } from "./runtime/index.js";
+import type { AgentEvent } from "./runtime/index.js";
 
 export function handleMessageUpdate(
   ctx: EmbeddedAgentSubscribeContext,
-  evt: AgentEvent & { message: AgentMessage; assistantMessageEvent?: unknown },
+  evt: Extract<AgentEvent, { type: "message_update" }>,
 ): Promise<void> | undefined {
   const msg = evt.message;
   if (msg?.role !== "assistant" || isSubscribeTranscriptOnlyOpenClawAssistantMessage(msg)) {
@@ -139,7 +139,7 @@ export function handleMessageUpdate(
     recordRawStream("assistant_thinking_stream", evtType, thinkingDelta, thinkingContent);
     // Emit-always: emitReasoningStream always reaches the bus/archive; the
     // streamReasoning rendering hook and message_tool_only source suppression
-    // are gated downstream (dispatch wrapProgressCallback, #92738), so emission
+    // are gated downstream (dispatch wrapProgressCallback), so emission
     // here stays unconditional.
     ctx.emitReasoningStream(
       Array.isArray(msg.content) ? msg.content : [],
@@ -340,7 +340,7 @@ export function handleMessageUpdate(
 
   // Handle partial <think> tags: stream whatever reasoning is visible so far.
   // Emit-always: emitReasoningStream reaches the bus/archive; rendering +
-  // message_tool_only suppression are gated downstream (#92738).
+  // message_tool_only suppression are gated downstream.
   ctx.emitReasoningStream(
     extractThinkingFromTaggedStream(ctx.state.deltaBuffer, ctx.state.thinkingTagStream, chunk),
   );
@@ -390,8 +390,8 @@ export function handleMessageUpdate(
     final: finalText,
   });
   const preparedSource = ctx.getPartialReplySourceText();
-  // Only the initial protocol prefix can hold or rewrite source bytes; later chunks append verbatim.
-  chunk = snapshot || !previousPreparedSource ? preparedSource : chunk;
+  // The protocol can hold or release a split prefix inside a final envelope.
+  chunk = snapshot ? preparedSource : preparedSource.slice(previousPreparedSource.length);
   let next = shouldReadPartialText
     ? (snapshot?.text ?? extractAssistantVisibleText(selectedAssistant)).trimEnd()
     : undefined;

@@ -26,6 +26,7 @@ import {
   ensureAuthProfileStoreWithoutExternalProfilesAsync,
   getApiKeyForModelCore,
 } from "../../model-auth.js";
+import * as modelProfiles from "../../model-profile-selection.js";
 import { registerProviderStreamForModel } from "../../provider-stream.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import * as modelResolver from "../model.js";
@@ -179,6 +180,7 @@ it.each([
   "canceled",
   "post-auth",
   "returned",
+  "transport-refresh",
   "admission",
   "admitted",
   "session",
@@ -189,6 +191,10 @@ it.each([
   "owns actual captured account authorization through %s startup and handoff",
   async (scenario) => {
     await withRequestFixture(async ({ state, credential, authState }) => {
+      const directTransport = scenario === "transport-refresh";
+      if (directTransport) {
+        await state.writeAuthProfiles({ version: 1, profiles: {} });
+      }
       if (scenario === "exhausted") {
         await state.writeAuthProfiles({
           version: 1,
@@ -302,6 +308,7 @@ it.each([
         );
       }
       let runtime: Awaited<ReturnType<typeof prepareEmbeddedRunTransport>> | undefined;
+      let refreshedRuntime: Awaited<ReturnType<typeof prepareEmbeddedRunTransport>> | undefined;
       let admittedRuntime: Awaited<ReturnType<typeof prepareEmbeddedRunRuntime>> | undefined;
       const writers: AsyncDisposable[] = [];
       try {
@@ -317,7 +324,21 @@ it.each([
             prompt: "Synthetic startup",
             workspaceDir: state.workspaceDir,
             timeoutMs: 5000,
-            config: { plugins: { enabled: false } },
+            config: directTransport
+              ? {
+                  plugins: { enabled: false },
+                  models: {
+                    providers: {
+                      [provider]: {
+                        api: "openai-completions",
+                        baseUrl: model.baseUrl,
+                        apiKey: "synthetic-direct-key",
+                        models: [],
+                      },
+                    },
+                  },
+                }
+              : { plugins: { enabled: false } },
             abortSignal: abort.signal,
             thinkLevel: "off",
           },
@@ -404,14 +425,40 @@ it.each([
             return result;
           });
         }
-        if (scenario === "returned" || scenario === "admitted") {
+        if (
+          scenario === "returned" ||
+          scenario === "admitted" ||
+          scenario === "transport-refresh"
+        ) {
           await preparing;
-          expect(captures).toHaveLength(1);
-          expect(captures[0]!.dispose).not.toHaveBeenCalled();
-          captures[0]!.handle.assertCurrent();
-          expect(
-            getProviderRequestAuth((admittedRuntime ?? runtime)!.snapshot().effectiveModel),
-          ).toBeDefined();
+          expect(captures).toHaveLength(directTransport ? 0 : 1);
+          if (!directTransport) {
+            expect(captures[0]!.dispose).not.toHaveBeenCalled();
+            captures[0]!.handle.assertCurrent();
+            expect(
+              getProviderRequestAuth((admittedRuntime ?? runtime)!.snapshot().effectiveModel),
+            ).toBeDefined();
+          }
+          if (scenario === "transport-refresh") {
+            const current = runtime!.snapshot();
+            const prepareProfile = vi.spyOn(modelProfiles, "prepareCandidateModelProfile");
+            refreshedRuntime = await prepareEmbeddedRunTransport({
+              ...transportInput,
+              refreshTransport: {
+                provider,
+                modelId: model.id,
+                api: current.effectiveModel.api,
+                harnessId: current.agentHarness.id,
+                preparedModelProfile: current.preparedModelProfile,
+              },
+            });
+            expect(refreshedRuntime.snapshot().preparedModelProfile).toBe(
+              current.preparedModelProfile,
+            );
+            expect(prepareProfile).not.toHaveBeenCalled();
+            expect(captures).toHaveLength(0);
+            refreshedRuntime.stopRuntimeAuthRefreshTimer();
+          }
           if (admittedRuntime) {
             await admittedRuntime.releaseTransport();
           } else {
@@ -443,6 +490,7 @@ it.each([
           expect(() => handle.assertCurrent()).toThrow(/disconnected or replaced/);
         }
       } finally {
+        refreshedRuntime?.stopRuntimeAuthRefreshTimer();
         runtime?.stopRuntimeAuthRefreshTimer();
         await admittedRuntime?.releaseTransport();
         for (const writer of writers) {

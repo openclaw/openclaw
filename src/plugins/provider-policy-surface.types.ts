@@ -3,6 +3,8 @@ import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type {
   ProviderFastModePolicyContext,
+  ProviderModelProfileClassesContext,
+  ProviderModelProfileExtraParamsContext,
   ProviderModelAuthPolicy,
   ProviderModelAuthPolicyContext,
   ProviderModelRouteResolution,
@@ -53,6 +55,15 @@ export type InspectEmbeddingProviderSetup = (params: {
 
 /** Provider policy hooks supported by bundled and trusted official plugins. */
 export type ProviderPolicySurface = {
+  /** Pure selection facts; undefined preserves the host's existing classes. */
+  resolveModelProfileClasses?: (
+    ctx: ProviderModelProfileClassesContext,
+  ) => readonly string[] | undefined;
+  /** Pure default lowering, after config aliases and before per-call overrides. */
+  prepareModelProfileExtraParams?: (
+    ctx: ProviderModelProfileExtraParamsContext,
+  ) => Record<string, unknown>;
+
   resolveModelAuthPolicy?: (
     ctx: ProviderModelAuthPolicyContext,
   ) => ProviderModelAuthPolicy | undefined;

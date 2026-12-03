@@ -24,7 +24,7 @@ export function isRecoverableManagerAcpxExitError(message: string): boolean {
 const SESSION_RESUME_REQUIRED_DETAIL_CODE = "SESSION_RESUME_REQUIRED";
 
 // Backends wrap missing-session errors differently; the structured cause code
-// preserves recovery across their wording (#87830).
+// preserves recovery across their wording.
 function isRecoverableMissingManagerPersistentSessionError(error: AcpRuntimeError): boolean {
   let current: unknown = error;
   // Depth-capped to defend against self-referential cause cycles.

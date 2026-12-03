@@ -14,6 +14,7 @@ import type {
   PluginListResult,
   PluginMutationResult,
 } from "../../lib/plugins/index.ts";
+import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { queryWithin, runtimeFixture } from "./plugins-page.lifecycle-test-support.ts";
 import {
@@ -135,6 +136,50 @@ async function mountInventory(
   };
 }
 
+it.each([true, false])(
+  "limits provider sign-in to plugin settings (declared=%s)",
+  async (declared) => {
+    await import("./settings-view.tsx");
+    const plugin = createPlugin({ enabled: true, state: "enabled" });
+    const result = createResult(plugin);
+    const inspection = createInspectResult({
+      plugin: { id: plugin.id, name: plugin.name, installed: true, enabled: true },
+      ...(declared ? { providerSignIn: true } : {}),
+    });
+    const { client } = scriptedClient({
+      "plugins.inspect": () => inspection,
+      "plugins.list": () => result,
+    });
+    const harness = createGateway(client);
+    harness.emit(client, true, {
+      hello: gatewayHelloForMethods(["plugins.inspect", "plugins.list", "models.authLogin"]),
+    });
+    const detail = "/settings/plugins/workboard";
+    const context = createContext(harness.gateway);
+    const { page } = await mountPage(context, routeFor(harness.gateway, result, detail));
+    const signIn = () =>
+      Array.from(page.querySelectorAll<HTMLButtonElement>("button")).find(
+        (button) => button.textContent?.trim() === "Sign in",
+      );
+    await waitForText(page, plugin.name, "h1");
+    expect(signIn()).toBeUndefined();
+
+    page.routeData = routeFor(harness.gateway, result, `${detail}?view=settings`);
+    await waitForSolid(() =>
+      expect(page.querySelector('input[aria-label="Search settings"]')).not.toBeNull(),
+    );
+    if (declared) {
+      await waitForSolid(() => expect(signIn()).toBeDefined());
+      signIn()!.click();
+      expect(context.navigate).toHaveBeenCalledWith("model-providers", {
+        search: "?connect=1&plugin=workboard",
+      });
+    } else {
+      expect(signIn()).toBeUndefined();
+    }
+  },
+);
+
 it.each([
   { suffix: "", refreshBeforeEnable: false },
   { suffix: " after catalog refresh", refreshBeforeEnable: true },
@@ -248,7 +293,7 @@ it("waits for uninstall confirmation and sends nothing when cancelled", async ()
 });
 
 it.each([false, true])(
-  "presents the requested enabled state and restores it after rejection (enabled=%s)",
+  "keeps the confirmed switch position while saving and after rejection (enabled=%s)",
   async (enabled) => {
     const pending = deferred<PluginMutationResult>();
     const plugin = createPlugin({ enabled, state: enabled ? "enabled" : "disabled" });
@@ -261,7 +306,8 @@ it.each([false, true])(
     const action = () => findPluginSwitch(page, "Workboard")!;
     await waitForSolid(() => {
       expect(action().getAttribute("aria-disabled")).toBe("true");
-      expect(action().checked).toBe(!enabled);
+      expect(action().checked).toBe(enabled);
+      expect(page.textContent).toContain(enabled ? "Disabling" : "Enabling");
     });
     action().click();
     expect(methodCalls(request, "plugins.setEnabled")).toHaveLength(1);
@@ -323,7 +369,7 @@ it("keeps newer notices when an older uninstall completes", async () => {
     "Enable requires attention.",
   );
 });
-it("reports rejected artifacts without another confirmation", async () => {
+it("reports a changed artifact without inferring retry authority or seeking another confirmation", async () => {
   const installRequest: PluginInstallRequest = {
     source: "official",
     pluginId: "calendar-runtime",
@@ -366,8 +412,9 @@ it("reports rejected artifacts without another confirmation", async () => {
   );
   expect(find("[data-plugin-consent]")).toBeNull();
   expect(find(rowAlert)?.textContent).toContain(
-    "Resolve the reported issue, then select Retry install to try again.",
+    "The Gateway did not confirm the installation outcome.",
   );
+  expect(find(".plugin-install-action__button")?.textContent).not.toMatch(/retry/i);
   expect(methodCalls(request, "plugins.install")).toHaveLength(1);
   expect(request.mock.calls.some(([method]) => method === "plugins.inspect")).toBe(false);
 });
