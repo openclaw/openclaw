@@ -1,8 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { CronService } from "../cron/service.js";
-import { ensureCanonicalGatewayOwnerProfile } from "../state/user-profile-writes.js";
+import type { CronJob } from "../cron/types.js";
+import {
+  ensureCanonicalGatewayOwnerProfile,
+  ensureCanonicalUserProfileForEmail,
+  setCanonicalUserProfileRole,
+} from "../state/user-profile-writes.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { stopWorkStartedBy } from "./chat-abort-stop-work.js";
@@ -12,7 +19,9 @@ import {
   type OpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
 import { recoveryFixture } from "./operator-run-recovery.test-support.js";
-import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
+import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
+import { handleUsersSetRole } from "./server-methods/users-role.js";
+import { createContext, createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
 
 const device: OpenClawIdTunnelPrincipal = {
   kind: "owner",
@@ -125,18 +134,11 @@ it.each(["source removal", "named-person Stop"] as const)(
   },
 );
 
-import {
-  ensureCanonicalUserProfileForEmail,
-  setCanonicalUserProfileRole,
-} from "../state/user-profile-writes.js";
-import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
-import { handleUsersSetRole } from "./server-methods/users-role.js";
-import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
 it("the role writer settles the selected direct Cron process tree and preserves another requester", async () => {
   await withOpenClawTestState(
     { scenario: "minimal", prepareProfileCatalog: true },
     async ({ stateDir }) => {
-      const cfg = {
+      const cfg: OpenClawConfig = {
         gateway: {
           auth: {
             mode: "trusted-proxy" as const,
@@ -204,11 +206,11 @@ it("the role writer settles the selected direct Cron process tree and preserves 
         release: path.join(stateDir, x + ".release"),
         effect: path.join(stateDir, x + ".effect"),
       }));
-      const jobs = [];
+      const jobs: CronJob[] = [];
       const runs: Promise<unknown>[] = [];
       try {
         for (let i = 0; i < 2; i++) {
-          const f = files[i];
+          const f = expectDefined(files[i]);
           fs.writeFileSync(f.release, "");
           const child = `const fs=require('fs');const w=fs.watch(${JSON.stringify(f.release)});w.once('change',()=>{w.close();fs.writeFileSync(${JSON.stringify(f.effect)},'done')});fs.writeFileSync(${JSON.stringify(f.start)},'ready');`;
           const code = `const cp=require('child_process');const c=cp.spawn(process.execPath,['-e',${JSON.stringify(child)}],{stdio:'inherit'});c.on('exit',code=>process.exit(code??1));`;
@@ -231,7 +233,7 @@ it("the role writer settles the selected direct Cron process tree and preserves 
                 kind: "gateway",
                 agentId: "main",
                 sourceRunId: "turn-" + i,
-                snapshot: sources[i].snapshot,
+                snapshot: expectDefined(sources[i]).snapshot,
               },
             },
           );
@@ -248,7 +250,7 @@ it("the role writer settles the selected direct Cron process tree and preserves 
         const admin = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
         await dispatchGatewayRequestInProcess(
           "users.setRole",
-          { profileId: people[0].id, role: "reader" },
+          { profileId: expectDefined(people[0]).id, role: "reader" },
           {
             context,
             client: createOperatorClient({ profileId: admin.id, scopes: ["operator.admin"] }),
@@ -256,12 +258,16 @@ it("the role writer settles the selected direct Cron process tree and preserves 
         );
         for (const f of files) fs.writeFileSync(f.release, "go");
         await Promise.all(runs);
-        expect(fs.existsSync(files[0].effect)).toBe(false);
-        expect(fs.readFileSync(files[1].effect, "utf8")).toBe("done");
-        expect(cron.getJob(jobs[0].id)?.state.lastRunStatus).toBe("error");
-        expect(cron.getJob(jobs[1].id)?.state.lastRunStatus).toBe("ok");
-        await cron.run(jobs[0].id, "force");
-        expect(fs.existsSync(files[0].effect)).toBe(false);
+        const selectedFiles = expectDefined(files[0]);
+        const otherFiles = expectDefined(files[1]);
+        const selectedJob = expectDefined(jobs[0]);
+        const otherJob = expectDefined(jobs[1]);
+        expect(fs.existsSync(selectedFiles.effect)).toBe(false);
+        expect(fs.readFileSync(otherFiles.effect, "utf8")).toBe("done");
+        expect(cron.getJob(selectedJob.id)?.state.lastRunStatus).toBe("error");
+        expect(cron.getJob(otherJob.id)?.state.lastRunStatus).toBe("ok");
+        await cron.run(selectedJob.id, "force");
+        expect(fs.existsSync(selectedFiles.effect)).toBe(false);
       } finally {
         for (const f of files) fs.writeFileSync(f.release, "cleanup");
         await Promise.allSettled(runs);

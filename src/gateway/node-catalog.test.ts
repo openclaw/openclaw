@@ -434,7 +434,7 @@ it("publishes detached immutable node metadata without private source fields", a
   expect(Object.keys(node).toSorted()).toEqual(
     `nodeId displayName platform version coreVersion uiVersion clientId clientMode
        deviceFamily modelIdentifier remoteIp caps commands computerUse sessionHost hostStats
-       workerSlots workerBundle nodePluginTools pathEnv permissions approvalState pendingRequestId
+       workerSlots workerBundle workerHost nodePluginTools pathEnv permissions approvalState pendingRequestId
        pendingDeclaredCaps pendingDeclaredCommands pendingDeclaredPermissions connectedAtMs
        lastConnectedAtMs lastDisconnectedAtMs lastActiveAtMs presenceUpdatedAtMs lastSeenAtMs
        lastSeenReason approvedAtMs paired connected`
