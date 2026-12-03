@@ -3,10 +3,10 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  findDroppedStableFixes,
   inspectCandidateChangelogRange,
   validateCandidateChangelog,
 } from "../../scripts/lib/release-candidate-changelog.mts";
+import { validateStableCarry } from "../../scripts/lib/release-stable-carry.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { fixtureGit } from "./release-publish.test-support.js";
 
@@ -190,7 +190,8 @@ describe("fixes the previous stable shipped", () => {
     commit("carried.txt", "carried\n", "fix: keep replies threaded (#11)");
     commit("dropped.txt", "dropped\n", "fix: keep updates settled (#12)");
     commit("test/flaky.test.ts", "retry\n", "test: stop a flaky retry (#13)");
-    commit("scripts/postinstall.mjs", "install\n", "fix: finish installs (#14)");
+    const direct = commit("scripts/postinstall.mjs", "install\n", "fix: finish installs");
+    commit("src/adapted.ts", "old fix\n", "fix: handle queued work (#17)");
     commit("undone.txt", "undone\n", "fix: try a change (#15)");
     git("revert", "--no-edit", "HEAD");
     commit("restored.txt", "restored\n", "fix: restore a change (#16)");
@@ -199,24 +200,27 @@ describe("fixes the previous stable shipped", () => {
     git("tag", "v2026.8.1");
     git("checkout", "-q", "main");
     git("checkout", "-qb", "release/2026.8.2");
+    commit("src/adapted.ts", "different implementation\n", "fix: route queued work (#24)");
     commit("carried.txt", "carried\n", "fix: thread replies again (#20)");
     commit("dropped.txt", "dropped\n", "fix: keep updates settled (#12)");
     git("revert", "--no-edit", "HEAD");
     const target = git("rev-parse", "HEAD");
     git("tag", "v2026.8.5");
     const check = (tag: string, targetSha: string, record = "") =>
-      findDroppedStableFixes({ rootDir: root, tag, targetSha, record, shippedRefs: ["v2026.8.1"] });
-    return { git, commit, check, target };
+      validateStableCarry({ rootDir: root, tag, targetSha, record, previous: "v2026.8.1" });
+    return { git, commit, check, target, direct };
   }
 
   it("blocks a new line until each dropped shipped-code fix is carried by content or named", () => {
     const f = lines();
-    expect(() => f.check("v2026.8.6", f.target)).toThrow(
-      /without 3 shipped-code changes that v2026\.8\.1 had[^]*\n- #16 fix: restore a change \(#16\)\n- #14 fix: finish installs \(#14\)\n- #12 fix: keep updates settled \(#12\)$/u,
-    );
-    const named =
-      "Not carried from v2026.8.1 #12: superseded.\nNot carried from v2026.8.1 #14: moved.\nNot carried from v2026.8.1 #16: kept out.";
-    expect(() => f.check("v2026.8.6", f.target, named)).not.toThrow();
+    const blocked = () => f.check("v2026.8.6", f.target);
+    for (const id of ["#12", "#16", f.direct]) {
+      expect(blocked).toThrow(`- ${id} fix:`);
+    }
+    const named = `Not carried from v2026.8.1 #12: superseded.\nNot carried from v2026.8.1 ${f.direct}: moved.\nNot carried from v2026.8.1 #16: kept out.`;
+    expect(f.check("v2026.8.6", f.target, named)).toEqual([
+      expect.stringContaining("not verified: #17"),
+    ]);
     f.commit("dropped.txt", "dropped\n", "fix: settle updates (#21)");
     f.commit("restored.txt", "restored\n", "fix: restore again (#23)");
     const carried = f.commit("scripts/postinstall.mjs", "install\n", "fix: install (#22)");

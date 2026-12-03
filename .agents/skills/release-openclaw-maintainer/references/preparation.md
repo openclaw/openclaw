@@ -11,13 +11,11 @@ record its CI state. Use a clean worktree and the canonical
 it. A handoff adopts the recorded cut instead of choosing another. Never absorb
 unrelated dirty files.
 
-A stable cut that does not descend from the previous stable tag starts a new
-line. `pnpm release:candidate` and the Full Release Validation dispatch block it
-until every numbered change to shipped code (not tests, docs, CI or release
-tooling) that tag had is carried: the same commit, a pick of the same main
-commit, the same PR number, or a patch already present in the candidate. Carry
-the rest, or name each in the contribution record, after generating it, as
-`Not carried from vYYYY.M.PATCH #NUMBER: reason`.
+When a new line diverges from the previous stable, check the fixes that users already have.
+Carry missing patches, or explain each omission in the contribution record as
+`Not carried from vYYYY.M.PATCH <#PR or full commit SHA>: reason`. Changes that
+cannot be verified by origin or content are listed separately for review, not counted
+as missing. At promotion use the publication observation of npm `latest`, not local tags.
 
 The release branch is the active queue. Moving main is a workflow/provenance
 source, not an invitation to add fixes. Follow
