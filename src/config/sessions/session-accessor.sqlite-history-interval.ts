@@ -16,6 +16,7 @@ import {
   resolveHistoryAnchorPageRange,
   type TranscriptAnchorPageOptions,
 } from "../../sessions/transcript-anchor-page.js";
+import { oversizedTranscriptStandIn } from "../../sessions/transcript-display-row.js";
 import {
   resolveClosedResetInterval,
   type ClosedResetInterval,
@@ -23,6 +24,7 @@ import {
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { positionTranscriptDisplayEvents } from "./session-accessor.sqlite-display-position.js";
 import { findUnindexedActiveTranscriptEntry } from "./session-accessor.sqlite-history-navigation.js";
+import type { VisibleHistoryBoundary } from "./session-accessor.sqlite-history-projection.types.js";
 import {
   getActiveTranscriptKysely,
   readSnapshotEventRows,
@@ -37,6 +39,30 @@ import { isVisibleHistoryNonMessageEvent } from "./session-history-visibility.js
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
 import { readTranscriptPayload, transcriptPredicateSql } from "./transcript-payload.js";
 import { assertTranscriptNavigationValid } from "./transcript-predicate-fields.js";
+
+export function readBoundaryEvents(
+  projection: CurrentTranscriptProjection,
+  boundaries: Iterable<VisibleHistoryBoundary>,
+  /** Page readers bound their rows; exact-read context decodes payloads whole. */
+  standInAboveBytes = Number.POSITIVE_INFINITY,
+): Map<number, TranscriptEvent> {
+  const events = new Map<number, TranscriptEvent>();
+  const whole: number[] = [];
+  for (const boundary of boundaries) {
+    // Admission charged an oversized display row the bounded stand-in, exactly as it
+    // does an oversized message. Selecting its payload at all would hand the reader the
+    // bytes the ceiling refused, so build the stand-in from the identity already in hand.
+    if (boundary.serializedBytes > standInAboveBytes) {
+      events.set(boundary.eventSeq, oversizedTranscriptStandIn({ id: boundary.eventId }));
+    } else {
+      whole.push(boundary.eventSeq);
+    }
+  }
+  for (const row of whole.length > 0 ? readSnapshotEventRows(projection, whole) : []) {
+    events.set(row.seq, parseStoredTranscriptEvent(readTranscriptPayload(row)));
+  }
+  return events;
+}
 
 /** Select display slots without loading custom content or details into history metadata. */
 export function isVisibleHistoryNonMessageEventSql(

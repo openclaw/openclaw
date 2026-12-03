@@ -20,10 +20,7 @@ import {
   type TranscriptAnchorPageOptions,
   type TranscriptRecentReadLimits,
 } from "../../sessions/transcript-anchor-page.js";
-import {
-  MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES,
-  oversizedTranscriptStandIn,
-} from "../../sessions/transcript-display-row.js";
+import { MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES } from "../../sessions/transcript-display-row.js";
 import type { TranscriptReadWindowOptions } from "../../sessions/transcript-read-window.js";
 import { isVisibleTranscriptRecord } from "../../sessions/transcript-visible-record.js";
 import type {
@@ -33,6 +30,7 @@ import type {
 import { positionTranscriptDisplayEvents } from "./session-accessor.sqlite-display-position.js";
 import {
   parseStoredTranscriptEvent,
+  readBoundaryEvents,
   readDisplayableActiveEventById,
   readDisplayableActiveEventMetadataById,
   readHistoricalHistoryAnchorPage,
@@ -46,13 +44,9 @@ import {
   resolveVisibleHistoryProjection,
   resolveVisibleHistoryRange,
 } from "./session-accessor.sqlite-history-projection.js";
-import type {
-  VisibleHistoryBoundary,
-  VisibleHistoryProjection,
-} from "./session-accessor.sqlite-history-projection.types.js";
+import type { VisibleHistoryProjection } from "./session-accessor.sqlite-history-projection.types.js";
 import {
   getActiveTranscriptKysely,
-  readSnapshotEventRows,
   type SessionTranscriptMessageAnchorPage,
   type SessionTranscriptMessageEventPage,
   type CurrentTranscriptProjection,
@@ -69,7 +63,6 @@ import {
 import { MAX_VISIBLE_MESSAGE_MAX_MESSAGES } from "./session-accessor.sqlite-visible-cursor.js";
 import { createTranscriptRawDeltaCursor } from "./session-transcript-raw-cursor.js";
 import { resolveSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
-import { readTranscriptPayload } from "./transcript-payload.js";
 
 const recentHistory = {
   // Bun weakly retains named channels, so the cache owner must keep its subscription alive.
@@ -99,30 +92,6 @@ function retainHistoryWindowOwner(database: CurrentTranscriptProjection["databas
     }
   });
   historyWindowOwners.add(database);
-}
-
-function readBoundaryEvents(
-  projection: CurrentTranscriptProjection,
-  boundaries: Iterable<VisibleHistoryBoundary>,
-  /** Page readers bound their rows; exact-read context decodes payloads whole. */
-  standInAboveBytes = Number.POSITIVE_INFINITY,
-): Map<number, TranscriptEvent> {
-  const events = new Map<number, TranscriptEvent>();
-  const whole: number[] = [];
-  for (const boundary of boundaries) {
-    // Admission charged an oversized display row the bounded stand-in, exactly as it
-    // does an oversized message. Selecting its payload at all would hand the reader the
-    // bytes the ceiling refused, so build the stand-in from the identity already in hand.
-    if (boundary.serializedBytes > standInAboveBytes) {
-      events.set(boundary.eventSeq, oversizedTranscriptStandIn({ id: boundary.eventId }));
-    } else {
-      whole.push(boundary.eventSeq);
-    }
-  }
-  for (const row of whole.length > 0 ? readSnapshotEventRows(projection, whole) : []) {
-    events.set(row.seq, parseStoredTranscriptEvent(readTranscriptPayload(row)));
-  }
-  return events;
 }
 
 function readVisibleHistoryRange(
