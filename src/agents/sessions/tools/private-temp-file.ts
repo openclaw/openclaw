@@ -24,7 +24,9 @@ export function resolveSpillDir(owner: SpillOwner): string {
     .update(JSON.stringify([owner.agentId, owner.sessionId]))
     .digest("hex")
     .slice(0, 32);
-  return join(tmpdir(), "openclaw-tool-output", id);
+  // Each OS user gets its own parent, since a shared /tmp parent is not traversable by others.
+  const user = typeof process.getuid === "function" ? `-${process.getuid()}` : "";
+  return join(tmpdir(), `openclaw-tool-output${user}`, id);
 }
 
 /** Creates the chat's directory, refusing one another user created or can read. */
@@ -34,7 +36,8 @@ function ensurePrivateDir(dir: string): string {
     const stat = lstatSync(path);
     if (
       !stat.isDirectory() ||
-      (stat.mode & 0o077) !== 0 ||
+      // Windows stat bits do not describe access; there the per-user temp dir is private.
+      (process.platform !== "win32" && (stat.mode & 0o077) !== 0) ||
       (typeof process.getuid === "function" && stat.uid !== process.getuid())
     ) {
       throw new Error("Private output directory is not owner-only");
