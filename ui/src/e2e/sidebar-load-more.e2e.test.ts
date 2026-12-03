@@ -24,6 +24,7 @@ suite.define(() => {
         ),
       );
       rows[1]!.category = "Inbox";
+      rows[2]!.category = "Design";
       rows.push(sessionRow("agent:main:older-inbox", "Older Inbox chat", 1, { category: "Inbox" }));
       const response = (offset: number) =>
         sessionsListResponse(rows.slice(offset, offset + limit), {
@@ -47,6 +48,11 @@ suite.define(() => {
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, rows[0]!.key));
       const sidebar = page.locator("openclaw-app-sidebar");
+      const design = sidebar.locator('[data-session-section="category:Design"]');
+      const heading = design.getByRole("button", { name: "Design", exact: true });
+      if (!retry) {
+        await heading.click();
+      }
       // The load control beneath Other must not reveal rows fetched for Inbox.
       const more = sidebar.getByRole("button", { name: "Load more sessions", exact: true }).last();
       if (retry) {
@@ -74,6 +80,11 @@ suite.define(() => {
         await more.click();
       }
       await sidebar.locator('[data-session-key="agent:main:thread-' + limit * 2 + '"]').waitFor();
+      if (!retry) {
+        await heading.click();
+      }
+      await design.getByText("Conversation 2", { exact: true }).waitFor();
+      expect(await design.getByRole("button", { name: "Load more sessions" }).count()).toBe(0);
       expect(await sidebar.getByText("Older Inbox chat", { exact: true }).count()).toBe(0);
       expect(await more.count()).toBe(0);
       expect(await sidebar.locator(".sidebar-recent-session").count()).toBe(8);

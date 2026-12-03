@@ -52,12 +52,7 @@ export default function SessionPagination(params: {
           type="button"
           class="sidebar-session-pagination__button"
           aria-label={moreLabel()}
-          disabled={
-            !canShowMore() &&
-            (host().sessionData.sessionsLoading ||
-              !host().sessionData.sessionsResult?.hasMore ||
-              host().sessionData.sessionsResult?.nextOffset === null)
-          }
+          disabled={!canShowMore() && host().sessionData.sessionsLoading}
           onClick={() =>
             canShowMore() ? showMore() : void host().loadMoreSidebarSessions(section())
           }

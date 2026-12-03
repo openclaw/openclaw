@@ -635,20 +635,18 @@ export class SidebarSessionProjection {
       const collapsed =
         (renderHeader || section.id.startsWith("agent:")) &&
         input.collapsedSections.has(section.id);
-      // A frozen empty group stays as it was; the list-wide control can reveal its new rows.
-      const requiredRowCount = section.rows.filter(required).length;
-      const emptyWindow = keepSibling(section.id) && !previousWindows.get(section.id)?.size;
-      const totalRowCount = emptyWindow && !requiredRowCount ? 0 : section.rows.length;
-      deferred ||= totalRowCount < section.rows.length;
-      const canReadRoster =
-        hasSiblings &&
-        totalRowCount > 0 &&
-        !section.id.startsWith("catalog:") &&
-        (more || keepSibling(section.id));
-      needsListButton &&= collapsed || !canReadRoster;
       const { initialLimit, key } = sidebarSessionPagination(grouping, section.id);
       const limit = input.visibleSessionLimits.get(key) ?? (frozen ? 0 : initialLimit);
       const visibleLimit = grouped && !frozen ? Math.max(initialLimit, limit) : limit;
+      // Unlike an empty group, a collapsed one keeps its budget for reopening.
+      const requiredRowCount = section.rows.filter(required).length;
+      const emptyWindow =
+        !visibleLimit && keepSibling(section.id) && !previousWindows.get(section.id)?.size;
+      const totalRowCount = emptyWindow && !requiredRowCount ? 0 : section.rows.length;
+      deferred ||= totalRowCount < section.rows.length;
+      const canReadRoster =
+        more && hasSiblings && totalRowCount > 0 && !section.id.startsWith("catalog:");
+      needsListButton &&= collapsed || !canReadRoster;
       const initialCount = Math.min(totalRowCount, initialLimit);
       if (!collapsed) {
         const sticky = previousWindows.get(section.id);

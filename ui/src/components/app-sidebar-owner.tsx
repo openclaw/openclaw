@@ -409,10 +409,11 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
           continue;
         }
         const { key } = sidebarSessionPagination(grouping, group.id);
-        limits.set(
-          key,
-          group.visibleRowCount + (group.id === section.id ? SIDEBAR_SESSION_PAGE_SIZE : 0),
-        );
+        const count =
+          group.renderHeader && this.collapsedSessionSections.has(group.id)
+            ? group.visibleLimit
+            : group.visibleRowCount;
+        limits.set(key, count + (group.id === section.id ? SIDEBAR_SESSION_PAGE_SIZE : 0));
       }
       this.sessionData.visibleSessionLimits = limits;
     }
