@@ -123,7 +123,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
               agentId: this.agentId,
               launch: this.mcpAppLaunch,
               openFile: (path) => openSessionWorkspaceFile(state, { path }),
-              openAppPanel: () => this.navigateMobileHost({ area: "panels", slot: "detail" }),
+              openAppPanel: this.onSidebarPanelOpened,
             }
           : null;
       },
