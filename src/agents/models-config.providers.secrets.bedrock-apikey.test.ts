@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { modelDefinition } from "./model-auth.fixtures.test-support.js";
 import { resolveProviderPluginLookupKey } from "./models-config.providers.policy.lookup.js";
 import type { ProviderConfig } from "./models-config.providers.secret-helpers.js";
 import { resolveMissingProviderApiKey } from "./models-config.providers.secret-helpers.js";
@@ -8,15 +9,12 @@ const provider: ProviderConfig = {
   api: "bedrock-converse-stream",
   auth: "aws-sdk",
   models: [
-    {
-      id: "model",
+    modelDefinition("model", {
       name: "Model",
-      input: ["text"],
       reasoning: false,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: 8192,
       maxTokens: 4096,
-    },
+    }),
   ],
 };
 
@@ -43,7 +41,7 @@ it.each<{
   });
   expect(result.apiKey).toBe(expected);
   if (!expected) {
-    // EC2/ECS instance-role auth must not acquire a fabricated AWS_PROFILE marker (#61194).
+    // EC2/ECS instance-role auth must not acquire a fabricated AWS_PROFILE marker.
     expect(result).toBe(provider);
   }
 });

@@ -1,3 +1,4 @@
+// The native app's own updates, shown above the Gateway's on the Updates page.
 import {
   action,
   createMemo,
@@ -60,7 +61,9 @@ export function DeviceUpdates(props: {
     requestedValue = value;
     const capability = props.capability;
     const pending = new Promise<void>((resolve, reject) => {
-      capability.set("updates.automatic", value, (error) => (error ? reject(error) : resolve()));
+      void capability.set("updates.automatic", value, (error) =>
+        error ? reject(error) : resolve(),
+      );
     });
     const completion = Promise.race([pending, view.retired]);
     void setCompleted(() => completion);
@@ -71,6 +74,7 @@ export function DeviceUpdates(props: {
     <Show when={snapshot() && updates()}>
       <SettingsSection title={t(deviceSettingsGroupLabelKey(snapshot()!))}>
         <SettingsRow
+          info
           title={t("updates.device.version")}
           control={
             <SettingsValue
@@ -85,6 +89,7 @@ export function DeviceUpdates(props: {
           when={updates()!.available}
           fallback={
             <SettingsRow
+              info
               title={t("updates.device.unavailable")}
               description={updates()!.unavailableReason}
             />
@@ -93,6 +98,7 @@ export function DeviceUpdates(props: {
           <Errored
             fallback={(error, reset) => (
               <SettingsRow
+                info
                 title={t("updates.device.automatic")}
                 description={formatUiError(error())}
                 control={
@@ -112,15 +118,16 @@ export function DeviceUpdates(props: {
           >
             <Loading fallback={<SettingsValue value={t("common.saving")} />}>
               <SettingsToggleRow
+                setting="device.updates.automatic"
                 title={t("updates.device.automatic")}
                 checked={checked()}
-                disabled={saving()}
-                description={saving() ? t("common.saving") : undefined}
+                saving={saving()}
                 onChange={(value) => void changeAutomatic(value)}
               />
             </Loading>
           </Errored>
           <SettingsRow
+            setting="updates.deviceCheck"
             title={t("updates.device.check")}
             control={
               <button

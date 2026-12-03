@@ -18,10 +18,16 @@ import type {
 type CronDelivery = NonNullable<CronJob["delivery"]>;
 type CronFormAnnounceDelivery = Extract<CronDelivery, { mode: "announce" }>;
 
+export type CronRunsFailure = {
+  reason: "load" | "more" | "readAccess" | "accessDenied" | "automationUnavailable" | "blocked";
+  detail: string;
+};
+
 export type CronFormState = {
   name: string;
   description: string;
   agentId: string;
+  ownerProfileId: string;
   sessionKey: string;
   clearAgent: boolean;
   enabled: boolean;
@@ -34,6 +40,7 @@ export type CronFormState = {
   eventArguments: string;
   eventSource: string;
   scheduleAt: string;
+  originalScheduleAt?: { at: string; local: string };
   everyAmount: string;
   everyUnit: "seconds" | "minutes" | "hours" | "days";
   cronExpr: string;
@@ -54,8 +61,7 @@ export type CronFormState = {
   triggerOnce: boolean;
   sessionTarget: "main" | "isolated" | "current" | `session:${string}`;
   wakeMode: CronJob["wakeMode"];
-  // System-owned payloads are always payloadLocked; the form only
-  // displays it, never submits it.
+  // Commands and scripts are read-only. Script copies submit the saved source, not editor text.
   payloadKind: CronPayload["kind"];
   payloadLocked: boolean;
   payloadText: string;
@@ -78,10 +84,12 @@ export type CronFormState = {
   failureAlertTo: string;
   failureAlertDeliveryMode: "" | "announce" | "webhook";
   failureAlertAccountId: string;
+  failureAlertThreadId: CronDelivery["threadId"] | undefined;
   timeoutSeconds: string;
 };
 
 export type CronFieldKey =
+  | "recentChatSource"
   | "name"
   | "eventServer"
   | "eventName"
@@ -89,6 +97,7 @@ export type CronFieldKey =
   | "scheduleAt"
   | "everyAmount"
   | "cronExpr"
+  | "cronTz"
   | "staggerAmount"
   | "activeHoursStart"
   | "activeHoursEnd"
@@ -136,10 +145,14 @@ export type CronJobsState<Row = CronJob> = {
 };
 
 export type CronState<Row = CronJob> = CronJobsState<Row> & {
+  // History reads follow the presented surface, independently of scheduler reads.
+  canRefreshRuns?: () => boolean;
   cronStatus: CronStatus | null;
   cronScopedTotal: number | null;
   cronScopedNextWakeAtMs: number | null;
   cronError: string | null;
+  // Neutral outcome of the last action, e.g. a queued run; failures use cronError.
+  cronNotice: string | null;
   cronForm: CronFormState;
   // True while the create panel owns the detail pane; job selection (editing)
   // always wins over it when deriving the visible panel.
@@ -149,7 +162,7 @@ export type CronState<Row = CronJob> = CronJobsState<Row> & {
   // only the current filtered/paged table cache.
   cronEditingJob: CronJob | null;
   cronCloningJob: CronJob | null;
-  cronRunsError: string | null;
+  cronRunsError: CronRunsFailure | null;
   cronRunsJobId: string | null;
   cronRunsRunId?: string | null;
   cronRunsLoadingMore: boolean;

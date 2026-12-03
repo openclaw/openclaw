@@ -55,6 +55,9 @@ entire older job graph requires both runs to identify the requested PR and head
 uniquely, with matching workflow, event, and check-suite evidence. A shared head
 SHA alone is insufficient because different PR bases can select different jobs.
 Unique jobs, including cancelled jobs, remain visible without that proof.
+The watcher ignores a cancelled check only when GitHub's per-PR required-check
+marker explicitly says it is optional. Required or unknown cancellations and
+all failure conclusions still block. REST lacks that marker and remains conservative.
 The watcher has no PR-bound replacement evidence for `pull_request_target` graphs,
 so their unique jobs remain visible too. Missing or ambiguous PR associations
 prevent whole-graph replacement while the attached run is monitored; same-name,
@@ -72,7 +75,7 @@ verdict and `github_rollup` is GitHub's raw aggregate. Superseded checks can lea
 still waits for the attached CI run to succeed. Terminal `GREEN` exits 0,
 `FAILING` exits 15, and `TIMEOUT` exits 16. Rollup timeouts include the last raw
 aggregate and pending count; `ci-run` timeouts identify that completion mode
-because it does not inspect the rollup.
+because it does not inspect the rollup. By default, a fresh pending check or queued/running workflow keeps the same watcher alive. Use `--timeout` for a fixed deadline or `--once` for one observation.
 
 Ordinary active CI polls fetch the aggregate and global counts without loading
 check nodes or older-run metadata. `github_pending` reports those raw pending
@@ -188,6 +191,9 @@ failed jobs with scheduled `main` CI. After a run fails:
    `pnpm test:ci-failed <pr> --run` until the selected tests pass locally.
 3. Push the repair once. Let the new head's PR CI provide broad proof.
 
+Each invocation revalidates run and job metadata. It also accepts colored job
+logs for parsing when the installed GitHub CLI supports that option.
+
 Do not run the full local suite or use `gh run rerun` to chase green. Pre-existing
 failures follow the
 [failure-table landing rule](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures):
@@ -247,6 +253,11 @@ redacted log, or artifact link. The body provides intent and useful validation;
 reviewers inspect the code, tests, and CI to assess correctness.
 
 When the check fails, update the PR body instead of pushing another code commit.
+
+## Adaptive test observations
+
+See [adaptive CI experiments](/ci/adaptive-testing) to export test observations
+from resource-reporter logs without changing which tests CI runs.
 
 ## Related
 

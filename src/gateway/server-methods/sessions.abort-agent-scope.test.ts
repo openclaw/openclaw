@@ -16,6 +16,7 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createWorkerInferenceCancellationService } from "../worker-environments/inference-control.test-helpers.js";
 import { workerService } from "./environments.test-support.js";
+import { fixedStoreOwnershipConfig } from "./sessions-fixed-store.test-support.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
 
 const chatAbortMock = vi.fn();
@@ -407,7 +408,11 @@ describe("sessions.abort agent scope", () => {
     projectSession(context, { key, agentId: "main", sessionId: "weixin-session" });
 
     try {
-      const respond = await abort({ key }, context);
+      const respond = await callSessions(
+        "sessions.abort",
+        { key },
+        { context, client: { connect: { scopes: ["operator.admin"] } } as never },
+      );
       expectAbortResponse(respond);
 
       expect(weixinOperation.abortSignal.aborted).toBe(true);
@@ -440,7 +445,11 @@ describe("sessions.abort agent scope", () => {
     mockSession(persisted ? "queued-session" : undefined);
     const queued = createQueuedRun(key, "queued-session");
     const context = createContext();
-    const respond = await abort({ key, clearQueued: true }, context);
+    const respond = await callSessions(
+      "sessions.abort",
+      { key, clearQueued: true },
+      { context, client: { connect: { scopes: ["operator.admin"] } } as never },
+    );
     expect(queued.input.abortSignal.aborted).toBe(true);
     await queued.input.settlement.promise;
     expectAbortResponse(respond);
@@ -651,14 +660,7 @@ describe("sessions.abort agent scope", () => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const context = createContext({
         extra: {
-          getRuntimeConfig: () => ({
-            session: { scope: "global", store: state.statePath("shared.sqlite") },
-            agents: {
-              ownership: "explicit",
-              defaults: { sessionStore: { agentId: "ops" } },
-              entries: { ops: {}, research: {} },
-            },
-          }),
+          getRuntimeConfig: () => fixedStoreOwnershipConfig(state.statePath("shared.sqlite")),
         },
       });
       setRuntimeConfigSnapshot(context.getRuntimeConfig());

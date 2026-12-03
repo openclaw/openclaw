@@ -1,10 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach } from "vitest";
+import { onTestFinished } from "vitest";
 import type { ApplicationContext } from "../app/context.ts";
-import {
-  EMPTY_SESSION_MENU_DATA,
-  type SessionMenuData,
-} from "../components/session-menu-actions.ts";
+import type { SessionMenuData } from "../components/session-menu-actions.ts";
+import { EMPTY_SESSION_MENU_DATA } from "../components/session-menu-data.ts";
 import "../components/session-menu-solid.tsx";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import { createApplicationContextProvider } from "./application-context.ts";
@@ -19,17 +17,13 @@ type MenuOptions = Partial<
   currentOwner?: SessionOwnerOption | null;
 };
 
-export const containers: HTMLElement[] = [];
-
-afterEach(() => containers.splice(0).forEach((container) => container.remove()));
-
 export async function mountMenu(options: MenuOptions = {}): Promise<SessionMenuElement> {
   const { context, session: overrides, ...props } = options;
   const container = context
     ? createApplicationContextProvider(context)
     : document.createElement("div");
-  containers.push(container);
   document.body.append(container);
+  onTestFinished(() => container.remove());
   const session: SessionMenuData = {
     ...EMPTY_SESSION_MENU_DATA,
     label: "Test session",
@@ -42,7 +36,6 @@ export async function mountMenu(options: MenuOptions = {}): Promise<SessionMenuE
     navigationAllowed: true,
     copyMarkdownAllowed: true,
     archiveAllowed: true,
-    lastActive: "57d",
     anchor: { x: 100, y: 100 },
     actionDisabledReasons: {},
     groups: [],

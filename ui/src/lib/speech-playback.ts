@@ -1,10 +1,9 @@
-import type { TtsSpeakResult } from "@openclaw/gateway-protocol";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { chunkText } from "../../../packages/markdown-core/src/chunk-text.js";
 import { DEFAULT_MAX_TEXT_LENGTH } from "../../../src/tts/tts-limits.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
-import { base64ToBytes } from "./bytes-base64.ts";
 import { listen } from "./reactive/listener.ts";
+
+const AUDIO_PRIMER_TIMEOUT_MS = 1_000;
 
 const activePlayback = new WeakMap<GatewayBrowserClient, GatewaySpeechPlayback>();
 
@@ -12,6 +11,9 @@ export function resolveSpeechTextLimit(config: unknown): number {
   const limit = asOptionalRecord(asOptionalRecord(config)?.tts)?.maxTextLength;
   return typeof limit === "number" ? limit : DEFAULT_MAX_TEXT_LENGTH;
 }
+
+/** A streamed speech segment; aborting its signal withdraws it if it has not started playing. */
+export type SpeechSegment = { text: string; signal: AbortSignal };
 
 /** Browser playback only; the Gateway owns provider selection and synthesis. */
 export class GatewaySpeechPlayback {
@@ -43,10 +45,31 @@ export class GatewaySpeechPlayback {
       "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAIlYAAESsAAACABAAZGF0YQIAAAAAAA==",
     );
     this.audio = audio;
-    this.ready = audio.play().then(
-      () => audio.pause(),
-      () => undefined,
-    );
+    const priming = audio.play();
+    this.ready = new Promise<void>((resolve) => {
+      let expired = false;
+      const timeout = setTimeout(() => {
+        expired = true;
+        // Retire the primer before a reply reuses this element.
+        audio.pause();
+        audio.removeAttribute("src");
+        audio.load();
+        resolve();
+      }, AUDIO_PRIMER_TIMEOUT_MS);
+      void priming.then(
+        () => {
+          clearTimeout(timeout);
+          if (!expired) {
+            audio.pause();
+          }
+          resolve();
+        },
+        () => {
+          clearTimeout(timeout);
+          resolve();
+        },
+      );
+    });
     return audio;
   }
 
@@ -67,7 +90,7 @@ export class GatewaySpeechPlayback {
 
   async speak(
     client: GatewayBrowserClient,
-    text: string,
+    text: string | ReadableStream<SpeechSegment>,
     method: "tts.speak" | "talk.speak" = "tts.speak",
     isCurrent: () => boolean = () => true,
     maxTextLength = DEFAULT_MAX_TEXT_LENGTH,
@@ -75,40 +98,37 @@ export class GatewaySpeechPlayback {
     this.cancelPlayback();
     const audio = this.prepare(client);
     const generation = this.generation;
+    const controller = new AbortController();
     const cancelled = new Promise<undefined>((resolve) => {
-      this.cancel = () => resolve(undefined);
+      this.cancel = () => {
+        controller.abort();
+        resolve(undefined);
+      };
     });
     try {
-      for (const textChunk of chunkText(text, maxTextLength)) {
-        if (generation !== this.generation || !isCurrent()) {
-          return;
-        }
-        const response = await Promise.race([
-          client
-            .request<TtsSpeakResult>(method, { text: textChunk })
-            .then((result) => ({ result })),
-          cancelled,
-        ]);
-        if (!response) {
-          return;
-        }
-        await Promise.race([this.ready, cancelled]);
-        if (generation !== this.generation || !isCurrent()) {
-          return;
-        }
-        await this.play(audio, response.result);
-      }
+      // Lazy so the synthesis loop stays out of the boot bundle; this class is imported at boot.
+      const { synthesizeAndPlay } = await import("./speech-playback-queue.ts");
+      await synthesizeAndPlay({
+        client,
+        method,
+        text,
+        maxTextLength,
+        signal: controller.signal,
+        cancelled,
+        ready: this.ready,
+        current: () => generation === this.generation && isCurrent(),
+        play: (clip) => this.play(audio, clip),
+      });
     } finally {
+      controller.abort();
       if (generation === this.generation) {
         this.cancel = undefined;
       }
     }
   }
 
-  private async play(audio: HTMLAudioElement, result: TtsSpeakResult): Promise<void> {
-    const url = URL.createObjectURL(
-      new Blob([base64ToBytes(result.audioBase64)], { type: result.mimeType }),
-    );
+  private async play(audio: HTMLAudioElement, clip: Blob): Promise<void> {
+    const url = URL.createObjectURL(clip);
     audio.src = url;
     audio.load();
     await new Promise<void>((resolve, reject) => {

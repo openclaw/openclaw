@@ -4,18 +4,22 @@ import {
 } from "../../auto-reply/reply-payload.js";
 import {
   filterMessagingToolMediaDuplicates,
+  getMatchingMessagingToolReplyTargets,
   filterMessagingToolReplyPayload,
   resolveMessagingToolPayloadDedupe,
 } from "../../auto-reply/reply/reply-payloads-dedupe.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import {
-  normalizeTextForComparison,
+  currentMessagingToolText,
+  visibleMessageText,
+  getProgressPost,
   resolveCurrentSourceMessagingToolPartial,
 } from "../embedded-agent-helpers/messaging-dedupe.js";
 import {
   captureAgentPluginRuntimeRefresh,
   createAgentPluginRuntimeRefresh,
+  type PluginRuntimeRefreshSource,
 } from "../plugin-runtime-refresh.js";
 import {
   copyAttemptDeliveryState,
@@ -34,6 +38,13 @@ import { toNormalizedUsage } from "./usage-accumulator.js";
 export type EmbeddedPluginRuntimeRefresh = ReturnType<
   typeof createEmbeddedAgentPluginRuntimeRefresh
 >;
+
+// A reload from outside the run is not a change the model asked for, so it is not asked to verify one.
+function continuationPrompt(source: PluginRuntimeRefreshSource | undefined): string {
+  return source === "reload"
+    ? "A plugin was reloaded while you were working. Continue the current task from the transcript; do not repeat completed actions or the original user request."
+    : "The plugin runtime has been refreshed. Continue the current task from the transcript using the updated tools. Verify the requested change; do not repeat completed actions or the original user request.";
+}
 
 /** The embedded runner owns continuation data; tool controls never import its graph. */
 export function createEmbeddedAgentPluginRuntimeRefresh(
@@ -57,7 +68,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
   ): EmbeddedAgentRunResult | undefined {
     if (
       input.dispatchedAttempt.rawAttempt.terminal.kind !== "ok" ||
-      !captureAgentPluginRuntimeRefresh().isPending()
+      !captureAgentPluginRuntimeRefresh().continuesAfterAttempt()
     ) {
       return undefined;
     }
@@ -84,18 +95,17 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       preparedRunAdmission: undefined,
       pluginGeneration: undefined,
       pluginRuntimeRefreshContinuation: true,
+      pluginRuntimeRefreshUserPrompt: params.pluginRuntimeRefreshUserPrompt ?? params.prompt,
       pluginRuntimeRefreshMessages: [
         ...(params.pluginRuntimeRefreshMessages ?? []),
         ...(session.continuation?.messages ?? []),
         ...(attempt.pluginRuntimeRefreshMessages ?? []),
       ],
-      contextEngineLogicalTurnLease: undefined,
       modelHasVision: undefined,
       modelThinkingCapability: undefined,
       modelFallbackAvailability: undefined,
       suppressNextUserMessagePersistence: true,
-      prompt:
-        "The plugin runtime has been refreshed. Continue the current task from the transcript using the updated tools. Verify the requested change; do not repeat completed actions or the original user request.",
+      prompt: continuationPrompt(captureAgentPluginRuntimeRefresh().requestSource()),
     };
     return {
       meta: {
@@ -145,21 +155,27 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
         accountId: params.agentAccountId,
         messagingToolSentTargets: delivery.messagingToolSentTargets,
       };
-      const decision = resolveMessagingToolPayloadDedupe(route);
-      const sentTexts = decision.shouldDedupePayloads
-        ? decision.matchingRoute && !decision.useGlobalSentTextEvidenceFallback
-          ? decision.routeSentTexts
-          : delivery.messagingToolSentTexts
-        : [];
+      const matchingTargets = getMatchingMessagingToolReplyTargets(route);
+      const decision = resolveMessagingToolPayloadDedupe(route, matchingTargets);
+      const sourceTexts =
+        decision.matchingRoute && !decision.useGlobalSentTextEvidenceFallback
+          ? matchingTargets.map(
+              (target) => getProgressPost(target) ?? currentMessagingToolText(target) ?? "",
+            )
+          : decision.shouldDedupePayloads
+            ? delivery.messagingToolSentTexts
+            : [];
+      const partial: Parameters<typeof resolveCurrentSourceMessagingToolPartial>[0] = {
+        currentSourceMessagingToolHeldPartial: undefined,
+        currentSourceMessagingToolSentTexts: sourceTexts.map((value) =>
+          typeof value === "string" ? visibleMessageText(value) : value,
+        ),
+      };
       const sentMediaUrls = decision.shouldDedupePayloads
         ? decision.matchingRoute && !decision.useGlobalSentMediaUrlEvidenceFallback
           ? decision.routeSentMediaUrls
           : delivery.messagingToolSentMediaUrls
         : [];
-      const partial: Parameters<typeof resolveCurrentSourceMessagingToolPartial>[0] = {
-        currentSourceMessagingToolHeldPartial: undefined,
-        currentSourceMessagingToolSentTextsNormalized: sentTexts.map(normalizeTextForComparison),
-      };
       const toolOnlySourceDelivered =
         params.sourceReplyDeliveryMode === "message_tool_only" &&
         (delivery.didDeliverSourceReplyViaMessageTool ||

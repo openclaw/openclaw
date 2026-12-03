@@ -270,7 +270,6 @@ describe("runReplyAgent media path normalization", () => {
       typingSignals: createTypingSignaler({
         typing: createMockTypingController(),
         mode: "instant",
-        isHeartbeat: false,
       }),
       blockReplyPipeline: null,
       blockStreamingEnabled: false,
@@ -279,7 +278,7 @@ describe("runReplyAgent media path normalization", () => {
       shouldEmitToolResult: () => false,
       shouldEmitToolOutput: () => false,
       pendingToolTasks: new Set(),
-      isHeartbeat: false,
+
       sessionKey: "main",
       getActiveSessionEntry: () => undefined,
       resolvedVerboseLevel: "off",
@@ -317,7 +316,7 @@ describe("runReplyAgent media path normalization", () => {
   it.each([true, false])(
     "keeps the prepared global owner in executeAgentTurn (provided context: %s)",
     async (providedContext) => {
-      // Regression: #68056, block and final replies must share the caller's media cache.
+      // Block and final replies must share the caller's media cache.
       runEmbeddedAgentMock.mockResolvedValue({
         payloads: [],
         meta: { agentMeta: { sessionId: "session", provider: "anthropic", model: "claude" } },

@@ -56,8 +56,8 @@ describe("Matrix sync admission", () => {
           account_data: { events: [] },
         },
       };
-      await monitor.admitSync(sync, { hasSavedSync: true });
-      await monitor.admitSync(sync, { hasSavedSync: true });
+      await monitor.admitSync(sync, { hasSavedSync: true, cached: false });
+      await monitor.admitSync(sync, { hasSavedSync: true, cached: false });
       expect(await queue.listPending()).toMatchObject([
         {
           id: "$ciphertext",
@@ -85,7 +85,6 @@ describe("Matrix sync admission", () => {
       client: { getCrypto: () => undefined, getUserId: () => null },
       verificationManager: new MatrixVerificationManager(),
       recoveryKeyStore: new MatrixRecoveryKeyStore(),
-      isRoomEncrypted: async () => true,
       downloadContent: async () => Buffer.alloc(0),
     });
     const failed = new MatrixEvent({
@@ -105,6 +104,7 @@ describe("Matrix sync admission", () => {
     try {
       await first.admitSync(matrixSyncResponse("cursor", roomId, event, "previous"), {
         hasSavedSync: true,
+        cached: false,
       });
       first.start();
       await first.waitForIdle();
@@ -132,6 +132,7 @@ describe("Matrix sync admission", () => {
       await retry.waitForIdle();
       await retry.admitSync(matrixSyncResponse("replay", roomId, event, "previous"), {
         hasSavedSync: true,
+        cached: false,
       });
       await retry.waitForIdle();
       expect(dispatch).toHaveBeenCalledExactlyOnceWith(roomId, clear, expect.any(Object));
@@ -174,7 +175,7 @@ describe("Matrix sync admission", () => {
         },
       };
       const first = createMatrixIngressMonitor(params);
-      await first.admitSync(sync, { hasSavedSync: true });
+      await first.admitSync(sync, { hasSavedSync: true, cached: false });
       await first.stop();
       if (headState === "claimed") {
         await queue.claim("$a-second", { ownerId: "2147483647:0:dead-worker" });
@@ -184,7 +185,7 @@ describe("Matrix sync admission", () => {
       try {
         await restarted.admitSync(
           matrixSyncResponse("second-batch", roomId, { ...event, event_id: "$0-third" }, "next"),
-          { hasSavedSync: true },
+          { hasSavedSync: true, cached: false },
         );
         restarted.start();
         await restarted.waitForIdle();

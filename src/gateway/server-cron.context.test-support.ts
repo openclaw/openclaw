@@ -2,12 +2,16 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import {
-  captureGatewayToolCallerAssertion,
+  getGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "../agents/tools/gateway-caller-context.js";
 import { getInProcessGatewayToolContext } from "../agents/tools/in-process-gateway.js";
 import { setRuntimeConfigSnapshot, type OpenClawConfig } from "../config/config.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import {
+  composePreparedOnlySessionSource,
+  type SessionSourceAssertion,
+} from "../config/sessions/session-source-authority.js";
 import { refreshCronScheduler } from "../cron/service/scheduler-actor.js";
 import type { CronServiceState } from "../cron/service/state.js";
 import type { CronJobCreate } from "../cron/types.js";
@@ -87,6 +91,13 @@ export function registerGatewayCronContextTests({
     loadConfigMock.mockReturnValue(cfg);
     return cfg;
   }
+  function expectWake(text: string, route: Record<string, unknown>) {
+    expect(enqueueSessionEventMock).toHaveBeenCalledExactlyOnceWith(
+      text,
+      expect.objectContaining({ source: "cron", ...route }),
+    );
+    expect(legacyEventMocks.enqueue).not.toHaveBeenCalled();
+  }
   function timedConfig(name: string, hour: string) {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(`2026-08-21T${hour}:00:00.000Z`));
@@ -115,17 +126,21 @@ export function registerGatewayCronContextTests({
   ) {
     const caller = {
       active: true,
-      assertCurrent: captureGatewayToolCallerAssertion(),
+      assertCurrent: composePreparedOnlySessionSource(getGatewayToolCallerIdentity()),
       run<T>(run: () => T) {
         return withGatewayToolCallerIdentity(
           {
             agentId: "main",
             sessionKey: `agent:main:${name}`,
             operationalRunInstance: { runId: name, instanceId: `${name}-instance` },
-            receiptAuthority: () => caller.active,
+            receiptAuthority: () => {
+              if (!caller.active) {
+                throw new Error("agent tool caller authority is no longer active");
+              }
+            },
           },
           () => {
-            caller.assertCurrent = captureGatewayToolCallerAssertion();
+            caller.assertCurrent = composePreparedOnlySessionSource(getGatewayToolCallerIdentity());
             return withPluginRuntimeGatewayRequestScope(scope, run);
           },
         );
@@ -167,15 +182,7 @@ export function registerGatewayCronContextTests({
         ok: true,
       });
 
-      expect(enqueueSessionEventMock).toHaveBeenCalledExactlyOnceWith(
-        "hello",
-        expect.objectContaining({
-          source: "cron",
-          agentId: "ops",
-          sessionKey: expect.stringMatching(/^agent:ops:/),
-        }),
-      );
-      expect(legacyEventMocks.enqueue).not.toHaveBeenCalled();
+      expectWake("hello", { agentId: "ops", sessionKey: expect.stringMatching(/^agent:ops:/) });
     });
   });
 
@@ -187,15 +194,7 @@ export function registerGatewayCronContextTests({
     await withCronService(cfg, async (state) => {
       expect(await state.cron.wake({ mode: "now", text: "system wake" })).toEqual({ ok: true });
 
-      expect(enqueueSessionEventMock).toHaveBeenCalledExactlyOnceWith(
-        "system wake",
-        expect.objectContaining({
-          source: "cron",
-          agentId: "ops",
-          sessionKey: "agent:ops:main",
-        }),
-      );
-      expect(legacyEventMocks.enqueue).not.toHaveBeenCalled();
+      expectWake("system wake", { agentId: "ops", sessionKey: "agent:ops:main" });
     });
   });
 
@@ -277,7 +276,7 @@ export function registerGatewayCronContextTests({
     let observedBroker: unknown = "never-ran";
     const settled = createDeferred();
     let settlementContext: unknown = "never-settled";
-    let assertScheduledCaller: ReturnType<typeof captureGatewayToolCallerAssertion>;
+    let assertScheduledCaller: SessionSourceAssertion | undefined;
     const ran = createDeferred();
     runCronIsolatedAgentTurnMock.mockImplementationOnce(async () => {
       observed = getInProcessGatewayToolContext();
@@ -285,7 +284,7 @@ export function registerGatewayCronContextTests({
       observedCreator = creatorContext.getStore();
       observedBroker = getSpawnBroker();
       observedWork = await trackAsyncWork(() => "completed").catch((error: unknown) => error);
-      assertScheduledCaller = captureGatewayToolCallerAssertion();
+      assertScheduledCaller = composePreparedOnlySessionSource(getGatewayToolCallerIdentity());
       ran.resolve();
       return { status: "ok", text: "done" } as never;
     });
@@ -328,10 +327,7 @@ export function registerGatewayCronContextTests({
     expect(settlementContext).toBe(context);
     expect(observed).toBe(context);
     expect(observedBroker).toBe(broker);
-    expect(() => assertScheduledCaller?.("chat.history")).not.toThrow();
-    expect(() => caller.assertCurrent?.("chat.history")).toThrow(
-      "agent tool caller authority is no longer active",
-    );
+    expect(() => assertScheduledCaller?.()).not.toThrow();
   });
 
   it.each(["absent", "retired", "session"] as const)(
@@ -394,14 +390,14 @@ export function registerGatewayCronContextTests({
     const schedulerContext = gatewayContext();
     const resolveGatewayContext = vi.fn(() => schedulerContext);
     let observed: unknown = "never-ran";
-    let assertCaller: ReturnType<typeof captureGatewayToolCallerAssertion>;
+    let assertCaller: SessionSourceAssertion | undefined;
     const caller = callerFixture("manual-run", {
       context: rpcContext,
       isWebchatConnect: () => false,
     } as never);
     runCronIsolatedAgentTurnMock.mockImplementationOnce(async () => {
       observed = getInProcessGatewayToolContext();
-      assertCaller = captureGatewayToolCallerAssertion();
+      assertCaller = composePreparedOnlySessionSource(getGatewayToolCallerIdentity());
       return { status: "ok", text: "done" } as never;
     });
 
@@ -415,10 +411,6 @@ export function registerGatewayCronContextTests({
     expect(observed).toBe(schedulerContext);
     expect(assertCaller).toBeUndefined();
     expect(caller.assertCurrent).toBeTypeOf("function");
-    expect(() => caller.assertCurrent?.("chat.history")).not.toThrow();
-    caller.active = false;
-    expect(() => caller.assertCurrent?.("chat.history")).toThrow(
-      "agent tool caller authority is no longer active",
-    );
+    expect(() => caller.assertCurrent?.()).not.toThrow();
   });
 }

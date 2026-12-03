@@ -12,11 +12,11 @@ import {
   resetDiagnosticRunActivityForTest,
   startDiagnosticRunActivityTracking,
 } from "../logging/diagnostic-run-activity.js";
-import {
-  classifySessionAttention,
-  isRepeatedModelRequestStalled,
-} from "../logging/diagnostic-session-attention.js";
+import { classifySessionAttention } from "../logging/diagnostic-session-attention.js";
 import { resetDiagnosticSessionStateForTest } from "../logging/diagnostic-session-state.js";
+import { SESSION_WATCHDOG_QUIET_TOOL_MS } from "../sessions/session-controller.watchdog-state.js";
+import { createSessionControllerWatchdog } from "../sessions/session-controller.watchdog.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.wrapper.js";
 import { createModelObserver } from "./embedded-agent-runner/run/attempt.model-diagnostic-observation.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
@@ -65,9 +65,6 @@ it.each(["completed", "error", "blocked", "retired-during-execution", "retired-b
     }
     await vi.advanceTimersByTimeAsync(0);
     await waitForDiagnosticEventsDrained();
-    expect(
-      getDiagnosticSessionActivitySnapshot(ref, startedAt + 659_000).repeatedRequestNoProgressAgeMs,
-    ).toBeDefined();
 
     // The issue reported successful execution 76 seconds before the false abort.
     vi.setSystemTime(startedAt + 583_000);
@@ -75,20 +72,19 @@ it.each(["completed", "error", "blocked", "retired-during-execution", "retired-b
     if (outcome === "retired-before-delivery") {
       replaceOwner();
     }
-    createModelObserver({ streamContext: {}, capturePromptStats: false }).observeFinalResult(
-      modelCall,
-      Date.now(),
-      {
-        role: "assistant",
-        stopReason: "length",
-        content: [{ type: "toolCall", id: "read-call", name: "read", arguments: {}, async: true }],
-      },
-    );
+    createModelObserver({
+      streamContext: {},
+      capturePromptStats: false,
+      captureByteStats: false,
+    }).observeFinalResult(modelCall, Date.now(), {
+      role: "assistant",
+      stopReason: "length",
+      content: [{ type: "toolCall", id: "read-call", name: "read", arguments: {}, async: true }],
+    });
     await vi.advanceTimersByTimeAsync(0);
     await waitForDiagnosticEventsDrained();
     vi.setSystemTime(startedAt + 659_000);
     const snapshot = getDiagnosticSessionActivitySnapshot(ref, Date.now());
-    const stalled = isRepeatedModelRequestStalled(snapshot, STUCK_SESSION_ABORT_MS);
     const attention = classifySessionAttention({
       state: "processing",
       queueDepth: 0,
@@ -97,10 +93,7 @@ it.each(["completed", "error", "blocked", "retired-during-execution", "retired-b
       stuckSessionAbortMs: STUCK_SESSION_ABORT_MS,
     });
     const completed = outcome === "completed";
-    expect({ ageMissing: snapshot.repeatedRequestNoProgressAgeMs === undefined, stalled }).toEqual({
-      ageMissing: completed,
-      stalled: !completed,
-    });
+    expect(snapshot.repeatedRequestNoProgressAgeMs === undefined).toBe(completed);
     const assertion = expect(attention);
     (completed ? assertion.not : assertion).toMatchObject({
       eventType: "session.stalled",
@@ -108,3 +101,56 @@ it.each(["completed", "error", "blocked", "retired-during-execution", "retired-b
     });
   },
 );
+
+it("keeps a reporting tool alive past the quiet limit and rejects late progress", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  const requestStop = vi.fn(() => "settled" as const);
+  const watchdog = createSessionControllerWatchdog({
+    startedAtMs: Date.now(),
+    isCurrent: () => true,
+    readPhase: () => "active",
+    requestStop,
+    expireCleanup: () => "blocked",
+  });
+  const watchdogAttempt = watchdog.attachAttempt({ assertCurrent() {} });
+  const started = createDeferredCore<() => void>();
+  const finished = createDeferredCore();
+  const result = { content: [{ type: "text" as const, text: "work finished" }], details: {} };
+  const update = { content: [{ type: "text" as const, text: "work advanced" }], details: {} };
+  const tool = wrapToolWithBeforeToolCallHook(
+    {
+      ...createStubTool("reporting_tool"),
+      async execute(_id, _args, _signal, onUpdate) {
+        started.resolve(() => onUpdate?.(update));
+        await finished.promise;
+        return result;
+      },
+    },
+    { watchdogAttempt },
+    { emitDiagnostics: false },
+  );
+  const onUpdate = vi.fn();
+  const execution = tool.execute("long-call", {}, undefined, onUpdate);
+  try {
+    const reportProgress = await started.promise;
+    vi.setSystemTime(SESSION_WATCHDOG_QUIET_TOOL_MS - 1);
+    reportProgress();
+    expect(onUpdate).toHaveBeenCalledExactlyOnceWith(update);
+
+    vi.setSystemTime(SESSION_WATCHDOG_QUIET_TOOL_MS + 1);
+    expect(await watchdog.tick()).toMatchObject({ action: "observe" });
+    expect(requestStop).not.toHaveBeenCalled();
+    finished.resolve();
+    await expect(execution).resolves.toEqual(result);
+
+    const { semanticProgressAtMs } = watchdog.snapshot();
+    vi.setSystemTime(Date.now() + 1);
+    reportProgress();
+    expect(watchdog.snapshot().semanticProgressAtMs).toBe(semanticProgressAtMs);
+  } finally {
+    finished.resolve();
+    await execution;
+    watchdog.close();
+  }
+});

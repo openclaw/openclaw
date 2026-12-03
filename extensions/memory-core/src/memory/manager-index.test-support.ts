@@ -47,11 +47,7 @@ type ManagerIndexFixtureConfig = {
   batchEnabled?: boolean;
   model?: string;
   outputDimensionality?: number;
-  multimodal?: {
-    enabled?: boolean;
-    modalities?: Array<"image" | "audio" | "all">;
-    maxFileBytes?: number;
-  };
+  multimodal?: NonNullable<NonNullable<ManagerConfig["memory"]>["search"]>["multimodal"];
   vectorEnabled?: boolean;
   ftsTokenizer?: "unicode61" | "trigram";
   cacheEnabled?: boolean;
@@ -89,6 +85,7 @@ const { providerState, resetProviderState } = vi.hoisted(() => {
       | null,
     providerRuntimeBatchErrors: [] as unknown[],
     providerRuntimeBatchFailuresRemaining: 0,
+    providerRuntimeBatchDeclines: false,
     providerRuntimeActiveBatchCalls: 0,
     providerRuntimeMaxActiveBatchCalls: 0,
     providerCloseCalls: 0,
@@ -233,6 +230,9 @@ vi.mock("./embeddings.js", async (importOriginal) => {
                     if (providerState.providerRuntimeBatchFailuresRemaining > 0) {
                       providerState.providerRuntimeBatchFailuresRemaining -= 1;
                       throw new Error("provider runtime batch failed");
+                    }
+                    if (providerState.providerRuntimeBatchDeclines) {
+                      return null;
                     }
                     return texts.map(embedText);
                   } finally {
@@ -390,12 +390,11 @@ export function createManagerIndexFixture(deps: {
     managers.add(manager);
   };
 
-  const getFreshManager = async (
+  const getManager = async (
     cfg: ManagerConfig,
     purpose?: "default" | "status" | "cli",
     inspectSources?: boolean,
   ): Promise<MemoryIndexManager> => {
-    setRuntimeConfigSnapshot(cfg);
     const manager = requireManager(
       await deps.getMemorySearchManager({
         runInBackgroundContext: runInMemoryTestBackgroundContext,
@@ -409,10 +408,24 @@ export function createManagerIndexFixture(deps: {
     return manager;
   };
 
-  const getPersistentManager = async (cfg: ManagerConfig): Promise<MemoryIndexManager> => {
-    const manager = await getFreshManager(cfg);
+  const getFreshManager = async (
+    cfg: ManagerConfig,
+    purpose?: "default" | "status" | "cli",
+    inspectSources?: boolean,
+  ): Promise<MemoryIndexManager> => {
+    setRuntimeConfigSnapshot(cfg);
+    return getManager(cfg, purpose, inspectSources);
+  };
+
+  const getPreparedPersistentManager = async (cfg: ManagerConfig): Promise<MemoryIndexManager> => {
+    const manager = await getManager(cfg);
     await resetManager(manager);
     return manager;
+  };
+
+  const getPersistentManager = async (cfg: ManagerConfig): Promise<MemoryIndexManager> => {
+    setRuntimeConfigSnapshot(cfg);
+    return getPreparedPersistentManager(cfg);
   };
 
   const seedSessionTranscript = async (params: SessionTranscript): Promise<void> => {
@@ -518,6 +531,7 @@ export function createManagerIndexFixture(deps: {
     trackManager,
     resetManager,
     getPersistentManager,
+    getPreparedPersistentManager,
     getFreshManager,
     getFtsSessionManager,
     seedSessionTranscript,

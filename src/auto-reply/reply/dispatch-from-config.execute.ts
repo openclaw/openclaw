@@ -106,7 +106,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
   } = createDispatchBlockReplyHandler(state);
   const flushDeferredFinalText = async () => {
     try {
-      if (!state.deferFinalTtsText || params.replyOptions?.isHeartbeat === true) {
+      if (!state.deferFinalTtsText) {
         return;
       }
       const deferredVisibleText = state.cleanBlockTtsDirectiveText
@@ -225,13 +225,23 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                 : wrapProgressCallback(params.replyOptions?.onPartialReply, {
                     onForward: async () => {
                       await explicitFollowupStartNotice;
-                      if (!state.deliverStandaloneCommentaryProgress) {
+                      if (
+                        !state.deliverStandaloneCommentaryProgress &&
+                        !state.preserveProgressCallbackStartOrder
+                      ) {
                         return;
                       }
                       // Previews bypass the dispatcher queue; settle earlier progress first.
                       await Promise.allSettled(pendingToolProgress);
-                      await flushPendingCommentaryProgress();
-                      await waitForReplyDispatcherIdle(dispatcher, getDispatchAbortSignal());
+                      if (state.deliverStandaloneCommentaryProgress) {
+                        await flushPendingCommentaryProgress();
+                      }
+                      if (
+                        state.deliverStandaloneCommentaryProgress ||
+                        dispatcher.getQueuedCounts().tool > 0
+                      ) {
+                        await waitForReplyDispatcherIdle(dispatcher, getDispatchAbortSignal());
+                      }
                     },
                     onVisible: (payload) => {
                       didDeliverVisiblePartialReply ||= hasOutboundReplyContent(payload, {
@@ -305,9 +315,6 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                 toolLifecycleOptions,
               ),
               onToolResult: (payload) => {
-                if (state.replyOperationRunState.heartbeat) {
-                  return Promise.resolve();
-                }
                 state.getDispatchReplyOperation()?.recordActivity();
                 markProgress();
                 const run = async () => {
@@ -540,7 +547,6 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
     const failedAgentRun = getAgentRunTerminalOutcome() === "failed";
     const adopted = state.turnAdoptionState?.adopted === true;
     if (
-      params.replyOptions?.isHeartbeat === true ||
       (!failedAgentRun && !didDeliverVisiblePartialReply && !adopted) ||
       isDispatchOperationAborted()
     ) {

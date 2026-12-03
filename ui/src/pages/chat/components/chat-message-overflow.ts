@@ -1,5 +1,5 @@
 import { onSettled } from "solid-js";
-import { listen } from "../../../lib/reactive/listener.ts";
+import { observeFontLoading } from "../../../lib/reactive/font-loading.ts";
 import { createResizeObserver } from "../../../lib/reactive/observers.ts";
 import { findMessageDisclosureLine, type MessageTextRect } from "./chat-message-disclosure.ts";
 
@@ -12,7 +12,7 @@ const MESSAGE_PREVIEW_FADE_START_FRACTION = 0.24;
 export function shouldCollapseUserMessage(markdown: string): boolean {
   return (
     markdown.length > USER_MESSAGE_COLLAPSED_CHAR_LIMIT ||
-    markdown.split("\n", USER_MESSAGE_COLLAPSED_LINE_LIMIT + 1).length >
+    markdown.split(/\r\n?|\n/, USER_MESSAGE_COLLAPSED_LINE_LIMIT + 1).length >
       USER_MESSAGE_COLLAPSED_LINE_LIMIT
   );
 }
@@ -68,7 +68,7 @@ export function messageOverflowRef(
     // Sibling toggle refs are attached before the initial batched measurement.
     update();
     // Font metrics can change without resizing tightly spaced retained text.
-    const stopFontsLoaded = document.fonts && listen(document.fonts, "loadingdone", update);
+    const stopFontsLoaded = observeFontLoading(document.fonts, update);
     return () => {
       stopFontsLoaded?.();
       if (measurement) {

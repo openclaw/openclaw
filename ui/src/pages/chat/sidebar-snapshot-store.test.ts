@@ -1,12 +1,15 @@
-/* @vitest-environment jsdom */
 import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { restoreSnapshotNavigation } from "../../components/app-sidebar-session-navigation-logic.ts";
+import { projectSidebarSession } from "../../components/app-sidebar-session-navigation.test-support.ts";
+import { sidebarPinnedSessionRows } from "../../components/app-sidebar-session-types.ts";
+import { parseSidebarSnapshot, snapshotSessions } from "../../components/sidebar-snapshot-model.ts";
+import { sidebarSnapshot } from "../../components/sidebar-snapshot.test-support.ts";
 import { requestResult, transactionComplete } from "../../lib/chat/control-ui-database.runtime.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
   openSessionSnapshotDatabase,
-  CHAT_SNAPSHOT_DB_NAME as DB_NAME,
   CHAT_SNAPSHOT_STORE_NAME as CHAT,
   CHAT_SNAPSHOT_METADATA_STORE_NAME as METADATA,
   SIDEBAR_SNAPSHOT_STORE_NAME as SIDEBAR,
@@ -16,7 +19,10 @@ import {
   deleteStoredChatSnapshot,
 } from "./session-snapshot-invalidation.ts";
 import { SessionSnapshotStore } from "./session-snapshot-store.ts";
+/* @vitest-environment jsdom */
+import { writeSnapshotFixture } from "./session-snapshot.test-support.ts";
 
+const DB_NAME = "openclaw-chat-snapshots";
 const scope = {
   gatewayScope: "wss://sidebar.example",
   recoveryScope: "account-a",
@@ -56,6 +62,17 @@ async function seededStore() {
   return store;
 }
 
+async function putSidebar(value: unknown, savedAt: number, projectionVersion = 7) {
+  const database = await openSessionSnapshotDatabase();
+  assert(database, "expected snapshot database");
+  const transaction = database.transaction(SIDEBAR, "readwrite");
+  transaction
+    .objectStore(SIDEBAR)
+    .put({ sessionKey: key(scope), savedAt, projectionVersion, model: value });
+  await transactionComplete(transaction);
+  database.close();
+}
+
 beforeEach(() => {
   vi.stubGlobal("indexedDB", new IDBFactory());
   vi.stubGlobal("localStorage", createStorageMock());
@@ -70,7 +87,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-it("retires pre-rail-identity sidebars and unbounded transcripts", async () => {
+it("retires pre-rail-identity sidebars", async () => {
   const request = indexedDB.open(DB_NAME, 6);
   request.addEventListener("upgradeneeded", () => {
     for (const name of [CHAT, METADATA, SIDEBAR]) {
@@ -78,27 +95,17 @@ it("retires pre-rail-identity sidebars and unbounded transcripts", async () => {
     }
   });
   const database = await requestResult(request);
-  const transaction = database.transaction([SIDEBAR, CHAT], "readwrite");
+  const transaction = database.transaction(SIDEBAR, "readwrite");
   transaction.objectStore(SIDEBAR).put({
     sessionKey: key(scope),
     savedAt: Date.now(),
     projectionVersion: 1,
     model,
   });
-  const transcript = { sessionKey, snapshot: { messages: ["Retained conversation"] } };
-  transaction.objectStore(CHAT).put(transcript);
   await transactionComplete(transaction);
   database.close();
 
   expect(await read(createStore())).toBeNull();
-  const upgraded = await openSessionSnapshotDatabase();
-  if (!upgraded) {
-    throw new Error("expected snapshot database");
-  }
-  const readTransaction = upgraded.transaction(CHAT, "readonly");
-  expect(await requestResult(readTransaction.objectStore(CHAT).get(sessionKey))).toBeUndefined();
-  await transactionComplete(readTransaction);
-  upgraded.close();
 });
 
 it("restores the settled row order before a connection and isolates gateway, account and profile", async () => {
@@ -111,25 +118,107 @@ it("restores the settled row order before a connection and isolates gateway, acc
   expect(await read(reader)).toEqual(model);
   for (const other of [
     { ...scope, gatewayScope: "wss://other.example" },
-    { ...scope, recoveryScope: "account-b" },
-    profile("profile-b"),
+    otherAccount,
+    otherProfile,
   ]) {
     expect(await read(reader, other)).toBeNull();
-    await write(writer, model, other);
   }
-  await writer.delete(key(scope));
-  expect(await read(reader)).toBeNull();
-  expect(await read(reader, profile("profile-b"))).toEqual(model);
 });
 
-it("shares account and global invalidation with the transcript cache", async () => {
+it("decodes only the requested profile while bounding all retained envelopes", async () => {
   const store = await seededStore();
-  await clearStoredChatSnapshots(accountPrefix);
-  expect(await read(store)).toBeNull();
-  expect(await read(store, otherProfile)).toBeNull();
-  expect(await read(store, otherAccount)).toEqual(model);
-  await clearStoredChatSnapshots();
-  expect(await read(store, otherAccount)).toBeNull();
+  const selected = vi.fn(validate);
+  expect(await store.readSidebar(key(scope), selected)).toEqual(model);
+  expect(selected).toHaveBeenCalledExactlyOnceWith(model);
+  expect(await read(store, otherProfile)).toEqual(model);
+});
+
+it("writes each changed presentation once across independent tab stores", async () => {
+  let now = 1000;
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  const first = createStore();
+  const peer = createStore();
+  const put = vi.spyOn(IDBObjectStore.prototype, "put");
+  await Promise.all([write(first), write(peer)]);
+  const changed = { rows: ["Retained conversation"] };
+  await Promise.all([write(peer, changed), write(first, changed)]);
+  expect(
+    put.mock.calls.filter((_, index) => {
+      const instance = put.mock.instances[index];
+      return instance instanceof IDBObjectStore && instance.name === SIDEBAR;
+    }),
+  ).toHaveLength(2);
+  expect(await read(peer)).toEqual(changed);
+  now += 31 * 24 * 60 * 60 * 1000;
+  expect(await write(first, changed)).toBe(true);
+  expect(await read(peer)).toEqual(changed);
+});
+
+it.each([1, 2, 3, 4, 5, 6])(
+  "retires an incompatible sidebar version %i without evicting valid caches",
+  async (projectionVersion) => {
+    vi.spyOn(Date, "now").mockReturnValue(1000);
+    const store = createStore();
+    const profiles = Array.from({ length: 8 }, (_, index) => profile(`retained-${index}`));
+    for (const current of profiles) {
+      await store.writeSidebar(key(current), sidebarSnapshot, parseSidebarSnapshot);
+    }
+    const transcript = {
+      messages: ["Retained conversation"],
+      pagination: { hasMore: false as const },
+      sessionId: "cedar",
+    };
+    writeSnapshotFixture(store, sessionKey, transcript);
+    await store.flush();
+    const [parent, child] = snapshotSessions(
+      ["parent", "child"].map((name) =>
+        projectSidebarSession({ key: `agent:main:${name}`, label: name }),
+      ),
+    );
+    const legacy = { ...sidebarSnapshot, pinnedSessions: [{ ...parent!, children: [child!] }] };
+    expect(parseSidebarSnapshot(legacy)).toBeNull();
+    await putSidebar(legacy, 2000, projectionVersion);
+
+    expect(await store.readSidebar(key(scope), parseSidebarSnapshot)).toBeNull();
+    for (const current of profiles) {
+      expect(await store.readSidebar(key(current), parseSidebarSnapshot)).toEqual(sidebarSnapshot);
+    }
+    expect(await store.read(sessionKey)).toMatchObject(transcript);
+  },
+);
+
+it("retires only legacy owner-scoped pins and restores the recaptured pin order", async () => {
+  const last = "agent:main:last";
+  const parent = "agent:main:parent";
+  const first = "agent:main:first";
+  const keys = [last, parent, first];
+  const legacy = {
+    ...sidebarSnapshot,
+    pinnedSessions: snapshotSessions(
+      keys.map((pinnedKey) => projectSidebarSession({ key: pinnedKey })),
+    ),
+    entries: [...keys.map((pinnedKey) => `session:${pinnedKey}`), `session-rail:${parent}`],
+  };
+  const store = createStore();
+  const readSnapshot = () => store.readSidebar(key(scope), parseSidebarSnapshot);
+  await putSidebar({ ...legacy, ownerId: null }, Date.now());
+  const allOwners = await readSnapshot();
+  assert(allOwners);
+  const unfiltered = restoreSnapshotNavigation(allOwners, "");
+  expect(sidebarPinnedSessionRows(unfiltered.zone).map((row) => row.key)).toEqual(keys);
+
+  const filtered = { ...legacy, ownerId: "profile-a" };
+  await putSidebar(filtered, Date.now());
+  expect(await readSnapshot()).toBeNull();
+
+  const recaptured = { ...filtered, ownerScopedPinKeys: [last, first] };
+  expect(await store.writeSidebar(key(scope), recaptured, parseSidebarSnapshot)).toBe(true);
+  const cached = await readSnapshot();
+  assert(cached);
+  const restored = restoreSnapshotNavigation(cached, "");
+  expect(sidebarPinnedSessionRows(restored.zone).map((row) => row.key)).toEqual([last, first]);
+  expect(restored.zone.sidebarEntries).toEqual(legacy.entries);
+  expect(restored.zone.entries).toContainEqual({ type: "session", key: parent, rail: true });
 });
 
 it("prunes oldest records by count, UTF-8 bytes, and age", async () => {
@@ -153,8 +242,7 @@ it("prunes oldest records by count, UTF-8 bytes, and age", async () => {
   expect(await read(store, profile("newer"))).toBeNull();
 });
 
-it("removes only the evicted transcript without invalidating sidebars", async () => {
-  const store = await seededStore();
+it("removes only the evicted transcript", async () => {
   const transcripts = new SessionSnapshotStore();
   const snapshot = {
     messages: ["synthetic"],
@@ -162,21 +250,18 @@ it("removes only the evicted transcript without invalidating sidebars", async ()
     sessionId: "cedar",
   };
   const retained = `${sessionKey}-retained`;
-  transcripts.write(sessionKey, snapshot);
-  transcripts.write(retained, snapshot);
+  writeSnapshotFixture(transcripts, sessionKey, snapshot);
+  writeSnapshotFixture(transcripts, retained, snapshot);
   await transcripts.flush();
   await deleteStoredChatSnapshot(sessionKey, "cache-eviction");
   expect(await transcripts.read(sessionKey)).toBeNull();
   expect(await transcripts.read(retained)).toEqual(snapshot);
-  expect(await read(store)).toEqual(model);
-  expect(await read(store, otherProfile)).toEqual(model);
-  expect(await read(store, otherAccount)).toEqual(model);
 });
 
 it.each(["profile", "account", "session", "cache-eviction", "all"] as const)(
   "fences queued writes and already-read values across %s invalidation",
   async (kind) => {
-    const store = createStore();
+    const store = await seededStore();
     const invalidate = () =>
       kind === "profile"
         ? store.delete(key(scope))
@@ -186,6 +271,10 @@ it.each(["profile", "account", "session", "cache-eviction", "all"] as const)(
     await Promise.all([write(store), invalidate()]);
     const expected = kind === "cache-eviction" ? model : null;
     expect(await read(store)).toEqual(expected);
+    expect(await read(store, otherProfile)).toEqual(
+      kind === "profile" || kind === "cache-eviction" ? model : null,
+    );
+    expect(await read(store, otherAccount)).toEqual(kind === "all" ? null : model);
     await write(store);
     let invalidation: Promise<void> | undefined;
     const getAll = vi.spyOn(IDBObjectStore.prototype, "getAll");
@@ -207,15 +296,7 @@ it.each(["profile", "account", "session", "cache-eviction", "all"] as const)(
 it("resets a mismatched stored projection and rejects unadmitted display data", async () => {
   const store = createStore();
   await write(store);
-  const database = await openSessionSnapshotDatabase();
-  if (!database) {
-    throw new Error("expected snapshot database");
-  }
-  const transaction = database.transaction(SIDEBAR, "readwrite");
-  const objectStore = transaction.objectStore(SIDEBAR);
-  objectStore.put({ sessionKey: key(scope), projectionVersion: 99, savedAt: 1, model });
-  await transactionComplete(transaction);
-  database.close();
+  await putSidebar(model, 1, 99);
   expect(await read(store)).toBeNull();
   const unadmitted = { ...model, token: "synthetic-disallowed-field" };
   await write(store, unadmitted);
@@ -236,4 +317,39 @@ it("treats unavailable persistence as a cache miss and stops work after disconne
   const unavailable = createStore();
   await expect(write(unavailable)).resolves.toBe(false);
   expect(await read(unavailable)).toBeNull();
+});
+
+it("keeps the sidebar and unrelated chats when a deleted session is pruned from every display copy", async () => {
+  const store = createStore();
+  const [removed, retained] = snapshotSessions(
+    ["cedar", "retained"].map((name) =>
+      projectSidebarSession({ key: `agent:main:${name}`, label: name }),
+    ),
+  );
+  assert(removed && retained);
+  const parent = { ...retained, childLoadParentKeys: [removed.key], children: [removed] };
+  const saved: typeof sidebarSnapshot = {
+    ...sidebarSnapshot,
+    windowKeys: [removed.key, retained.key],
+    pinnedSessions: [removed, parent],
+    entries: [`session:${removed.key}`, `session:${retained.key}`, "route:usage"],
+  };
+  await store.writeSidebar(key(scope), saved, parseSidebarSnapshot);
+  await store.writeSidebar(key(otherAccount), saved, parseSidebarSnapshot);
+  const transcript = {
+    messages: ["retained"],
+    pagination: { hasMore: false as const },
+    sessionId: "retained",
+  };
+  writeSnapshotFixture(store, `${accountPrefix}${retained.key}`, transcript);
+  await store.flush();
+  await deleteStoredChatSnapshot(sessionKey);
+  const restored = await store.readSidebar(key(scope), parseSidebarSnapshot);
+  assert(restored, "deleting one session must retain the sidebar");
+  expect(restored.pinnedSessions.map((row) => row.key)).toEqual([retained.key]);
+  expect(restored.pinnedSessions[0]?.children).toEqual([]);
+  expect(restored.windowKeys).toEqual([retained.key]);
+  expect(restored.entries).toEqual([`session:${retained.key}`, "route:usage"]);
+  expect(await store.readSidebar(key(otherAccount), parseSidebarSnapshot)).toEqual(saved);
+  expect(await store.read(`${accountPrefix}${retained.key}`)).toEqual(transcript);
 });

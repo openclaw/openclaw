@@ -19,7 +19,6 @@ type MediaGenerateProviderAuth = {
   workspaceDir?: string;
   agentDir?: string;
   authStore?: AuthProfileStore;
-  authProfileStoreSource?: boolean;
 };
 
 export function createMediaGenerateExecute(params: {
@@ -28,6 +27,10 @@ export function createMediaGenerateExecute(params: {
     agentSessionKey?: string;
     requesterAgentId?: string;
   };
+  customAction?: (
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) => Promise<MediaGenerateActionResult> | undefined;
   list: (
     auth: MediaGenerateProviderAuth,
   ) => MediaGenerateActionResult | Promise<MediaGenerateActionResult>;
@@ -39,6 +42,10 @@ export function createMediaGenerateExecute(params: {
 }): AnyAgentTool["execute"] {
   return async (_toolCallId, rawArgs: Record<string, unknown>, signal) => {
     const args = rawArgs;
+    const customResult = params.customAction?.(args, signal);
+    if (customResult !== undefined) {
+      return customResult;
+    }
     const action = resolveGenerateAction(args);
     const options = params.options;
     if (action === "list") {
@@ -70,6 +77,7 @@ type MediaGenerateProvider = {
   defaultModel?: string;
   models?: readonly string[];
   capabilities: unknown;
+  capabilitiesByModel?: Readonly<Record<string, unknown>>;
   catalogByModel?: Readonly<Record<string, { capabilities?: unknown; modes?: readonly string[] }>>;
   isConfigured?: (ctx: { cfg?: OpenClawConfig; agentDir?: string }) => boolean;
   isConfiguredAsync?: (ctx: { cfg?: OpenClawConfig; agentDir?: string }) => Promise<boolean>;
@@ -95,6 +103,18 @@ export function createMediaGenerateProviderListAction<T extends MediaGeneratePro
     });
 }
 
+/**
+ * Snapshots provider metadata into plain JSON values so list results stay
+ * serializable after plugin provider resources are released. Plugin-bound
+ * proxies reject later reads once their consumer closes, and structuredClone
+ * cannot materialize them; the JSON round-trip also drops non-JSON values that
+ * would otherwise break later serialization.
+ */
+function snapshotProviderMetadata<T>(value: T): T {
+  // oxlint-disable-next-line unicorn/prefer-structured-clone -- Plugin-bound proxies cannot be materialized by structuredClone; the JSON round-trip is the serialization contract.
+  return value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T); // SAFETY: JSON round-trip preserves the JSON-serializable subset of T's shape.
+}
+
 export async function createMediaGenerateProviderListActionResult<
   TProvider extends MediaGenerateProvider,
 >(params: {
@@ -105,7 +125,6 @@ export async function createMediaGenerateProviderListActionResult<
   workspaceDir?: string;
   agentDir?: string;
   authStore?: AuthProfileStore;
-  authProfileStoreSource?: boolean;
   listModes: (provider: TProvider) => string[];
   summarizeCapabilities: (
     provider: TProvider,
@@ -137,10 +156,12 @@ export async function createMediaGenerateProviderListActionResult<
           workspaceDir: params.workspaceDir,
           agentDir: params.agentDir,
           authStore: params.authStore,
-          authProfileStoreSource: params.authProfileStoreSource,
         }),
         authEnvVars: getProviderEnvVarsCore(provider.id),
         capabilities: provider.capabilities,
+        ...(provider.capabilitiesByModel
+          ? { capabilitiesByModel: provider.capabilitiesByModel }
+          : {}),
         // Catalog entries are generated for model browser/search without invoking provider code.
         catalog: synthesizeMediaGenerationCatalogEntries({
           kind: params.kind,
@@ -160,12 +181,19 @@ export async function createMediaGenerateProviderListActionResult<
       params.formatAuthHint?.({ id: details.id, authEnvVars: authHints }) ??
       (authHints.length > 0 ? `set ${authHints.join(" / ")} to use ${details.id}/*` : undefined);
     const modelCapabilityLines = details.catalog.flatMap((entry) => {
-      if (!provider.catalogByModel?.[entry.model]) {
+      const hasCatalogOverride = Boolean(
+        provider.catalogByModel && Object.hasOwn(provider.catalogByModel, entry.model),
+      );
+      const hasCapabilitiesOverride = Boolean(
+        provider.capabilitiesByModel && Object.hasOwn(provider.capabilitiesByModel, entry.model),
+      );
+      if (!hasCatalogOverride && !hasCapabilitiesOverride) {
         return [];
       }
       const modelProvider = {
         ...provider,
         capabilities: entry.capabilities ?? provider.capabilities,
+        capabilitiesByModel: undefined,
       };
       const modelCapabilities = params.summarizeCapabilities(modelProvider, {
         modes: entry.modes,
@@ -190,7 +218,7 @@ export async function createMediaGenerateProviderListActionResult<
     content: [{ type: "text", text: lines.join("\n") }],
     details: {
       kind: params.kind,
-      providers: providerDetails,
+      providers: providerDetails.map(snapshotProviderMetadata),
     },
   };
 }

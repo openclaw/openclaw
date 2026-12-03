@@ -2,7 +2,8 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { downloadBlobFile } from "./download.ts";
 
 function imageDownloadFileName(title: string, mimeType: string): string {
-  const extension = mimeType === "image/jpeg" ? "jpg" : mimeType.split("/", 2)[1] || "img";
+  const type = mimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  const extension = type === "image/jpeg" ? "jpg" : type.split("/", 2)[1] || "img";
   const rawStem = Array.from(title, (character) =>
     character.codePointAt(0)! <= 0x1f || '<>:"/\\|?*'.includes(character) ? "-" : character,
   )
@@ -13,6 +14,13 @@ function imageDownloadFileName(title: string, mimeType: string): string {
   return `${stem || "generated-image"}.${/^[a-z0-9.+-]{1,12}$/u.test(extension) ? extension : "img"}`;
 }
 
-export function downloadImageBlob(blob: Blob, title: string): void {
-  downloadBlobFile(imageDownloadFileName(title, blob.type), blob, 30_000);
+export function downloadImageBlob(
+  blob: Blob,
+  title: string,
+  options?: { attachmentOnly?: boolean },
+): void {
+  const content = options?.attachmentOnly
+    ? new Blob([blob], { type: "application/octet-stream" })
+    : blob;
+  downloadBlobFile(imageDownloadFileName(title, blob.type), content, 30_000);
 }

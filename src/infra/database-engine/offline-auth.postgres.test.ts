@@ -15,13 +15,18 @@ import { prepareCliDatabaseEngine } from "../../cli/database-engine-selection.js
 import { registerModelsCli } from "../../cli/models-cli.js";
 import { ensureConfigReady } from "../../cli/program/config-guard.js";
 import { agentsDeleteCommand } from "../../commands/agents.commands.delete.js";
-import { assertCronStateSchemaSupported } from "../../commands/doctor/cron/schema-safety.js";
+import { assertCronStateSchemaSupportedAsync } from "../../commands/doctor/cron/schema-safety.js";
 import { inspectCronOwnerRowsForDoctor } from "../../commands/doctor/cron/store-inventory.js";
+import {
+  collectStaleConfiguredAuthOrderWarnings,
+  maybeRepairStaleConfiguredAuthOrders,
+} from "../../commands/doctor/shared/stale-auth-order.js";
 import { saveModelProviderApiKey } from "../../commands/models/auth-api-key.js";
 import { runStartupConfigPreflight } from "../../commands/startup-config-preflight.js";
 import { captureConfigHealthStateStore } from "../../config/io.health-state.js";
 import { resetConfigRuntimeState } from "../../config/runtime-snapshot.js";
 import { saveCronJobsStore } from "../../cron/store.js";
+import { createReloadCronJob } from "../../cron/store.test-support.js";
 import { cronStoreKey } from "../../cron/store/key.js";
 import {
   inspectCronJobsReadOnly,
@@ -43,7 +48,7 @@ import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.pa
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
-import { withEngineStoreAdmission } from "./admission-scope.js";
+import { installDatabaseProcessRole, withEngineStoreAdmission } from "./admission-scope.js";
 import { installDatabaseEngineSelection } from "./context.js";
 import { resetDatabaseEngineSelectionForTest } from "./context.test-support.js";
 import { withPostgresConnection } from "./postgres-store-metadata.js";
@@ -94,6 +99,43 @@ async function withDatabase(
 }
 
 describe.skipIf(!connection)("offline CLI on PostgreSQL", () => {
+  it("repairs a stale auth order only for the current PostgreSQL agent owner", async () => {
+    await withDatabase("doctor_order", async (client, prefix) => {
+      await withOpenClawTestState({ label: "postgres-doctor-order" }, async (state) => {
+        installDatabaseProcessRole("cli-oneshot");
+        installDatabaseEngineSelection({
+          effectiveEngines: resolveDatabaseFamilyEngines({
+            database: { engine: "sqlite", families: { agent: { engine: "postgres" } } },
+          }),
+          postgres: { connection: connection!, schemaPrefix: prefix },
+        });
+        const databasePath = await state.writeAuthProfiles({
+          version: 1,
+          profiles: { "fixture:live": { type: "api_key", provider: "fixture", key: "synthetic" } },
+        });
+        const cfg = { plugins: { enabled: false }, auth: { order: { fixture: ["fixture:gone"] } } };
+        const params = { cfg, env: state.env };
+        const preview = await collectStaleConfiguredAuthOrderWarnings({
+          ...params,
+          doctorFixCommand: "openclaw doctor --fix",
+        });
+        expect(preview.join("\n")).toContain("remove the stale override");
+        expect((await maybeRepairStaleConfiguredAuthOrders(params)).config.auth?.order).toEqual({});
+
+        // The anchor and previously admitted owner stay the same; only the server row changes.
+        using anchor = openNodeSqliteDatabase(databasePath, { readOnly: true });
+        const row = anchor.prepare("SELECT schema FROM openclaw_engine_anchor").get();
+        const schema = String(row?.schema).replaceAll('"', '""');
+        await client.query(
+          `UPDATE "${schema}".schema_meta SET agent_id = 'replacement' WHERE meta_key = 'primary'`,
+        );
+        const blocked = await maybeRepairStaleConfiguredAuthOrders(params);
+        expect(blocked.config).toBe(cfg);
+        expect(blocked.warnings?.join("\n")).toContain("Skipped auth.order repair");
+      });
+    });
+  });
+
   it("selects PostgreSQL before auth, persists a key, and leaves Gateway admission usable", async () => {
     await withDatabase("cli", async (client, prefix) => {
       await withOpenClawTestState(
@@ -168,6 +210,7 @@ describe.skipIf(!connection)("offline CLI on PostgreSQL", () => {
             await saveModelProviderApiKey({
               provider: "openai",
               apiKey: "sk-synthetic-offline-cli-replacement",
+              agentId: "main",
               agentDir: state.agentDir(),
             });
             const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(state.agentDir());
@@ -251,25 +294,17 @@ describe.skipIf(!connection)("PostgreSQL cron read-only owner", () => {
         const store: CronStoreFile = {
           version: 1,
           jobs: [
-            {
+            createReloadCronJob({
               id: "postgres-read-only",
-              name: "persisted PostgreSQL job",
-              enabled: true,
               agentId: "main",
-              createdAtMs: 1,
-              updatedAtMs: 2,
-              schedule: { kind: "every", everyMs: 60_000 },
-              sessionTarget: "main",
-              wakeMode: "next-heartbeat",
-              payload: { kind: "systemEvent", text: "synthetic event" },
               state: { nextRunAtMs: 60_001 },
-            },
+            }),
           ],
         };
         await saveCronJobsStore(storePath, store);
         await closeStateDatabaseForTest();
+        await assertCronStateSchemaSupportedAsync(state.env);
         const ownerRows = withEngineStoreAdmission(() => {
-          assertCronStateSchemaSupported(state.env);
           return withExistingOpenClawStateDatabaseArtifactPreservingReadOnly(
             ({ db }) => inspectCronOwnerRowsForDoctor(db, cronStoreKey(storePath)),
             { env: state.env },

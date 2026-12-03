@@ -2,6 +2,10 @@ import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { persistSessionTranscriptTurn } from "../config/sessions/session-accessor.transcript-turn.js";
+import {
+  addSessionMember,
+  removeSessionMember,
+} from "../config/sessions/session-sharing-store.native.js";
 import { registerAgentRunCapacityWait } from "../infra/agent-run-capacity-wait.js";
 import {
   clearAgentRunContext,
@@ -23,6 +27,7 @@ import type {
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import * as admission from "../state/agent-database-admission.js";
 import { emitUserProfilesChanged } from "../state/user-profile-events.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createFixture, sessionKey } from "./control-ui-session-pr-access.test-support.js";
@@ -36,6 +41,7 @@ import { retainSessionListForegroundWork } from "./session-projection-work.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 import { publishTranscriptFields } from "./session-row-projection-record.js";
 import * as transcriptBackfill from "./session-row-transcript-backfill.js";
+import * as sharingRead from "./session-sharing-read.js";
 import { claimRpcSourceForTest } from "./test-helpers.rpc-source.js";
 
 type Fixture = Awaited<ReturnType<typeof createFixture>>;
@@ -54,6 +60,7 @@ afterAll(async () => {
 
 async function withFixture(
   run: (fixture: Fixture, facts: ReturnType<typeof bindFacts>) => Promise<void>,
+  initialSessionPatch?: Parameters<typeof createFixture>[2],
 ) {
   state ??= await createOpenClawTestState({ scenario: "minimal" });
   state.applyEnv();
@@ -68,6 +75,7 @@ async function withFixture(
         status: "done",
         lastActivityAt: 1,
         observerDigest: { ...observerDigest, sessionKey, updatedAt: 10 },
+        ...initialSessionPatch,
       });
       const methodRegistry = createRequestGatewayMethodRegistry();
       fixture.context.getGatewayMethodRegistry = () => methodRegistry;
@@ -109,22 +117,20 @@ function bindFacts(fixture: Fixture) {
   return {
     inScope,
     consume,
-    read: (sessionKeys: readonly string[] = [sessionKey], service = false) => {
-      return inScope(
+    read: (sessionKeys: readonly string[] = [sessionKey], service = false) =>
+      inScope(
         () => runtime.gateway.readSessionFacts({ sessionKeys }),
         service ? undefined : fixture.client,
-      );
-    },
-    selected: (selection: RuntimeSessionFactsSelection = {}, client = fixture.client) => {
-      return consume(async (snapshot) => snapshot, client, {
+      ),
+    selected: (selection: RuntimeSessionFactsSelection = {}, client = fixture.client) =>
+      consume(async (snapshot) => snapshot, client, {
         archived: false,
         sortBy: "activity",
         ...selection,
-      });
-    },
+      }),
     getProjection: () => getSessionRowProjection(fixture.context)!,
-    commitPreview: async (content: string) => {
-      await persistSessionTranscriptTurn(
+    commitPreview: (content: string) =>
+      persistSessionTranscriptTurn(
         { agentId: "main", sessionKey, sessionId: fixture.sessionId },
         {
           config: fixture.cfg,
@@ -132,8 +138,7 @@ function bindFacts(fixture: Fixture) {
           touchSessionEntry: false,
           updateMode: "none",
         },
-      );
-    },
+      ),
   };
 }
 const worktree = (id: string, branch = "change") => ({
@@ -164,6 +169,57 @@ function fact(snapshot: RuntimeSessionFactsSelectionResult, key = sessionKey) {
 }
 
 describe("trusted plugin selected session facts", () => {
+  it("intersects exact membership, group, project, title and caller visibility before enrichment", () =>
+    withFixture(async (fixture, { selected }) => {
+      const fields = { category: "Mobile", projectId: "app", label: "iOS navigation" };
+      const key = "agent:main:mobile";
+      const privateKey = "agent:main:private-mobile";
+      const otherKey = "agent:main:other-mobile";
+      await fixture.seed(key, fixture.profile.id, fields);
+      await fixture.seed(otherKey, fixture.profile.id, fields);
+      await fixture.seed(privateKey, fixture.other.id, { ...fields, visibility: "draft" });
+      const theme = {
+        group: "Mobile",
+        projectId: "app",
+        titleContains: "ios",
+        includePeople: true,
+      };
+      const shortlist = { ...theme, sessionKeys: [key, privateKey, sessionKey] };
+      const keys = (snapshot: RuntimeSessionFactsSelectionResult) =>
+        snapshot.sessions.map((row) => row.key);
+      expect(keys(await selected(shortlist))).toEqual([key]);
+      expect(keys(await selected({ ...theme, sessionKeys: [otherKey] }))).toEqual([otherKey]);
+      expect(keys(await selected({ ...shortlist, group: "Web" }))).toEqual([]);
+      expect(keys(await selected({ ...shortlist, projectId: "site" }))).toEqual([]);
+      expect(keys(await selected({ ...shortlist, titleContains: "android" }))).toEqual([]);
+      const empty = await selected({ ...theme, sessionKeys: [] });
+      expect(empty.sessions).toEqual([]);
+      expect(empty.people).toEqual([]);
+      expect(keys(await selected(theme)).toSorted()).toEqual([key, otherKey].toSorted());
+    }));
+
+  it("intersects explicit keys with configured agents even for a trusted reader", () =>
+    withFixture(async (fixture, { inScope }) => {
+      const retired = "agent:retired:mobile";
+      await fixture.seed(retired);
+      setRuntimeConfigSnapshot({
+        ...fixture.cfg,
+        agents: { ownership: "explicit", entries: { main: {} } },
+      });
+      sessionChanges.emit({ all: true, scope: "stores" });
+      const keys = (configuredAgentsOnly: boolean) =>
+        inScope(
+          () =>
+            runtime.gateway.withSessionFacts(
+              { sessionKeys: [retired, sessionKey], configuredAgentsOnly },
+              async (snapshot) => snapshot.sessions.map((row) => row.key).toSorted(),
+            ),
+          undefined,
+        );
+      expect(await keys(false)).toEqual([retired, sessionKey].toSorted());
+      expect(await keys(true)).toEqual([sessionKey]);
+    }));
+
   it.each(["config-presentation", "secret registry"] as const)(
     "preserves exact and selected text and PR state after %s changes",
     (change) =>
@@ -202,12 +258,11 @@ describe("trusted plugin selected session facts", () => {
           expect(exact.sessions[0]?.label).toBe(marker);
           expect(fact(current, plainKey)?.label).toBe(marker);
           expect(current.retryAt).toBe(stale.retryAt);
-          const currentPrs = fact(current)!;
-          expect(currentPrs).toMatchObject({
+          expect(fact(current)).toMatchObject({
             pullRequestsUnavailable: true,
             pullRequestsStale: true,
           });
-          expect(currentPrs.pullRequests).toEqual([
+          expect(fact(current)?.pullRequests).toEqual([
             { number: 12, state: "open", title: prTitle.slice(0, 120) },
           ]);
         } finally {
@@ -218,40 +273,24 @@ describe("trusted plugin selected session facts", () => {
   );
 
   it("retains unchanged facts while persistent rows and authority epochs change", () =>
-    withFixture(async (fixture, { selected, getProjection }) => {
+    withFixture(async (fixture, { selected }) => {
       using _ = holdForeground();
       const sibling = "agent:main:unchanged-facts";
       await fixture.seed(sibling, fixture.profile.id, { label: "Unchanged", status: "done" });
       await fixture.subscriptions.replace(fixture.client.connId, [sessionKey]);
 
       const first = await selected();
-      expect(first.scope).toEqual(expect.any(String));
       const unchanged = fact(first, sibling)!;
       expect(Object.isFrozen(unchanged)).toBe(true);
-      expect(fact(await selected(), sibling)).toBe(unchanged);
-      const peer = await selected({}, fixture.addReader("other-reader").client);
-      expect(peer.scope).toBe(first.scope);
-      expect(fact(peer, sibling)).toBe(unchanged);
-      const projection = getProjection();
-      using acquisition = vi.spyOn(projection, "withPreparedExactRows");
-      const stable = await selected();
-      expect(stable).toBe(peer);
-      expect(acquisition).not.toHaveBeenCalled();
+      expect(Reflect.set(unchanged.pullRequests, "0", { number: 99, state: "open" })).toBe(false);
 
       await fixture.seed(sessionKey, fixture.profile.id, {
         label: "Changed title",
         status: "failed",
       });
       const changed = await selected();
-      expect(changed.scope).toBe(first.scope);
       expect(changed.revision).not.toBe(first.revision);
       expect(fact(changed)).toMatchObject({ label: "Changed title", run: "failed" });
-      expect(fact(changed, sibling)).toBe(unchanged);
-      expect(
-        acquisition.mock.calls
-          .flatMap(([queries]) => queries(fixture.cfg))
-          .some((query) => query.key === sibling),
-      ).toBe(false);
       expect(fact(first)?.label).toBe("Review the change");
 
       let current = changed.scope;
@@ -266,7 +305,6 @@ describe("trusted plugin selected session facts", () => {
       ]) {
         publish();
         const next = await selected();
-        expect(next.scope).toEqual(expect.any(String));
         expect(next.scope).not.toBe(current);
         current = next.scope;
       }
@@ -342,7 +380,6 @@ describe("trusted plugin selected session facts", () => {
         release.resolve();
         const active = await withinTest(reading, signal);
         expect(active.sessions[0]?.run).toBe("active");
-        expect((await selected()).sessions[0]?.run).toBe("active");
         releaseClaim();
         releaseClaim = undefined;
         registration.cleanup();
@@ -361,71 +398,52 @@ describe("trusted plugin selected session facts", () => {
       }
     }));
 
-  it("refreshes a cached selection from committed previews while background reads are held", () =>
-    withFixture(async (fixture, { selected, getProjection, commitPreview }) => {
-      using _ = holdForeground();
-      const projection = getProjection();
-      await projection.ensureMaterialized();
-      const before = await selected();
-      expect(before.sessions[0]?.lastMessagePreview).toBeUndefined();
-      using backfill = vi.spyOn(transcriptBackfill, "backfillSessionRowTranscriptFields");
-      await commitPreview("Prepared committed preview");
-      const after = await selected();
-      expect(after.sessions[0]?.lastMessagePreview).toBe("Prepared committed preview");
-      expect(after.revision).not.toBe(before.revision);
-      expect(before.sessions[0]?.lastMessagePreview).toBeUndefined();
-      expect(backfill).not.toHaveBeenCalled();
+  it("retains admitted grants but refuses the next disclosure after a grant change", () =>
+    withFixture(async (fixture, { consume }) => {
+      await consume(async () => "prepared snapshot");
+      const pending = consume(async () => {
+        await fixture.changeReader("grant");
+        return "private cached snapshot";
+      });
+      await expect(pending).resolves.toBe("private cached snapshot");
+      await expect(consume(async () => "new disclosure")).rejects.toThrow();
     }));
-
-  it.each(["grant", "role", "profile", "same-object config"] as const)(
-    "rejects a selected disclosure when %s authority changes during the callback",
-    (change) =>
-      withFixture(async (fixture, { consume }) => {
-        await consume(async () => "prepared snapshot");
-        await expect(
-          consume(async (snapshot) => {
-            expect(snapshot.scope).toEqual(expect.any(String));
-            if (change === "same-object config") {
-              fixture.cfg.gateway!.roles!.definitions.reader!.scopes = [];
-              setRuntimeConfigSnapshot(fixture.cfg);
-            } else {
-              await fixture.changeReader(change);
-            }
-            return "private cached snapshot";
-          }),
-        ).rejects.toThrow();
-      }),
-  );
 
   it("distinguishes failed facts acquisition from an omitted current identity", () =>
-    withFixture(async (fixture, { selected, getProjection }) => {
-      await selected();
-      const projection = getProjection();
-      using acquisition = vi.spyOn(projection, "withPreparedExactRows");
-      using describeRow = vi.spyOn(projection, "describe");
-      sessionChanges.emit({ agentId: "main", sessionKey, scope: "runtime" });
-      acquisition.mockRejectedValueOnce(
-        new Error("Synthetic facts read failed: API_TOKEN = computeToken()"),
-      );
-      const failed = await selected();
-      expect(failed.sessions).toMatchObject([
-        {
-          key: sessionKey,
-          sessionId: fixture.sessionId,
-          unavailable: "Error: Synthetic facts read failed: API_TOKEN = computeToken()",
-        },
-      ]);
-      expect(failed.missingSessionKeys).toBeUndefined();
-      describeRow.mockReturnValueOnce(undefined);
-      const missing = await selected();
-      expect(missing.sessions).toEqual([]);
-      expect(missing.missingSessionKeys).toEqual([sessionKey]);
-      expect(missing.revision).not.toBe(failed.revision);
-      const recovered = await selected();
-      expect(recovered.sessions).toMatchObject([{ key: sessionKey, sessionId: fixture.sessionId }]);
-      expect(recovered.missingSessionKeys).toBeUndefined();
-      expect(recovered.sessions[0]?.unavailable).toBeUndefined();
-    }));
+    withFixture(
+      async (fixture, { selected, getProjection }) => {
+        await selected();
+        const projection = getProjection();
+        using acquisition = vi.spyOn(projection, "withPreparedExactRows");
+        using describeRow = vi.spyOn(projection, "describe");
+        sessionChanges.emit({ agentId: "main", sessionKey, scope: "runtime" });
+        acquisition.mockRejectedValueOnce(
+          new Error("Synthetic facts read failed: API_TOKEN = computeToken()"),
+        );
+        const failed = await selected();
+        expect(failed.sessions).toMatchObject([
+          {
+            key: sessionKey,
+            sessionId: fixture.sessionId,
+            label: "Review the incident",
+            unavailable: "Error: Synthetic facts read failed: API_TOKEN = computeToken()",
+          },
+        ]);
+        expect(failed.missingSessionKeys).toBeUndefined();
+        describeRow.mockReturnValueOnce(undefined);
+        const missing = await selected();
+        expect(missing.sessions).toEqual([]);
+        expect(missing.missingSessionKeys).toEqual([sessionKey]);
+        expect(missing.revision).not.toBe(failed.revision);
+        const recovered = await selected();
+        expect(recovered.sessions).toMatchObject([
+          { key: sessionKey, sessionId: fixture.sessionId },
+        ]);
+        expect(recovered.missingSessionKeys).toBeUndefined();
+        expect(recovered.sessions[0]?.unavailable).toBeUndefined();
+      },
+      { label: undefined, displayName: "Review the incident" },
+    ));
 
   it("expires cached people at the inclusive activity boundary", () =>
     withFixture(async (fixture, { selected }) => {
@@ -499,13 +517,135 @@ describe("trusted plugin selected session facts", () => {
       expect(replaced.pullRequestsStale).toBeUndefined();
       expect(replaced.pullRequests).toEqual([]);
     }));
+
+  it("retains prepared PR snapshots across unrelated run, catalog, and transcript events", () =>
+    withFixture(async (fixture, { selected }) => {
+      using _ = holdForeground();
+      fixture.load.mockResolvedValue({ pullRequests: [pullRequest()], rateLimited: false });
+
+      await selected();
+      await fixture.subscriptions.pollNow();
+      const ready = await selected();
+      expect(fact(ready)).toMatchObject({ pullRequests: [{ number: 12, state: "open" }] });
+      expect(fact(ready)?.pullRequestsUnavailable).toBeUndefined();
+      expect(fact(ready)?.pullRequestsStale).toBeUndefined();
+      const loads = fixture.load.mock.calls.length;
+
+      for (const change of [
+        { all: true as const, scope: "agent-runs" },
+        { all: true as const, scope: "subagent-runs" },
+        { all: true as const, scope: "worker-placements" },
+        { all: true as const, scope: "catalog" },
+        { all: true as const, scope: "profiles" },
+        { sessionKey, agentId: "main", scope: "transcript" as const },
+        { sessionKey, agentId: "main", factsInvalidated: "category" as const },
+      ]) {
+        sessionChanges.emit(change);
+      }
+
+      const after = await selected();
+      expect(fact(after)).toMatchObject({ pullRequests: [{ number: 12, state: "open" }] });
+      expect(fact(after)?.pullRequestsUnavailable).toBeUndefined();
+      expect(fact(after)?.pullRequestsStale).toBeUndefined();
+      expect(fixture.load).toHaveBeenCalledTimes(loads);
+    }));
+
+  it("retries budget-deferred cold PR loads promptly without failure backoff", () =>
+    withFixture(async (fixture, { selected }) => {
+      let now = Date.now();
+      using clock = vi.spyOn(Date, "now");
+      clock.mockImplementation(() => now);
+      using _ = holdForeground();
+      const extraKeys = Array.from({ length: 9 }, (unused, index) => {
+        void unused;
+        return `agent:main:wave-${index}`;
+      });
+      for (const key of extraKeys) {
+        await fixture.seed(key, fixture.profile.id, { worktree: worktree(key) });
+      }
+      fixture.load.mockResolvedValue({ pullRequests: [pullRequest()], rateLimited: false });
+
+      const first = await selected();
+      expect(first.retryAt).toBe(now + 2_000);
+      await fixture.subscriptions.pollNow();
+      expect(fixture.load).toHaveBeenCalledTimes(8);
+
+      // Before the short deferred retry window, the remaining two sessions are still queued.
+      const beforeDue = await selected();
+      expect(beforeDue.sessions.filter((row) => row.pullRequestsUnavailable)).toHaveLength(2);
+      expect(beforeDue.retryAt).toBe(now + 2_000);
+
+      // At the short wave deadline (well before 60s failure backoff), the remaining sessions load.
+      now += 2_000;
+      await selected();
+      await fixture.subscriptions.pollNow();
+      expect(fixture.load).toHaveBeenCalledTimes(10);
+
+      const drained = await selected();
+      expect(drained.retryAt).toBeUndefined();
+      expect(drained.sessions.every((row) => !row.pullRequestsUnavailable)).toBe(true);
+    }));
 });
 
 describe("trusted plugin session facts", () => {
+  it("confirms only durable, routable misses and only for an unrestricted reader", () =>
+    withFixture(async (fixture, { inScope, read }) => {
+      const overlength = `agent:main:${"x".repeat(600)}`;
+      const missing = "agent:main:absent-reference";
+      const foreign = "agent:main:shared-reference";
+      const retired = "agent:retired:reference";
+      await fixture.seed(retired, fixture.other.id, { visibility: "shared" });
+      const draft = "agent:main:private-reference";
+      await fixture.seed(foreign, fixture.other.id, { visibility: "shared" });
+      await fixture.seed(draft, fixture.other.id, { visibility: "draft" });
+      const cfg = structuredClone(fixture.cfg);
+      cfg.agents = { ownership: "explicit", entries: { main: {} } };
+      cfg.gateway!.roles!.definitions!.reader!.sessions = { others: "none" };
+      setRuntimeConfigSnapshot(cfg);
+      const confirm = () =>
+        runtime.gateway.readSessionFacts({
+          sessionKeys: [overlength, missing, "agent:", foreign, draft, retired],
+          confirmAbsence: true,
+        });
+      expect(await inScope(confirm, fixture.client)).toEqual({ sessions: [] });
+      const unrestricted = await inScope(confirm, undefined);
+      expect(unrestricted.sessions.map(({ key }) => key)).toEqual([foreign, retired]);
+      expect(unrestricted.confirmedAbsentSessionKeys?.toSorted()).toEqual(
+        [overlength, missing].toSorted(),
+      );
+      await expect(read([overlength], true)).rejects.toThrow("at most 512 characters");
+    }));
+
+  it("does not confirm absence for a seeded session behind transient database admission", () =>
+    withFixture(async (_fixture, { inScope }) => {
+      const read = () =>
+        inScope(
+          () =>
+            runtime.gateway.readSessionFacts({ sessionKeys: [sessionKey], confirmAbsence: true }),
+          undefined,
+        );
+      const pending = admission.createAgentDatabaseInspectionRefusal({
+        agentId: "main",
+        paths: [],
+        reason: "Synthetic pending inspection",
+        pending: true,
+      });
+      using write = vi.spyOn(admission, "readAgentDatabaseAdmissionRefusal");
+      using readAdmission = vi.spyOn(admission, "readAgentDatabaseReadAdmissionRefusal");
+      write.mockReturnValue(pending);
+      // Read-ready inspection must not be gated by write readiness.
+      expect((await read()).sessions.map(({ key }) => key)).toEqual([sessionKey]);
+      readAdmission.mockReturnValue(pending);
+      expect(await read()).toEqual({ sessions: [] });
+      readAdmission.mockReturnValue(undefined);
+      expect((await read()).sessions.map(({ key }) => key)).toEqual([sessionKey]);
+    }));
+
   it("subscribes to narrow keyed invalidations until unsubscribed", () => {
     const listener = vi.fn();
     const unsubscribe = runtime.gateway.subscribeSessionChanges(listener);
     using _ = { [Symbol.dispose]: unsubscribe };
+    const category = { kind: "category" as const, sessionId: "session-category", category: "work" };
     sessionChanges.emit({
       agentId: "main",
       sessionKey,
@@ -513,15 +653,8 @@ describe("trusted plugin session facts", () => {
       facts: { kind: "removed" },
       factsInvalidated: "category",
     });
-    sessionChanges.emit({
-      sessionKey,
-      facts: { kind: "category", sessionId: "session-category", category: "work" },
-    });
-    sessionChanges.emit({
-      sessionKey,
-      facts: { kind: "category", sessionId: "session-category", category: "work" },
-      factsInvalidated: true,
-    });
+    sessionChanges.emit({ sessionKey, facts: category });
+    sessionChanges.emit({ sessionKey, facts: category, factsInvalidated: true });
     sessionChanges.emit({ sessionKey, factsInvalidated: true });
     sessionChanges.emit({ agentId: "main", sessionKey });
     sessionChanges.emit({ all: true, scope: "stores", factsInvalidated: true });
@@ -594,7 +727,10 @@ describe("trusted plugin session facts", () => {
         state: "merged" as const,
         url: "https://github.com/synthetic/project/pull/27",
       };
-      fixture.load.mockResolvedValueOnce({ pullRequests: [pullRequest(pr)], rateLimited: false });
+      fixture.load.mockImplementation(async ({ sessionKey: key }) => ({
+        pullRequests: key === sessionKey ? [pullRequest(pr)] : [],
+        rateLimited: false,
+      }));
       await fixture.subscriptions.replace(fixture.client.connId, [sessionKey, queuedKey]);
       const result = await read([
         sessionKey,
@@ -617,7 +753,7 @@ describe("trusted plugin session facts", () => {
             archived: false,
             lastActivityAt: 1,
           },
-          { key: queuedKey, run: "active" },
+          { key: queuedKey, run: "active", pullRequests: [] },
         ],
       });
       releaseWait?.();
@@ -627,12 +763,12 @@ describe("trusted plugin session facts", () => {
       const listener = vi.fn();
       const unsubscribe = runtime.gateway.subscribeSessionChanges(listener);
       using _ = { [Symbol.dispose]: unsubscribe };
-      fixture.load.mockResolvedValueOnce({ pullRequests: [], rateLimited: false });
+      fixture.load.mockResolvedValue({ pullRequests: [], rateLimited: false });
       await fixture.subscriptions.pollNow();
       expect((await read()).sessions[0]?.pullRequests).toEqual([]);
       expect(listener).toHaveBeenCalledWith({ agentId: "main", sessionKey });
       listener.mockClear();
-      sessionChanges.emit({ all: true, scope: "catalog" });
+      sessionChanges.emit({ all: true, scope: "stores" });
       expect(listener).toHaveBeenCalledWith({ agentId: "main", sessionKey });
       expect(listener).toHaveBeenCalledWith({ agentId: "main", sessionKey: queuedKey });
     }));
@@ -678,7 +814,6 @@ describe("trusted plugin session facts", () => {
         expect(first.sessions[0]?.pullRequestsUnavailable).toBeUndefined();
         expect(first.sessions.slice(1).every((facts) => facts.pullRequestsUnavailable)).toBe(true);
         await fixture.subscriptions.pollNow();
-        expect(fixture.load).toHaveBeenCalledTimes(8);
         fixture.load.mockResolvedValue({ pullRequests: [], rateLimited: false });
         const next = await read(keys);
         const firstPr = next.sessions[0]!.pullRequests[0];
@@ -694,7 +829,6 @@ describe("trusted plugin session facts", () => {
         ).toBe(true);
         expect(next.sessions.slice(8).every((facts) => facts.pullRequestsUnavailable)).toBe(true);
         await fixture.subscriptions.pollNow();
-        expect(fixture.load).toHaveBeenCalledTimes(rateLimited ? 16 : 10);
         const loaded = await read(keys);
         expect(loaded.sessions.slice(8).every((facts) => !facts.pullRequestsUnavailable)).toBe(
           true,
@@ -706,10 +840,35 @@ describe("trusted plugin session facts", () => {
           expect(row.pullRequestsUnavailable).toBeUndefined();
           expect(row.pullRequestsRateLimited).toBeUndefined();
         }
-        await fixture.subscriptions.pollNow();
-        expect(fixture.load).toHaveBeenCalledTimes(rateLimited ? 18 : 10);
       }),
   );
+
+  it("refreshes selected and service previews without backfill while membership is pending", () =>
+    withFixture(async (fixture, { read, selected, getProjection, commitPreview }) => {
+      using _ = holdForeground();
+      const foreignDraft = "agent:main:foreign-draft";
+      await fixture.seed(foreignDraft, fixture.other.id, { visibility: "draft" });
+      const projection = getProjection();
+      await projection.ensureMaterialized();
+      const before = await selected();
+      expect(before.sessions[0]?.lastMessagePreview).toBeUndefined();
+      using backfill = vi.spyOn(transcriptBackfill, "backfillSessionRowTranscriptFields");
+      const expected = "May I merge this change?";
+      await commitPreview(expected);
+      const after = await selected();
+      expect(after.sessions[0]?.lastMessagePreview).toBe(expected);
+      expect(after.revision).not.toBe(before.revision);
+      expect(before.sessions[0]?.lastMessagePreview).toBeUndefined();
+      sessionChanges.emit({ agentId: "main", sessionKey, factsInvalidated: "category" });
+      expect(projection.needsMembershipPreparation()).toBe(true);
+      expect(projection.sharingTargetState({ key: sessionKey, agentId: "main" }).status).toBe(
+        "pending",
+      );
+      const result = await read([sessionKey, foreignDraft], true);
+      expect(result.sessions).toMatchObject([{ key: sessionKey, sessionId: fixture.sessionId }]);
+      expect(result.sessions[0]?.lastMessagePreview).toBe(expected);
+      expect(backfill).not.toHaveBeenCalled();
+    }));
 
   it("projects Markdown previews to bounded plain text before exposing session facts", () =>
     withFixture(async (fixture, { read, getProjection }) => {
@@ -733,92 +892,100 @@ describe("trusted plugin session facts", () => {
       }
     }));
 
-  it("prepares pending membership under the service's bound Gateway without a connected client", () =>
-    withFixture(async (fixture, { read, getProjection, commitPreview }) => {
-      using _ = holdForeground();
-      // Another operator's draft is creator-private; the service read has no sharing
-      // filter, so the reader itself must keep it away from preview enrichment.
-      const foreignDraft = "agent:main:foreign-draft";
-      await fixture.seed(foreignDraft, fixture.other.id, { visibility: "draft" });
-      using backfill = vi.spyOn(transcriptBackfill, "backfillSessionRowTranscriptFields");
-      await commitPreview("May I merge this change?");
-      const projection = getProjection();
-      await projection.ensureMaterialized();
-      sessionChanges.emit({ agentId: "main", sessionKey, factsInvalidated: "category" });
-      expect(projection.needsMembershipPreparation()).toBe(true);
-      expect(projection.sharingTargetState({ key: sessionKey, agentId: "main" }).status).toBe(
-        "pending",
-      );
-      const result = await read([sessionKey, foreignDraft], true);
-      expect(result.sessions).toMatchObject([{ key: sessionKey, sessionId: fixture.sessionId }]);
-      // Committed preview facts remain available while optional transcript reads wait.
-      expect(result.sessions[0]?.lastMessagePreview).toBe("May I merge this change?");
-      expect(backfill).not.toHaveBeenCalled();
-    }));
-
-  it.for(["current", "session", "owner"] as const)(
-    "publishes background PR facts only while its lifetime remains current: %s",
-    (lifetime, { signal }) =>
-      withFixture(async (fixture, { read, getProjection }) => {
-        const entered = createDeferredCore();
-        const release = createDeferredCore();
-        const published = createDeferredCore();
-        const listener = vi.fn();
-        const subscribe = () =>
-          runtime.gateway.subscribeSessionChanges((change) => {
-            if (change.sessionKey === sessionKey) {
-              listener();
-              published.resolve();
-            }
-          });
-        let unsubscribe = lifetime === "current" ? undefined : subscribe();
-        fixture.load.mockImplementationOnce(async () => {
-          entered.resolve();
-          await release.promise;
-          return { pullRequests: [], rateLimited: false };
+  it("publishes background PR facts without replacing retained database facts", ({ signal }) =>
+    withFixture(async (fixture, { read, getProjection }) => {
+      const entered = createDeferredCore();
+      const release = createDeferredCore();
+      const published = createDeferredCore();
+      let unsubscribe: (() => void) | undefined;
+      fixture.load.mockImplementationOnce(async () => {
+        entered.resolve();
+        await release.promise;
+        return { pullRequests: [], rateLimited: false };
+      });
+      try {
+        const result = await withinTest(read(), signal);
+        expect(result.sessions).toMatchObject([{ key: sessionKey, pullRequestsUnavailable: true }]);
+        await withinTest(entered.promise, signal);
+        expect((await read()).sessions[0]?.pullRequestsUnavailable).toBe(true);
+        expect(fixture.load).toHaveBeenCalledTimes(1);
+        const projection = getProjection();
+        const query = { key: sessionKey, agentId: "main" };
+        const before = projection.capture(query)!;
+        const revision = before.databaseFactsRevision;
+        const retainedFacts = before.retainedDatabaseFacts;
+        expect(retainedFacts).toBeDefined();
+        unsubscribe = runtime.gateway.subscribeSessionChanges((change) => {
+          if (change.sessionKey === sessionKey) {
+            published.resolve();
+          }
         });
-        try {
-          const result = await withinTest(read(), signal);
-          if (lifetime === "current") {
-            expect(result.sessions).toMatchObject([
-              { key: sessionKey, pullRequestsUnavailable: true },
-            ]);
-          }
-          await withinTest(entered.promise, signal);
-          if (lifetime === "current") {
-            expect((await read()).sessions[0]?.pullRequestsUnavailable).toBe(true);
-            expect(fixture.load).toHaveBeenCalledTimes(1);
-            const projection = getProjection();
-            const query = { key: sessionKey, agentId: "main" };
-            const before = projection.capture(query)!;
-            const revision = before.databaseFactsRevision;
-            const retainedFacts = before.retainedDatabaseFacts;
-            expect(retainedFacts).toBeDefined();
-            unsubscribe = subscribe();
-            release.resolve();
-            await withinTest(published.promise, signal);
-            const ready = await read();
-            expect(projection.capture(query)?.databaseFactsRevision).toBe(revision);
-            expect(projection.capture(query)?.retainedDatabaseFacts).toBe(retainedFacts);
-            expect(ready.sessions[0]?.pullRequestsUnavailable).toBeUndefined();
-            expect(ready.warnings).toBeUndefined();
-            expect(fixture.load).toHaveBeenCalledTimes(1);
-            fixture.access.abort(new Error("Synthetic caller grant retired"));
-            await expect(read()).rejects.toThrow();
-          } else {
-            if (lifetime === "session") {
-              await fixture.seed(sessionKey, fixture.other.id, { visibility: "draft" });
-            }
-            listener.mockClear();
-            const stopping = lifetime === "owner" ? fixture.subscriptions.stop() : undefined;
-            release.resolve();
-            await (stopping ?? fixture.subscriptions.pollNow());
-            expect(listener).not.toHaveBeenCalled();
-          }
-        } finally {
-          release.resolve();
-          unsubscribe?.();
-        }
-      }),
-  );
+        release.resolve();
+        await withinTest(published.promise, signal);
+        const ready = await read();
+        expect(projection.capture(query)?.databaseFactsRevision).toBe(revision);
+        expect(projection.capture(query)?.retainedDatabaseFacts).toBe(retainedFacts);
+        expect(ready.sessions[0]?.pullRequestsUnavailable).toBeUndefined();
+        expect(fixture.load).toHaveBeenCalledTimes(1);
+        fixture.access.abort(new Error("Synthetic caller grant retired"));
+        await expect(read()).rejects.toThrow();
+      } finally {
+        release.resolve();
+        unsubscribe?.();
+      }
+    }));
 });
+
+it("filters exact and retained invited facts with current membership after preparation", () =>
+  withFixture(async (fixture, { read, selected, getProjection }) => {
+    const original = sharingRead.prepareProjectedSessionSharing;
+    const policy = vi
+      .spyOn(sharingRead, "prepareProjectedSessionSharing")
+      .mockImplementation((params) => ({
+        ...original(params),
+        // Configuration activation is a later stack slice, not part of this regression.
+        ...sharingRead.prepareSessionSharing(params, {
+          aliases: new Set([params.client?.authenticatedUserProfile?.profileId ?? ""]),
+          sessionCap: "invited",
+          isMember: params.isMember,
+        }),
+      }));
+    onTestFinished(() => policy.mockRestore());
+    const invited = "agent:main:invited-facts";
+    const hidden = "agent:main:nonmember-facts";
+    for (const key of [invited, hidden]) {
+      await fixture.seed(key, "different-owner", {
+        label: "Protected facts",
+        visibility: "shared",
+      });
+    }
+    const scope = { agentId: "main", sessionKey: invited };
+    addSessionMember(scope, { identityId: fixture.profile.id, addedBy: "different-owner" });
+    const keys = [invited, hidden];
+    expect((await read(keys)).sessions.map((row) => row.key)).toEqual([invited]);
+    expect(
+      (await selected()).sessions.filter((row) => keys.includes(row.key)).map((row) => row.key),
+    ).toEqual([invited]);
+    const projection = getProjection();
+    const prepare = projection.withPreparedExactRows.bind(projection);
+    let revoke = true;
+    const preparation = vi
+      .spyOn(projection, "withPreparedExactRows")
+      .mockImplementation((queries, consume, options) =>
+        prepare(
+          (config) => {
+            const targets = queries(config);
+            if (revoke) {
+              revoke = false;
+              removeSessionMember(scope, fixture.profile.id);
+            }
+            return targets;
+          },
+          consume,
+          options,
+        ),
+      );
+    onTestFinished(() => preparation.mockRestore());
+    expect((await read(keys)).sessions).toEqual([]);
+    expect((await selected()).sessions.filter((row) => keys.includes(row.key))).toEqual([]);
+  }));

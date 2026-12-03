@@ -1,12 +1,6 @@
-import { tempWorkspace } from "@openclaw/fs-safe/temp";
 // Owns private, short-lived environment transport for Docker and Podman commands.
 import { normalizeEnvVarKey } from "./host-env-security.js";
 import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
-
-type ContainerEnvFile = {
-  path: string;
-  cleanup: () => Promise<void>;
-};
 
 export function getContainerEnvFileEntryIssue(
   key: string,
@@ -24,7 +18,7 @@ export function getContainerEnvFileEntryIssue(
 /** Stages engine environment values outside process arguments until the caller-owned cleanup. */
 export async function createContainerEnvFile(
   env: Readonly<Record<string, string>>,
-): Promise<ContainerEnvFile> {
+): Promise<{ path: string; cleanup: () => Promise<void> }> {
   let content = "";
   const entries = Object.entries(env).toSorted(([left], [right]) => left.localeCompare(right));
   for (const [key, value] of entries) {
@@ -44,6 +38,8 @@ export async function createContainerEnvFile(
     }
     content += `${key}=${value}\n`;
   }
+  // Config validation also uses this module without staging a container environment.
+  const { tempWorkspace } = await import("@openclaw/fs-safe/temp");
   const workspace = await tempWorkspace({
     rootDir: resolvePreferredOpenClawTmpDir(),
     prefix: "openclaw-container-env-",
@@ -52,7 +48,8 @@ export async function createContainerEnvFile(
   });
 
   try {
-    const filePath = await workspace.write("container.env", content);
+    // The engine consumes this scratch file before cleanup; no restart reuses it.
+    const filePath = await workspace.store.write("container.env", content, { durable: false });
     return {
       path: filePath,
       cleanup: async () => {

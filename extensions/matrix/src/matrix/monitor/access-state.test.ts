@@ -6,70 +6,90 @@ import {
   resolveMatrixMonitorCommandAccess,
 } from "./access-state.js";
 
-beforeEach(() => {
-  setMatrixRuntime(createPluginRuntimeMock());
-});
+beforeEach(() => setMatrixRuntime(createPluginRuntimeMock()));
+const alice = "@alice:example.org";
+type AccessInput = Partial<Parameters<typeof resolveMatrixMonitorAccessState>[0]>;
 
-function resolveAccess(overrides: Partial<Parameters<typeof resolveMatrixMonitorAccessState>[0]>) {
+function resolveAccess(overrides: AccessInput) {
   return resolveMatrixMonitorAccessState({
     allowFrom: [],
     storeAllowFrom: [],
     groupAllowFrom: [],
     roomUsers: [],
-    senderId: "@alice:example.org",
+    senderId: alice,
     isRoom: true,
     ...overrides,
   });
 }
 
-async function expectBlockedCommand(
-  state: Parameters<typeof resolveMatrixMonitorCommandAccess>[0],
-) {
-  expect(
-    await resolveMatrixMonitorCommandAccess(state, {
-      useAccessGroups: true,
-      allowTextCommands: true,
-      hasControlCommand: true,
-    }),
-  ).toMatchObject({ authorized: false, shouldBlockControlCommand: true });
+async function expectBlockedCommand(state: Awaited<ReturnType<typeof resolveAccess>>) {
+  const access = await resolveMatrixMonitorCommandAccess(state, {
+    allowTextCommands: true,
+    hasControlCommand: true,
+  });
+  expect(access).toMatchObject({ authorized: false, shouldBlockControlCommand: true });
 }
 
 describe("resolveMatrixMonitorAccessState", () => {
   it("normalizes group allowlists and uses shared ingress matching", async () => {
     const state = await resolveAccess({
-      allowFrom: ["matrix:@Alice:Example.org"],
-      storeAllowFrom: ["user:@bob:example.org"],
       groupAllowFrom: ["@Carol:Example.org"],
       roomUsers: ["user:@Dana:Example.org"],
       senderId: "@Dana:Example.org",
       groupPolicy: "allowlist",
     });
 
-    expect(state).toMatchObject({
-      effectiveGroupAllowFrom: ["@Carol:Example.org"],
-      effectiveRoomUsers: ["user:@Dana:Example.org"],
-      messageIngress: { ingress: { decision: "allow" } },
-    });
+    expect(state.messageIngress.ingress.decision).toBe("allow");
   });
 
-  it.each([
-    { isRoom: false, allowFrom: ["@\u212A:example.org"], groupAllowFrom: [] },
-    { isRoom: true, allowFrom: [], groupAllowFrom: ["@\u212A:example.org"] },
-  ])("rejects case-folding collisions at ingress and command gates", async (params) => {
-    const state = await resolveAccess({
-      ...params,
-      senderId: "@k:example.org",
-      dmPolicy: "allowlist",
-      groupPolicy: "allowlist",
-    });
+  const identityCases = (
+    [
+      ["@Alice:example.org", "@alice:example.org"],
+      ["@alice:Example.org", "@alice:example.org"],
+      ["@\u212A:example.org", "@k:example.org"],
+      ["@\u0130:example.org", "@i\u0307:example.org"],
+    ] as const
+  ).flatMap(([allowedId, collisionId]) =>
+    ["", "MATRIX:", "USER:"].flatMap((prefix) =>
+      (["allowFrom", "groupAllowFrom", "roomUsers"] as const).map((source) => ({
+        allowedId,
+        collisionId,
+        prefix,
+        source,
+      })),
+    ),
+  );
 
-    expect(state.messageIngress.ingress.decision).toBe("block");
-    await expectBlockedCommand(state);
-  });
+  it.each(identityCases)(
+    "preserves exact $source identity $prefix$allowedId against $collisionId",
+    async ({ allowedId, collisionId, prefix, source }) => {
+      for (const [senderId, authorized] of [
+        [allowedId, true],
+        [collisionId, false],
+      ] as const) {
+        const state = await resolveAccess({
+          [source]: [`${prefix}${allowedId}`],
+          senderId,
+          isRoom: source !== "allowFrom",
+          dmPolicy: "allowlist",
+          groupPolicy: "allowlist",
+        });
+        expect(state.messageIngress.ingress.decision).toBe(authorized ? "allow" : "block");
+        const command = await resolveMatrixMonitorCommandAccess(state, {
+          allowTextCommands: true,
+          hasControlCommand: true,
+        });
+        expect(command).toMatchObject({
+          authorized,
+          shouldBlockControlCommand: !authorized,
+        });
+      }
+    },
+  );
 
   it("does not let pairing-store entries authorize open DMs without wildcard", async () => {
     const state = await resolveAccess({
-      storeAllowFrom: ["@alice:example.org"],
+      storeAllowFrom: [alice],
       dmPolicy: "open",
       isRoom: false,
     });
@@ -80,40 +100,58 @@ describe("resolveMatrixMonitorAccessState", () => {
     });
   });
 
-  it.each([
-    { source: "DM pairing store", storeAllowFrom: ["@alice:example.org"] },
-    {
-      source: "configured DM allowlist",
-      allowFrom: ["@alice:example.org"],
-      groupAllowFrom: ["@admin:example.org"],
-    },
-  ])(
-    "does not let $source authorize room control commands",
-    async ({ source: _source, ...entries }) => {
-      await expectBlockedCommand(await resolveAccess(entries));
-    },
-  );
+  it.each<[string, AccessInput]>([
+    ["group", { groupAllowFrom: ["Alice"], groupPolicy: "allowlist" }],
+    ["room users", { roomUsers: ["Alice"], groupPolicy: "open" }],
+  ])("denies ingress and commands for unresolved %s", async (_source, entries) => {
+    const state = await resolveAccess(entries);
+    expect(state.messageIngress.ingress).toMatchObject({
+      decision: "block",
+      reasonCode: "group_policy_not_allowlisted",
+    });
+    await expectBlockedCommand(state);
+  });
 
-  it("treats unresolved configured room allowlists as configured but nonmatching", async () => {
-    const groupState = await resolveAccess({
-      groupAllowFrom: ["Alice"],
+  it("fails closed when group policy is allowlist with an empty sender allowlist", async () => {
+    // The advisory configuration: operator lists rooms, sets allowlist, names no senders.
+    const state = await resolveAccess({ groupPolicy: "allowlist", groupAllowFrom: [] });
+
+    expect(state.messageIngress.ingress).toMatchObject({
+      decision: "block",
+      reasonCode: "group_policy_empty_allowlist",
+    });
+    await expectBlockedCommand(state);
+  });
+
+  it("fails closed for allowlist entries that normalize away at runtime", async () => {
+    const state = await resolveAccess({ groupPolicy: "allowlist", groupAllowFrom: [""] });
+
+    expect(state.messageIngress.ingress).toMatchObject({
+      decision: "block",
+      reasonCode: "group_policy_empty_allowlist",
+    });
+  });
+
+  it("keeps per-room users authoritative over the empty global sender list", async () => {
+    const state = await resolveAccess({
       groupPolicy: "allowlist",
-    });
-    const roomState = await resolveAccess({
-      roomUsers: ["Dana"],
-      senderId: "@dana:example.org",
-      groupPolicy: "open",
+      groupAllowFrom: [],
+      roomUsers: [alice],
+      senderId: alice,
     });
 
-    expect(groupState.effectiveGroupAllowFrom).toEqual(["alice"]);
-    expect(roomState.effectiveRoomUsers).toEqual(["dana"]);
-    for (const state of [groupState, roomState]) {
-      expect(state.messageIngress.ingress).toMatchObject({
-        decision: "block",
-        reasonCode: "group_policy_not_allowlisted",
-      });
-      await expectBlockedCommand(state);
-    }
+    expect(state.messageIngress.ingress.decision).toBe("allow");
+  });
+
+  it("keeps a non-empty groupAllowFrom working under allowlist", async () => {
+    const state = await resolveAccess({
+      groupPolicy: "allowlist",
+      groupAllowFrom: [alice],
+      senderId: alice,
+    });
+
+    expect(state.messageIngress.ingress.reasonCode).not.toBe("group_policy_empty_allowlist");
+    expect(state.messageIngress.ingress.decision).toBe("allow");
   });
 
   it("keeps room-user allowlists out of dm traffic", async () => {

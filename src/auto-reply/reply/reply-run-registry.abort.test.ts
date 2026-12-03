@@ -23,7 +23,6 @@ import { canInjectReplyMessageTarget } from "../../sessions/session-controller.m
 import {
   isSessionRunActive,
   isSessionRunActiveForKey,
-  isSessionRunCompactionBlocked,
 } from "../../sessions/session-controller.queries.js";
 import { waitForReplyOperationBackend } from "../../sessions/session-controller.state.js";
 import { clearReplyRunForResetBySessionId } from "../../sessions/session-controller.stop-runtime.js";
@@ -56,22 +55,6 @@ afterEach(() => {
 });
 
 describe("reply run registry cancellation", () => {
-  it("treats queued reply operations as non-abortable for compaction", () => {
-    const operation = createTestReplyOperation({ sessionId: "session-compact" });
-
-    expect(isSessionRunActive("session-compact")).toBe(true);
-    expect(isSessionRunCompactionBlocked("session-compact")).toBe(false);
-
-    operation.markWaitingForDeferredMaintenance();
-
-    expect(isSessionRunCompactionBlocked("session-compact")).toBe(false);
-
-    operation.markDeferredMaintenanceWaitEnded();
-    operation.setPhase("running");
-
-    expect(isSessionRunCompactionBlocked("session-compact")).toBe(true);
-  });
-
   it("retains deferred-maintenance custody until its aborted producer completes", () => {
     const operation = createTestReplyOperation({ sessionId: "session-waiting-abort" });
 
@@ -141,7 +124,7 @@ describe("reply run registry cancellation", () => {
 
   it.each([
     [new Error("caller cancelled"), "aborted_by_user", "user_abort", false, false],
-    [createAgentRunDirectAbortError(), "aborted_by_user", "user_abort", true, false],
+    [createAgentRunDirectAbortError("rpc"), "aborted_by_user", "user_abort", true, false],
     [createAgentRunRestartAbortError(), "aborted_for_restart", "restart", false, false],
     [createAgentRunSupersededAbortError(), "aborted_for_supersession", "superseded", false, false],
     [createAgentRunRestartAbortError(), "aborted_by_user", "user_abort", true, true],

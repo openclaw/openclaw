@@ -1,3 +1,4 @@
+import { deserialize } from "node:v8";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { encodeNativeWorkerFailure } from "../../infra/worker-native-error.js";
 import { BrokerResourceClaims } from "./resource-host.js";
@@ -15,7 +16,7 @@ function fixture() {
     failed: vi.fn<(error: Error) => void>(),
   };
   const claims = new BrokerResourceClaims({
-    transmit,
+    transmit: (request) => transmit(Buffer.isBuffer(request) ? deserialize(request) : request),
     markReady: vi.fn(),
     refreshReference: vi.fn(),
   });
@@ -39,10 +40,7 @@ function fixture() {
     return lease;
   };
   const closeRequest = () => {
-    const close = transmit.mock.calls
-      .map(([request]) => request)
-      .find((request) => request.type === "resource-close");
-    expect(close).toBeDefined();
+    const close = transmit.mock.calls.find(([request]) => request.type === "resource-close")?.[0];
     if (!close || close.type !== "resource-close") {
       throw new Error("Expected the actual resource close request");
     }
@@ -165,6 +163,35 @@ it("keeps pending cleanup when an earlier resource failure arrives through paren
   expect(claims.size).toBe(0);
 });
 
+it("notifies every captured resource and retains callback failures in order", () => {
+  const { claims, capture, callbacks } = fixture();
+  capture(1);
+  capture(2);
+  const failure = new Error("transport lost");
+  const failures = [new Error("first callback failed"), new Error("second callback failed")];
+  for (const callbackError of failures) {
+    callbacks.failed.mockImplementationOnce(() => {
+      throw callbackError;
+    });
+  }
+  try {
+    claims.fail(failure);
+    expect.unreachable("callback failures must be reported");
+  } catch (error) {
+    expect(error).toBeInstanceOf(AggregateError);
+    if (!(error instanceof AggregateError)) {
+      throw error;
+    }
+    expect(error.message).toBe("Native resource failure callback failed");
+    expect(error.errors).toHaveLength(failures.length);
+    failures.forEach((callbackError, index) => expect(error.errors[index]).toBe(callbackError));
+  }
+  expect(callbacks.failed.mock.calls).toEqual([[failure], [failure]]);
+  expect(claims.hasOpenClaims).toBe(true);
+  expect(() => claims.fail(failure)).not.toThrow();
+  expect(callbacks.failed).toHaveBeenCalledTimes(2);
+});
+
 it("settles owner receipts independently and preserves rejection through cleanup and close", async () => {
   const { claims, capture, transmit, callbacks, closeRequest } = fixture();
   const lease = capture(1);
@@ -256,4 +283,45 @@ it("drops unsent owner delivery when native close precedes its acknowledgment", 
   sibling.abandonUnattached();
   lease.release();
   expect(claims.size).toBe(0);
+});
+
+it("unrefs passive custody but retains startup, delivery and failed close settlement", async () => {
+  const { claims, capture, closeRequest } = fixture();
+  const lease = capture(1);
+  expect(claims.hasReferencedClaims).toBe(true);
+  lease.setReferenced(false);
+  expect(claims.hasReferencedClaims).toBe(true);
+  lease.receive({ type: "resource-ready", id: 1, pid: 42, generation: 1 });
+  expect(claims.hasReferencedClaims).toBe(true);
+  lease.receive({ type: "resource-created", id: 1 });
+  expect(claims.hasReferencedClaims).toBe(false);
+  expect(claims.hasOpenClaims).toBe(true);
+
+  lease.setReferenced(true);
+  expect(claims.hasReferencedClaims).toBe(true);
+  lease.setReferenced(false);
+  const delivery = lease.ownerMessage("synthetic delivery");
+  expect(claims.hasReferencedClaims).toBe(true);
+  lease.receive({ type: "resource-owner-received", id: 1, sequence: delivery.sequence });
+  expect(claims.hasReferencedClaims).toBe(false);
+
+  const closing = lease.close();
+  expect(claims.hasReferencedClaims).toBe(true);
+  await Promise.resolve();
+  const close = closeRequest();
+  lease.receive({
+    type: "resource-close-error",
+    id: 1,
+    requestId: close.requestId,
+    error: encodeNativeWorkerFailure(new Error("synthetic close failure")),
+    resourceError: false,
+  });
+  await expect(closing).rejects.toThrow("synthetic close failure");
+  expect(claims.hasReferencedClaims).toBe(true);
+  expect(claims.hasOpenClaims).toBe(true);
+  expect(() => lease.release()).toThrow(/must close before release/);
+  lease.receive({ type: "resource-closed", id: 1, requestId: close.requestId });
+  expect(claims.hasReferencedClaims).toBe(false);
+  expect(claims.hasOpenClaims).toBe(false);
+  lease.release();
 });

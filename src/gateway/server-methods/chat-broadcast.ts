@@ -1,3 +1,4 @@
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { getReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
@@ -9,8 +10,10 @@ import {
 } from "../chat-abort-lifecycle-internal.js";
 import { projectChatDisplayMessage } from "../chat-display-projection.js";
 import { capLiveAssistantText } from "../live-chat-projector.js";
+import { captureNotificationRunFacts } from "../notification-run-facts.js";
 import type { GatewayBroadcastOpts } from "../server-broadcast-types.js";
 import { tryResolveSessionCompatibilityOwnerAgentId } from "../session-request-agent.js";
+import type { NotificationRunFacts } from "./shared-types.js";
 import type { GatewayRequestContext } from "./types.js";
 
 type ChatBroadcastContext = Pick<
@@ -95,6 +98,8 @@ type ChatBroadcastParams = {
   runId: string;
   sessionKey: string;
   agentId?: string;
+  /** The ending run's facts when its runtime id differs from `runId`. */
+  notificationRun?: NotificationRunFacts;
 };
 
 function broadcastChatPayload(
@@ -125,6 +130,7 @@ type ChatFrame = ChatTerminal | { state: "delta"; text: string };
 function broadcastChatFrame(
   params: ChatBroadcastParams & ChatFrame,
   liveText?: GatewayBroadcastOpts["liveText"],
+  excludeClientCapability?: GatewayBroadcastOpts["excludeClientCapability"],
 ): void {
   const visibility = getAgentRunContext(params.runId);
   if (visibility?.isControlUiVisible === false && visibility.projectSessionMessages === false) {
@@ -168,7 +174,14 @@ function broadcastChatFrame(
     (group
       ? { group, settle: params.state === "final" || params.state === "error" ? true : undefined }
       : undefined);
+  // A terminal carries its run's facts; a runtime-owned id is read here while it is current.
+  const notificationRun =
+    params.state === "delta"
+      ? undefined
+      : (params.notificationRun ?? captureNotificationRunFacts(params.runId));
   const opts: GatewayBroadcastOpts = {
+    ...(excludeClientCapability ? { excludeClientCapability } : {}),
+    ...(notificationRun ? { notificationRun } : {}),
     ...(delivery ? { liveText: delivery } : {}),
     ...(liveText ? { dropIfSlow: true } : {}),
     sessionKeys: resolveChatSessionKeys({
@@ -178,6 +191,15 @@ function broadcastChatFrame(
     }),
   };
   broadcastChatPayload({ ...params, agentId: payloadAgentId }, "chat", payload, opts);
+}
+
+/** Text-only clients need one acknowledgment; queue-aware clients use pending inputs. */
+export function broadcastChatQueueNotice(params: ChatBroadcastParams & { text: string }): void {
+  broadcastChatFrame(
+    { ...params, state: "delta" },
+    undefined,
+    GATEWAY_CLIENT_CAPS.CHAT_QUEUE_STATUS,
+  );
 }
 
 export function broadcastChatDelta(
@@ -216,6 +238,7 @@ export function broadcastChatTerminal(params: ChatTerminalBroadcastParams & Chat
   ) {
     return;
   }
+  params.context.chatRunState?.flushPendingText(params.runId);
   markChatAbortTerminalOutcome(params.terminalEntry);
   broadcastChatFrame(params);
   params.context.agentRunSeq.delete(params.runId);

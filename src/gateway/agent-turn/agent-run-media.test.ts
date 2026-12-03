@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
@@ -9,6 +10,7 @@ import { makeRunAgentAttemptParams } from "../../agents/command/attempt-executio
 import { runAgentAttempt } from "../../agents/command/attempt-execution.js";
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
 import { createEmbeddedAttemptTranscriptLifecycle } from "../../agents/embedded-agent-runner/run/attempt-transcript-lifecycle.js";
+import { buildSourceReplyPayloadState } from "../../agents/embedded-agent-runner/run/source-reply-payloads.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
@@ -102,13 +104,14 @@ async function storedImage(sessionKey: string, png?: Buffer) {
 
 type MediaFinal = {
   payloads?: ReplyPayload[];
+  committedMirror?: Record<string, unknown>;
   options?: Partial<AgentCommandGatewayIngressOpts>;
   incognito?: boolean;
   changeAfterPreparation?: "abort" | "permission" | "placement" | "route";
   abortAfterCommit?: boolean;
   retargetBeforeNormalization?: boolean;
 };
-const runFinalTurn = (state: OpenClawTestState, imagePath: string, final: MediaFinal = {}) =>
+const runFinalTurn = (state: OpenClawTestState, imagePath: string, final: MediaFinal) =>
   runMediaTurn(state, assistantText(), {
     payloads: [{ text: "Completed", mediaUrls: [imagePath] }],
     ...final,
@@ -249,6 +252,14 @@ async function runMediaTurn(
           withTranscriptWrite: (operation) => lifecycle.withTranscriptWrite(operation),
         },
         async () => {
+          if (final.committedMirror) {
+            expect(
+              appendTranscriptMessageSync(scope, {
+                eventId: "delivery-mirror",
+                message: final.committedMirror,
+              }),
+            ).toMatchObject({ ok: true });
+          }
           const message = runAgentHarnessBeforeMessageWriteHook({
             message: attachSessionTranscriptRunId(authoredMessage, runId),
             prepareAssistantTranscriptMessage: options.prepareAssistantTranscriptMessage,
@@ -429,6 +440,50 @@ it.each(["structured attachment", "store alias"] as const)(
     }),
 );
 
+it.each([true, false])(
+  "enriches message-tool source media only without a committed owner (committed: %s)",
+  (committed) =>
+    withImage(async (state, { imagePath }) => {
+      const text = "File ready";
+      const idempotencyKey = "message-tool-source-reply";
+      const { replyItems } = buildSourceReplyPayloadState({
+        sessionKey: "agent:main:dispatch-owner",
+        agentId: "main",
+        payloads: [
+          {
+            text,
+            mediaUrls: [imagePath],
+            attachments: [{ path: imagePath, mimeType: "image/png" }],
+            idempotencyKey,
+            transcriptOwner: true,
+          },
+        ],
+      });
+      const turn = await runMediaTurn(state, assistantText(""), {
+        payloads: replyItems,
+        options: { sourceReplyDeliveryMode: "message_tool_only" },
+        committedMirror: committed
+          ? {
+              role: "assistant",
+              provider: "openclaw",
+              model: "delivery-mirror",
+              idempotencyKey,
+              content: [{ type: "text", text }],
+              openclawDisplayContent: [{ type: "text", text }],
+            }
+          : undefined,
+      });
+      expectSuccess(turn);
+      if (committed) {
+        expect(turn.message?.openclawDisplayContent).toBeUndefined();
+        expect(await listManagedImageRecordEntries({ sessionKey: turn.sessionKey })).toEqual([]);
+      } else {
+        expectDisplay(turn.messageAtFinal, displayedText(text), managedImage());
+        await storedImage(turn.sessionKey);
+      }
+    }),
+);
+
 it.each<MediaFinal & { name: string; payload?: Partial<ReplyPayload> }>([
   { name: "sensitive media", payload: { sensitiveMedia: true } },
   { name: "reasoning media", payload: { isReasoning: true } },
@@ -478,4 +533,40 @@ it("settles committed media ownership even when the run aborts before publicatio
     });
     expect(messageAtFinal?.openclawDisplayContent).toEqual(displayedImage());
     await storedImage(sessionKey, png);
+  }));
+
+it("publishes a Markdown file-link ZIP as a managed download and retains the authored transcript", () =>
+  withOpenClawTestState({ label: "agent-file-link" }, async (state) => {
+    const zipPath = path.join(state.workspaceDir, "report.zip");
+    const zip = Buffer.from("504b0506000000000000000000000000000000000000", "hex");
+    await fs.mkdir(state.workspaceDir, { recursive: true });
+    await fs.writeFile(zipPath, zip);
+    const text = `[Download ZIP](${pathToFileURL(zipPath).href})`;
+    const authored = assistantText(text);
+    const turn = await runMediaTurn(state, authored, { payloads: [{ text }] });
+    expectSuccess(turn);
+    expect(turn.message?.content).toEqual(authored.content);
+    const records = await listManagedImageRecordEntries({ sessionKey: turn.sessionKey });
+    expect(records).toHaveLength(1);
+    const record = records[0]?.record;
+    assert(record);
+    expect(await fs.readFile(resolveManagedImageOriginalPath(record))).toEqual(zip);
+    await fs.unlink(zipPath);
+    assert(Array.isArray(turn.messageAtFinal?.openclawDisplayContent));
+    const block = turn.messageAtFinal.openclawDisplayContent
+      .map(asOptionalRecord)
+      .find((item) => item?.type === "attachment");
+    const attachment = asOptionalRecord(block?.attachment);
+    assert(typeof attachment?.artifactId === "string");
+    await expect(
+      resolveManagedOutgoingMediaArtifactDownload({
+        sessionKey: turn.sessionKey,
+        agentId: "main",
+        artifactId: attachment.artifactId,
+      }),
+    ).resolves.toMatchObject({ mimeType: "application/zip", sizeBytes: zip.length });
+    expect(JSON.stringify(turn.messageAtFinal?.openclawDisplayContent)).toContain(
+      "/api/chat/media/outgoing/",
+    );
+    expect(JSON.stringify(turn.messageAtFinal?.openclawDisplayContent)).not.toContain("file://");
   }));

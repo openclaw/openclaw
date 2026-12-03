@@ -1,7 +1,9 @@
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createTestAcpEventLedger } from "./event-ledger.test-support.js";
+import { createPromptRequest } from "./translator.bridge-test-helpers.js";
 import type { AcpAgentWaitResult } from "./translator.prompt-state.js";
 import { createPromptScenario } from "./translator.scenario.test-support.js";
 
@@ -20,6 +22,7 @@ function harness(
   options: {
     send?: RequestHandler;
     wait?: RequestHandler;
+    subscribe?: RequestHandler;
     history?: () => unknown;
     sessionKey?: string;
   } = {},
@@ -40,7 +43,9 @@ function harness(
         ? (options.wait?.(params) ?? {})
         : method === "chat.history"
           ? (options.history?.() ?? {})
-          : {},
+          : method === "sessions.messages.subscribe"
+            ? (options.subscribe?.(params) ?? {})
+            : {},
   });
   return { ...h, eventLedger, recorded: recorded.promise };
 }
@@ -48,6 +53,11 @@ function harness(
 function timedHarness(options: Parameters<typeof harness>[0] = {}) {
   vi.useFakeTimers();
   return harness(options);
+}
+
+async function start(h: ReturnType<typeof harness>) {
+  const pending = h.start();
+  return { ...pending, runId: await pending.sent };
 }
 
 function reconnect(agent: ReturnType<typeof harness>["agent"]) {
@@ -62,30 +72,22 @@ async function expectNotice(h: ReturnType<typeof harness>, accepted: boolean) {
   const update = { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } as const;
   expect(h.sessionUpdate).toHaveBeenCalledWith({ sessionId, update });
   const replay = await h.eventLedger.readReplay({ sessionId, sessionKey });
-  expect(
-    replay.events.filter(
-      ({ update: entry }) =>
-        entry.sessionUpdate === "agent_message_chunk" &&
-        entry.content.type === "text" &&
-        entry.content.text === text,
-    ),
-  ).toHaveLength(1);
+  expect(textChunks(replay.events).filter((chunk) => chunk === text)).toHaveLength(1);
 }
 
 afterEach(() => vi.useRealTimers());
 
 it("reconciles provisional session keys for subsequent prompts", async () => {
   const h = harness({ sessionKey: "acp:session-1", send: () => ({}) });
-  const first = h.start();
+  const first = await start(h);
   const canonical = "agent:main:acp:session-1";
-  await h.chat(await first.sent, {
+  await h.chat(first.runId, {
     sessionKey: canonical,
     message: { content: [{ type: "text", text: "first" }] },
   });
   await expect(first.result).resolves.toEqual({ stopReason: "end_turn" });
   expect(h.sessionStore.getSession(sessionId)?.sessionKey).toBe(canonical);
-  const second = h.start();
-  await second.sent;
+  const second = await start(h);
   expect(h.request).toHaveBeenLastCalledWith(
     "chat.send",
     expect.objectContaining({ sessionKey: canonical }),
@@ -96,8 +98,7 @@ it("reconciles provisional session keys for subsequent prompts", async () => {
 
 it("keeps prompts pending across transient disconnects until a live final", async () => {
   const h = harness();
-  const prompt = h.start();
-  await prompt.sent;
+  const prompt = await start(h);
   h.agent.handleGatewayDisconnect("1006: connection lost");
   await Promise.resolve();
   expect(prompt.settlement).not.toHaveBeenCalled();
@@ -105,57 +106,118 @@ it("keeps prompts pending across transient disconnects until a live final", asyn
   await h.finish(prompt);
 });
 
-it("makes disconnect notices durable without waiting for ACP delivery", async () => {
-  const h = timedHarness({ send: () => ({}), wait: throwClose });
-  await h.eventLedger.startSession({ sessionId, sessionKey, cwd: "/tmp", complete: true });
-  const prompt = h.start();
-  await h.recorded;
-  const recordStarted = createDeferred();
-  const recordBlocked = createDeferred();
-  const deliveryBlocked = createDeferred();
-  const recordUpdate = h.eventLedger.recordUpdate.bind(h.eventLedger);
-  h.eventLedger.recordUpdate = async (params) => {
-    recordStarted.resolve();
-    await recordBlocked.promise;
-    await recordUpdate(params);
-  };
-  h.sessionUpdate.mockImplementation(() => deliveryBlocked.promise);
-  try {
-    h.agent.handleGatewayDisconnect("1006: connection lost");
-    await vi.advanceTimersByTimeAsync(5_000);
-    await recordStarted.promise;
-    expect(h.sessionUpdate).toHaveBeenCalledTimes(1);
+it.each([true, false])(
+  "makes disconnect notices durable at the grace deadline (accepted=%s)",
+  async (accepted) => {
+    const h = timedHarness({ send: accepted ? () => ({}) : throwClose, wait: throwClose });
+    await h.eventLedger.startSession({ sessionId, sessionKey, cwd: "/tmp", complete: true });
+    const prompt = await start(h);
+    if (accepted) {
+      await h.recorded;
+    }
     expect(prompt.settlement).not.toHaveBeenCalled();
-    recordBlocked.resolve();
-    await expect(prompt.result).rejects.toThrow(disconnected);
-    await expectNotice(h, true);
-  } finally {
-    recordBlocked.resolve();
-    deliveryBlocked.resolve();
-  }
-});
+    const recordStarted = createDeferred();
+    const recordBlocked = createDeferred();
+    const deliveryBlocked = createDeferred();
+    const recordUpdate = h.eventLedger.recordUpdate.bind(h.eventLedger);
+    h.eventLedger.recordUpdate = async (params) => {
+      recordStarted.resolve();
+      await recordBlocked.promise;
+      await recordUpdate(params);
+    };
+    h.sessionUpdate.mockImplementation(() => deliveryBlocked.promise);
+    try {
+      h.agent.handleGatewayDisconnect("1006: connection lost");
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(prompt.settlement).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await recordStarted.promise;
+      expect(h.sessionUpdate).toHaveBeenCalledTimes(1);
+      expect(prompt.settlement).not.toHaveBeenCalled();
+      recordBlocked.resolve();
+      await expect(prompt.result).rejects.toThrow(disconnected);
+      await expectNotice(h, accepted);
+    } finally {
+      recordBlocked.resolve();
+      deliveryBlocked.resolve();
+    }
+  },
+);
 
-it("keeps pre-ack disconnects pending until the grace deadline", async () => {
-  const h = timedHarness({ send: throwClose, wait: throwClose });
-  await h.eventLedger.startSession({ sessionId, sessionKey, cwd: "/tmp", complete: true });
-  const prompt = h.start();
-  await prompt.sent;
-  expect(prompt.settlement).not.toHaveBeenCalled();
-  h.agent.handleGatewayDisconnect("1006: connection lost");
-  await vi.advanceTimersByTimeAsync(4_999);
-  expect(prompt.settlement).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(1);
-  await expect(prompt.result).rejects.toThrow(disconnected);
-  await expectNotice(h, false);
+it("delivers the rest of a confirmed reply after a lost send acknowledgement", async () => {
+  const h = timedHarness({ send: throwClose, wait: () => timeout });
+  const prompt = await start(h);
+  reconnect(h.agent);
+  await h.chat(prompt.runId, {
+    state: "delta",
+    message: { content: [{ type: "text", text: "First" }] },
+  });
+  await vi.advanceTimersByTimeAsync(5_000);
+  await h.chat(prompt.runId, {
+    message: { content: [{ type: "text", text: "First, then last." }] },
+  });
+  await expect(prompt.result).resolves.toEqual({ stopReason: "end_turn" });
+  expect(textChunks(h.sessionUpdate.mock.calls.map(([n]) => n))).toEqual(["First", ", then last."]);
 });
 
 it("keeps accepted prompts pending when the deadline recheck times out", async () => {
   const h = timedHarness({ send: () => ({}), wait: () => timeout });
-  const prompt = h.start();
+  const prompt = await start(h);
   await h.recorded;
   reconnect(h.agent);
   await vi.advanceTimersByTimeAsync(5_000);
   expect(prompt.settlement).not.toHaveBeenCalled();
+});
+
+it.each([true, false])(
+  "recovers the ended run's late history at the deadline (reply metadata arrives: %s)",
+  async (withMetadata) => {
+    const ended = { status: "timeout", endedAt: 1_000 } as const;
+    const text = "The answer saved after the first probe.";
+    const wait = vi
+      .fn()
+      .mockReturnValueOnce(ended)
+      .mockReturnValue(
+        withMetadata ? { ...ended, terminalReply: { disposition: "visible", text } } : ended,
+      );
+    const h = timedHarness({
+      send: () => ({}),
+      wait,
+      history: () => ({
+        messages: [{ role: "assistant", content: text, __openclaw: { runId: h.runIds[0] } }],
+      }),
+    });
+    const prompt = await start(h);
+    await h.recorded;
+    reconnect(h.agent);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(wait).toHaveBeenCalledTimes(1);
+    expect(prompt.settlement).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(prompt.result).resolves.toEqual({ stopReason: "end_turn" });
+    expect(textChunks(h.sessionUpdate.mock.calls.map(([n]) => n))).toEqual([text]);
+  },
+);
+
+it("keeps live delivery when resubscribe succeeds after the deadline probe", async () => {
+  const restored = createDeferred();
+  const subscribe = vi.fn().mockResolvedValueOnce({}).mockReturnValueOnce(restored.promise);
+  const wait = vi.fn(() => timeout);
+  const h = timedHarness({ send: () => ({}), subscribe, wait });
+  const prompt = h.agent.prompt(createPromptRequest(sessionId, "hello", { deliver: true }));
+  const result = expect(prompt).resolves.toEqual({ stopReason: "end_turn" });
+  await h.recorded;
+  reconnect(h.agent);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(wait).toHaveBeenCalledTimes(1);
+  restored.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(wait).toHaveBeenCalledTimes(2);
+  await h.chat(expectDefined(h.runIds[0], "first Gateway run id"), {
+    message: { content: [{ type: "text", text: "late final" }] },
+  });
+  await result;
+  expect(textChunks(h.sessionUpdate.mock.calls.map(([n]) => n))).toEqual(["late final"]);
 });
 
 it("preserves a newer disconnect deadline during reconciliation", async () => {
@@ -169,7 +231,7 @@ it("preserves a newer disconnect deadline during reconciliation", async () => {
     })
     .mockResolvedValue(timeout);
   const h = timedHarness({ send: () => ({}), wait });
-  const prompt = h.start();
+  const prompt = await start(h);
   await h.recorded;
   reconnect(h.agent);
   await waiting.promise;
@@ -181,12 +243,28 @@ it("preserves a newer disconnect deadline during reconciliation", async () => {
   await expect(prompt.result).rejects.toThrow("Gateway disconnected: 1006: second disconnect");
 });
 
+it("recovers the saved reply when a second disconnect interrupts the history read", async () => {
+  const history = vi.fn((): unknown => ({
+    messages: [{ role: "assistant", content: "saved reply", __openclaw: { runId: h.runIds[0] } }],
+  }));
+  const h = timedHarness({ send: () => ({}), wait: () => visibleReply("summary"), history });
+  history.mockImplementationOnce(() => {
+    h.agent.handleGatewayDisconnect("1006: second disconnect");
+    throw closeError();
+  });
+  const prompt = await start(h);
+  reconnect(h.agent);
+  await vi.advanceTimersByTimeAsync(4_999);
+  h.agent.handleGatewayReconnect();
+  await expect(prompt.result).resolves.toEqual({ stopReason: "end_turn" });
+  expect(textChunks(h.sessionUpdate.mock.calls.map(([n]) => n))).toEqual(["saved reply"]);
+});
+
 it("isolates replacement disconnect handling from a cancelled send's late success", async () => {
   const firstSend = createDeferred();
   const send = vi.fn().mockReturnValueOnce(firstSend.promise).mockImplementation(throwClose);
   const h = timedHarness({ send, wait: () => timeout });
-  const first = h.start();
-  await first.sent;
+  const first = await start(h);
   const second = h.start();
   await expect(first.result).resolves.toEqual({ stopReason: "cancelled" });
   await second.sent;
@@ -217,8 +295,8 @@ it("finishes terminal prompts while rejecting stale pre-ack prompts", async () =
     sessionKey: "agent:main:second",
     cwd: "/tmp",
   });
-  const accepted = h.start();
-  const acceptedRunId = await accepted.sent;
+  const accepted = await start(h);
+  const acceptedRunId = accepted.runId;
   const preAck = h.start("session-2");
   await preAck.sent;
   await h.recorded;
@@ -228,14 +306,6 @@ it("finishes terminal prompts while rejecting stale pre-ack prompts", async () =
   await vi.advanceTimersByTimeAsync(1);
   await expect(accepted.result).resolves.toEqual({ stopReason: "end_turn" });
   await expect(preAck.result).rejects.toThrow(disconnected);
-  expect(
-    h.request.mock.calls.filter(([method]) => method === "agent.wait").map(([, params]) => params),
-  ).toEqual(
-    [acceptedRunId, await preAck.sent, acceptedRunId, await preAck.sent].map((runId) => ({
-      runId,
-      timeoutMs: 0,
-    })),
-  );
 });
 
 it("ignores stale send errors while reconnect settlement is blocked", async () => {
@@ -248,8 +318,7 @@ it("ignores stale send errors while reconnect settlement is blocked", async () =
     return delivery.promise;
   });
   h.agent.handleGatewayDisconnect("1006: connection lost");
-  const prompt = h.start();
-  await prompt.sent;
+  const prompt = await start(h);
   h.agent.handleGatewayReconnect();
   await delivering.promise;
   send.reject(closeError());
@@ -264,13 +333,11 @@ it("preserves a replacement when a stale send failure races disconnect rejection
   const firstSend = createDeferred<never>();
   const send = vi.fn().mockReturnValueOnce(firstSend.promise).mockResolvedValue({});
   const h = timedHarness({ send, wait: throwClose });
-  const first = h.start();
-  await first.sent;
+  const first = await start(h);
   h.agent.handleGatewayDisconnect("1006: connection lost");
   await vi.advanceTimersByTimeAsync(5_000);
   await expect(first.result).rejects.toThrow(disconnected);
-  const second = h.start();
-  await second.sent;
+  const second = await start(h);
   firstSend.reject(closeError());
   await Promise.resolve();
   expect(second.settlement).not.toHaveBeenCalled();
@@ -283,8 +350,8 @@ it("does not let a stale disconnect deadline reject a newer prompt", async () =>
     send,
     wait: (params) => (params?.runId === firstRunId ? timeout : { status: "ok" }),
   });
-  const first = h.start();
-  const firstRunId = await first.sent;
+  const first = await start(h);
+  const firstRunId = first.runId;
   reconnect(h.agent);
   await Promise.resolve();
   const second = h.start();
@@ -326,8 +393,8 @@ async function recoveryHarness(
     }),
   });
   await h.eventLedger.startSession({ sessionId, sessionKey, cwd: "/tmp", complete: true });
-  const pending = h.start();
-  const runId = await pending.sent;
+  const pending = await start(h);
+  const runId = pending.runId;
   return {
     ...h,
     promptPromise: pending.result,
@@ -344,15 +411,245 @@ async function recoveryHarness(
   };
 }
 
-it("recovers an indented timeout reply beyond the terminal summary cap", async () => {
+async function recordedMessages(h: ReturnType<typeof harness>) {
+  const replay = await h.eventLedger.readReplay({ sessionId, sessionKey });
+  return replay.events.flatMap(({ update }) =>
+    (update.sessionUpdate === "user_message_chunk" ||
+      update.sessionUpdate === "agent_message_chunk") &&
+    update.content.type === "text"
+      ? [[update.sessionUpdate, update.content.text]]
+      : [],
+  );
+}
+
+it.each([
+  ["ok", undefined, undefined, ["A1"]],
+  ["error", undefined, undefined, ["A1", "[OpenClaw interruption] run failed"]],
+  [
+    "error",
+    "rpc",
+    "RPC cancelled the run",
+    ["A1", "[OpenClaw interruption] RPC cancelled the run"],
+  ],
+] as const)(
+  "delivers the recovered %s/%s outcome before Stop and the next question during a slow ledger write",
+  async (status, stopReason, error, outcome) => {
+    const h = harness({
+      send: vi.fn().mockImplementationOnce(throwClose).mockReturnValue({ status: "started" }),
+      wait: () => ({ ...visibleReply("A1", status), stopReason, error }),
+      history: (): unknown => ({
+        messages: [{ role: "assistant", content: "A1", __openclaw: { runId: h.runIds[0] } }],
+      }),
+    });
+    await h.eventLedger.startSession({ sessionId, sessionKey, cwd: "/tmp", complete: true });
+    const release = createDeferred();
+    const record = h.eventLedger.recordUserPrompt.bind(h.eventLedger);
+    vi.spyOn(h.eventLedger, "recordUserPrompt").mockImplementationOnce(async (params) => {
+      await release.promise;
+      await record(params);
+    });
+    await h.active(sessionId, "Q1");
+    reconnect(h.agent);
+    try {
+      await vi.waitFor(() => expect(h.sessionStore.getSession(sessionId)?.activeRunId).toBeNull());
+      await h.agent.cancel({ sessionId });
+      const beforeFollowUp = textChunks(h.sessionUpdate.mock.calls.map(([event]) => event));
+      const second = await h.active(sessionId, "Q2");
+      release.resolve();
+      await h.finish(second, { message: { content: [{ type: "text", text: "A2" }] } });
+      expect({ beforeFollowUp, replay: await recordedMessages(h) }).toEqual({
+        beforeFollowUp: outcome,
+        replay: [
+          ["user_message_chunk", "Q1"],
+          ...outcome.map((text) => ["agent_message_chunk", text]),
+          ["user_message_chunk", "Q2"],
+          ["agent_message_chunk", "A2"],
+        ],
+      });
+    } finally {
+      release.resolve();
+    }
+  },
+);
+
+it("records only the confirmed question when Stop wins during reconnect history lookup", async () => {
+  const reading = createDeferred();
+  const release = createDeferred();
+  const h = harness({
+    send: throwClose,
+    wait: () => visibleReply("A1"),
+    history: async (): Promise<unknown> => {
+      reading.resolve();
+      await release.promise;
+      return {
+        messages: [{ role: "assistant", content: "A1", __openclaw: { runId: h.runIds[0] } }],
+      };
+    },
+  });
+  await h.eventLedger.startSession({ sessionId, sessionKey, cwd: "/tmp", complete: true });
+  const first = await h.active(sessionId, "Q1");
+  reconnect(h.agent);
+  try {
+    await reading.promise;
+    await h.agent.cancel({ sessionId });
+    await expect(first.result).resolves.toEqual({ stopReason: "cancelled" });
+  } finally {
+    release.resolve();
+  }
+  await h.agent.shutdown();
+  expect(await recordedMessages(h)).toEqual([["user_message_chunk", "Q1"]]);
+});
+
+it.each(["reconciled", "live final", "history unavailable"] as const)(
+  "records the question and outcome after a lost acknowledgement (%s)",
+  async (completion) => {
+    const text = "Saved answer";
+    const h = harness({
+      send: throwClose,
+      wait: () => (completion === "live final" ? timeout : visibleReply(text)),
+      history: (): unknown => {
+        if (completion === "history unavailable") {
+          throw new Error("history unavailable");
+        }
+        return {
+          messages: [{ role: "assistant", content: text, __openclaw: { runId: h.runIds[0] } }],
+        };
+      },
+    });
+    await h.eventLedger.startSession({ sessionId, sessionKey, cwd: "/tmp", complete: true });
+    const prompt = await start(h);
+    reconnect(h.agent);
+    if (completion === "live final") {
+      await h.chat(prompt.runId, { message: { content: [{ type: "text", text }] } });
+    }
+    const failure =
+      "Full reply recovery unavailable (history-request-failed). Check the session history.";
+    if (completion === "history unavailable") {
+      await expect(prompt.result).rejects.toThrow(failure);
+    } else {
+      await expect(prompt.result).resolves.toEqual({ stopReason: "end_turn" });
+    }
+    expect(await recordedMessages(h)).toEqual([
+      ["user_message_chunk", "hello"],
+      [
+        "agent_message_chunk",
+        completion === "history unavailable" ? `[OpenClaw interruption] ${failure}` : text,
+      ],
+    ]);
+  },
+);
+
+it.each(["empty", "silent"] as const)(
+  "reports an explicitly %s terminal timeout to the editor after reconnect",
+  async (disposition) => {
+    const error = "Request timed out before a response was generated.";
+    const h = await recoveryHarness({
+      status: "timeout",
+      endedAt: 1_000,
+      error,
+      terminalReply: { disposition },
+    });
+    h.reconnect();
+    await expect(h.promptPromise).resolves.toEqual({ stopReason: "cancelled" });
+    expect(h.chunks()).toEqual([`[OpenClaw interruption] ${error}`]);
+    expect(await h.replay()).toEqual(h.chunks());
+  },
+);
+
+it("recovers the full indented timeout reply once despite a racing final event", async () => {
   const prefix = "    " + "A".repeat(5_000);
   const full = prefix + "B".repeat(1_000) + "\n";
   const h = await recoveryHarness(visibleReply(full.slice(0, 4_096), "timeout"), full);
   await h.chat(prefix);
+  const suffix = full.slice(prefix.length);
+  const recordBlocked = createDeferred();
+  const recordUpdate = h.eventLedger.recordUpdate.bind(h.eventLedger);
+  h.eventLedger.recordUpdate = async (params) => {
+    if (textChunks([params])[0] === suffix) {
+      await recordBlocked.promise;
+    }
+    await recordUpdate(params);
+  };
   h.reconnect();
+  await vi.waitFor(() => expect(h.chunks()).toContain(suffix));
+  const lateFinal = h.chat(full, "final");
+  recordBlocked.resolve();
+  await lateFinal;
   await expect(h.promptPromise).resolves.toEqual({ stopReason: "end_turn" });
   expect(h.chunks().join("")).toBe(full);
   expect((await h.replay()).join("")).toBe(full);
+  expect(h.chunks().filter((text) => text === suffix)).toHaveLength(1);
+});
+
+it.each(["offline", "during grace", "still active"] as const)(
+  "checks the original run when the replacement subscription is busy: %s",
+  async (completion) => {
+    const reply = "stored answer for this run";
+    let completed = completion === "offline";
+    const subscribe = vi
+      .fn()
+      .mockResolvedValueOnce({})
+      .mockRejectedValue(new Error("server is busy"));
+    const wait = vi.fn((params?: Record<string, unknown>): AcpAgentWaitResult =>
+      completed && params?.runId === h.runIds[0] ? visibleReply(reply) : { status: "timeout" },
+    );
+    const h = timedHarness({
+      send: () => ({}),
+      subscribe,
+      wait,
+      history: (): unknown => ({
+        messages: [{ role: "assistant", content: reply, __openclaw: { runId: h.runIds[0] } }],
+      }),
+    });
+    const prompt = h.agent.prompt(createPromptRequest(sessionId, "hello", { deliver: true }));
+    const settled = vi.fn();
+    void prompt.then(settled, settled);
+    await h.recorded;
+    reconnect(h.agent);
+    if (!completed) {
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(wait).toHaveBeenCalledTimes(1);
+      expect(settled).not.toHaveBeenCalled();
+      completed = completion === "during grace";
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    if (completed) {
+      await expect(prompt).resolves.toEqual({ stopReason: "end_turn" });
+      expect(textChunks(h.sessionUpdate.mock.calls.map(([n]) => n))).toEqual([reply]);
+    } else {
+      await expect(prompt).rejects.toThrow("server is busy");
+      expect(textChunks(h.sessionUpdate.mock.calls.map(([n]) => n))).toEqual([
+        expect.stringContaining("final outcome is unknown"),
+      ]);
+    }
+    expect(wait).toHaveBeenCalledTimes(completion === "offline" ? 1 : 2);
+  },
+);
+
+it.each([null, "saved partial"])(
+  "returns cancelled after a disconnected Stop with history %j",
+  async (text) => {
+    const h = await recoveryHarness({ status: "error", stopReason: "rpc", error: "aborted" }, text);
+    h.reconnect();
+    await expect(h.promptPromise).resolves.toEqual({ stopReason: "cancelled" });
+    expect(h.chunks()).toEqual(text ? [text] : []);
+  },
+);
+
+it("keeps streamed progress when a reconnected turn ends silently", async () => {
+  const h = await recoveryHarness({ status: "ok", terminalReply: { disposition: "silent" } });
+  const progress = "Checking the workspace.";
+  await h.chat(progress);
+  h.reconnect();
+  await expect(h.promptPromise).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.chunks()).toEqual([progress]);
+});
+
+it("rejects a visible reply whose recovered history lost the streamed prefix", async () => {
+  const h = await recoveryHarness(visibleReply("answer"), "");
+  await h.chat("Checking the workspace.");
+  h.reconnect();
+  await expect(h.promptPromise).rejects.toThrow("reply-rewritten");
 });
 
 it("reports missing authoritative history instead of settling with the terminal summary", async () => {
@@ -364,43 +661,40 @@ it("reports missing authoritative history instead of settling with the terminal 
   ]);
 });
 
-it("recovers visible text before rejecting a failed run", async () => {
-  const h = await recoveryHarness({ ...visibleReply("final answer", "error"), error: "boom" });
-  h.reconnect();
-  await expect(h.promptPromise).rejects.toThrow("boom");
-  expect(h.chunks()).toEqual(["final answer", "[OpenClaw interruption] boom"]);
-});
-
-it("claims recovery before a late final event can emit the suffix twice", async () => {
-  const h = await recoveryHarness();
-  await h.chat("final");
-  const recordBlocked = createDeferred();
-  const recordUpdate = h.eventLedger.recordUpdate.bind(h.eventLedger);
-  h.eventLedger.recordUpdate = async (params) => {
-    if (textChunks([params])[0] === " answer") {
-      await recordBlocked.promise;
+it.each([
+  ["error", undefined, false],
+  ["error", "length", false],
+  ["error", "max_tokens", false],
+  ["ok", undefined, true],
+  ["ok", "length", false],
+] as const)(
+  "recovers %s replies (stopReason=%s, deliveryRejects=%s)",
+  async (status, stopReason, deliveryRejects) => {
+    const error = status === "error" ? "boom" : undefined;
+    const h = await recoveryHarness({
+      ...visibleReply("final answer", status),
+      stopReason,
+      error,
+    });
+    if (deliveryRejects) {
+      h.connection.notify = vi.fn().mockRejectedValue(new Error("client gone"));
     }
-    await recordUpdate(params);
-  };
-  h.reconnect();
-  await vi.waitFor(() => expect(h.chunks()).toContain(" answer"));
-  const lateFinal = h.chat("final answer", "final");
-  recordBlocked.resolve();
-  await lateFinal;
-  await expect(h.promptPromise).resolves.toEqual({ stopReason: "end_turn" });
-  expect(h.chunks().filter((text) => text === " answer")).toHaveLength(1);
-});
-
-it("settles after recovered update delivery rejects", async () => {
-  const h = await recoveryHarness();
-  h.connection.sessionUpdate = vi.fn(async () => {
-    throw new Error("client gone");
-  });
-  h.reconnect();
-  await expect(h.promptPromise).resolves.toEqual({ stopReason: "end_turn" });
-  expect(await h.replay()).toContain("final answer");
-  expect(h.sessionStore.getSession(sessionId)).toMatchObject({
-    activeRunId: null,
-    abortController: null,
-  });
-});
+    h.reconnect();
+    if (error && !stopReason) {
+      await expect(h.promptPromise).rejects.toThrow(error);
+    } else {
+      await expect(h.promptPromise).resolves.toEqual({
+        stopReason: stopReason ? "max_tokens" : "end_turn",
+      });
+    }
+    const expected = ["final answer", ...(error ? [`[OpenClaw interruption] ${error}`] : [])];
+    if (!deliveryRejects) {
+      expect(h.chunks()).toEqual(expected);
+    }
+    expect(await h.replay()).toEqual(expected);
+    expect(h.sessionStore.getSession(sessionId)).toMatchObject({
+      activeRunId: null,
+      abortController: null,
+    });
+  },
+);

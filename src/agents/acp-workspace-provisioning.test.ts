@@ -8,10 +8,7 @@ import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/c
 import { resolveAcpAgentWorkspaceProvisioningForTurn as resolve } from "./acp-workspace-provisioning.js";
 
 const bindings: ChannelConfiguredBindingProvider = {
-  compileConfiguredBinding: ({ conversationId }) => {
-    const normalized = conversationId.trim();
-    return normalized ? { conversationId: normalized } : null;
-  },
+  compileConfiguredBinding: ({ conversationId }) => ({ conversationId }),
   matchInboundConversation: ({ compiledBinding, conversationId }) =>
     compiledBinding.conversationId === conversationId ? { conversationId, matchPriority: 2 } : null,
 };
@@ -51,7 +48,7 @@ function binding(conversationId: string, cwd?: string) {
   } satisfies NonNullable<OpenClawConfig["bindings"]>[number];
 }
 
-// #92015: a sibling binding must not inherit the cwd-bearing turn's decision.
+// A sibling binding must not inherit the cwd-bearing turn's decision.
 it("scopes provisioning to the concrete ACP binding", async () => {
   const mixed = { ...cfg, bindings: [binding("111", "/projects/app"), binding("222")] };
   const key = (conversationId: string) =>

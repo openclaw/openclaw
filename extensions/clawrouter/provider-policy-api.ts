@@ -2,6 +2,7 @@ import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import type {
   ProviderFastModePolicyContext,
   ProviderNativeWebSearchPolicyContext,
+  ProviderResponseModelEquivalenceContext,
 } from "openclaw/plugin-sdk/provider-model-types";
 import {
   asOptionalRecord,
@@ -9,6 +10,19 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export const CLAWROUTER_ROUTE_METADATA_KEY = "clawrouterRoute";
+
+/**
+ * Routed ids are `<vendor>/<upstream>`; the upstream reports its own id without the vendor
+ * namespace. Any other response id, or a different vendor, is a real reroute.
+ */
+export function isResponseModelEquivalent(params: ProviderResponseModelEquivalenceContext) {
+  if (params.provider.trim().toLowerCase() !== "clawrouter") {
+    return false;
+  }
+  const separator = params.requestedModelId.indexOf("/");
+  const upstream = separator > 0 ? params.requestedModelId.slice(separator + 1) : "";
+  return upstream.length > 0 && params.responseModelId === upstream;
+}
 
 /** Catalog support and per-key admission apply only to the exact resolved route. */
 export function resolveNativeWebSearch(ctx: ProviderNativeWebSearchPolicyContext): boolean {
@@ -28,6 +42,7 @@ export function resolveNativeWebSearch(ctx: ProviderNativeWebSearchPolicyContext
 // Catalog tier facts belong to the exact selected route, never a model-name guess.
 export function resolveClawRouterServiceTiers(
   model: Pick<ProviderRuntimeModel, "api" | "baseUrl" | "params">,
+  scope: "permitted" | "direct" = "permitted",
 ): string[] | undefined {
   const route = asOptionalRecord(model.params?.[CLAWROUTER_ROUTE_METADATA_KEY]);
   if (
@@ -38,6 +53,11 @@ export function resolveClawRouterServiceTiers(
     return undefined;
   }
   const tiers = normalizeTrimmedStringList(route.serviceTiers);
+  if (Array.isArray(route.permittedServiceTiers)) {
+    const permitted = normalizeTrimmedStringList(route.permittedServiceTiers);
+    // Direct requests keep their explicit speed; only the service can reject a priced tier.
+    return scope === "direct" ? [...new Set([...tiers, ...permitted])] : permitted;
+  }
   return tiers.length > 0 ? tiers : undefined;
 }
 

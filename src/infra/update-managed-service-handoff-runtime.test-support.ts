@@ -9,6 +9,7 @@ import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import { triageTestRuntimeEntrypoints } from "./triage-runtime.test-support.js";
 import type { ManagedServiceBoundaryOptions } from "./update-managed-service-handoff-boundary-contract.test-support.js";
 import { prepareManagedServiceRecoveryClockPreload } from "./update-managed-service-handoff-command.test-support.js";
+import { prepareInterruptedManagedServiceFixture } from "./update-managed-service-handoff-interrupted.test-support.js";
 import {
   prepareManagedServiceTriageClockPreload,
   type ManagedServiceManagerBoundaryResult,
@@ -22,7 +23,8 @@ export async function prepareManagedServiceRuntimeFixture({
   validationReleasePath,
   activationGatePath,
   activationReleasePath,
-  ledger,
+  runId,
+  root,
   options,
 }: {
   recoveryModulePath: string;
@@ -31,10 +33,20 @@ export async function prepareManagedServiceRuntimeFixture({
   validationReleasePath: string;
   activationGatePath: string;
   activationReleasePath: string;
-  ledger: boolean;
+  runId?: string;
+  root: string;
   options?: Pick<
     ManagedServiceBoundaryOptions,
-    "replaceLedgerWriter" | "requester" | "cancelAtActivation"
+    | "replaceLedgerWriter"
+    | "requester"
+    | "cancelAtActivation"
+    | "interruptedUpdate"
+    | "updaterStopped"
+    | "operatorRestart"
+    | "olderMark"
+    | "finalizeFailure"
+    | "candidateWorker"
+    | "finalizerTimeout"
   >;
 }) {
   const appendRuntime = (source: string) => fs.appendFile(recoveryModulePath, source);
@@ -46,21 +58,38 @@ export async function prepareManagedServiceRuntimeFixture({
   const ledgerRuntimeImport = `
     const ledger = await import(${JSON.stringify(resolveRuntimeWorkerUrl(triageTestRuntimeEntrypoints.updateRunLedger).href)});
   `;
-  if (ledger) {
+  if (runId) {
     await appendRuntime(`
       ${ledgerRuntimeImport}
-      export const { adoptUpdateRun, getUpdateRun, recordUpdateRunStep, recordUpdateRunVerification } = ledger;
+      export const { adoptUpdateRun, getUpdateRun, listUpdateRuns, recordUpdateRunStep, recordUpdateRunVerification } = ledger;
       ${options?.replaceLedgerWriter ? 'export function finishUpdateRun() { throw new Error("the previous runtime must not finalize the candidate"); }' : "export const { finishUpdateRun } = ledger;"}
     `);
   }
+  const interrupted =
+    options?.interruptedUpdate && runId
+      ? await prepareInterruptedManagedServiceFixture({
+          root,
+          statePath,
+          recoveryModulePath,
+          ledgerRuntimeImport,
+          runId,
+          cut: options.interruptedUpdate,
+          updaterStopped: options.updaterStopped,
+          operatorRestart: options.operatorRestart,
+          olderMark: options.olderMark,
+          finalizeFailure: options.finalizeFailure,
+          candidateWorker: options.candidateWorker,
+          finalizerTimeout: options.finalizerTimeout,
+        })
+      : undefined;
   if (options?.requester) {
     await fs.writeFile(statePath, "{}");
     if (options.requester.authorizationSource?.startsWith("profile:")) {
       await appendRuntime(`
         const requesterRuntime = await import(${JSON.stringify(resolveRuntimeWorkerUrl(triageTestRuntimeEntrypoints.requester).href)});
-        export const { prepareManagedUpdateRequesterIdentity } = requesterRuntime;
+        export const { prepareUpdateRequesterIdentity: prepareManagedUpdateRequesterIdentity } = requesterRuntime;
       `);
-      return { sourceRuntimeImport, ledgerRuntimeImport };
+      return { sourceRuntimeImport, ledgerRuntimeImport, interrupted };
     }
     await fs.writeFile(
       configPath,
@@ -81,13 +110,13 @@ export async function prepareManagedServiceRuntimeFixture({
           }
         }
         return true;`
-            : `const runtime = await import(${JSON.stringify(new URL("../../dist/cli/daemon-cli.js", import.meta.url).href)});
+            : `const runtime = await import(${JSON.stringify(resolveRuntimeWorkerUrl(triageTestRuntimeEntrypoints.daemonCli).href)});
         return runtime.isManagedUpdateRequesterOwner(requester);`
         }
       }
     `);
   }
-  return { sourceRuntimeImport, ledgerRuntimeImport };
+  return { sourceRuntimeImport, ledgerRuntimeImport, interrupted };
 }
 
 export async function prepareManagedServiceSpawn(
@@ -248,7 +277,7 @@ export async function prepareManagedServiceBoundaryFiles({
     import fs from "node:fs";
     import { createRequire } from "node:module";
     const require = createRequire(import.meta.url);
-    export async function waitForGatewayUpdateRecovery(expectedVersion, expectedBuildId) {
+    export async function waitForGatewayUpdateRecovery(expectedVersion, expectedBuildId, timeoutMs) {
       ${managedServiceStateUpdateScript(
         statePath,
         `
@@ -256,6 +285,7 @@ export async function prepareManagedServiceBoundaryFiles({
       state.healthProbeCount = (state.healthProbeCount || 0) + 1;
       state.expectedVersion = expectedVersion;
       state.expectedBuildId = expectedBuildId;
+      state.recoveryProbeTimeoutMs = timeoutMs;
       `,
       )};
       ${options?.updaterNotification === "consumed" ? consumeNotification : ""}
@@ -263,6 +293,8 @@ export async function prepareManagedServiceBoundaryFiles({
       const fault = ${JSON.stringify(options?.gatewayHealth)};
       if (fault === "throw") throw new Error("readiness probe unavailable");
       return { healthy: !["unready", "wrong-version", "wrong-build", "exited"].includes(fault),
+        gatewayBootId: fault === "http-only" ? undefined : "fixture-boot",
+        operatorScopeWarning: fault === "missing-read-scope" ? "missing operator.read" : undefined,
         runtime: { status: fault === "exited" ? "stopped" : "running", pid: fault === "exited" ? null : ${process.pid} },
         gatewayVersion: fault === "wrong-version" ? "0.0.1" : expectedVersion,
         gatewayBuildId: fault === "wrong-build" ? "another-build-same-version" : expectedBuildId };

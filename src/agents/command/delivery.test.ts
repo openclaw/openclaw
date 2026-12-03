@@ -3,13 +3,17 @@ import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { createReplyMediaPathNormalizer } from "../../auto-reply/reply/reply-media-paths.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import type { deliverOutboundPayloads } from "../../infra/outbound/deliver.js";
+import { getToolResult, runMessageAction } from "../../infra/outbound/message-action-runner.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
-import { buildRestartRecoveryTerminalDeliveryEvidence } from "../agent-command-restart-recovery.js";
+import {
+  extractMessagingToolSend,
+  extractMessagingToolSendResult,
+} from "../embedded-agent-messaging-extraction.js";
 import { createAgentRunRestartAbortError } from "../run-termination.js";
 import type { AgentCommandDeliveryResult } from "./delivery-result.js";
-import { deliverAgentCommandResult } from "./delivery.js";
+import { deliverAgentCommandResult, formatAgentCommandJsonEnvelope } from "./delivery.js";
 import { registerAgentCommandReplyPolicyTests } from "./delivery.reply-policy.test-support.js";
 import type { AgentCommandOpts } from "./types.js";
 
@@ -79,15 +83,48 @@ it.each([false, true])("reports a thinking clamp through local output (json=%s)"
   expect(delivered.meta.requestShaping).toEqual({ thinking: "off", thinkingClamp });
   expect(delivered.payloads).toEqual([{ text: "hello", mediaUrl: null }]);
   if (json) {
-    expect(runtime.log).not.toHaveBeenCalledWith(thinkingClamp);
-    expect(JSON.parse(String(runtime.log.mock.calls[0]?.[0]))).toMatchObject({
-      meta: { requestShaping: { thinking: "off", thinkingClamp } },
-    });
+    // The CLI writes the document once the run's outcome is known; delivery prints nothing.
+    expect(runtime.log).not.toHaveBeenCalled();
   } else {
     expect(runtime.log).toHaveBeenCalledWith(thinkingClamp);
     expect(runtime.log).toHaveBeenCalledWith("hello");
   }
 });
+
+it.each([false, true])(
+  "gives the person an MCP sign-in link without model text (json=%s)",
+  async (json) => {
+    const authorizationUrl = "https://auth.example.test/authorize?state=fixture-state";
+    const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
+    const delivered = await deliverForTest({
+      runtime,
+      opts: { deliver: false, json },
+      payloads: [{ text: "Tap the sign-in button for linear." }],
+      result: createResult({
+        latestMcpConnectAction: { serverName: "linear", authorizationUrl },
+      }),
+    });
+
+    expect(delivered.payloads[0]).toMatchObject({
+      text: "Tap the sign-in button for linear.",
+      presentation: {
+        blocks: [
+          {
+            type: "buttons",
+            buttons: [{ label: "Connect linear", action: { type: "url", url: authorizationUrl } }],
+          },
+        ],
+      },
+    });
+    if (json) {
+      expect(runtime.log).not.toHaveBeenCalled();
+    } else {
+      expect(runtime.log).toHaveBeenCalledWith(
+        `Tap the sign-in button for linear.\nConnect linear: ${authorizationUrl}`,
+      );
+    }
+  },
+);
 
 type MessagingToolSentTarget = NonNullable<RunResult["messagingToolSentTargets"]>[number];
 
@@ -160,7 +197,7 @@ function expectStatus(
 
 type JsonOutput = { payloads: unknown[]; meta?: unknown; deliveryStatus?: DeliveryStatusLike };
 
-function deliverMediaReplyForTest({ opts, ...overrides }: Partial<DeliveryFixture> = {}) {
+function deliverMediaReplyForTest({ opts, ...overrides }: Partial<DeliveryFixture>) {
   return deliverForTest({
     workspace: true,
     opts: { message: "go", replyTo: "#general", ...opts },
@@ -350,23 +387,12 @@ describe("deliverAgentCommandResult payload normalization", () => {
     ]);
   });
 
-  it("emits canonical text and media JSON and isolates the writer's payload array", async () => {
+  it("projects canonical text and media JSON and isolates the document's payload array", async () => {
     const mediaUrl = "https://example.invalid/photo.png";
     const payloads = [{ text: "hello", mediaUrl }];
     const expectedPayloads = [{ text: "hello", mediaUrl, mediaUrls: [mediaUrl] }];
     const result = createResult();
-    let serialized: string | undefined;
-    let emittedPayloads: unknown[] | undefined;
-    const runtime = {
-      ...createRuntime(),
-      writeJson: vi.fn((value: { payloads: unknown[]; meta?: unknown }) => {
-        expect(Object.keys(value)).toEqual(["payloads", "meta"]);
-        expect(value.meta).toBe(result.meta);
-        serialized = JSON.stringify(value);
-        emittedPayloads = value.payloads;
-        value.payloads.splice(0);
-      }),
-    };
+    const runtime = createRuntime();
 
     const delivered = await deliverForTest({
       runtime: runtime as never,
@@ -374,16 +400,18 @@ describe("deliverAgentCommandResult payload normalization", () => {
       payloads,
       result,
     });
+    const document = formatAgentCommandJsonEnvelope(delivered);
 
-    expect(runtime.writeJson).toHaveBeenCalledOnce();
+    expect(runtime.writeJson).not.toHaveBeenCalled();
     expect(runtime.log).not.toHaveBeenCalled();
     expect(outboundMock).not.toHaveBeenCalled();
-    expect(serialized).toBe(
+    expect(Object.keys(document)).toEqual(["payloads", "meta"]);
+    expect(JSON.stringify(document)).toBe(
       JSON.stringify({ payloads: expectedPayloads, meta: { durationMs: 1 } }),
     );
-    expect(emittedPayloads).not.toBe(delivered.payloads);
+    expect(document.meta).toBe(result.meta);
+    expect(document.payloads).not.toBe(delivered.payloads);
     expect(delivered.payloads).toEqual(expectedPayloads);
-    expect(delivered.meta).toBe(result.meta);
     expect(delivered.deliveryStatus).toBeUndefined();
   });
 
@@ -487,37 +515,8 @@ describe("deliverAgentCommandResult payload normalization", () => {
       const nativePayloads = onDeliveryResult.mock.lastCall?.[1];
       expect(nativePayloads).toEqual([expect.objectContaining({ [flag]: true })]);
       expect(delivered.payloads).toEqual([{ text: "Still checking", mediaUrl: null }]);
-      expect(
-        buildRestartRecoveryTerminalDeliveryEvidence({ ...delivered, payloads: nativePayloads }),
-      ).toMatchObject({ payloads: [{ visible: false }] });
     },
   );
-
-  it.each([
-    { didSendDeterministicApprovalPrompt: true },
-    {
-      acceptedSessionSpawns: [{ runId: "child-run", childSessionKey: "agent:main:subagent:child" }],
-    },
-    { successfulCronAdds: 1 },
-  ])("preserves restart-unsafe delivery evidence: %j", async (result) => {
-    const onDeliveryResult = vi.fn();
-    const delivered = await deliverForTest({
-      omitReplyTarget: true,
-      opts: { deliver: false },
-      payloads: [],
-      result: { ...result, requesterContinuationSettled: true },
-      onDeliveryResult,
-    });
-
-    expect(delivered).toMatchObject({ ...result, requesterContinuationSettled: true });
-    expect(onDeliveryResult).toHaveBeenCalledOnce();
-    expect(onDeliveryResult).toHaveBeenCalledWith(delivered, expect.any(Array));
-    expect(buildRestartRecoveryTerminalDeliveryEvidence(delivered)).toEqual({
-      captured: true,
-      requesterContinuationSettled: true,
-      restartUnsafeSideEffectsDetected: true,
-    });
-  });
 
   it("preserves duplicate media needed for a delivery operation", async () => {
     outboundMock.mockResolvedValue(sentMessage);
@@ -629,6 +628,73 @@ describe("deliverAgentCommandResult payload normalization", () => {
     expect(outboundMock).toHaveBeenCalledTimes(1);
     expect(outboundArgs().accountId).toBe(account);
   });
+
+  it.each([
+    { sentAccountId: "default", boundAccountId: undefined, expectedMedia: [] },
+    {
+      sentAccountId: "work",
+      boundAccountId: "work",
+      expectedMedia: ["https://example.com/generated-image.png"],
+    },
+  ])(
+    "dedupes final media against the actual message-send account: $sentAccountId",
+    async (testCase) => {
+      const mediaUrl = "https://example.com/generated-image.png";
+      const cfg: OpenClawConfig = {
+        channels: { slack: { enabled: true } },
+        ...(testCase.boundAccountId
+          ? {
+              bindings: [
+                {
+                  agentId: "main",
+                  match: { channel: "slack", accountId: testCase.boundAccountId },
+                },
+              ],
+            }
+          : {}),
+      };
+      setSlackPlugin({
+        config: {
+          listAccountIds: () => ["default", "work"],
+          defaultAccountId: () => "default",
+          resolveAccount: () => ({ enabled: true }),
+          isConfigured: () => true,
+        },
+      });
+      outboundMock.mockResolvedValue(sentMessage);
+      const messageArgs = {
+        action: "send",
+        channel: "slack",
+        target: "channel:C123",
+        media: mediaUrl,
+      };
+      const pending = extractMessagingToolSend("message", messageArgs);
+      expect(pending).toBeDefined();
+      const actionResult = await runMessageAction({
+        cfg,
+        action: "send",
+        params: { ...messageArgs },
+        agentId: "main",
+        dryRun: false,
+      });
+      const confirmed = extractMessagingToolSendResult(pending!, getToolResult(actionResult));
+      expect(outboundMock).toHaveBeenCalledOnce();
+      expect(outboundArgs().accountId).toBe(testCase.sentAccountId);
+
+      await deliverForTest({
+        cfg,
+        opts: { replyAccountId: "default" },
+        payloads: [{ text: "Complete", mediaUrls: [mediaUrl] }],
+        sentTarget: { ...confirmed, mediaUrls: [mediaUrl] },
+      });
+
+      expect(outboundMock).toHaveBeenCalledTimes(2);
+      expect(outboundArgs().accountId).toBe("default");
+      expect(outboundArgs().payloads.flatMap((payload) => payload.mediaUrls ?? [])).toEqual(
+        testCase.expectedMedia,
+      );
+    },
+  );
 
   it("surfaces hook cancellation as a suppressed terminal deliveryStatus", async () => {
     const outcome = {

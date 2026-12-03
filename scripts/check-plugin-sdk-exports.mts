@@ -26,7 +26,6 @@ import { reportLimitViolations } from "./lib/check-limits.mts";
 import { resolveRepoToolBinPath } from "./lib/local-check-runtime.mts";
 import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
 import {
-  MAX_PRIVATE_QA_PUBLIC_PLUGIN_SDK_DECLARATION_BYTES,
   MAX_PUBLIC_PLUGIN_SDK_DECLARATION_BYTES,
   PLUGIN_SDK_DECLARATION_OUTPUT_VARIANCE_BYTES,
   evaluatePluginSdkDeclarationBudget,
@@ -122,6 +121,48 @@ type PrivateQueueContextKeys =
   | "databaseAgentId"
   | "supervisorMode"
   | "env";
+// A plugin can index the protected session writer through the public runtime.
+type RunParams = Parameters<PluginRuntime["agent"]["runEmbeddedAgent"]>[0];
+type Manager = NonNullable<RunParams["sessionManager"]>;
+type Admission = Parameters<Manager["persistWorkerRecord"]>[2];
+type Actor = Extract<Admission, { actor: unknown }>["actor"];
+type Outcome = Awaited<ReturnType<Actor["appendTranscriptEvent"]>>;
+type Append = NonNullable<Extract<Outcome, { kind: "committed" }>["receipt"]["transcript"]["append"]>;
+type Reload = NonNullable<Extract<Append, { kind: "metadata" }>["value"]["reload"]>;
+type WorkerNode = NonNullable<Extract<Reload, { ok: false }>["error"]>["nodes"][number];
+type StandaloneTag = "state-admission-pending" | "state-offline-maintenance" | "ownership-metadata"
+  | "state-owner-contention" | "auth-profile-store-unreadable" | "mcp-oauth-corruption"
+  | "sandbox-state-owner-required" | "state-maintenance-scope" | "session-worktree-owner-mismatch";
+type MissingTag = { [K in StandaloneTag]: Extract<WorkerNode, { type: K }> extends never ? K : never }[StandaloneTag];
+type AllTagsExtractable = RequireNever<MissingTag>;
+declare const workerNode: WorkerNode;
+const holderPid: number | undefined = workerNode.holderPid;
+if (workerNode.type === "state-admission-pending") {
+  const narrowedPid: number | undefined = workerNode.holderPid;
+  void narrowedPid;
+}
+void holderPid;
+if ("refusal" in workerNode) {
+  const tag: "session-transcript-writer-claim-rebound" = workerNode.type;
+  void tag;
+}
+if ("blockedByRun" in workerNode) {
+  const tag: "worktree-removal-contention" = workerNode.type;
+  void tag;
+}
+if ("blobCode" in workerNode) {
+  const tag: "plugin-blob" = workerNode.type;
+  void tag;
+}
+if ("libraryCode" in workerNode) {
+  const tag: "skill-library" = workerNode.type;
+  void tag;
+}
+if ("currentRevision" in workerNode) {
+  const tag: "skill-library" = workerNode.type;
+  void tag;
+}
+
 type SendParams = Parameters<typeof sendDurableMessageBatch>[0];
 type KeysOfUnion<T> = T extends unknown ? keyof T : never;
 // Database context stays private even when public aliases derive from core types.
@@ -376,38 +417,30 @@ while (declarationQueue.length > 0) {
   }
 }
 
-const declarationBytes = Array.from(declarationPaths).reduce<number>(
-  (total, dtsPath) => total + statSync(dtsPath).size,
-  0,
-);
-const declarationBudget = evaluatePluginSdkDeclarationBudget({
-  buildPrivateQa: isPrivateQaPluginSdkBuild(process.env),
-  declarationBytes,
-});
-if (declarationBudget.shouldFail) {
-  const budgetLabel =
-    declarationBudget.budgetKind === "private-qa-public-entry"
-      ? "PRIVATE QA PUBLIC-ENTRY PLUGIN SDK"
-      : "PLUGIN SDK";
-  if (
-    reportLimitViolations([
-      {
-        file: "scripts/lib/plugin-sdk-declaration-budget.mts",
-        title: "Plugin SDK declaration size budget",
-        message: `${budgetLabel} DTS TOO LARGE: ${declarationBytes} bytes exceeds ${declarationBudget.budgetBytes} bytes. Budget: ${declarationBudget.ratchetBytes}-byte ratchet + ${declarationBudget.varianceBytes}-byte Rolldown output variance. Keep plugin SDK declarations in the canonical unified tsdown graph.`,
-      },
-    ])
-  ) {
-    missing += 1;
+// Only the public build is published; private entrypoints change its chunk topology.
+if (!isPrivateQaPluginSdkBuild(process.env)) {
+  const declarationBytes = Array.from(declarationPaths).reduce<number>(
+    (total, dtsPath) => total + statSync(dtsPath).size,
+    0,
+  );
+  const declarationBudget = evaluatePluginSdkDeclarationBudget({ declarationBytes });
+  if (declarationBudget.shouldFail) {
+    if (
+      reportLimitViolations([
+        {
+          file: "scripts/lib/plugin-sdk-declaration-budget.mts",
+          title: "Plugin SDK declaration size budget",
+          message: `PLUGIN SDK DTS TOO LARGE: ${declarationBytes} bytes exceeds ${declarationBudget.budgetBytes} bytes. Budget: ${declarationBudget.ratchetBytes}-byte ratchet + ${declarationBudget.varianceBytes}-byte Rolldown output variance. Keep plugin SDK declarations in the canonical unified tsdown graph.`,
+        },
+      ])
+    ) {
+      missing += 1;
+    }
+  } else {
+    console.log(
+      `Public plugin SDK declaration graph: ${declarationBytes}/${declarationBudget.budgetBytes} bytes (${MAX_PUBLIC_PLUGIN_SDK_DECLARATION_BYTES}-byte ratchet + ${PLUGIN_SDK_DECLARATION_OUTPUT_VARIANCE_BYTES}-byte output variance).`,
+    );
   }
-} else if (declarationBudget.budgetKind === "private-qa-public-entry") {
-  console.log(
-    `Private QA build public-entry declaration graph: ${declarationBytes}/${declarationBudget.budgetBytes} bytes (${MAX_PRIVATE_QA_PUBLIC_PLUGIN_SDK_DECLARATION_BYTES}-byte ratchet + ${PLUGIN_SDK_DECLARATION_OUTPUT_VARIANCE_BYTES}-byte output variance); publication ratchet ${MAX_PUBLIC_PLUGIN_SDK_DECLARATION_BYTES} bytes is not applied.`,
-  );
-} else {
-  console.log(
-    `Public plugin SDK declaration graph: ${declarationBytes}/${declarationBudget.budgetBytes} bytes (${MAX_PUBLIC_PLUGIN_SDK_DECLARATION_BYTES}-byte ratchet + ${PLUGIN_SDK_DECLARATION_OUTPUT_VARIANCE_BYTES}-byte output variance).`,
-  );
 }
 
 {

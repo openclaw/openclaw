@@ -8,8 +8,6 @@ import {
   type SlackSystemEventTestOverrides,
 } from "./system-event-test-harness.js";
 
-const SLACK_INGRESS_LIFECYCLE_CONTEXT_KEY = "openclawIngressLifecycle";
-
 const { messageQueueMock, messageAllowMock, inboundInfoSpy, noteConversationMessageMock } =
   vi.hoisted(() => ({
     messageQueueMock: vi.fn(),
@@ -56,15 +54,6 @@ vi.mock("openclaw/plugin-sdk/conversation-runtime", async (importOriginal) => {
     readChannelAllowFromStore: (...args: unknown[]) => messageAllowMock(...args),
   };
 });
-vi.mock("openclaw/plugin-sdk/text-chunking", () => ({
-  chunkItems: <T>(items: T[]) => [items],
-  markdownToIR: (text: string) => text,
-  renderMarkdownIRChunksWithinLimit: (text: string) => [text],
-  renderMarkdownWithMarkers: (text: string) => text,
-  sanitizeAssistantVisibleText: (text: string) => text,
-  stripReasoningTagsFromText: (text: string) => text,
-}));
-
 let registerSlackMessageEvents: typeof import("./messages.js").registerSlackMessageEvents;
 
 function inboundLogLines(): string[] {
@@ -83,7 +72,7 @@ type RegisteredEventName = "message" | "app_mention";
 
 function createHandlers(eventName: RegisteredEventName, overrides?: SlackSystemEventTestOverrides) {
   const harness = createSlackSystemEventTestHarness(overrides);
-  const handleSlackMessage = vi.fn<SlackMessageHandler>(async () => {});
+  const handleSlackMessage = vi.fn<SlackMessageHandler>(async () => false);
   registerSlackMessageEvents({
     ctx: harness.ctx,
     handleSlackMessage,
@@ -95,13 +84,15 @@ function createHandlers(eventName: RegisteredEventName, overrides?: SlackSystemE
   };
 }
 
+const enterpriseIdentity = {
+  kind: "enterprise",
+  apiAppId: "A_TEST",
+  enterpriseId: "E_TEST",
+} as const;
+
 function createEnterpriseHandlers(eventName: RegisteredEventName) {
   const handlers = createHandlers(eventName);
-  handlers.ctx.installationIdentity = {
-    kind: "enterprise",
-    apiAppId: "A_TEST",
-    enterpriseId: "E_TEST",
-  };
+  handlers.ctx.installationIdentity = enterpriseIdentity;
   return handlers;
 }
 
@@ -206,7 +197,7 @@ describe("registerSlackMessageEvents", () => {
           ts: "123.456",
         },
         body: {},
-        context: { [SLACK_INGRESS_LIFECYCLE_CONTEXT_KEY]: turnAdoptionLifecycle },
+        context: { openclawIngressLifecycle: turnAdoptionLifecycle },
       }),
     ).rejects.toBe(dispatchError);
 
@@ -386,11 +377,7 @@ describe("registerSlackMessageEvents", () => {
       harness.ctx.cfg = { channels: { slack: { enabled: true } } };
       harness.ctx.channelsConfigKeys = [];
       if (enterprise) {
-        harness.ctx.installationIdentity = {
-          kind: "enterprise",
-          apiAppId: "A_TEST",
-          enterpriseId: "E_TEST",
-        };
+        harness.ctx.installationIdentity = enterpriseIdentity;
       }
       harness.ctx.resolveSlackSystemEventRoute = createSlackSystemEventRouteResolver({
         cfg: harness.ctx.cfg,
@@ -400,7 +387,7 @@ describe("registerSlackMessageEvents", () => {
         threadInheritParent: false,
         recallSlackChannelType: () => channelType,
       });
-      registerSlackMessageEvents({ ctx: harness.ctx, handleSlackMessage: async () => {} });
+      registerSlackMessageEvents({ ctx: harness.ctx, handleSlackMessage: async () => false });
 
       const threadTs = "1712345678.123456";
       const channelId = channelType === "im" ? "D123" : channelType === "mpim" ? "G123" : "C123";
@@ -426,14 +413,13 @@ describe("registerSlackMessageEvents", () => {
             }
           : { deleted_ts: nestedMessage.ts }),
       };
-      const listenerClient = {} as App["client"];
       await requireMessageHandler(harness.getHandler("message") as MessageHandler | null)({
         event,
         body: { api_app_id: "A_TEST", event_id: `Ev-${channelType}-${subtype}` },
         ...(enterprise
           ? {
               context: { isEnterpriseInstall: true, enterpriseId: "E_TEST", teamId: "T_GRID" },
-              client: listenerClient,
+              client: {},
             }
           : {}),
       });
@@ -480,7 +466,7 @@ describe("registerSlackMessageEvents", () => {
       cfg: { channels: { slack } },
       defaultRequireMention: false,
     });
-    const handleSlackMessage = vi.fn(async () => {});
+    const handleSlackMessage = vi.fn(async () => false);
     registerSlackMessageEvents({ ctx, handleSlackMessage });
     const handler = requireMessageHandler(handlers.message ?? null);
     const emit = (event: Record<string, unknown>) =>

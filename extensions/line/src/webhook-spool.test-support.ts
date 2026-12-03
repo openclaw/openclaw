@@ -12,7 +12,7 @@ export type SpoolPayload = {
   destination: string;
 };
 
-/** Row shape written by the pre-drain (#109655) spool worker; only seeded by upgrade tests. */
+/** Row shape written by the pre-drain spool worker; only seeded by upgrade tests. */
 type LegacySpoolPayload = {
   version: number;
   destination: string;
@@ -93,9 +93,7 @@ export async function withQueue<T>(
     async ({ stateDir }) => {
       const queueOptions = { channelId: "line", accountId: "default", stateDir };
       const queue = createChannelIngressQueue<SpoolPayload>(queueOptions);
-      // Upgrade tests seed the pre-drain row shape through the same store.
-      const legacySeed = createChannelIngressQueue<LegacySpoolPayload>(queueOptions);
-      return await fn(queue, legacySeed);
+      return await fn(queue, createChannelIngressQueue<LegacySpoolPayload>(queueOptions));
     },
   );
 }
@@ -107,11 +105,7 @@ export async function waitForVerdict(
 ): Promise<void> {
   await vi.waitFor(
     async () => {
-      const verdict = await queue.enqueue(eventId, {
-        version: 1,
-        rawEvent: "{}",
-        destination: "",
-      });
+      const verdict = await queue.enqueue(eventId, { version: 1, rawEvent: "{}", destination: "" });
       expect(verdict.kind).toBe(expected);
     },
     { timeout: 4_000 },

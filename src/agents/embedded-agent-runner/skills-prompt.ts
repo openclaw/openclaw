@@ -49,6 +49,7 @@ export async function resolveRuntimeSkillsPrompt(params: RuntimeSkillsPromptPara
     prepared.shouldLoadSkillEntries ? prepared.skillEntries : undefined,
   );
   return {
+    skillsSnapshot: prepared.skillsSnapshot,
     ...(params.sandbox ? { usagePaths: prepared.skillUsagePaths } : {}),
     prompt: await resolveSkillsPrompt({
       assertCurrent: params.assertCurrent,

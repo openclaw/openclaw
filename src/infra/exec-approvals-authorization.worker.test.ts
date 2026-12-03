@@ -9,7 +9,10 @@ import { commitExecAuthorizationsInWorker } from "./exec-approvals-authorization
 import type { ExecAuthorizationCommitInput } from "./exec-approvals-contracts.js";
 import type { ExecApprovalsFile } from "./exec-approvals-core.js";
 import { currentPolicyExec } from "./exec-approvals-current-policy.test-support.js";
-import { writeExecApprovalsConfigRow } from "./exec-approvals-sqlite.js";
+import {
+  snapshotFromExecApprovalsDatabase,
+  writeExecApprovalsConfigRow,
+} from "./exec-approvals-sqlite.js";
 import * as workerAdmission from "./sqlite-worker-operation-admission.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -63,7 +66,7 @@ function fixture(agents: ExecApprovalsFile["agents"] = { main: { allowlist: [ent
 
 it("does not acquire writer admission for an unchanged authorization batch", () => {
   const { commit, writes } = fixture();
-  expect(commit(input, input).map((outcome) => outcome.ok)).toEqual([true, true]);
+  expect(commit(input, input)).toEqual([{ ok: true }, { ok: true }]);
   expect(writes).not.toHaveBeenCalled();
 });
 
@@ -96,27 +99,21 @@ it("commits accepted usage once and preserves the agent deletion fence", () => {
     { ...usage, command: "echo last" },
   );
   expect(writes).toHaveBeenCalledTimes(1);
-  expect(outcomes.map((outcome) => outcome.ok)).toEqual([true, false, true]);
-  expect(
-    outcomes.map((outcome) => (outcome.ok ? outcome.snapshot.file.agents : null)),
-  ).toMatchObject([
-    { main: { allowlist: [{ lastUsedCommand: "echo first" }] } },
-    null,
-    {
-      main: { allowlist: [{ lastUsedCommand: "echo last" }] },
-      deleted: { allowlist: [entry] },
-    },
-  ]);
+  expect(outcomes).toMatchObject([{ ok: true }, { ok: false }, { ok: true }]);
+  const { agents } = snapshotFromExecApprovalsDatabase(database.db).file;
+  expect(agents?.main?.allowlist?.[0]?.lastUsedCommand).toBe("echo last");
+  expect(agents?.deleted?.allowlist).toEqual([entry]);
 });
 
 it.each(["explicit-approval", "auto-review"] as const)(
   "rejects %s usage without its delayed policy snapshot",
   (source) => {
-    const { commit } = fixture();
+    const { commit, database } = fixture();
     expect(commit({ ...usage, authorization: { ...input.authorization, source } })).toEqual([
       changed,
     ]);
-    const [unchanged] = commit(input);
-    expect(unchanged?.ok && unchanged.snapshot.file.agents?.main?.allowlist).toEqual([entry]);
+    expect(snapshotFromExecApprovalsDatabase(database.db).file.agents?.main?.allowlist).toEqual([
+      entry,
+    ]);
   },
 );

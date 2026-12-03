@@ -2,14 +2,15 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import { BOARD_GRID_GAP, BOARD_GRID_ROW_HEIGHT } from "../../lib/board/grid.ts";
 import "../../lib/toast-host.tsx";
-import "../mcp-app-view-registration.ts";
+import "../mcp-app-view.tsx";
 // Side-effect import: registers the custom elements mount() depends on
 // without relying on transitive fixture imports.
-import "./board-view.ts";
+import "./board-view.tsx";
 import {
   createApplicationContextProvider,
   createApplicationGateway,
 } from "../../test-helpers/application-context.ts";
+import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   expectText,
   mountWidget,
@@ -47,6 +48,61 @@ function keyDown(target: EventTarget | undefined, key: string, altKey = false) {
   );
 }
 
+const cellsOf = (root: ParentNode) => [...root.querySelectorAll("openclaw-board-widget-cell")];
+const removeButton = (root: ParentNode) =>
+  root.querySelector<HTMLButtonElement>(".board-widget__menu-danger");
+const grantButton = (root: ParentNode, decision: "allow" | "reject") =>
+  root.querySelector<HTMLButtonElement>(`[data-test-id="board-grant-${decision}"]`);
+const sandboxSnapshot = (widget: Parameters<typeof widgetSnapshot>[0] = {}) =>
+  widgetSnapshot({
+    sandboxUrl: "/mcp-app-sandbox",
+    sandboxPort: 18790,
+    viewTicket: "ticket",
+    ...widget,
+  });
+const documentUrl = () => "/__openclaw__/board/session/alpha/index.html?bt=ticket";
+
+const boardPointerId = 7;
+function pointer(
+  target: EventTarget,
+  type: string,
+  clientY: number,
+  clientX = 100,
+  cancelable = false,
+) {
+  const event = new MouseEvent(type, {
+    button: 0,
+    clientX,
+    clientY,
+    bubbles: true,
+    cancelable,
+  });
+  Object.defineProperty(event, "pointerId", { value: boardPointerId });
+  target.dispatchEvent(event);
+}
+
+function resizeReflowCases() {
+  let seed = 0x207112;
+  const next = (count: number) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return (seed >>> 16) % count;
+  };
+  return Array.from({ length: 8 }, (_, index) => {
+    const width = 4 + next(4);
+    const slack = next(3);
+    return {
+      index,
+      width,
+      neighborWidth: 12 - width - slack,
+      height: 2 + next(4),
+      neighborHeight: 2 + next(4),
+      grow: slack + 1 + next(2),
+      growRows: 1 + next(3),
+      columnStep: 58 + next(25),
+    };
+  });
+}
+
 function stubBoardDocumentFetch(read: () => Promise<Response>): void {
   const originalFetch = globalThis.fetch;
   vi.stubGlobal("fetch", ((input, init) => {
@@ -64,18 +120,14 @@ describe("openclaw-board-view", () => {
     const view = document.createElement("openclaw-board-view");
     view.activeTabId = "main";
     view.callbacks = callbacks();
-    view.widgetFrameUrl = () => "/__openclaw__/board/session/alpha/index.html?bt=ticket";
+    view.widgetFrameUrl = documentUrl;
     const provider = createApplicationContextProvider(gatewayContext(null));
     provider.append(view);
     document.body.append(provider);
     await view.updateComplete;
     const skeleton = view.querySelector("openclaw-panel-loading-skeleton");
     expect(skeleton).not.toBeNull();
-    view.snapshot = widgetSnapshot({
-      sandboxUrl: "/mcp-app-sandbox",
-      sandboxPort: 18790,
-      viewTicket: "ticket",
-    });
+    view.snapshot = sandboxSnapshot();
     await settleCells(view);
     const frame = view.querySelector("iframe")!;
     expect(frame.getAttribute("sandbox")).toBe("allow-scripts allow-same-origin allow-forms");
@@ -113,16 +165,13 @@ describe("openclaw-board-view", () => {
     const view = await mount({
       context: gatewayContext(null),
       callbacks: callbacks({ frameLoadFailed }),
-      snapshot: widgetSnapshot({
-        sandboxUrl: "/mcp-app-sandbox",
-        sandboxPort: 18790,
-        viewTicket: "ticket",
-      }),
-      widgetFrameUrl: () => "/__openclaw__/board/session/alpha/index.html?bt=ticket",
+      snapshot: sandboxSnapshot(),
+      widgetFrameUrl: documentUrl,
     });
     const frame = view.querySelector("iframe")!;
     const source = frame.src;
-    const reload = vi.spyOn(frame, "src", "set");
+    // Browser navigation keeps the WindowProxy; jsdom replaces it when src is assigned.
+    const reload = vi.spyOn(frame, "src", "set").mockImplementation(() => {});
     await vi.advanceTimersByTimeAsync(10_000);
     await settleCells(view);
     expect(view.querySelector('.board-widget__notice[role="status"]')).not.toBeNull();
@@ -274,14 +323,9 @@ describe("openclaw-board-view", () => {
       .mockResolvedValue(undefined);
     const view = await mount({
       context: gatewayContext(null),
-      widgetFrameUrl: () => "/__openclaw__/board/session/alpha/index.html?bt=ticket",
+      widgetFrameUrl: documentUrl,
       callbacks: callbacks({ frameLoadFailed }),
-      snapshot: widgetSnapshot({
-        sandboxUrl: "/mcp-app-sandbox",
-        sandboxPort: 18790,
-        viewTicket: "ticket",
-        viewTicketTtlMs: 15_000,
-      }),
+      snapshot: sandboxSnapshot({ viewTicketTtlMs: 15_000 }),
     });
     const cell = view.querySelector("openclaw-board-widget-cell")!;
     const frame = cell.querySelector("iframe");
@@ -339,15 +383,10 @@ describe("openclaw-board-view", () => {
 
   it("ignores authorization results from a superseded widget frame", async () => {
     const frameLoadFailed = vi.fn(async () => undefined);
-    let resolveProbe: ((response: Response) => void) | undefined;
+    const probe = deferred<Response>();
     vi.stubGlobal(
       "fetch",
-      vi.fn(
-        () =>
-          new Promise<Response>((resolve) => {
-            resolveProbe = resolve;
-          }),
-      ),
+      vi.fn(() => probe.promise),
     );
     const view = await mount({
       callbacks: callbacks({ frameLoadFailed }),
@@ -364,7 +403,7 @@ describe("openclaw-board-view", () => {
     });
     await settleCells(view);
     expect(frame?.getAttribute("src")).toContain("revision=2");
-    resolveProbe?.(new Response("expired", { status: 401 }));
+    probe.resolve(new Response("expired", { status: 401 }));
     await Promise.resolve();
     await Promise.resolve();
 
@@ -380,7 +419,7 @@ describe("openclaw-board-view", () => {
     await openBoardMenu(view);
     view.querySelector<HTMLButtonElement>(".board-widget__menu-danger")?.click();
     await vi.waitFor(() => {
-      expectText(view.querySelector(".board-view__error"), "could not be saved");
+      expectText(view.querySelector(".board-view__error"), "Couldn’t save the dashboard change");
       expectText(testId(view, "board-widget-action-error"), "fixture write failed");
     });
     expect(view.querySelector("iframe")).toBe(frame);
@@ -393,13 +432,13 @@ describe("openclaw-board-view", () => {
     const pending = deferred();
     const applyOps = vi.fn(() => pending.promise);
     const view = await mount({ callbacks: callbacks({ applyOps }) });
-    const cells = [...view.querySelectorAll("openclaw-board-widget-cell")];
+    const cells = cellsOf(view);
     await openBoardMenu(cells[0]!);
-    cells[0]?.querySelector<HTMLButtonElement>(".board-widget__menu-danger")?.click();
+    removeButton(cells[0]!)?.click();
     await vi.waitFor(() => expect(applyOps).toHaveBeenCalledTimes(1));
     await settleCells(view);
     await openBoardMenu(cells[1]!);
-    const secondRemove = cells[1]?.querySelector<HTMLButtonElement>(".board-widget__menu-danger");
+    const secondRemove = removeButton(cells[1]!);
     expect(secondRemove?.disabled).toBe(true);
     secondRemove?.click();
     expect(applyOps).toHaveBeenCalledTimes(1);
@@ -407,12 +446,45 @@ describe("openclaw-board-view", () => {
     await vi.waitFor(() => expect(secondRemove?.disabled).toBe(false));
   });
 
+  it("clears a failed mutation during retry without replacing the widget document", async () => {
+    const pending = deferred();
+    const applyOps = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("fixture write failed"))
+      .mockImplementationOnce(() => pending.promise);
+    const view = await mount({ callbacks: callbacks({ applyOps }) });
+    const frame = view.querySelector("iframe");
+    await openBoardMenu(view);
+    removeButton(view)?.click();
+    await vi.waitFor(() =>
+      expectText(view.querySelector(".board-view__error"), "Couldn’t save the dashboard change"),
+    );
+
+    await openBoardMenu(view);
+    const remove = removeButton(view);
+    remove?.click();
+    await vi.waitFor(() => {
+      expect(applyOps).toHaveBeenCalledTimes(2);
+      expect(view.querySelector(".board-view__error")).toBeNull();
+      expect(remove?.disabled).toBe(true);
+    });
+    expect(view.querySelector("iframe")).toBe(frame);
+
+    pending.resolve();
+    await vi.waitFor(() => {
+      expect(remove?.disabled).toBe(false);
+      expectText(view.querySelector(".board-announcer"), "Removed Alpha status");
+    });
+    expect(view.querySelector(".board-view__error")).toBeNull();
+    expect(view.querySelector("iframe")).toBe(frame);
+  });
+
   it("ignores a late operation failure after switching sessions", async () => {
     const pending = deferred();
     const applyOps = vi.fn(() => pending.promise);
     const view = await mount({ callbacks: callbacks({ applyOps }) });
     await openBoardMenu(view);
-    view.querySelector<HTMLButtonElement>(".board-widget__menu-danger")?.click();
+    removeButton(view)?.click();
     await vi.waitFor(() => expect(applyOps).toHaveBeenCalledTimes(1));
     view.snapshot = { ...snapshot(), sessionKey: "agent:main:new-session" };
     await settleCells(view);
@@ -436,12 +508,8 @@ describe("openclaw-board-view", () => {
     expect(view.querySelector(".board-widget__drag-handle") !== null).toBe(profile.controls);
     expect(view.querySelector(".board-widget__resize-handle") !== null).toBe(profile.controls);
     expect(view.querySelector(".board-widget__menu") !== null).toBe(profile.controls);
-    expect(
-      view.querySelector<HTMLButtonElement>('[data-test-id="board-grant-allow"]')?.disabled,
-    ).toBe(!profile.canGrant);
-    expect(
-      view.querySelector<HTMLButtonElement>('[data-test-id="board-grant-reject"]')?.disabled,
-    ).toBe(!profile.canGrant);
+    expect(grantButton(view, "allow")?.disabled).toBe(!profile.canGrant);
+    expect(grantButton(view, "reject")?.disabled).toBe(!profile.canGrant);
   });
 
   it("does not schedule renewal when an in-flight MCP App load resolves after disconnect", async () => {
@@ -549,8 +617,7 @@ describe("openclaw-board-view", () => {
     expect(grant).toHaveBeenCalledTimes(1);
     const cell = view.querySelector("openclaw-board-widget-cell");
     await cell?.updateComplete;
-    expect(allow?.disabled).toBe(true);
-    expect(reject?.disabled).toBe(true);
+    expect([allow?.disabled, reject?.disabled]).toEqual([true, true]);
     pending.resolve();
     await vi.waitFor(() => expect(allow?.disabled).toBe(false));
   });
@@ -573,15 +640,19 @@ describe("openclaw-board-view", () => {
     expect(toastHost.querySelector(".app-toast")).toBeNull();
 
     reject?.click();
-    await vi.waitFor(() => {
-      expectText(testId(view, "board-widget-action-error"), "approval service unavailable");
+    await vi.waitFor(() =>
+      expectText(testId(view, "board-widget-action-error"), "approval service unavailable"),
+    );
+    // Action settlement does not wait for the toast view's first lazy import.
+    await toastHost.updateComplete;
+    await vi.dynamicImportSettled();
+    await waitForSolid(() =>
       expectText(
-        toastHost.querySelector(".app-toast__message"),
-        "Could not reject widget access. Try again.",
-      );
-    });
-    expect(allow?.disabled).toBe(false);
-    expect(reject?.disabled).toBe(false);
+        toastHost.querySelector(".app-toast__body"),
+        "Couldn’t reject widget access. Try again.",
+      ),
+    );
+    expect([allow?.disabled, reject?.disabled]).toEqual([false, false]);
 
     view.snapshot = structuredClone({ ...source, revision: source.revision + 1 });
     await settleCells(view);
@@ -608,10 +679,10 @@ describe("openclaw-board-view", () => {
     });
 
     expect(view.querySelector("iframe")).toBeNull();
-    expectText(testId(view, "board-widget-error"), "Widget sandbox host is unavailable.");
+    expectText(testId(view, "board-widget-error"), "The widget sandbox is unavailable.");
   });
 
-  it("keeps cell focus order stable and exposes move, resize, and menu labels", async () => {
+  it("keeps cell focus order stable and exposes menu labels", async () => {
     const view = await mount();
     const cells = [...view.querySelectorAll<HTMLElement>('[data-test-id="board-widget"]')];
     expect(cells.map((cell) => cell.getAttribute("tabindex"))).toEqual(["0", "-1"]);
@@ -622,19 +693,14 @@ describe("openclaw-board-view", () => {
       expect(frame?.getAttribute("sandbox")).toBe("allow-scripts");
       expect(frame?.getAttribute("referrerpolicy")).toBe("no-referrer");
       expect(cell.getAttribute("aria-label")).toContain("Dashboard widget");
-      expect(cell.querySelector(".board-widget__drag-handle")?.getAttribute("title")).toMatch(
-        /^Move /u,
-      );
-      expect(cell.querySelector(".board-widget__drag-handle")?.getAttribute("tabindex")).toBeNull();
-      expect(cell.querySelector(".board-widget__resize-handle")?.getAttribute("title")).toMatch(
-        /^Resize /u,
-      );
-      expect(
-        cell.querySelector(".board-widget__resize-handle")?.getAttribute("tabindex"),
-      ).toBeNull();
-      expect(cell.querySelector(".board-widget__menu-trigger")?.getAttribute("aria-label")).toBe(
-        "Widget options",
-      );
+      const drag = cell.querySelector(".board-widget__drag-handle");
+      const resize = cell.querySelector(".board-widget__resize-handle");
+      const menu = cell.querySelector(".board-widget__menu-trigger");
+      expect([drag?.getAttribute("tabindex"), resize?.getAttribute("tabindex")]).toEqual([
+        null,
+        null,
+      ]);
+      expect(menu?.getAttribute("aria-label")).toBe("Widget options");
     }
 
     cells[0]?.focus();
@@ -643,14 +709,21 @@ describe("openclaw-board-view", () => {
     await vi.waitFor(() => expect(cells[1]?.getAttribute("tabindex")).toBe("0"));
   });
 
-  it("uses Alt+Arrow as the keyboard reorder fallback and announces the move", async () => {
-    const applyOps = vi.fn(async () => undefined);
+  it("navigates the nudged order while saving and announces only after acceptance", async () => {
+    const save = deferred();
+    const applyOps = vi.fn(() => save.promise);
     const view = await mount({ callbacks: callbacks({ applyOps }) });
-    const secondCell = view.querySelectorAll<HTMLElement>('[data-test-id="board-widget"]')[1];
-    keyDown(secondCell, "ArrowLeft", true);
-    await vi.waitFor(() =>
-      expect(applyOps).toHaveBeenCalledWith([{ kind: "widget_move", name: "beta", position: 0 }]),
-    );
+    const [first, second] = view.querySelectorAll<HTMLElement>('[data-test-id="board-widget"]');
+    second!.focus();
+    keyDown(second, "ArrowLeft", true);
+    await settleCells(view);
+    expect(applyOps).toHaveBeenCalledWith([{ kind: "widget_move", name: "beta", position: 0 }]);
+    expect(second!.getAttribute("aria-posinset")).toBe("1");
+    expect(document.activeElement).toBe(second);
+    expect(view.querySelector(".board-announcer")?.textContent).toBe("");
+    keyDown(second, "ArrowRight");
+    await vi.waitFor(() => expect(document.activeElement).toBe(first));
+    save.resolve();
     await vi.waitFor(() => expectText(view.querySelector(".board-announcer"), "Moved Beta chart"));
   });
 
@@ -669,11 +742,6 @@ describe("openclaw-board-view", () => {
     const applyOps = vi.fn(async () => undefined);
     const view = await mount({ callbacks: callbacks({ applyOps }) });
     const handle = view.querySelector<HTMLElement>(".board-widget__resize-handle")!;
-    const pointer = (target: EventTarget, type: string, clientY: number) => {
-      const event = new MouseEvent(type, { button: 0, clientX: 100, clientY, bubbles: true });
-      Object.defineProperty(event, "pointerId", { value: 7 });
-      target.dispatchEvent(event);
-    };
     pointer(handle, "pointerdown", 100);
     pointer(window, "pointerup", 100 + 2 * (BOARD_GRID_ROW_HEIGHT + BOARD_GRID_GAP));
     expect(applyOps).toHaveBeenCalledExactlyOnceWith([
@@ -684,19 +752,81 @@ describe("openclaw-board-view", () => {
     expectText(view.querySelector(".board-announcer"), "Resized Alpha status");
   });
 
+  it.each(resizeReflowCases())(
+    "holds both cards at their resize preview until a rejected save restores them (seed 0x207112, case $index)",
+    async ({ width, neighborWidth, height, neighborHeight, grow, growRows, columnStep }) => {
+      const save = deferred();
+      onTestFinished(() => save.resolve());
+      const applyOps = vi.fn(() => save.promise);
+      const view = await mount({
+        callbacks: callbacks({ applyOps }),
+        snapshot: snapshot({
+          widgets: [
+            boardWidget({ sizeW: width, sizeH: height, heightMode: "fixed" }),
+            boardWidget({
+              name: "beta",
+              position: 1,
+              sizeW: neighborWidth,
+              sizeH: neighborHeight,
+              heightMode: "fixed",
+            }),
+          ],
+        }),
+      });
+      const grid = view.querySelector<HTMLElement>(".board-grid")!;
+      // jsdom has no layout: supply the viewport measurement, not the resulting placement.
+      vi.spyOn(grid, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, 0, 12 * columnStep - BOARD_GRID_GAP, 600),
+      );
+      const placement = () =>
+        [...grid.querySelectorAll<HTMLElement>(".board-widget")].map(({ style }) => [
+          style.gridColumn,
+          style.gridRow,
+        ]);
+      const saved = [
+        [`1 / span ${width}`, `1 / span ${height}`],
+        [`${width + 1} / span ${neighborWidth}`, `1 / span ${neighborHeight}`],
+      ];
+      // The first card grows past the free columns, so the neighbor moves below it.
+      const resized = [
+        [`1 / span ${width + grow}`, `1 / span ${height + growRows}`],
+        [`1 / span ${neighborWidth}`, `${height + growRows + 1} / span ${neighborHeight}`],
+      ];
+      expect(placement()).toEqual(saved);
+      const handle = grid.querySelector<HTMLElement>(".board-widget__resize-handle")!;
+      // Dispatched events do not trigger the browser’s implicit pointer capture release.
+      onTestFinished(() => handle.releasePointerCapture(boardPointerId));
+      const endY = 100 + growRows * (BOARD_GRID_ROW_HEIGHT + BOARD_GRID_GAP);
+      const endX = 100 + grow * columnStep;
+      pointer(handle, "pointerdown", 100);
+      pointer(window, "pointermove", endY, endX);
+      await settleCells(view);
+      expect(placement()).toEqual(resized);
+
+      pointer(window, "pointerup", endY, endX);
+      await settleCells(view);
+      expect(applyOps).toHaveBeenCalledExactlyOnceWith([
+        {
+          kind: "widget_resize",
+          name: "alpha",
+          sizeW: width + grow,
+          sizeH: height + growRows,
+          heightMode: "fixed",
+        },
+      ]);
+      expect(placement(), "grid placement while the resize is still saving").toEqual(resized);
+
+      save.reject(new Error("Resize was not saved"));
+      await settleCells(view);
+      expect(placement(), "grid placement after save rejection").toEqual(saved);
+    },
+  );
+
   it("cancels an in-progress gesture when the board becomes inactive", async () => {
     const applyOps = vi.fn(async () => undefined);
     const view = await mount({ callbacks: callbacks({ applyOps }) });
     const handle = view.querySelector<HTMLElement>(".board-widget__resize-handle");
-    const pointerDown = new MouseEvent("pointerdown", {
-      bubbles: true,
-      button: 0,
-      cancelable: true,
-      clientX: 100,
-      clientY: 100,
-    });
-    Object.defineProperty(pointerDown, "pointerId", { value: 7 });
-    handle?.dispatchEvent(pointerDown);
+    pointer(handle!, "pointerdown", 100, 100, true);
     await view.updateComplete;
     expect(view.querySelector(".board-widget--dragging")).not.toBeNull();
 
@@ -704,9 +834,7 @@ describe("openclaw-board-view", () => {
     await settleCells(view);
     expect(view.querySelector(".board-widget--dragging")).toBeNull();
 
-    const pointerUp = new MouseEvent("pointerup", { bubbles: true, clientX: 200, clientY: 200 });
-    Object.defineProperty(pointerUp, "pointerId", { value: 7 });
-    window.dispatchEvent(pointerUp);
+    pointer(window, "pointerup", 200, 200);
     expect(applyOps).not.toHaveBeenCalled();
   });
 

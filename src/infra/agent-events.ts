@@ -1,13 +1,13 @@
 import { isDefinitiveRunLifecycle } from "@openclaw/normalization-core/agent-run-terminal-outcome";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { notifyListeners, registerListener } from "../shared/listeners.js";
 import {
   getAgentEventExecutionContext,
   recordAgentEventRouting,
 } from "./agent-event-execution-context.js";
 import { hasInvalidLifecycleStartTimestamp } from "./agent-event-lifecycle.js";
+import { getAgentEventState, resolveAgentEventRouting } from "./agent-event-routing.js";
 import type {
   AgentAssistantProjection,
   AgentAssistantSourceReceipt,
@@ -23,7 +23,6 @@ import type {
 import { createAgentRunStaleLifecycleError } from "./agent-lifecycle-error.js";
 import {
   getAgentRunContext,
-  getAgentRunContextOwnership,
   getAgentRunLifecycleGeneration,
   recordAgentRunModel,
   registerAgentRunSequenceResetHandler,
@@ -46,23 +45,12 @@ export type {
 const AGENT_EVENT_ROUTING_FIELDS = [
   ["controlUiVisible", "isControlUiVisible"],
   ["projectSessionLifecycle", "projectSessionLifecycle"],
+  ["preserveSessionActivity", "preserveSessionActivity"],
   ["projectSessionMessages", "projectSessionMessages"],
   ["mainSessionRestartRecovery", "mainSessionRestartRecovery"],
-  ["isHeartbeat", "isHeartbeat"],
   ["verboseLevel", "verboseLevel"],
   ["registeredAt", "registeredAt"],
 ] as const;
-
-function getAgentEventState(): AgentEventState {
-  // Lifecycle owners can register before an importing runtime chunk finishes initialization.
-  return resolveGlobalSingleton<AgentEventState>(Symbol.for("openclaw.agentEvents.state"), () => ({
-    runs: new Map(),
-    listeners: { registrations: [] },
-    runListeners: new Map(),
-    nextListenerId: 0,
-    auditListeners: new Set<(evt: AgentEventPayload) => void>(),
-  }));
-}
 
 /** Correlate copied model frames with their occurrence without changing transcript bytes. */
 export function bindAgentAssistantSource(
@@ -81,7 +69,9 @@ export function readAgentAssistantSource(
 }
 
 registerAgentRunSequenceResetHandler((runId) => {
-  getAgentEventState().runs.delete(runId);
+  const state = getAgentEventState();
+  state.runs.delete(runId);
+  state.execAuditSequences?.delete(runId);
 });
 
 /** Runs one execution with immutable ownership inherited by every emitted stream event. */
@@ -343,56 +333,6 @@ function recordExecutionActivity(
   }
 }
 
-function resolveAgentEventRouting(
-  event: Pick<AgentEventPayload, "runId" | "lifecycleGeneration">,
-  claimId?: string,
-  expectedContext?: AgentRunContext,
-) {
-  const currentLifecycleGeneration = getAgentRunLifecycleGeneration();
-  const owners = getAgentRunContextOwnership(event.runId);
-  if (claimId !== undefined) {
-    if (
-      owners?.lifecycleGeneration !== currentLifecycleGeneration ||
-      owners.exclusiveClaimId !== claimId ||
-      !owners.claimIds.has(claimId) ||
-      owners.clearRequested
-    ) {
-      return undefined;
-    }
-  } else if (
-    owners?.lifecycleGeneration === currentLifecycleGeneration &&
-    owners.exclusiveClaimId
-  ) {
-    return undefined;
-  }
-  const context = getAgentRunContext(event.runId);
-  if (expectedContext && context !== expectedContext) {
-    return undefined;
-  }
-  const scope = getAgentEventExecutionContext().getStore();
-  const executionLifecycleGeneration = event.lifecycleGeneration ?? scope?.lifecycleGeneration;
-  const ownedLifecycleGeneration = executionLifecycleGeneration ?? context?.lifecycleGeneration;
-  if (
-    executionLifecycleGeneration &&
-    context?.lifecycleGeneration &&
-    executionLifecycleGeneration !== context.lifecycleGeneration
-  ) {
-    return undefined;
-  }
-  if (ownedLifecycleGeneration && ownedLifecycleGeneration !== currentLifecycleGeneration) {
-    return undefined;
-  }
-  const record = scope?.routingByRun?.get(event.runId);
-  const captured =
-    record?.routing.lifecycleGeneration === ownedLifecycleGeneration ? record : undefined;
-  const capturedOwner = captured?.owner.deref();
-  if (captured && context && capturedOwner !== context) {
-    return undefined;
-  }
-  const routing = context ?? captured?.routing;
-  return { context, routing, capturedOwner, ownedLifecycleGeneration, currentLifecycleGeneration };
-}
-
 function enrichAgentEvent(
   state: AgentEventState,
   event: Omit<AgentEventPayload, "seq" | "ts">,
@@ -446,15 +386,23 @@ function enrichAgentEvent(
       data = { ...data, startedAt: routing.lifecycleStartedAt };
     }
   }
-  if (context) {
-    recordAgentEventRouting(event.runId, context);
-  }
-  const nextSeq = Math.max(runState.seq, state.runs.get(event.runId)?.seq ?? 0) + 1;
-  runState.seq = nextSeq;
-  state.runs.set(event.runId, runState);
-  if (context) {
-    context.lastActiveAt = Date.now();
-    recordExecutionActivity(context, event);
+  let nextSeq: number;
+  if (event.stream === "exec_audit") {
+    // Tool observations do not advance public sequencing or run activity.
+    const sequences = (state.execAuditSequences ??= new Map());
+    nextSeq = (sequences.get(event.runId) ?? 0) + 1;
+    sequences.set(event.runId, nextSeq);
+  } else {
+    if (context) {
+      recordAgentEventRouting(event.runId, context);
+    }
+    nextSeq = Math.max(runState.seq, state.runs.get(event.runId)?.seq ?? 0) + 1;
+    runState.seq = nextSeq;
+    state.runs.set(event.runId, runState);
+    if (context) {
+      context.lastActiveAt = Date.now();
+      recordExecutionActivity(context, event);
+    }
   }
   const isControlUiVisible = routing?.isControlUiVisible ?? true;
   const eventSessionKey =
@@ -513,43 +461,40 @@ function enrichAgentEvent(
       },
     });
   }
-  Object.defineProperties(enriched, {
-    terminalPersistence: {
-      value:
-        terminalPersistence ??
-        (event.stream === "lifecycle" && isDefinitiveRunLifecycle({ phase: data.phase, data })
-          ? captureAgentRunTerminalPersistence(event.runId, context ?? capturedOwner)
-          : undefined),
-      enumerable: false,
-    },
-    assistantSource: { value: assistantSource, enumerable: false },
-    assistantProjection: { value: assistantProjection, enumerable: false },
-  });
+  // defineProperty consumes the descriptor synchronously; keep one per event.
+  const metadata: PropertyDescriptor = {
+    value:
+      terminalPersistence ??
+      (event.stream === "lifecycle" && isDefinitiveRunLifecycle({ phase: data.phase, data })
+        ? captureAgentRunTerminalPersistence(event.runId, context ?? capturedOwner)
+        : undefined),
+    enumerable: false,
+  };
+  Object.defineProperty(enriched, "terminalPersistence", metadata);
+  metadata.value = assistantSource;
+  Object.defineProperty(enriched, "assistantSource", metadata);
+  metadata.value = assistantProjection;
+  Object.defineProperty(enriched, "assistantProjection", metadata);
   if (lifecycleGeneration) {
     // Persistence needs restart ownership, but agent events are also spread into
     // public payloads. Keep the internal generation readable without serializing it.
-    Object.defineProperty(enriched, "lifecycleGeneration", {
-      value: lifecycleGeneration,
-      enumerable: false,
-    });
+    metadata.value = lifecycleGeneration;
+    Object.defineProperty(enriched, "lifecycleGeneration", metadata);
   }
   for (const [key, source] of AGENT_EVENT_ROUTING_FIELDS) {
     const value = routing?.[source];
     if (value !== undefined) {
-      Object.defineProperty(enriched, key, { value, enumerable: false });
+      metadata.value = value;
+      Object.defineProperty(enriched, key, metadata);
     }
   }
   if (claimId !== undefined) {
-    Object.defineProperty(enriched, "contextClaimId", {
-      value: claimId,
-      enumerable: false,
-    });
+    metadata.value = claimId;
+    Object.defineProperty(enriched, "contextClaimId", metadata);
   }
   if (deliverySessionKey) {
-    Object.defineProperty(enriched, "deliverySessionKey", {
-      value: deliverySessionKey,
-      enumerable: false,
-    });
+    metadata.value = deliverySessionKey;
+    Object.defineProperty(enriched, "deliverySessionKey", metadata);
   }
   return enriched;
 }
@@ -576,6 +521,10 @@ function dispatchAgentEvent(
   );
   if (!enriched) {
     return false;
+  }
+  if (enriched.stream === "exec_audit") {
+    notifyListeners([...state.auditListeners.exec], enriched);
+    return true;
   }
   // New subscriptions start with the next event, even when a listener emits recursively.
   const global = state.listeners.registrations;
@@ -691,13 +640,15 @@ export function emitAgentEventForRunContext(
   return dispatchAgentEvent(event, undefined, context);
 }
 
-/** Emits run metadata only to the Gateway-owned durable audit projection. */
-export function emitAgentAuditEvent(event: Omit<AgentEventPayload, "seq" | "ts">) {
+/** Emits private run lifecycle metadata to the Gateway-owned durable audit projection. */
+export function emitAgentAuditEvent(
+  event: Omit<AgentEventPayload, "seq" | "ts" | "stream"> & { stream: "lifecycle" },
+) {
   const state = getAgentEventState();
   const enriched = enrichAgentEvent(state, event);
   if (enriched) {
-    notifyListeners(state.auditListeners, enriched);
-    const phase = event.stream === "lifecycle" ? event.data.phase : undefined;
+    notifyListeners(state.auditListeners.lifecycle, enriched);
+    const phase = event.data.phase;
     if ((phase === "end" || phase === "error") && !getAgentRunContext(event.runId)) {
       // Private synthetic runs bypass public terminal cleanup. Release sequence state only
       // after synchronous audit listeners consume the terminal event and its final ordering.
@@ -767,15 +718,16 @@ function registerAgentEventListener(
   };
 }
 
-/** Subscribes to private audit-only agent events; returns an unsubscribe callback. */
+/** Subscribes to private run lifecycle events for durable audit. */
 export function onAgentAuditEvent(listener: (evt: AgentEventPayload) => void) {
-  return registerListener(getAgentEventState().auditListeners, listener);
+  return registerListener(getAgentEventState().auditListeners.lifecycle, listener);
 }
 
 /** Clears agent event state; test suites with a live Gateway can preserve its listeners. */
 export function resetAgentEventsForTest(options?: { preserveListeners?: boolean }) {
   const state = getAgentEventState();
   state.runs.clear();
+  state.execAuditSequences?.clear();
   resetAgentRunRegistryForTest();
   if (!options?.preserveListeners) {
     for (const bucket of [state.listeners, ...state.runListeners.values()]) {
@@ -785,6 +737,7 @@ export function resetAgentEventsForTest(options?: { preserveListeners?: boolean 
       bucket.registrations = [];
     }
     state.runListeners.clear();
-    state.auditListeners.clear();
+    state.auditListeners.lifecycle.clear();
+    state.auditListeners.exec.clear();
   }
 }

@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import {
   assertStableProviderPrefix,
+  omitResponsesReplayEnvelopes,
   snapshotProviderPrefix,
 } from "../../scripts/e2e/lib/anthropic-cache/prefix-stability.mts";
 
@@ -11,7 +12,8 @@ const fixture = () => ({
   prompt_cache_key: "private cache affinity",
   input: [{ role: "user", content: "private synthetic transcript" }],
 });
-const responses = (payload = fixture()) => snapshotProviderPrefix("openai-responses", payload);
+const responses = (payload: Partial<ReturnType<typeof fixture>> = {}) =>
+  snapshotProviderPrefix("openai-responses", { ...fixture(), ...payload });
 const anthropic = (messages: unknown[], extra = {}) =>
   snapshotProviderPrefix("anthropic-messages", { model: "synthetic-claude", messages, ...extra });
 const textBlock = (text: string, cached = false) => ({
@@ -33,21 +35,15 @@ const stable = (
   options: Parameters<typeof assertStableProviderPrefix>[2] = { label: "test" },
 ) => expect(() => assertStableProviderPrefix(before, after, options));
 
-it.each(["system", "tools", "cacheKey", "history[0]"])(
+it.each([
+  ["system", { instructions: "private changed system" }],
+  ["tools", { tools: [{ type: "function", name: "read", description: "private changed tool" }] }],
+  ["cacheKey", { prompt_cache_key: "private changed affinity" }],
+  ["history[0]", { input: [{ role: "user", content: "private changed transcript" }] }],
+] satisfies Array<[string, Partial<ReturnType<typeof fixture>>]>)(
   "identifies a changed %s without disclosing request content",
-  (segment) => {
-    const before = responses();
-    const payload = fixture();
-    if (segment === "system") {
-      payload.instructions += " changed";
-    } else if (segment === "tools") {
-      payload.tools[0]!.description += " changed";
-    } else if (segment === "cacheKey") {
-      payload.prompt_cache_key += " changed";
-    } else {
-      payload.input[0]!.content += " changed";
-    }
-    const message = diagnostic(before, responses(payload));
+  (segment, payload) => {
+    const message = diagnostic(responses(), responses(payload));
     expect(message).toMatch(
       new RegExp(
         `segment=${segment.replace(/[[\]]/g, "\\$&")} previous=[a-f0-9]{64} next=[a-f0-9]{64} path=`,
@@ -133,4 +129,86 @@ it("rejects a changed earlier breakpoint even when the last one is unchanged", (
     breakpoints: [{ index: 0, policy: "changed" }, snapshot.breakpoints[1]!],
   };
   stable(snapshot, after).toThrow(/segment=cacheBreakpoint.policy/);
+});
+
+it("compares a warm Responses continuation and its cold replay as the same prefix", () => {
+  // Warm continuation inherits stored output items with their envelopes; cold replay
+  // of the same turn omits IDs the store cannot verify. Only envelopes differ.
+  const warm = [
+    { role: "user", content: "private synthetic question" },
+    { id: "rs_1", type: "reasoning", summary: [], encrypted_content: "ciphertext" },
+    {
+      id: "fc_1",
+      type: "function_call",
+      status: "completed",
+      call_id: "call_1",
+      name: "read",
+      arguments: "{}",
+    },
+    { type: "function_call_output", call_id: "call_1", output: "private result" },
+    {
+      id: "msg_1",
+      type: "message",
+      role: "assistant",
+      status: "completed",
+      content: [{ type: "output_text", text: "private answer", annotations: [] }],
+    },
+  ];
+  const cold: unknown[] = [
+    warm[0],
+    { type: "reasoning", summary: [], encrypted_content: "ciphertext" },
+    { type: "function_call", call_id: "call_1", name: "read", arguments: "{}" },
+    warm[3],
+    {
+      type: "message",
+      role: "assistant",
+      content: [{ type: "output_text", text: "private answer", annotations: [] }],
+    },
+  ];
+  const snapshot = (input: unknown[]) =>
+    snapshotProviderPrefix("openai-responses", {
+      ...fixture(),
+      input: omitResponsesReplayEnvelopes(input),
+    });
+  expect(snapshot(cold).history).toEqual(snapshot(warm).history);
+  expect(() =>
+    assertStableProviderPrefix(
+      snapshot(warm),
+      snapshot([...cold, { role: "user", content: "next" }]),
+      {
+        label: "warm to cold",
+      },
+    ),
+  ).not.toThrow();
+  // Token-bearing fields still count: changed ciphertext is a prefix change.
+  const changed = cold.with(1, {
+    type: "reasoning",
+    summary: [],
+    encrypted_content: "other ciphertext",
+  });
+  expect(() =>
+    assertStableProviderPrefix(snapshot(warm), snapshot(changed), { label: "changed ciphertext" }),
+  ).toThrow(/history\[1\]/);
+  // The projection strips envelopes only: call IDs, arguments and content still count.
+  for (const [index, item, label] of [
+    [
+      2,
+      { type: "function_call", call_id: "call_1", name: "read", arguments: '{"path":"other"}' },
+      "arguments",
+    ],
+    [2, { type: "function_call", call_id: "call_2", name: "read", arguments: "{}" }, "call_id"],
+    [
+      4,
+      {
+        type: "message",
+        role: "assistant",
+        content: [{ type: "output_text", text: "other answer", annotations: [] }],
+      },
+      "assistant content",
+    ],
+  ] satisfies Array<[number, Record<string, unknown>, string]>) {
+    expect(() =>
+      assertStableProviderPrefix(snapshot(warm), snapshot(cold.with(index, item)), { label }),
+    ).toThrow(new RegExp(`history\\[${index}\\]`));
+  }
 });

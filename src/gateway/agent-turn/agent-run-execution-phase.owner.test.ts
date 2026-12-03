@@ -43,6 +43,7 @@ import { expectSuccessorWorkspaceRead } from "../workspace-readiness.test-suppor
 import { replayAgentTurnIfCached } from "./agent-dedupe.js";
 import { resolveAgentDeliveryPhase } from "./agent-delivery-phase.js";
 import * as agentHandlerHelpers from "./agent-handler-helpers.js";
+import { createGate, expectCalls } from "./agent-owner.test-support.js";
 import { startAgentRunExecution } from "./agent-run-execution-phase.js";
 import {
   createExecution,
@@ -80,25 +81,6 @@ vi.mock("../../agents/command/runtime-loaders.js", async (importOriginal) => ({
     resolveNodeExecEligibilityAsync: () => ({ canExec: false }),
   }),
 }));
-
-function createGate() {
-  const entered = createDeferred();
-  const finish = createDeferred();
-  return {
-    entered: entered.promise,
-    resolve: finish.resolve,
-    wait: () => {
-      entered.resolve();
-      return finish.promise;
-    },
-  };
-}
-
-function expectCalls(count: number, ...spies: unknown[]) {
-  for (const spy of spies) {
-    expect(spy).toHaveBeenCalledTimes(count);
-  }
-}
 
 describe("startAgentRunExecution Gateway ownership", () => {
   it("reads the workspace after resuming from a retired same-session preparation", async () => {
@@ -156,7 +138,6 @@ describe("startAgentRunExecution Gateway ownership", () => {
     }
     const commandEntered = createDeferred();
     const finishCommand = createDeferred();
-    const save = createGate();
     const disposal = createGate();
     agentCommand.mockImplementationOnce(async () => {
       commandEntered.resolve();
@@ -207,22 +188,7 @@ describe("startAgentRunExecution Gateway ownership", () => {
           disposal.entered,
           "Execution entered disposal before command dispatch",
         );
-        const producer = entry.adapter.resolveTerminalProducer?.();
-        expect(
-          producer?.handoff(async (producerCompleted) => {
-            await producerCompleted;
-            await save.wait();
-          }),
-        ).toBe(true);
         finishCommand.resolve();
-        await awaitGateBeforeSettlement(
-          save.entered,
-          disposal.entered,
-          "Execution entered disposal before its terminal save",
-        );
-        expect(execution.runtimeRelease).not.toHaveBeenCalled();
-        expect(sourceSettled).not.toHaveBeenCalled();
-        save.resolve();
       }
       await disposal.entered;
       expect(entry.input.retirementRequested).toBe(true);
@@ -233,7 +199,6 @@ describe("startAgentRunExecution Gateway ownership", () => {
         expect(dispatchAgentRunFromGateway).not.toHaveBeenCalled();
       } else {
         expect(sourceSettled).not.toHaveBeenCalled();
-        expect(entry.adapter.resolveTerminalProducer?.()).toBeUndefined();
       }
       expect(registration.markExecutionStarted()).toBe(false);
       expect(rpcSourceTesting.get(execution.params.runId)).toBe(entry);
@@ -264,7 +229,6 @@ describe("startAgentRunExecution Gateway ownership", () => {
       expect(execution.callerRelease).toHaveBeenCalledOnce();
     } finally {
       finishCommand.resolve();
-      save.resolve();
       disposal.resolve();
       await observed;
       execution.params.prepared.activeGatewayWorkAdmission?.release();
@@ -395,7 +359,6 @@ describe("startAgentRunExecution Gateway ownership", () => {
       expect(notices).toEqual([
         { reason: "create", accessChanges: expect.any(Number) },
         { reason: "send", accessChanges: 0 },
-        { reason: "agent.run.started", accessChanges: 0 },
         { reason: "agent.input.settled", accessChanges: 0 },
       ]);
       expect(notices[0]?.accessChanges).toBeGreaterThan(0);
@@ -411,11 +374,18 @@ describe("startAgentRunExecution Gateway ownership", () => {
     replyChannel?: string;
     sessionDelivery?: SessionEntry["delivery"];
     expectedChannel?: string;
+    ownSession?: boolean;
   }>([
     { name: "unbound CLI" },
     { name: "CLI with internal delivery history", sessionDelivery: { kind: "internal" } },
     { name: "WebChat client", webchat: true, expectedChannel: "webchat" },
     { name: "WebChat continuation", sourceChannel: "webchat", expectedChannel: "webchat" },
+    {
+      name: "WebChat continuation addressing its session",
+      sourceChannel: "webchat",
+      expectedChannel: "webchat",
+      ownSession: true,
+    },
     {
       name: "channel continuation with an internal reply override",
       sourceChannel: "discord",
@@ -435,6 +405,16 @@ describe("startAgentRunExecution Gateway ownership", () => {
     { name: "explicit internal channel", replyChannel: "webchat", expectedChannel: "webchat" },
   ])("preserves $name provider context through command resolution", async (testCase) => {
     const execution = createExecution();
+    const ownSessionKey = "agent:main:telegram:group:-100123";
+    if (testCase.ownSession) {
+      execution.params.resolvedSessionKey = ownSessionKey;
+      execution.params.request = { ...execution.params.request, to: ownSessionKey };
+    }
+    const sessionEntry: SessionEntry = {
+      sessionId: "source-session",
+      updatedAt: 1,
+      delivery: testCase.sessionDelivery,
+    };
     const client: AgentTurnPrincipal = {
       connect: {
         minProtocol: 1,
@@ -454,9 +434,7 @@ describe("startAgentRunExecution Gateway ownership", () => {
         replyChannel: testCase.replyChannel,
       },
       cfg: {},
-      sessionEntry: testCase.sessionDelivery
-        ? { sessionId: "source-session", updatedAt: 1, delivery: testCase.sessionDelivery }
-        : undefined,
+      sessionEntry,
       agentId: "main",
       recipientChannel: testCase.sourceChannel,
       replyTo: "",
@@ -499,48 +477,11 @@ describe("startAgentRunExecution Gateway ownership", () => {
         sessionStateActor: classifySessionStateActor(dispatch.ingressOpts),
       });
       expect(runContext.messageChannel).toBe(testCase.expectedChannel);
-      expect(runContext.currentChannelId).toBeUndefined();
+      expect(runContext.currentChannelId).toBe(testCase.ownSession ? ownSessionKey : undefined);
     } finally {
       clearAgentRunContext(runId);
     }
   });
-
-  it.each([
-    { sourceIngress: "control-ui" as const, sourceChannel: "webchat", deliveryContext: undefined },
-    {
-      sourceIngress: "channel" as const,
-      sourceChannel: "discord",
-      deliveryContext: { channel: "discord" },
-    },
-  ])(
-    "preserves targetless $sourceChannel policy context at recovery dispatch",
-    async ({ sourceIngress, sourceChannel, deliveryContext }) => {
-      const execution = createExecution();
-      Object.assign(execution.params, {
-        canUseInternalRuntimeHandoff: true,
-        isRestartRecoveryResumeRun: true,
-        resolvedSessionId: "recovery-session",
-        sessionEntry: {
-          sessionId: "recovery-session",
-          updatedAt: 1,
-          restartRecoveryDeliveryRunId: execution.params.runId,
-          restartRecoveryDeliverySourceRunId: "source-run",
-          restartRecoveryDeliveryContext: deliveryContext,
-          restartRecoverySourceIngress: sourceIngress,
-        },
-      });
-      execution.params.request.expectedExistingSessionId = "recovery-session";
-      execution.params.delivery.originMessageChannel = "slack";
-      dispatchAgentRunFromGateway.mockResolvedValueOnce(undefined);
-
-      await startAgentRunExecution(execution.params);
-
-      expect(dispatchAgentRunFromGateway).toHaveBeenCalledOnce();
-      const dispatch = dispatchAgentRunFromGateway.mock.calls[0]?.[0];
-      expect(dispatch?.ingressOpts.runContext.messageChannel).toBe(sourceChannel);
-      expect(dispatch?.ingressOpts.runContext.currentChannelId).toBeUndefined();
-    },
-  );
 
   it("dispatches with the runtime generation frozen at admission", async () => {
     const execution = createExecution();
@@ -628,7 +569,7 @@ describe("startAgentRunExecution Gateway ownership", () => {
         aborted: ending === "aborted",
         ...(ending === "failed"
           ? {
-              assertContextCurrent: () => {
+              assertGatewayLifetimeCurrent: () => {
                 throw new Error("Gateway owner retired");
               },
             }
@@ -670,12 +611,7 @@ describe("startAgentRunExecution Gateway ownership", () => {
         rpcSourceTesting.deleteExpected(execution.params.runId, entry);
       }
       const lostRegistration = successor !== undefined && registration !== "foreign";
-      const recovery = createGate();
       const disposal = createGate();
-      execution.params.releaseCronContinuationClaimWithRecovery = async () => {
-        await recovery.wait();
-        return true;
-      };
       execution.runtimeRelease.mockImplementation(disposal.wait);
       const replyObserved = vi.fn();
       const reply = owner.take().then((result) => {
@@ -686,12 +622,8 @@ describe("startAgentRunExecution Gateway ownership", () => {
       const finished = vi.fn();
       const completion = startAgentRunExecution(execution.params).then(finished);
       try {
-        await Promise.race([recovery.entered, completion]);
-        expectCalls(0, dispatchAgentRunFromGateway, execution.params.io.emitFinal);
-        expect(execution.params.context.dedupe.size).toBe(0);
-        expectCalls(0, replyObserved, execution.abortCleanup);
-        recovery.resolve();
         await Promise.race([settlement.entered, completion]);
+        expectCalls(0, dispatchAgentRunFromGateway, replyObserved);
         expectCalls(0, execution.params.io.emitFinal, execution.abortCleanup);
         expect(execution.params.context.dedupe.size).toBe(0);
         settlement.resolve();
@@ -716,7 +648,6 @@ describe("startAgentRunExecution Gateway ownership", () => {
           );
         }
       } finally {
-        recovery.resolve();
         settlement.resolve();
         disposal.resolve();
         await completion.catch(() => {});
@@ -733,7 +664,7 @@ describe("startAgentRunExecution Gateway ownership", () => {
       const fail = () => {
         throw new Error(privateMessage);
       };
-      execution.params.assertContextCurrent = fail;
+      execution.params.assertGatewayLifetimeCurrent = fail;
       execution.params.prepared.userTurn.releaseProcessingAbortObserver = fail;
       Object.assign(execution.params.prepared.userTurn.recorder ?? {}, {
         completeProcessing: fail,

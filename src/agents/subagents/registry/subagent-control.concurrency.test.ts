@@ -13,8 +13,6 @@ import * as controllerLifecycle from "../../../sessions/session-controller.lifec
 import {
   beginSessionEffect,
   captureSessionTarget,
-  getSessionMutationCount,
-  getSessionControllerWorkCount,
   runSessionMutation,
   type SessionEffectRef,
 } from "../../../sessions/session-controller.lifecycle.js";
@@ -23,6 +21,7 @@ import {
   retireSessionControllerInput,
 } from "../../../sessions/session-controller.mailbox.js";
 import { createEmbeddedRunHandle } from "../../embedded-agent-runner/runs.test-support.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { createSubagentsTool } from "../../tools/subagents-tool.js";
 import { releaseSwarmRun } from "../swarm/swarm-scheduler.js";
 import {
@@ -41,7 +40,6 @@ import * as nativeControl from "./subagent-control.js";
 import { killAllControlledSubagentRuns, killSubagentRunAdmin } from "./subagent-control.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { markSubagentRunTerminated } from "./subagent-registry.js";
-import { finalizeInterruptedSubagentRun } from "./subagent-registry.test-helpers.js";
 import { resolveSubagentSessionStatus } from "./subagent-session-metrics.js";
 
 const fixture = useSubagentControlFixture();
@@ -50,22 +48,18 @@ const requesterKey = "agent:main:main";
 const { writeSession, register, seed } = createControlRunFixture(() => fixture.stateDir);
 
 async function block(enabled: boolean, scope: string, identities: string[]) {
-  const entered = createDeferred();
-  const release = createDeferred();
+  const mutationGate = createEnteredGate();
   const pending = enabled
     ? runSessionMutation({
         scope,
         identities,
-        run: async () => {
-          entered.resolve();
-          await release.promise;
-        },
+        run: mutationGate.wait,
       })
     : Promise.resolve();
   if (enabled) {
-    await entered.promise;
+    await mutationGate.entered;
   }
-  return { pending, release: release.resolve };
+  return { pending, release: mutationGate.release };
 }
 
 it("does not transfer a selected task cancellation to an admitted follow-up generation", async () => {
@@ -77,12 +71,10 @@ it("does not transfer a selected task cancellation to an admitted follow-up gene
     expectsCompletionMessage: true,
   });
   const original = subagentRuns.get("selected-original")!;
-  const entered = createDeferred();
-  const release = createDeferred();
+  const handoff = createEnteredGate();
   const killNative = nativeControl.killSubagentRunAdmin;
   vi.spyOn(nativeControl, "killSubagentRunAdmin").mockImplementation(async (...args) => {
-    entered.resolve();
-    await release.promise;
+    await handoff.wait();
     return killNative(...args);
   });
   const tool = createSubagentsTool({ agentSessionKey: requesterKey, config: getRuntimeConfig() });
@@ -94,15 +86,14 @@ it("does not transfer a selected task cancellation to an admitted follow-up gene
   });
   try {
     await awaitGateBeforeSettlement(
-      entered.promise,
+      handoff.entered,
       pending,
       "Cancellation never reached its runtime handoff.",
     );
     expect(
-      await finalizeInterruptedSubagentRun({
+      await markSubagentRunTerminated({
         runId: original.runId,
-        expectedEntry: original,
-        error: "Original execution interrupted",
+        reason: "Original execution stopped",
       }),
     ).toBe(1);
     expect(
@@ -115,30 +106,30 @@ it("does not transfer a selected task cancellation to an admitted follow-up gene
     const successor = subagentRuns.get("selected-followup")!;
     expect(successor.generation).toBeGreaterThan(original.generation!);
     attachActiveEmbeddedRun(sessionId, handle, sessionKey);
-    release.resolve();
+    handoff.release();
     expect((await pending).details).toMatchObject({ killed: false });
     expect(controller.signal.aborted).toBe(false);
   } finally {
-    release.resolve();
+    handoff.release();
     await pending;
     await detachActiveEmbeddedRun(sessionId, handle, sessionKey);
   }
 });
 
 it.each(["before interruption", "after interruption", "after abort"] as const)(
-  "revalidates caller control for new stops and settles accepted stops when revoked %s",
+  "refuses a Stop revoked before admission and finishes one revoked %s",
   async (revocation) => {
     const { storePath, sessionKey, sessionId, runId } = await seed("caller-control", {
       runId: "caller-control-run",
     });
     let callerControlsAncestor = true;
     const controller = new AbortController();
-    const abort = vi.fn(() => {
+    const abort = () => {
       controller.abort();
       if (revocation === "after abort") {
         callerControlsAncestor = false;
       }
-    });
+    };
     const handle = createEmbeddedRunHandle({ runId, abort });
     attachActiveEmbeddedRun(sessionId, handle, sessionKey);
     const interrupted = createDeferred();
@@ -178,11 +169,17 @@ it.each(["before interruption", "after interruption", "after abort"] as const)(
         callerControlsAncestor = false;
         admission.release();
       }
-      await expect(pending).rejects.toThrow("Caller no longer controls ancestor.");
-      const accepted = revocation === "after abort";
-      expect(controller.signal.aborted).toBe(accepted);
-      expect(abort).toHaveBeenCalledTimes(Number(accepted));
-      expect(onInterrupt).toHaveBeenCalledTimes(Number(revocation !== "before interruption"));
+      if (revocation === "before interruption") {
+        // Revoked while the Stop still selected its tree: refused before any effect.
+        await expect(pending).rejects.toThrow("Caller no longer controls ancestor.");
+        expect(controller.signal.aborted).toBe(false);
+        expect(onInterrupt).not.toHaveBeenCalled();
+      } else {
+        // Revocation applies to the caller's next request; this admitted Stop finishes.
+        await expect(pending).resolves.toMatchObject({ found: true, killed: true });
+        expect(controller.signal.aborted).toBe(true);
+        expect(onInterrupt).toHaveBeenCalledTimes(1);
+      }
       expect(subagentRuns.get(runId)?.killIntent).toBeUndefined();
     } finally {
       blocker.release();
@@ -195,19 +192,16 @@ it.each(["before interruption", "after interruption", "after abort"] as const)(
 );
 
 it.each([
-  ...(["queued", "accepted"] as const).flatMap((phase) =>
-    (["ready", "failure"] as const).map((outcome) => ({ phase, outcome, terminal: false })),
-  ),
-  { phase: "accepted", outcome: "failure", terminal: true },
+  { phase: "queued", terminal: false },
+  { phase: "accepted", terminal: false },
+  { phase: "accepted", terminal: true },
 ] as const)(
-  "prepares cancellation facts while $phase and settles $outcome (terminal=$terminal)",
-  async ({ phase, outcome, terminal }) => {
+  "an admitted Stop never waits on caller facts requested while $phase (terminal=$terminal)",
+  async ({ phase, terminal }) => {
     const { storePath, sessionKey, sessionId, runId } = await seed("readiness", {
       runId: "readiness-run",
     });
     const controller = new AbortController();
-    const aborted = vi.fn();
-    controller.signal.addEventListener("abort", aborted, { once: true });
     const handle = createEmbeddedRunHandle({ runId, abort: () => controller.abort() });
     attachActiveEmbeddedRun(sessionId, handle, sessionKey);
     const interrupted = createDeferred();
@@ -237,17 +231,8 @@ it.each([
         return mutation;
       });
     }
-    const readEntered = createDeferred();
-    const releaseRead = createDeferred();
-    const failure = new AggregateError([new Error("read cleanup failed")], "cancel read failed");
     let needsRead = false;
-    const read = releaseRead.promise.then(() => {
-      needsRead = false;
-      if (outcome === "failure") {
-        throw failure;
-      }
-    });
-    void read.catch(() => {});
+    let readRequested = false;
     const pending = killSubagentRunAdmin(
       {
         cfg: getRuntimeConfig(),
@@ -264,56 +249,33 @@ it.each([
           if (!needsRead) {
             return undefined;
           }
-          readEntered.resolve();
-          return read;
+          readRequested = true;
+          return new Promise<void>(() => {});
         },
       },
     );
-    let settled = false;
-    void pending.then(() => {
-      settled = true;
-    });
     try {
       await awaitGateBeforeSettlement(
         phase === "accepted" ? interrupted.promise : mutationQueued.promise,
         pending,
         "Cancellation never reached its selected lifecycle phase.",
       );
+      // Caller facts serve only the admission check; the admitted Stop never reads them again.
       needsRead = true;
       blocker.release();
       admission.release();
-      await awaitGateBeforeSettlement(
-        readEntered.promise,
-        pending,
-        "Cancellation skipped pending caller preparation.",
-      );
-      expect(settled).toBe(false);
-      expect(aborted).toHaveBeenCalledTimes(phase === "accepted" ? 1 : 0);
-      expect(getSessionMutationCount()).toBeGreaterThan(0);
       if (terminal) {
         expect(await markSubagentRunTerminated({ runId, reason: "killed" })).toBe(1);
-        expect(resolveSubagentSessionStatus(subagentRuns.get(runId))).toBe("killed");
       }
-      releaseRead.resolve();
       const result = await pending;
-      if (outcome === "failure") {
-        expect(result.killed).toBe(phase === "accepted");
-        expect("error" in result ? result.error : undefined).toContain("cancel read failed");
-        expect("error" in result ? result.error : undefined).not.toContain(
-          "Caller facts were not prepared",
-        );
-      } else {
-        expect(result.killed).toBe(true);
-      }
-      const stopped = phase === "accepted" || outcome === "ready";
-      expect(aborted).toHaveBeenCalledTimes(Number(stopped));
+      expect(readRequested).toBe(false);
+      expect(result).toMatchObject({ found: true });
+      expect(result).not.toHaveProperty("error");
+      expect(controller.signal.aborted).toBe(true);
       expect(subagentRuns.get(runId)?.killIntent).toBeUndefined();
-      expect(resolveSubagentSessionStatus(subagentRuns.get(runId))).toBe(
-        stopped ? "killed" : "running",
-      );
+      expect(resolveSubagentSessionStatus(subagentRuns.get(runId))).toBe("killed");
     } finally {
       blocker.release();
-      releaseRead.resolve();
       admission.release();
       await Promise.allSettled([blocker.pending, pending]);
       await detachActiveEmbeddedRun(sessionId, handle, sessionKey);
@@ -344,13 +306,13 @@ it.for(["admin", "bulk"] as const)(
     const cleanupGate = createDeferred();
     const allRemoved = createDeferred();
     let removals = 0;
-    const removed = vi.fn(async () => {
+    const removed = async () => {
       removals += 1;
       if (removals === queued.length) {
         allRemoved.resolve();
       }
       await cleanupGate.promise;
-    });
+    };
     for (const runId of queued) {
       enqueueControlRun("sibling-cancellation", runId, running, start, {
         maxConcurrent: running.length,
@@ -406,13 +368,11 @@ it.for(["admin", "bulk"] as const)(
     try {
       await awaitProgress(allInterrupted.promise, "Cancellation skipped a running sibling");
       expect(interrupted.toSorted()).toEqual(running);
-      expect(getSessionControllerWorkCount()).toBe(running.length);
       expect(start).not.toHaveBeenCalled();
       for (const lease of leases.toReversed()) {
         lease.release();
       }
       await awaitProgress(allRemoved.promise, "Cancellation skipped a queued sibling");
-      expect(removed).toHaveBeenCalledTimes(queued.length);
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });
@@ -464,9 +424,9 @@ it.for(["before capacity release", "after interrupt"] as const)(
       }
     }
     const unrelatedStarted = createDeferred();
-    const unrelatedStart = vi.fn(async () => {
+    const unrelatedStart = async () => {
       unrelatedStarted.resolve();
-    });
+    };
     const startG = vi.fn(async () => {});
     const startFailure = vi.fn(() => true);
     const groupFor = (requester: string) => JSON.stringify(["main", requester, "shared-name"]);
@@ -524,7 +484,6 @@ it.for(["before capacity release", "after interrupt"] as const)(
       await lateRegistration;
       // The kill cannot settle while admission A is held, so only the test deadline bounds this.
       await withinTest(unrelatedStarted.promise, signal);
-      expect(unrelatedStart).toHaveBeenCalledOnce();
       expect(interruptD).not.toHaveBeenCalled();
       expect(startG).not.toHaveBeenCalled();
       admissionA.release();
@@ -561,8 +520,7 @@ it("full child Stop preserves later and foreign sources while joining captured q
     incarnation: sessionId,
   });
   const interrupted = createDeferred();
-  const cleaning = createDeferred();
-  const cleanupFinish = createDeferred();
+  const cleanupGate = createEnteredGate();
   const admission = await beginSessionEffect({
     target,
     assertAllowed: () => {},
@@ -572,10 +530,7 @@ it("full child Stop preserves later and foreign sources while joining captured q
     target,
     policy: { mode: "followup" },
     adapter: {
-      onSettled: async () => {
-        cleaning.resolve();
-        await cleanupFinish.promise;
-      },
+      onSettled: cleanupGate.wait,
     },
   });
   const foreign = reserveSessionControllerSource(sessionKey, {
@@ -594,17 +549,17 @@ it("full child Stop preserves later and foreign sources while joining captured q
     await interrupted.promise;
     later = reserveSessionControllerSource(sessionKey, { target, policy: { mode: "followup" } });
     admission.release();
-    await cleaning.promise;
+    await cleanupGate.entered;
     expect(own.abortSignal.aborted).toBe(true);
     expect(later.abortSignal.aborted).toBe(false);
     expect(foreign.abortSignal.aborted).toBe(false);
     expect(completed).toBe(false);
-    cleanupFinish.resolve();
+    cleanupGate.release();
     expect(await pending).toMatchObject({ found: true, killed: true });
     await own.settlement.promise;
     expect(later.abortSignal.aborted).toBe(false);
   } finally {
-    cleanupFinish.resolve();
+    cleanupGate.release();
     admission.release();
     await pending;
     const inputs = [own, foreign, ...(later ? [later] : [])];

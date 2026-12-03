@@ -39,6 +39,7 @@ it.each([
 ])("isolates provider credentials by destination (%s / %s)", async (providerQuery, remoteQuery) => {
   vi.stubEnv("OPENCLAW_TEST_LMSTUDIO_LITERAL", "ambient-bait");
   vi.stubEnv("OPENCLAW_TEST_LMSTUDIO_PROVIDER", "resolved-provider-value");
+  const acquireLocalService = vi.fn(async () => ({ release: vi.fn() }));
 
   const observedRequests: Array<{ url?: string; headers: IncomingHttpHeaders }> = [];
   const handler: RequestListener = (request, response) => {
@@ -53,6 +54,8 @@ it.each([
     const { provider } = await createProvider(
       {
         baseUrl: `${origin}/v1${providerQuery}`,
+        apiKey: "provider-host-key",
+        localService: { command: process.execPath },
         params: { preload: false },
         headers: {
           "X-Provider-Only": "${OPENCLAW_TEST_LMSTUDIO_PROVIDER}",
@@ -61,9 +64,10 @@ it.each([
         models: [],
       },
       {
+        acquireLocalService,
         remote: {
           baseUrl: `${origin}/v1${remoteQuery}`,
-          apiKey: "synthetic-memory-key",
+          apiKey: remoteQuery ? undefined : "synthetic-memory-key",
           headers: {
             "X-Already-Resolved": "  ${OPENCLAW_TEST_LMSTUDIO_LITERAL}  ",
             "X-Shared": "  remote-value  ",
@@ -73,24 +77,67 @@ it.each([
       },
     );
 
+    expect(provider.maxInputTokens).toBeUndefined();
     const result = provider.embed("hello", { inputType: "query" });
     await expect(result).resolves.toEqual([0.25, 0.5, 0.75]);
+    expect(acquireLocalService).not.toHaveBeenCalled();
     expect(observedRequests).toHaveLength(1);
     expect(observedRequests[0]?.url).toBe(`/v1/embeddings${remoteQuery}`);
     const headers = observedRequests[0]?.headers;
     expect(headers).toMatchObject({
       "x-already-resolved": "${OPENCLAW_TEST_LMSTUDIO_LITERAL}",
       "x-shared": "remote-value",
-      authorization: "Bearer synthetic-memory-key",
     });
     expect(headers).not.toHaveProperty("x-empty");
     if (!remoteQuery) {
+      expect(headers).toHaveProperty("authorization", "Bearer synthetic-memory-key");
       expect(headers).toHaveProperty("x-provider-only", "${OPENCLAW_TEST_LMSTUDIO_PROVIDER}");
     } else {
+      expect(headers).not.toHaveProperty("authorization");
       expect(headers).not.toHaveProperty("x-provider-only");
     }
   });
 });
+
+it.each([true, false])(
+  "reports the failed native preload context only if JIT inference also fails (JIT success: %s)",
+  async (jitSucceeds) => {
+    const requests: string[] = [];
+    const handler: RequestListener = (request, response) => {
+      request.resume();
+      request.once("end", () => {
+        requests.push(request.url ?? "");
+        if (request.url === "/api/v1/models") {
+          json(response, {
+            models: [{ ...serverModel, max_context_length: 32768, loaded_instances: [] }],
+          });
+        } else if (request.url === "/api/v1/models/load") {
+          json(response, { error: "fixture load refused" }, 503);
+        } else if (request.url === "/v1/embeddings" && jitSucceeds) {
+          json(response, { data: [{ index: 0, embedding: [1, 0] }] });
+        } else {
+          json(response, { error: "Model is unloaded" }, 400);
+        }
+      });
+    };
+    await withServer(handler, async (origin) => {
+      const { provider } = await createProvider(
+        { baseUrl: `${origin}/v1`, models: [] },
+        { remote: { apiKey: "fixture" } },
+      );
+      expect(provider.maxInputTokens).toBeUndefined();
+      const result = provider.embedBatch(["synthetic note"]);
+      if (jitSucceeds) {
+        await expect(result).resolves.toEqual([[1, 0]]);
+      } else {
+        await expect(result).rejects.toThrow(
+          /preload requested 32768 context tokens.*400.*Model is unloaded/s,
+        );
+      }
+      expect(requests.slice(-2)).toEqual(["/api/v1/models/load", "/v1/embeddings"]);
+    });
+  },
+);
 
 it.each(["documents", "queries", "cancelled"] as const)(
   "routes %s embeddings to sufficient-context instances across eviction while holding the service lease",
@@ -147,7 +194,7 @@ it.each(["documents", "queries", "cancelled"] as const)(
               input: ["text"],
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
               maxTokens: 0,
-              contextTokens: 2048,
+              contextTokens: 4096,
             },
           ],
         },
@@ -164,6 +211,7 @@ it.each(["documents", "queries", "cancelled"] as const)(
         },
       );
       expect(leases).toBe(0);
+      expect(provider.maxInputTokens).toBe(2044);
       await expect(provider.embed("first")).resolves.toEqual([1, 0]);
       expect(requests).not.toContain("/api/v1/models/load");
       loaded = false;

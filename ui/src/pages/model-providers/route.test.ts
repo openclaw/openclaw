@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { AgentsListResult } from "../../api/types.ts";
 import { createAgentSelectionCapability } from "../../app/agent-selection.ts";
+import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import {
   createGatewayStoreTestStore,
   GATEWAY_STORE_TEST_HELLO,
@@ -24,12 +25,9 @@ const modelsHello = {
 };
 const authStatus = { ts: 1, providers: [{ provider: "openai", status: "ok", profiles: [] }] };
 const catalog = { models: [{ id: "fixture", provider: "openai", name: "Fixture" }] };
-const roster = {
-  defaultId: "main",
-  mainKey: "main",
-  scope: "per-sender",
+const roster = makeBootRoster({
   agents: [{ id: "main" }, { id: "research" }],
-} satisfies AgentsListResult;
+}) satisfies AgentsListResult;
 const cleanups: Array<() => void> = [];
 type RouteId = "model-providers" | "other";
 
@@ -59,6 +57,7 @@ function createModelsRouter(selectedId: string | null = "main") {
   const context = Object.freeze({
     gateway: store.gateway,
     agents,
+    agentSelection: chatSelection,
     settingsAgentSelection: selection,
   }) satisfies Parameters<NonNullable<typeof page.loader>>[0];
   const router = createRouter<RouteId, typeof context, null, ModelProvidersRouteData>({
@@ -192,6 +191,21 @@ it.each([true, false])("preserves provider deep links when connected=%s", async 
   });
 });
 
+it.each([
+  ["?firstRun=1", "research"],
+  ["", "main"],
+])("loads credentials for the agent that owns %s", async (search, agentId) => {
+  const h = createModelsRouter("main");
+  // First run sets up the application's agent, not the one Settings last showed.
+  h.chatSelection.set("research");
+  await h.router.navigateLocation(
+    { pathname: "/settings/model-providers", search, hash: "" },
+    h.context,
+  );
+  expect(h.data()).toMatchObject({ agentId, firstRun: search !== "" });
+  expect(h.modelCalls("models.authStatus").at(-1)?.[1]).toMatchObject({ agentId });
+});
+
 it.each<[OwnerChange, Boundary]>([
   ["navigation", "import"],
   ["disconnect", "import"],
@@ -285,3 +299,22 @@ it.each(["navigation", "preload"] as const)(
     expect(h.data()?.data.authStatus).toEqual(authStatus);
   },
 );
+
+it("adopts auth rows without waiting for a pending catalog", async () => {
+  const h = createModelsRouter();
+  const { started, response } = holdRequests(h, ["models.list"]);
+  const navigation = h.navigate();
+  await started.promise;
+  try {
+    await vi.waitFor(() => {
+      expect(h.data()?.data.authStatus).toEqual(authStatus);
+    });
+    expect(h.catalog()).toBeUndefined();
+    expect(h.data()?.catalog?.promise).toBeInstanceOf(Promise);
+  } finally {
+    response.resolve();
+    await navigation;
+  }
+  expect(await h.data()?.catalog?.promise).toMatchObject({ catalogError: null });
+  expect(h.catalog()).toEqual(catalog);
+});

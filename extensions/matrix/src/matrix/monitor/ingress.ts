@@ -36,16 +36,6 @@ function inspectMatrixIngressEvent(raw: MatrixIngressEvent) {
   return { eventId: raw.event.event_id, laneKey: `room:${raw.roomId}` };
 }
 
-function isMessageEvent(event: MatrixRawEvent): boolean {
-  return (
-    event.type === EventType.RoomMessage ||
-    event.type === EventType.RoomMessageEncrypted ||
-    event.type === EventType.Location ||
-    event.type === EventType.Reaction ||
-    isPollEventType(event.type)
-  );
-}
-
 export function createMatrixIngressMonitor(params: {
   accountId: string;
   client: Pick<MatrixClient, "hydrateEvents" | "crypto">;
@@ -122,7 +112,7 @@ export function createMatrixIngressMonitor(params: {
     onError: params.onError,
   });
 
-  const admitSync: MatrixSyncIngressHandler = async (sync, { hasSavedSync }) => {
+  const admitSync: MatrixSyncIngressHandler = async (sync, { hasSavedSync, cached }) => {
     const events: MatrixIngressEvent[] = [];
     const rooms = [
       ...Object.entries(sync.rooms?.join ?? {}),
@@ -130,18 +120,29 @@ export function createMatrixIngressMonitor(params: {
     ];
     for (const [roomId, room] of rooms) {
       for (const event of room.timeline?.events ?? []) {
-        if (!isMessageEvent(event)) {
+        if (
+          !(
+            event.type === EventType.RoomMessage ||
+            event.type === EventType.RoomMessageEncrypted ||
+            event.type === EventType.Location ||
+            event.type === EventType.Reaction ||
+            isPollEventType(event.type)
+          )
+        ) {
           continue;
         }
         // Persist first-login exclusions too, so cached sync cannot revive them
         // after a restart. The shared drain records their intentional non-delivery.
+        // Cached sync was admitted before its cursor was saved; replaying it only
+        // finds existing rows, or revives events whose replay guard has expired.
         const historical =
-          !hasSavedSync &&
-          ((typeof event.origin_server_ts === "number" &&
-            event.origin_server_ts < params.startupMs) ||
-            (typeof event.origin_server_ts !== "number" &&
-              typeof event.unsigned?.age === "number" &&
-              event.unsigned.age > 0));
+          cached ||
+          (!hasSavedSync &&
+            ((typeof event.origin_server_ts === "number" &&
+              event.origin_server_ts < params.startupMs) ||
+              (typeof event.origin_server_ts !== "number" &&
+                typeof event.unsigned?.age === "number" &&
+                event.unsigned.age > 0)));
         events.push({
           roomId,
           event: { ...event, room_id: roomId },

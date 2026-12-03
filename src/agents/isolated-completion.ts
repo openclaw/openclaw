@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { withTempWorkspace } from "@openclaw/fs-safe/temp";
-import type { ThinkLevel } from "../auto-reply/thinking.js";
 /**
  * Fresh, prompt-only inference through the selected runtime.
  *
@@ -12,7 +11,6 @@ import type { ThinkLevel } from "../auto-reply/thinking.js";
  * Agents API: its restricted sessions may retain service-owned helpers.
  */
 import { requiredWorkerHelperError } from "../config/required-worker-profile.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import type { Model } from "../llm/types.js";
@@ -23,24 +21,22 @@ import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import {
   assertOperatorModelAllowed,
   prepareSystemAgentRunAdmission,
-  type AdmittedRunOperatorAuthority,
 } from "./admitted-run-context.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir, resolveDefaultAgentId } from "./agent-scope.js";
-import { reconcileAuthProfileQuotaBlocks } from "./auth-profiles/usage.js";
 import { resolveCliBackendConfig } from "./cli-backends.js";
 import { normalizeCliModel } from "./cli-runner/helpers.js";
 import { resolveModelAsync } from "./embedded-agent-runner/model.js";
 import { ensureSelectedAgentHarnessPlugin } from "./harness/runtime-plugin.js";
 import type {
   AgentHarnessIsolatedCompletionAuthorization,
-  AgentHarnessIsolatedCompletionParamsV2,
   AgentHarnessIsolatedCompletionResult,
 } from "./harness/types.js";
 import {
   createIsolatedCompletionDiagnostics,
-  emitIsolatedCompletionUsage,
+  observeIsolatedCompletionUsage,
   type IsolatedCompletionDiagnostics,
 } from "./isolated-completion-diagnostics.js";
+import { prepareIsolatedHarnessAuth } from "./isolated-completion-harness-auth.js";
 import {
   createIsolatedCompletionModelAuthority,
   prepareIsolatedHostAuthorization,
@@ -48,26 +44,19 @@ import {
   type AgentHarnessIsolatedCompletionParams,
 } from "./isolated-completion-model-authority.js";
 import {
-  hasCliSideEffectEvidence,
   IsolatedCompletionError,
   isRetryableIsolatedQuotaFailure,
   requireIsolatedAssistantText,
   type IsolatedCompletionResult,
 } from "./isolated-completion-output.js";
-import type { IsolatedCompletionPurpose } from "./isolated-completion-purpose.js";
 import {
   resolveIsolatedCompletionAuthorizationOwner,
   selectIsolatedHarnessAuthAttempt,
   resolveIsolatedCompletionProvider,
   resolveIsolatedCompletionRoute,
 } from "./isolated-completion-route.js";
-import { ensureAuthProfileStoreAsync } from "./model-auth.js";
-import {
-  createModelCatalogSnapshotView,
-  listModelCatalogObservedRoutes,
-} from "./model-catalog-view.js";
+import type { RunIsolatedCompletionParams } from "./isolated-completion-types.js";
 import type { ModelRef } from "./model-ref-shared.js";
-import { readAdmittedPublishedModelCatalog } from "./prepared-model-runtime.capture.js";
 import {
   acquireAgentRunPreparedModelRuntime,
   acquireReadOnlyPreparedModelRuntime,
@@ -75,48 +64,13 @@ import {
 import { materializePreparedRuntimeModel } from "./runtime-plan/materialize-model.js";
 import {
   canRunPreparedAgentRuntimeAuthAttempt,
-  prepareAgentRuntimeAuth,
+  createAuthProfileCooldownError,
   preparedAgentRuntimeProfileAttemptHasCandidate,
-  type PreparedAgentRuntimeAuthAttempt,
 } from "./runtime-plan/prepare-auth.js";
 import { scopeAuthProfileStoreToPreparedPlan } from "./runtime-plan/resolve-auth.js";
+import type { PreparedAgentRuntimeAuthAttempt } from "./runtime-plan/types.js";
 import { prepareSimpleCompletionModel } from "./simple-completion-runtime.js";
 export type { IsolatedCompletionResult } from "./isolated-completion-output.js";
-
-type RunIsolatedCompletionParams = {
-  purpose?: IsolatedCompletionPurpose;
-  config?: OpenClawConfig;
-  provider: string;
-  model: string;
-  /** Explicit credential owner. CLI and harness paths must not replace it with another profile. */
-  authProfileId?: string;
-  agentId?: string;
-  agentDir?: string;
-  workspaceDir?: string;
-  /** Concrete owner already resolved by the caller, when available. */
-  agentHarnessRuntimeOverride?: string;
-  systemPrompt: string;
-  prompt: string;
-  timeoutMs: number;
-  /** Adapt the owner's deadline reason to the caller's error contract. */
-  timeoutError?: Error;
-  abortSignal?: AbortSignal;
-  /** Private credential directories must remain outside the configured Gateway owner. */
-  preparedModelRuntimeMode?: "isolated-read-only";
-  /** Duration of dispatch through the selected runtime, excluding model/auth preparation. */
-  onRequestComplete?: (durationMs: number) => void;
-  /** Revalidate the caller's authority before credential handoff and dispatch. */
-  assertCurrent?: () => void;
-  /** Explicit requester restriction; automatic metadata callers remain system-owned. */
-  operatorAuthority?: AdmittedRunOperatorAuthority;
-  /** Adapt host authorization failures to the calling completion API's error contract. */
-  mapOperatorAuthorizationError?: (error: unknown) => Error;
-  thinkLevel?: ThinkLevel;
-  outputTextPolicy?: AgentHarnessIsolatedCompletionParamsV2["outputTextPolicy"];
-  /** Internal answer budget; reasoning reserves still obey model and explicit stream limits. */
-  answerTokenBudget?: number;
-  streamParams?: AgentHarnessIsolatedCompletionParamsV2["streamParams"];
-};
 
 /** Run one fresh completion with the selected runtime's documented isolation boundary. */
 export async function runIsolatedCompletion(
@@ -197,6 +151,7 @@ async function runIsolatedCompletionOwned(
     ...params,
     streamParams: params.streamParams && { ...params.streamParams },
   };
+  const completionId = randomUUID();
   const requestConfig = input.config ?? {};
   const agentId = input.agentId ?? resolveDefaultAgentId(requestConfig);
   const requestAgentDir = input.agentDir ?? resolveAgentDir(requestConfig, agentId);
@@ -278,6 +233,17 @@ async function runIsolatedCompletionOwned(
         workspaceDir: lease.snapshot.workspaceDir ?? requestedWorkspaceDir,
       };
       const { config, agentDir, workspaceDir } = context;
+      const usageOwner = {
+        config,
+        agentId,
+        agentDir,
+        provider,
+        model: input.model,
+        purpose: input.purpose,
+        completionId,
+        sessionId: input.sessionId,
+        sessionKey: input.sessionKey,
+      };
       const blocked = requiredWorkerHelperError(config);
       if (blocked) {
         throw new IsolatedCompletionError("unsupported", blocked.error);
@@ -334,7 +300,7 @@ async function runIsolatedCompletionOwned(
             );
             try {
               request.assertCurrent?.();
-              const dispatch = () =>
+              const execute = () =>
                 runCliAgent({
                   preparedRunAdmission,
                   sessionId,
@@ -369,10 +335,35 @@ async function runIsolatedCompletionOwned(
                   isolatedCompletionPurpose: request.purpose ?? "isolated-completion",
                   outputTextPolicy: request.outputTextPolicy,
                 });
+              const dispatch = () =>
+                observeIsolatedCompletionUsage(
+                  { ...usageOwner, runtimeKind: "cli", assertCurrent },
+                  execute,
+                  (result) => {
+                    const backend = resolveCliBackendConfig(cliOwner, config, { agentId });
+                    return {
+                      provider,
+                      model: backend
+                        ? normalizeCliModel(request.model, backend.config)
+                        : request.model,
+                      usage: result.meta?.agentMeta?.usage,
+                      diagnosticUsage: result.meta?.agentMeta?.diagnosticUsage,
+                    };
+                  },
+                );
               const result = await (diagnostics
                 ? diagnostics.dispatch("cli", dispatch)
                 : dispatch());
-              if (hasCliSideEffectEvidence(result)) {
+              if (
+                result.didSendViaMessagingTool ||
+                result.didDeliverSourceReplyViaMessageTool ||
+                result.messagingToolSentTexts?.length ||
+                result.messagingToolSentMediaUrls?.length ||
+                result.messagingToolSentTargets?.length ||
+                result.messagingToolSourceReplyPayloads?.length ||
+                result.acceptedSessionSpawns?.length ||
+                result.successfulCronAdds
+              ) {
                 throw new IsolatedCompletionError(
                   "output-rejected",
                   "Isolated CLI completion returned side-effect evidence; result rejected.",
@@ -466,85 +457,32 @@ async function runIsolatedCompletionOwned(
             preparedModelRuntime: lease.snapshot,
             signal: request.abortSignal,
             modelResolver: resolveAuthorizedModel,
+            selectedModelStores: true,
           },
           assertCurrent,
         );
         assertCurrent();
         if ("error" in prepared) {
-          throw new Error(`Isolated completion preparation failed: ${prepared.error}`);
+          throw new Error(`Isolated completion preparation failed: ${prepared.error}`, {
+            cause: prepared.cause,
+          });
         }
         return { owner: "host", ...prepared };
       };
       let result: AgentHarnessIsolatedCompletionResult | undefined;
       if (harness.runIsolatedCompletionV2) {
-        let harnessAuth:
-          | {
-              model: Model;
-              store: Awaited<ReturnType<typeof ensureAuthProfileStoreAsync>>;
-              attempts: readonly PreparedAgentRuntimeAuthAttempt[];
-            }
-          | undefined;
-        if (harness.authBootstrap === "harness") {
-          const resolution = await resolveAuthorizedModel(
-            provider,
-            request.model,
-            agentDir,
-            config,
-            {
-              abortSignal: request.abortSignal,
-              assertCurrent,
-              ...lease.snapshot.createStores(),
-              preparedModelRuntime: lease.snapshot,
-              workspaceDir,
-              authProfileId: request.authProfileId,
-              skipAgentDiscovery: true,
-              allowBundledStaticCatalogFallback: true,
-              preferBundledStaticCatalogTransport: true,
-            },
-          );
-          if (!resolution.model) {
-            throw new IsolatedCompletionError(
-              "runtime-unavailable",
-              resolution.error ?? `Unknown isolated completion model ${provider}/${request.model}.`,
-            );
-          }
-          const runtimeModel = resolution.model;
-          assertCurrent();
-          const authProfileStore = await ensureAuthProfileStoreAsync(agentDir, {
-            profileId: request.authProfileId,
-            readOnly: true,
-            allowKeychainPrompt: false,
-            config,
-          });
-          const catalog =
-            readAdmittedPublishedModelCatalog(lease.snapshot) ?? lease.snapshot.modelCatalog;
-          const variants =
-            catalog &&
-            createModelCatalogSnapshotView(config, catalog).variantsOf({
-              provider: runtimeModel.provider,
-              id: runtimeModel.id,
-            });
-          const authParams = {
-            provider: runtimeModel.provider,
-            modelId: runtimeModel.id,
-            ...(variants
-              ? { observedRoutes: listModelCatalogObservedRoutes(variants) }
-              : { modelApi: runtimeModel.api, modelBaseUrl: runtimeModel.baseUrl }),
-            ...context,
-            env: process.env,
-            authProfileStore,
-            sessionAuthProfileId: request.authProfileId,
-            sessionAuthProfileSource: request.authProfileId ? "user" : undefined,
-            ...(request.authProfileId ? { allowAuthProfileFallback: false } : {}),
-            harnessId: harness.id,
-            harnessRuntime: harness.id,
-            harnessAuthBootstrap: harness.authBootstrap,
-          } satisfies Parameters<typeof prepareAgentRuntimeAuth>[0];
-          await reconcileAuthProfileQuotaBlocks(authParams);
-          assertCurrent();
-          const authAttempts = prepareAgentRuntimeAuth(authParams).attempts;
-          harnessAuth = { model: runtimeModel, store: authProfileStore, attempts: authAttempts };
-        }
+        const harnessAuth =
+          harness.authBootstrap === "harness"
+            ? await prepareIsolatedHarnessAuth({
+                harness,
+                provider,
+                request,
+                context,
+                snapshot: lease.snapshot,
+                resolveAuthorizedModel,
+                assertCurrent,
+              })
+            : undefined;
         const hasAuthCandidate = (attempt: PreparedAgentRuntimeAuthAttempt | undefined) =>
           attempt?.kind !== "profile" ||
           !harnessAuth ||
@@ -552,6 +490,15 @@ async function runIsolatedCompletionOwned(
             attempt,
             store: harnessAuth.store,
             modelId: harnessAuth.model.id,
+          });
+        const cooldownError = () =>
+          createAuthProfileCooldownError({
+            store: harnessAuth?.store,
+            provider,
+            modelId: request.model,
+            profileIds: (harnessAuth?.attempts ?? []).flatMap((candidate) =>
+              candidate.kind === "profile" ? [candidate.profileId] : [],
+            ),
           });
         let firstError: unknown;
         let priorProfileAttempted = false;
@@ -562,13 +509,11 @@ async function runIsolatedCompletionOwned(
             attempt &&
             !canRunPreparedAgentRuntimeAuthAttempt({ attempt, priorProfileAttempted })
           ) {
-            firstError ??= new Error("Prepared direct auth requires a prior profile attempt.");
+            firstError ??= cooldownError();
             continue;
           }
           if (!hasAuthCandidate(attempt)) {
-            firstError ??= new Error(
-              "Prepared runtime auth candidates are temporarily unavailable.",
-            );
+            firstError ??= cooldownError();
             continue;
           }
           try {
@@ -601,6 +546,7 @@ async function runIsolatedCompletionOwned(
                       abortSignal: request.abortSignal,
                       assertCurrent,
                       modelIdSource: "selected",
+                      selectedModelStores: true,
                       preparedModelRuntime: lease.snapshot,
                       workspaceDir,
                       authProfileId,
@@ -623,25 +569,34 @@ async function runIsolatedCompletionOwned(
               completionModel = authorization.model;
             }
             if (!hasAuthCandidate(attempt)) {
-              throw new Error("Prepared runtime auth candidates are temporarily unavailable.");
+              throw cooldownError();
             }
             assertCurrent();
-            const execution = modelAuthority.bind(modelForAuthorization);
+            const execution = modelAuthority.bind(modelForAuthorization, authorization);
+            execution.assertCurrent();
             const dispatch = () =>
-              harness.runIsolatedCompletionV2!({
-                ...commonParams,
-                ...execution,
-                timeoutMs: remainingTimeoutMs(),
-                authorization:
-                  authorization.owner === "host"
-                    ? prepareIsolatedHostAuthorization(harness, authorization)
-                    : authorization,
-                streamParams: resolveIsolatedStreamParams(request, completionModel),
-              });
+              observeIsolatedCompletionUsage<AgentHarnessIsolatedCompletionResult>(
+                { ...usageOwner, runtimeKind: "harness", assertCurrent: execution.assertCurrent },
+                (onResult) =>
+                  harness.runIsolatedCompletionV2!({
+                    ...commonParams,
+                    ...execution,
+                    onResult,
+                    assertCurrent: execution.assertCurrent,
+                    timeoutMs: remainingTimeoutMs(),
+                    authorization:
+                      authorization.owner === "host"
+                        ? prepareIsolatedHostAuthorization(harness, authorization)
+                        : authorization,
+                    ...(request.outputSchema ? { outputSchema: request.outputSchema } : {}),
+                    streamParams: resolveIsolatedStreamParams(request, completionModel),
+                  }),
+                (completion) => completion.assistant,
+              );
             const pending = diagnostics ? diagnostics.dispatch("harness", dispatch) : dispatch();
             priorProfileAttempted ||= attempt?.kind === "profile";
             const candidate = await pending;
-            execution.assertCurrent?.();
+            execution.assertCurrent();
             assertCurrent();
             if (isRetryableIsolatedQuotaFailure(candidate.assistant)) {
               // Returned quota failures must enter the same core-owned profile loop as throws.
@@ -673,12 +628,18 @@ async function runIsolatedCompletionOwned(
         assertCurrent();
         const execution = modelAuthority.bind(modelForAuthorization);
         const dispatch = () =>
-          harness.runIsolatedCompletion!(
-            prepareIsolatedHostAuthorization(harness, {
-              ...harnessParams,
-              ...execution,
-              timeoutMs: remainingTimeoutMs(),
-            }),
+          observeIsolatedCompletionUsage<AgentHarnessIsolatedCompletionResult>(
+            { ...usageOwner, runtimeKind: "harness", assertCurrent: execution.assertCurrent },
+            (onResult) =>
+              harness.runIsolatedCompletion!(
+                prepareIsolatedHostAuthorization(harness, {
+                  ...harnessParams,
+                  ...execution,
+                  onResult,
+                  timeoutMs: remainingTimeoutMs(),
+                }),
+              ),
+            (completion) => completion.assistant,
           );
         result = await (diagnostics ? diagnostics.dispatch("harness", dispatch) : dispatch());
         execution.assertCurrent?.();
@@ -691,25 +652,19 @@ async function runIsolatedCompletionOwned(
         usage: result.assistant.usage,
       };
     };
-    return await withPluginRuntimeGenerationScope(lease.snapshot, async () => {
-      const result = await run();
-      assertCurrent();
-      if (!result.text && input.outputTextPolicy !== "strict-visible") {
-        throw new IsolatedCompletionError(
-          "output-rejected",
-          "Isolated completion returned empty output.",
-        );
-      }
-      // Usage pricing must share the completion's prepared metadata instead of rediscovering it.
-      emitIsolatedCompletionUsage({
-        config: lease.snapshot.config,
-        agentId,
-        agentDir: lease.snapshot.agentDir,
-        purpose: input.purpose,
-        result,
-      });
-      return result;
-    });
+    return await lease.run(() =>
+      withPluginRuntimeGenerationScope(lease.snapshot, async () => {
+        const result = await run();
+        assertCurrent();
+        if (!result.text && input.outputTextPolicy !== "strict-visible") {
+          throw new IsolatedCompletionError(
+            "output-rejected",
+            "Isolated completion returned empty output.",
+          );
+        }
+        return result;
+      }),
+    );
   } finally {
     closed = true;
   }

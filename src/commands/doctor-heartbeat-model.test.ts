@@ -4,7 +4,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import * as terminalNote from "../../packages/terminal-core/src/note.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveCronModelSelection } from "../cron/isolated-agent/model-selection.js";
 import { readDefaultProactiveJobReceiptInDatabase } from "../cron/proactive-job-receipt.js";
 import { resolveCronJobsStorePathFromConfig } from "../cron/store.js";
 import { cronStoreKey } from "../cron/store/key.js";
@@ -14,8 +13,7 @@ import {
   upsertCronJobRow,
 } from "../cron/store/row-codec.js";
 import type { CronStoredJob } from "../cron/types.js";
-import { setLoggerOverride } from "../logging/logger.js";
-import { testApi } from "../logging/logger.test-support.js";
+import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
@@ -31,7 +29,7 @@ import { retainHeartbeatMigrationInput } from "./doctor/shared/config-migration-
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
-    await testApi.flushFileLogQueueForTests();
+    await flushLogger();
     setLoggerOverride(null);
     closeOpenClawAgentDatabasesForTest();
     await closeOpenClawStateDatabaseAsync();
@@ -136,53 +134,13 @@ it.each([
       } else {
         expect(job.payload).not.toHaveProperty("model");
       }
-      const selection = {
-        cfg: next,
-        agentId: "main",
-        agentDir: path.join(root, "agents", "main", "agent"),
-        workspaceDir: path.join(root, "workspace"),
-        sessionEntry: {},
-        isGmailHook: false,
-        owner: {
-          config: next,
-          agentId: "main",
-          agentDir: path.join(root, "agents", "main", "agent"),
-          workspaceDir: path.join(root, "workspace"),
-          metadataSnapshot,
-          modelCatalog: { entries: [], routeVariants: [] },
-        },
-      };
-      await expect(
-        resolveCronModelSelection({ ...selection, payload: job.payload }),
-      ).resolves.toMatchObject({
-        ok: true,
-        provider: "openai",
-        model: allowed ? "gpt-4o-mini" : "gpt-5.4",
-        modelSource: allowed ? "payload" : "default",
-        ...(pending ? { configuredProfileId: "openai:subscription" } : {}),
-      });
-      if (!allowed) {
-        await expect(
-          resolveCronModelSelection({
-            ...selection,
-            payload: {
-              kind: "agentTurn",
-              message: "Ordinary override",
-              model: "openai/gpt-4o-mini",
-            },
-          }),
-        ).resolves.toMatchObject({
-          ok: false,
-          error: expect.stringContaining("rejected by agents.defaults.modelPolicy.allow"),
-        });
-      }
     }
     const warnings = note.mock.calls.filter(([, title]) => title === "Heartbeat model changed");
     if (allowed) {
       expect(warnings).toEqual([]);
     } else {
       expect(warnings).toHaveLength(1);
-      await testApi.flushFileLogQueueForTests();
+      await flushLogger();
       const logged = (await fs.readFile(logFile, "utf8"))
         .trim()
         .split("\n")

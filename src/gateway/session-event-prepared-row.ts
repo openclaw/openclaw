@@ -1,7 +1,10 @@
 import { performance } from "node:perf_hooks";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import pLimit from "p-limit";
 import { getRuntimeConfig } from "../config/io.js";
 import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
+import { MAX_SESSION_ROW_FACTS_KEYS } from "../config/sessions/session-transcript-worker.types.js";
+import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import type { InternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { createPendingPromiseTracker } from "../shared/pending-promises.js";
 import { resolveSessionEventAgentScope } from "./session-request-agent.js";
@@ -21,6 +24,8 @@ const publicationOwners = new WeakMap<
 >();
 
 function createPublicationOwner(projection: SessionRowProjection) {
+  // A lifecycle burst can fill exact-read admission before the first worker batch returns.
+  const limitLifecycle = pLimit(MAX_SESSION_ROW_FACTS_KEYS);
   const pending = new Set<Promise<unknown>>();
   const deferred = Symbol("publication-deferred");
   let started = 0;
@@ -98,6 +103,9 @@ function createPublicationOwner(projection: SessionRowProjection) {
     rows: {
       ...rows,
       track,
+      prepareLifecycle<T>(prepare: () => Promise<T>) {
+        return track(limitLifecycle(prepare));
+      },
       withReadyRows<T>(
         queries: (config: SessionRowReadView["state"]["cfg"]) => readonly Lookup[],
         consume: (read: SessionRowReadView) => T,
@@ -142,28 +150,30 @@ export async function withPreparedEventRow(
     publish();
     return;
   }
-  await sessionEventPublicationRows(projection).withReadyRows(
-    () => [query],
-    (read) => {
-      const record = read.describe(query);
-      const ancestors = record ? projection.ancestorRows(record, read) : undefined;
-      const rows = record ? [record, ...(ancestors ?? [])] : [];
-      const children = new Set<string>();
-      for (const row of rows) {
-        for (const group of row.materialized.row.swarm?.groups ?? []) {
-          for (const child of group.children ?? []) {
-            children.add(child.sessionKey);
+  await runWithMainThreadTask("gateway:session-event", () =>
+    sessionEventPublicationRows(projection).withReadyRows(
+      () => [query],
+      (read) => {
+        const record = read.describe(query);
+        const ancestors = record ? projection.ancestorRows(record, read) : undefined;
+        const rows = record ? [record, ...(ancestors ?? [])] : [];
+        const children = new Set<string>();
+        for (const row of rows) {
+          for (const group of row.materialized.row.swarm?.groups ?? []) {
+            for (const child of group.children ?? []) {
+              children.add(child.sessionKey);
+            }
           }
         }
-      }
-      // Resolve child metadata before the transport catches serialization errors.
-      // Pending worker facts must reach the preparation owner's existing retry.
-      for (const key of children) {
-        read.selectEntries({ key });
-      }
-      publish(read, ancestors);
-    },
-    { includeAncestors: true },
+        // Resolve child metadata before the transport catches serialization errors.
+        // Pending worker facts must reach the preparation owner's existing retry.
+        for (const key of children) {
+          read.selectEntries({ key });
+        }
+        publish(read, ancestors);
+      },
+      { includeAncestors: true },
+    ),
   );
 }
 
@@ -171,7 +181,7 @@ export async function withPreparedSessionEventRow(
   projection: SessionRowProjection | undefined,
   sessionKey: string,
   eventAgentId: string | undefined,
-  publish: (read?: SessionRowReadView) => void,
+  publish: Parameters<typeof withPreparedEventRow>[2],
 ) {
   if (!projection) {
     publish();

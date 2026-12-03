@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import crypto from "node:crypto";
+import { vi, describe, expect, it } from "vitest";
+import { buildKnownAgentRunFailureReplyPayload } from "../auto-reply/reply/agent-runner-failure-reply.js";
 import {
   connectUserModelAccount,
   updateUserModelAuthProfile,
@@ -6,10 +8,163 @@ import {
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { ensureAuthProfileStore } from "./auth-profiles/store-runtime.js";
+import { FailoverError } from "./failover-error.js";
 import { isFallbackSummaryError } from "./model-fallback-attempt.js";
+import {
+  markProbeAttempt,
+  resolveCooldownDecision,
+  resolveProbeThrottleKey,
+} from "./model-fallback-cooldown.js";
 import { runWithModelFallback } from "./model-fallback-runner.js";
+import * as sessionSuspension from "./session-suspension.js";
+import { createModelFallbackConfig } from "./test-helpers/model-fallback-config-fixture.js";
 
 describe("personal account fallback cooldown summaries", () => {
+  it.each([
+    { next: "subscription reset", mixed: false },
+    { next: "local timeout", mixed: true },
+  ])(
+    "attributes only a provider reset when the only model is skipped ($next)",
+    async ({ mixed }) => {
+      await withOpenClawTestState({ layout: "home", prefix: "skipped-quota-" }, async (state) => {
+        const model = "gpt-5.5";
+        const now = Date.now();
+        const resetAt = now + 5 * 86_400_000;
+        const credential = {
+          type: "oauth",
+          provider: "openai",
+          access: "fixture",
+          refresh: "fixture",
+          expires: resetAt,
+        };
+        const quota = {
+          blockedReason: "subscription_limit",
+          blockedSource: "wham",
+          blockedScope: "model",
+          blockedModel: model,
+          blockedUntil: resetAt,
+          lastProbeAt: now,
+        };
+        const usageStats = mixed
+          ? {
+              "openai:a": quota,
+              "openai:b": quota,
+              "openai:c": { cooldownReason: "timeout", cooldownUntil: now + 300_000 },
+            }
+          : { "openai:a": quota };
+        await state.writeAuthProfiles({
+          version: 1,
+          profiles: Object.fromEntries(Object.keys(usageStats).map((id) => [id, credential])),
+          usageStats,
+        });
+        const agentDir = state.agentDir();
+        markProbeAttempt(now, resolveProbeThrottleKey("openai", agentDir));
+        const run = vi.fn(async () => "unexpected inference");
+        await expect(
+          runWithModelFallback({
+            cfg: { plugins: { enabled: false } },
+            provider: "openai",
+            model,
+            fallbacksOverride: [],
+            agentDir,
+            manifestPlugins: [],
+            run,
+          }),
+        ).rejects.toMatchObject({
+          reason: "rate_limit",
+          rateLimitResetAt: mixed ? undefined : resetAt,
+        });
+        expect(run).not.toHaveBeenCalled();
+      });
+    },
+  );
+
+  it.each([
+    ["fresh", false, 10],
+    ["skipped", false, 10],
+    ["fresh", true, 10],
+    ["skipped", true, 10],
+    ["skipped", true, 90],
+  ] as const)(
+    "reports only route-eligible accounts on a %s failure (bound to B: %s, A resets in %i minutes)",
+    async (stage, bound, minutesA) => {
+      await withOpenClawTestState(
+        { layout: "home", prefix: "skipped-accounts-" },
+        async (state) => {
+          const model = "claude-sonnet-4-6";
+          const now = Date.now();
+          const key = { type: "api_key", provider: "anthropic", key: "synthetic-key" };
+          const limited = (at: number) => ({
+            cooldownUntil: at,
+            cooldownReason: "rate_limit",
+            cooldownModel: model,
+            rateLimitReset: { at, model },
+          });
+          const first = now + minutesA * 60_000;
+          const last = now + 3_600_000;
+          const profiles = { "anthropic:a": key, "anthropic:b": key };
+          const usageStats = { "anthropic:a": limited(first), "anthropic:b": limited(last) };
+          await state.writeAuthProfiles({
+            version: 1,
+            profiles,
+            usageStats: stage === "skipped" ? usageStats : {},
+          });
+          const agentDir = state.agentDir();
+          markProbeAttempt(now, resolveProbeThrottleKey("anthropic", agentDir));
+          const err = await runWithModelFallback({
+            cfg: {
+              plugins: { enabled: false },
+              ...(bound && {
+                models: {
+                  providers: {
+                    anthropic: {
+                      baseUrl: "https://api.anthropic.com",
+                      apiKey: "anthropic:b",
+                      models: [],
+                    },
+                  },
+                },
+              }),
+            },
+            provider: "anthropic",
+            model,
+            fallbacksOverride: [],
+            agentDir,
+            manifestPlugins: [],
+            run: async () => {
+              expect(stage).toBe("fresh");
+              await state.writeAuthProfiles({ version: 1, profiles, usageStats });
+              throw new FailoverError("429 rate limit", {
+                reason: "rate_limit",
+                provider: "anthropic",
+                model,
+                profileId: "anthropic:b",
+                rateLimitResetAt: last,
+              });
+            },
+          }).catch((error: unknown) => error);
+          // The enforced model-wide reset stays the last matching expiry.
+          expect(err).toMatchObject({ reason: "rate_limit", rateLimitResetAt: last });
+          const text = buildKnownAgentRunFailureReplyPayload({
+            err,
+            sessionCtx: { ChatType: "group" },
+            resolvedVerboseLevel: undefined,
+          })?.text;
+          if (bound) {
+            expect(text).toMatch(/retry in (?:60 minutes|1 hour)/);
+            expect(text).not.toContain("account 1");
+            return;
+          }
+          expect(text).toMatch(
+            /^⚠️ Retry with account 1 in 10 minutes .*Account 2 resets in (?:60 minutes|1 hour)/,
+          );
+          expect(text).toContain("choose another model or set up fallbacks in Settings");
+          expect(text).not.toContain("anthropic:a");
+        },
+      );
+    },
+  );
+
   it("refreshes selected cooldown with authored order", async () => {
     await withOpenClawTestState(
       { layout: "home", prefix: "fallback-personal-expiry-" },
@@ -78,5 +233,153 @@ describe("personal account fallback cooldown summaries", () => {
         expect(ensureAuthProfileStore(state.agentDir()).profiles).not.toHaveProperty(authProfileId);
       },
     );
+  });
+});
+
+describe("fallback probe and deferred suspension guards", () => {
+  const deferred = {
+    cfg: {},
+    sessionId: "test-session",
+    reason: "quota_exhausted" as const,
+    failedProvider: "openai",
+    failedModel: "gpt-4.1-mini",
+  };
+  const defaults = {
+    cfg: {
+      plugins: { enabled: false },
+      agents: {
+        defaults: {
+          model: { primary: "openai/gpt-4.1-mini", fallbacks: ["anthropic/claude-haiku-3-5"] },
+        },
+      },
+    },
+    provider: "openai",
+    model: "gpt-4.1-mini",
+    manifestPlugins: [],
+    skipAuthProfileRuntime: true,
+  };
+  const runProbe = (
+    params: Omit<Parameters<typeof runWithModelFallback>[0], "provider" | "model" | "cfg"> &
+      Partial<Pick<Parameters<typeof runWithModelFallback>[0], "cfg">>,
+  ) => runWithModelFallback({ ...defaults, ...params });
+  async function withSuspension(action: (suspend: ReturnType<typeof vi.spyOn>) => Promise<void>) {
+    using suspend = vi.spyOn(sessionSuspension, "suspendSession").mockResolvedValue(undefined);
+    using _ = vi
+      .spyOn(sessionSuspension, "runWithDeferredSessionSuspension")
+      .mockImplementation((run, onDeferred) => {
+        onDeferred?.(deferred);
+        return run();
+      });
+    await action(suspend);
+  }
+  it("re-probes a single-provider primary blocked by a far-future subscription_limit (#90702)", () => {
+    const now = 1700000000000,
+      soonest = now + 6 * 24 * 60 * 60 * 1000,
+      throttleKey = resolveProbeThrottleKey("openai", `probe-${crypto.randomUUID()}`);
+    const decision = () =>
+      resolveCooldownDecision({
+        candidate: { provider: "openai", model: "gpt-4.1-mini" },
+        isPrimary: true,
+        requestedModel: true,
+        hasFallbackCandidates: false,
+        now,
+        probeThrottleKey: throttleKey,
+        authRuntime: {
+          getSoonestCooldownExpiry: () => soonest,
+          resolveProfilesUnavailableReason: () => "rate_limit",
+        },
+        authStore: {
+          version: 1,
+          profiles: {},
+          usageStats: {
+            "openai-profile-1": {
+              blockedUntil: soonest,
+              blockedReason: "subscription_limit",
+              blockedSource: "wham",
+            },
+          },
+        },
+        profileIds: ["openai-profile-1"],
+      });
+    expect(decision()).toEqual({ type: "attempt", reason: "rate_limit", markProbe: true });
+    markProbeAttempt(now - 10000, throttleKey);
+    expect(decision()).toEqual({ type: "suspend_session", reason: "rate_limit" });
+  });
+  it.each(["caller abort", "terminal classified result"])(
+    "settles deferred suspension for %s",
+    async (mode) => {
+      await withSuspension(async (suspend) => {
+        const controller = new AbortController(),
+          error =
+            mode === "caller abort"
+              ? Object.assign(new Error("client disconnected"), { name: "ClientDisconnectError" })
+              : new AggregateError(
+                  [
+                    new FailoverError("recorded terminal stop", {
+                      reason: "unknown",
+                      code: "cli_max_turns",
+                    }),
+                  ],
+                  "wrapper",
+                );
+        const run = vi.fn(async () => {
+          if (mode === "caller abort") {
+            controller.abort(error);
+            throw error;
+          }
+          return "partial result";
+        });
+        await expect(
+          runProbe({
+            run,
+            classifyResult: () => ({ error }),
+            sessionId: "test-session",
+            lane: "main",
+            abortSignal: controller.signal,
+          }),
+        ).rejects.toBe(error);
+        expect(run).toHaveBeenCalledOnce();
+        if (mode === "terminal classified result") {
+          expect(suspend).toHaveBeenCalledExactlyOnceWith(deferred);
+        } else {
+          expect(suspend).not.toHaveBeenCalled();
+        }
+      });
+    },
+  );
+  it("restores deferred suspension when a later harness precheck fails", async () => {
+    await withOpenClawTestState({ label: "fallback-precheck" }, async (state) => {
+      await state.writeAuthProfiles({
+        version: 1,
+        profiles: {
+          "openai:probe": { type: "api_key", provider: "openai", key: "fixture-openai-key" },
+          "anthropic:probe": {
+            type: "api_key",
+            provider: "anthropic",
+            key: "fixture-anthropic-key",
+          },
+        },
+      });
+      await withSuspension(async (suspend) => {
+        const run = vi.fn().mockRejectedValueOnce(new Error("primary failed"));
+        await expect(
+          runProbe({
+            cfg: {
+              ...createModelFallbackConfig("openai/gpt-4.1-mini", ["anthropic/claude-haiku-3-5"]),
+              plugins: { enabled: false },
+            },
+            agentDir: state.agentDir(),
+            skipAuthProfileRuntime: false,
+            run,
+            sessionId: "test-session",
+            resolveAgentHarnessRuntimeOverride: (provider) =>
+              provider === "anthropic" ? "missing-strict-harness" : undefined,
+            prepareAgentHarnessRuntime: () => undefined,
+          }),
+        ).rejects.toThrow('Requested agent harness "missing-strict-harness" is not registered.');
+        expect(run).toHaveBeenCalledOnce();
+        expect(suspend).toHaveBeenCalledWith(expect.objectContaining({ failedProvider: "openai" }));
+      });
+    });
   });
 });

@@ -5,8 +5,8 @@ import {
   type SessionRowChange,
   type SessionRowFacts,
 } from "../../sessions/session-row-changes.js";
+import { invalidateOpenClawAgentWritableProjections } from "../../state/openclaw-agent-db-borrower.js";
 import { findOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
-import { invalidateOpenClawAgentWritableProjections } from "../../state/openclaw-agent-db-lifecycle.js";
 import { invalidateOpenClawAgentReadOnlyProjections } from "../../state/openclaw-agent-db-readonly-scope.js";
 import {
   publishRetainedSessionEntryChange,
@@ -302,9 +302,7 @@ function publishSessionSharingFieldChange(
 ): void {
   publishTrackedCacheUpdate(
     database,
-    () => {
-      commitSessionSharingFieldChange(database, sessionKey, change);
-    },
+    () => commitSessionSharingFieldChange(database, sessionKey, change),
     () =>
       stageSessionSharingPublication(
         database,

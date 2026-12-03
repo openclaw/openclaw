@@ -1,19 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
+import { serialize } from "node:v8";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import {
   loadUsageSessionContext,
   type UsageSessionSelection,
 } from "../../gateway/server-methods/usage-session-selection.js";
-import type { WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import { loadCombinedSessionStoreForGateway as loadSdkStore } from "../../plugin-sdk/session-transcript-hit.js";
-import {
-  beginAgentDeletionJournalInDatabase,
-  completeAgentDeletionJournalInDatabase,
-} from "../../state/agent-deletion-journal.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
   closeOpenClawAgentDatabasesAsync,
@@ -24,7 +19,6 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "../../state/openclaw-agent-db.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
-import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import {
   beginAgentDeletionJournal,
   removeAgentDeletionJournal,
@@ -36,10 +30,19 @@ import { loadCombinedSessionStoreForGatewayCoreAsync as loadCombinedStoreAsync }
 import { loadCombinedSessionStoreForGatewayCore as loadCombinedStore } from "./combined-store-gateway.native.js";
 import { upsertSessionEntryCore } from "./session-accessor.entry.js";
 import { replaceSessionEntrySync } from "./session-accessor.js";
+import { withoutHostSql } from "./session-accessor.observation.test-support.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
-import { commitMemory } from "./session-actor-memory-publication.test-support.js";
 import { sessionTests } from "./session-entry-fixture.test-support.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
+import { measureSessionStoreTargetInventoryInputBytes } from "./session-store-read-candidates.js";
+import { prepareSessionStoreTargetInventory } from "./session-store-target-inventory.js";
+import { captureSessionStoreTargetInventory } from "./session-store-target-routing.js";
+import { prepareSessionStoreTargetInventoryRead } from "./session-store-target-runtime.js";
+import {
+  historyLane,
+  prepareSessionStoreCandidatesInWorker,
+  sessionStoreLane,
+} from "./session-transcript-worker-resources.js";
 import type { SessionEntry } from "./types.js";
 
 const it = sessionTests();
@@ -85,58 +88,173 @@ function selection(
   };
 }
 
-const boundary = vi.hoisted(
-  (): {
-    beforeRequest: ((request: unknown) => void) | undefined;
-    afterReply: ((reply: unknown) => Promise<void>) | undefined;
-  } => ({ beforeRequest: undefined, afterReply: undefined }),
-);
-async function withoutHostSql(run: () => Promise<void>) {
-  const observed = observeHostDataSql();
-  try {
-    await run();
-    expect(observed.queries).toEqual([]);
-  } finally {
-    observed.restore();
-  }
+function interceptReads(hooks: {
+  beforeRequest?: (request: unknown, inputBytes?: number) => void;
+  afterReply?: (reply: unknown) => Promise<void>;
+}) {
+  const spies = [historyLane, sessionStoreLane].map(({ pool }) => {
+    const run = pool.run.bind(pool);
+    return vi.spyOn(pool, "run").mockImplementation((input, options) => {
+      const prepare = typeof input === "function" ? input : () => input;
+      const result = run(
+        hooks.beforeRequest
+          ? new Proxy(prepare, {
+              async apply(target, receiver, args) {
+                const request: unknown = await Reflect.apply(target, receiver, args);
+                hooks.beforeRequest?.(request, options?.inputBytes);
+                return request;
+              },
+            })
+          : input,
+        options,
+      );
+      return hooks.afterReply
+        ? result.then(async (reply) => {
+            await hooks.afterReply?.(reply);
+            return reply;
+          })
+        : result;
+    });
+  });
+  return { [Symbol.dispose]: () => spies.forEach((spy) => spy.mockRestore()) };
 }
-vi.mock("../../infra/worker-task-pool.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../infra/worker-task-pool.js")>();
-  return {
-    ...actual,
-    createOwnedWorkerTaskPool: <Input, Output>(
-      ...poolArgs: Parameters<typeof actual.createOwnedWorkerTaskPool<Input, Output>>
-    ) => {
-      const pool = actual.createOwnedWorkerTaskPool<Input, Output>(...poolArgs);
-      return {
-        ...pool,
-        run(...args: Parameters<WorkerTaskPool<Input, Output>["run"]>) {
-          const [input, options] = args;
-          const beforeRequest = boundary.beforeRequest;
-          const prepare = typeof input === "function" ? input : () => input;
-          const result = pool.run(
-            beforeRequest
-              ? new Proxy(prepare, {
-                  async apply(target, receiver, parameters) {
-                    const request: unknown = await Reflect.apply(target, receiver, parameters);
-                    beforeRequest(request);
-                    return request;
-                  },
-                })
-              : input,
-            options,
-          );
-          const observe = boundary.afterReply;
-          return observe
-            ? result.then(async (reply) => {
-                await observe(reply);
-                return reply;
-              })
-            : result;
+
+it("sends only the captured state root for physical path observations", async ({ state }) => {
+  const env = {
+    HOME: state.statePath("routing-home"),
+    OPENCLAW_STATE_DIR: state.statePath("storage-root"),
+    SYNTHETIC_SETTING: "caller-only-inventory-value",
+  };
+  const cfg = fleet(["main"], { store: "~/shared.sqlite" });
+  const storePath = path.join(env.HOME, "shared.sqlite");
+  fs.mkdirSync(env.HOME);
+  fs.writeFileSync(storePath, "");
+  const inventory = captureSessionStoreTargetInventory(cfg, ["main"], env);
+  const directRequest = { inventory: true as const, ...inventory };
+  const observedRequest = { observePaths: { inventory, requiredPaths: [storePath] } };
+  const charges: Array<number | undefined> = [];
+  const requests: boolean[] = [];
+  const replies: boolean[] = [];
+  using _ = interceptReads({
+    beforeRequest(request, inputBytes) {
+      charges.push(inputBytes);
+      requests.push(serialize(request).includes(env.SYNTHETIC_SETTING));
+    },
+    async afterReply(reply) {
+      replies.push(serialize(reply).includes(env.SYNTHETIC_SETTING));
+    },
+  });
+
+  const direct = await prepareSessionStoreCandidatesInWorker(directRequest);
+  expect(direct.inventory?.env).toEqual(env);
+  expect(direct.inventory?.env).not.toBe(inventory.env);
+  expect(direct.inventory?.paths.get("main")?.configured).toBe(storePath);
+  expect(direct.candidates).toContainEqual(expect.objectContaining({ path: storePath }));
+  const observed = await prepareSessionStoreCandidatesInWorker(observedRequest);
+  expect("observations" in observed && observed.observations).toContainEqual(
+    expect.objectContaining({ lexicalPath: storePath }),
+  );
+  expect(observed.inventory).toBeUndefined();
+
+  // Raw routing still expands the caller's home and returns its complete environment.
+  const raw = await prepareSessionStoreCandidatesInWorker({ config: cfg, agentIds: ["main"], env });
+  expect(raw.inventory?.paths.get("main")?.configured).toBe(storePath);
+  expect(raw.inventory?.env).toEqual(env);
+  expect(charges.slice(0, 2)).toEqual([
+    measureSessionStoreTargetInventoryInputBytes(directRequest),
+    measureSessionStoreTargetInventoryInputBytes({ ...observedRequest, paths: inventory.paths }),
+  ]);
+  expect(requests).toEqual([true, false, true]);
+  expect(replies).toEqual([true, false, true]);
+});
+
+it("keeps incognito inventory qualification with the captured state root", async ({ state }) => {
+  const env = { HOME: state.statePath("captured-home"), OPENCLAW_PROFILE: "inventory" };
+  const store = resolveIncognitoOpenClawAgentSqlitePath({ agentId: "main", env });
+  const inventory = captureSessionStoreTargetInventory(fleet(["main"], { store }), ["main"], env);
+  expect(inventory.env.OPENCLAW_STATE_DIR).toBe(path.join(env.HOME, ".openclaw-inventory"));
+  for (const request of [
+    { inventory: true as const, ...inventory },
+    { observePaths: { inventory } },
+  ]) {
+    await expect(prepareSessionStoreCandidatesInWorker(request)).rejects.toThrow(
+      "Incognito session discovery requires its process-held owner",
+    );
+  }
+});
+
+it("keeps discovery payloads bounded by routing config while preserving shared ACP stores", async ({
+  state,
+}) => {
+  const storePath = state.statePath("shared.sqlite");
+  const cfg: OpenClawConfig = {
+    agents: {
+      ownership: "explicit",
+      entries: { main: {}, ops: {} },
+      defaults: { sessionStore: { agentId: "main" } },
+    },
+    acp: { defaultAgent: "coder", allowedAgents: ["coder"] },
+    session: { store: storePath },
+    plugins: {
+      entries: Object.fromEntries(
+        Array.from({ length: 40 }, (_, index) => [
+          `fixture-${index}`,
+          { config: { description: "synthetic plugin metadata ".repeat(100) } },
+        ]),
+      ),
+    },
+    models: {
+      providers: {
+        fixture: {
+          baseUrl: "https://models.example.invalid",
+          models: [],
+          headers: { "X-Fixture": "synthetic provider config ".repeat(1_000) },
         },
-      };
+      },
     },
   };
+  openOpenClawAgentDatabase({ agentId: "main", path: storePath });
+  seedAgents(["main", "ops", "coder"], () => ({}), storePath);
+  const configBytes = new Map<string, number[]>();
+  using _ = interceptReads({
+    beforeRequest(request) {
+      if (
+        isRecord(request) &&
+        (request.kind === "combined-store-topology" ||
+          request.kind === "session-target-inventory") &&
+        isRecord(request.request)
+      ) {
+        const sizes = configBytes.get(request.kind) ?? [];
+        sizes.push(serialize(request.request.config).byteLength);
+        configBytes.set(request.kind, sizes);
+      }
+    },
+  });
+  const combined = await loadCombinedStoreAsync(cfg, { configuredAgentsOnly: true });
+  expect(Object.keys(combined.store).toSorted()).toEqual([
+    "agent:coder:main",
+    "agent:main:main",
+    "agent:ops:main",
+  ]);
+  expect(combined.targetsBySessionKey.get("agent:coder:main")?.storeTarget).toEqual({
+    agentId: "main",
+    storePath,
+  });
+  const inventory = prepareSessionStoreTargetInventory(cfg, ["main", "ops", "coder"], state.env);
+  await prepareSessionStoreTargetInventoryRead(inventory).withRead(async (result) => {
+    expect(result.agents.map(({ agentId, result: found }) => [agentId, found.available])).toEqual([
+      ["main", true],
+      ["ops", true],
+      ["coder", true],
+    ]);
+  });
+  expect([...configBytes.keys()].toSorted()).toEqual([
+    "combined-store-topology",
+    "session-target-inventory",
+  ]);
+  for (const [kind, sizes] of configBytes) {
+    expect(Math.max(...sizes), `${kind} config bytes`).toBeLessThan(4_096);
+  }
 });
 
 it.for([
@@ -183,13 +301,17 @@ it.for([
       });
       closed = closeOpenClawAgentDatabaseByPathAsync(retiringPath, "retiring");
     };
-    if (when === "during-topology") {
-      boundary.beforeRequest = (request) => {
+    using _ = interceptReads({
+      beforeRequest: (request) => {
+        if (when !== "during-topology") {
+          return;
+        }
         if (!closed && isRecord(request) && request.kind === "combined-store-topology") {
           beginClosing();
         }
-      };
-    } else {
+      },
+    });
+    if (when !== "during-topology") {
       beginClosing();
       await closing.promise;
     }
@@ -207,7 +329,6 @@ it.for([
       }
       expect(closed).toBeDefined();
     } finally {
-      boundary.beforeRequest = undefined;
       release.resolve();
       await closed;
       unregister();
@@ -223,29 +344,27 @@ it("retains later stores while an earlier context read settles", async ({ state:
     selection(agentId, `${agentId}-before-close`),
   );
   let replaced = false;
-  boundary.afterReply = async (reply) => {
-    if (
-      isRecord(reply) &&
-      reply.ok === true &&
-      isRecord(reply.value) &&
-      reply.value.kind === "session-exact-entries" &&
-      Array.isArray(reply.value.entries) &&
-      !replaced
-    ) {
-      expect(
-        reply.value.entries.map((row) => (isRecord(row) ? row.sessionKey : undefined)),
-      ).toEqual(["agent:main:main"]);
-      replaced = true;
-      await closeOpenClawAgentDatabaseByPathAsync(other.path, "other");
-      seed("other", "agent:other:main", "other-successor", { updatedAt: 2 });
-    }
-  };
-  try {
-    await expect(loadUsageSessionContext(selected)).rejects.toThrow();
-    expect(replaced).toBe(true);
-  } finally {
-    boundary.afterReply = undefined;
-  }
+  using _ = interceptReads({
+    afterReply: async (reply) => {
+      if (
+        isRecord(reply) &&
+        reply.ok === true &&
+        isRecord(reply.value) &&
+        reply.value.kind === "session-exact-entries" &&
+        Array.isArray(reply.value.entries) &&
+        !replaced
+      ) {
+        expect(
+          reply.value.entries.map((row) => (isRecord(row) ? row.sessionKey : undefined)),
+        ).toEqual(["agent:main:main"]);
+        replaced = true;
+        await closeOpenClawAgentDatabaseByPathAsync(other.path, "other");
+        seed("other", "agent:other:main", "other-successor", { updatedAt: 2 });
+      }
+    },
+  });
+  await expect(loadUsageSessionContext(selected)).rejects.toThrow();
+  expect(replaced).toBe(true);
   expect((await loadCombinedStoreAsync(cfg)).store["agent:other:main"]).toMatchObject({
     sessionId: "other-successor",
   });
@@ -276,20 +395,20 @@ it("refuses physical context replacement even when the original file is restored
       restored = true;
     }
   };
-  boundary.beforeRequest = (request) => {
-    if (isRecord(request) && request.kind === "session-exact-entries") {
-      replace();
-    }
-  };
-  boundary.afterReply = async () => restore();
+  using _ = interceptReads({
+    beforeRequest: (request) => {
+      if (isRecord(request) && request.kind === "session-exact-entries") {
+        replace();
+      }
+    },
+    afterReply: async () => restore(),
+  });
   try {
     await expect(
       loadUsageSessionContext([selection(scope.agentId, "original", scope.sessionKey)]),
     ).rejects.toThrow(/physical owner|database.*changed|file identity changed/i);
     expect({ replaced, restored }).toEqual({ replaced: true, restored: true });
   } finally {
-    boundary.beforeRequest = undefined;
-    boundary.afterReply = undefined;
     restore();
   }
 });
@@ -298,70 +417,25 @@ it("reuses committed deletion facts for the synchronous SDK loader", async ({ st
   const cfg = fleet(["main", "work"]);
   seedAgents(["main", "work"]);
   await loadCombinedStoreAsync(cfg);
-  const observed = observeHostDataSql();
   const keys = (options?: Parameters<typeof loadSdkStore>[1]) =>
     Object.keys(loadSdkStore(cfg, options).store).toSorted();
   const both = ["agent:main:main", "agent:work:main"];
-  const noDiscoverySql = () =>
-    expect(observed.queries.filter((sql) => /agent_deletion_journal/i.test(sql))).toEqual([]);
-  try {
-    expect(keys()).toEqual(both);
-    noDiscoverySql();
-    const journal = {
-      agentId: "work",
-      operationId: "sync-discovery-delete",
-      agentDir: state.agentDir("work"),
-      workspaceDir: state.workspaceDir,
-      sessionsDir: state.sessionsDir("work"),
-      databasePaths: [],
-      deleteFiles: false,
-    };
-    expect(() =>
-      runOpenClawStateWriteTransaction(
-        (database) => {
-          beginAgentDeletionJournalInDatabase(database, journal);
-          throw new Error("roll back discovery");
-        },
-        { env: state.env },
-      ),
-    ).toThrow("roll back discovery");
-    expect(keys()).toEqual(both);
-    beginAgentDeletionJournal(journal, { env: state.env });
-    observed.queries.length = 0;
-    for (const options of [{}, { configuredAgentsOnly: true }, { agentId: "main" }]) {
-      expect(keys(options)).toEqual(["agent:main:main"]);
-    }
-    noDiscoverySql();
-    runOpenClawStateWriteTransaction(
-      (database) => {
-        expect(completeAgentDeletionJournalInDatabase(database, "work", journal.operationId)).toBe(
-          true,
-        );
-      },
-      { env: state.env },
-    );
-    expect(keys()).toEqual(["agent:main:main"]);
-    removeAgentDeletionJournal("work", journal.operationId, { env: state.env });
-    observed.queries.length = 0;
-    expect(keys({ configuredAgentsOnly: true })).toEqual(both);
-    noDiscoverySql();
-  } finally {
-    observed.restore();
+  const journal = {
+    agentId: "work",
+    operationId: "sync-discovery-delete",
+    agentDir: state.agentDir("work"),
+    workspaceDir: state.workspaceDir,
+    sessionsDir: state.sessionsDir("work"),
+    databasePaths: [],
+    deleteFiles: false,
+  };
+  expect(keys()).toEqual(both);
+  beginAgentDeletionJournal(journal, { env: state.env });
+  for (const options of [{}, { configuredAgentsOnly: true }, { agentId: "main" }]) {
+    expect(keys(options)).toEqual(["agent:main:main"]);
   }
-});
-
-it("reads committed shared-store changes without running discovery SQL on the host", async ({
-  state,
-}) => {
-  const storePath = state.statePath("shared.sqlite");
-  const cfg = fleet(["main", "work"], { store: storePath });
-  seed("main", "agent:main:main", "main-session", {}, storePath);
-  await loadCombinedStoreAsync(cfg);
-  seed("work", "agent:work:new", "new-session", { updatedAt: 2 }, storePath);
-  await withoutHostSql(async () => {
-    const result = await loadCombinedStoreAsync(cfg);
-    expect(result.store["agent:work:new"]).toMatchObject({ sessionId: "new-session" });
-  });
+  removeAgentDeletionJournal("work", journal.operationId, { env: state.env });
+  expect(keys({ configuredAgentsOnly: true })).toEqual(both);
 });
 
 it("retains selection and sentinel options while the worker read is queued", async ({
@@ -477,10 +551,18 @@ it("federates worker rows under the same physical owners and keeps incognito pro
   };
   openOpenClawAgentDatabase({ agentId: "main", path: storePath });
   seedAgents(["main", "ops"], (id) => ({ spawnedCwd: `/project/${id}` }), storePath);
-  await upsertSessionEntryCore(
-    { agentId: "main", sessionKey: "agent:main:dashboard:incognito-list" },
-    { sessionId: "private", incognito: true, updatedAt: 2, spawnedCwd: "/private/project" },
-  );
+  const key = "agent:main:dashboard:incognito-list";
+  const read = () => loadCombinedStoreAsync(cfg, { configuredAgentsOnly: true });
+  expect((await read()).store[key]).toBeUndefined();
+  const scope = { agentId: "main", sessionKey: key };
+  const entry = {
+    sessionId: "private",
+    incognito: true,
+    updatedAt: 2,
+    label: "first",
+    skillsSnapshot: { prompt: "private snapshot", skills: [] },
+  } satisfies Parameters<typeof upsertSessionEntryCore>[1];
+  await upsertSessionEntryCore(scope, entry);
   const expected = loadCombinedStore(cfg);
   const result = await loadCombinedStoreAsync(cfg);
   expect(result.store).toEqual(expected.store);
@@ -488,58 +570,51 @@ it("federates worker rows under the same physical owners and keeps incognito pro
     agentId: "main",
     storePath,
   });
-  expect(result.store["agent:main:dashboard:incognito-list"]).toMatchObject({ incognito: true });
+  expect(result.store[key]).toMatchObject({
+    sessionId: "private",
+    incognito: true,
+    label: "first",
+  });
+  expect(result.store[key]).not.toHaveProperty("skillsSnapshot");
+  await upsertSessionEntryCore(scope, { ...entry, label: "updated" });
+  expect((await read()).store[key]).toMatchObject({ label: "updated" });
+  expect(loadCombinedStore(cfg, { configuredAgentsOnly: true }).store[key]).toMatchObject({
+    label: "updated",
+  });
+  expect(
+    (await loadCombinedStoreAsync(cfg, { includeIncognito: false })).store[key],
+  ).toBeUndefined();
+  memorySessionActorOwners.closeDatabase({
+    agentId: "main",
+    path: resolveIncognitoOpenClawAgentSqlitePath({ agentId: "main", env: state.env }),
+  });
+  expect((await read()).store[key]).toBeUndefined();
+  seed("ops", "agent:ops:new", "new-session", { updatedAt: 2 }, storePath);
+  await withoutHostSql(async () => {
+    expect((await loadCombinedStoreAsync(cfg)).store["agent:ops:new"]).toMatchObject({
+      sessionId: "new-session",
+    });
+  });
   const missingPath = resolveOpenClawAgentSqlitePath({ agentId: "missing" });
   expect((await loadCombinedStoreAsync(cfg, { agentId: "missing" })).store).toEqual({});
   expect(fs.existsSync(missingPath)).toBe(false);
 });
 
-it("lists current memory entries and owner changes alongside durable targets", async ({
-  state,
-}) => {
-  const cfg = fleet();
-  const key = "agent:main:dashboard:incognito-listing";
-  const read = () => loadCombinedStoreAsync(cfg, { configuredAgentsOnly: true });
-  expect((await read()).store[key]).toBeUndefined();
-  const location = {
-    agentId: "main",
-    path: resolveIncognitoOpenClawAgentSqlitePath({ agentId: "main", env: state.env }),
-  };
-  const owner = memorySessionActorOwners.get(location);
-  const actor = await owner.acquire(
-    { database: owner.identity, sessionKey: key },
-    { assertCurrent() {}, assertReadable() {} },
-  );
-  const authority = { assertCurrent() {}, authorize() {} };
-  try {
-    const entry = {
-      sessionId: "private",
-      updatedAt: 1,
-      incognito: true,
-      label: "first",
-      skillsSnapshot: { prompt: "private snapshot", skills: [] },
-    } satisfies SessionEntry;
-    await commitMemory(actor.storage!, "session.entry.create", { entry }, authority);
-    const first = (await read()).store[key];
-    expect(first).toMatchObject({ sessionId: "private", label: "first" });
-    expect(first).not.toHaveProperty("skillsSnapshot");
-    await commitMemory(
-      actor.storage!,
-      "session.entry.patch",
-      { operation: { kind: "fields", patch: { label: "updated" } } },
-      authority,
-    );
-    expect((await read()).store[key]).toMatchObject({ label: "updated" });
-    expect(loadCombinedStore(cfg, { configuredAgentsOnly: true }).store[key]).toMatchObject({
-      label: "updated",
-    });
-    expect(
-      (await loadCombinedStoreAsync(cfg, { includeIncognito: false })).store[key],
-    ).toBeUndefined();
-    memorySessionActorOwners.closeDatabase(location);
-    expect((await read()).store[key]).toBeUndefined();
-  } finally {
-    await actor.release();
-    memorySessionActorOwners.closeDatabase(location);
-  }
+it("rejects collisions for transcript aliases discovered in another store", async ({ state }) => {
+  const primary = resolveOpenClawAgentSqlitePath({ agentId: "main" });
+  const secondary = state.statePath("main.sqlite");
+  const cfg = fleet(["main"], { store: state.statePath("{agentId}.sqlite") });
+  const anchor = "agent:main:anchor";
+  const alias = "agent:main:alias";
+  seed("main", anchor, "shared", {}, primary);
+  seed("main", alias, "different", {}, primary);
+  seed("main", alias, "shared", {}, secondary);
+  await expect(
+    loadCombinedStoreAsync(cfg, {
+      agentId: "main",
+      includeIncognito: false,
+      projection: "list",
+      transcriptSelection: { sessionKeys: [anchor], sessionIds: [] },
+    }),
+  ).rejects.toThrow(`duplicate rows resolve to canonical session key ${alias}`);
 });

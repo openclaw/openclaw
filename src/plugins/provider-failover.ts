@@ -1,5 +1,4 @@
 import { FAILOVER_REASONS, type FailoverReason } from "../agents/failover/signal.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   resolveLoadedProviderRuntimePlugin,
   resolveLoadedProviderPluginsForHooks,
@@ -14,13 +13,17 @@ function isFailoverReason(value: unknown): value is FailoverReason {
 // event loop while an unrelated provider is loaded just to describe a failure.
 export function classifyProviderFailoverSignalWithPlugin(params: {
   provider?: string;
-  config?: OpenClawConfig;
   workspaceDir?: string;
-  env?: NodeJS.ProcessEnv;
   context: ProviderFailoverErrorContext;
 }) {
   const plugins = resolveProviderPluginsForScopedHook(params);
   for (const plugin of plugins) {
+    if (params.context.responseErrorCode !== undefined) {
+      return plugin.matchesPrimaryResponseContextOverflow?.(params.context.responseErrorCode) ===
+        true
+        ? "context_overflow"
+        : undefined;
+    }
     if (plugin.matchesContextOverflowError?.(params.context)) {
       return "context_overflow";
     }
@@ -37,7 +40,9 @@ function resolveProviderPluginsForScopedHook(
   params: Parameters<typeof classifyProviderFailoverSignalWithPlugin>[0],
 ): ProviderPlugin[] {
   if (!params.provider) {
-    return resolveLoadedProviderPluginsForHooks(params) ?? [];
+    return params.context.responseErrorCode === undefined
+      ? (resolveLoadedProviderPluginsForHooks(params) ?? [])
+      : [];
   }
   const plugin = resolveLoadedProviderRuntimePlugin({ ...params, provider: params.provider });
   if (plugin) {
@@ -53,6 +58,9 @@ function resolveProviderPluginsForScopedHook(
 
 function hasStructuredFailoverDescriptor(context: ProviderFailoverErrorContext): boolean {
   return (
-    context.status !== undefined || context.code !== undefined || context.errorType !== undefined
+    context.status !== undefined ||
+    context.code !== undefined ||
+    context.errorType !== undefined ||
+    context.responseErrorCode !== undefined
   );
 }

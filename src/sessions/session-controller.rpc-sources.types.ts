@@ -1,21 +1,16 @@
 import type { OperationalRunInstanceRef } from "../agents/admitted-run-context.js";
-import type { ChatAbortDiagnosticReason } from "../gateway/chat-abort-diagnostics.js";
+import type { ChatAbortDiagnosticReason } from "../agents/run-termination.js";
 import type { AgentRunDelegatedAuthority } from "../infra/agent-run-authority.types.js";
 import type {
   SessionControllerInput,
   SessionControllerSourceAdapter,
 } from "./session-controller.contracts.js";
 
-type ChatTerminalProducer = {
-  sessionId: string;
-  sessionKey: string;
-  handoff: (settle: (producerCompleted: Promise<unknown>) => Promise<void>) => boolean;
-};
-
 export type RpcSourceTiming = {
   readonly queuedAtMs: number;
   startedAtMs?: number;
   expiresAtMs: number;
+  /** Process-local monotonic reading; unlike the surrounding timestamps, not an epoch. */
   readonly queueDeadlineAtMs?: number;
   readonly timeoutMs: number;
   cancelQueueDeadline: () => void;
@@ -25,8 +20,8 @@ export type RpcSourceTiming = {
 export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   /** Source-local deadline facts; execution owns the running timeout. */
   timing?: RpcSourceTiming;
-  /** Captures this run's canonical producer before cancellation releases its live slot. */
-  resolveTerminalProducer?: () => ChatTerminalProducer | undefined;
+  /** The stopped reply's fallback save; resolves to its warning when the partial was not saved. */
+  abortedPartialSave?: Promise<string | undefined>;
   lifecycleGeneration?: string;
   /** Exact operational instance created by this controller registration. */
   operationalRunInstance?: OperationalRunInstanceRef;
@@ -43,6 +38,8 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   projectSessionTerminalPersisted?: boolean;
   /** The producer observed its terminal outcome; raw cleanup may still be settling. */
   terminalOutcomeObserved?: boolean;
+  /** Native lifecycle delegates the source's chat error response to detached dispatch. */
+  chatErrorDispatchOwned?: true;
   /** A terminal lifecycle event was observed and is awaiting persistence. */
   projectSessionTerminalPending?: boolean;
   /** Store timestamp expected from the observed terminal lifecycle event. */

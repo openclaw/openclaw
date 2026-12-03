@@ -40,6 +40,8 @@ Use `--mode now` to submit a system event to ordinary session execution. It
 targets the **main** session by default and waits behind existing work. The
 legacy default mode, `next-heartbeat`, attaches the event to a suitable scheduled
 automation for that session; it reports an error if no eligible job exists.
+A one-shot reminder can receive the event even if it must wait for its active
+hours. A reminder with an empty window (equal start and end) cannot.
 Use an explicit automation schedule when you need delayed work.
 
 The command returns when the Gateway accepts the event, not when execution or
@@ -93,6 +95,10 @@ instances, and similar status lines).
 - Requires a running Gateway reachable by your current config (local or
   remote).
 - System events are ephemeral and not persisted across restarts.
+- Ctrl-C or SIGTERM cancels a pending `system presence` or `system heartbeat last`
+  query without printing a late response. The CLI exits with status 130 or 143.
+  System events and heartbeat changes already sent to the Gateway keep waiting
+  for their acceptance receipt during cleanup.
 
 ## Related
 

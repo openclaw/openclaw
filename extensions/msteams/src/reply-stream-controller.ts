@@ -33,12 +33,6 @@ type MSTeamsNativeDeliveryFinalization = {
   postNativePayloads?: ReplyPayload[];
 };
 
-// Match SDK Stop failures by name: tsgo cannot resolve its error re-export
-// chain, and the SDK retry helper uses the same check.
-function isStreamCancelledError(err: unknown): boolean {
-  return err instanceof Error && err.name === "StreamCancelledError";
-}
-
 function hasUnstreamedContent(payload: ReplyPayload): boolean {
   return Boolean(payload.presentation || payload.mediaUrl || payload.mediaUrls?.length);
 }
@@ -332,8 +326,9 @@ export function createTeamsReplyStreamController(params: {
       // A native stream owns one final segment. Later progress payloads use
       // block delivery, just like later partial-mode segments after tools.
       if (streamMode === "progress" && payload.text && !nativeDispatchStarted) {
-        stream.emit(payload.text);
-        emittedText = payload.text;
+        // Teams requires close() to extend the accepted text. Render before the
+        // first emission and retain the logical text for acknowledgement accounting.
+        queueFinalReplacement(stream, payload.text);
         nativeDispatchStarted = true;
         tokensEmitted = true;
       }
@@ -427,7 +422,9 @@ export function createTeamsReplyStreamController(params: {
           ...(postNativePayloads.length > 0 ? { postNativePayloads } : {}),
         };
       } catch (err) {
-        if (isStreamCancelledError(err)) {
+        // Match SDK Stop failures by name: tsgo cannot resolve its error re-export
+        // chain, and the SDK retry helper uses the same check.
+        if (err instanceof Error && err.name === "StreamCancelledError") {
           return acknowledgedNativeDelivery();
         }
         // Non-cancel failure during the closing emit/close. Preserve only a

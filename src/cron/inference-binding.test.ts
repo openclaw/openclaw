@@ -141,6 +141,9 @@ async function resolveFreshRun(
   const job = await reloadJob(storePath);
   const binding = job.inferenceBinding!;
   const authority = await acquireCronInferenceAuthorization({ binding, cfg, agentDir });
+  if (!authority) {
+    throw new Error("Expected the recorded account to be current");
+  }
   try {
     const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(agentDir);
     const prepared = prepareAgentRuntimeAuth({
@@ -203,6 +206,37 @@ async function resolveFreshRun(
 // Account continuity, replacement and revocation use the real HTTP boundary in
 // isolated-agent.auth-continuity.integration.test.ts; retain refresh and explicit adoption here.
 describe("durable cron inference authorization", () => {
+  it.each([platformId, subscriptionId])(
+    "allows concurrent runs to reacquire the same saved account (%s)",
+    async (profileId) => {
+      await fixture(async (root, cfg) => {
+        // capture releases its observation, as saving a job does before its runs start.
+        const binding = await capture(cfg, profileId);
+        const results = await Promise.allSettled(
+          [0, 1].map(() =>
+            acquireCronInferenceAuthorization({ binding, cfg, agentDir: root.agentDir }),
+          ),
+        );
+        try {
+          for (const result of results) {
+            if (result.status === "rejected") {
+              throw result.reason;
+            }
+            expect(result.value?.authorizationId).toBe(binding.authorizationId);
+            await result.value?.revalidate();
+            expect(result.value?.assertCurrent).not.toThrow();
+          }
+        } finally {
+          for (const result of results) {
+            if (result.status === "fulfilled") {
+              result.value?.dispose();
+            }
+          }
+        }
+      });
+    },
+  );
+
   it("keeps a saved subscription authorized after the real refresh owner settles the same account", async () => {
     await fixture(async (root, cfg) => {
       const binding = await capture(cfg, subscriptionId);
@@ -213,8 +247,8 @@ describe("durable cron inference authorization", () => {
         cfg,
         agentDir: root.agentDir,
       });
-      expect(expired.authorizationId).toBe(binding.authorizationId);
-      expired.dispose();
+      expect(expired?.authorizationId).toBe(binding.authorizationId);
+      expired?.dispose();
       const refreshCredential = vi.fn(async () => ({
         access: "synthetic-refreshed-access",
         refresh: "synthetic-refreshed-refresh",

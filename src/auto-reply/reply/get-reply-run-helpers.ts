@@ -77,7 +77,7 @@ export function suppressUnresolvedPromptMedia(params: {
   return params.promptMedia.map((fact, promptIndex) =>
     params.inboundMediaIndexes[promptIndex] !== undefined &&
     params.unresolvedSourceIndexes.has(params.inboundMediaIndexes[promptIndex])
-      ? { ...fact, hydrationSuppressed: true }
+      ? { ...fact, hydrationSuppressed: true, unresolvedThisTurn: true }
       : fact,
   );
 }
@@ -168,6 +168,17 @@ export async function prewarmReplyRunRuntimes(): Promise<void> {
 export const loadEmbeddedAgentRuntime = embeddedAgentRuntimeLoader.load;
 export const loadAgentRunnerRuntime = agentRunnerRuntimeLoader.load;
 export const loadSessionUpdatesRuntime = sessionUpdatesRuntimeLoader.load;
+
+export function formatRoomEventLine(context: TemplateContext, body: string): string {
+  const messageId =
+    normalizeOptionalString(context.MessageSid) ?? normalizeOptionalString(context.MessageSidFull);
+  const sender =
+    normalizeOptionalString(context.SenderName) ??
+    normalizeOptionalString(context.SenderUsername) ??
+    normalizeOptionalString(context.SenderId);
+  const prefix = [messageId ? `#${messageId}` : undefined, sender].filter(Boolean).join(" ");
+  return prefix ? `${prefix}: ${body}` : body;
+}
 
 export function hasInboundHistoryBody(ctx: TemplateContext): boolean {
   return (

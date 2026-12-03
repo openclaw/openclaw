@@ -10,7 +10,6 @@ import {
   isSubagentSessionKey,
   normalizeAgentRuntimeTools,
   resolveAttemptSpawnWorkspaceDir,
-  resolveModelAuthModeAsync,
   resolveSandboxContext,
   supportsModelTools,
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
@@ -27,7 +26,11 @@ import {
 } from "openclaw/plugin-sdk/time-runtime";
 import { CODEX_NATIVE_TOOL_REQUIREMENTS } from "../../native-tool-policy.js";
 import type { CodexComputerContextEpoch } from "./computer-context.js";
-import { isCodexRemoteExecPlacementSandbox, type CodexPluginConfig } from "./config.js";
+import {
+  isCodexPairedNodeRemoteExecPlacementSandbox,
+  isCodexRemoteExecPlacementSandbox,
+  type CodexPluginConfig,
+} from "./config.js";
 import {
   createCodexHostToolSurface,
   resolveCodexToolConstructionPlan,
@@ -81,6 +84,7 @@ type CodexDynamicToolBuildEvent = Parameters<
 const CODEX_MEMORY_FLUSH_DYNAMIC_TOOL_ALLOW = new Set(["read", "write"]);
 
 type DynamicToolBuildParams = {
+  getToolResultMaxBytes?: OpenClawCodingToolsOptions["getToolResultMaxBytes"];
   params: EmbeddedRunAttemptParams;
   resolvedWorkspace: string;
   effectiveWorkspace: string;
@@ -101,7 +105,6 @@ type DynamicToolBuildParams = {
   cronCreatorToolAllowlistCaptureRef?: OpenClawCodingToolsOptions["cronCreatorToolAllowlistCaptureRef"];
   resolveCronCreatorToolAuthority?: Parameters<typeof createCodexHostToolSurface>[3];
   cronCreatorAuthorityUnavailableReason?: OpenClawCodingToolsOptions["cronCreatorAuthorityUnavailableReason"];
-  forceHeartbeatTool?: boolean;
   ignoreDisableMessageTool?: boolean;
   ignoreRuntimePlan?: boolean;
   /** Host fact resolver; injectable only for focused plugin contract tests. */
@@ -242,7 +245,7 @@ export async function buildDynamicTools(
       config: params.config,
       skillsSnapshot: params.skillsSnapshot,
       ...(params.skillLibraryAuthoring
-        ? { skillWorkshop: { libraryAuthoring: params.skillLibraryAuthoring } }
+        ? { skillLibraryAuthoring: params.skillLibraryAuthoring }
         : {}),
       authProfileStore: params.toolAuthProfileStore ?? params.authProfileStore,
       abortSignal: input.runAbortController.signal,
@@ -251,16 +254,9 @@ export async function buildDynamicTools(
       modelId: params.modelId,
       modelCompat: params.model.compat,
       modelApi: params.model.api,
-      modelContextWindowTokens: params.model.contextWindow,
+      modelContextWindowTokens: params.contextTokenBudget ?? params.model.contextWindow,
+      getToolResultMaxBytes: input.getToolResultMaxBytes,
       delegationCapability: params.delegationCapability,
-      modelAuthMode: await resolveModelAuthModeAsync(
-        params.model.provider,
-        params.config,
-        params.toolAuthProfileStore ?? params.authProfileStore,
-        {
-          workspaceDir: input.effectiveWorkspace,
-        },
-      ),
       suppressManagedWebSearch: false,
       webFetchHostnameAllowlistRef,
       hookChannelId: resolveCodexAppServerHookChannelId(params, input.sandboxSessionKey),
@@ -272,8 +268,6 @@ export async function buildDynamicTools(
         params.requireExplicitMessageTarget ?? isSubagentSessionKey(params.sessionKey),
       disableMessageTool: input.ignoreDisableMessageTool ? false : params.disableMessageTool,
       forceMessageTool: shouldForceMessageTool(messagePolicyParams),
-      enableHeartbeatTool: params.trigger === "heartbeat" || input.forceHeartbeatTool === true,
-      forceHeartbeatTool: params.trigger === "heartbeat" || input.forceHeartbeatTool === true,
       onYield: (message, acknowledgment) => {
         input.onYieldDetected(message, acknowledgment);
         input.onCodexAppServerEvent?.({
@@ -297,7 +291,16 @@ export async function buildDynamicTools(
     const allTools = await createCodexHostToolSurface(
       params,
       options,
-      { cwd: input.effectiveCwd ?? input.effectiveWorkspace },
+      {
+        cwd: input.effectiveCwd ?? input.effectiveWorkspace,
+        nativeLocalExecution:
+          input.nativeToolSurfaceEnabled === true &&
+          nativeExecutionPolicy.nativeToolSurfaceAllowed &&
+          nativeExecutionPolicy.effectiveExecHost === "gateway" &&
+          !nativeExecutionPolicy.sandboxed
+            ? true
+            : undefined,
+      },
       input.resolveCronCreatorToolAuthority,
     );
     toolBuildStages.mark("create-openclaw-coding-tools");
@@ -465,7 +468,7 @@ export async function buildDynamicTools(
     }
     const summary = toolBuildStages.snapshot();
     if (shouldWarnCodexDynamicToolBuildStageSummary(summary, input.profilerEnabled)) {
-      const phase = input.forceHeartbeatTool ? "registered-tools" : "runtime-tools";
+      const phase = input.ignoreRuntimePlan ? "registered-tools" : "runtime-tools";
       embeddedAgentLog.warn(
         `codex app-server dynamic tool build timings runId=${params.runId} sessionId=${params.sessionId} phase=${phase} totalMs=${summary.totalMs} stages=${formatStageTimings(summary.stages)}`,
         {
@@ -479,7 +482,6 @@ export async function buildDynamicTools(
           visionFilteredToolCount: visionFilteredTools.length,
           filteredToolCount: filteredTools.length,
           normalizedToolCount: exposedTools.length,
-          forceHeartbeatTool: input.forceHeartbeatTool === true,
           ignoreRuntimePlan: input.ignoreRuntimePlan === true,
           nativeToolSurfaceEnabled: input.nativeToolSurfaceEnabled === true,
         },
@@ -557,7 +559,14 @@ export function shouldRequireCodexSandboxExecServerEnvironment(params: {
   sandbox?: OpenClawSandboxContext;
   nativeToolSurfaceEnabled: boolean;
   sandboxExecServerEnabled: boolean;
+  pluginConfig?: CodexPluginConfig;
 }): boolean {
+  if (
+    params.pluginConfig?.appServer?.workerHostedCloud &&
+    isCodexPairedNodeRemoteExecPlacementSandbox(params.sandbox)
+  ) {
+    return false;
+  }
   return Boolean(
     isCodexRemoteExecPlacementSandbox(params.sandbox) ||
     (params.sandbox?.enabled && params.nativeToolSurfaceEnabled && params.sandboxExecServerEnabled),

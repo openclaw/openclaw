@@ -29,6 +29,95 @@ actor IOSSourceResourceLoader {
         await self.loader(ifCurrentRoute: route)?.loadFavicon(host: host)
     }
 
+    func loadAgentAvatar(_ source: String, ifCurrentRoute route: GatewayNodeSessionRoute) async -> Data? {
+        guard let connection = await connectionProvider(),
+              let context = await self.loadContext(ifCurrentRoute: route),
+              let url = OpenClawSidebarAgentAvatarSource.resourceURL(source, context: context),
+              let (data, response) = try? await self.request(
+                  url: url,
+                  maximumBytes: OpenClawSidebarAgentAvatarSource.maximumBytes,
+                  connection: connection,
+                  route: route),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              response.mimeType?.lowercased().hasPrefix("image/") == true,
+              !data.isEmpty
+        else { return nil }
+        return data
+    }
+
+    /// Ask only the connected Gateway for this person's portrait; it owns all provider fallbacks.
+    func settingsAvatar(profileID: String, revision: Int, route: GatewayNodeSessionRoute) async -> Data? {
+        guard let connection = await connectionProvider(), profileID != ".", profileID != "..",
+              let id = profileID.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
+              let url = AuthenticatedControlUI.pageURL(
+                  config: connection.config,
+                  path: "api/users/\(id)/avatar",
+                  queryItems: [URLQueryItem(name: "v", value: String(revision))]),
+              let (data, response) = try? await self.request(
+                  url: url,
+                  maximumBytes: OpenClawSidebarAgentAvatarSource.maximumBytes,
+                  connection: connection,
+                  route: route),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              response.mimeType?.lowercased().hasPrefix("image/") == true
+        else { return nil }
+        return AgentIdentityPresentation.image(data: data)?.pngData()
+    }
+
+    /// A plugin's artwork from the route the Control UI Plugins page reads it from. The Gateway
+    /// serves a PNG of at most 256 px for bundled and installed plugins.
+    func pluginIcon(pluginID: String, route: GatewayNodeSessionRoute) async -> Data? {
+        guard let connection = await connectionProvider(), !pluginID.isEmpty, pluginID != ".", pluginID != "..",
+              let id = pluginID.addingPercentEncoding(
+                  withAllowedCharacters: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))),
+              let url = AuthenticatedControlUI.pageURL(
+                  config: connection.config,
+                  path: "__openclaw__/plugin-icon/" + id,
+                  queryItems: []),
+              let (data, response) = try? await self.request(
+                  url: url,
+                  maximumBytes: Self.maximumPluginIconBytes,
+                  connection: connection,
+                  route: route),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              response.mimeType?.lowercased().hasPrefix("image/") == true,
+              !data.isEmpty
+        else { return nil }
+        return data
+    }
+
+    static let maximumPluginIconBytes = 512 * 1024
+
+    /// A user's upload from the route the Control UI reads it from, with the same accepted socket
+    /// bearer and pinned TLS as the avatars above: the thumbnail, or the original for the viewer.
+    func loadInboundImage(
+        _ source: String,
+        original: Bool,
+        compactThumbnail: Bool = false,
+        sessionKey: String,
+        agentID: String?,
+        ifCurrentRoute route: GatewayNodeSessionRoute) async -> OpenClawChatMediaData?
+    {
+        let previewURL = compactThumbnail ? OpenClawChatInboundMedia.tileThumbnailURL : OpenClawChatInboundMedia
+            .thumbnailURL
+        let buildURL = original ? OpenClawChatInboundMedia.originalURL : previewURL
+        guard let connection = await connectionProvider(),
+              let context = await self.loadContext(ifCurrentRoute: route),
+              let url = buildURL(source, context, sessionKey, agentID),
+              let (data, response) = try? await self.request(
+                  url: url,
+                  maximumBytes: original
+                      ? OpenClawChatInboundMedia.maximumOriginalBytes
+                      : OpenClawChatInboundMedia.maximumThumbnailBytes,
+                  connection: connection,
+                  route: route),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let mimeType = response.mimeType?.lowercased(), mimeType.hasPrefix("image/"),
+              !data.isEmpty
+        else { return nil }
+        return OpenClawChatMediaData(data: data, mimeType: mimeType)
+    }
+
     private func loader(ifCurrentRoute route: GatewayNodeSessionRoute) async -> OpenClawChatSourceResources? {
         guard let connection = await connectionProvider(),
               await gateway.currentGatewayID(ifCurrentRoute: route) == connection.gatewayID,

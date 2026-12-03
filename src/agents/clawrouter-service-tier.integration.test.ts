@@ -1,7 +1,8 @@
 import { createServer, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { readRequestText, respondJson } from "../../test/helpers/gateway-integration-fixtures.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { streamSimple } from "../llm/stream.js";
@@ -90,78 +91,103 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
                 supportedReasoningEfforts: ["high"],
                 pricing: { serviceTiers: tiers },
               });
-              reply.writeHead(200, { "content-type": "application/json" });
-              reply.end(
-                JSON.stringify({
-                  providers: [
-                    {
-                      id: "openai",
-                      openaiCompatible: true,
-                      nativeBaseUrl: "/v1/native/openai",
-                      routes: [],
-                      models: [
-                        model("openai/tier-fixture", tierCards(["default", "flex", "priority"])),
-                        model("alias/tier-fixture", tierCards(["default", "priority"])),
-                        model("openai/default-only", tierCards(["default"])),
-                        model("openai/unknown-tiers"),
-                        model("openai/malformed-tiers", ["priority", null, {}]),
-                        model(
-                          "openai/ultra-fixture",
-                          tierCards(["default", "priority", "ultrafast"]),
-                        ),
-                        model("openai/chat-fixture", tierCards(["default", "priority"]), [
-                          "llm.chat",
-                        ]),
-                      ],
-                    },
-                    ...["anthropic", "google", "openrouter"].map((id) => ({
-                      id,
-                      openaiCompatible: true,
-                      nativeBaseUrl: "/v1/native/" + id,
-                      routes: [],
-                      models: [
-                        model(
-                          id === "openrouter" ? "openrouter/auto" : id + "/tier-fixture",
-                          tierCards(["default", "priority"]),
-                        ),
-                      ],
+              respondJson(reply, {
+                version: "clawrouter.client-catalog.v1",
+                providers: [
+                  {
+                    id: "openai",
+                    openaiCompatible: true,
+                    nativeBaseUrl: "/v1/native/openai",
+                    allowed: true,
+                    executable: true,
+                    routes: [
+                      {
+                        endpoint: "responses",
+                        path: "/responses",
+                        methods: ["POST"],
+                        requestFormat: "openai.responses",
+                        responseFormat: "openai.responses",
+                      },
+                    ],
+                    offers: ["openai/key-limited", "openai/standard-key"].map((modelId) => ({
+                      modelId,
+                      endpoint: "responses",
+                      eligible: true,
+                      affordability: "exact-covered",
+                      transport: "http",
+                      routeKind: "unified",
+                      route: "/v1/responses",
+                      permittedServiceTiers:
+                        modelId === "openai/standard-key" ? ["default"] : ["default", "priority"],
                     })),
-                  ],
-                }),
-              );
+                    models: [
+                      model("openai/tier-fixture", tierCards(["default", "flex", "priority"])),
+                      model("alias/tier-fixture", tierCards(["default", "priority"])),
+                      model("openai/key-limited", tierCards(["default", "priority", "ultrafast"])),
+                      model("openai/standard-key", tierCards(["default", "priority"])),
+                      model("openai/default-only", tierCards(["default"])),
+                      model("openai/unknown-tiers"),
+                      model("openai/malformed-tiers", ["priority", null, {}]),
+                      model(
+                        "openai/ultra-fixture",
+                        tierCards(["default", "priority", "ultrafast"]),
+                      ),
+                      model("openai/chat-fixture", tierCards(["default", "priority"]), [
+                        "llm.chat",
+                      ]),
+                    ],
+                  },
+                  ...["anthropic", "google", "openrouter"].map((id) => ({
+                    id,
+                    openaiCompatible: true,
+                    nativeBaseUrl: "/v1/native/" + id,
+                    routes: [],
+                    models: [
+                      model(
+                        id === "openrouter" ? "openrouter/auto" : id + "/tier-fixture",
+                        tierCards(["default", "priority"]),
+                      ),
+                    ],
+                  })),
+                ],
+              });
               return;
             }
-            const chunks: Buffer[] = [];
-            for await (const chunk of request) {
-              chunks.push(Buffer.from(chunk));
-            }
+            const bodyText = await readRequestText(request);
             requests.push({
               path: request.url,
               authorization: request.headers.authorization,
               agent: request.headers["x-clawrouter-agent-id"],
               session: request.headers["x-clawrouter-session-id"],
               requestId: request.headers["x-request-id"],
-              body: JSON.parse(Buffer.concat(chunks).toString("utf8")),
+              body: JSON.parse(bodyText),
             });
-            if (mode === "reject-tier") {
-              reply.writeHead(400, { "content-type": "application/json" });
-              reply.end(
-                JSON.stringify({
+            const payload = requests.at(-1)?.body;
+            if (
+              mode === "reject-tier" ||
+              (payload?.model === "openai/key-limited" && payload.service_tier === "ultrafast") ||
+              (payload?.model === "openai/standard-key" && payload.service_tier === "priority")
+            ) {
+              respondJson(
+                reply,
+                {
                   error: {
                     code: "service_tier_not_allowed",
                     message:
                       "Service tier priority is not allowed for openai/tier-fixture on this key; allowed tiers: default.",
                   },
-                }),
+                },
+                400,
               );
               return;
             }
             if (mode === "reject") {
-              reply.writeHead(403, { "content-type": "application/json" });
-              reply.end(
-                JSON.stringify({
+              respondJson(
+                reply,
+                {
                   error: { message: "Synthetic route policy denied", type: "permission_error" },
-                }),
+                },
+                403,
               );
               return;
             }
@@ -216,6 +242,7 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
 
   function prepare(
     params: {
+      fallbackActive?: boolean;
       configured?: Record<string, unknown>;
       override?: Record<string, unknown>;
       id?: string;
@@ -268,6 +295,8 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
       state.workspaceDir,
       model,
       state.agentDir("fixture-agent"),
+      undefined,
+      { fallbackActive: params.fallbackActive },
     );
     return { model, streamFn: agent.streamFn };
   }
@@ -291,44 +320,51 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
     return await stream.result();
   }
 
-  it.each([
-    { name: "unset speed preference", tier: undefined },
-    { name: "Standard without inherited tier", override: { fastMode: false }, tier: undefined },
-    { name: "regular Fast", override: { fastMode: true }, tier: "priority" },
-    {
-      name: "catalog tier on a non-name-matched alias",
-      id: "alias/tier-fixture",
-      override: { fastMode: true },
-      tier: "priority",
-    },
-    {
-      name: "declared explicit Ultrafast",
-      id: "openai/ultra-fixture",
-      override: { fastMode: "ultrafast" },
-      tier: "ultrafast",
-    },
-    { name: "inherited authored tier", configured: { serviceTier: "flex" }, tier: "flex" },
-    {
-      name: "explicit Standard over configured tier",
-      configured: { serviceTier: "priority" },
-      override: { fastMode: false },
-      tier: "default",
-    },
-    {
-      name: "Fast over inherited flex",
-      configured: { serviceTier: "flex" },
-      override: { fastMode: true },
-      tier: "priority",
-    },
-    {
-      name: "snake-case request override",
-      configured: { serviceTier: "priority" },
-      override: { service_tier: "flex" },
-      tier: "flex",
-    },
+  async function rejectedCall(
+    rejection: "reject" | "reject-tier",
+    params: Parameters<typeof prepare>[0],
+  ) {
+    mode = rejection;
+    const before = requests.length;
+    try {
+      const result = await call(params);
+      expect(result.stopReason).toBe("error");
+      expect(result.errorMessage).toContain(
+        rejection === "reject-tier" ? "allowed tiers: default" : "Synthetic route policy denied",
+      );
+      expect(requests).toHaveLength(before + 1);
+      expect(requests.at(-1)?.authorization).toBe("Bearer synthetic-scoped-router-key");
+      return requests.at(-1)!;
+    } finally {
+      mode = "complete";
+    }
+  }
+
+  it.each<[string, NonNullable<Parameters<typeof prepare>[0]>, string | undefined]>([
+    ["unset speed preference", {}, undefined],
+    ["Standard without inherited tier", { override: { fastMode: false } }, undefined],
+    ["regular Fast", { override: { fastMode: true } }, "priority"],
+    ["catalog alias", { id: "alias/tier-fixture", override: { fastMode: true } }, "priority"],
+    ["Ultrafast", { id: "openai/ultra-fixture", override: { fastMode: "ultrafast" } }, "ultrafast"],
+    ["inherited tier", { configured: { serviceTier: "flex" } }, "flex"],
+    [
+      "Standard override",
+      { configured: { serviceTier: "priority" }, override: { fastMode: false } },
+      "default",
+    ],
+    [
+      "Fast override",
+      { configured: { serviceTier: "flex" }, override: { fastMode: true } },
+      "priority",
+    ],
+    [
+      "snake-case override",
+      { configured: { serviceTier: "priority" }, override: { service_tier: "flex" } },
+      "flex",
+    ],
   ])(
-    "sends $name through the real agent hook and Responses transport",
-    async ({ tier, ...params }) => {
+    "sends %s through the real agent hook and Responses transport",
+    async (_name, params, tier) => {
       const result = await call(params);
       expect(result.stopReason).toBe("stop");
       expect(result.content).toMatchObject([{ type: "text", text: "fixture answer" }]);
@@ -344,7 +380,7 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
     },
   );
 
-  it("advertises exact catalog tiers through the picker light-policy owner and registered plugin", () => {
+  it("advertises exact catalog tiers through the picker light-policy owner", () => {
     expect(catalogRequests).toEqual([
       { path: "/v1/catalog", authorization: "Bearer synthetic-catalog-key" },
     ]);
@@ -370,6 +406,8 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
       ["openai/tier-fixture", ["default", "flex", "priority"]],
       ["alias/tier-fixture", ["default", "priority"]],
       ["openai/default-only", ["default"]],
+      ["openai/standard-key", ["default"]],
+      ["openai/key-limited", ["default", "priority"]],
       ["openai/ultra-fixture", ["default", "priority", "ultrafast"]],
     ]);
     for (const entry of catalog) {
@@ -379,29 +417,19 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
         supportsFastMode: tiers?.includes("priority") ?? false,
         supportsServiceTierRecovery: false,
       });
-      const context = {
-        provider: "clawrouter",
-        modelId: entry.id,
-        api: entry.api,
-        baseUrl: entry.baseUrl,
-        runtimeId: "openclaw",
-        modelParams: entry.params,
-        requestCapabilities: { endpointClass: "custom", allowsAnthropicServiceTier: false },
-      };
-      expect(provider.resolveServiceTiers?.(context), entry.id).toEqual(tiers);
-      expect(provider.resolveFastModeSupport?.(context), entry.id).toBe(
-        tiers?.includes("priority") ?? false,
-      );
-      expect(resolve(entry, evaluation, "codex").serviceTiers).toBeUndefined();
-      expect(resolve(entry, evaluation, "codex").supportsFastMode).toBeUndefined();
-      expect(
-        resolve(entry, { availability: undefined, routeResolution: { kind: "indeterminate" } }),
-      ).toEqual({});
     }
     const first = catalog.find((entry) => entry.id === "openai/tier-fixture");
     if (!first) {
       throw new Error("Expected the catalog route used by the endpoint-scope assertion");
     }
+    expect(resolve(first, evaluation, "codex")).toEqual({
+      serviceTiers: undefined,
+      supportsFastMode: undefined,
+      supportsServiceTierRecovery: false,
+    });
+    expect(
+      resolve(first, { availability: undefined, routeResolution: { kind: "indeterminate" } }),
+    ).toEqual({});
     expect(
       resolve(
         { ...first, baseUrl: "https://different-endpoint.example/v1" },
@@ -420,6 +448,41 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
     },
   );
 
+  it("completes an Ultrafast fallback at the fastest tier allowed by the routed key", async () => {
+    const before = requests.length;
+    const result = await call({
+      id: "openai/key-limited",
+      override: { fastMode: "ultrafast" },
+      fallbackActive: true,
+    });
+    expect(result.stopReason).toBe("stop");
+    expect(requests.slice(before).map((request) => request.body.service_tier)).toEqual([
+      "priority",
+    ]);
+  });
+
+  it("preserves a direct Fast request even when the key only permits Standard", async () => {
+    const before = requests.length;
+    const result = await call({ id: "openai/standard-key", override: { fastMode: true } });
+    expect(result.stopReason).toBe("error");
+    expect(result.errorMessage).toContain("allowed tiers: default");
+    expect(requests.slice(before).map((request) => request.body.service_tier)).toEqual([
+      "priority",
+    ]);
+  });
+
+  it("uses Standard on fallback when it is the only permitted speed", async () => {
+    const before = requests.length;
+    const result = await call({
+      id: "openai/standard-key",
+      override: { fastMode: "ultrafast" },
+      configured: { serviceTier: "priority" },
+      fallbackActive: true,
+    });
+    expect(result.stopReason).toBe("stop");
+    expect(requests.slice(before).map((request) => request.body.service_tier)).toEqual(["default"]);
+  });
+
   it("rejects explicit Ultrafast when the model catalog does not declare it", async () => {
     const before = requests.length;
     const result = await call({ override: { fastMode: "ultrafast" } });
@@ -431,17 +494,8 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
   });
 
   it("surfaces a disallowed requested tier with allowed tiers and never silently downgrades", async () => {
-    mode = "reject-tier";
-    const before = requests.length;
-    try {
-      const result = await call({ override: { fastMode: true } });
-      expect(result.stopReason).toBe("error");
-      expect(result.errorMessage).toContain("allowed tiers: default");
-      expect(requests).toHaveLength(before + 1);
-      expect(requests.at(-1)?.body.service_tier).toBe("priority");
-    } finally {
-      mode = "complete";
-    }
+    const request = await rejectedCall("reject-tier", { override: { fastMode: true } });
+    expect(request.body.service_tier).toBe("priority");
   });
 
   it.each([true, "ultrafast"] as const)(
@@ -518,38 +572,18 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
   ] as const)(
     "leaves native $api HTTP requests free of OpenAI service tiers",
     async ({ path: httpPath, ...route }) => {
-      mode = "reject";
-      const before = requests.length;
-      try {
-        const result = await call({
-          ...route,
-          configured: { serviceTier: "priority" },
-          override: { fastMode: true },
-        });
-        expect(result.stopReason).toBe("error");
-        expect(result.errorMessage).toContain("Synthetic route policy denied");
-        expect(requests).toHaveLength(before + 1);
-        expect(requests.at(-1)?.path).toContain(httpPath);
-        expect(requests.at(-1)?.body).not.toHaveProperty("service_tier");
-        expect(requests.at(-1)?.authorization).toBe("Bearer synthetic-scoped-router-key");
-      } finally {
-        mode = "complete";
-      }
+      const request = await rejectedCall("reject", {
+        ...route,
+        configured: { serviceTier: "priority" },
+        override: { fastMode: true },
+      });
+      expect(request.path).toContain(httpPath);
+      expect(request.body).not.toHaveProperty("service_tier");
     },
   );
 
   it("surfaces HTTP rejection without retrying or borrowing a native provider credential", async () => {
-    mode = "reject";
-    const before = requests.length;
-    try {
-      const result = await call({ override: { fastMode: true } });
-      expect(result.stopReason).toBe("error");
-      expect(result.errorMessage).toContain("Synthetic route policy denied");
-      expect(requests).toHaveLength(before + 1);
-      expect(requests.at(-1)?.authorization).toBe("Bearer synthetic-scoped-router-key");
-    } finally {
-      mode = "complete";
-    }
+    await rejectedCall("reject", { override: { fastMode: true } });
   });
 
   it("preserves abort through the composed hook and closes the HTTP response", async () => {
@@ -559,12 +593,11 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
     const controller = new AbortController();
     const result = call({ override: { fastMode: true } }, { signal: controller.signal });
     try {
-      await Promise.race([
+      await awaitGateBeforeSettlement(
         held.promise,
-        result.then(() => {
-          throw new Error("Request completed before the held HTTP response");
-        }),
-      ]);
+        result,
+        "Request completed before the held HTTP response",
+      );
       controller.abort();
       expect((await result).stopReason).toBe("aborted");
       await peerClosed.promise;

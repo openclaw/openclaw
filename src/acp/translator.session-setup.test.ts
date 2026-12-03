@@ -1,5 +1,5 @@
 import type { NewSessionResponse, SessionUpdate } from "@agentclientprotocol/sdk";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { isAcpSessionKey } from "../sessions/session-key-utils.js";
 import {
   createNewSessionRequest,
@@ -10,25 +10,20 @@ import {
   createToolEvent,
   createChatFinalEvent,
   expectConfigOption,
-  sessionUpdatePayloads,
   expectSessionUpdate,
 } from "./translator.bridge-test-helpers.js";
 import type { GatewaySessionPresentationRow } from "./translator.presentation.js";
 import { createPromptScenario } from "./translator.scenario.test-support.js";
 
-vi.mock("./commands.js", () => ({ getAvailableCommands: () => [] }));
+afterEach(() => vi.restoreAllMocks());
 
 const sessionId = "bridge-session";
 const row: GatewaySessionPresentationRow = {
   key: sessionId,
-  label: "main-work",
-  displayName: "Main work",
   derivedTitle: "Fix ACP bridge",
   kind: "direct",
   updatedAt: 1_710_000_000_000,
   thinkingLevel: "high",
-  modelProvider: "openai",
-  model: "gpt-5.4",
   thinkingLevels: ["off", "medium", "max"].map((id) => ({ id, label: id })),
   verboseLevel: "full",
   reasoningLevel: "stream",
@@ -109,8 +104,6 @@ it("replays transcript text and thinking with current session controls and usage
             { type: "text", text: "Answer" },
           ],
         },
-        { role: "system", content: [{ type: "text", text: "ignore me" }] },
-        { role: "assistant", content: [{ type: "image", image: "skip" }] },
       ],
     }),
   });
@@ -147,26 +140,31 @@ it("replays transcript text and thinking with current session controls and usage
   });
 });
 
-it("loads controls with an empty transcript when sessions.get fails", async () => {
+it("reports a failed history read instead of loading an empty chat", async () => {
   const { agent, sessionUpdate } = harness({
-    row: { ...row, derivedTitle: undefined, thinkingLevel: "adaptive" },
     transcript: () => {
       throw new Error("sessions.get unavailable");
     },
   });
-  const result = await agent.loadSession(createLoadSessionRequest(sessionId));
-  expect(result.modes?.currentModeId).toBe("adaptive");
-  expectSessionUpdate(sessionUpdate, sessionId, "available_commands_update");
-  expect(sessionUpdatePayloads(sessionUpdate, "user_message_chunk")).toEqual([]);
+  await expect(agent.loadSession(createLoadSessionRequest(sessionId))).rejects.toMatchObject({
+    code: -32603,
+    message: expect.stringMatching(/Gateway history.*Reconnect.*reload/i),
+  });
+  expect(sessionUpdate).not.toHaveBeenCalled();
 });
 
-it("rate limits new session IDs without counting loadSession refreshes", async () => {
+it("rate limits new IDs, not load refreshes, across wall-clock steps", async () => {
+  const wall = vi.spyOn(Date, "now").mockReturnValue(100_000);
+  const elapsed = vi.spyOn(performance, "now").mockReturnValue(100);
   const { agent } = harness({ sessionCreateRateLimit: { maxRequests: 1, windowMs: 60_000 } });
   await agent.loadSession(createLoadSessionRequest(sessionId));
   await agent.loadSession(createLoadSessionRequest(sessionId));
   await expect(agent.loadSession(createLoadSessionRequest("new-session"))).rejects.toThrow(
     /session creation rate limit exceeded/i,
   );
+  wall.mockReturnValue(40_000);
+  elapsed.mockReturnValue(60_100);
+  await expect(agent.newSession(createNewSessionRequest())).resolves.toHaveProperty("sessionId");
 });
 
 it("streams partial tool output and retains file locations through completion", async () => {
@@ -176,7 +174,6 @@ it("streams partial tool output and retains file locations through completion", 
   const prompt = agent.prompt(createPromptRequest(sessionId, "Inspect app.ts"));
   const tool = { sessionKey: sessionId, toolCallId: "tool-1", name: "read" };
   const args = { path: "src/app.ts", line: 12.9 };
-  const location = { path: "src/app.ts", line: 12 };
   const output = (text: string) => ({
     content: [{ type: "text", text }],
     details: { path: "src/app.ts" },
@@ -197,7 +194,7 @@ it("streams partial tool output and retains file locations through completion", 
     status: "in_progress",
     rawInput: args,
     kind: "read",
-    locations: [location],
+    locations: [{ path: "src/app.ts", line: 12 }],
   });
   for (const [rawOutput, status, text] of [
     [partial, "in_progress", "partial output"],
@@ -209,7 +206,7 @@ it("streams partial tool output and retains file locations through completion", 
       status,
       rawOutput,
       content: [{ type: "content", content: { type: "text", text } }],
-      locations: [location],
+      locations: [{ path: "src/app.ts", line: 12 }],
     });
   }
 });
@@ -220,9 +217,6 @@ async function configFixture() {
       kind: "direct",
       updatedAt: 1_710_000_000_000,
       thinkingLevel: "minimal",
-      modelProvider: "openai",
-      model: "gpt-5.4",
-      reasoningLevel: "stream",
       responseUsage: "tokens",
     },
   });

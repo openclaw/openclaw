@@ -1,55 +1,39 @@
-import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import {
-  getRpcSourceIdentity,
   getRpcSourceStartedAt,
-  isRpcSourceActive,
-  listRpcSourceEntries,
-  type RpcSourceRef,
+  resolveRpcSourceSessionProgressState,
+  listRpcSourceEntriesForTarget,
 } from "../sessions/session-controller.rpc-sources.js";
-import { projectInFlightRunSnapshot, type InFlightRunSnapshot } from "./chat-inflight-snapshot.js";
-import type { ChatRunState } from "./server-chat-state.js";
-import { captureRpcSourceScopeMatcher, type SessionRuntimeScope } from "./session-runtime-scope.js";
+import {
+  captureGatewayScopeMatcher,
+  captureRuntimeSessionTarget,
+  type SessionRuntimeScope,
+} from "./session-runtime-scope.js";
 
-/** Restore the newest visible run for this Gateway's physical session store. */
-export function resolveInFlightRunSnapshot(
+/** Select the newest visible run in this chat's controller owner, within this Gateway. */
+export function selectInFlightRun(
   params: SessionRuntimeScope & {
-    chatRunState: Pick<ChatRunState, "resolveBuffer" | "runs">;
     requestedSessionKey: string;
     canonicalSessionKey: string;
     agentId?: string;
     defaultAgentId?: string;
   },
-): InFlightRunSnapshot | undefined {
-  const matchesScope = captureRpcSourceScopeMatcher(params);
-  const matchesKey = (entry: RpcSourceRef, key: string): boolean => {
-    const identity = getRpcSourceIdentity(entry);
-    if (identity.sessionKey !== key) {
-      return false;
-    }
-    if (key !== "global") {
-      return true;
-    }
-    const requestedAgentId =
-      normalizeOptionalLowercaseString(params.agentId) ??
-      normalizeOptionalLowercaseString(params.defaultAgentId);
-    if (!requestedAgentId) {
-      return false;
-    }
-    const runAgentId =
-      normalizeOptionalLowercaseString(identity.agentId) ??
-      normalizeOptionalLowercaseString(params.defaultAgentId);
-    return runAgentId === requestedAgentId;
-  };
+) {
+  const matchesGateway = captureGatewayScopeMatcher(params.resolveGatewayContext);
+  const chat = captureRuntimeSessionTarget(params, {
+    sessionKey: params.canonicalSessionKey,
+    aliases: [params.requestedSessionKey],
+    agentId: params.agentId ?? params.defaultAgentId,
+  });
   let best: { runId: string; startedAtMs: number | undefined } | undefined;
-  for (const [runId, entry] of listRpcSourceEntries()) {
+  for (const [runId, entry] of listRpcSourceEntriesForTarget(chat)) {
     if (
-      !matchesScope(entry) ||
-      !isRpcSourceActive(entry) ||
+      !matchesGateway(entry.input) ||
+      !resolveRpcSourceSessionProgressState(entry) ||
+      // A follow-up waiting behind another turn is not that session's in-flight run.
+      entry.input.phase === "waiting" ||
       entry.adapter.controlUiVisible === false ||
       entry.input.abortSignal.aborted ||
-      entry.adapter.kind === "agent" ||
-      (!matchesKey(entry, params.requestedSessionKey) &&
-        !matchesKey(entry, params.canonicalSessionKey))
+      entry.adapter.kind === "agent"
     ) {
       continue;
     }
@@ -63,13 +47,6 @@ export function resolveInFlightRunSnapshot(
       best = { runId, startedAtMs };
     }
   }
-  if (best === undefined) {
-    return undefined;
-  }
-  // Adopt an active run before its first text so clients can reconcile its reply.
-  return projectInFlightRunSnapshot({
-    chatRunState: params.chatRunState,
-    runId: best.runId,
-    startedAtMs: best.startedAtMs,
-  });
+  // Accepted preparation must replay before execution starts or any text arrives.
+  return best;
 }

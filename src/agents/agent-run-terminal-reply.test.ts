@@ -9,19 +9,16 @@ describe("prepareAgentRunTerminalReply", () => {
     {
       name: "an acknowledgement-only message",
       payload: { text: "HEARTBEAT_OK" },
-      isHeartbeatTrigger: false,
       visible: false,
     },
     {
       name: "visible text beside the acknowledgement",
       payload: { text: "HEARTBEAT_OK Everything is ready." },
-      isHeartbeatTrigger: false,
       visible: true,
     },
     {
       name: "media beside the acknowledgement",
       payload: { text: "HEARTBEAT_OK", mediaUrl: "https://example.invalid/chart.png" },
-      isHeartbeatTrigger: false,
       visible: true,
     },
     {
@@ -31,20 +28,12 @@ describe("prepareAgentRunTerminalReply", () => {
         mediaUrl: "  ",
         mediaUrls: ["  ", "https://example.invalid/chart.png"],
       },
-      isHeartbeatTrigger: false,
       visible: true,
     },
-    {
-      name: "a real heartbeat acknowledgement",
-      payload: { text: "HEARTBEAT_OK" },
-      isHeartbeatTrigger: true,
-      visible: true,
-    },
-  ])("projects $name through message presentation", ({ payload, isHeartbeatTrigger, visible }) => {
+  ])("projects $name through message presentation", ({ payload, visible }) => {
     expect(
       filterAgentRunTerminalPayloadsForPresentation({
         payloads: [payload],
-        isHeartbeatTrigger,
       }),
     ).toEqual(visible ? [payload] : []);
   });
@@ -55,6 +44,8 @@ describe("prepareAgentRunTerminalReply", () => {
     ["answer\rNO_REPLY", "answer"],
     ["NO_REPLY\nanswer", "answer"],
     ["NO_REPLY\nNO_REPLY", "NO_REPLY"],
+    ["<think>Done.</think><final>NO_REPLY\nNO_REPLY</final>", "NO_REPLY"],
+    ["`<final>NO_REPLY</final>`", "`<final>NO_REPLY</final>`"],
     ["no_reply\nanswer", "answer"],
     ["answer\nNo_Reply", "answer"],
     ["no_reply\nNo_Reply", "No_Reply"],
@@ -75,6 +66,29 @@ describe("prepareAgentRunTerminalReply", () => {
     expect(prepareAgentRunTerminalReply({ rawText: ` \t${token}\n\n` })).toEqual({
       text: "",
       terminalReply: { disposition: "silent" },
+    });
+  });
+
+  it.each([
+    ["Nothing to report, so NO_REPLY.\n</think>\n\nNO_REPLY", undefined],
+    ["<think>quiet</think>\nno_reply", undefined],
+    ["<think>quiet</think>\n<final>no_reply</final>", undefined],
+    ["<think>quiet</think>\nanswer\nNO_REPLY", "<think>quiet</think>\nanswer"],
+    [
+      "Alert: disk full.\n<think>check</think>\nNO_REPLY",
+      "Alert: disk full.\n<think>check</think>",
+    ],
+  ])("classifies the answer after closed reasoning in %j", (rawText, text) => {
+    expect(prepareAgentRunTerminalReply({ rawText }).terminalReply).toEqual(
+      text === undefined ? { disposition: "silent" } : { disposition: "visible", text },
+    );
+  });
+
+  it("preserves UTF-16 text exactly when retaining terminal evidence", () => {
+    const text = `Unicode 🦞 and a lone surrogate \ud800`;
+    expect(prepareAgentRunTerminalReply({ rawText: text })).toEqual({
+      text,
+      terminalReply: { disposition: "visible", text },
     });
   });
 

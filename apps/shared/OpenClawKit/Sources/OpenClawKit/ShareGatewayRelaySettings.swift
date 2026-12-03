@@ -1,14 +1,30 @@
 import Foundation
 
+/// The host resolves the agent's Home conversation; a suggestion is never a raw routing instruction.
+public struct ShareAgentContact: Codable, Sendable, Equatable {
+    public let sessionKey: String
+    public let name: String
+    public let avatar: Data?
+
+    public init(sessionKey: String, name: String, avatar: Data?) {
+        self.sessionKey = sessionKey
+        self.name = name
+        self.avatar = avatar
+    }
+}
+
 public struct ShareGatewayRelayConfig: Codable, Sendable, Equatable {
     public let gatewayURLString: String
     public let gatewayStableID: String?
     public let token: String?
     public let password: String?
     public let sessionKey: String
+    public let contact: ShareAgentContact?
     public let deliveryChannel: String?
     public let deliveryTo: String?
     public let requiresForegroundSignIn: Bool?
+    public let tlsFingerprintSHA256: String?
+    public let customHeaders: [String: String]?
 
     public init(
         gatewayURLString: String,
@@ -16,22 +32,39 @@ public struct ShareGatewayRelayConfig: Codable, Sendable, Equatable {
         token: String?,
         password: String?,
         sessionKey: String,
+        contact: ShareAgentContact? = nil,
         deliveryChannel: String? = nil,
         deliveryTo: String? = nil,
-        requiresForegroundSignIn: Bool? = nil)
+        requiresForegroundSignIn: Bool? = nil,
+        tlsFingerprintSHA256: String? = nil,
+        customHeaders: [String: String]? = nil)
     {
         self.gatewayURLString = gatewayURLString
         self.gatewayStableID = gatewayStableID
         self.token = token
         self.password = password
         self.sessionKey = sessionKey
+        self.contact = contact
         self.deliveryChannel = deliveryChannel
         self.deliveryTo = deliveryTo
         self.requiresForegroundSignIn = requiresForegroundSignIn
+        self.tlsFingerprintSHA256 = tlsFingerprintSHA256
+        self.customHeaders = customHeaders
     }
 }
 
 public enum ShareGatewayRelaySettings {
+    public static func webSocketSessionBox(tlsFingerprintSHA256: String?) -> WebSocketSessionBox {
+        WebSocketSessionBox(session: GatewayTLSPinningSession(
+            params: GatewayTLSParams(
+                required: true,
+                expectedFingerprint: tlsFingerprintSHA256,
+                allowTOFU: false,
+                storeKey: nil),
+            allowsRedirects: false,
+            allowsStoredCredentials: false))
+    }
+
     private static let relayConfigKey = "share.gatewayRelay.config.v1"
     // On iOS an App Group is also a Keychain access group. Reuse the existing
     // group so the host and extension share only this credential bundle.
@@ -50,7 +83,7 @@ public enum ShareGatewayRelaySettings {
     public static func loadConfig() -> ShareGatewayRelayConfig? {
         guard let data = self.defaults.data(forKey: self.relayConfigKey) else { return nil }
         guard let config = try? JSONDecoder().decode(ShareGatewayRelayConfig.self, from: data) else { return nil }
-        if config.token != nil || config.password != nil {
+        if config.token != nil || config.password != nil || config.customHeaders != nil {
             return self.resolveLegacyConfig(
                 config,
                 isAppExtension: self.isAppExtension,
@@ -67,18 +100,32 @@ public enum ShareGatewayRelaySettings {
         }
         // Keep relay identity in the Keychain bundle with its secrets. A partial
         // route update must never bind one gateway's credentials to another.
-        let credentials = self.loadCredentials().flatMap { stored in
-            self.credentials(stored, match: config) ? stored : nil
-        }
+        let credentials = self.loadCredentials().flatMap { self.credentials($0, match: config) ? $0 : nil }
         return ShareGatewayRelayConfig(
             gatewayURLString: config.gatewayURLString,
             gatewayStableID: config.gatewayStableID,
             token: credentials?.token,
             password: credentials?.password,
             sessionKey: config.sessionKey,
+            contact: config.contact,
             deliveryChannel: config.deliveryChannel,
             deliveryTo: config.deliveryTo,
-            requiresForegroundSignIn: config.requiresForegroundSignIn)
+            requiresForegroundSignIn: config.requiresForegroundSignIn,
+            tlsFingerprintSHA256: credentials?.tlsFingerprintSHA256,
+            customHeaders: credentials?.customHeaders)
+    }
+
+    /// Re-read the host-owned bundle at every upgrade. A switched, forgotten, or
+    /// reconfigured route cannot reuse a captured proxy credential or pin.
+    public static func currentCustomHeaders(for expected: ShareGatewayRelayConfig) throws -> [String: String] {
+        guard let current = self.loadConfig(),
+              current.requiresForegroundSignIn != true,
+              self.credentials(current, match: expected),
+              current.tlsFingerprintSHA256 == expected.tlsFingerprintSHA256,
+              current.token == expected.token,
+              current.password == expected.password
+        else { throw CancellationError() }
+        return current.customHeaders ?? [:]
     }
 
     /// An endpoint is not a gateway identity. If the extension launches before the
@@ -133,6 +180,7 @@ public enum ShareGatewayRelaySettings {
             token: nil,
             password: nil,
             sessionKey: config.sessionKey,
+            contact: config.contact,
             deliveryChannel: config.deliveryChannel,
             deliveryTo: config.deliveryTo,
             requiresForegroundSignIn: config.requiresForegroundSignIn)
@@ -176,7 +224,9 @@ public enum ShareGatewayRelaySettings {
     }
 
     private static func saveCredentials(_ config: ShareGatewayRelayConfig) -> Bool {
-        guard config.token != nil || config.password != nil else {
+        guard config.token != nil || config.password != nil ||
+            config.tlsFingerprintSHA256 != nil || config.customHeaders?.isEmpty == false
+        else {
             return self.deleteCredentials()
         }
         guard let data = try? JSONEncoder().encode(config) else { return false }
@@ -199,7 +249,8 @@ public enum ShareGatewayRelaySettings {
         match metadata: ShareGatewayRelayConfig) -> Bool
     {
         if let stableID = metadata.gatewayStableID, !stableID.isEmpty {
-            return credentials.gatewayStableID == stableID
+            return credentials.gatewayStableID.map { Array($0.utf8) } == Array(stableID.utf8) &&
+                credentials.gatewayURLString == metadata.gatewayURLString
         }
         return credentials.gatewayStableID?.isEmpty != false &&
             credentials.gatewayURLString == metadata.gatewayURLString

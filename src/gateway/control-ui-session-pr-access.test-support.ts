@@ -35,6 +35,7 @@ import { makeContextParams } from "./server-request-context.test-support.js";
 import { createGatewayWsTestSocket } from "./server/ws-connection.test-helpers.js";
 import { createOperatorWsClient } from "./server/ws-connection/authenticated-request-dispatch.test-support.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
+import { resolveSessionStoreAgentId } from "./session-store-key.js";
 import { loadGatewaySessionEntryReadOnlyAsync } from "./session-utils-store.js";
 
 const METHOD = "controlUi.sessionPullRequests.subscribe";
@@ -48,10 +49,12 @@ export const snapshot: ControlUiSessionPullRequests = {
 export const readerChanges = [
   "unchanged",
   "role",
+  "assignment",
   "connection",
   "profile",
   "visibility",
   "grant",
+  "grant without abort",
   "replacement grant",
 ] as const;
 export type Load = SessionPrLoader;
@@ -74,20 +77,25 @@ export async function createFixture(
   const profile = ensureProfileForEmail(readerEmail);
   const other = ensureProfileForEmail(`publication-owner-${fixtureId}@example.test`);
   const seeded = new Set<string>();
-  const sessionId = `${sessionKey}-${fixtureId}`;
   const readerRole = { agents: ["main"], sessions: { others: "view" as const }, scopes: [scope] };
   const cfg: OpenClawConfig = {
-    gateway: { roles: { default: "reader", definitions: { reader: readerRole } } },
+    gateway: {
+      roles: {
+        default: "reader",
+        definitions: { reader: readerRole, revoked: { ...readerRole, scopes: [] } },
+      },
+    },
   };
   setUserProfileRole(profile.id, "reader");
   setRuntimeConfigSnapshot(cfg);
   const seed = async (key: string, creator = profile.id, patch: Partial<SessionEntry> = {}) => {
+    const agentId = resolveSessionStoreAgentId(cfg, key);
     if (!seeded.has(key)) {
-      expect(loadSessionEntryReadOnly({ agentId: "main", sessionKey: key })).toBeUndefined();
+      expect(loadSessionEntryReadOnly({ agentId, sessionKey: key })).toBeUndefined();
       seeded.add(key);
     }
     await upsertSessionEntryCore(
-      { agentId: "main", sessionKey: key },
+      { agentId, sessionKey: key },
       {
         sessionId: `${key}-${fixtureId}`,
         updatedAt: 1,
@@ -123,7 +131,7 @@ export async function createFixture(
     connections.clients.add(client);
     return { client, socket, access };
   };
-  const load = vi.fn<Load>(async () => snapshot);
+  const load = vi.fn<SessionPrLoader>(async () => snapshot);
   if (!useDefaultLoader) {
     spyOnSessionPrLoader(load);
   }
@@ -163,7 +171,7 @@ export async function createFixture(
     profile,
     readerEmail,
     other,
-    sessionId,
+    sessionId: `${sessionKey}-${fixtureId}`,
     cfg,
     seed,
     load,
@@ -174,6 +182,9 @@ export async function createFixture(
         const revoked = structuredClone(cfg);
         revoked.gateway!.roles!.definitions!.reader!.scopes = [];
         setRuntimeConfigSnapshot(revoked);
+      } else if (change === "assignment") {
+        setUserProfileRole(profile.id, "revoked");
+        prepareGatewayRecipientProfile(reader.client);
       } else if (change === "connection") {
         reader.client.invalidated = true;
       } else if (change === "profile") {
@@ -182,6 +193,13 @@ export async function createFixture(
         await seed(key, other.id, { visibility: "draft", updatedAt: 2 });
       } else if (change === "grant") {
         reader.access.abort(new Error("Original access retired"));
+      } else if (change === "grant without abort") {
+        vi.spyOn(
+          reader.client.internal!.operatorAccessAuthority!,
+          "assertCurrent",
+        ).mockImplementation(() => {
+          throw new Error("Original access retired without aborting its signal");
+        });
       } else if (change === "replacement grant") {
         reader.client.internal = {
           ...reader.client.internal,
@@ -225,12 +243,12 @@ export async function createFixture(
     },
     async removeSessions() {
       for (const key of seeded) {
-        const original = loadSessionEntryReadOnly({ agentId: "main", sessionKey: key });
+        const agentId = resolveSessionStoreAgentId(cfg, key);
+        const original = loadSessionEntryReadOnly({ agentId, sessionKey: key });
         if (original) {
           await deleteSessionEntryLifecycle({
-            agentId: "main",
-            storePath: (await loadGatewaySessionEntryReadOnlyAsync(key, { agentId: "main" }))
-              .storePath,
+            agentId,
+            storePath: (await loadGatewaySessionEntryReadOnlyAsync(key, { agentId })).storePath,
             target: { canonicalKey: key, storeKeys: [key] },
             expectedSessionId: original.sessionId,
             archiveTranscript: false,

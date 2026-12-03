@@ -10,6 +10,7 @@ import {
 } from "./web-provider-resolution-shared.js";
 import {
   resolvePluginWebProviders,
+  resolvePluginWebProvidersAsync,
   type ResolvePluginWebProvidersParams,
   type ResolveRuntimeWebProvidersParams,
   type WebProviderRuntimeResolution,
@@ -49,7 +50,7 @@ function resolveLazyBundledWebSearchProviders(
 }
 
 export function resolvePluginWebSearchProviders(
-  params: Omit<ResolvePluginWebProvidersParams, "sandboxed">,
+  params: ResolvePluginWebProvidersParams,
 ): PluginWebSearchProviderEntry[] {
   return resolvePluginWebProviders(params, {
     ...providerResolution,
@@ -64,4 +65,10 @@ export function resolveRuntimeWebSearchProviders(
     ...providerResolution,
     resolveBundledRuntimeArtifactProviders: resolveLazyBundledWebSearchProviders,
   });
+}
+
+export function resolvePluginWebSearchProvidersAsync(
+  params: ResolveRuntimeWebProvidersParams,
+): Promise<PluginWebSearchProviderEntry[]> {
+  return resolvePluginWebProvidersAsync(params, providerResolution);
 }

@@ -7,16 +7,13 @@ import { resolveModelContextTokenProjection } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
 import { resolveFastModeState } from "../../agents/fast-mode.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
-import { listModelAliasCandidates } from "../../agents/model-selection-shared.js";
 import type { ModelAliasIndex } from "../../agents/model-selection.js";
 import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import type { SessionEntry } from "../../config/sessions.js";
-import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
-import { ModelSelectionLockedError } from "../../sessions/model-overrides.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import {
   expandExplicitSkillReferences,
@@ -47,13 +44,19 @@ import {
   resolveReplyDirectiveCommand,
 } from "./directive-handling.parse.js";
 import { applyInlineDirectiveOverrides } from "./get-reply-directives-apply.js";
-import { clearExecInlineDirectives, clearInlineDirectives } from "./get-reply-directives-utils.js";
+import {
+  clearExecInlineDirectives,
+  clearInlineDirectives,
+  resolveModelSelectionErrorReply,
+} from "./get-reply-directives-utils.js";
 import { resolveReplyExecOverrides } from "./get-reply-exec-overrides.js";
 import { shouldUseReplyFastTestRuntime } from "./get-reply-fast-path.js";
+import { listCommandModelAliases } from "./get-reply-model-aliases.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { defaultGroupActivation, resolveGroupRequireMention } from "./groups.js";
 import { HISTORY_CONTEXT_MARKER, RECENT_HISTORY_CONTEXT_MARKER } from "./history.js";
 import { stripMentions } from "./mentions.js";
+import { prepareInlineModelDirectiveMatcher } from "./model-selection-directive.js";
 import { createModelSelectionState } from "./model-selection.js";
 import type { PreparedReplyConversation } from "./prompt-session-context.js";
 import { formatElevatedUnavailableMessage, resolveElevatedPermissions } from "./reply-elevated.js";
@@ -94,13 +97,14 @@ export async function resolveReplyDirectives(params: {
   resetTriggered: boolean;
   commandAuthorized: boolean;
   defaultProvider: string;
-  defaultModel: string;
+  /** Undefined when the agent has no configured model. */
+  defaultModel: string | undefined;
   primaryProvider?: string;
-  primaryModel?: string;
+  primaryModel?: string | undefined;
   aliasIndex: ModelAliasIndex;
   provider: string;
-  model: string;
-  hasResolvedHeartbeatModelOverride?: boolean;
+  /** Undefined when nothing configured or selected a model; only inference needs one. */
+  model: string | undefined;
   hasResolvedTurnModelOverride?: boolean;
   typing: TypingController;
   opts?: InternalGetReplyOptions;
@@ -127,7 +131,6 @@ export async function resolveReplyDirectives(params: {
     defaultModel,
     primaryProvider,
     primaryModel,
-    hasResolvedHeartbeatModelOverride,
     hasResolvedTurnModelOverride,
     typing,
     opts,
@@ -140,6 +143,11 @@ export async function resolveReplyDirectives(params: {
   const targetSessionEntry = sessionStore[sessionKey] ?? sessionEntry;
 
   const commandText = sessionCtx.commandText;
+  // Admit slash syntax once from the sender text, before stripping directives.
+  // Keep that decision when projecting raw channel text or parsing chained directives.
+  const startsWithSlash = (isGroup ? stripMentions(commandText, ctx, cfg, agentId) : commandText)
+    .trimStart()
+    .startsWith("/");
   const commandContext = {
     ctx,
     cfg,
@@ -163,12 +171,7 @@ export async function resolveReplyDirectives(params: {
     command.isAuthorizedSender &&
     ctx.CommandInterpretationSuppressed !== true &&
     matchSlashCommandToken(command.commandBodyNormalized, "/followup") === null;
-  const commandTextHasSlash = commandText.includes("/");
-  const configuredModelAliases = commandTextHasSlash
-    ? listModelAliasCandidates(cfg, agentId)
-        .map((candidate) => candidate.alias)
-        .filter(Boolean)
-    : [];
+  const configuredModelAliases = listCommandModelAliases(cfg, agentId, commandText);
   const hasConfiguredModelAliases = configuredModelAliases.length > 0;
   const hasSkillReferences =
     canInterpretTextDirectives && hasSkillReferenceCandidate(command.commandBodyNormalized);
@@ -233,7 +236,8 @@ export async function resolveReplyDirectives(params: {
     };
   }
   const hasExplicitSkillInvocation = Boolean(explicitSkillReferences?.skills.length);
-  const canInterpretMessageDirectives = canInterpretTextDirectives && !hasExplicitSkillInvocation;
+  const canInterpretMessageDirectives =
+    startsWithSlash && canInterpretTextDirectives && !hasExplicitSkillInvocation;
 
   const configuredAliases = rawAliases.filter(
     (alias) => !reservedCommands.has(normalizeLowercaseStringOrEmpty(alias)),
@@ -264,15 +268,41 @@ export async function resolveReplyDirectives(params: {
     explicitDirectiveCommand
       ? { kind: commandTurn.kind === "native" ? "native" : "text", name: explicitDirectiveCommand }
       : undefined;
+  let preparedModelCatalog = params.preparedModelCatalog;
+  let isKnownInlineModel: ((raw: string) => boolean) | undefined;
   const parseDirectives = (text: string) =>
-    parseInlineSessionDirectives(text, {
-      modelAliases: configuredAliases,
-      allowStatusDirective: canInterpretMessageDirectives,
-      command: routingCommand,
-    });
+    startsWithSlash
+      ? parseInlineSessionDirectives(text, {
+          modelAliases: configuredAliases,
+          isKnownInlineModel,
+          allowStatusDirective: canInterpretMessageDirectives,
+          command: routingCommand,
+        })
+      : clearInlineDirectives(text);
   const cleanStatus = (text: string) =>
     canInterpretMessageDirectives ? stripInlineStatus(text).cleaned : text;
   let directives = parseDirectives(directiveCommandText);
+  const rawModel = directives.rawModelDirective?.trim();
+  if (
+    canInterpretMessageDirectives &&
+    !isDirectiveOnly({ directives, cleanedBody: directives.cleaned, ctx, cfg, agentId, isGroup }) &&
+    directives.hasModelDirective &&
+    directives.modelDirectiveSource === "model" &&
+    rawModel &&
+    !rawModel.includes("/") &&
+    !["default", "list", "status"].includes(rawModel.toLowerCase())
+  ) {
+    ({ preparedModelCatalog, isKnownInlineModel } = await prepareInlineModelDirectiveMatcher({
+      cfg,
+      agentId,
+      defaultProvider,
+      defaultModel,
+      aliasIndex: params.aliasIndex,
+      preparedModelCatalog,
+    }));
+    // Qualify before sender projection and reuse the decision when stripping that span.
+    directives = parseDirectives(directiveCommandText);
+  }
   const hasInlineStatus = directives.hasStatusDirective && directives.cleaned.trim().length > 0;
   if (hasInlineStatus) {
     directives = { ...directives, hasStatusDirective: false };
@@ -541,24 +571,15 @@ export async function resolveReplyDirectives(params: {
       provider,
       model,
       hasModelDirective: directives.hasModelDirective,
-      hasResolvedHeartbeatModelOverride,
       hasResolvedTurnModelOverride,
-      isHeartbeat: opts?.isHeartbeat === true,
-      preparedModelCatalog: params.preparedModelCatalog,
+      preparedModelCatalog,
       operatorAuthority: opts?.operatorAuthority,
     });
   } catch (error) {
-    if (
-      !(error instanceof ModelSelectionLockedError) &&
-      !isSessionWorkStartInvalidatedError(error)
-    ) {
-      throw error;
-    }
+    const { reply, preRunRejection } = resolveModelSelectionErrorReply(error);
     typing.cleanup();
-    if (error instanceof ModelSelectionLockedError) {
-      recordReplyPreRunRejection(resolveReplyOperationRunState(opts), "model-selection-locked");
-    }
-    return { kind: "reply" as const, reply: { text: error.message, isError: true } };
+    recordReplyPreRunRejection(resolveReplyOperationRunState(opts), preRunRejection);
+    return { kind: "reply" as const, reply };
   }
   ({ provider, model } = modelState);
 
@@ -612,14 +633,16 @@ export async function resolveReplyDirectives(params: {
     return { kind: "reply" as const, reply: markCommandReplyForDelivery(applyResult.reply) };
   }
   ({ directives, provider, model, contextTokens } = applyResult);
-  const thinkingRuntime = resolveEffectiveAgentRuntime({
-    cfg,
-    provider,
-    modelId: model,
-    agentId,
-    sessionKey: resolveRuntimePolicySessionKey({ agentId, cfg, ctx, sessionKey }),
-    sessionEntry: targetSessionEntry,
-  });
+  const thinkingRuntime = model
+    ? resolveEffectiveAgentRuntime({
+        cfg,
+        provider,
+        modelId: model,
+        agentId,
+        sessionKey: resolveRuntimePolicySessionKey({ agentId, cfg, ctx, sessionKey }),
+        sessionEntry: targetSessionEntry,
+      })
+    : undefined;
   const thinkingExplicitlySet =
     thinkingLevelOverride !== undefined ||
     directives.thinkLevel !== undefined ||

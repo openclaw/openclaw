@@ -9,10 +9,8 @@ import {
   noteSessionActivityEvent,
   terminalHealthFor,
 } from "../agents/session-activity-notes.js";
-import { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
 import { resolveSessionObserverDigestForLifecycle } from "../config/sessions/observer-digest.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
-import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
@@ -23,10 +21,10 @@ import { createSessionObserverCompanionSnapshotReader } from "./session-observer
 import {
   createSessionObserverCompletion,
   reportSessionObserverDegradation,
+  SessionObserverOwnerRefusal,
 } from "./session-observer-completion.js";
 import type { SessionObserverEvent, SessionObserverService } from "./session-observer-contract.js";
 import { createSessionObserverLifecycle } from "./session-observer-lifecycle.js";
-import { createSessionObserverModelSlots } from "./session-observer-model-slots.js";
 import {
   createDormantSessionObserverRun,
   defaultCompleteModel,
@@ -218,25 +216,9 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
   const retireInactiveState = (state: SessionObserverState) =>
     (work.disposed || supersededRuns.has(state.runId) ? lifecycle.dropState : suspendState)(state);
 
-  const demoteUtilityModel = (state: SessionObserverState): void => {
-    if (state.timer) {
-      clearTimeout(state.timer);
-      state.timer = undefined;
-    }
-    state.activeController?.abort();
-    state.preparedPromise = undefined;
-    state.utilityModelRef = undefined;
-    state.consecutiveFailures = 0;
-  };
-  const modelSlots = createSessionObserverModelSlots({
-    states,
-    resolve: (agentId) => resolveUtilityModelRefForAgent({ cfg: deps.getConfig(), agentId }),
-    demote: demoteUtilityModel,
-  });
-
   const disableModelForRun = (state: SessionObserverState) => {
     rememberSessionObserverDisabledRun(disabledRuns, state.runId);
-    demoteUtilityModel(state);
+    lifecycle.demoteModel(state);
   };
 
   const audienceLifecycle = createSessionObserverAudienceLifecycle({
@@ -249,10 +231,9 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       !work.resetting.has(resolveSessionSubscriptionKey(state.sessionKey, state.agentId)) &&
       lifecycle.isTracked(state) &&
       deps.getConfig().gateway?.controlUi?.sessionObserver !== false,
-    resolveUtilityModelRef: (agentId) =>
-      resolveUtilityModelRefForAgent({ cfg: deps.getConfig(), agentId }),
+    resolveUtilityModelRef: lifecycle.resolveModel,
     suspend: suspendState,
-    demote: demoteUtilityModel,
+    demote: lifecycle.demoteModel,
   });
 
   const { modelStateIsCurrent } = audienceLifecycle;
@@ -262,6 +243,8 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
     prepareModel: defaultPrepareModel,
     completeModel: defaultCompleteModel,
     isCurrent: modelStateIsCurrent,
+    readEntry: (state) =>
+      work.withCurrent(state.reader, state.sessionKey, state.agentId, (session) => session),
   });
 
   const schedule = (state: SessionObserverState, observedAudience?: ObservedAudience) => {
@@ -323,11 +306,9 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       schedule(state);
       return;
     }
-    if (state.timer) {
-      clearTimeout(state.timer);
-      state.timer = undefined;
-    }
-    if (!modelSlots.reserve(state)) {
+    clearTimeout(state.timer);
+    state.timer = undefined;
+    if (!lifecycle.modelSlots.reserve(state)) {
       state.finalPending ||= final;
       return;
     }
@@ -413,9 +394,13 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
           if (!acceptDigestPublication(session)) {
             return;
           }
+          // The owner's role refused: the run stays off quietly, with no retry and no alarm.
+          const refused = error instanceof SessionObserverOwnerRefusal;
           state.consecutiveFailures += 1;
-          if (state.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-            reportSessionObserverDegradation(state, error, deps.getConfig());
+          if (refused || state.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+            if (!refused) {
+              reportSessionObserverDegradation(state, error, deps.getConfig());
+            }
             if (final || state.finalPending || state.terminalHealth) {
               retireTerminalState(state);
             } else {
@@ -426,7 +411,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
           }
         });
       } finally {
-        modelSlots.release(state);
+        lifecycle.modelSlots.release(state);
         if (lifecycle.isTracked(state)) {
           state.inFlight = false;
           const runFinal = state.finalPending;
@@ -460,7 +445,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
     capturedReader?: SessionObserverRead,
   ): SessionObserverEventSteps {
     let reader = capturedReader;
-    if (work.disposed || getAgentRunContext(event.runId)?.isHeartbeat) {
+    if (work.disposed) {
       return;
     }
     const lifecyclePhase = event.stream === "lifecycle" ? event.data.phase : undefined;
@@ -550,21 +535,19 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
     const isRunStart = event.stream === "lifecycle" && event.data.phase === "start";
     let state = states.get(scopeKey);
     let session: ReturnType<typeof readSession> = undefined;
-    let admittedModelRef: string | undefined;
-    let canAdmit = false;
+    let admissionRoute: ReturnType<typeof lifecycle.admissionRoute>;
+    let utilityModelRef: string | undefined;
+    const watchesModel = currentAudience === "direct" && !disabledRuns.has(event.runId);
     if (!state || state.runId !== event.runId) {
+      const cfg = deps.getConfig();
       const observesSession =
-        currentAudience !== "none" &&
-        deps.getConfig().gateway?.controlUi?.sessionObserver !== false;
-      admittedModelRef =
-        observesSession && currentAudience === "direct" && !disabledRuns.has(event.runId)
-          ? modelSlots.claim(agentId, state)
-          : undefined;
-      canAdmit = observesSession && (admittedModelRef !== undefined || isPreamble);
-      if (canAdmit || isRunStart) {
+        currentAudience !== "none" && cfg.gateway?.controlUi?.sessionObserver !== false;
+      const mayAdmit =
+        observesSession &&
+        (isPreamble || (watchesModel && lifecycle.mayUseModel(scopeKey, agentId, event)));
+      if (isRunStart || mayAdmit) {
         session = yield { sessionKey, agentId, reader };
         // Select revision history only after removing obsolete lifecycle owners.
-        // Tool/text events do not read the store unless they admit an observer state.
         lifecycle.retireObsolete(scopeKey, session);
         if (
           !session ||
@@ -574,6 +557,15 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
           return;
         }
         state = states.get(scopeKey);
+        if (mayAdmit) {
+          admissionRoute = lifecycle.admissionRoute(
+            scopeKey,
+            agentId,
+            session,
+            watchesModel,
+            isPreamble,
+          );
+        }
       }
     }
     let revisionFloor = revisionFloors.get(scopeKey);
@@ -630,9 +622,13 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       suspendState(state);
       state = undefined;
     }
-    if (!state && canAdmit) {
-      state = lifecycle.admit(event, sessionKey, agentId, session, admittedModelRef);
+    if (!state && admissionRoute && session) {
+      state = lifecycle.admit(event, sessionKey, agentId, session);
       state.reader = reader;
+      state.sessionPrimary = admissionRoute.sessionPrimary;
+      utilityModelRef = admissionRoute.utilityModelRef;
+    } else if (state && watchesModel && !state.terminalHealth) {
+      utilityModelRef = lifecycle.claimModel(state);
     }
     if (!state) {
       if (terminal) {
@@ -657,10 +653,6 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       );
     }
     revisionFloors.delete(scopeKey);
-    const utilityModelRef =
-      disabledRuns.has(state.runId) || currentAudience !== "direct"
-        ? undefined
-        : modelSlots.claim(state.agentId, state);
     if (state.utilityModelRef !== utilityModelRef) {
       state.activeController?.abort();
       state.preparedPromise = undefined;

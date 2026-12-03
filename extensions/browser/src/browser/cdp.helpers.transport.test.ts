@@ -1,7 +1,7 @@
-import { once } from "node:events";
 import { createServer } from "node:http";
 import type { Socket } from "node:net";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { listenOnLoopback } from "../../../test-support/hanging-loopback-server.js";
 import { fetchCdpChecked, fetchJson, fetchOk } from "./cdp.helpers.js";
 
 const credentials = "openclaw:browser-cdp-transport-test";
@@ -9,33 +9,29 @@ const EXPECTED_AUTHORIZATION = `Basic ${Buffer.from(credentials).toString("base6
 
 async function startServer(status = 200, streaming = true) {
   const sockets = new Set<Socket>();
-  const authorizations: Array<string | undefined> = [];
   const server = createServer((request, response) => {
-    authorizations.push(request.headers.authorization);
     if (request.headers.authorization !== EXPECTED_AUTHORIZATION) {
       response.writeHead(401).end();
       return;
     }
 
-    response.writeHead(status, { "content-type": "application/json" });
+    response.writeHead(status, {
+      "content-type": "application/json",
+      ...(status === 429 ? { "Retry-After": "8" } : {}),
+    });
+    // Streaming bodies stay open until the actual CDP client cancels them.
     if (streaming) {
-      // Keep the response body open until the actual CDP client cancels it.
       response.write('{"Browser":');
-      return;
+    } else {
+      response.end(JSON.stringify({ Browser: "OpenClaw transport fixture" }));
     }
-    response.end(JSON.stringify({ Browser: "OpenClaw transport fixture" }));
   });
   server.on("connection", (socket) => {
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
   });
 
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  if (!address || typeof address === "string") {
-    throw new Error("expected the browser CDP fixture to bind a loopback TCP port");
-  }
+  const port = await listenOnLoopback(server);
 
   onTestFinished(
     () =>
@@ -45,16 +41,14 @@ async function startServer(status = 200, streaming = true) {
       }),
   );
   return {
-    url: `http://${credentials}@127.0.0.1:${address.port}/json/version`,
+    url: `http://${credentials}@127.0.0.1:${port}/json/version`,
     sockets,
-    authorizations,
   };
 }
 
 const waitFor = (assertion: () => void) => vi.waitFor(assertion, { timeout: 1_250, interval: 20 });
 
-async function expectReleased(server: Awaited<ReturnType<typeof startServer>>, requests = 1) {
-  expect(server.authorizations).toEqual(Array(requests).fill(EXPECTED_AUTHORIZATION));
+async function expectReleased(server: Awaited<ReturnType<typeof startServer>>) {
   await waitFor(() => expect(server.sockets.size).toBe(0));
 }
 
@@ -62,21 +56,15 @@ it("closes every unread streaming response after concurrent status probes", asyn
   const server = await startServer();
   await Promise.all(Array.from({ length: 8 }, () => fetchOk(server.url, 1_000)));
 
-  await expectReleased(server, 8);
+  await expectReleased(server);
 });
 
 it("releases an unread streaming response even when a caller clones it", async () => {
   const server = await startServer();
   const { response, release } = await fetchCdpChecked(server.url, 1_000);
   const clone = response.clone();
-  const released = vi.fn();
-  const releasing = release().finally(released);
-  void releasing.catch(() => {});
-
   expect(clone.bodyUsed).toBe(false);
-  await waitFor(() => expect(released).toHaveBeenCalledOnce());
-  await releasing;
-
+  await release();
   await expectReleased(server);
 });
 
@@ -88,10 +76,9 @@ it("closes a partially consumed response while its stream reader remains locked"
     throw new Error("expected the authenticated CDP response to expose a readable stream");
   }
   const readerClosed = reader.closed.catch(() => {});
-  const firstChunk = await reader.read();
-
-  expect(firstChunk.done).toBe(false);
-  expect(firstChunk.value?.byteLength).toBeGreaterThan(0);
+  const { done, value } = await reader.read();
+  expect(done).toBe(false);
+  expect(value?.byteLength).toBeGreaterThan(0);
   expect(response.bodyUsed).toBe(true);
   await release();
 
@@ -101,7 +88,11 @@ it("closes a partially consumed response while its stream reader remains locked"
 
 it.each([
   { status: 503, error: /HTTP 503/ },
-  { status: 429, error: /rate[ -]?limit/i },
+  {
+    status: 429,
+    error:
+      /^Browser service rate limit reached\. Wait at least 8 seconds before another browser request\.$/,
+  },
 ])("closes unread streaming HTTP $status responses", async ({ status, error }) => {
   const server = await startServer(status);
   await expect(fetchCdpChecked(server.url, 1_000)).rejects.toThrow(error);
@@ -116,6 +107,4 @@ it("preserves authenticated CDP JSON responses with tuple headers", async () => 
   await expect(fetchJson(url.toString(), 1_000, { headers })).resolves.toEqual({
     Browser: "OpenClaw transport fixture",
   });
-
-  expect(server.authorizations).toEqual([EXPECTED_AUTHORIZATION]);
 });

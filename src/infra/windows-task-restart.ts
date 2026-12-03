@@ -111,7 +111,7 @@ export function relaunchGatewayScheduledTask(env: NodeJS.ProcessEnv = process.en
       'del "%~f0" >nul 2>&1',
     );
     // The script embeds host paths and the task name; cmd.exe decodes it with
-    // the console code page, so plain UTF-8 garbles CJK content (#107416).
+    // the console code page, so plain UTF-8 garbles CJK content.
     fs.writeFileSync(
       scriptPath,
       encodeWindowsLauncherScript({
@@ -129,7 +129,6 @@ export function relaunchGatewayScheduledTask(env: NodeJS.ProcessEnv = process.en
     return {
       ok: true,
       method: "schtasks",
-      tried: [`schtasks /Run /TN "${taskName}"`, `${cmdExePath} /d /s /c ${quotedScriptPath}`],
     };
   } catch (err) {
     try {
@@ -141,7 +140,6 @@ export function relaunchGatewayScheduledTask(env: NodeJS.ProcessEnv = process.en
       ok: false,
       method: "schtasks",
       detail: formatErrorMessage(err),
-      tried: [`schtasks /Run /TN "${taskName}"`],
     };
   }
 }

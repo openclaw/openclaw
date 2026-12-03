@@ -17,7 +17,7 @@ export class CronSessionLifecycleClaimError extends Error {
 
 /** Scheduler-owned provenance determines authority, independently of the selected runner. */
 export function resolveCronRunAdmissionSource(
-  job: CronStoredJob,
+  job: Pick<CronStoredJob, "owner" | "scheduledToolPolicy" | "payload" | "toolsAllowProvenance">,
 ): NonNullable<AdmittedRunContext["admissionSource"]> {
   return job.owner?.sessionKey ||
     job.owner?.accountId ||
@@ -51,7 +51,7 @@ export function resolveCronSessionWorkspaceOwnershipError(params: {
       mainKey: params.cfg.session?.mainKey,
     }) !== params.sessionKey
   ) {
-    return "Requester-scoped automation can only use its owning conversation’s workspace.";
+    return "Requester-scoped automation can only use its owning conversation’s workspace. Create the automation from the target conversation to use its saved workspace or worktree.";
   }
   return undefined;
 }

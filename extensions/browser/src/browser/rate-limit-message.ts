@@ -1,25 +1,23 @@
-const BROWSER_SERVICE_RATE_LIMIT_MESSAGE =
-  "Browser service rate limit reached. " +
-  "Wait for the current session to complete, or retry later.";
-
-const BROWSERBASE_RATE_LIMIT_MESSAGE =
-  "Browserbase rate limit reached (max concurrent sessions). " +
-  "Wait for the current session to complete, or upgrade your plan.";
-
-function isAbsoluteHttp(url: string): boolean {
-  return /^https?:\/\//i.test(url.trim());
-}
+import { parseRetryAfterHeaderSeconds } from "openclaw/plugin-sdk/retry-runtime";
 
 function isBrowserbaseUrl(url: string): boolean {
-  if (!isAbsoluteHttp(url)) {
+  if (!/^https?:\/\//i.test(url.trim())) {
     return false;
   }
   const host = URL.parse(url)?.hostname.trim().toLowerCase() ?? "";
   return host === "browserbase.com" || host.endsWith(".browserbase.com");
 }
 
-export function resolveBrowserRateLimitMessage(url: string): string {
-  return isBrowserbaseUrl(url)
-    ? BROWSERBASE_RATE_LIMIT_MESSAGE
-    : BROWSER_SERVICE_RATE_LIMIT_MESSAGE;
+export function resolveBrowserRateLimitMessage(url: string, retryAfter?: string | null): string {
+  const browserbase = isBrowserbaseUrl(url);
+  const limit = browserbase
+    ? "Browserbase rate limit reached (max concurrent sessions)."
+    : "Browser service rate limit reached.";
+  const seconds = parseRetryAfterHeaderSeconds(retryAfter);
+  if (seconds !== undefined) {
+    return `${limit} Wait at least ${Math.ceil(seconds)} seconds before another browser request.`;
+  }
+  return browserbase
+    ? `${limit} Wait for a free session or upgrade your plan.`
+    : `${limit} Wait for capacity before another browser request.`;
 }

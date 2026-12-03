@@ -32,11 +32,13 @@ export async function runHostPreparedIsolatedCompletion(
         maxTokens: params.streamParams?.maxTokens,
         temperature: params.streamParams?.temperature,
         reasoning: params.thinkLevel,
+        responseFormat: params.outputSchema,
         // Title callers must select strict parsing before transport recovery loses tag provenance.
         strictReasoningTags: params.outputTextPolicy === "strict-visible",
         signal,
       },
     });
+    params.onResult?.({ assistant });
     signal.throwIfAborted();
     params.assertCurrent?.();
     return { assistant };

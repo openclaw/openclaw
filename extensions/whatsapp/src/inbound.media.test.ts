@@ -15,6 +15,7 @@ import {
   mockIsJidGroup,
   mockNormalizeMessageContent,
 } from "../../../test/mocks/baileys.js";
+import { createInboundWorkDrain } from "./inbound-work.test-support.js";
 import { lookupInboundMessageMeta } from "./quoted-message.js";
 
 type MockMessageInput = Parameters<typeof mockNormalizeMessageContent>[0];
@@ -69,6 +70,7 @@ const observedConsoleWarnings = vi.hoisted(() => vi.fn());
 function createMockSocket() {
   const { EventEmitter } = require("node:events") as typeof import("node:events");
   return {
+    authState: { creds: { accountSyncCounter: 0 } },
     ev: new EventEmitter(),
     ws: { close: vi.fn() },
     sendPresenceUpdate: vi.fn().mockResolvedValue(undefined),
@@ -209,8 +211,8 @@ vi.mock("./session.js", async () => {
   };
 });
 
-let monitorWebInbox: typeof import("./inbound.js").monitorWebInbox;
-let resetWebInboundDedupe: typeof import("./inbound.js").resetWebInboundDedupe;
+let monitorWebInbox: typeof import("./inbound/monitor.js").monitorWebInbox;
+let resetWebInboundDedupe: typeof import("./inbound/dedupe.js").resetWebInboundDedupe;
 let createWaSocket: typeof import("./session.js").createWaSocket;
 let resetLogger: typeof import("openclaw/plugin-sdk/runtime-env").resetLogger;
 let setLoggerOverride: typeof import("openclaw/plugin-sdk/runtime-env").setLoggerOverride;
@@ -219,14 +221,11 @@ const LOG_PATH = path.join(os.tmpdir(), `openclaw-inbound-media-${crypto.randomU
 const DIRECT_SYNTHETIC_BEARER = "synthetic-direct-bearer-never-real";
 const QUOTED_SYNTHETIC_API_KEY = "synthetic-quoted-api-key-never-real";
 const DEPLOYMENT_REDACTION_SENTINEL = "deployment-secret-never-real";
+const inboundWork = createInboundWorkDrain();
 
 async function waitForMessage(onMessage: ReturnType<typeof vi.fn>) {
-  // Saturated no-isolate suite runs can stall the worker (sync module fetches
-  // against the shared transform queue) well past a 2s delivery budget.
-  await vi.waitFor(() => expect(onMessage).toHaveBeenCalledTimes(1), {
-    interval: 1,
-    timeout: 5_000,
-  });
+  await inboundWork.waitForDrained();
+  expect(onMessage).toHaveBeenCalledTimes(1);
   return onMessage.mock.calls[0]?.[0];
 }
 
@@ -330,6 +329,7 @@ describe("web inbound media saves with extension", () => {
       cfg: { channels: { whatsapp: { allowFrom: ["*"] } } },
       verbose: false,
       onMessage,
+      onPendingWorkChanged: inboundWork.trackListener(),
       accountId: "default",
       authDir: path.join(HOME, "wa-auth"),
       ...(mediaMaxMb === undefined ? {} : { mediaMaxMb }),
@@ -349,6 +349,7 @@ describe("web inbound media saves with extension", () => {
   beforeEach(() => {
     vi.stubEnv("HOME", HOME);
     vi.useRealTimers();
+    inboundWork.reset();
     currentMockSocket = undefined;
     downloadMediaMessageMock.mockClear();
     observedConsoleWarnings.mockClear();
@@ -366,7 +367,8 @@ describe("web inbound media saves with extension", () => {
     );
     ({ resetLogger, setLoggerOverride } = await import("openclaw/plugin-sdk/runtime-env"));
     setLoggerOverride({ level: "trace", consoleLevel: "info", file: LOG_PATH });
-    ({ monitorWebInbox, resetWebInboundDedupe } = await import("./inbound.js"));
+    ({ monitorWebInbox } = await import("./inbound/monitor.js"));
+    ({ resetWebInboundDedupe } = await import("./inbound/dedupe.js"));
     ({ createWaSocket } = await import("./session.js"));
   });
 
