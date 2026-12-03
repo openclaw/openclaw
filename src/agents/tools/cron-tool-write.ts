@@ -10,7 +10,7 @@ import {
   cronUpdateRequiresStreamExecAuthority,
   type CronStreamExecPolicy,
 } from "../../cron/stream-exec-authority.js";
-import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
+import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { createExecApprovalPolicySnapshot } from "../../infra/exec-approvals-allow-always.js";
 import { requiresExecApproval } from "../../infra/exec-approvals-policy.js";
 import { loadExecApprovalsReadOnlyAsync } from "../../infra/exec-approvals-store.js";
@@ -278,9 +278,7 @@ export function assertNoCronShellExecution(value: unknown, chatAdminCanEdit = fa
     return;
   }
   if (chatAdminCanEdit) {
-    throw new OperatorRefusalError("automation-command-admin-only", {
-      action: "change this automation",
-    });
+    throw new Error(operatorRefusalText("automation-command-admin-only", "change this automation"));
   }
   throw new Error(
     `automation ${kind} cannot be created or edited through the agent automations tool; use the CLI or Gateway API.`,
