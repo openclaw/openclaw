@@ -84,7 +84,7 @@ function isNativeOpenAIEmbeddingRoute(provider: string, baseUrl: string): boolea
 /**
  * The recognized native ChatGPT/Codex subscription route. It serves chat
  * traffic only — it has no embeddings endpoint, so its base URL must never
- * leak into embedding requests. (#165476)
+ * leak into embedding requests.
  */
 const NATIVE_CHAT_ONLY_SUBSCRIPTION_BASE_URL = "https://chatgpt.com/backend-api/codex";
 

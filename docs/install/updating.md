@@ -1211,11 +1211,10 @@ A Git checkout that runs from releases keeps each release at
 `<state dir>/git-install/releases/<release>/openclaw`, behind the link
 `<state dir>/git-install/openclaw` that the service's launcher starts. Each release is
 built and checked at that path, so the update proves the release loads from where it
-serves. Dev-channel installs on `main` builds from 2026-11-17 until this change (they report
-version 2026.11.5; no published release has the release layout) keep the link and releases under
-`git-install/lib/node_modules/openclaw`, where Node refuses to load a bundled plugin's
-TypeScript sources ([#201874](https://github.com/openclaw/openclaw/issues/201874)). When a
-web search provider is configured, their Gateway fails at startup.
+serves. Some dev-channel builds of `main` between 2026-11-17 and 2026-11-19 put the link and
+releases under `git-install/lib/node_modules/openclaw`. They report version 2026.11.5, but
+no published release used that layout. Node refuses to load a bundled plugin's TypeScript
+sources there. When a web search provider is configured, the affected Gateway fails at startup.
 
 The updater in a checkout built from `main` between 2026-11-17 and 2026-11-19 (it builds
 releases under `git-install/releases/<release>/build`) never rebuilds the checkout, so after a
@@ -1538,8 +1537,7 @@ match its installation` and cannot settle the change themselves; starting with
 2026.10.7, the message also names the changed bindings. From an earlier
 release, install 2026.10.5 or newer with the
 [manual npm procedure](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun),
-then run `openclaw update repair --yes` from the new installation. See
-[#170031](https://github.com/openclaw/openclaw/issues/170031).
+then run `openclaw update repair --yes` from the new installation.
 
 If the installed updater cannot read the journal, a separately installed OpenClaw
 version containing this fix provides the same settlement-only path:
@@ -1559,7 +1557,7 @@ after `brew install` and `brew upgrade`) removes dangling symlinks and empty
 directories below its prefix. That deletes the relative launcher copies retained
 in `<anchor>/launchers` and `<anchor>/previous-launchers`, leaving an anchor that
 holds only `previous`. Older updaters and helpers refuse that layout with
-`ENOENT` on `<anchor>/launchers` ([#197910](https://github.com/openclaw/openclaw/issues/197910)).
+`ENOENT` on `<anchor>/launchers`.
 Repair now settles it: settlement never republishes those copies, so an absent
 launcher root is accepted, while a present one must still match its recorded
 identity. The live launchers and all other checks below are still required.

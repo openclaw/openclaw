@@ -199,7 +199,7 @@ async function prepareSessionStatusDetails(
               !runtimeMatchesConfiguredModel &&
               (hasUserPinnedModelSelection(entry) || hasSessionActiveAutoModelFallback(entry));
             // Session rows show the live selected model and warn for user-pinned
-            // differences as well as runtime fallback selections (#96126).
+            // differences as well as runtime fallback selections.
             const runtime = resolveSessionRuntime({
               cfg,
               entry,

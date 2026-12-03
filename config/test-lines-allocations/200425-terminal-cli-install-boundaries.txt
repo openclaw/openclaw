@@ -1,4 +1,4 @@
-# PR #200425: +826 net test lines against pinned comparison cc6c3a733dfa9e226efcf4b2c221c45fe40f9acc.
+# +826 net test lines against pinned comparison cc6c3a733dfa9e226efcf4b2c221c45fe40f9acc.
 # Earlier unstaged --base f8038cd6fcf2d7b6df7deef5e1bfb8b5939960c5 resolved to that merge-base, not the supplied tip.
 # Shared fixtures and parameterized cases removed 93 lines before the original allocation.
 # Retain distinct actual-shell startup/PATH discovery and precedence, profile and
