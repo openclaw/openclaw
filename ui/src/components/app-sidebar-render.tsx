@@ -16,6 +16,7 @@ import { HoverMarquee } from "../lib/solid/hover-marquee.tsx";
 import { renderSidebarNavLink as SidebarNavLink } from "./app-sidebar-nav-menus.tsx";
 import type { AppSidebarSessionNavigationElement } from "./app-sidebar-session-navigation.ts";
 import { iconData, type IconName } from "./icon-data.ts";
+import { SidebarHomeAgentButton } from "./sidebar-agent-row.tsx";
 import { SidebarAttention } from "./sidebar-attention.tsx";
 import { formatSidebarBuildSubtitle } from "./sidebar-build-chip-format.ts";
 import { GatewayIdentityPlaceholder } from "./solid/gateway-connection-view.tsx";
@@ -260,6 +261,7 @@ export function renderAppSidebarFooterBar(host: AppSidebarRenderHost): SolidJSX.
         <Show when={host.newSessionInRail}>
           <SidebarNewSessionAction host={host} class="sidebar-rail__button sidebar-new-session" />
         </Show>
+        <SidebarHomeAgentButton host={host} />
         <SidebarAttention
           cachedCount={host.sidebarSnapshot?.issuesCount}
           activeRouteId={host.activeRouteId}

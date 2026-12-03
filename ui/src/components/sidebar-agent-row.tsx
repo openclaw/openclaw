@@ -1,19 +1,24 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, lazy, Loading, onSettled, Show } from "solid-js";
 import { isSessionRouteId } from "../app-route-paths.ts";
+import { isHomePanelAvailable } from "../app/panel-availability.ts";
 import { hasSameOriginGatewayTransport } from "../dev-gateway.ts";
 import { normalizeAgentLabel, resolveAgentTextAvatar } from "../lib/agents/display.ts";
 import { resolveAgentAvatarUrl } from "../lib/avatar.ts";
 import { resolveTrustedAvatarUrl } from "../lib/identity-avatar.ts";
+import { KEYBOARD_SHORTCUT_COMBOS } from "../lib/keyboard-shortcut-contract.ts";
 import { handleContextMenuEvent } from "../lib/keyboard-shortcuts.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { projectOwner } from "../lib/reactive/projection.ts";
 import { sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import type { AppSidebarRenderHost } from "./app-sidebar-render.tsx";
+import { HOME_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
 import type { AgentRowContextMenu } from "./sidebar-agent-row-menu.tsx";
 import { useAvatarGatewayContext } from "./solid/identity-avatar-view.ts";
 import { AgentIdentityAvatar } from "./solid/identity-avatar.tsx";
+import { ShortcutHint } from "./solid/kbd.tsx";
 import {
   renderSessionUnreadBadge,
   SessionGlyph,
@@ -131,11 +136,8 @@ export function SidebarAgentRow(props: {
 }
 
 /** The selected agent leads its own list, so its main conversation is always one click away. */
-export function SidebarSelectedAgentRow(props: {
-  host: AppSidebarRenderHost;
-  signals?: JSX.Element;
-}) {
-  const host = () => props.host;
+/** The selected agent's identity, from the live roster or the saved sidebar snapshot. */
+function createSelectedAgentCard(host: () => AppSidebarRenderHost) {
   const avatarGateway = useAvatarGatewayContext();
   const chip = createMemo(() => host().activeChipAgent());
   const agentId = () => chip().activeId;
@@ -205,6 +207,15 @@ export function SidebarSelectedAgentRow(props: {
       assistantPreview: host().agentLatestReply(agentId()),
     };
   });
+  return { card, agentId, mainKey, home };
+}
+
+export function SidebarSelectedAgentRow(props: {
+  host: AppSidebarRenderHost;
+  signals?: JSX.Element;
+}) {
+  const host = () => props.host;
+  const { card, mainKey, home } = createSelectedAgentCard(host);
   const running = () =>
     Boolean(
       home() &&
@@ -266,6 +277,52 @@ export function SidebarSelectedAgentRow(props: {
             </Show>
           </section>
         </div>
+      )}
+    </Show>
+  );
+}
+
+/** The rail footer's Home agent: its avatar opens the agent's main conversation in the dock
+ *  beside the current page, and carries that conversation's activity. */
+export function SidebarHomeAgentButton(props: { host: AppSidebarRenderHost }) {
+  const host = () => props.host;
+  const { card, home } = createSelectedAgentCard(host);
+  const dock = createMemo(() => {
+    const source = host().sessionDataContext?.assistantDock;
+    return source && projectOwner(source, (owner) => owner.homeOpen);
+  });
+  const running = () =>
+    Boolean(
+      home() &&
+      ((home()!.isRunVisuallyActive ?? home()!.hasActiveRun) || home()!.runningChildCount > 0),
+    );
+  return (
+    <Show when={card()}>
+      {(agent) => (
+        <openclaw-tooltip>
+          <span slot="content">
+            <ShortcutHint
+              label={t("assistantPanel.toggle")}
+              combo={KEYBOARD_SHORTCUT_COMBOS.homePanel}
+            />
+          </span>
+          <button
+            type="button"
+            class="sidebar-rail__button sidebar-home-agent"
+            aria-label={t("assistantPanel.toggle")}
+            aria-pressed={dock()?.read() ? "true" : "false"}
+            disabled={!isHomePanelAvailable(host().sessionDataContext?.gateway)}
+            onClick={() => window.dispatchEvent(new CustomEvent(HOME_PANEL_TOGGLE_EVENT))}
+          >
+            <SessionGlyph
+              circular
+              content={<AgentIdentityAvatar agent={agent()} />}
+              running={running()}
+              runVisibility={sessionRunVisibility}
+              badge={home()?.unread && !running() ? renderSessionUnreadBadge() : undefined}
+            />
+          </button>
+        </openclaw-tooltip>
       )}
     </Show>
   );

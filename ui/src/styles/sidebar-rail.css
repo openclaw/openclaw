@@ -790,3 +790,15 @@ html.openclaw-native-macos.openclaw-native-web-chrome
     display: none;
   }
 }
+
+/* The Home agent's avatar fills the rail button like a person pin. */
+.sidebar-home-agent .session-glyph,
+.sidebar-home-agent .session-glyph__content,
+.sidebar-home-agent .identity-avatar {
+  width: 26px;
+  height: 26px;
+}
+
+.sidebar-home-agent[aria-pressed="true"] {
+  background: var(--bg-hover);
+}
