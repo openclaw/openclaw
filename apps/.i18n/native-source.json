@@ -2151,6 +2151,7 @@
     {"path":"apps/macos/Sources/OpenClaw/ConnectionSettingsView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.ceefbe4ff2fb1949","source":"%lld ms"},
     {"path":"apps/macos/Sources/OpenClaw/ConnectionSettingsView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.925d3d549e9ad196","source":"Gateway auto-starts in local mode via launchd (%@)."},
     {"path":"apps/macos/Sources/OpenClaw/ConnectionSettingsView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.c642c984a04e0da9","source":"Local port %lld. This Mac’s node capabilities and Talk Mode stay with the primary."},
+    {"path":"apps/macos/Sources/OpenClaw/ConnectionSettingsView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.a0d63232291423ee","source":"OpenClaw can't connect because this app can't read its saved sign-in details."},
     {"path":"apps/macos/Sources/OpenClaw/ConnectionSettingsView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.c3c2118eb2033d3a","source":"Using existing gateway instance"},
     {"path":"apps/ios/Sources/Design/ChatInfoGallery.swift","kind":"ui-call","surface":"apple","id":"native.apple.17cb3e8f007d643a","source":"Files"},
     {"path":"apps/ios/Sources/Design/ChatInfoGallery.swift","kind":"ui-call","surface":"apple","id":"native.apple.87070a2460d09a34","source":"Media"},

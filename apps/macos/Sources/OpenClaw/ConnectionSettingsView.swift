@@ -115,11 +115,11 @@ struct ConnectionSettingsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(self.connectionStatusTitle)
                         .font(.headline)
-                    Text(self.connectionStatusSubtitle)
+                    Text(self.localGatewayFailure ?? AttributedString(self.connectionStatusSubtitle))
+                        .environment(\.openURL, AppActivation.shared.openURLAction)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    if self.protectedTokenFailure != nil, !self.healthShowsTokenHelp { self.tokenHelpLink }
                 }
 
                 Spacer(minLength: 12)
@@ -167,7 +167,6 @@ struct ConnectionSettingsView: View {
     }
 
     private var connectionStatusSubtitle: String {
-        if let failure = self.localGatewayFailure { return failure }
         switch self.state.connectionMode {
         case .local:
             return self.gatewayManager.installation == .external
@@ -193,16 +192,8 @@ struct ConnectionSettingsView: View {
     }
 
     private var protectedTokenFailure: String? {
-        ControlChannel.protectedTokenFailure(ControlChannel.shared.state, in: self.state.connectionMode)
-    }
-
-    private var healthShowsTokenHelp: Bool {
-        self.healthStore.degradedSummary == ControlChannel.storedGatewayTokenMessage
-    }
-
-    private var tokenHelpLink: some View {
-        Link(ControlChannel.tokenHelpTitle, destination: ControlChannel.tokenHelpURL)
-            .environment(\.openURL, AppActivation.shared.openURLAction)
+        ControlChannel.protectedTokenFailure(
+            ControlChannel.shared.state, in: self.state.connectionMode, healthSummary: self.healthStore.degradedSummary)
     }
 
     private var additionalReadinessFailure: String? {
@@ -210,12 +201,16 @@ struct ConnectionSettingsView: View {
             self.gatewayManager.lastFailureReason, alongside: self.protectedTokenFailure)
     }
 
-    private var localGatewayFailure: String? {
+    private var localGatewayFailure: AttributedString? {
         guard self.state.connectionMode == .local else { return nil }
-        let readiness = self.additionalReadinessFailure
-        guard let token = self.protectedTokenFailure else { return readiness }
-        if let readiness { return "\(readiness)\n\(token)" }
-        return token
+        guard self.protectedTokenFailure != nil else {
+            return self.gatewayManager.lastFailureReason.map { AttributedString($0) }
+        }
+        let warning = String(localized: "OpenClaw can't connect because this app can't read its saved sign-in details.")
+        let message = [self.additionalReadinessFailure, warning].compactMap { $0 }.joined(separator: "\n")
+        var link = AttributedString(ControlChannel.tokenHelpTitle)
+        link.link = ControlChannel.tokenHelpURL
+        return AttributedString(message + " ") + link
     }
 
     private var controlStatusLine: String {
@@ -454,25 +449,21 @@ private enum RemoteStatus: Equatable {
 
 extension ConnectionSettingsView {
     private var healthRow: some View {
-        let showsHelp = self.healthShowsTokenHelp
-        return LabeledContent {
-            VStack(alignment: .trailing, spacing: 4) {
-                HStack(spacing: 8) {
-                    Button("Retry now") {
-                        Task { await HealthStore.shared.refresh(onDemand: true) }
-                    }
-                    .disabled(self.healthStore.isRefreshing)
-                    Button("Open logs") { self.revealLogs() }
+        LabeledContent {
+            HStack(spacing: 8) {
+                Button("Retry now") {
+                    Task { await HealthStore.shared.refresh(onDemand: true) }
                 }
-                if showsHelp { self.tokenHelpLink }
+                .disabled(self.healthStore.isRefreshing)
+                Button("Open logs") { self.revealLogs() }
             }
         } label: {
             HStack(spacing: 8) {
                 Circle()
                     .fill(self.healthStore.state.tint)
                     .frame(width: 8, height: 8)
-                if showsHelp, !self.healthStore.isRefreshing,
-                   self.protectedTokenFailure != nil || self.healthStore.detailLine == ControlChannel.storedGatewayTokenMessage
+                if self.healthStore.degradedSummary == ControlChannel.storedGatewayTokenMessage,
+                   !self.healthStore.isRefreshing
                 {
                     Text("Gateway connection failed.")
                 } else {
