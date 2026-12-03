@@ -506,7 +506,7 @@ export class ModelRegistry {
 
       const catalogWarnings: string[] = [];
       for (const [providerName, providerConfig] of Object.entries(providers)) {
-        validateProviderModels(providerName, providerConfig, "catalog");
+        this.validateProviderModels(providerName, providerConfig, "catalog");
         if (invalidCosts?.size && providerConfig.models) {
           providerConfig.models = providerConfig.models.filter((model) => {
             if (!invalidCosts.has(model)) {
@@ -573,6 +573,14 @@ export class ModelRegistry {
         `Failed to load models.json: ${error instanceof Error ? error.message : String(error)}\n\nFile: ${modelsJsonPath}`,
       );
     }
+  }
+
+  private validateProviderModels(
+    providerName: string,
+    config: ProviderModelCatalog,
+    source: "catalog" | "registration",
+  ): void {
+    validateProviderModels(providerName, config, source);
   }
 
   private parseModels(providers: RegistryProviderSources): Model[] {
@@ -852,7 +860,7 @@ export class ModelRegistry {
     if (config.streamSimple && !config.api) {
       throw new Error(`Provider ${providerName}: "api" is required when registering streamSimple.`);
     }
-    validateProviderModels(providerName, config, "registration");
+    this.validateProviderModels(providerName, config, "registration");
     this.applyProviderConfig(providerName, config);
     const existing = this.registeredProviders.get(providerName);
     if (!existing) {
