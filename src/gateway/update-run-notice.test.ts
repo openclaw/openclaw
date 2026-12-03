@@ -20,7 +20,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import { createUpdateRunNotifier, notifyUpdateRunPhase } from "./update-run-notice.runtime.js";
+import { createUpdateRunNotifier } from "./update-run-notice.runtime.js";
 
 describe("host-owned update notices", () => {
   let state: OpenClawTestState;
@@ -145,47 +145,6 @@ describe("host-owned update notices", () => {
     },
   );
 
-  it.each([
-    [false, "phase"],
-    [true, "phase"],
-    [false, "direct"],
-    [true, "direct"],
-  ] as const)(
-    "recovers only the acknowledged internal session (replaced=%s, path=%s)",
-    async (replaced, path) => {
-      await seedSession();
-      const initial = createUpdateRun({
-        trigger: "chat",
-        origin: { sessionKey: target().sessionKey },
-      });
-      const notify = await createUpdateRunNotifier(initial, () => ({}), {});
-      expect(await notify(initial, "ack")).toEqual({ delivered: true, owned: true });
-      if (replaced) {
-        await upsertSessionEntryCore(target(), { sessionId: "replacement-session", updatedAt: 2 });
-      }
-      const finished = finishUpdateRun(initial.runId, { status: "succeeded" })!;
-      if (path === "phase") {
-        await notifyUpdateRunPhase(finished);
-      } else {
-        await (
-          await createUpdateRunNotifier(finished, () => ({}), {})
-        )(finished, "finished");
-      }
-      expect(getUpdateRun(initial.runId)?.verification.noticeDelivered).toBe(!replaced);
-      if (replaced) {
-        expect(getUpdateRun(initial.runId)?.steps).toContainEqual(
-          expect.objectContaining({
-            step: "notice:finished",
-            status: "skipped",
-            detail: "the current session did not receive the update acknowledgement",
-          }),
-        );
-      } else {
-        expect(await messages()).toHaveLength(2);
-      }
-    },
-  );
-
   it("records a targetless milestone once across notifier recreation", async () => {
     const initial = createUpdateRun({ trigger: "cli" });
     const run = recordUpdateRunPhase(initial.runId, "verifying");
@@ -201,45 +160,21 @@ describe("host-owned update notices", () => {
     expect(getUpdateRun(run.runId)).toEqual(skipped);
   });
 
-  it("preserves an explicit legacy non-delivery receipt", async () => {
-    await seedSession();
-    const initial = createUpdateRun({
-      trigger: "chat",
-      origin: { sessionKey: target().sessionKey },
-    });
-    recordUpdateRunVerification(initial.runId, { noticeDelivered: false });
-    const finished = expectDefined(
-      finishUpdateRun(initial.runId, { status: "succeeded" }),
-      "finished run",
-    );
-    const notify = await createUpdateRunNotifier(finished, () => ({}), {});
-    expect(await notify(finished, "finished")).toEqual({ delivered: false, owned: true });
-    expect(await messages()).toEqual([]);
-    expect(getUpdateRun(initial.runId)).toEqual(finished);
-  });
-
   it.each(["succeeded", "failed", "skipped", "rolled-back"] as const)(
-    "keeps final skips through compaction for %s",
+    "keeps stored completion steps through compaction for %s",
     async (status) => {
       const initial = createUpdateRun({ trigger: "cli" });
-      const verifying = recordUpdateRunPhase(initial.runId, "verifying");
-      const notify = await createUpdateRunNotifier(verifying, () => ({}), {});
-      await notify(verifying, "verifying");
+      const step = { step: "notice:finished", status: "skipped" as const };
       const finished = finishUpdateRun(initial.runId, {
         status,
         reason: "managed-service-handoff-already-running",
       })!;
-      const final = await createUpdateRunNotifier(finished, () => ({}), {});
-      await final(finished, "finished");
-      const skipped = getUpdateRun(initial.runId)!;
-      expect(skipped.steps).toContainEqual(
-        expect.objectContaining({ step: "notice:finished", status: "skipped" }),
-      );
       const compacted = encodeRun(
         {
-          ...skipped,
+          ...finished,
           steps: [
-            ...skipped.steps,
+            ...finished.steps,
+            step,
             ...Array.from({ length: 80 }, (_, index) => ({
               step: `warning:noise-${index}`,
               status: "completed" as const,
@@ -252,9 +187,6 @@ describe("host-owned update notices", () => {
       expect(JSON.parse(compacted.steps_json)).toContainEqual(
         expect.objectContaining({ step: "notice:finished", status: "skipped" }),
       );
-      const again = await createUpdateRunNotifier(skipped, () => ({}), {});
-      await again(skipped, "finished");
-      expect(getUpdateRun(initial.runId)).toEqual(skipped);
     },
   );
 

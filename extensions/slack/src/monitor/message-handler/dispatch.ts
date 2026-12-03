@@ -376,6 +376,7 @@ async function dispatchSlackMessageWithSetup(
     return result.deliveryResult ?? { visibleReplySent: false };
   };
   let agentRunFailed = false;
+  let agentRunStopped = false;
   let settledDispatchResult: Parameters<typeof hasVisibleInboundReplyDispatch>[0];
   try {
     const turnResult = await dispatchChannelInboundTurn({
@@ -517,6 +518,7 @@ async function dispatchSlackMessageWithSetup(
       settledDispatchResult = result;
       const agentRunOutcome = readAgentRunTerminalOutcome(result);
       agentRunFailed = agentRunOutcome === "failed";
+      agentRunStopped = agentRunOutcome === "aborted";
       if (agentRunOutcome === "completed") {
         failurePolicy.complete();
       }
@@ -534,7 +536,11 @@ async function dispatchSlackMessageWithSetup(
   const completionChunks =
     progress.useNativeProgressStreaming && !progress.nativeProgressCompletionSent
       ? progress.buildNativeProgressCompletionChunks(
-          dispatchError || agentRunFailed ? "error" : progress.nativeProgressTerminalStatus,
+          dispatchError || agentRunFailed
+            ? "error"
+            : agentRunStopped
+              ? "stopped"
+              : progress.nativeProgressTerminalStatus,
         )
       : undefined;
   const closedSession = delivery.streamSession;

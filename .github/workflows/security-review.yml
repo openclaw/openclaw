@@ -128,6 +128,10 @@ jobs:
           exit 1
 
   review:
+    # Native prior-CI admission reads the PR head and optional CI attempt from this name.
+    name: >-
+      ${{ matrix.ciRunId && format('review ({0}, {1}, {2}, {3})', matrix.pr, matrix.head, matrix.ciRunId, matrix.ciRunAttempt)
+          || format('review ({0}, {1})', matrix.pr, matrix.head) }}
     needs: resolve
     if: needs.resolve.outputs.has-prs == 'true'
     strategy:
@@ -148,6 +152,7 @@ jobs:
       OPENCLAW_SECURITY_REVIEW_PR_NUMBER: ${{ matrix.pr }}
       OPENCLAW_SECURITY_REVIEW_HEAD_SHA: ${{ matrix.head }}
       OPENCLAW_SECURITY_REVIEW_CI_RUN_ID: ${{ matrix.ciRunId }}
+      OPENCLAW_SECURITY_REVIEW_CI_RUN_NUMBER: ${{ matrix.ciRunNumber }}
       OPENCLAW_SECURITY_REVIEW_CI_RUN_ATTEMPT: ${{ matrix.ciRunAttempt }}
     steps:
       - name: Check out trusted workflow scripts
