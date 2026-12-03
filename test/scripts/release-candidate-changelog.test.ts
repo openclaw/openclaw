@@ -193,6 +193,9 @@ describe("fixes the previous stable shipped", () => {
     commit("scripts/postinstall.mjs", "install\n", "fix: finish installs (#14)");
     commit("undone.txt", "undone\n", "fix: try a change (#15)");
     git("revert", "--no-edit", "HEAD");
+    commit("restored.txt", "restored\n", "fix: restore a change (#16)");
+    git("revert", "--no-edit", "HEAD");
+    git("revert", "--no-edit", "HEAD");
     git("tag", "v2026.8.1");
     git("checkout", "-q", "main");
     git("checkout", "-qb", "release/2026.8.2");
@@ -209,12 +212,13 @@ describe("fixes the previous stable shipped", () => {
   it("blocks a new line until each dropped shipped-code fix is carried by content or named", () => {
     const f = lines();
     expect(() => f.check("v2026.8.6", f.target)).toThrow(
-      /without 2 shipped-code changes that v2026\.8\.1 had[^]*\n- #14 fix: finish installs \(#14\)\n- #12 fix: keep updates settled \(#12\)$/u,
+      /without 3 shipped-code changes that v2026\.8\.1 had[^]*\n- #16 fix: restore a change \(#16\)\n- #14 fix: finish installs \(#14\)\n- #12 fix: keep updates settled \(#12\)$/u,
     );
     const named =
-      "Not carried from v2026.8.1 #12: superseded.\nNot carried from v2026.8.1 #14: moved.";
+      "Not carried from v2026.8.1 #12: superseded.\nNot carried from v2026.8.1 #14: moved.\nNot carried from v2026.8.1 #16: kept out.";
     expect(() => f.check("v2026.8.6", f.target, named)).not.toThrow();
     f.commit("dropped.txt", "dropped\n", "fix: settle updates (#21)");
+    f.commit("restored.txt", "restored\n", "fix: restore again (#23)");
     const carried = f.commit("scripts/postinstall.mjs", "install\n", "fix: install (#22)");
     expect(() => f.check("v2026.8.6", carried)).not.toThrow();
   });

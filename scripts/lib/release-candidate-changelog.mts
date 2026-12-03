@@ -265,6 +265,7 @@ export function findDroppedStableFixes({
     const entries = git([
       "log",
       "--no-merges",
+      "--topo-order",
       "--name-only",
       "--format=%x1e%H%x1f%s%x1f%B%x1f",
       range,
@@ -292,13 +293,16 @@ export function findDroppedStableFixes({
           number: Number(subject.match(/ \(#(\d+)\)$/u)?.[1]),
         };
       });
-    // A reverted commit is in neither line's result. An undo without git's revert
-    // trailer still counts and needs a "Not carried" line.
-    const reverted = new Set(
-      entries.flatMap((entry) =>
-        [...entry.body.matchAll(/^This reverts commit ([0-9a-f]{40})/gmu)].map((match) => match[1]),
-      ),
-    );
+    // A reverted commit is in neither line's result; a reverted revert restores it.
+    // An undo without git's revert trailer still counts and needs a "Not carried" line.
+    const reverted = new Set<string>();
+    for (const entry of entries) {
+      if (!reverted.has(entry.hash)) {
+        for (const match of entry.body.matchAll(/^This reverts commit ([0-9a-f]{40})/gmu)) {
+          reverted.add(match[1]!);
+        }
+      }
+    }
     return entries.filter((entry) => !reverted.has(entry.hash));
   };
   // Every numbered commit only the previous stable reached shipped there. Its
