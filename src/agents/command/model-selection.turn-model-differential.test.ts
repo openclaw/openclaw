@@ -20,6 +20,11 @@ vi.mock("../agent-scope.js", () => ({
   resolveAutoFallbackPrimaryProbe: () => undefined,
   resolveAgentConfig: () => undefined,
   resolveNativeModelPrimary: () => undefined,
+  resolveSessionAgentId: () => "main",
+}));
+vi.mock("../../config/sessions/session-entry-read-runtime.js", () => ({
+  // These differential cases seed the prepared store, not a persistent worker store.
+  readSessionEntryReadOnlyInWorker: async () => undefined,
 }));
 vi.mock("../../auto-reply/thinking.js", () => ({
   formatThinkingLevels: () => "",
