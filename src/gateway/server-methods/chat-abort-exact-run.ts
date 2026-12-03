@@ -1,3 +1,4 @@
+import type { captureExecRequestCancellation } from "../../agents/bash-process-control.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
@@ -14,7 +15,72 @@ import {
 } from "../../sessions/session-controller.stop.js";
 import { notifySessionRunStopped } from "../../sessions/session-run-stopped.js";
 import { abortChatRunById, createChatAbortSignalReason, type ChatAbortOps } from "../chat-abort.js";
-import { abortControlledSubagents } from "./chat-abort-descendants.js";
+import { canRequesterAbortChatRun, type ChatAbortRequester } from "./chat-abort-authorization.js";
+import { abortControlledSubagents, descendantAbortError } from "./chat-abort-descendants.js";
+import type { GatewayRequestHandlerOptions } from "./types.js";
+
+export function captureExactStopResponse(params: {
+  runId: string;
+  respond: GatewayRequestHandlerOptions["respond"];
+  abortSession: { ok: true } | { ok: false; error: unknown };
+  workerRunIds: ReadonlySet<string>;
+  readWorkerSettlement: () => Promise<string[]> | undefined;
+}) {
+  const { runId, respond, abortSession, workerRunIds } = params;
+  const respondWithWorkerRuns = async (localRunIds: string[], warning?: string) => {
+    await params.readWorkerSettlement();
+    if (!abortSession.ok) {
+      throw abortSession.error;
+    }
+    const runIds = [...new Set([...localRunIds, ...workerRunIds])];
+    respond(true, {
+      ok: true,
+      aborted: runIds.length > 0,
+      runIds,
+      ...(warning ? { warning } : {}),
+    });
+  };
+  const respondRunStop = async (
+    descendants: Awaited<ReturnType<typeof abortControlledSubagents>>,
+    aborted?: boolean,
+  ) => {
+    const error = descendantAbortError(descendants, "Parent run");
+    if (error) {
+      respond(false, undefined, error);
+    } else {
+      await respondWithWorkerRuns(aborted ? [runId] : []);
+    }
+  };
+  return { respondWithWorkerRuns, respondRunStop };
+}
+
+export async function stopExactRunCommands(
+  params: Parameters<typeof abortControlledSubagents>[0] & {
+    execCancellation: ReturnType<typeof captureExecRequestCancellation>;
+    requester: ChatAbortRequester;
+    authorize: (target: Parameters<typeof canRequesterAbortChatRun>[0]) => boolean;
+    deny: () => void;
+  },
+) {
+  for (const { identity } of params.execCancellation.owners) {
+    const target = {
+      ...identity,
+      requester: { connectionId: identity.ownerConnId, deviceId: identity.ownerDeviceId },
+    };
+    if (
+      !identity.sessionKey ||
+      !identity.sessionId ||
+      !canRequesterAbortChatRun(target, params.requester, { requireOwnerMatch: true })
+    ) {
+      params.deny();
+      return undefined;
+    }
+    if (!params.authorize(target)) {
+      return undefined;
+    }
+  }
+  return { descendants: await abortControlledSubagents(params) };
+}
 
 type ExactClientRunStopResult = {
   aborted: boolean;

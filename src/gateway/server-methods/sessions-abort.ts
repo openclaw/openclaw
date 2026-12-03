@@ -11,7 +11,6 @@ import { retireSessionMcpRuntime } from "../../agents/agent-bundle-mcp-manager-a
 import {
   resolveActiveEmbeddedRunOwner,
   resolveActiveEmbeddedRunOwnerByRunId,
-  type ActiveEmbeddedRunOwner,
 } from "../../agents/embedded-agent-runner/runs.js";
 import { isConfiguredSessionStoreAgentId } from "../../config/sessions.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
@@ -29,10 +28,6 @@ import {
   listRpcSourceEntries,
   listRpcSourceEntriesForTarget,
 } from "../../sessions/session-controller.rpc-sources.js";
-import {
-  captureSessionControllerStop,
-  stopSession,
-} from "../../sessions/session-controller.stop.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-internal.js";
 import { resolveChatRunOwnerAgentId } from "../chat-run-owner.js";
@@ -52,10 +47,11 @@ import {
   canRequesterAbortChatRun,
   captureChatAbortAuthority,
 } from "./chat-abort-authorization.js";
-import { abortControlledSubagents, descendantAbortError } from "./chat-abort-descendants.js";
+import { descendantAbortError } from "./chat-abort-descendants.js";
 import { handleChatAbortRequestWithLifecycle } from "./chat-abort-handler.js";
 import { abortDormantSubagentSession } from "./chat-abort-runtime.js";
 import { abortedPartialPersistenceError } from "./chat-aborted-partial.js";
+import { stopEmbeddedSessionRun } from "./embedded-run-stop.js";
 import { respondError } from "./response.js";
 import { createSessionAbortPersistence } from "./session-abort-persistence.js";
 import { emitSessionsChanged } from "./session-change-event.js";
@@ -344,44 +340,17 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
         respondError(respond, ErrorCodes.INVALID_REQUEST, "unauthorized");
         return;
       }
-      let parentStatus: ReturnType<ActiveEmbeddedRunOwner["stop"]> = "unchanged";
-      let descendants: Awaited<ReturnType<typeof abortControlledSubagents>> | undefined;
-      const { aborted } = await stopSession({
-        source: "client-run",
-        capture: captureSessionControllerStop({}),
+      const { aborted, descendants } = await stopEmbeddedSessionRun({
+        embeddedRun,
+        cfg,
+        fallbackSessionKey: canonicalKey,
+        agentId: targetAgentId,
+        lifecycleRevision:
+          sessionEntry?.sessionId === embeddedRun.sessionId ? lifecycleRevision : undefined,
         assertCurrent: assertAbortCurrent,
-        reason: "rpc",
         hookContext: stopHookContext,
-        externalParent: {
-          stop: () => {
-            assertAbortCurrent();
-            parentStatus = embeddedRun.stop();
-            return parentStatus;
-          },
-          settled: embeddedRun.waitForSettlement(),
-        },
-        stopChildren: async (applyParentStop) => {
-          descendants = await abortControlledSubagents({
-            cfg,
-            sessionKey: embeddedRun.sessionKey ?? canonicalKey,
-            agentId: targetAgentId,
-            requesterTurnRunId: embeddedRun.runId,
-            sessionId: embeddedRun.sessionId,
-            lifecycleRevision:
-              sessionEntry?.sessionId === embeddedRun.sessionId ? lifecycleRevision : undefined,
-            assertCurrent: assertAbortCurrent,
-            beforeKill: applyParentStop,
-          });
-          return {
-            stopped: descendants?.killed ?? 0,
-            failed: descendants?.status === "error" ? descendants.failed : 0,
-          };
-        },
-        continueChildStop: () => parentStatus === "aborted",
-      }).completed;
-      if (aborted) {
-        await persistSessionAbort(embeddedRun);
-      }
+        persist: persistSessionAbort,
+      });
       const error = descendantAbortError(descendants, "Parent run");
       if (error) {
         respond(false, undefined, error);

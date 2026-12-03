@@ -352,7 +352,7 @@ describe("descendant cascade ownership", () => {
           });
           expect(requireLastRespondCall(response)).toMatchObject([
             true,
-            { ok: true, aborted: true, runIds: [] },
+            { ok: true, aborted: true, runIds: ["continued-command"] },
           ]);
           expect(owner.signal.aborted).toBe(true);
         },
@@ -585,7 +585,7 @@ describe("descendant cascade ownership", () => {
         } else {
           expect(requireLastRespondCall(respond).slice(0, 2)).toEqual([
             true,
-            { ok: true, aborted: true, runIds: [] },
+            { ok: true, aborted: true, runIds: ["original-command-request"] },
           ]);
         }
         expect(

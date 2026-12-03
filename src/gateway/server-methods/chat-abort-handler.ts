@@ -67,6 +67,7 @@ import {
   type AbortedPartialSnapshot,
 } from "./chat-aborted-partial.js";
 import { persistAbortedPartials } from "./chat-transcript-persistence.js";
+import { captureExactEmbeddedStop } from "./embedded-run-stop.js";
 import { respondError } from "./response.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
@@ -274,6 +275,15 @@ export async function handleChatAbortRequestWithLifecycle(
     sessionId: requiredSessionId,
     agentId: abortAgentId,
   });
+  const embedded = !discardPendingInput
+    ? captureExactEmbeddedStop({
+        runId,
+        cfg: abortCfg,
+        agentId: abortAgentId,
+        sessionKey: canonicalAbortSessionKey,
+        rawSessionKey,
+      })
+    : undefined;
   const abortSession = await prepareAbortSession();
   const abortSessionEntry = abortSession.ok ? abortSession.value.entry : undefined;
   const runRequester = bindChatAbortManagedSession(requester, abortSession);
@@ -436,23 +446,13 @@ export async function handleChatAbortRequestWithLifecycle(
     workerSettlement = settlement;
     void settlement.catch(() => undefined);
   };
-  const respondWithWorkerRuns = async (
-    localRunIds: string[],
-    warning?: string,
-    commandAborted = false,
-  ): Promise<void> => {
-    await workerSettlement;
-    const runIds = new Set([...localRunIds, ...workerRunIds]);
-    if (!abortSession.ok) {
-      throw abortSession.error;
-    }
-    respond(true, {
-      ok: true,
-      aborted: runIds.size > 0 || commandAborted,
-      runIds: [...runIds],
-      ...(warning ? { warning } : {}),
-    });
-  };
+  const { respondWithWorkerRuns, respondRunStop } = exactRun.captureExactStopResponse({
+    runId,
+    respond,
+    abortSession,
+    workerRunIds,
+    readWorkerSettlement: () => workerSettlement,
+  });
   if (!active) {
     if (reserved && activeIdentity) {
       if (
@@ -515,37 +515,28 @@ export async function handleChatAbortRequestWithLifecycle(
         },
       });
       await stopped.completed;
-      const descendantError = descendantAbortError(descendants, "Parent run");
-      if (descendantError) {
-        respond(false, undefined, descendantError);
+      await respondRunStop(descendants, aborted);
+      return;
+    }
+    if (embedded) {
+      if (!authorizeRunTarget(embedded.target)) {
         return;
       }
-      await respondWithWorkerRuns(aborted ? [runId] : []);
+      const { aborted, descendants } = await embedded.stop({
+        entry: abortSessionEntry,
+        context,
+        assertCurrent,
+        hookContext: stopHookContext,
+        afterParent: cancelWorker,
+      });
+      if (aborted) {
+        lifecycle.onExactRunAborted?.(runId);
+      }
+      await respondRunStop(descendants, aborted);
       return;
     }
     if (commands.owners.length > 0) {
-      for (const owner of commands.owners) {
-        const { identity } = owner;
-        const target = {
-          ...identity,
-          requester: {
-            connectionId: identity.ownerConnId,
-            deviceId: identity.ownerDeviceId,
-          },
-        };
-        if (
-          !identity.sessionKey ||
-          !identity.sessionId ||
-          !canRequesterAbortChatRun(target, requester, { requireOwnerMatch: true })
-        ) {
-          respondError(respond, ErrorCodes.INVALID_REQUEST, "unauthorized");
-          return;
-        }
-        if (!authorizeRunTarget(target)) {
-          return;
-        }
-      }
-      const descendants = await abortControlledSubagents({
+      const stopped = await exactRun.stopExactRunCommands({
         cfg: abortCfg,
         sessionKey: canonicalAbortSessionKey,
         agentId: abortAgentId,
@@ -554,6 +545,9 @@ export async function handleChatAbortRequestWithLifecycle(
         lifecycleRevision: abortSessionEntry?.lifecycleRevision,
         execCancellation: commands,
         assertCurrent,
+        requester,
+        authorize: authorizeRunTarget,
+        deny: () => respondError(respond, ErrorCodes.INVALID_REQUEST, "unauthorized"),
         beforeKill: async () => {
           assertCurrent();
           if (getRpcSourceForGateway(runId, resolveGatewayContext)) {
@@ -563,12 +557,9 @@ export async function handleChatAbortRequestWithLifecycle(
           return true;
         },
       });
-      const error = descendantAbortError(descendants, "Parent run");
-      if (error) {
-        respond(false, undefined, error);
-        return;
+      if (stopped) {
+        await respondRunStop(stopped.descendants, stopped.descendants?.execAborted);
       }
-      await respondWithWorkerRuns([], undefined, descendants?.execAborted);
       return;
     }
     if (!workerCancellation?.runIds.length) {

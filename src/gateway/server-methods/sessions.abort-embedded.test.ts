@@ -359,6 +359,29 @@ it("worker placement cancellation preserves controller-less embedded work", asyn
   expect(sessions.loadSessionEntry({ ...target, readConsistency: "latest" })).toEqual(before);
 });
 
+it("exact chat.abort stops native work and reports its run after persisting cancellation", async () => {
+  const runId = "restored-native-stop";
+  const target = await seedEmbeddedSession(runId);
+  const context = createDirectChatContext({ getRuntimeConfig });
+  const abort = vi.fn(() => clearActiveEmbeddedRun(parentId, handle, parentKey));
+  const handle = createEmbeddedRunHandle({ runId, abort });
+  using _ = trackEmbeddedRun(parentId, handle, parentKey, undefined, "main");
+  let responseEntry: ReturnType<typeof sessions.loadSessionEntry>;
+  const respond = vi.fn(() => {
+    responseEntry = sessions.loadSessionEntry(target);
+  });
+  const admin = sharingPolicyClient({ scopes: ["operator.admin"] });
+  await withExecRequestTurn({ identity: { runId, ...parentIdentity } }, async () => {
+    await requestStop("chat.abort", admin, context, respond, { runId });
+  });
+  expect(abort).toHaveBeenCalledOnce();
+  expectStopResponse(respond, { ok: true, aborted: true, runIds: [runId] });
+  expectCancelledSession(responseEntry, runId);
+  const repeated = vi.fn();
+  await requestStop("chat.abort", admin, context, repeated, { runId });
+  expectStopResponse(repeated, { ok: true, aborted: false, runIds: [] });
+});
+
 it.each(["forbidden", "allowed"] as const)(
   "chat.abort enforces session access before embedded Stop effects (%s)",
   async (access) => {

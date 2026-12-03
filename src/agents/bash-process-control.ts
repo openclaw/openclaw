@@ -246,6 +246,8 @@ export function captureExecRequestCancellation(
       if (owners.size === 0) {
         return false;
       }
+      // An owner an earlier Stop already cancelled is not stopped again: report new work only.
+      const newlyCancelled = [...owners].some((owner) => !owner.signal.aborted);
       cancelExecRequestOwners([...owners]);
       for (const session of listExecSessionsForCancellation().filter(matching)) {
         removeNotifyOnExit(session);
@@ -258,7 +260,7 @@ export function captureExecRequestCancellation(
           ),
         );
       }
-      return true;
+      return newlyCancelled;
     },
     async settle() {
       const stoppedOwners = new Set([...owners].filter((owner) => owner.signal.aborted));
