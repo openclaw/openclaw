@@ -33,7 +33,10 @@ const { confirmPublicShare, copyPublicShare, showSharingToast } = vi.hoisted(() 
 }));
 vi.mock("../../components/confirm-dialog.ts", () => ({ showConfirmDialog: confirmPublicShare }));
 vi.mock("../../lib/clipboard.ts", () => ({ copyToClipboard: copyPublicShare }));
-vi.mock("../../lib/toast.ts", () => ({ showToast: showSharingToast }));
+vi.mock("../../lib/toast.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/toast.ts")>()),
+  showToast: showSharingToast,
+}));
 afterEach(() => {
   confirmPublicShare.mockReset();
   copyPublicShare.mockReset();
