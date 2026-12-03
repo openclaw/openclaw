@@ -22,6 +22,10 @@ For a Git release, local-change checks apply to the selected release worktree.
 Changes in its shared repository's original checkout stay untouched.
 An updater running from another worktree keeps the selected release as the
 current version and rollback target.
+Git ownership requires the package root to be the Git work-tree root. A global
+package inside another repository stays package-managed. This decision runs in
+the installed updater, so older updaters keep their behavior for the update that
+leaves them.
 When OpenClaw runs under Bun, preparation uses Bun's production installer and
 keeps Bun for release checks and plugin maintenance. Bun is admitted through its
 WAL-reset-safe `node:sqlite` requirement, not the package's Node engine range.
