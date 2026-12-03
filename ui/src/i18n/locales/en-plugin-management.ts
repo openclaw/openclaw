@@ -50,7 +50,6 @@ const enPluginManagement = {
       connectionFailed: "Connection failed",
       reopenAuthorization: "Reopen authorization",
       statusUnavailable: "Status unavailable",
-      signInNeeded: "Installed · Sign in needed",
       connecting: "Waiting for authorization",
       connected: "Connected",
       disabled: "Disabled",
