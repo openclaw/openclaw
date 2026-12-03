@@ -70,6 +70,10 @@ sidebarTitle: "Setup"
       </Step>
     </Steps>
 
+    The base URL prompt and `--custom-base-url` accept addresses such as
+    `localhost:11434` without a scheme. Setup adds `http://` before connecting and
+    saves the full URL. Existing `http://` and `https://` schemes are preserved.
+
     Non-interactive:
 
     ```bash
