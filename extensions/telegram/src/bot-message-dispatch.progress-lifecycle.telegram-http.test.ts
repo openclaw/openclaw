@@ -558,7 +558,11 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     // A card write with no turn running edits the kept message in place.
     kept.showPlan({ steps: plan(3), explanation: "3/4 complete", explanationFormat: "plain" });
     await eventually(() => visibleMessages.get(progressId!)).toContain("3/4 complete");
-    expect(callsFor("editMessageText").at(-1)?.fields.message_id).toBe(progressId);
+    const keptEdit = callsFor("editMessageText").at(-1)?.fields;
+    expect(keptEdit?.message_id).toBe(progressId);
+    // Steps stay on separate lines, not joined by escaped markup.
+    expect(String(keptEdit?.text)).toContain("\n");
+    expect(String(keptEdit?.text)).not.toContain("br&gt;");
 
     kept.retire();
     await eventually(deletedIds).toEqual([progressId]);

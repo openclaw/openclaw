@@ -311,7 +311,10 @@ export function keepProgressPlanMessage(
     if (retired) {
       return false;
     }
-    await editMessageTelegram(turn.context.chatId, messageId, preview.text, {
+    // Draft previews join lines with <br>; the edit sanitizer requires Bot API newlines.
+    const text =
+      preview.parseMode === "HTML" ? preview.text.replaceAll("<br>", "\n") : preview.text;
+    await editMessageTelegram(turn.context.chatId, messageId, text, {
       ...target,
       linkPreview: false,
       ...(preview.richMessage ? { richMessage: preview.richMessage } : { textMode: "html" }),
