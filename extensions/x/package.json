@@ -2,6 +2,7 @@
   "name": "@openclaw/x",
   "version": "2026.12.1",
   "description": "OpenClaw X mentions and public reply channel plugin",
+  "license": "MIT",
   "type": "module",
   "dependencies": {
     "@solidjs/web": "2.0.0-rc.18",

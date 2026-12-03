@@ -2,6 +2,7 @@
   "name": "@openclaw/tavily-plugin",
   "version": "2026.12.1",
   "description": "OpenClaw Tavily plugin",
+  "license": "MIT",
   "type": "module",
   "dependencies": {
     "typebox": "1.4.3"
