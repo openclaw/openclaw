@@ -32,6 +32,7 @@ import { whatsappInboundLog } from "../loggers.js";
 import { maybeSendAckReaction } from "./ack-reaction.js";
 import { hasWhatsAppAudioBody, transcribeWhatsAppAudioMessage } from "./audio-preflight.js";
 import {
+  clearGroupHistoryThrough,
   resolveVisibleWhatsAppGroupHistory,
   resolveVisibleWhatsAppReplyContext,
   type GroupHistoryEntry,
@@ -203,10 +204,12 @@ export async function processMessage(params: {
     envelope: envelopeOptions,
     fromMe: msgForAgent.platform.fromMe,
   });
+  const pendingHistory = params.groupHistory ?? params.groupHistories.get(params.groupHistoryKey);
+  const lastRead = pendingHistory?.at(-1);
   const visibleGroupHistory =
     conversationKind === "group"
       ? resolveVisibleWhatsAppGroupHistory({
-          history: params.groupHistory ?? params.groupHistories.get(params.groupHistoryKey) ?? [],
+          history: pendingHistory ?? [],
           mode: contextVisibilityMode,
           groupPolicy: inboundPolicy.groupPolicy,
           groupAllowFrom: inboundPolicy.groupAllowFrom,
@@ -431,7 +434,7 @@ export async function processMessage(params: {
         // The shared history option also clears during failure cleanup. WhatsApp keeps pending
         // context when dispatch fails so a later message can retry it.
         if (result.dispatched && turnAdmission.kind === "dispatch" && shouldClearGroupHistory) {
-          params.groupHistories.set(params.groupHistoryKey, []);
+          clearGroupHistoryThrough(params.groupHistories, params.groupHistoryKey, lastRead);
         }
       },
       resolveTurn: () => {
