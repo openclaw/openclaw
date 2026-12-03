@@ -353,6 +353,69 @@ describe("processMessage inbound context", () => {
     expect(groupHistories.get(historyKey)).toEqual([later]);
   });
 
+  it.each([1, 2])(
+    "preserves in-flight group messages after evicting %i earlier entry(s)",
+    async (evictCount) => {
+      const historyKey = "whatsapp:default:group:123@g.us";
+      const initialA = {
+        sender: "Alice (+15550002222)",
+        body: "control context 1",
+        timestamp: 1710000000,
+        id: "quiet-msg-1",
+        senderJid: "15550002222@s.whatsapp.net",
+      };
+      const initialB = {
+        ...initialA,
+        body: "control context 2",
+        timestamp: 1710000001,
+        id: "quiet-msg-2",
+      };
+      const later = {
+        ...initialA,
+        body: "meeting code is TULIP-4729",
+        timestamp: 1710000002,
+        id: "quiet-msg-3",
+      };
+      const entries = [initialA, initialB];
+      const groupHistories = new Map([[historyKey, entries]]);
+
+      await callProcessMessage({
+        groupHistories,
+        dispatchReplyFromConfig: async () => {
+          entries.splice(0, evictCount);
+          entries.push(later);
+          return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+        },
+      });
+
+      expect(buildContextMock.mock.calls[0]?.[0].combinedBody).toContain("control context 1");
+      expect(groupHistories.get(historyKey)).toEqual([later]);
+    },
+  );
+
+  it("keeps pending history when dispatch fails", async () => {
+    const historyKey = "whatsapp:default:group:123@g.us";
+    const entry = {
+      sender: "Alice (+15550002222)",
+      body: "retryable pending context",
+      timestamp: 1710000000,
+      id: "quiet-msg-retry",
+      senderJid: "15550002222@s.whatsapp.net",
+    };
+    const groupHistories = new Map([[historyKey, [entry]]]);
+
+    await expect(
+      callProcessMessage({
+        groupHistories,
+        dispatchReplyFromConfig: async () => {
+          throw new Error("dispatch failed");
+        },
+      }),
+    ).rejects.toThrow("dispatch failed");
+
+    expect(groupHistories.get(historyKey)).toEqual([entry]);
+  });
+
   it.each([true, false])(
     "emits canonical WhatsApp hooks only with explicit opt-in: %s",
     async (enabled) => {

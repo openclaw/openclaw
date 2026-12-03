@@ -209,4 +209,76 @@ describe("broadcast groups", () => {
       }
     },
   );
+
+  it.each<{
+    label: string;
+    broadcast?: OpenClawConfig["broadcast"];
+    expectedCallsPerMention: number;
+  }>([
+    {
+      label: "single-agent reply",
+      broadcast: undefined,
+      expectedCallsPerMention: 1,
+    },
+    {
+      label: "broadcast fanout",
+      broadcast: { strategy: "sequential", "123@g.us": ["alfred", "baerbel"] },
+      expectedCallsPerMention: 2,
+    },
+  ])(
+    "preserves group messages received while a $label is in flight",
+    async ({ broadcast, expectedCallsPerMention }) => {
+      setLoadConfigMock(broadcastConfig(broadcast, "default"));
+      const replyGate = createDeferred<void>();
+      const firstTurnStarted = createDeferred<void>();
+      let calls = 0;
+      const resolver = vi.fn(async (_ctx: { Body: string; InboundHistory?: unknown[] }) => {
+        calls += 1;
+        if (calls === 1) {
+          firstTurnStarted.resolve();
+          await replyGate.promise;
+        }
+        return { text: `reply-${calls}` };
+      });
+
+      const { spies, onMessage } = await monitorWebChannelWithCapture(resolver);
+      const sendGroup = (id: string, body: string, senderName: "Alice" | "Bob", mention = false) =>
+        sendWebGroupInboundMessage({
+          spies,
+          onMessage,
+          id,
+          body,
+          senderName,
+          senderE164: senderName === "Alice" ? "+111" : "+222",
+          selfE164: "+999",
+          ...(mention
+            ? { mentionedJids: ["999@s.whatsapp.net"], selfJid: "999@s.whatsapp.net" }
+            : {}),
+        });
+
+      await sendGroup("ctrl", "control context", "Alice");
+      const firstMention = sendGroup("m1", "@bot first", "Bob", true);
+      await firstTurnStarted.promise;
+
+      await sendGroup("mid", "meeting code is TULIP-4729", "Alice");
+
+      replyGate.resolve();
+      await firstMention;
+
+      await sendGroup("m2", "@bot what is the meeting code?", "Bob", true);
+
+      expect(resolver).toHaveBeenCalledTimes(expectedCallsPerMention * 2);
+      for (const [payload] of resolver.mock.calls.slice(0, expectedCallsPerMention)) {
+        expect(payload.Body).toContain("Alice (+111): control context");
+        expect(payload.Body).not.toContain("TULIP-4729");
+      }
+      for (const [payload] of resolver.mock.calls.slice(expectedCallsPerMention)) {
+        expect(payload.Body).toContain("Alice (+111): meeting code is TULIP-4729");
+        expect(payload.Body).not.toContain("control context");
+        expect(payload.InboundHistory).toEqual([
+          expect.objectContaining({ body: "meeting code is TULIP-4729" }),
+        ]);
+      }
+    },
+  );
 });
