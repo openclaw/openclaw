@@ -75,9 +75,10 @@ description: Choose proportional OpenClaw tests/checks, diagnose failures, route
 ## Source and state boundaries
 
 - Never execute untrusted contributor/fork code, wrappers, config locally.
-  Use secretless fork CI or sanitized direct AWS through Crabbox; never
-  credential-hydrated Testbox. Credentialed execution: maintainer approval after
-  review required; never hydrate untrusted lease.
+  Use secretless fork CI or the [AWS build warmup](../../../docs/reference/test/remote-proof.md#untrusted-aws-builds)
+  from trusted `main`: `node scripts/crabbox-wrapper.mjs warmup --provider aws`
+  with the required isolation flags. Never use a credential-hydrated Testbox.
+  Credentialed execution: maintainer approval after review required; never hydrate untrusted lease.
 - Isolated state + free port. Never restart, edit, or test operator Gateway/real
   data without explicit per-task approval. Preserve unrelated processes and
   shared dependency installs.
