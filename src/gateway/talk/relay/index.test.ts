@@ -105,7 +105,9 @@ function stopRelay(params: Parameters<typeof stopRelayRaw>[0]): ReturnType<typeo
 
 async function createRelay(
   params: Omit<RelaySessionParams, "sessionTarget" | "controlSource" | RelayFixtureDefaults> &
-    Partial<Pick<RelaySessionParams, RelayFixtureDefaults>> & { sessionKey?: string },
+    Partial<Pick<RelaySessionParams, RelayFixtureDefaults | "controlSource">> & {
+      sessionKey?: string;
+    },
 ): Promise<ReturnType<typeof createRelayRaw>> {
   const {
     sessionKey,
@@ -129,7 +131,9 @@ async function createRelay(
     providerConfig,
     instructions,
     tools,
-    controlSource: capabilities?.handlesAgentConsult === true ? "delegation" : "transcript",
+    controlSource:
+      params.controlSource ??
+      (capabilities?.handlesAgentConsult === true ? "delegation" : "transcript"),
     capabilities,
     context: request.context,
     cfg,
@@ -412,6 +416,33 @@ describe("talk realtime gateway relay", () => {
       }
     },
   );
+
+  it("keeps transcripts as speech and refuses agent operations for a direct relay", async () => {
+    const captured = captureControlProvider(false, false);
+    const session = await createRelay({
+      context: createRelayContext(),
+      provider: captured.provider,
+      controlSource: "none",
+    });
+    const request = expectDefined(captured.request, "provider request");
+    expect(request.runAgentConsult).toBeUndefined();
+    expect(request.handleDelegationInput).toBeUndefined();
+    request.onTranscript?.("user", "cancel", true);
+    consultCall(request, "unexpected", "unexpected", "Check status");
+    expect(
+      relaySessions.get(session.relaySessionId)?.harness.talk.recentEvents.at(-1),
+    ).toMatchObject({ type: "transcript.done", payload: { text: "cancel" }, brain: "none" });
+    await expect(
+      ensureTalkRealtimeRelayVoiceSession({
+        ...relayTarget(session),
+        sessionKey: "agent:main:main",
+      }),
+    ).rejects.toThrow("agent-backed Talk session");
+    await expect(steerCancel(session)).rejects.toThrow("agent-backed Talk session");
+    expect(() => submitResult(session, "unexpected", {})).toThrow("agent-backed Talk session");
+    expect(captured.bridge.submitToolResult).not.toHaveBeenCalled();
+    expect(captured.bridge.sendUserMessage).not.toHaveBeenCalled();
+  });
 
   // Regression for #139278: forced consults must not disable interruption.
   it.each([

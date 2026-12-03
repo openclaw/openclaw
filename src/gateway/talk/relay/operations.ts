@@ -84,13 +84,13 @@ export function adoptTalkRealtimeRelaySession(
   }
 }
 
-/** Ensure a gateway-relay call has its durable record before transcript-free RPCs. */
+/** Prepare the relay-owned voice record for a client consult without a transcript. */
 export async function ensureTalkRealtimeRelayVoiceSession(params: {
   relaySessionId: string;
   connId: string;
   sessionKey: string;
 }): Promise<void> {
-  const session = getRelaySession(params.relaySessionId, params.connId);
+  const session = getAgentRelaySession(params.relaySessionId, params.connId);
   if (session.sessionTarget.sessionKey !== params.sessionKey.trim()) {
     throw new Error("Realtime relay session belongs to another agent session");
   }
@@ -257,6 +257,14 @@ function getRelaySession(relaySessionId: string, connId: string): RelaySession {
   });
 }
 
+function getAgentRelaySession(relaySessionId: string, connId: string): RelaySession {
+  const session = getRelaySession(relaySessionId, connId);
+  if (session.harness.talk.context.brain === "none") {
+    throw new Error("This operation requires an agent-backed Talk session");
+  }
+  return session;
+}
+
 export function sendTalkRealtimeRelayAudio(params: {
   relaySessionId: string;
   connId: string;
@@ -302,7 +310,7 @@ export function submitTalkRealtimeRelayToolResult(params: {
   result: unknown;
   options?: RealtimeVoiceToolResultOptions;
 }): void | Promise<void> {
-  const session = getRelaySession(params.relaySessionId, params.connId);
+  const session = getAgentRelaySession(params.relaySessionId, params.connId);
   if (session.toolCalls.isAgentCompleted(params.callId)) {
     return;
   }
@@ -425,7 +433,8 @@ export function submitTalkRealtimeRelayToolResult(params: {
   return trackToolResultCompletion(session.pendingWorkingToolResults, params.callId, completion);
 }
 
-export const registerTalkRealtimeRelayAgentRun = createRelayAgentRunRegistration(getRelaySession);
+export const registerTalkRealtimeRelayAgentRun =
+  createRelayAgentRunRegistration(getAgentRelaySession);
 
 /** Retires one provider-owned tool call and aborts its exact relay consult, if started. */
 export function cancelTalkRealtimeRelayProviderToolCall(
@@ -505,7 +514,7 @@ export async function steerTalkRealtimeRelayAgentRun(params: {
 export function prepareTalkRealtimeRelayAgentControl(
   params: Parameters<typeof steerTalkRealtimeRelayAgentRun>[0],
 ): () => Promise<RealtimeVoiceAgentControlResult> {
-  const session = getRelaySession(params.relaySessionId, params.connId);
+  const session = getAgentRelaySession(params.relaySessionId, params.connId);
   const { sessionKey, canonicalKey } = session.sessionTarget;
   const requestedSessionKey = params.sessionKey?.trim();
   if (requestedSessionKey && requestedSessionKey !== sessionKey) {
