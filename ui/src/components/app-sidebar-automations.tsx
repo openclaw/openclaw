@@ -43,18 +43,18 @@ function automationByline(job: CronCompactJob, group: AutomationGroup): string {
   const nextMs = job.enabled ? job.nextRunAtMs : undefined;
   const next = !job.enabled
     ? t("cron.tabs.paused")
-    : nextMs
-      ? new Date(nextMs).toDateString() === new Date().toDateString()
-        ? t("cron.scheduleLabel.today", { time: formatTimeToday(nextMs) })
-        : formatLaterDay(nextMs)
-      : undefined;
+    : job.runningAtMs !== undefined
+      ? t("cron.runs.runStatusRunning")
+      : nextMs
+        ? new Date(nextMs).toDateString() === new Date().toDateString()
+          ? t("cron.scheduleLabel.today", { time: formatTimeToday(nextMs) })
+          : formatLaterDay(nextMs)
+        : undefined;
   return [next, cadence].filter(Boolean).join(" · ");
 }
 
-/** The Automations sidebar also serves as the list in the native embed. */
-export function SidebarAutomations(props: {
-  host: Pick<AppSidebarRenderHost, "basePath" | "activeRouteId" | "onNavigate">;
-}): JSX.Element {
+/** Every automation in the filter's agent scope, read live from the Gateway's cron inventory. */
+export function createScopedAutomations() {
   const app = useApplication();
   const gateway = projectGateway(app.gateway);
   const [revision, setRevision] = createSignal(0);
@@ -120,6 +120,15 @@ export function SidebarAutomations(props: {
         agentId === null || normalizeAgentId(job.agentId ?? defaultAgentId ?? agentId) === agentId,
     );
   });
+  return { app, inventory, scoped, retry: () => setRevision((value) => value + 1) };
+}
+
+/** The Automations sidebar also serves as the list in the native embed. */
+export function SidebarAutomations(props: {
+  host: Pick<AppSidebarRenderHost, "basePath" | "activeRouteId" | "onNavigate">;
+}): JSX.Element {
+  const { app, inventory, scoped, retry } = createScopedAutomations();
+  const gateway = projectGateway(app.gateway);
   // With no automation in its agent's scope the section shows only the rail and the page's empty
   // state. An agent picked in the filter keeps the sidebar, so the filter stays in reach.
   const listed = createMemo(
@@ -214,8 +223,13 @@ export function SidebarAutomations(props: {
           <span class="sidebar-automations__name">{row.job.displayName ?? row.job.name}</span>
           <span class="sidebar-automations__byline">{automationByline(row.job, row.group)}</span>
         </span>
-        <Show when={failing(row.job)}>
-          <span class="sidebar-automations__failed" role="img" aria-label={t("common.failed")} />
+        <Show
+          when={row.job.runningAtMs === undefined}
+          fallback={<span class="session-run-spinner" aria-hidden="true" />}
+        >
+          <Show when={failing(row.job)}>
+            <span class="sidebar-automations__failed" role="img" aria-label={t("common.failed")} />
+          </Show>
         </Show>
       </a>
     );
@@ -227,11 +241,7 @@ export function SidebarAutomations(props: {
           <InlineAlert
             tone="danger"
             action={
-              <button
-                type="button"
-                class="btn btn--sm"
-                onClick={() => setRevision((value) => value + 1)}
-              >
+              <button type="button" class="btn btn--sm" onClick={retry}>
                 {t("common.retry")}
               </button>
             }

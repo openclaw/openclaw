@@ -1,7 +1,12 @@
 import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdown-plain-text";
 import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import { cronRunEntryMatchesLink } from "../../../../src/cron/run-link.js";
-import type { CronRunLogEntry, CronDeliveryStatus, CronRunsStatusValue } from "../../api/types.ts";
+import type {
+  CronCompactJob,
+  CronRunLogEntry,
+  CronDeliveryStatus,
+  CronRunsStatusValue,
+} from "../../api/types.ts";
 import { ErrorDetails } from "../../components/config-error.tsx";
 import { toSanitizedMarkdownHtml } from "../../components/markdown.ts";
 import { iconButtonClass } from "../../components/solid/icon-button.tsx";
@@ -39,6 +44,8 @@ type CronRunsSectionProps = Pick<
   | "onRunsFiltersChange"
   | "onRunMount"
 > & {
+  /** Runs still in progress have no history entry until they finish. */
+  runsInProgress?: Array<Pick<CronCompactJob, "id" | "name" | "displayName" | "runningAtMs">>;
   emptyHint?: string;
   conditionActivity?: {
     checkCount: number;
@@ -256,6 +263,30 @@ export function RunsSection(
   const sortLabel = () =>
     props.runsSortDir === "asc" ? t("cron.runs.oldestFirst") : t("cron.runs.newestFirst");
   const failure = () => (props.runsState === "failed" ? props.runsError : null);
+  // Filters only match recorded runs.
+  const inProgress = () => (hasRunFilters() ? [] : (props.runsInProgress ?? []));
+  const runningRows = () => (
+    <For each={inProgress()} keyed={(job) => job.id}>
+      {(job) => (
+        <div class="cron-run-entry cron-run-entry--running">
+          <div class="cron-run-entry__header">
+            <span class="session-run-spinner" aria-hidden="true" />
+            <span class="cron-run-entry__title">
+              {props.showJobName ? (
+                <>
+                  <span class="cron-run-entry__job">{job().displayName ?? job().name}</span>
+                  {" · "}
+                </>
+              ) : undefined}
+              <span class="cron-run-entry__status">{t("cron.runs.runStatusRunning")}</span>
+            </span>
+            <span class="cron-run-entry__facts" />
+            <span class="cron-run-entry__time">{formatTimestamp()(job().runningAtMs)}</span>
+          </div>
+        </div>
+      )}
+    </For>
+  );
   return (
     <div
       class="cron-runs"
@@ -372,7 +403,7 @@ export function RunsSection(
           />
         </div>
       </div>
-      {props.runs.length === 0 ? (
+      {props.runs.length === 0 && inProgress().length === 0 ? (
         props.runsState === "pending" ? (
           <div
             class="cron-empty-state"
@@ -403,6 +434,7 @@ export function RunsSection(
         )
       ) : (
         <div class="cron-runs__list">
+          <Show when={props.runsSortDir === "desc"}>{runningRows()}</Show>
           <For
             each={props.runs}
             keyed={(entry) => `${entry.jobId}:${entry.ts}:${entry.runId ?? ""}`}
@@ -417,6 +449,7 @@ export function RunsSection(
               />
             )}
           </For>
+          <Show when={props.runsSortDir === "asc" && !props.runsHasMore}>{runningRows()}</Show>
         </div>
       )}
       <Show when={failure()}>

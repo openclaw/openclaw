@@ -4,6 +4,7 @@ import type { SolidRouteProps } from "../../app-route-types.tsx";
 import { isNativeEmbedHost } from "../../app/native-web-chrome.ts";
 import { AgentScopeControl } from "../../components/agent-scope-control.tsx";
 import { AutomationsFilter } from "../../components/app-sidebar-automations-filter.tsx";
+import { createScopedAutomations } from "../../components/app-sidebar-automations.tsx";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { profileDirectory } from "../../lib/profile-directory.ts";
@@ -70,6 +71,10 @@ export function CronPageContent(props: { page: ReturnType<typeof createCronPage>
   // or in the phone drawer; there the page is the automation itself, without the section header.
   // The native embed shows no sidebar, so the page lists the automations under its header.
   const listsJobs = isNativeEmbedHost();
+  const { scoped } = createScopedAutomations();
+  const running = createMemo(() => scoped().filter((job) => job.runningAtMs !== undefined), {
+    loadingValue: [],
+  });
   return (
     <>
       <Show when={listsJobs}>
@@ -92,6 +97,7 @@ export function CronPageContent(props: { page: ReturnType<typeof createCronPage>
         <CronView
           {...viewProps()}
           listsJobs={listsJobs}
+          runsInProgress={running()}
           onClosePanel={() => {
             // Closing the automation leaves Automations on its empty state for this tab.
             viewProps().onClosePanel();

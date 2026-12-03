@@ -2313,6 +2313,12 @@ div.shell.shell--onboarding {
   background: var(--danger);
 }
 
+.sidebar-automations__row > .session-run-spinner {
+  margin-block-start: calc(
+    var(--sidebar-automations-row-pad) + (var(--sidebar-automations-name-line) - 12px) / 2
+  );
+}
+
 /* Customize section: the hub's pages, then shortcuts to installed plugins. */
 .sidebar-customize {
   display: flex;
