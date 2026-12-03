@@ -171,9 +171,12 @@ it.each([
   const publish = vi.spyOn(configIO, "setRuntimeConfigSnapshot");
   vi.spyOn(cliUtils, "runCommandWithRuntime").mockImplementation(async (_runtime, run) => run());
   const complete = vi
-    .spyOn(completion, "completeWithPreparedSimpleCompletionModel")
-    .mockResolvedValue(
+    .spyOn(completion, "executePreparedSimpleCompletionModel")
+    .mockImplementation(async ({ model }) =>
       makeAgentAssistantMessage({
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
         content: [{ type: "text", text: "synthetic-ok" }],
       }),
     );
