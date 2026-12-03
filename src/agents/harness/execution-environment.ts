@@ -109,7 +109,10 @@ function resolveHostOnlyHarnessExecutionRestriction(
     [
       !consented &&
         Boolean(facts.permissionMode && facts.permissionMode !== "full") &&
-        !(exactlyHostGoverned && facts.permissionMode === "guarded"),
+        !(
+          exactlyHostGoverned &&
+          (facts.permissionMode === "guarded" || facts.permissionMode === "read-only")
+        ),
       "permission-mode",
       usesNativePermissions
         ? " uses its own permissions and requires Full access. Change this chat's permissions explicitly, or choose another runtime."

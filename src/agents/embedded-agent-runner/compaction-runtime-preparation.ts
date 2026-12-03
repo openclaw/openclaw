@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isAbortError } from "../../infra/abort-signal.js";
+import type { PluginMetadataSnapshotOwnerMaps } from "../../plugins/plugin-metadata-snapshot.types.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { isDefaultAgentRuntimeId, normalizeOptionalAgentRuntimeId } from "../agent-runtime-id.js";
@@ -52,6 +53,7 @@ export function resolveCompactionRuntimeSelection(params: {
   selectedHarnessRuntime?: string;
   allowPluginNormalization?: boolean;
   manifestPlugins?: ModelManifestNormalizationContext["manifestPlugins"];
+  providerMetadataOwners?: PluginMetadataSnapshotOwnerMaps;
 }) {
   const runtimePolicySessionKey = params.sandboxSessionKey ?? params.sessionKey ?? undefined;
   const runtimePolicyAgentId =

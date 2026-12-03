@@ -460,6 +460,7 @@ export async function compactEmbeddedAgentSessionDirect(
               boundHarnessRuntime: requestedParams.agentHarnessId,
               preparedRuntimePlan: requestedParams.runtimePlan,
               manifestPlugins: metadataSnapshot,
+              providerMetadataOwners: metadataSnapshot.owners,
               allowPluginNormalization: false,
             });
             const pluginPlanCandidates = resolveModelCandidateChain({
@@ -545,6 +546,7 @@ export async function compactEmbeddedAgentSessionDirect(
           modelId: params.model,
           authProfileId: params.authProfileId,
           modelSelectionLocked: params.modelSelectionLocked,
+          providerMetadataOwners: preparedModelRuntime.metadataSnapshot?.owners,
         });
         const primaryProvider = resolvedCompactionTarget.provider;
         const primaryModel = resolvedCompactionTarget.model;

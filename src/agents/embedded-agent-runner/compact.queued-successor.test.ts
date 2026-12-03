@@ -8,6 +8,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ContextEngine, ContextEngineRuntimeContext } from "../../context-engine/types.js";
+import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import {
   acquireAgentRunPreparedModelRuntimeMock,
   contextEngineCompactMock,
@@ -260,6 +261,38 @@ it("hydrates post-compaction history only once for a requested rewrite", async (
       message: { role: "user", content: "rewritten", timestamp: 2 },
     }),
   );
+});
+
+it("does not compact native-only history using an override or the context engine", async () => {
+  const provider = "fixture-native";
+  const acquire = acquireAgentRunPreparedModelRuntimeMock.getMockImplementation()!;
+  acquireAgentRunPreparedModelRuntimeMock.mockImplementationOnce(async (input) => {
+    const lease = await acquire(input);
+    const metadataSnapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: provider,
+          providers: [provider],
+          providerRequest: { providers: { [provider]: { transcriptCompaction: "native-only" } } },
+        },
+      ],
+    });
+    return { ...lease, snapshot: { ...lease.snapshot, metadataSnapshot } };
+  });
+  await expect(
+    compact({
+      ...compactParams(),
+      provider,
+      model: "enrolled-model",
+      config: { agents: { defaults: { compaction: { model: "openai/other" } } } },
+      trigger: "manual",
+    }),
+  ).resolves.toMatchObject({
+    ok: false,
+    compacted: false,
+    failure: { reason: "model_selection_locked" },
+  });
+  expect(contextEngineCompactMock).not.toHaveBeenCalled();
 });
 
 it.each([

@@ -19,6 +19,11 @@
   "providers": [
     "antigravity-native"
   ],
+  "providerRequest": {
+    "providers": {
+      "antigravity-native": { "transcriptCompaction": "native-only" }
+    }
+  },
   "setup": {
     "providers": [
       {

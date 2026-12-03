@@ -21,6 +21,9 @@ export function normalizeManifestProviderRequestProvider(
   const providerRequest = {
     ...(family ? { family } : {}),
     ...(compatibilityFamily ? { compatibilityFamily } : {}),
+    ...(value.transcriptCompaction === "native-only"
+      ? { transcriptCompaction: "native-only" as const }
+      : {}),
     ...(isRecord(value.modelParamsSchema) ? { modelParamsSchema: value.modelParamsSchema } : {}),
     ...(openAICompletions ? { openAICompletions } : {}),
   } satisfies PluginManifestProviderRequestProvider;

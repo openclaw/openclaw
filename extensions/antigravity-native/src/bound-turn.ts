@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
+import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
-import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
 import type { AgyCatalog } from "./catalog.js";
 import { isAgyConversationId, runAgyTurn, type AgyTurnResult } from "./turn.js";
 
@@ -30,33 +30,11 @@ type BindingStore = Pick<
 >;
 
 /** Opens the binding store under the caller's current authority. */
-export type OpenAgyBindingStore = (
-  assertCurrent?: () => void,
-) => BindingStore & { readCompactionCount?: (sessionId: string) => Promise<number> };
+export type OpenAgyBindingStore = (assertCurrent?: () => void) => BindingStore;
 
-export function scopeAgyTurnBindingStore(
-  openStore: OpenAgyBindingStore,
-  target: { sessionKey?: string; storePath?: string; agentId?: string } | undefined,
-): OpenAgyBindingStore {
-  return (assertCurrent) => ({
-    ...openStore(assertCurrent),
-    async readCompactionCount(sessionId) {
-      if (!target?.sessionKey || !target.storePath) {
-        throw new Error("Antigravity needs the exact OpenClaw transcript to resume this chat.");
-      }
-      const entry = await getSessionEntryAsync({
-        ...target,
-        sessionKey: target.sessionKey,
-        readConsistency: "latest",
-      });
-      assertCurrent?.();
-      if (entry?.sessionId !== sessionId) {
-        throw new Error("This chat changed before Antigravity could resume it.");
-      }
-      return entry.compactionCount ?? 0;
-    },
-  });
-}
+type ReadCheckpoint = NonNullable<
+  Parameters<AgentHarnessV2["runAttempt"]>[0]["hostCapabilities"]["readTranscriptCheckpoint"]
+>;
 
 type WireOptions = Parameters<typeof runAgyTurn>[0];
 type OwnedPlacement = AsyncDisposable & { readonly open: WireOptions["open"] };
@@ -64,7 +42,7 @@ type OwnedPlacement = AsyncDisposable & { readonly open: WireOptions["open"] };
 type BoundAgyTurnOptions = Pick<WireOptions, "prompt" | "signal" | "assertCurrent" | "onDelta"> & {
   /** Core serializes runs and reset for this canonical OpenClaw session. */
   sessionId: string;
-  transcriptGeneration: string;
+  readTranscriptCheckpoint: ReadCheckpoint;
   workspace: string;
   route: AgyRoute;
   catalog: Readonly<Pick<AgyRoute, "backend" | "agentId" | "profile"> & { models: AgyCatalog }>;
@@ -119,12 +97,14 @@ export async function runBoundAgyTurn(options: BoundAgyTurnOptions): Promise<Agy
       "The Antigravity session no longer matches its agent, workspace, profile, or model. Start a new session explicitly.",
     );
   }
-  const compactionCount = await store.readCompactionCount?.(sessionId);
+  const checkpoint = await options.readTranscriptCheckpoint();
   assertCurrent();
   if (
     previous &&
-    (previous.transcriptGeneration !== options.transcriptGeneration ||
-      (compactionCount !== undefined && (previous.compactionCount ?? 0) !== compactionCount))
+    !checkpoint.matches({
+      generation: previous.transcriptGeneration,
+      compactionCount: previous.compactionCount,
+    })
   ) {
     // The committed host window changed. Check durable facts, so a restart after
     // the checkpoint cannot accidentally resume the pre-compact conversation.
@@ -153,8 +133,8 @@ export async function runBoundAgyTurn(options: BoundAgyTurnOptions): Promise<Agy
           route,
           workspace,
           conversationId,
-          transcriptGeneration: options.transcriptGeneration,
-          ...(compactionCount === undefined ? {} : { compactionCount }),
+          transcriptGeneration: checkpoint.generation,
+          compactionCount: checkpoint.compactionCount,
         });
         if (!created) {
           throw new Error(

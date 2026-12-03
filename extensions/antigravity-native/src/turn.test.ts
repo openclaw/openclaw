@@ -54,10 +54,20 @@ process.stdin.on("end", () => {
 });
 `;
 
+const readFixtureCheckpoint =
+  (generation: string, compactionCount = 0, current = true) =>
+  async () => ({
+    generation,
+    compactionCount,
+    matches: () => current,
+  });
+
 async function withFixture(
   mode: string,
   body: (
-    options: Parameters<typeof runAgyTurn>[0] & { transcriptGeneration: string },
+    options: Parameters<typeof runAgyTurn>[0] & {
+      readTranscriptCheckpoint: ReturnType<typeof readFixtureCheckpoint>;
+    },
     cwd: string,
   ) => Promise<void>,
 ) {
@@ -101,7 +111,7 @@ async function withFixture(
           };
         },
         requestedModel: model,
-        transcriptGeneration: "unchanged-transcript",
+        readTranscriptCheckpoint: readFixtureCheckpoint("unchanged-transcript"),
         expectedConversationId: expectedId,
         signal: AbortSignal.timeout(10_000),
         assertCurrent() {},
@@ -284,13 +294,12 @@ it.for([
     const options = {
       ...wire,
       sessionId: "host-session",
-      transcriptGeneration: generation,
+      readTranscriptCheckpoint: readFixtureCheckpoint(generation, compactionCount, false),
       workspace: cwd,
       route,
       catalog: { ...route, models: [{ id: model, label: "Flash Low" }] },
       store: {
         lookup: async () => saved,
-        readCompactionCount: async () => compactionCount,
         delete: async () => {
           saved = undefined;
           return true;

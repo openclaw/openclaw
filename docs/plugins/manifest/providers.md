@@ -193,12 +193,13 @@ Use `providerRequest` for cheap request-compatibility metadata that generic requ
 
 Provider fields:
 
-| Field                 | Type         | What it means                                                                           |
-| --------------------- | ------------ | --------------------------------------------------------------------------------------- |
-| `family`              | `string`     | Provider family label used by generic request compatibility decisions and diagnostics.  |
-| `compatibilityFamily` | `"moonshot"` | Optional provider-family compatibility bucket for shared request helpers.               |
-| `openAICompletions`   | `object`     | OpenAI-compatible completions request flags. `supportsStreamingUsage` is the only flag. |
-| `modelParamsSchema`   | `object`     | JSON Schema for this provider's per-model runtime params.                               |
+| Field                  | Type            | What it means                                                                                                                     |
+| ---------------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `family`               | `string`        | Provider family label used by generic request compatibility decisions and diagnostics.                                            |
+| `compatibilityFamily`  | `"moonshot"`    | Optional provider-family compatibility bucket for shared request helpers.                                                         |
+| `openAICompletions`    | `object`        | OpenAI-compatible completions request flags. `supportsStreamingUsage` is the only flag.                                           |
+| `modelParamsSchema`    | `object`        | JSON Schema for this provider's per-model runtime params.                                                                         |
+| `transcriptCompaction` | `"native-only"` | Keeps queued transcript compaction on the selected native route and model instead of allowing a different model or host fallback. |
 
 `modelParamsSchema` validates `params` in `agents.defaults.models["provider/model"]`
 and `agents.entries.<agentId>.models["provider/model"]`. It applies only to the

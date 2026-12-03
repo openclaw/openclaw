@@ -16,6 +16,7 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { bindUserTurnTranscriptAnnotation } from "../../sessions/user-turn-transcript-annotation.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { loadSkillLibrarySelection } from "../../skills/library/selection.js";
@@ -192,6 +193,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     signal: lifetime.signal,
   });
   const recorder = attempt.userTurnTranscriptRecorder;
+  const transcriptAdmission = recorder && getUserTurnTranscriptAdmissionOwner(recorder);
   const sessionTarget = attempt.sessionTarget ? cloneSnapshot(attempt.sessionTarget) : undefined;
   const annotateCurrentUserTurn =
     attempt.userTurnTranscriptRecorder &&
@@ -489,6 +491,21 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       }
     },
     ...(annotateCurrentUserTurn ? { annotateCurrentUserTurn } : {}),
+    ...(transcriptAdmission && !attempt.suppressNextUserMessagePersistence
+      ? {
+          async readTranscriptCheckpoint() {
+            assertActive();
+            const { readNativeHarnessTranscriptCheckpoint } =
+              await import("../../config/sessions/session-native-restart-recovery.js");
+            assertActive();
+            const receipt = transcriptAdmission.receipt();
+            if (!receipt?.generation || transcriptAdmission.blocked()) {
+              throw new Error("This run has no admitted transcript checkpoint.");
+            }
+            return readNativeHarnessTranscriptCheckpoint(receipt, assertActive);
+          },
+        }
+      : {}),
     ...media.capabilities,
     ...bindBoundedSeed(attempt, assertActive, withCaller, lifetime.signal, media),
     ...bindHarnessTrajectory(attempt, assertActive.assertScopeCurrent),

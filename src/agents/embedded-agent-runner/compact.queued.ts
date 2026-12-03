@@ -357,6 +357,7 @@ async function compactEmbeddedAgentSessionImpl(
               ...requestedSelection,
               config,
               manifestPlugins: metadataSnapshot,
+              providerMetadataOwners: metadataSnapshot.owners,
               allowPluginNormalization: false,
             });
             return [
@@ -418,10 +419,11 @@ async function compactEmbeddedAgentSessionImpl(
         boundHarnessRuntime: params.agentHarnessId,
         preparedRuntimePlan: params.runtimePlan,
         selectedHarnessRuntime: lockedHarnessRuntime,
+        providerMetadataOwners: preparedModelRuntime.metadataSnapshot?.owners,
       });
       const lockedNativeHarness =
         Boolean(lockedHarnessRuntime && lockedHarnessRuntime !== "openclaw") ||
-        ceProvider === "antigravity-native";
+        resolvedCompactionTarget.nativeOnlyCompaction === true;
       // Ensure the policy-selected harness plugin so selection can pick implicit codex.
       await ensureSelectedAgentHarnessPlugin({
         config: params.config,
@@ -550,6 +552,7 @@ async function compactEmbeddedAgentSessionImpl(
           agentDir,
           modelId: preparedParams.model,
           harnessRuntime: preparedHarnessRuntime,
+          providerMetadataOwners: preparedModelRuntime.metadataSnapshot?.owners,
         }),
         ...resolveContextEngineCapabilities({
           config: preparedParams.config,

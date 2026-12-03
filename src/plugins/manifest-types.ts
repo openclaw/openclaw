@@ -146,6 +146,8 @@ export type PluginManifestProviderEndpoint = {
 export type PluginManifestProviderRequestProvider = {
   family?: string;
   compatibilityFamily?: "moonshot";
+  /** Transcript summaries stay on this provider’s selected native route and model. */
+  transcriptCompaction?: "native-only";
   /** Schema for this provider's per-model params; defaults are documentation only. */
   modelParamsSchema?: JsonSchemaObject;
   openAICompletions?: {

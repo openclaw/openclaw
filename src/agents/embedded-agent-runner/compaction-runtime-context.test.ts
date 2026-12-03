@@ -298,11 +298,12 @@ describe("compaction runtime context", () => {
   });
 
   it("does not send Antigravity history to a configured compaction model", () => {
-    checkTarget(
+    const result = checkTarget(
       { provider: "antigravity-native", modelId: "enrolled-model", config: config("openai/other") },
       "antigravity-native",
       "enrolled-model",
     );
+    expect(result.nativeOnlyCompaction).toBe(true);
   });
 
   it("forwards only target-matching prepared auth plans", () => {

@@ -110,6 +110,13 @@ history or proof that a parent consumed the child's result.
 
 ### Fresh native thread seeds
 
+For a native cursor backed by an OpenClaw transcript, the optional
+`hostCapabilities.readTranscriptCheckpoint()` reads the current admitted input’s
+continuity checkpoint. Persist its `generation` and `compactionCount` with the
+cursor, then call `checkpoint.matches(previous)` on the next admitted turn.
+If it does not match, carry the retained host history into a fresh native thread
+instead of resuming the old one. The checkpoint is data, not execution authority.
+
 The optional `hostCapabilities.prepareBoundedSeed({ assertCurrent, signal, tokenBudget })`
 returns a readonly `AgentMessage[]`. Call it after native reuse fails, before
 injecting history; older version-1 hosts keep their bounded selection.

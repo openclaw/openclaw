@@ -86,8 +86,9 @@ export async function runAccountAttempt(
   const recorder = params.userTurnTranscriptRecorder;
   const admittedMessage = recorder?.message ?? (await recorder?.resolveMessage());
   const admission = recorder?.getAdmissionReceipt();
+  const { readTranscriptCheckpoint } = params.hostCapabilities;
   assertCurrent();
-  if (!admission?.generation) {
+  if (!admission || !readTranscriptCheckpoint) {
     throw new AgentHarnessPreflightError(
       "Antigravity needs the current OpenClaw transcript generation before it can start or resume.",
     );
@@ -230,7 +231,7 @@ export async function runAccountAttempt(
     });
   const result = await runBoundAgyTurn({
     sessionId: params.sessionId,
-    transcriptGeneration: admission.generation,
+    readTranscriptCheckpoint,
     workspace,
     route,
     catalog: {

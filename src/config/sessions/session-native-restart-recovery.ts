@@ -61,6 +61,30 @@ export function hasNativeHarnessTranscriptAdmission(
   });
 }
 
+type TranscriptCheckpoint = Readonly<{ generation?: string; compactionCount?: number }>;
+
+/** The live writer can compare its branch with the checkpoint a native cursor consumed. */
+export async function readNativeHarnessTranscriptCheckpoint(
+  receipt: TranscriptTurnAdmission,
+  assertActive: () => void,
+) {
+  const { agentId, sessionKey, storePath, generation } = receipt;
+  const entry = await readSessionEntryReadOnlyInWorker(
+    { agentId, sessionKey, storePath, readConsistency: "latest" },
+    assertActive,
+  );
+  if (!entry || entry.sessionId !== receipt.sessionId) {
+    throw new Error("Cannot read a checkpoint for the admitted transcript.");
+  }
+  const compactionCount = entry.compactionCount ?? 0;
+  return Object.freeze({
+    generation,
+    compactionCount,
+    matches: (previous: TranscriptCheckpoint) =>
+      previous.generation === generation && (previous.compactionCount ?? 0) === compactionCount,
+  });
+}
+
 /** Record custody before a native writer starts; terminal lifecycle settlement clears it. */
 export async function recordNativeRestartRecovery(
   target:

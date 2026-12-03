@@ -182,8 +182,8 @@ it.each([
   });
 });
 
-it("admits local Guarded only for exact, exclusively host-governed tools without using native consent", async () => {
-  await withOpenClawTestState({ label: "host-governed-guarded" }, async () => {
+it.each(["guarded", "read-only"] as const)("admits host-governed %s", async (permissionMode) => {
+  await withOpenClawTestState({ label: "host-governed-restricted" }, async () => {
     const harness = {
       id: "fixture",
       label: "Fixture",
@@ -203,13 +203,13 @@ it("admits local Guarded only for exact, exclusively host-governed tools without
       tools: { deny: ["exec"] },
     };
     setRuntimeConfigSnapshot(cfg);
-    const entry = { sessionId, updatedAt: 1, permissionMode: "guarded" } as const;
+    const entry = { sessionId, updatedAt: 1, permissionMode } as const;
     await replaceSessionEntry({ agentId, sessionKey }, entry);
     const session = { cfg, agentId, sessionKey, entry, callerCanConsent: true };
     const run = { config: cfg, agentId, sessionKey, sessionId, senderIsOwner: true };
     expect(resolveAgentHarnessSessionExecutionRestriction({ ...session, harness })).toBeUndefined();
     await expect(
-      assertAgentHarnessExecutionEnvironment(harness, { ...run, permissionMode: "guarded" }),
+      assertAgentHarnessExecutionEnvironment(harness, { ...run, permissionMode }),
     ).resolves.toBe(false);
 
     // Exact policy alone can still leave ambient native tools when policy permits them.
@@ -225,7 +225,6 @@ it("admits local Guarded only for exact, exclusively host-governed tools without
     }
 
     for (const [changes, reason] of [
-      [{ entry: { ...entry, permissionMode: "read-only" } }, "permission-mode"],
       [{ entry: { ...entry, permissionMode: "workspace" } }, "permission-mode"],
       [{ entry: { ...entry, sandbox: "required" } }, "sandbox-required"],
       [{ cfg: { agents: { defaults: { sandbox: { mode: "all" } } } } }, "sandbox"],
@@ -240,7 +239,7 @@ it("admits local Guarded only for exact, exclusively host-governed tools without
     await expect(
       assertAgentHarnessExecutionEnvironment(harness, {
         ...run,
-        permissionMode: "guarded",
+        permissionMode,
         requireWorkspaceOnly: true,
       }),
     ).rejects.toThrow("required workspace boundary");
@@ -248,7 +247,7 @@ it("admits local Guarded only for exact, exclusively host-governed tools without
     // Direct runs do not pass through chat.send's check of a durable exec host.
     await replaceSessionEntry({ agentId, sessionKey }, { ...entry, execHost: "node" });
     await expect(
-      assertAgentHarnessExecutionEnvironment(harness, { ...run, permissionMode: "guarded" }),
+      assertAgentHarnessExecutionEnvironment(harness, { ...run, permissionMode }),
     ).rejects.toThrow("cannot use this chat's remote execution environment");
 
     // A stale remembered and per-chat entry cannot enable the native-consent branch.

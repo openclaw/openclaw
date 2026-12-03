@@ -1,7 +1,7 @@
 import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness";
 import type { AgentHarnessCompactParams } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createNativeSessionCommitFinalizer } from "openclaw/plugin-sdk/agent-harness-session-runtime";
-import { scopeAgyTurnBindingStore, type OpenAgyBindingStore } from "./bound-turn.js";
+import type { OpenAgyBindingStore } from "./bound-turn.js";
 import type { AgyEnrollmentOwner } from "./managed-enrollment.js";
 
 const runtime = "antigravity-native";
@@ -104,11 +104,7 @@ export function createAntigravityAccountHarness(
     },
     async runAttempt(params) {
       const { runAccountAttempt } = await import("./account-turn.js");
-      return runAccountAttempt(
-        params,
-        scopeAgyTurnBindingStore(openStore, params.sessionTarget),
-        enrollment,
-      );
+      return runAccountAttempt(params, openStore, enrollment);
     },
     async compact(
       params: AgentHarnessCompactParams &
