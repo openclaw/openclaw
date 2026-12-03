@@ -366,10 +366,11 @@ async function waitForGatewayReady(
   fetchImpl: typeof fetch = fetch,
   signal?: AbortSignal,
   record?: (diagnostic: GatewayReadinessDiagnostic) => void,
-  spawnedAtMs = Date.now(),
+  spawnedAtMs?: number,
 ) {
   const finishPhase = beginUiE2ePhase("gateway-readiness");
   const startedAt = Date.now();
+  const childSpawnedAt = spawnedAtMs ?? startedAt;
   const probes: GatewayReadinessDiagnostic["probes"] = [];
   let outcome: GatewayReadinessDiagnostic["outcome"] = "timeout";
   let attempts = 0;
@@ -470,7 +471,7 @@ async function waitForGatewayReady(
             }
             if (
               probe.uptimeMs !== undefined &&
-              probe.uptimeMs > Date.now() - spawnedAtMs + GATEWAY_READINESS_UPTIME_SKEW_MS
+              probe.uptimeMs > Date.now() - childSpawnedAt + GATEWAY_READINESS_UPTIME_SKEW_MS
             ) {
               probe.error = "foreign-responder";
               return false;
