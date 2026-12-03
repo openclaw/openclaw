@@ -8,7 +8,7 @@ import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
-import { cronJob, cronList } from "./cron-fixtures.test-support.ts";
+import { cronJob, cronList, cronSidebarFeatureMethods } from "./cron-fixtures.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI Cron loading mocked Gateway E2E",
@@ -47,6 +47,34 @@ function run(ts: number, jobId: string, summary: string) {
 }
 
 suite.define(() => {
+  it("keeps the overview action in place when a disabled scheduler is reported", async () => {
+    await suite.withPage(contextOptions, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        featureMethods: cronSidebarFeatureMethods,
+        heldMethods: ["cron.status"],
+        methodResponses: {
+          "cron.list": emptyList,
+          "cron.status": { enabled: false, jobs: 0, nextWakeAtMs: null },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}automations`);
+      await gateway.waitForRequest("cron.status");
+      const overview = page.locator(".cron-overview-empty");
+      const create = overview.getByRole("button", { name: "New automation", exact: true });
+      // The absence of a list is already known; only the scheduler receipt is outstanding.
+      await overview.getByRole("link", { name: "All runs", exact: true }).waitFor();
+      await page.evaluate(() => document.fonts.ready);
+      const actionTop = () => create.evaluate((button) => button.getBoundingClientRect().top);
+      const before = await actionTop();
+
+      await gateway.resolveDeferred("cron.status");
+
+      const warning = page.getByRole("status").filter({ hasText: "Scheduler disabled" });
+      await warning.waitFor();
+      expect(await actionTop()).toBeCloseTo(before, 0);
+    });
+  });
+
   it("reopens the same automation link after a failed read and page reload", async () => {
     await suite.withPage(contextOptions, async ({ page }) => {
       const job = cronJob("garden-inventory", "Weekly garden inventory");

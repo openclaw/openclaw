@@ -44,7 +44,6 @@ export function CronView(props: CronProps) {
       ) : mode() === "overview" ? (
         // Run history outlives the definitions listed in the sidebar.
         <>
-          <OverviewNotices {...props} />
           <div class="cron-overview-empty">
             <PanelEmptyState
               icon={<Icon name="automations" />}
@@ -81,6 +80,8 @@ export function CronView(props: CronProps) {
               }
             />
           </div>
+          {/* Scheduler status arrives independently; notices must not move the overview actions. */}
+          <OverviewNotices {...props} />
         </>
       ) : (
         <Errored
