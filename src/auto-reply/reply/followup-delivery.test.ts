@@ -132,18 +132,19 @@ describe("resolveFollowupDeliveryDecision", () => {
     },
   );
 
-  it("quotes the source of a coalesced WhatsApp follow-up, but not a standalone one", async () => {
+  it.each([
+    ["allow", "Queued answer", "second-message"],
+    ["deny", "Queued answer", undefined],
+    ["deny", "[[reply_to_current]] Queued answer", "second-message"],
+  ] as const)("threads a queued WhatsApp answer: %s, %s", async (policy, text, expected) => {
     const turn = createTurn();
     turn.queued.originatingChannel = turn.queued.run.messageProvider = "whatsapp";
     turn.queued.originatingReplyToMode = "batched";
     turn.queued.messageId = "second-message";
-    for (const policy of ["allow", "deny"] as const) {
-      turn.queued.originatingReplyThreading = { implicitCurrentMessage: policy };
-      const decision = await decide(turn, createSettledExecution("Queued answer"));
-      expect(decision.kind === "deliver" && decision.payloads.map((p) => p.replyToId)).toEqual([
-        policy === "allow" ? "second-message" : undefined,
-      ]);
-    }
+    turn.queued.originatingReplyThreading = { implicitCurrentMessage: policy };
+    const decision = await decide(turn, createSettledExecution(text));
+    const targets = decision.kind === "deliver" && decision.payloads.map((p) => p.replyToId);
+    expect(targets).toEqual([expected]);
   });
 
   it("spends the queued DM's first reply on commentary, not again on its failure fallback", async () => {
