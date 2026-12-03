@@ -227,16 +227,14 @@ export function resolveGatewayOptions(opts?: GatewayCallOptions) {
     token,
     timeoutMs,
     target,
+    ignoreEnvUrlOverride: localConfig !== undefined || configuredRemoteOverride,
     ...(localConfig
       ? {
           config: localConfig,
           localPortOverride: resolveGatewayPort(localConfig),
-          ignoreEnvUrlOverride: true,
           tlsFingerprint: context?.gatewayTlsFingerprint,
         }
-      : configuredRemoteOverride
-        ? { ignoreEnvUrlOverride: true }
-        : {}),
+      : {}),
   };
 }
 
