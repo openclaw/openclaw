@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { prepareThinkingProfileFixture } from "../agents/model-profile-thinking.test-support.js";
+import type { ProviderDefaultThinkingPolicyContext } from "../plugins/provider-thinking.types.js";
 import type { ThinkingCatalogEntry, ThinkLevel } from "./thinking.shared.js";
 
 const mocks = vi.hoisted(() => ({ profile: vi.fn() }));
@@ -32,6 +34,56 @@ function thinkingModel(entry: Omit<ThinkingCatalogEntry, "provider" | "id"> = {}
   };
 }
 const baseLevels = ["off", "minimal", "low", "medium", "high"];
+
+it("offers only an exact prepared profile default through the selected owner's ladder", () => {
+  const backing = " backing-model ";
+  const model = thinkingModel({ params: { canonicalModelId: backing }, reasoning: true });
+  const preparedModelProfile = prepareThinkingProfileFixture({
+    provider: model.provider,
+    modelId: model.model,
+    wireModelId: model.model,
+    catalogCanonicalModelId: backing,
+    level: "high",
+  });
+  const input = { ...model, agentRuntime: "openclaw", preparedModelProfile };
+  mocks.profile.mockImplementation(
+    ({ context }: { context: ProviderDefaultThinkingPolicyContext }) => ({
+      levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+      defaultLevel: context.modelProfileDefaultThinkingLevel ?? "low",
+    }),
+  );
+  expect(resolveThinkingSelectionForModel(input)).toMatchObject({
+    level: "high",
+    requestedLevel: "high",
+  });
+  expect(resolveThinkingSelectionForModel({ ...input, level: "low" }).level).toBe("low");
+  expect(
+    resolveThinkingSelectionForModel({
+      ...input,
+      ...thinkingModel({ params: { canonicalModelId: "" }, reasoning: true }),
+    }).level,
+  ).toBe("low");
+  expect(
+    resolveThinkingSelectionForModel({
+      ...input,
+      ...thinkingModel({
+        params: { canonicalModelId: backing },
+        reasoning: true,
+        compat: { defaultThinkingLevel: "medium" },
+      }),
+    }).level,
+  ).toBe("medium");
+  expect(
+    resolveThinkingSelectionForModel({
+      ...input,
+      ...thinkingModel({
+        params: { canonicalModelId: backing },
+        thinkingLevelMap: { high: null },
+        reasoning: true,
+      }),
+    }).level,
+  ).toBe("medium");
+});
 
 describe("thinking normalization", () => {
   it("normalizes streaming reasoning visibility", () => {

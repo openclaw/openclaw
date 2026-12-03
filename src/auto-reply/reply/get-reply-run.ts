@@ -126,14 +126,16 @@ async function executePreparedReplyContext(
   readAdmissionConfig: () => OpenClawConfig,
 ) {
   const { params, thinkingRuntime } = context;
+  const thinkingModel = findModelInCatalog(
+    params.modelState.allowedModelCatalog,
+    params.provider,
+    params.model,
+  );
   const preparedModelProfile = prepareCandidateModelProfile({
     provider: params.provider,
     modelId: params.model,
-    wireModelId: findModelInCatalog(
-      params.modelState.allowedModelCatalog,
-      params.provider,
-      params.model,
-    )?.id,
+    wireModelId: thinkingModel?.id,
+    modelParams: thinkingModel?.params,
     runtime: thinkingRuntime,
     policy: resolveProviderModelProfilePolicy({ provider: params.provider }),
     previous: params.preparedModelProfile,

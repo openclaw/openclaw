@@ -1,4 +1,5 @@
 import type { ModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
+import type { AgentProfileV2Chat } from "agentprofiles";
 import type { ThinkLevel } from "../auto-reply/thinking.shared.js";
 import type { ThinkingLevelMap } from "../llm/types.js";
 
@@ -30,6 +31,10 @@ export type ProviderDefaultThinkingPolicyContext = ProviderThinkingPolicyContext
   /** Base URL from the selected catalog route, when known. */
   baseUrl?: string | null;
   reasoning?: boolean;
+  /** Default from the resolved profile for this selected model and runtime. */
+  modelProfileDefaultThinkingLevel?: NonNullable<
+    NonNullable<AgentProfileV2Chat["defaults"]>["reasoning"]
+  >["level"];
   /** Thinking-to-wire mapping from the selected model route. */
   thinkingLevelMap?: ThinkingLevelMap;
   params?: Record<string, unknown>;

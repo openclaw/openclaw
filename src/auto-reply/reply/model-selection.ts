@@ -17,6 +17,7 @@ import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
 import { resolveModelProviderAuthConfig } from "../../agents/model-auth-provider-route.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import type { ModelFallbackRouteResolution } from "../../agents/model-fallback.types.js";
+import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import {
@@ -90,7 +91,10 @@ type ModelSelectionState = {
   resolveThinkingCatalog: (
     selection?: ThinkingDefaultSelection,
   ) => Promise<ModelCatalog | undefined>;
-  resolveDefaultThinkingLevel: (selection?: ThinkingDefaultSelection) => Promise<ThinkLevel>;
+  resolveDefaultThinkingLevel: (
+    selection?: ThinkingDefaultSelection,
+    preparedModelProfile?: PreparedCandidateModelProfile,
+  ) => Promise<ThinkLevel>;
   hasConfiguredThinkingDefault?: boolean;
   /** Default reasoning level from model capability: "on" if model has reasoning, else "off". */
   resolveDefaultReasoningLevel: (selection?: ThinkingDefaultSelection) => Promise<"on" | "off">;
@@ -646,15 +650,24 @@ export async function createModelSelectionState(params: {
   const defaultThinkingLevels = new Map<string, ThinkLevel>();
   const resolveDefaultThinkingLevel = async (
     selection: ThinkingDefaultSelection | undefined = currentSelection,
+    preparedModelProfile?: PreparedCandidateModelProfile,
   ): Promise<ThinkLevel> => {
     if (!selection) {
       return "off";
     }
     const thinkingSelection = resolveThinkingSelection(selection);
+    const profile = preparedModelProfile?.modelProfile.resolved;
     const cacheKey = JSON.stringify([
       selection.provider,
       selection.model,
       thinkingSelection.agentRuntime,
+      profile?.context.providerId,
+      profile?.context.canonicalModelId,
+      profile?.context.wireModelId,
+      profile?.context.runtime,
+      preparedModelProfile?.catalogCanonicalModelId,
+      profile?.profileId,
+      profile?.common?.behavior?.chat?.defaults?.reasoning?.level,
     ]);
     const cached = defaultThinkingLevels.get(cacheKey);
     if (cached) {
@@ -666,6 +679,7 @@ export async function createModelSelectionState(params: {
       resolveThinkingDefault({
         ...thinkingParams,
         catalog: await resolveThinkingCatalog(thinkingSelection),
+        preparedModelProfile,
       });
     defaultThinkingLevels.set(cacheKey, resolved);
     return resolved;

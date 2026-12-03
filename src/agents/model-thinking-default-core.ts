@@ -11,6 +11,7 @@ import { resolveAgentEntry } from "./agent-scope-config.js";
 import { createBundledStaticCatalogModelResolver } from "./embedded-agent-runner/model.static-catalog.js";
 import { mergeConfiguredThinkingLevelMap } from "./model-catalog-metadata.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
+import type { PreparedCandidateModelProfile } from "./model-profile.types.js";
 import { withoutOverriddenThinkingProfile } from "./model-compat-catalog.js";
 import { resolveModelExtraParamSources } from "./model-extra-params.js";
 import { buildConfiguredModelCatalog } from "./model-selection-shared.js";
@@ -21,6 +22,7 @@ type ThinkingDefaultParams = {
   model: string;
   catalog?: ModelCatalogEntry[];
   agentRuntime?: string | null;
+  preparedModelProfile?: PreparedCandidateModelProfile;
   agentId?: string;
   /** Resolve what the agent inherits: skip only its own thinkingDefault. */
   withoutAgentThinkingDefault?: boolean;

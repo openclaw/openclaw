@@ -29,6 +29,8 @@ type AgentRuntimeModel = {
   api?: string;
   provider?: string;
   baseUrl?: string;
+  /** Runtime model metadata supplied by the selected catalog row. */
+  params?: Readonly<Record<string, unknown>>;
   reasoning?: boolean;
   input?: readonly string[];
   cost?: {

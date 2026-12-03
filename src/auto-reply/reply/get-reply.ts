@@ -863,10 +863,12 @@ async function resolveReplyFromConfig(
       sessionKey: resolveRuntimePolicySessionKey({ agentId, cfg, ctx: finalized, sessionKey }),
       sessionEntry,
     });
+    const thinkingModel = findModelInCatalog(runModelState.allowedModelCatalog, runProvider, runModel);
     const preparedModelProfile = prepareCandidateModelProfile({
       provider: runProvider,
       modelId: runModel,
-      wireModelId: findModelInCatalog(runModelState.allowedModelCatalog, runProvider, runModel)?.id,
+      wireModelId: thinkingModel?.id,
+      modelParams: thinkingModel?.params,
       runtime: runRuntime,
       policy: resolveProviderModelProfilePolicy({ provider: runProvider }),
     });
@@ -883,7 +885,7 @@ async function resolveReplyFromConfig(
           agentEntry?.reasoningDefault != null || agentCfg?.reasoningDefault != null,
       });
     }
-    const modelLevels = await resolveRunModelLevels();
+    const modelLevels = await resolveRunModelLevels(preparedModelProfile);
 
     let stagedAttachmentPaths: ReadonlyMap<number, string> = hasStagedMediaFacts(finalized.media)
       ? new Map(

@@ -4,6 +4,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import type { Model } from "../../../llm/types.js";
 import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
 import { resolveRunModelFallbacksOverride } from "../../agent-scope.js";
 import { DEFAULT_PROVIDER } from "../../defaults.js";
@@ -15,6 +16,7 @@ import {
   resolveDefaultModelForAgent,
   resolveModelRefFromString,
 } from "../../model-selection.js";
+import type { PreparedCandidateModelProfile } from "../../model-profile.types.js";
 import { resolveThinkingDefault } from "../../model-thinking-default.js";
 import { OPENAI_PROVIDER_ID } from "../../openai-routing.js";
 import type { PreparedModelRuntimeInput } from "../../prepared-model-runtime.types.js";
@@ -111,16 +113,39 @@ export function resolveInitialThinkLevel(params: {
   agentId?: string;
   provider: string;
   modelId: string;
-  model: { reasoning?: boolean };
+  model: Partial<
+    Pick<Model, "api" | "baseUrl" | "compat" | "id" | "params" | "reasoning" | "thinkingLevelMap">
+  >;
+  agentRuntime?: string;
+  preparedModelProfile?: PreparedCandidateModelProfile;
 }): ThinkLevel {
   if (params.requested) {
     return params.requested;
   }
+  const profile = params.preparedModelProfile?.modelProfile.resolved;
+  const hasProfileDefault =
+    profile?.common?.behavior?.chat?.defaults?.reasoning?.level !== undefined;
   return resolveThinkingDefault({
     cfg: params.config ?? {},
     agentId: params.agentId,
     provider: params.provider,
     model: params.modelId,
+    ...(hasProfileDefault
+      ? {
+          agentRuntime: params.agentRuntime,
+          preparedModelProfile: params.preparedModelProfile,
+          catalogResolver: () => ({
+            provider: params.provider,
+            id: params.model.id ?? params.modelId,
+            api: params.model.api,
+            baseUrl: params.model.baseUrl,
+            compat: params.model.compat,
+            params: params.model.params,
+            reasoning: params.model.reasoning,
+            thinkingLevelMap: params.model.thinkingLevelMap,
+          }),
+        }
+      : {}),
     catalog: [
       {
         provider: params.provider,

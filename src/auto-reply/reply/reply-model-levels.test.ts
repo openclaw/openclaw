@@ -1,8 +1,13 @@
 import { getEventListeners } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { prepareThinkingProfileFixture } from "../../agents/model-profile-thinking.test-support.js";
 import type { ThinkLevel } from "../thinking.js";
 import { createReplyModelLevelResolver } from "./reply-model-levels.js";
+
+type LevelDefault = Parameters<
+  typeof createReplyModelLevelResolver
+>[0]["modelState"]["resolveDefaultThinkingLevel"];
 
 const selection = {
   provider: "openai",
@@ -11,6 +16,29 @@ const selection = {
   reasoningLevel: "off" as const,
   reasoningExplicit: false,
 };
+
+it("keeps an inline status read from seeding the inferred profile default", async () => {
+  const resolveDefaultThinkingLevel = vi.fn<LevelDefault>(async (_selection, profile) =>
+    profile ? "high" : "medium",
+  );
+  const resolver = createReplyModelLevelResolver({
+    selection,
+    modelState: {
+      resolveDefaultThinkingLevel,
+      resolveDefaultReasoningLevel: async () => "off",
+    },
+  });
+  const preparedModelProfile = prepareThinkingProfileFixture({
+    provider: selection.provider,
+    modelId: selection.model,
+    level: "high",
+  });
+
+  await expect(resolver()).resolves.toMatchObject({ resolvedThinkLevel: "medium" });
+  await expect(resolver(preparedModelProfile)).resolves.toMatchObject({ resolvedThinkLevel: "high" });
+  await expect(resolver(preparedModelProfile)).resolves.toMatchObject({ resolvedThinkLevel: "high" });
+  expect(resolveDefaultThinkingLevel).toHaveBeenCalledTimes(2);
+});
 
 describe("reply model level cancellation", () => {
   it.each(["thinking", "reasoning"] as const)(

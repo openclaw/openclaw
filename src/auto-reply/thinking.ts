@@ -3,7 +3,9 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
+  readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
+import type { PreparedCandidateModelProfile } from "../agents/model-profile.types.js";
 import type { Model } from "../llm/types.js";
 import { resolveClaudeThinkingProfile } from "../plugins/provider-claude-thinking.js";
 import { resolveEffectiveThinkingProfile } from "../plugins/provider-thinking.js";
@@ -72,6 +74,7 @@ type ThinkingProfileParams = ThinkingCatalogQuery & {
   catalogResolver?: ThinkingCatalogResolver;
   agentRuntime?: string | null;
   configuredReasoning?: boolean;
+  preparedModelProfile?: PreparedCandidateModelProfile;
   providerPolicySource?: ProviderThinkingPolicySource;
 };
 
@@ -218,10 +221,25 @@ function resolveModelThinkingProfile(params: ThinkingProfileParams): ResolvedThi
   if (!provider) {
     return buildBaseThinkingProfile();
   }
+  const prepared = params.preparedModelProfile;
+  const profile = prepared?.modelProfile.resolved;
+  const runtime = normalizeOptionalLowercaseString(params.agentRuntime);
+  const modelId = normalizeOptionalString(params.model) ?? "";
+  // Catalog variants can retain the same visible model while changing its backing identity.
+  const modelProfileDefaultThinkingLevel =
+    profile &&
+    profile.context.providerId === providerRaw &&
+    profile.context.canonicalModelId === modelId &&
+    profile.context.wireModelId === candidate?.id &&
+    profile.context.runtime === (runtime === "openclaw" ? "embedded" : runtime) &&
+    prepared?.catalogCanonicalModelId === readStringValue(candidate?.params?.canonicalModelId)
+      ? profile.common?.behavior?.chat?.defaults?.reasoning?.level
+      : undefined;
   const context = {
     provider,
-    modelId: normalizeOptionalString(params.model) ?? "",
+    modelId,
     agentRuntime: params.agentRuntime,
+    ...(modelProfileDefaultThinkingLevel !== undefined ? { modelProfileDefaultThinkingLevel } : {}),
     api: candidate?.api,
     baseUrl: candidate?.baseUrl,
     reasoning: params.configuredReasoning ?? candidate?.configuredReasoning ?? candidate?.reasoning,
@@ -265,7 +283,6 @@ function resolveModelThinkingProfile(params: ThinkingProfileParams): ResolvedThi
         })
       : undefined;
   const pluginProfile = providerProfile ?? anthropicMessagesProfile;
-  const runtime = normalizeOptionalLowercaseString(params.agentRuntime);
   const mappedLevels =
     !runtime || runtime === "auto" || runtime === "openclaw"
       ? listMappedModelThinkingLevels(context).filter(

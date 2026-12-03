@@ -281,7 +281,10 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
   const skillsSnapshot = skillResult.skillsSnapshot;
   if (!resolvedThinkLevel) {
     resolvedThinkLevel = await traceRunPhase("reply.resolve_default_thinking", () =>
-      modelState.resolveDefaultThinkingLevel({ provider, model, agentRuntime: thinkingRuntime }),
+      modelState.resolveDefaultThinkingLevel(
+        { provider, model, agentRuntime: thinkingRuntime },
+        params.preparedModelProfile,
+      ),
     );
   }
   const allowedThinkingCatalog = modelState.allowedModelCatalog ?? [];

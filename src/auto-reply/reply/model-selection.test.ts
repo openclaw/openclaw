@@ -4,6 +4,7 @@ import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import { getContextWindowCaches } from "../../agents/context-cache.js";
 import { loadProviderScopedThinkingCatalog } from "../../agents/model-catalog.runtime.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
+import { prepareThinkingProfileFixture } from "../../agents/model-profile-thinking.test-support.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import { makeConfiguredModel } from "../../agents/test-helpers/provider-model-fixture.js";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -291,6 +292,44 @@ describe("catalog and thinking selection", () => {
       state.resolveDefaultThinkingLevel({ provider, model, agentRuntime: "codex" }),
     ).resolves.toBe("ultra");
     expect(ambient).not.toHaveBeenCalled();
+  });
+
+  it("keeps profile defaults and declared backing identities apart in the reply cache", async () => {
+    const provider = "fixture-provider";
+    const model = "fixture-model";
+    const resolve: PreparedThinkingPolicy["resolve"] = vi.fn((context) => ({
+      levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+      defaultLevel: context.modelProfileDefaultThinkingLevel ?? "medium",
+    }));
+    const row = {
+      provider,
+      id: model,
+      name: "Fixture",
+      reasoning: true,
+      params: { canonicalModelId: "current" },
+      [PREPARED_THINKING_POLICY]: { resolve },
+    };
+    const state = await createInitialState({}, provider, model, {
+      hasModelDirective: true,
+      preparedModelCatalog: preparedCatalog([row]),
+    });
+    vi.mocked(resolve).mockClear();
+    const selection = { provider, model, agentRuntime: "openclaw" };
+    const fixture = {
+      provider,
+      modelId: model,
+      wireModelId: model,
+      catalogCanonicalModelId: "current",
+    };
+    const high = prepareThinkingProfileFixture({ ...fixture, level: "high" });
+    const low = prepareThinkingProfileFixture({ ...fixture, level: "low" });
+    const stale = { ...high, catalogCanonicalModelId: "previous" };
+
+    await expect(state.resolveDefaultThinkingLevel(selection, high)).resolves.toBe("high");
+    await expect(state.resolveDefaultThinkingLevel(selection, low)).resolves.toBe("low");
+    await expect(state.resolveDefaultThinkingLevel(selection, stale)).resolves.toBe("medium");
+    await expect(state.resolveDefaultThinkingLevel(selection, high)).resolves.toBe("high");
+    expect(resolve).toHaveBeenCalledTimes(3);
   });
 });
 

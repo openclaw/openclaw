@@ -240,6 +240,7 @@ export async function prepareEmbeddedRunTransport(input: {
       provider,
       modelId,
       wireModelId: models.effective.id,
+      modelParams: models.effective.params,
       runtime: agentHarness.id,
       policy: resolveProviderModelProfilePolicy({
         provider,
@@ -268,6 +269,8 @@ export async function prepareEmbeddedRunTransport(input: {
     provider,
     modelId,
     model: models.effective,
+    agentRuntime: agentHarness.id,
+    preparedModelProfile,
   });
   const initialThinkLevel = modelSelectionChangedByHook
     ? (resolveCandidateThinkingLevel({

@@ -299,14 +299,16 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             executionProvider: runtime.cliExecutionProvider,
           });
         }
+        const thinkingModel = findModelInCatalog(
+          turn.followupRun.run.thinkingCatalog ?? [],
+          provider,
+          model,
+        );
         const preparedModelProfile = prepareCandidateModelProfile({
           provider,
           modelId: model,
-          wireModelId: findModelInCatalog(
-            turn.followupRun.run.thinkingCatalog ?? [],
-            provider,
-            model,
-          )?.id,
+          wireModelId: thinkingModel?.id,
+          modelParams: thinkingModel?.params,
           runtime: candidateAgentRuntime,
           policy: resolveProviderModelProfilePolicy({ provider }),
           previous: previousModelProfile,
