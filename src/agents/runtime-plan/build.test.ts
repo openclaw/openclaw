@@ -76,6 +76,12 @@ describe("AgentRuntimePlan", () => {
       const first = buildPlan({ harnessRuntime: "openclaw" });
       void first.transport.extraParams;
       void first.transcript.policy;
+      const firstPrompt = first.prompt.resolveSystemPromptContribution({
+        provider: "openai",
+        modelId: "gpt-5.4",
+        promptMode: "full",
+      });
+      expect(firstPrompt?.stablePrefix).toContain("<persona_latch>");
       expect(resolve).toHaveBeenCalledTimes(1);
       expect(first.modelProfile?.resolved.context).toMatchObject({
         providerId: "openai",
@@ -102,6 +108,13 @@ describe("AgentRuntimePlan", () => {
     try {
       const plan = buildPlan({ harnessRuntime: "codex", modelProfile: undefined });
       expect(plan.modelProfile).toBeUndefined();
+      expect(
+        plan.prompt.resolveSystemPromptContribution({
+          provider: "openai",
+          modelId: "gpt-5.4",
+          promptMode: "full",
+        }),
+      ).toBeUndefined();
       expect(resolve).not.toHaveBeenCalled();
     } finally {
       resolve.mockRestore();
@@ -147,6 +160,37 @@ describe("AgentRuntimePlan", () => {
       resolve.mockRestore();
     }
   });
+
+  it.each(["gpt-5.4", "another-model"])(
+    "keeps provider prompt contributions live once for %s",
+    (modelId) => {
+      const overlay = vi.fn(() => ({ stablePrefix: "Provider overlay." }));
+      const contribution = vi.fn(() => ({ dynamicSuffix: "Provider turn guidance." }));
+      const plan = buildPlan({
+        modelId,
+        providerRuntimeHandle: preparedHandle(
+          {
+            id: "openai",
+            label: "OpenAI",
+            auth: [],
+            resolvePromptOverlay: overlay,
+            resolveSystemPromptContribution: contribution,
+          },
+          { modelId },
+        ),
+      });
+      const result = plan.prompt.resolveSystemPromptContribution({
+        provider: "openai",
+        modelId,
+        promptMode: "full",
+      });
+      expect(result?.stablePrefix).toContain("Provider overlay.");
+      expect(result?.dynamicSuffix).toBe("Provider turn guidance.");
+      expect(result?.stablePrefix?.includes("<persona_latch>")).toBe(modelId === "gpt-5.4");
+      expect(overlay).toHaveBeenCalledOnce();
+      expect(contribution).toHaveBeenCalledOnce();
+    },
+  );
 
   it("defers default transport extra params until they are read", () => {
     const prepareProviderExtraParamsMock = vi.fn(() => undefined);
