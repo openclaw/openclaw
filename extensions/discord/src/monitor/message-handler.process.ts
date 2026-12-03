@@ -514,46 +514,52 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
       return { visibleReplySent: false };
     }
     let deliveryResult: LivePreviewDeliveryResult = { visibleReplySent: false };
-    await lifecycle.deliver({
-      kind: info.kind,
-      payload: deliverablePayload,
-      isError: deliverablePayload.isError === true,
-      deliverNormally: async () => {
-        if (abortSignal?.aborted) {
-          logSkippedDelivery("aborted before delivery");
-          return deliveryResult;
-        }
-        // Final replies need MESSAGE_CREATE so Discord advances unread state.
-        const freshPreviewFinal =
-          draftStream && isFinal && !draftPreview.isProgressMode && !deliverablePayload.isError;
-        const ttsSupplement = freshPreviewFinal
-          ? getReplyPayloadTtsSupplement(deliverablePayload)
-          : undefined;
-        const finalPayload =
-          ttsSupplement &&
-          ttsSupplement.visibleTextAlreadyDelivered !== true &&
-          !deliverablePayload.text?.trim()
-            ? { ...deliverablePayload, text: ttsSupplement.spokenText }
-            : deliverablePayload;
-        // Preserve intended user/role pings without escalating broadcast mentions.
-        const allowedMentions =
-          freshPreviewFinal && discordTextHasBroadcastMention(finalPayload.text ?? "")
-            ? TARGETED_ONLY_ALLOWED_MENTIONS
+    const deliverFinal = async () => {
+      await lifecycle.deliver({
+        kind: info.kind,
+        payload: deliverablePayload,
+        isError: deliverablePayload.isError === true,
+        deliverNormally: async () => {
+          if (abortSignal?.aborted) {
+            logSkippedDelivery("aborted before delivery");
+            return deliveryResult;
+          }
+          // Final replies need MESSAGE_CREATE so Discord advances unread state.
+          const freshPreviewFinal =
+            draftStream && isFinal && !draftPreview.isProgressMode && !deliverablePayload.isError;
+          const ttsSupplement = freshPreviewFinal
+            ? getReplyPayloadTtsSupplement(deliverablePayload)
             : undefined;
-        const reference = currentReplyReference();
-        deliveryResult = await deliverDiscordReply({
-          ...deliveryOptions,
-          replies: [finalPayload],
-          target: deliverTarget,
-          replyToId: reference && (isStatusNotice ? sourceReplyToId : reference.use()),
-          allowedMentions,
-          kind: info.kind,
-        });
-        return deliveryResult;
-      },
-      onNormalDelivered: isStatusNotice ? undefined : () => sourceReplyReference.markSent(),
-    });
-    return deliveryResult;
+          const finalPayload =
+            ttsSupplement &&
+            ttsSupplement.visibleTextAlreadyDelivered !== true &&
+            !deliverablePayload.text?.trim()
+              ? { ...deliverablePayload, text: ttsSupplement.spokenText }
+              : deliverablePayload;
+          // Preserve intended user/role pings without escalating broadcast mentions.
+          const allowedMentions =
+            freshPreviewFinal && discordTextHasBroadcastMention(finalPayload.text ?? "")
+              ? TARGETED_ONLY_ALLOWED_MENTIONS
+              : undefined;
+          const reference = currentReplyReference();
+          deliveryResult = await deliverDiscordReply({
+            ...deliveryOptions,
+            replies: [finalPayload],
+            target: deliverTarget,
+            replyToId: reference && (isStatusNotice ? sourceReplyToId : reference.use()),
+            allowedMentions,
+            kind: info.kind,
+          });
+          return deliveryResult;
+        },
+        onNormalDelivered: isStatusNotice ? undefined : () => sourceReplyReference.markSent(),
+      });
+      return deliveryResult;
+    };
+    // A card with open plan steps stays for the session's plan keeper.
+    return isStatusNotice
+      ? await deliverFinal()
+      : await draftPreview.deliverKeepingProgressPlan(info, deliverFinal);
   };
   const onDiscordDeliveryError = (err: unknown, info: { kind: string }) => {
     if (info.kind === "final") {

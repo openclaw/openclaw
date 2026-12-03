@@ -21,6 +21,7 @@ import { resolveTelegramTestUpload } from "./send.telegram-http.test-support.js"
 
 const DELIVERY_WARNING = "I couldn't deliver my reply. Please ask again.";
 type ProgressDraft = Parameters<NonNullable<ReplyDispatchRuntimeInfo["adoptProgressDraft"]>>[0];
+type KeptPlanDraft = Parameters<NonNullable<ReplyDispatchRuntimeInfo["keepProgressPlanDraft"]>>[0];
 function continuation(payload: ReplyPayload, adopt: (draft: ProgressDraft) => boolean) {
   return setReplyPayloadMetadata(payload, {
     progressContinuation: { adopt, close: () => undefined },
@@ -510,6 +511,52 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     );
     expect(finalAt).toBeGreaterThanOrEqual(0);
     expect(retiredAt).toBeGreaterThan(finalAt);
+  });
+
+  it("keeps a card with open plan steps after the final and updates it from later card writes", async () => {
+    const plan = (done: number) =>
+      ["Collect", "Draft", "Review", "Ship"].map((step, index) => ({
+        step,
+        status: index < done ? ("completed" as const) : ("pending" as const),
+      }));
+    let kept: KeptPlanDraft | undefined;
+    let progressId: number | undefined;
+    // The real reply path binds the core keeper; this producer captures the draft.
+    const finalReply = setReplyPayloadMetadata(
+      { text: "Collected; more steps later." },
+      {
+        keepProgressPlanDraft: (draft) => {
+          kept = draft;
+          return true;
+        },
+      },
+    );
+    await dispatch(async () => undefined, {
+      producer: async ({ dispatcher, replyOptions: options }) => {
+        await options?.onReplyStart?.();
+        await options?.onAssistantMessageStart?.();
+        await startTool(options, "collect");
+        progressId = [...visibleMessages.keys()][0];
+        await options?.onPlanUpdate?.({ phase: "update", explanation: "1/4", steps: plan(1) });
+        await eventually(() => visibleMessages.get(progressId!)).toContain("Draft");
+        dispatcher.sendFinalReply(finalReply);
+        const counts = dispatcher.getQueuedCounts();
+        return { queuedFinal: counts.final > 0, counts };
+      },
+    });
+    assert(kept && progressId !== undefined);
+    await vi.advanceTimersByTimeAsync(4_100);
+    expect(callsFor("sendMessage").at(-1)?.fields.text).toBe("Collected; more steps later.");
+    expect(callsFor("deleteMessage")).toEqual([]);
+
+    // A card write with no turn running edits the kept message in place.
+    kept.showPlan({ steps: plan(3), explanation: "3/4 complete", explanationFormat: "plain" });
+    await eventually(() => visibleMessages.get(progressId!)).toContain("3/4 complete");
+    expect(callsFor("editMessageText").at(-1)?.fields.message_id).toBe(progressId);
+
+    kept.retire();
+    await eventually(deletedIds).toEqual([progressId]);
+    expect(texts()).toEqual(["Collected; more steps later."]);
   });
 
   it("suppresses typed reasoning while preserving literal answer text when reasoning is off", async () => {

@@ -34,6 +34,7 @@ import {
   retainGatewayRootWorkAdmissionContinuation,
   runWithRetainedGatewayRootWork,
 } from "../process/gateway-work-admission.js";
+import { showProgressCardOnKeptDraft } from "../session-cards/progress-plan-keeper.js";
 import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
@@ -664,6 +665,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
   const unsubscribeLifecycle = onSessionLifecycleEvent((evt) => {
     sessionActivitySummaries.handleLifecycle(evt);
     if (evt.reason === "progress-card-reset" && evt.agentId) {
+      showProgressCardOnKeptDraft({ sessionKey: evt.sessionKey, agentId: evt.agentId }, null);
       // Card readers need not subscribe to session lists. Preserve the canonical
       // owner tuple even when distinct global rows share a display key.
       params.broadcast(

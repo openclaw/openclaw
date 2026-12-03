@@ -484,6 +484,14 @@ When the final answer is ready, OpenClaw tries to keep the chat clean:
   only when the tool log is enabled. See
   [Subagent yield handoff](/concepts/subagent-yield-handoff#progress-after-yield).
 
+- In `progress` mode on Telegram and Discord, a draft whose checklist still has
+  open steps stays after the final answer, which is sent as a fresh message.
+  Later [progress card](/tools/progress-card) writes in the session, including
+  ones from automation or wake turns without a draft of their own, edit that
+  message to show the current steps. It is deleted once no step is open or the
+  card is cleared, and a newer kept draft in the same session replaces it. It
+  shows only the checklist; the turn's tool lines end with the turn. The Gateway
+  holds it in memory, so after a restart it stays as last shown.
 - Otherwise, in `progress` mode on Discord, the final answer is sent as a fresh
   message and the status draft is deleted once that answer is delivered. Busy
   channels keep no orphaned tool log above the reply; error finals keep the draft

@@ -464,6 +464,57 @@ describe("Discord draft preview REST lifecycle", () => {
     expect([...visible.values()]).toEqual([]);
   });
 
+  it("keeps a card with open plan steps after the final and updates it from later card writes", async () => {
+    const { controller, rest, visible, requests, stream } = createContinuationHarness();
+    const plan = (done: number) =>
+      ["Collect", "Draft", "Review", "Ship"].map((step, index) => ({
+        step,
+        status: index < done ? ("completed" as const) : ("pending" as const),
+      }));
+    await pushTool(controller, "read", "collect");
+    await controller.pushPlanProgress(plan(1), { explanation: "1/4" });
+    await advancePreview(controller);
+    expect(visible.get("1")).toContain("Draft");
+    let kept: Parameters<NonNullable<ReplyDispatchRuntimeInfo["keepProgressPlanDraft"]>>[0];
+    const info: ReplyDispatchRuntimeInfo = {
+      kind: "final",
+      keepProgressPlanDraft: (draft) => {
+        kept = draft;
+        return true;
+      },
+    };
+    controller.freezeProgress();
+    await controller.deliverKeepingProgressPlan(info, async () => {
+      let visibleReplySent = false;
+      await controller.lifecycle.deliver({
+        kind: "final",
+        payload: { text: "Collected; more steps later." },
+        deliverNormally: async (payload) => {
+          await rest.post(Routes.channelMessages("c1"), { body: { content: payload.text } });
+          visibleReplySent = true;
+          return { visibleReplySent };
+        },
+      });
+      return { visibleReplySent };
+    });
+    await controller.cleanup();
+    expect([...visible.values()]).toEqual([
+      expect.stringContaining("Draft"),
+      "Collected; more steps later.",
+    ]);
+    expect(requests).not.toContain("DELETE");
+
+    // A card write with no turn running edits the kept message in place.
+    kept!.showPlan({ steps: plan(3), explanation: "3/4 complete", explanationFormat: "plain" });
+    await advancePreview(stream, 1_200);
+    expect(visible.get("1")).toContain("✅ Review");
+    expect(visible.get("1")).not.toContain("Read");
+
+    kept!.retire();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([...visible.values()]).toEqual(["Collected; more steps later."]);
+  });
+
   it("retains the progress draft after an error final is delivered", async () => {
     const { controller, rest, visible, requests } = createContinuationHarness({ realTimers: true });
     controller.draftStream?.update("Exec: failed");

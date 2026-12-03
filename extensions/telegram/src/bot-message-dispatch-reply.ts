@@ -539,6 +539,20 @@ async function deliverReplyWithNormalization(
             info.onPlatformSendDispatch,
             info.assertPlatformSendAuthorized,
             info.bindPendingFinalDelivery,
+            info.keepProgressPlanDraft &&
+              ((stream) => {
+                // Only the plan carries over; this turn's tool lines end with it.
+                const { plan, planExplanation, planExplanationFormat } =
+                  turn.progressCompositor.getSnapshot();
+                return info.keepProgressPlanDraft!(
+                  retainProgressDraft(turn, stream, {
+                    lines: [],
+                    plan,
+                    planExplanation,
+                    planExplanationFormat,
+                  }),
+                );
+              }),
           )
         : await turn.deliverLaneText({
             laneName: segment.lane,

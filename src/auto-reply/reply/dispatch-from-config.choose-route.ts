@@ -5,10 +5,12 @@ import {
 } from "openclaw/plugin-sdk/reply-payload";
 import { PARTICIPATION_RUNTIME_ERROR } from "../../agents/participation-ceiling.js";
 import { scopeCommandTranscriptId } from "../../config/sessions/command-transcript.js";
+import { resolveRequestedSessionStoreTarget } from "../../gateway/session-store-key.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { withClaimingHookAdmission } from "../../plugins/hook-claim-admission.js";
 import { createPluginSubagentRequesterContext } from "../../plugins/runtime/subagent-requester-context.js";
+import { keepProgressPlanDraft } from "../../session-cards/progress-plan-keeper.js";
 import { shouldDeferFinalTtsText } from "../../tts/captioned-final-eligibility.js";
 import {
   buildCaptionedFinalTextFallback,
@@ -540,6 +542,19 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
       send: (reply) => {
         if (deferFinalTtsText && reply.mediaUrl && reply.text?.trim()) {
           attachReplyDispatchUndeliveredFallback(reply, buildCaptionedFinalTextFallback(reply));
+        }
+        if (transcriptMirrorSessionKey) {
+          // Bind to the owner tuple the progress card store uses for this session.
+          setReplyPayloadMetadata(reply, {
+            keepProgressPlanDraft: (draft) => {
+              const owner = resolveRequestedSessionStoreTarget(
+                cfg,
+                transcriptMirrorSessionKey,
+                sessionAgentId,
+              );
+              return owner.ok && keepProgressPlanDraft(owner.value, draft);
+            },
+          });
         }
         return turnLedger.sendQueued("final", reply);
       },

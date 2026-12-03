@@ -416,13 +416,18 @@ export function createReplyDispatcher(
       deliveryStarted = true;
       const deliveredPayload =
         deliveryInput.kind === "prepared" ? deliveryInput.plan.payload : deliveryInput.payload;
-      const continuation =
-        info.kind === "final"
-          ? getReplyPayloadMetadata(deliveredPayload)?.progressContinuation
-          : undefined;
-      const deliveryInfo = continuation
-        ? { ...info, adoptProgressDraft: continuation.adopt }
-        : info;
+      const finalMetadata =
+        info.kind === "final" ? getReplyPayloadMetadata(deliveredPayload) : undefined;
+      const continuation = finalMetadata?.progressContinuation;
+      const keepProgressPlanDraft = finalMetadata?.keepProgressPlanDraft;
+      const deliveryInfo =
+        continuation || keepProgressPlanDraft
+          ? {
+              ...info,
+              ...(continuation ? { adoptProgressDraft: continuation.adopt } : {}),
+              ...(keepProgressPlanDraft ? { keepProgressPlanDraft } : {}),
+            }
+          : info;
       const result =
         deliveryInput.kind === "prepared" && options.deliverPrepared
           ? await options.deliverPrepared(deliveryInput.plan, deliveryInfo)

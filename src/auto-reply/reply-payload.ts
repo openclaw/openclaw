@@ -5,7 +5,10 @@ import {
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { FailoverReason } from "../agents/failover/signal.js";
-import type { ProgressContinuationCapability } from "../channels/progress-continuation.js";
+import type {
+  ProgressContinuationCapability,
+  ProgressPlanDraft,
+} from "../channels/progress-continuation.js";
 import type { ReplyToMode } from "../config/types.base.js";
 import type { AgentAssistantSourceReceipt } from "../infra/agent-events.types.js";
 import { hasReplyPayloadContent } from "../interactive/payload.js";
@@ -308,6 +311,8 @@ export type ReplyPayloadMetadata = {
   continuationStatus?: true;
   /** One-shot transfer of an identified ongoing progress surface to its core task owner. */
   progressContinuation?: ProgressContinuationCapability;
+  /** Hands a final's progress draft that shows open plan steps to its session's plan keeper. */
+  keepProgressPlanDraft?: (this: void, draft: ProgressPlanDraft) => boolean;
   /** Exact persisted delivery owner; WeakMap-only and never serialized. */
   pendingFinalDeliveryCompletion?: {
     commandOwnerReference?: CommandOwnerAssertion["recoveryReference"];

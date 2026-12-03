@@ -10,6 +10,7 @@ import {
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { dispatchReplyWithBufferedBlockDispatcher } from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
+import type { ReplyDispatchRuntimeInfo } from "openclaw/plugin-sdk/reply-runtime";
 import { deliverFallback } from "./bot-message-dispatch-delivery.js";
 import {
   enqueueDraftEvent,
@@ -28,6 +29,9 @@ import { hasTelegramNetworkErrorCode, TelegramRequestNotStartedError } from "./n
 import { renderTelegramProgressDraftPreview } from "./progress-draft-preview.js";
 import { editMessageTelegram } from "./send.js";
 
+type ProgressPlanDraft = Parameters<
+  NonNullable<ReplyDispatchRuntimeInfo["keepProgressPlanDraft"]>
+>[0];
 type BufferedDispatchParams = Parameters<typeof dispatchReplyWithBufferedBlockDispatcher>[0];
 type ReplyOptions = NonNullable<BufferedDispatchParams["replyOptions"]>;
 type CallbackPayload<K extends keyof ReplyOptions> =
@@ -214,11 +218,15 @@ export async function settleTelegramReplyNotice(
 }
 
 /**
- * Keeps a confirmed progress card after its turn for the owner that adopted it.
- * The card keeps Telegram's rendering, throttling and deletion; only the
- * adopting owner's prepared items reach it.
+ * Keeps a confirmed progress card after its turn for the owner that adopted or
+ * kept it. The card keeps Telegram's rendering, throttling and deletion; only
+ * that owner's prepared items and plans reach it.
  */
-export function retainProgressDraft(turn: Turn, stream: TelegramDraftStream) {
+export function retainProgressDraft(
+  turn: Turn,
+  stream: TelegramDraftStream,
+  initialSnapshot = turn.progressCompositor.getSnapshot(),
+) {
   // Retirement revokes the card synchronously: renders still queued here and
   // edits still waiting for Telegram admission are rejected before network I/O.
   let retired = false;
@@ -238,7 +246,7 @@ export function retainProgressDraft(turn: Turn, stream: TelegramDraftStream) {
     toolIcons: true,
     compactToolRuns: true,
     updateOnLineChange: true,
-    initialSnapshot: turn.progressCompositor.getSnapshot(),
+    initialSnapshot,
     update: (_text, options) => {
       if (retired) {
         return;
@@ -264,6 +272,8 @@ export function retainProgressDraft(turn: Turn, stream: TelegramDraftStream) {
   return {
     push: (item: Parameters<Turn["progressCompositor"]["pushItemEvent"]>[0]) =>
       enqueue(() => compositor.pushItemEvent(item)),
+    showPlan: ({ steps, ...options }: Parameters<ProgressPlanDraft["showPlan"]>[0]) =>
+      enqueue(() => compositor.pushPlanProgress([...steps], options)),
     retire: () => {
       retired = true;
       enqueue(async () => {
