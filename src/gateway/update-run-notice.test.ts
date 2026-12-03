@@ -145,9 +145,14 @@ describe("host-owned update notices", () => {
     },
   );
 
-  it.each([false, true])(
-    "recovers only the acknowledged internal session (replaced=%s)",
-    async (replaced) => {
+  it.each([
+    [false, "phase"],
+    [true, "phase"],
+    [false, "direct"],
+    [true, "direct"],
+  ] as const)(
+    "recovers only the acknowledged internal session (replaced=%s, path=%s)",
+    async (replaced, path) => {
       await seedSession();
       const initial = createUpdateRun({
         trigger: "chat",
@@ -159,7 +164,13 @@ describe("host-owned update notices", () => {
         await upsertSessionEntryCore(target(), { sessionId: "replacement-session", updatedAt: 2 });
       }
       const finished = finishUpdateRun(initial.runId, { status: "succeeded" })!;
-      await notifyUpdateRunPhase(finished, true);
+      if (path === "phase") {
+        await notifyUpdateRunPhase(finished);
+      } else {
+        await (
+          await createUpdateRunNotifier(finished, () => ({}), {})
+        )(finished, "finished");
+      }
       expect(getUpdateRun(initial.runId)?.verification.noticeDelivered).toBe(!replaced);
       if (replaced) {
         expect(getUpdateRun(initial.runId)?.steps).toContainEqual(
@@ -190,39 +201,45 @@ describe("host-owned update notices", () => {
     expect(getUpdateRun(run.runId)).toEqual(skipped);
   });
 
-  it("keeps intermediate skips recoverable and records final skips through compaction", async () => {
-    const initial = createUpdateRun({ trigger: "cli" });
-    const verifying = recordUpdateRunPhase(initial.runId, "verifying");
-    const notify = await createUpdateRunNotifier(verifying, () => ({}), {});
-    await notify(verifying, "verifying");
-    const finished = finishUpdateRun(initial.runId, { status: "succeeded" })!;
-    const final = await createUpdateRunNotifier(finished, () => ({}), {});
-    await final(finished, "finished");
-    const skipped = getUpdateRun(initial.runId)!;
-    expect(skipped.steps).toContainEqual(
-      expect.objectContaining({ step: "notice:finished", status: "skipped" }),
-    );
-    const compacted = encodeRun(
-      {
-        ...skipped,
-        steps: [
-          ...skipped.steps,
-          ...Array.from({ length: 80 }, (_, index) => ({
-            step: `warning:noise-${index}`,
-            status: "completed" as const,
-            detail: "x".repeat(2_000),
-          })),
-        ],
-      },
-      {},
-    );
-    expect(JSON.parse(compacted.steps_json)).toContainEqual(
-      expect.objectContaining({ step: "notice:finished", status: "skipped" }),
-    );
-    const again = await createUpdateRunNotifier(skipped, () => ({}), {});
-    await again(skipped, "finished");
-    expect(getUpdateRun(initial.runId)).toEqual(skipped);
-  });
+  it.each(["succeeded", "failed", "skipped", "rolled-back"] as const)(
+    "keeps final skips through compaction for %s",
+    async (status) => {
+      const initial = createUpdateRun({ trigger: "cli" });
+      const verifying = recordUpdateRunPhase(initial.runId, "verifying");
+      const notify = await createUpdateRunNotifier(verifying, () => ({}), {});
+      await notify(verifying, "verifying");
+      const finished = finishUpdateRun(initial.runId, {
+        status,
+        reason: "managed-service-handoff-already-running",
+      })!;
+      const final = await createUpdateRunNotifier(finished, () => ({}), {});
+      await final(finished, "finished");
+      const skipped = getUpdateRun(initial.runId)!;
+      expect(skipped.steps).toContainEqual(
+        expect.objectContaining({ step: "notice:finished", status: "skipped" }),
+      );
+      const compacted = encodeRun(
+        {
+          ...skipped,
+          steps: [
+            ...skipped.steps,
+            ...Array.from({ length: 80 }, (_, index) => ({
+              step: `warning:noise-${index}`,
+              status: "completed" as const,
+              detail: "x".repeat(2_000),
+            })),
+          ],
+        },
+        {},
+      );
+      expect(JSON.parse(compacted.steps_json)).toContainEqual(
+        expect.objectContaining({ step: "notice:finished", status: "skipped" }),
+      );
+      const again = await createUpdateRunNotifier(skipped, () => ({}), {});
+      await again(skipped, "finished");
+      expect(getUpdateRun(initial.runId)).toEqual(skipped);
+    },
+  );
 
   it("delivers a final notice after an intermediate destination skip", async () => {
     const initial = createUpdateRun({

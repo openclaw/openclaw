@@ -230,7 +230,28 @@ describe("restart sentinel notice recovery", () => {
         status: "succeeded",
         after: { version: "2026.9.2" },
       });
-      await successor(run, "finished");
+      if (destination === "owner") {
+        const writes = await import("../infra/update-run-write.async.js");
+        const receipt = vi
+          .spyOn(writes, "recordUpdateRunVerificationAsync")
+          .mockRejectedValueOnce(new Error("Gateway exited before history receipt"));
+        try {
+          await expect(successor(run, "finished")).rejects.toThrow(
+            "Gateway exited before history receipt",
+          );
+        } finally {
+          receipt.mockRestore();
+        }
+        const unreconciled = runs.getUpdateRun(run.runId)!;
+        expect(unreconciled.verification.noticeDelivered).not.toBe(true);
+        const recovered = await createUpdateRunNotifier(unreconciled, () => cfg, {});
+        expect(await recovered(unreconciled, "finished")).toEqual({
+          delivered: false,
+          owned: true,
+        });
+      } else {
+        await successor(run, "finished");
+      }
       await notify(run, "finished");
       // Wording belongs to infra/update-run-notice.test.ts; this boundary proves that
       // each milestone reaches only the configured recipient and is durable once.

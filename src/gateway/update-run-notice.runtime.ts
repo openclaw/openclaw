@@ -24,7 +24,6 @@ import {
   recordUpdateRunVerificationAsync as recordUpdateRunVerification,
 } from "../infra/update-run-write.async.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { hasDeliveryTargetFields } from "../utils/delivery-context.shared.js";
 import { sendGatewayLifecycleNotice } from "./server-restart-sentinel-notice.js";
 import {
   authorizeUpdateRunNoticeTarget,
@@ -82,9 +81,7 @@ export async function createUpdateRunNotifier(
       cfg: getConfig(),
       sessionKey: initial.origin.sessionKey,
       explicitDeliveryContext: initial.origin.deliveryContext,
-      capturedDestinationOnly:
-        hasDeliveryTargetFields(initial.origin.deliveryContext) &&
-        (initial.status !== "running" || Boolean(initial.origin.deliveryContext?.accountId)),
+      capturedDestinationOnly: initial.status !== "running",
       threadId: initial.origin.deliveryContext?.threadId,
       env,
     }));
@@ -110,23 +107,45 @@ export async function createUpdateRunNotifier(
         return { delivered: false, owned: false };
       }
       const cfg = getConfig();
-      const currentTarget = authorizeUpdateRunNoticeTarget(cfg, noticeTarget);
+      let currentTarget = authorizeUpdateRunNoticeTarget(cfg, noticeTarget);
+      const deliveryIntentId = `update-run-${milestone}:${run.runId}`;
+      if (kind === "finished") {
+        const custody = await findDeliveryIntentOwner(deliveryIntentId, undefined, context);
+        if (custody?.status === "completed") {
+          await recordUpdateRunVerification(run.runId, { noticeDelivered: true }, { env });
+          return { delivered: false, owned: true };
+        }
+        if (
+          currentTarget.kind === "internal" &&
+          run.steps.some((step) => step.step === "notice:ack" && step.status === "completed")
+        ) {
+          // All completion paths prove the transcript received the acknowledgement.
+          const session = currentTarget.session;
+          const ack = await readUpdateNoticeText(
+            {
+              agentId: session.agentId,
+              sessionKey: session.canonicalKey,
+              sessionId: session.entry.sessionId,
+              storePath: session.storePath,
+            },
+            `update-run-ack:${run.runId}`,
+          );
+          if (!ack) {
+            currentTarget = {
+              kind: "none",
+              reason: "the current session did not receive the update acknowledgement",
+            };
+          }
+        }
+      }
       if (kind === "ack" && currentTarget.kind === "route") {
         // Pin the acknowledged destination before delivery. Recovery cannot use a
         // session's later route, even when that recipient is also a command owner.
-        const { channel, to, accountId, threadId } = currentTarget.route;
         await recordUpdateRunPhase(
           run.runId,
           run.phase,
           {
-            origin: {
-              deliveryContext: {
-                channel,
-                to,
-                accountId,
-                ...(threadId != null ? { threadId: String(threadId) } : {}),
-              },
-            },
+            origin: { deliveryContext: currentTarget.deliveryContext },
           },
           { env },
         );
@@ -149,7 +168,6 @@ export async function createUpdateRunNotifier(
       }
       // Admission, the watcher, and successor startup share permanent delivery
       // ownership. A repeated phase or sentinel revision cannot send a fifth message.
-      const deliveryIntentId = `update-run-${milestone}:${run.runId}`;
       let delivered: boolean;
       if (currentTarget.kind === "route") {
         delivered = await sendGatewayLifecycleNotice(
@@ -183,14 +201,14 @@ export async function createUpdateRunNotifier(
           log.warn(`update run notice append failed: ${notice.reason}`);
         }
       }
-      if (delivered && kind === "finished") {
-        await recordUpdateRunVerification(run.runId, { noticeDelivered: true }, { env });
-      }
       const custody =
         currentTarget.kind === "route"
           ? await findDeliveryIntentOwner(deliveryIntentId, undefined, context)
           : null;
       const owned = delivered || custody?.status === "pending" || custody?.status === "completed";
+      if (kind === "finished" && (delivered || custody?.status === "completed")) {
+        await recordUpdateRunVerification(run.runId, { noticeDelivered: true }, { env });
+      }
       if (owned && kind !== "finished") {
         await recordNoticeStep("completed");
       }
@@ -198,40 +216,9 @@ export async function createUpdateRunNotifier(
     });
 }
 
-export async function notifyUpdateRunPhase(
-  run: UpdateRunRecord,
-  recovering = false,
-): Promise<void> {
+export async function notifyUpdateRunPhase(run: UpdateRunRecord): Promise<void> {
   if (run.phase === "activating" || run.phase === "finished") {
-    let target = recovering
-      ? await resolveUpdateRunNoticeTarget({
-          cfg: getRuntimeConfig(),
-          sessionKey: run.origin.sessionKey,
-          explicitDeliveryContext: run.origin.deliveryContext,
-          capturedDestinationOnly: true,
-        })
-      : undefined;
-    if (target?.kind === "internal") {
-      // A reused session key is not destination proof. The current transcript
-      // must contain this run's original acknowledgement before historical replay.
-      const session = target.session;
-      const ack = await readUpdateNoticeText(
-        {
-          agentId: session.agentId,
-          sessionKey: session.canonicalKey,
-          sessionId: session.entry.sessionId,
-          storePath: session.storePath,
-        },
-        `update-run-ack:${run.runId}`,
-      );
-      if (!ack) {
-        target = {
-          kind: "none",
-          reason: "the current session did not receive the update acknowledgement",
-        };
-      }
-    }
-    const notify = await createUpdateRunNotifier(run, undefined, undefined, target);
+    const notify = await createUpdateRunNotifier(run);
     await notify(run, run.phase);
   }
 }

@@ -199,7 +199,7 @@ export function startUpdateRunWatcher(params: {
                 }
                 const { notifyUpdateRunPhase } = await import("./update-run-notice.runtime.js");
                 if (!work.isClosing) {
-                  await notifyUpdateRunPhase(run, Boolean(pendingNotice));
+                  await notifyUpdateRunPhase(run);
                 }
               })
               .catch((error: unknown) => {

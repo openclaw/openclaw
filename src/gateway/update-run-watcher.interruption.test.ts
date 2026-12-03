@@ -185,7 +185,6 @@ it("recovers an acknowledged terminal notice hidden by newer update history", as
   await watcher.stop();
   expect(notifyUpdateRunPhase).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ runId: previous.runId, status: "failed" }),
-    true,
   );
 });
 
@@ -245,7 +244,6 @@ it("recovers a previous notice settled after startup when the current update end
     await vi.waitFor(() =>
       expect(notifyUpdateRunPhase).toHaveBeenCalledWith(
         expect.objectContaining({ runId: previous.runId }),
-        true,
       ),
     );
   } catch (cause) {

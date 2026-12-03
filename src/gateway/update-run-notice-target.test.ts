@@ -167,3 +167,57 @@ it("authorizes linked admins through Discord's direct-recipient grammar and curr
     expect(authorizeUpdateRunNoticeTarget(cfg, restored).kind).toBe("none");
   });
 });
+
+it.each(["1712345678.123456", undefined])(
+  "preserves Slack's acknowledged thread scope (%s)",
+  async (threadId) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const { slackPlugin } = await loadBundledPluginFacade<{ slackPlugin: ChannelPlugin }>({
+        pluginId: "slack",
+        artifactBasename: "api.js",
+      });
+      const previous = captureActivePluginRegistrySnapshot();
+      using _ = { [Symbol.dispose]: () => rollbackStagedPluginRegistry(previous) };
+      stageActivePluginRegistry(
+        createTestRegistry([{ pluginId: "slack", plugin: slackPlugin, source: "test" }]),
+        null,
+        "default",
+      );
+      const cfg: OpenClawConfig = { commands: { ownerAllowFrom: ["slack:U12345678"] } };
+      const sessionKey = "agent:main:slack:direct:U12345678";
+      const session = {
+        ...createRestartSentinelSessionFixture(sessionKey, {
+          sessionId: "slack-notice",
+          updatedAt: 1,
+        }),
+        agentId: "main",
+      };
+      const target = await resolveUpdateRunNoticeTarget({
+        cfg,
+        sessionKey,
+        session,
+        explicitDeliveryContext: { channel: "slack", to: "U12345678", threadId },
+      });
+      expect(target.kind).toBe("route");
+      if (target.kind !== "route") throw new Error("Slack notice target was not admitted");
+      expect(target.route).toMatchObject({ replyToId: threadId, threadId: undefined });
+      expect(target.deliveryContext.threadId).toBe(threadId);
+      const replay = await resolveUpdateRunNoticeTarget({
+        cfg,
+        sessionKey: `${sessionKey}:thread:9999999999.999999`,
+        session,
+        explicitDeliveryContext: target.deliveryContext,
+        capturedDestinationOnly: true,
+      });
+      expect(replay).toMatchObject({
+        kind: "route",
+        route: {
+          to: target.route.to,
+          accountId: target.route.accountId,
+          replyToId: threadId,
+          threadId: undefined,
+        },
+      });
+    });
+  },
+);

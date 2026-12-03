@@ -10,8 +10,10 @@ import { resolveSessionThreadInfo } from "../channels/plugins/session-conversati
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SessionDeliveryRoute } from "../infra/session-delivery-queue.records.js";
+import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { recordUpdateRunVerificationAsync as recordUpdateRunVerification } from "../infra/update-run-write.async.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { stringifyRouteThreadId } from "../plugin-sdk/channel-route.js";
 import { resolveChannelAccountEntry } from "../routing/account-lookup.js";
 import { normalizeAccountId } from "../routing/session-key.js";
 import {
@@ -30,7 +32,11 @@ import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-w
 type NoticeSession = Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>;
 const log = createSubsystemLogger("gateway/update-run");
 type NoticeDestination =
-  | { kind: "route"; route: SessionDeliveryRoute }
+  | {
+      kind: "route";
+      route: SessionDeliveryRoute;
+      deliveryContext: NonNullable<UpdateRunRecord["origin"]["deliveryContext"]>;
+    }
   | { kind: "internal"; session: NoticeSession & { entry: SessionEntry } }
   | { kind: "none"; reason: string };
 type NoticeTarget =
@@ -130,7 +136,12 @@ async function prepareUpdateRunNoticeTarget(
   }
   const owner = await prepareUpdateNoticeOwner(cfg, route, env);
   return owner
-    ? authorizeUpdateRunNoticeTarget(cfg, { kind: "route", route, owner })
+    ? authorizeUpdateRunNoticeTarget(cfg, {
+        kind: "route",
+        route,
+        owner,
+        deliveryContext: { ...target.deliveryContext, accountId: route.accountId },
+      })
     : { kind: "none", reason: "target is not a current command owner" };
 }
 
@@ -215,16 +226,26 @@ export async function resolveUpdateRunNoticeTarget(params: {
   if (params.capturedDestinationOnly && !params.explicitDeliveryContext?.accountId) {
     return { kind: "none", reason: "the acknowledged channel account was not recorded" };
   }
+  // Keep the portable thread before a plugin maps it to transport-specific fields.
+  const capturedThread = stringifyRouteThreadId(
+    params.capturedDestinationOnly
+      ? origin?.threadId
+      : (params.threadId ?? (params.sessionKey ? threadId : undefined) ?? origin?.threadId),
+  );
+  const deliveryContext = { ...origin, threadId: capturedThread };
   const route = await resolveGatewayLifecycleNoticeRoute({
     cfg: params.cfg,
-    deliveryContext: origin,
-    // Ambient recovery keeps the persisted system route thread; origin keys can supply hints.
-    threadId: params.threadId ?? (params.sessionKey ? threadId : undefined),
+    deliveryContext,
+    threadId: capturedThread,
   });
   return await prepareUpdateRunNoticeTarget(
     params.cfg,
     route
-      ? { kind: "route", route: { ...route, chatType } }
+      ? {
+          kind: "route",
+          route: { ...route, chatType },
+          deliveryContext: { ...deliveryContext, channel: route.channel, to: route.to },
+        }
       : { kind: "none", reason: "no delivery target" },
     params.env,
   );
