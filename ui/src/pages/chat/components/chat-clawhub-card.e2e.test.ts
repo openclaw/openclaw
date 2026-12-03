@@ -249,7 +249,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
         id: "sign-in",
         installed: true,
         auth: "requires-authorization",
-        status: "Installed · Sign in needed",
+        status: "Installed",
         action: "Sign in",
       },
       {
@@ -257,7 +257,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
         id: "pending-sign-in",
         installed: true,
         auth: "pending-authorization",
-        status: "Installed · Sign in needed",
+        status: "Installed",
         action: "Sign in",
       },
       {
@@ -271,7 +271,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
         id: "signed-out",
         installed: true,
         auth: "unauthenticated",
-        status: "Installed · Sign in needed",
+        status: "Installed",
         action: "Sign in",
       },
       { id: "disabled", installed: true, disabled: true, status: "Disabled", action: "Manage" },
