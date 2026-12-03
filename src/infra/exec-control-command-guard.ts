@@ -315,17 +315,71 @@ function stripWrappingQuotes(token: string): string {
   return token;
 }
 
-// The raw text of a command whose syntax could not be verified. A token only counts as a
-// state path when it looks like a path and resolves inside the state directory, so a
-// `sqlite3` word that is only an argument (or an offline copy) never trips this.
-function rawNamesStatePath(rawCommand: string, context: ExecControlShellCommandContext): boolean {
-  for (const rawToken of rawCommand.split(/\s+/u)) {
-    const token = stripWrappingQuotes(rawToken);
-    if (!token || !PATH_LIKE_TOKEN_PATTERN.test(token)) {
+// Word-splits one line of raw shell text while honoring quoting, so a quoted path with
+// spaces (or an escaped space) stays a single token instead of being torn apart. Unbalanced
+// quoting still yields the well-formed prefix tokens; a wrapper character stays in the
+// token so `stripWrappingQuotes` can remove a matched pair.
+function splitLooseShellTokens(line: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | undefined;
+  let escaped = false;
+  const push = () => {
+    if (current.length > 0) {
+      tokens.push(current);
+      current = "";
+    }
+  };
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line.charAt(i);
+    if (escaped) {
+      current += ch;
+      escaped = false;
       continue;
     }
-    if (resolvesInsideStateDir(token, context)) {
-      return true;
+    if (quote) {
+      current += ch;
+      if (ch === quote) {
+        quote = undefined;
+      }
+      continue;
+    }
+    if (ch === "\\") {
+      escaped = true;
+      current += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (/\s/u.test(ch)) {
+      push();
+      continue;
+    }
+    current += ch;
+  }
+  push();
+  return tokens;
+}
+
+// The raw text of a command whose syntax could not be verified. A token only counts as a
+// state path when it looks like a path and resolves inside the state directory, so a
+// `sqlite3` word that is only an argument (or an offline copy) never trips this. Each line
+// is tokenized quoting-aware: a quoted path with spaces stays one token, and a broken quote
+// on one line cannot swallow a path that sits on another line (the base line split).
+function rawNamesStatePath(rawCommand: string, context: ExecControlShellCommandContext): boolean {
+  for (const line of rawCommand.split(/\r?\n/u)) {
+    const tokens = splitShellArgs(line) ?? splitLooseShellTokens(line);
+    for (const rawToken of tokens) {
+      const token = stripWrappingQuotes(rawToken);
+      if (!token || !PATH_LIKE_TOKEN_PATTERN.test(token)) {
+        continue;
+      }
+      if (resolvesInsideStateDir(token, context)) {
+        return true;
+      }
     }
   }
   return false;
