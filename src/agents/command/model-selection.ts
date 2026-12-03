@@ -638,10 +638,12 @@ export async function resolveEmbeddedModelSelection(params: {
     }
   }
   const thinkingCatalog = catalogForThinking.length > 0 ? catalogForThinking : undefined;
+  const thinkingModel = findModelInCatalog(catalogForThinking, provider, model);
   const preparedModelProfile = prepareCandidateModelProfile({
     provider,
     modelId: model,
-    wireModelId: findModelInCatalog(thinkingCatalog ?? [], provider, model)?.id,
+    wireModelId: thinkingModel?.id,
+    modelParams: thinkingModel?.params,
     runtime: thinkingRuntime,
     policy: resolveProviderModelProfilePolicy({ provider }),
   });
@@ -653,6 +655,7 @@ export async function resolveEmbeddedModelSelection(params: {
     level: primaryConfiguredThinkLevel,
     catalog: thinkingCatalog,
     agentRuntime: thinkingRuntime,
+    preparedModelProfile,
   });
   if (!primaryThinking.supported) {
     const explicitThink = Boolean(params.thinkOnce || params.thinkOverride);

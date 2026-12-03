@@ -88,6 +88,7 @@ export async function executePreparedReplyRun(
     context,
     resolvedThinkLevel,
     thinkLevelOverride,
+    preparedModelProfile,
     thinkingCatalog,
     skillsSnapshot,
     isRoomEvent,
@@ -579,7 +580,7 @@ export async function executePreparedReplyRun(
       authProfileId,
       authProfileIdSource,
       thinkingCatalog,
-      preparedModelProfile: params.preparedModelProfile,
+      preparedModelProfile,
       thinkLevel: resolvedThinkLevel,
       thinkingExplicit: params.thinkingExplicit,
       cyberAccessProgram:

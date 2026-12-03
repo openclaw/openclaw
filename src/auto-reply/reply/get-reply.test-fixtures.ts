@@ -167,6 +167,13 @@ export function createGetReplyContinueDirectivesResult(params: {
       modelState: {
         allowedModelCatalog: [],
         resolveDefaultThinkingLevel: async () => "off",
+        resolvePreparedThinkingDefault: async (
+          _selection: unknown,
+          preparedModelProfile: unknown,
+        ) => ({
+          level: "off",
+          preparedModelProfile,
+        }),
         resolveDefaultReasoningLevel: async () => "off",
         resolveThinkingCatalog: async () => [],
       },
