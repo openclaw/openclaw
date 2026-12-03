@@ -114,7 +114,9 @@ export function parseOntology(path: string, raw: string, issues: Issue[]): Ontol
 export async function bundledOntology(issues: Issue[]) {
   const source = "bundled:knowledge-default.yaml";
   try {
-    return parseOntology(source, await readText(ontologyRoot(), "knowledge-default.yaml"), issues);
+    // The package manager can hardlink this shipped file into its store. Vault reads stay strict.
+    const raw = await readText(ontologyRoot(), "knowledge-default.yaml", { hardlinks: "allow" });
+    return parseOntology(source, raw, issues);
   } catch {
     issues.push({
       path: source,
