@@ -249,7 +249,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
         id: "sign-in",
         installed: true,
         auth: "requires-authorization",
-        status: "Installed · Sign in needed",
+        status: "Installed",
         action: "Sign in",
       },
       {
@@ -257,7 +257,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
         id: "pending-sign-in",
         installed: true,
         auth: "pending-authorization",
-        status: "Installed · Sign in needed",
+        status: "Installed",
         action: "Sign in",
       },
       {
@@ -271,7 +271,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
         id: "signed-out",
         installed: true,
         auth: "unauthenticated",
-        status: "Installed · Sign in needed",
+        status: "Installed",
         action: "Sign in",
       },
       { id: "disabled", installed: true, disabled: true, status: "Disabled", action: "Manage" },
@@ -342,7 +342,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
           await surface
             .locator(".chat-clawhub-card")
             .evaluate((element) => getComputedStyle(element).borderRadius),
-        ).toBe("15px");
+        ).toBe("25px");
         const width = (await surface.boundingBox())!.width;
         desktopWidth ??= width;
         expect(width).toBe(desktopWidth);
@@ -402,7 +402,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
             await surface
               .locator(".chat-clawhub-card")
               .evaluate((element) => getComputedStyle(element).borderRadius),
-          ).toBe("15px");
+          ).toBe("25px");
           const identity = await surface.locator(".chat-clawhub-card__listing").boundingBox();
           const actions = await surface.locator(".chat-clawhub-card__actions").boundingBox();
           expect(

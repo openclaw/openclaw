@@ -131,7 +131,7 @@ export function buildEmbeddedRunPayloads(params: {
   provider?: string;
   providerOwner?: PreparedProviderFailoverOwner;
   model?: string;
-  /** Credential auth mode for billing copy (#80877). */
+  /** Credential auth mode for billing copy. */
   authMode?: string;
   verboseLevel?: VerboseLevel;
   reasoningLevel?: ReasoningLevel;

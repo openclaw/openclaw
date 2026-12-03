@@ -26,7 +26,7 @@ export const PREVIOUS_REMOTE_MODEL_CATALOG_STATE_KEY = "modelCatalog.remote.v2";
 // Activation still checks source and age; downgrades keep their original slot.
 export const LEGACY_REMOTE_MODEL_CATALOG_STATE_KEY = "modelCatalog.remote";
 
-export function readRemoteModelCatalogInDatabase(
+function readRemoteModelCatalogInDatabase(
   db: EngineConnection,
 ): RemoteModelCatalogStoreRow | undefined {
   for (const key of [

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
+import { statSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -228,6 +229,11 @@ export function listStaleGeneratedPluginAssets(options: Pick<AssetOptions, "root
   if (sources.length === 0) {
     return [];
   }
+  for (const source of sources) {
+    if (!statSync(path.join(repoRoot, source), { throwIfNoEntry: false })?.isFile()) {
+      throw new Error(`Plugin asset build did not produce a declared file: ${source}`);
+    }
+  }
   const result = spawnSync("git", ["status", "--porcelain", "--", ...sources], {
     cwd: repoRoot,
     encoding: "utf8",
@@ -319,7 +325,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
         console.error("Rebuild with `pnpm plugins:assets:build` and commit the regenerated files.");
         process.exit(1);
       }
-      console.log("Generated bundled plugin assets match the committed bytes.");
+      console.log(
+        "Declared plugin asset files exist and tracked outputs match the committed bytes.",
+      );
     }
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

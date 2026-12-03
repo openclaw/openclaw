@@ -656,13 +656,13 @@ export function focusComposerFromChrome(
   }
 }
 
-export function restoreHistoryCaret(target: HTMLTextAreaElement, direction: "up" | "down") {
+export function restoreHistoryCaret(target: HTMLTextAreaElement, key: "ArrowUp" | "ArrowDown") {
   requestAnimationFrame(() => {
     if (!composerInputHasFocus(target)) {
       return;
     }
     adjustTextareaHeight(target);
-    const caret = direction === "up" ? 0 : target.value.length;
+    const caret = key === "ArrowUp" ? 0 : target.value.length;
     selectComposerInput(target, caret, caret);
   });
 }

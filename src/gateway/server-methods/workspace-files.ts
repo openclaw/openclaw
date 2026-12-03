@@ -284,7 +284,7 @@ export async function searchWorkspaceEntries(
   // Each search gets its own visited-entry budget. A single shared counter let
   // one query's subtree starve every other query: the walk stopped, the later
   // queries were reported as truncated, and the Control UI refused the single
-  // exact match it had found (#207397).
+  // exact match it had found.
   //
   // The walk is breadth-first for the same reason. Depth-first recursion
   // finished one deep subtree before the next sibling was even listed, so a

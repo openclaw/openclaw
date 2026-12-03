@@ -135,6 +135,7 @@ export async function createCopilotToolBridge(
   }
 
   const toolSurfaceRuntime = await createAgentHarnessToolSurfaceRuntimeAsync({
+    runtimePlan: attemptParams.runtimePlan,
     abortSignal: attemptParams.abortSignal,
     agentId: input.agentId,
     config: attemptParams.config,
@@ -341,6 +342,7 @@ async function buildOpenClawCodingToolsOptions(
     modelId: input.modelId,
     includeCoreTools: toolPlan.includeCoreTools,
     includeToolSearchControls: toolSurfaceRuntime?.includeToolSearchControls,
+    toolSearchConfig: toolSurfaceRuntime?.toolSearchConfig,
     toolSearchCatalogRef: toolSurfaceRuntime?.toolSearchCatalogRef,
     toolSearchCatalogExecutor: toolSurfaceRuntime?.toolSearchCatalogExecutor,
     runtimeToolAllowlist: toolPlan.runtimeToolAllowlist,

@@ -17,7 +17,6 @@ import {
   sessionManagerReadToolResultProjectionEntries,
   sessionManagerReadTranscriptBranch,
 } from "../../sessions/session-manager-view-types.js";
-import { resolveToolSearchConfig } from "../../tool-search-config.js";
 import {
   readToolUsageRankingSnapshot,
   type ToolUsageRankingSnapshot,
@@ -123,6 +122,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     localModelLeanEnabled,
     replaySafetyOptions,
     toolSearchCatalogRef,
+    toolSearchConfig,
+    toolSearchProfileDefaults,
     toolSearchRuntimeConfig,
   } = toolBase;
   const sessionPreparation = {
@@ -173,7 +174,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   const toolSurface = codeModeControlsEnabledForRun
     ? "code-mode"
     : toolBase.toolSearchControlsEnabledForRun
-      ? resolveToolSearchConfig(toolSearchRuntimeConfig).mode
+      ? toolSearchConfig.mode
       : "direct";
   // A move ends the default-workspace series, retiring its guidance and tool pin.
   const offersProjectMove = effectiveTools.some((tool) => tool.name === "session_project");
@@ -398,6 +399,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           historyBoundaryCount: sessionManager.getBoundaryCount(),
           tools,
           admitNewTools: !toolBase.fixedListing,
+          sessionId: attempt.sessionId,
         });
         if (sessionPromptState.pendingToolSurface !== pending) {
           declarePromptToolPin(attempt);
@@ -446,6 +448,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               sandboxSessionKey,
               sessionAgentId,
               toolSearchCatalogRef,
+              toolSearchConfig,
+              toolSearchProfileDefaults,
               toolSearchRuntimeConfig,
               uncompactedEffectiveTools,
               getToolAbortSignal: () => toolBase.toolAbortSignal,
@@ -495,7 +499,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   state.prePromptMessageCount = activeSession.messages.length;
 
   // Session-owned projections survive attempt teardown so already-sent tool results
-  // cannot rewrite the provider prompt-cache tail between turns (#99495).
+  // cannot rewrite the provider prompt-cache tail between turns.
   const toolResultPromptProjectionState = sessionPromptState.toolResults;
   if (!input.isRawModelRun) {
     restoreCacheTtlToolResultProjections(

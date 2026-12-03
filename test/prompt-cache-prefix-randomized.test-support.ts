@@ -142,8 +142,8 @@ const KNOWN_TOOL_ADDITIONS: ReadonlyArray<{
   tools: readonly string[];
   owner: string;
 }> = [
-  // Designed exception: with Tool Search off, each turn lists the tools it builds (#201710's opt-out
-  // note in docs/reference/prompt-caching.md#stable-tools-between-turns). After a switch to a second
+  // Designed exception: with Tool Search off, each turn lists the tools it builds (see
+  // docs/reference/prompt-caching.md#stable-tools-between-turns). After a switch to a second
   // provider, turns started by a subagent completion or an inter-session message list two more
   // tools than user turns do.
   {
@@ -173,8 +173,7 @@ export function unknownChange(
 }
 
 // A silent reply is dropped from replay, so the user turns around it merge into one message.
-// Bedrock merges every adjacent user pair. Accepted gap (closed
-// https://github.com/openclaw/openclaw/pull/201654: no production impact on our hosts).
+// Bedrock merges every adjacent user pair. This accepted gap has no production impact on our hosts.
 const SILENT_MERGE_APIS = new Set<Api>(["bedrock-converse-stream"]);
 // The known-break name for that merge.
 const SILENT_MERGE = "silent-merge";

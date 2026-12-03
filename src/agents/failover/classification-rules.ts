@@ -389,7 +389,7 @@ export function isReplayInvalidErrorMessage(raw: string): boolean {
 // (anthropic, google, vertex, openai-completions, mistral, bedrock, etc.) when a
 // stream ends with stopReason === "aborted" | "error" without specific info. Treat
 // it as a transient transport failure so the configured fallback chain rotates
-// instead of returning the bare string to the user (#71620).
+// instead of returning the bare string to the user.
 export function isGenericUnknownStreamErrorMessage(raw: string): boolean {
   return /^\s*an unknown error occurred\.?\s*$/i.test(raw);
 }

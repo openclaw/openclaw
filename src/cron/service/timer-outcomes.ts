@@ -370,7 +370,7 @@ export function applyJobResult(
       );
     } else if (job.schedule.kind === "at" && isJobEnabled(job)) {
       if (result.status === "ok" || result.status === "skipped") {
-        // One-shot done or skipped: disable to prevent tight-loop (#11452).
+        // One-shot done or skipped: disable to prevent tight-loop.
         job.enabled = false;
         job.state.nextRunAtMs = undefined;
       } else if (result.status === "error") {
@@ -476,7 +476,7 @@ export function applyJobResult(
       ) {
         normalNext = computeNormalNext();
         if (normalNext === undefined) {
-          // Preserve the unresolved-cron guard (#66019): do not synthesize a
+          // Preserve the unresolved-cron guard: do not synthesize a
           // retry when the schedule cannot produce a next scheduled slot.
         } else {
           const retryNextRunAtMs = scheduleNextRun(
@@ -572,7 +572,7 @@ export function applyJobResult(
         // Safety net: ensure the next fire is at least MIN_REFIRE_GAP_MS
         // after the current run ended.  Prevents spin-loops when the
         // schedule computation lands in the same second due to
-        // timezone/croner edge cases (see #17821).
+        // timezone/croner edge cases.
         // Trigger schedules obey the operator floor even when a cron expression
         // would otherwise refire sooner after a successful payload run.
         const minNext =

@@ -13,33 +13,6 @@ type NotificationsAutoPromptCandidate = {
   isCommand: boolean;
 };
 
-export function hasActiveNotificationPromptGesture(): boolean {
-  // User activation can survive awaited work. window.event exists only while
-  // the originating input event is dispatching, so deferred sends stay out.
-  return typeof window !== "undefined" && window.event !== undefined;
-}
-
-export function shouldAutoPromptNotificationsOnSend(
-  candidate: NotificationsAutoPromptCandidate,
-): boolean {
-  return (
-    candidate.connected &&
-    candidate.directComposerSend &&
-    !candidate.isCommand &&
-    (candidate.message.trim().length > 0 || candidate.hasAttachments)
-  );
-}
-
-export function promptComposerNotifications(
-  context: NotificationsContext,
-  candidate: NotificationsAutoPromptCandidate,
-  afterReply: boolean,
-) {
-  return hasActiveNotificationPromptGesture() && shouldAutoPromptNotificationsOnSend(candidate)
-    ? autoPromptNotificationsOnSend(context, { afterReply })
-    : undefined;
-}
-
 function markAutoPrompted(storage: Storage): void {
   // Persist the one-shot contract before asking so re-entrant sends cannot prompt twice.
   try {
@@ -52,10 +25,24 @@ function markAutoPrompted(storage: Storage): void {
 type SubmittedRun = { sessionKey: string; runId: string };
 
 /** Browser and background prompts use the gesture. A foreground Mac send binds its admitted run. */
-export function autoPromptNotificationsOnSend(
+export function promptComposerNotifications(
   context: NotificationsContext,
-  options: { afterReply: boolean },
+  candidate: NotificationsAutoPromptCandidate,
+  afterReply: boolean,
 ): ((run: SubmittedRun | Promise<SubmittedRun | null>) => void) | undefined {
+  // User activation can survive awaited work. window.event exists only while
+  // the originating input event is dispatching, so deferred sends stay out.
+  if (
+    typeof window === "undefined" ||
+    window.event === undefined ||
+    !candidate.connected ||
+    !candidate.directComposerSend ||
+    candidate.isCommand ||
+    (!candidate.message.trim() && !candidate.hasAttachments)
+  ) {
+    return undefined;
+  }
+
   let storage: Storage;
   try {
     storage = localStorage;
@@ -80,7 +67,7 @@ export function autoPromptNotificationsOnSend(
         // Notification prompting must never interrupt chat sending.
       }
     };
-    if (!options.afterReply) {
+    if (!afterReply) {
       request();
       return undefined;
     }

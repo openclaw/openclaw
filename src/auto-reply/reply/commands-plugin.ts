@@ -4,9 +4,17 @@
  */
 
 import { resolveReplyCompletion } from "../../agents/reply-completion.js";
+import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
+import { sessionEntryViewPrecondition } from "../../config/sessions/session-entry-view.js";
+import {
+  preparePhysicalSessionStorePath,
+  resolveSessionStorePathForScope,
+} from "../../config/sessions/session-store-path.js";
+import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
+import { dispatchGatewayMethodInProcess } from "../../gateway/server-plugin-in-process-dispatch.js";
 import {
   createPluginCommandRuntime,
   executePluginCommandDispatch,
@@ -17,6 +25,9 @@ import {
   type PluginCommandExecutionReplyOptions,
 } from "../../plugins/plugin-command-runtime.js";
 import { createPluginRequesterModels } from "../../plugins/requester-models.js";
+import { captureGatewayContextResolver } from "../../plugins/runtime/gateway-context-binding.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { applyCommandTextToParams } from "./command-context-rewrite.js";
 import { handleCompactCommand } from "./commands-compact.js";
 import { buildPluginCommandContext } from "./commands-context.js";
@@ -77,6 +88,20 @@ export const handlePluginCommand: CommandHandler = async (params, allowTextComma
       }
     : undefined;
 
+  const suppliedAuthority = params.opts?.operatorAuthority;
+  const authorityContext = params.rootCtx ?? params.ctx;
+  const channelAuthority = getCommandOwnerAuthority(authorityContext)?.operatorAuthority;
+  const operatorAuthority = channelAuthority
+    ? !suppliedAuthority || suppliedAuthority === channelAuthority
+      ? channelAuthority
+      : undefined
+    : getGatewayLocalUserIngress(authorityContext)
+      ? suppliedAuthority
+      : undefined;
+  const resolveGatewayContext = captureGatewayContextResolver(
+    readChannelContextGatewayContextResolver(authorityContext) ??
+      getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext,
+  );
   const invocation = {
     ...buildPluginCommandContext(params),
     sessionId: targetSessionEntry?.sessionId,
@@ -94,6 +119,54 @@ export const handlePluginCommand: CommandHandler = async (params, allowTextComma
         ? {
             runtimeContext: {
               createSubagents,
+              ...(operatorAuthority && resolveGatewayContext
+                ? {
+                    setPermissionModeV1: async (
+                      request: {
+                        permissionMode:
+                          | NonNullable<typeof targetSessionEntry>["permissionMode"]
+                          | null;
+                      },
+                      signal: AbortSignal,
+                    ) => {
+                      const expectedSessionMutationTarget = {
+                        ...sessionTarget,
+                        storePath: await preparePhysicalSessionStorePath(sessionTarget, cfg),
+                      };
+                      await withGatewayToolCallerIdentity(
+                        {
+                          agentId: targetAgentId,
+                          sessionKey: params.sessionKey,
+                          operatorAuthority,
+                          gatewayContextResolver: resolveGatewayContext,
+                        },
+                        () =>
+                          dispatchGatewayMethodInProcess(
+                            "sessions.patch",
+                            {
+                              key: params.sessionKey,
+                              agentId: targetAgentId,
+                              ...sessionEntryViewPrecondition({
+                                sessionId: sessionTarget.sessionId,
+                                lifecycleRevision: targetSessionEntry?.lifecycleRevision,
+                              }),
+                              permissionMode: request.permissionMode,
+                            },
+                            {
+                              forceSyntheticClient: true,
+                              expectedSessionMutationTarget,
+                              syntheticScopes: [...operatorAuthority.scopes],
+                              syntheticScopeMode: "exact",
+                              resolveGatewayContext,
+                              signal: params.opts?.abortSignal
+                                ? AbortSignal.any([signal, params.opts.abortSignal])
+                                : signal,
+                            },
+                          ),
+                      );
+                    },
+                  }
+                : {}),
               createModels: ({ signal, assertCurrent }) =>
                 createPluginRequesterModels({
                   config: cfg,

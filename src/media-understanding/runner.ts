@@ -487,7 +487,7 @@ export async function runCapability(
   // disposition — so explicit image models never pay a catalog lookup. A probe
   // failure yields "unknown" and never alters a decision outcome; unknown
   // suppresses image markers because a false skip claim beside a natively
-  // delivered image is worse than silence (#122101).
+  // delivered image is worse than silence.
   let nativeVisionProbe: Promise<boolean | undefined> | undefined;
   const resolveNativeVisionFlag = (): Promise<boolean | undefined> => {
     nativeVisionProbe ??= activeModelSupportsNativeVision(params).catch((err: unknown) => {

@@ -7,7 +7,7 @@ export const SCHEMA_READER_FLOOR_SQL_FILES = {
 
 export const SCHEMA_READER_FLOOR_VERSION_FILE = "src/state/openclaw-schema-versions.ts";
 
-/** Classifier, floor publishers and check sources: any edit counts as a possible floor raise. */
+/** Classifier, floor publishers and check sources: unverified edits count as a possible raise. */
 export const SCHEMA_READER_FLOOR_GUARD_FILES = [
   "src/infra/sqlite-additive-column.ts",
   "src/infra/sqlite-schema-catalog.ts",
@@ -27,6 +27,9 @@ export const SCHEMA_READER_FLOOR_GUARD_FILES = [
   "scripts/lib/schema-reader-floor.mts",
   "scripts/lib/schema-reader-floor-files.mjs",
   "scripts/lib/sqlite-schema-catalog.mts",
+  "scripts/lib/typecheck-inert.mts",
+  "scripts/lib/native-typescript.mts",
+  "scripts/lib/ts-guard-utils.mts",
 ];
 
 /** Modules whose exported compatibility objects decide what the classifier tolerates. */

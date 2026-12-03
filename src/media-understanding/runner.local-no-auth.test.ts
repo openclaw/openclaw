@@ -117,7 +117,7 @@ async function checkAudioCase(params: AudioCase, expected: Expected) {
 }
 
 const hookAuth = { kind: "api-key", apiKey: "hook-key", source: "media auth hook" } as const;
-// #74644: plugin no-auth remains available after generic auth misses.
+// Plugin no-auth remains available after generic auth misses.
 it.each<[AudioCase, Expected]>([
   [{ resolveAuth: noAuth }, { apiKey: CUSTOM_LOCAL_AUTH_MARKER, auth: noAuth() }],
   [{ resolveAuth: () => hookAuth }, { apiKey: "hook-key", auth: hookAuth }],
