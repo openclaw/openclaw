@@ -122,26 +122,28 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
     ? { metadataSnapshot: toolPlanningMetadataSnapshot }
     : undefined;
   const providerRuntimeHandleForPlugins = resolvePreparedProviderRuntimeHandle(params);
-  const profilePolicy =
-    Object.hasOwn(params, "modelProfile") && params.modelProfile === undefined
-      ? undefined
-      : resolveProviderModelProfilePolicy({
-          provider: params.provider,
-          runtimeHandle: providerRuntimeHandleForPlugins,
-        });
+  const profilePolicy = resolveProviderModelProfilePolicy({
+    provider: params.provider,
+    runtimeHandle: providerRuntimeHandleForPlugins,
+  });
+  // Native startup may defer its prompt profile; the original selected transport
+  // still needs its own defaults before native prompt selection can change owners.
+  const transportProfile =
+    params.modelProfile ??
+    resolveBuiltInModelProfile(
+      {
+        providerId: params.provider,
+        canonicalModelId: params.modelId,
+        wireModelId: params.model?.id,
+        runtime: harness === "openclaw" ? "embedded" : harness,
+        task: "chat",
+      },
+      undefined,
+      profilePolicy,
+    );
   const modelProfile = Object.hasOwn(params, "modelProfile")
     ? params.modelProfile
-    : resolveBuiltInModelProfile(
-        {
-          providerId: params.provider,
-          canonicalModelId: params.modelId,
-          wireModelId: params.model?.id,
-          runtime: harness === "openclaw" ? "embedded" : harness,
-          task: "chat",
-        },
-        undefined,
-        profilePolicy,
-      );
+    : transportProfile;
   const auth =
     params.preparedAuthPlan ??
     buildAgentRuntimeAuthPlan({
@@ -213,7 +215,7 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
       model: asProviderRuntimeModel(overrides.model) ?? model,
       resolvedTransport: overrides.resolvedTransport ?? transport,
       providerRuntimeHandle: providerRuntimeHandleForPlugins,
-      modelProfile,
+      modelProfile: transportProfile,
       profilePolicy,
       auth: auth.selectedAuthMode
         ? { mode: auth.selectedAuthMode, authFlow: auth.selectedAuthFlow }

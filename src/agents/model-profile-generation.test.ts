@@ -119,6 +119,7 @@ describe("profile generation defaults", () => {
       modelId: "gpt-5.4",
       harnessRuntime: "codex",
       harnessId: "codex",
+      modelProfile: undefined,
       providerRuntimeHandle: handle,
     });
     const before = plan.transport.extraParams;
@@ -138,7 +139,7 @@ describe("profile generation defaults", () => {
         modelProfile: nativeProfile,
       },
     );
-    expect(plan.modelProfile?.resolved.context.providerId).toBe("openai");
+    expect(plan.modelProfile).toBeUndefined();
     expect(plan.transport.extraParams).toEqual(before);
     expect(before).toMatchObject({ parallel_tool_calls: true, text_verbosity: "low" });
   });
