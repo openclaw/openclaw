@@ -9,7 +9,7 @@ import {
 } from "../config/runtime-snapshot.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { withPluginInstallRecords } from "../plugins/installed-plugin-index-records.js";
-import { diffConfigPaths, diffGatewayReloadPaths } from "./config-diff.js";
+import { diffConfigPaths, diffGatewayConfigPaths } from "./config-diff.js";
 import { candidateApplications } from "./config-reload-candidates.js";
 import {
   buildGatewayReloadPlan,
@@ -137,17 +137,18 @@ export async function prepareConfigReloadTarget(params: {
       previousSourceConfig: currentRuntimeEnvSourceConfig,
     });
   const diffCompare = (config: OpenClawConfig) =>
-    diffGatewayReloadPaths(currentCompareConfig, config, listConfigReloadRefinementPrefixes());
+    diffGatewayConfigPaths(currentCompareConfig, config, listConfigReloadRefinementPrefixes());
   const preparedProjection = projected
     ? await prepareCandidate(projected.runtimeConfig, projected.sourceConfig)
     : undefined;
-  const projectionPaths = projected
+  const projection = projected
     ? diffCompare(preparedProjection?.compareConfig ?? projected.sourceConfig)
-    : [];
+    : undefined;
   const independent =
     projected &&
-    projectionPaths.length > 0 &&
-    isNoopGatewayReloadPlan(buildGatewayReloadPlan(projectionPaths))
+    projection &&
+    projection.reloadPaths.length > 0 &&
+    isNoopGatewayReloadPlan(buildGatewayReloadPlan(projection.reloadPaths))
       ? projected
       : undefined;
   const nextSourceConfig = independent?.sourceConfig ?? candidateSourceConfig;
@@ -167,8 +168,7 @@ export async function prepareConfigReloadTarget(params: {
     nextSourceConfig,
     nextCompareConfig,
     nextConfigRevisionHash,
-    projectionPaths,
-    diffCompare,
+    configPaths: independent && projection ? projection : diffCompare(nextCompareConfig),
   };
 }
 
@@ -179,8 +179,7 @@ export function resolveConfigReloadDelta(
   currentPluginInstallRecords: PluginInstallRecords,
   nextPluginInstallRecords: PluginInstallRecords,
 ) {
-  const { independent, projectionPaths, diffCompare, nextConfig, nextCompareConfig } = target;
-  const configChangedPaths = independent ? projectionPaths : diffCompare(nextCompareConfig);
+  const { configPaths, nextConfig, nextCompareConfig } = target;
   const configInstallMetadata = resolvePluginInstallReloadMetadata(
     currentCompareConfig,
     nextCompareConfig,
@@ -195,9 +194,9 @@ export function resolveConfigReloadDelta(
     previousPluginInstallConfig,
     nextPluginInstallConfig,
   );
-  const changedPaths = [...configChangedPaths, ...pluginInstallRecordChangedPaths];
+  const changedPaths = [...configPaths.changedPaths, ...pluginInstallRecordChangedPaths];
   const buildPlan = (pluginLifecycle: GatewayReloadPlan["pluginLifecycle"]) =>
-    buildGatewayReloadPlan(changedPaths, {
+    buildGatewayReloadPlan([...configPaths.reloadPaths, ...pluginInstallRecordChangedPaths], {
       pluginLifecycle,
       noopPaths: [...configInstallMetadata.noopPaths, ...installMetadata.noopPaths],
       forceChangedPaths: [
