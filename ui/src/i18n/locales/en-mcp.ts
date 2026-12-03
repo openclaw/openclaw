@@ -5,6 +5,7 @@ import { en } from "./en.ts";
 // catalog. Register the MCP page namespace here to preserve locale warm-up.
 export const mcpRuntimeCopy = {
   mcpServers: {
+    statusFailing: "Failing",
     add: "Add server",
     adding: "Adding…",
     nameLabel: "Name",
