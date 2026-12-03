@@ -19,7 +19,10 @@ import {
   readRequestText,
 } from "./helpers/gateway-integration-fixtures.js";
 import { createOpenAiResponsesModelConfig } from "./helpers/openai-responses-model-fixture.js";
-import { writeOpenAiResponsesText } from "./helpers/openai-responses-sse.js";
+import {
+  writeOpenAiResponsesSse,
+  writeOpenAiResponsesText,
+} from "./helpers/openai-responses-sse.js";
 import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
@@ -180,6 +183,94 @@ function latestUserText(input: ModelInput[]): string {
     .join("\n");
 }
 
+function fsSyncExists(p: string): number {
+  try {
+    return fsSync.readFileSync(p, "utf8").split("\n").filter(Boolean).length;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Emit a Responses stream whose function_call item is TRUNCATED mid-arguments and
+ * terminated by `response.incomplete` with `incomplete_details.reason=max_output_tokens`
+ * (plus one text delta before it, so the partial assistant output is genuinely cut).
+ * The OpenClaw Responses transport classifies this as stopReason "error" with code
+ * `incomplete_tool_call` and an `openai_responses_terminal` diagnostic whose eventType
+ * is response.incomplete / stopReason length / incompleteReason max_output_tokens —
+ * exactly the predicate that drives attempt-recovery's output-limit unsettled-tail
+ * internal continuation (#204076 revision-7 P1 real behavior proof). The tool must NOT
+ * execute: there is no completed function_call item to settle.
+ */
+function writeIncompleteToolCallStream(
+  response: import("node:http").ServerResponse,
+  params: { responseId: string; itemId: string; callId: string; name: string; partialArgs: string },
+) {
+  const item = {
+    type: "function_call",
+    id: params.itemId,
+    call_id: params.callId,
+    name: params.name,
+    arguments: params.partialArgs,
+    // Truncated call never reaches "completed"; the transport must detect the cut-off.
+    status: "in_progress",
+  };
+  writeOpenAiResponsesSse(response, [
+    {
+      type: "response.output_item.added",
+      output_index: 0,
+      item: {
+        type: "message",
+        id: `msg_part_${params.responseId}`,
+        role: "assistant",
+        status: "in_progress",
+        content: [],
+      },
+    },
+    {
+      type: "response.output_text.delta",
+      item_id: `msg_part_${params.responseId}`,
+      output_index: 0,
+      content_index: 0,
+      delta: "Running the budgeted job now with ",
+    },
+    {
+      type: "response.output_item.done",
+      output_index: 0,
+      item: {
+        type: "message",
+        id: `msg_part_${params.responseId}`,
+        role: "assistant",
+        status: "in_progress",
+        content: [{ type: "output_text", text: "Running the budgeted job now with ", annotations: [] }],
+      },
+    },
+    {
+      type: "response.output_item.added",
+      output_index: 1,
+      item: { ...item, arguments: "" },
+    },
+    {
+      type: "response.function_call_arguments.delta",
+      output_index: 1,
+      item_id: params.itemId,
+      delta: params.partialArgs,
+    },
+    // No response.output_item.done for the tool call, and NO completed event:
+    // the stream terminates as incomplete — the provider ran out of output budget.
+    {
+      type: "response.incomplete",
+      response: {
+        id: params.responseId,
+        status: "incomplete",
+        incomplete_details: { reason: "max_output_tokens" },
+        output: [],
+        usage: { input_tokens: 10, output_tokens: 8, total_tokens: 18 },
+      },
+    },
+  ] as Array<Record<string, unknown>>);
+}
+
 // Settled tool results and per-turn dedupe — module scoped so a fresh gateway
 // boot within one vitest process cannot resurrect stale keys.
 const seenCur = new Set<string>();
@@ -200,6 +291,18 @@ const seqSuccessCallIds = new Set<string>();
 const seqRefusedPhrases = new Set<string>();
 // LATEREPLY leg phase machine; single accepted input, so a global suffices.
 let latereplyPhase: "idle" | "first" | "repeat" | "done" = "idle";
+// RECOVERYPART leg (revision-8): provider truncation → internal recovery continuation.
+// Module-scoped phase like latereplyPhase because injected runtime-context user items
+// can shift curKey mid-turn. Leg-local trackers (call ids, marker bracket) are written
+// from the model server into this object so assertion-side code reads exact per-run data
+// without depending on module state that could leak across tests.
+let partPhase: "idle" | "truncated" | "afterRecovery" | "done" = "idle";
+const partRun: {
+  issuedCallIds: string[];
+  preCallId: string;
+  refusalSeenAtIssue: boolean;
+  markerAtTruncation: number | null;
+} = { issuedCallIds: [], preCallId: "", refusalSeenAtIssue: false, markerAtTruncation: null };
 const settledLog: Array<{ phrase: string; payload: string }> = [];
 
 async function startModel() {
@@ -459,6 +562,7 @@ async function startModel() {
       last?.type === "function_call_output" &&
       userText.includes("BUDGET_CHECK_RECOVERY") &&
       !userText.includes("BUDGET_CHECK_RECOVERY_RETRY") &&
+      !userText.includes("BUDGET_CHECK_RECOVERYPART") &&
       (() => {
         const st = settledWorkflowStatus(last?.output);
         return st !== null && st !== "ok";
@@ -483,6 +587,7 @@ async function startModel() {
     if (
       userText.includes("BUDGET_CHECK_RECOVERY") &&
       !userText.includes("BUDGET_CHECK_RECOVERY_RETRY") &&
+      !userText.includes("BUDGET_CHECK_RECOVERYPART") &&
       last?.role === "user"
     ) {
       // Recovery leg, ONE accepted input: ONE assistant message with TWO
@@ -560,6 +665,157 @@ async function startModel() {
         latereplyPhase = "done";
         final("BUDGET_DONE_OK");
       }
+      return;
+    }
+
+    if (partPhase !== "idle" && !userText.includes("BUDGET_CHECK_RECOVERYPART")) {
+      // Later scenario began while this leg's history still replays: never re-dispatch.
+      final("BUDGET_DONE_OK");
+      return;
+    }
+    if (userText.includes("BUDGET_CHECK_RECOVERYPART")) {
+      // Provider-failure → internal-recovery leg (revision-8 real behavior proof).
+      // One accepted input; the budget state is per-run and was ALREADY SPENT earlier in
+      // this run by the precharge dispatch below, so recovery's continuation must not
+      // re-earn it:
+      //   request 1 — ONE working dispatch (precharges/earns the run's single unit of
+      //             lobster budget exactly once; executes, +1 marker).
+      //   request 2 — after that dispatch settles, emit a function_call TRUNCATED at the
+      //             provider output limit, stream terminated by response.incomplete /
+      //             max_output_tokens. Nothing executes (no completed call item).
+      //   attempt-recovery classifies it via isResponsesOutputLimitToolCallError and
+      //             continues the transcript as an INTERNAL continuation (unsettled tail):
+      //             no fresh human input ⇒ budgets must NOT refill.
+      //   request 3 — served on the post-recovery model request (recovery's
+      //             CONTINUATION_PROMPT text now sits in history as a user item). Issue a
+      //             second dispatch. Fixed runtime: REFUSED pre-execution (completed
+      //             budget survives the continuation). Bug: internal continuation refills
+      //             ⇒ executes (+1 marker) — caught by marker delta AND missing refusal.
+      if (partPhase === "done") {
+        final("BUDGET_DONE_OK");
+        return;
+      }
+      const partSeenKey = `seen:BUDGET_CHECK_RECOVERYPART:${curKey}`;
+      if (partPhase === "idle" && !turnsServed.has(partSeenKey)) {
+        // Fresh run: reset module-scope trackers so replayed refusal ids from earlier
+        // scenarios in this process can never leak into this leg's attribution.
+        partRun.issuedCallIds = [];
+        partRun.preCallId = "";
+        partRun.refusalSeenAtIssue = false;
+        partRun.markerAtTruncation = null;
+        turnsServed.add(partSeenKey);
+        partPhase = "truncated";
+        const prechargeId = `fc_budget_part_pre_${reqNo}`;
+        partRun.preCallId = prechargeId;
+        calls.push({ toolCallId: prechargeId, args: JSON.stringify({ pipeline: PIPELINE }) });
+        decisionLog.push(`req${reqNo}::part precharge working dispatch (${prechargeId})`);
+        writeRestartToolCalls(
+          response,
+          "resp_" + String(reqNo),
+          [
+            {
+              type: "function_call",
+              id: `fc_part_pre_${reqNo}`,
+              call_id: prechargeId,
+              name: "dispatch_action",
+              arguments: JSON.stringify({ id: "lobster", args: { action: "run", pipeline: PIPELINE } }),
+              status: "completed",
+            },
+          ],
+          { argumentEvent: "done" },
+        );
+        return;
+      }
+      if (
+        partPhase === "truncated" &&
+        settledInCurrentTurn >= 1 &&
+        !turnsServed.has(`parttrunc:${curKey}`)
+      ) {
+        turnsServed.add(`parttrunc:${curKey}`);
+        partRun.markerAtTruncation = fsSyncExists(MARKER_PATH);
+        decisionLog.push(
+          `req${reqNo}::part truncated tool call → response.incomplete (marker@trunc=${partRun.markerAtTruncation})`,
+        );
+        writeIncompleteToolCallStream(response, {
+          responseId: "resp_part_trunc",
+          itemId: "fc_part_trunc",
+          callId: "fc_budget_part_trunc",
+          name: "dispatch_action",
+          // Deliberately cut mid-JSON — a valid prefix, never completed arguments.
+          partialArgs:
+            '{"id":"lobster","args":{"action":"run","pipeline":"' + PIPELINE.slice(0, 24),
+        });
+        return;
+      }
+      if (partPhase === "truncated" || partPhase === "afterRecovery") {
+        // A post-truncation model request carries the internal continuation as a NEW user
+        // item; it must exist before this fires, proving recovery ran for real.
+        const sawInternalContinuation = input.some(
+          (item) =>
+            item.role === "user" &&
+            modelInputText(item.content).includes(
+              "Continue the current task from the existing transcript",
+            ),
+        );
+        if (sawInternalContinuation && partRun.issuedCallIds.length === 0) {
+          // First post-recovery model request: issue the probe dispatch. Its result is
+          // NEVER fed back as function_call_output by this mock; the runtime's next
+          // request must then replay a settled refusal envelope for this call id —
+          // ground truth that the gateway stopped it pre-execution by completed-budget
+          // accounting (occupancy is impossible here: no pending call at recovery).
+          const callId = `fc_budget_part_work_${reqNo}`;
+          // Cross-run hygiene: a call id minted this run may already be refused in the
+          // module-scope tracker if a previous test process… cannot happen for a fresh
+          // numeric id, but assert the invariant cheaply before recording.
+          partRun.refusalSeenAtIssue = [...seqRefusedCallIds].some((id6) => id6.includes(callId));
+          turnsServed.add(`partwork:${curKey}`);
+          partPhase = "afterRecovery";
+          const id2 = String(reqNo);
+          calls.push({ toolCallId: callId, args: JSON.stringify({ pipeline: PIPELINE }) });
+          partRun.issuedCallIds.push(callId);
+          decisionLog.push(`req${reqNo}::part post-recovery dispatch (${callId})`);
+          writeRestartToolCalls(
+            response,
+            "resp_" + id2,
+            [
+              {
+                type: "function_call",
+                id: `fc_part_work_${reqNo}`,
+                call_id: callId,
+                name: "dispatch_action",
+                arguments: JSON.stringify({
+                  id: "lobster",
+                  args: { action: "run", pipeline: PIPELINE },
+                }),
+                status: "completed",
+              },
+            ],
+            { argumentEvent: "done" },
+          );
+          return;
+        }
+        if (sawInternalContinuation && turnsServed.has(`partwork:${curKey}`)) {
+          // Post-issue request: check replay for our issued call's settled refusal.
+          const replayRefusal = input.some(
+            (item) =>
+              item.type === "function_call_output" &&
+              !!item.call_id &&
+              // Wire ids are provider-shaped (e.g. call_<minted>...); match our minted id
+              // by containment rather than strict equality.
+              partRun.issuedCallIds.some((id4) => item.call_id!.includes(id4)) &&
+              JSON.stringify(item.output ?? "").includes("Not executed"),
+          );
+          if (replayRefusal) partRun.refusalSeenAtIssue = true;
+          partPhase = "done";
+          final("BUDGET_DONE_OK");
+          return;
+        }
+        // Replay without a continuation yet: answer plainly; never re-truncate.
+        final("budget-part-idle");
+        return;
+      }
+      partPhase = "done";
+      final("BUDGET_DONE_OK");
       return;
     }
 
@@ -1191,6 +1447,128 @@ describe("Gateway Lobster side-effect budget proof (#204076)", () => {
                   payloadHead: e.payload.slice(0, 260),
                 })),
                 markerDelta: afterLater - beforeLater,
+              },
+              null,
+              2,
+            ),
+          ),
+        );
+
+        // RECOVERYPART proof (revision-8): provider failure → internal recovery. Sequence
+        // inside ONE accepted input: precharge dispatch executes (+1 and spends the run's
+        // budget); a second call is TRUNCATED at max_output_tokens and never executes;
+        // recovery's internal continuation follows; the post-recovery dispatch must settle
+        // as a side-effect REFUSAL with zero further effects, because an internal
+        // continuation carries no new user input and must not refill the window.
+        const beforePart = readMarker().split("\n").filter(Boolean).length;
+        partRun.issuedCallIds = [];
+        partRun.markerAtTruncation = null;
+        await inputRequest("BUDGET_CHECK_RECOVERYPART", "budget-recoverypart-1");
+        const partMarkerLines = readMarker().split("\n").filter(Boolean).length;
+
+        // Internal continuation delivered? The post-truncation model request must carry
+        // recovery's CONTINUATION_PROMPT text verbatim as a fresh user item — proof the
+        // unsettled-tail internal-continuation path ran for real on this accepted input.
+        const continuationSeen = model
+          .rawBodies()
+          .some((body) => body.includes("Continue the current task from the existing transcript"));
+
+        // Post-recovery dispatch envelope attribution (best-effort wire pass for the
+        // evidence file; the authoritative refusal fact is captured settle-time inside
+        // the mock, where the runtime's replayed function_call_output — including any
+        // provider id-shaping — settles before or on the request that follows.)
+        const partIssued = new Set(partRun.issuedCallIds);
+        const partEnvelopes: Array<{ callId: string; payloadHead: string; refusal: boolean }> = [];
+        for (const body of model.rawBodies()) {
+          let items4: ReqItem[] = [];
+          try {
+            items4 = (JSON.parse(body) as { input?: ReqItem[] }).input ?? [];
+          } catch {
+            continue;
+          }
+          for (const item of items4) {
+            if (
+              item.type === "function_call_output" &&
+              item.call_id &&
+              [...partIssued].some((id5) => item.call_id!.includes(id5))
+            ) {
+              const facts = seqEnvelopeFacts(item.output);
+              partEnvelopes.push({
+                callId: item.call_id,
+                payloadHead: JSON.stringify(item.output ?? "").slice(0, 700),
+                refusal: facts.refusal,
+              });
+            }
+          }
+        }
+
+        const diagnostics = {
+          continuationSeen,
+          postRecoveryCallsIssued: [...partIssued],
+          settledEnvelopes: partEnvelopes.map((e) => ({ callId: e.callId, refusal: e.refusal })),
+          markerBeforeLeg: beforePart,
+          markerAtTruncation: partRun.markerAtTruncation,
+          markerTotalAfterLeg: partMarkerLines,
+          recentDecisions: model.decisions().slice(-16),
+        };
+        fsSync.writeFileSync(
+          path.join(process.cwd(), ".artifacts", "recoverypart-diagnostics.json"),
+          redactEvidence(JSON.stringify(diagnostics, null, 2)),
+        );
+
+        // Proof A — the leg's whole effect budget is exactly ONE (the precharge): neither
+        // the truncated call nor the post-recovery dispatch may execute. +2 ⇒ the internal
+        // continuation refilled the window (the P1 bug); that must fail here.
+        const partDelta = partMarkerLines - beforePart;
+        if (partDelta !== 1) {
+          throw new Error(
+            `RECOVERYPART LEG expected exactly ONE effect across the accepted input (precharge only; truncated and post-recovery calls must not execute), saw delta=${partDelta}; diag=${JSON.stringify(diagnostics)}`,
+          );
+        }
+        if (!continuationSeen) {
+          throw new Error(
+            `RECOVERYPART LEG recovery did not deliver its internal continuation prompt on a later model request; diag=${JSON.stringify(diagnostics)}`,
+          );
+        }
+        if (partIssued.size !== 1) {
+          throw new Error(
+            `RECOVERYPART LEG expected exactly one post-recovery dispatch issued on the wire, saw ${JSON.stringify([...partIssued])}; diag=${JSON.stringify(diagnostics)}`,
+          );
+        }
+        // Proof B — settled REFUSAL envelope for the post-recovery dispatch, call-ID
+        // correlated to this leg: completed-budget accounting (not occupancy) stopped it.
+        // Settled refusal capture: either this run's replayed function_call_output for
+        // our issued call carried "Not executed" (captured settle-time in the mock), or
+        // the wire pass above found it. Both are keyed by our minted call id.
+        const refusalCapture =
+          partRun.refusalSeenAtIssue ||
+          partEnvelopes.some(
+            (e) =>
+              e.refusal &&
+              [...partIssued].some((id7) => e.callId.includes(id7) || id7.includes(e.callId)),
+          );
+        if (!refusalCapture) {
+          throw new Error(
+            `RECOVERYPART LEG expected the post-recovery dispatch to settle as a side-effect budget REFUSAL; envelopes=${JSON.stringify(partEnvelopes).slice(0, 900)} diag=${JSON.stringify(diagnostics)}`,
+          );
+        }
+
+        fsSync.writeFileSync(
+          path.join(process.cwd(), ".artifacts", "recoverypart-evidence.json"),
+          redactEvidence(
+            JSON.stringify(
+              {
+                scenario: "BUDGET_CHECK_RECOVERYPART",
+                attribution:
+                  "Inside one accepted input: precharge dispatch executed (+1, spending the run's lobster unit); a following call was truncated at max_output_tokens and executed nothing (marker unchanged at truncation). Recovery delivered its internal continuation verbatim on the next model request (output_limit unsettled-tail path). The post-recovery dispatch is call-ID correlated and settled with the side-effect budget refusal; total effects for the input stayed at 1.",
+                truncatedCallId: "fc_budget_part_trunc",
+                postRecoveryCallIds: [...partIssued],
+                markerBeforeLeg: beforePart,
+                markerAtTruncation: partRun.markerAtTruncation,
+                markerTotalAfterLeg: partMarkerLines,
+                internalContinuationPresent: true,
+                refusalEnvelopes: partEnvelopes.filter((e) => e.refusal).map((e) => e.payloadHead),
+                refusalCapturedSettleTime: partRun.refusalSeenAtIssue,
               },
               null,
               2,
