@@ -1649,7 +1649,7 @@ async function buildResponsesPayload(
     return buildAssistantEvents(buildAssistantText(input, body));
   }
   if (/tool continuity check/i.test(prompt) && !hasCompletedToolOutput) {
-    return buildToolCallEventsWithArgs("read", { path: "QA_KICKOFF_TASK.md" });
+    return buildToolCallEventsWithArgs("read", { path: readTargetFromPrompt(prompt) });
   }
   if (/repo contract followthrough check/i.test(allInputText)) {
     const repoEvidenceText = extractFollowthroughEvidenceText(input);
