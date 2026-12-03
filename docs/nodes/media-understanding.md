@@ -160,7 +160,7 @@ When `tools.media.<capability>.enabled` is not `false` and no models are configu
     The active reply model, when its provider supports the capability.
   </Step>
   <Step title="Provider auth (audio only, before local CLIs)">
-    Configured `models.providers.*` entries that support audio are tried before local CLIs. Bundled provider priority order (ties break alphabetically by provider id): Groq/OpenAI &rarr; xAI &rarr; Deepgram &rarr; OpenRouter &rarr; Google/SenseAudio &rarr; Deepinfra/ElevenLabs &rarr; Mistral.
+    Configured `models.providers.*` entries whose plugin supports audio are tried before local CLIs, in the order of each plugin's audio auto-detection priority (lowest first; ties break alphabetically by provider id). Bundled and installed plugins both count. `openclaw capability audio providers` lists the audio providers on this host; the [provider support matrix](#provider-support-matrix) lists the bundled ones.
   </Step>
   <Step title="Local CLIs (audio only)">
     Ready local binaries become an ordered fallback list:
@@ -174,11 +174,7 @@ When `tools.media.<capability>.enabled` is not `false` and no models are configu
 
   </Step>
   <Step title="Provider auth (image/video)">
-    Configured `models.providers.*` entries that support the capability are tried before the bundled fallback order. Image-only config providers with an image-capable model auto-register for media understanding even when they are not a bundled vendor plugin.
-
-    Bundled provider priority order (ties break alphabetically by provider id):
-    - Image: Anthropic/OpenAI &rarr; Google &rarr; MiniMax &rarr; Deepinfra &rarr; MiniMax Portal &rarr; Z.AI
-    - Video: Google &rarr; Qwen &rarr; Moonshot
+    Configured `models.providers.*` entries whose plugin supports the capability are tried in the order of each plugin's auto-detection priority for that capability (lowest first; ties break alphabetically by provider id). Image-only config providers with an image-capable model auto-register for media understanding even when they are not a bundled vendor plugin. `openclaw capability video providers` lists the video description providers on this host; the [provider support matrix](#provider-support-matrix) lists the bundled image and video providers.
 
   </Step>
 </Steps>
@@ -226,6 +222,8 @@ Set `capabilities` on a `models[]` entry to restrict it to specific media types.
 CLI entries require explicit `capabilities`; entries without valid capability tags are skipped. Provider entries without valid explicit tags use their registered capability metadata.
 
 ## Provider support matrix
+
+The matrix lists the bundled plugins. Installed plugins can add providers for any capability. To see the providers on a host, run `openclaw capability audio providers` or `openclaw capability video providers`.
 
 | Capability | Providers                                                                                                                                               | Notes                                                                                                                                                                                   |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

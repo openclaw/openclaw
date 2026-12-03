@@ -36,8 +36,8 @@ conversation command or active-run control; valid captured notes remain saved.
 If you have not configured models and `tools.media.audio.enabled` is not `false`, OpenClaw auto-detects in this order and stops at the first working option:
 
 1. **Active reply model**, when its provider supports audio understanding.
-2. **Configured provider auth** — any `models.providers.*` entry with auth available for a provider that supports audio transcription. This is checked before local CLIs, so a configured API key always wins over a local binary on `PATH`.
-   Provider priority when multiple are configured: Groq, OpenAI, xAI, Deepgram, Google, SenseAudio, ElevenLabs, Mistral.
+2. **Configured provider auth** — any `models.providers.*` entry with auth available for a provider whose plugin supports audio transcription. Bundled and installed plugins both count. This is checked before local CLIs, so a configured API key always wins over a local binary on `PATH`.
+   When several are configured, OpenClaw tries them in the order of each plugin's audio auto-detection priority (lowest first; ties break alphabetically by provider id). `openclaw capability audio providers` lists the audio providers on this host and which ones are configured; the [provider support matrix](/nodes/media-understanding#provider-support-matrix) lists the bundled ones. To pick a provider yourself, add an audio entry to `tools.media.models`.
 3. **Local CLIs** (only if no provider auth resolved). OpenClaw builds an ordered fallback list:
    - `whisper-cli`, before CPU defaults only when an earlier model invocation in the current process observed Metal or CUDA
    - `sherpa-onnx-offline` on its default CPU provider (requires `SHERPA_ONNX_MODEL_DIR` with `tokens.txt`, `encoder.onnx`, `decoder.onnx`, and `joiner.onnx`)
