@@ -225,6 +225,14 @@ describe("cron model schema regressions", () => {
     expect(timezone).toContain("Gateway host local timezone");
   });
 
+  it("tells script payload authors to return an object, not a bare string", () => {
+    const enabled = createCronTool({ config: { cron: { triggers: { enabled: true } } } });
+    expect(enabled.description).toContain(
+      "return {notify?, wake?, state?, nextCheck?} (or emit it with json())",
+    );
+    expect(enabled.description).toContain("A bare string alone fails the run.");
+  });
+
   it("omits unavailable trigger capabilities and explains the disabled surface", () => {
     const disabled = createCronTool({ config: { cron: { triggers: { enabled: false } } } });
     expect(propertyAt(disabled.parameters, "job.trigger")).toBeUndefined();

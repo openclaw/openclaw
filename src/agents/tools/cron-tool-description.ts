@@ -37,7 +37,7 @@ exec({command}) resolves to {status, exitCode, aggregated, durationMs, warningTe
 Example, every 5 minutes, tell the user when a site stops returning 200:
 ${TRIGGER_EXAMPLE}
 Saving checks the script for errors that fail every run. A trigger on an every schedule runs its first check right after the save (a cron schedule waits for its first time): read the job's runs, then report "saved; first check ran <ok|failed: reason>", "first check pending" or "first check at <time>". A failed first check comes back to this conversation to fix.
-SCRIPT PAYLOAD: payload {kind:"script",script,timeoutSeconds?,toolBudget?}, sessionTarget main|isolated. Same exec result; return {notify?, wake?, state?, nextCheck?}; notify is the delivered result. Scripts reach MCP only through toolsAllow entries <server>__tool or <server>__*.`
+SCRIPT PAYLOAD: payload {kind:"script",script,timeoutSeconds?,toolBudget?}, sessionTarget main|isolated. Same exec result; return {notify?, wake?, state?, nextCheck?} (or emit it with json()); notify is the delivered result. A bare string alone fails the run. Scripts reach MCP only through toolsAllow entries <server>__tool or <server>__*.`
     : `TRIGGERS DISABLED (cron.triggers.enabled=false): triggers, script payloads, stream schedules, and event sources are unavailable. For a conditional watcher, say it is unsupported; never model-poll or silently substitute an unconditional job. Plain time-based schedules remain available.`;
   const watcherSchedules = params.triggersEnabled
     ? `
