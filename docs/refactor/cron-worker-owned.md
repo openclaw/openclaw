@@ -30,8 +30,7 @@ The writer stall is structural: `store/run-admission.worker.ts:68` opens the
 transaction before calling host preparation at line 76. The worker posts to the
 host and blocks in `Atomics.wait`
 (`src/infra/sqlite-worker-operation-admission.ts:670`). Host preparation and the
-second commit check run in `service/runtime-mutation.ts:130`. The #168291 fix
-sets a one-second deadline on each exchange
+second commit check run in `service/runtime-mutation.ts:130`. The worker sets a one-second deadline on each exchange
 (`store/runtime-mutation.worker.ts:15`, `:38`, `:72`); it bounds the dependency
 instead of removing it. Scheduling itself has no inherent main-thread need:
 Gateway dependencies enter as callbacks at `src/gateway/server-cron.ts:502`.
@@ -176,7 +175,7 @@ pending-delivery state machine is needed.
 ## Delete and consolidate
 
 Delete `store/receipt-authority-*` (838 LOC), the host/worker runtime mutation
-handshake and preparation types (489), and the cron deadline opt-in from #168291.
+handshake and preparation types (489), and the cron deadline opt-in.
 Replace admission/reservation orchestration (1,885), receipt settlement/binding/
 observation plumbing (717), receipt persistence helpers (933), and recovery
 orchestration (1,050) with the queue and short worker-local transitions above.

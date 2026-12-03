@@ -1,4 +1,4 @@
-# PR #204866: measured net +740 test lines minus the standard 400-line allowance = 340.
+# Measured net +740 test lines minus the standard 400-line allowance = 340.
 # src/cli/update-cli/update-command-release-owner.test.ts: converted and settled legacy refusals, node-only package ownership versus Git SHA routing, documented targets, and first-conversion root identity.
 # src/cli/update-cli/update-command-immutable-owner.test.ts: immutable dry runs reach inspection and structured preview; resident-owned activation remains refused.
 # src/cli/update-cli/update-command-node-package-advice.test.ts: human/JSON package-result instructions and executable platform quoting, without service inspection or invented activation after failure.

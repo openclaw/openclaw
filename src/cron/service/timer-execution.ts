@@ -594,7 +594,7 @@ async function executeDetachedCronJob(
     interruptedByRestart: res.interruptedByRestart,
     // Forward the post-run delivery failure recorded on an otherwise
     // successful run so the service can persist it as `lastDeliveryError` and
-    // emit it on the finished event for CLI/UI/API run logs (#95419).
+    // emit it on the finished event for CLI/UI/API run logs.
     deliveryError: res.deliveryError,
     deliverySuppressionReason: res.deliverySuppressionReason,
     deliveryState: res.deliveryState,

@@ -143,7 +143,7 @@ export async function readSessionTranscriptModelContextInWorker(
     await modelContextReads
       .run(
         { kind: "model-context", target, admission, through, limits, expectedIdentity },
-        // Successful reads on slow hosts take 42–44s (#155627); allow startup headroom.
+        // Successful reads on slow hosts take 42–44s; allow startup headroom.
         { timeoutMs: 180_000, signal },
         {
           storePaths: [target.storePath],
