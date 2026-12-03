@@ -154,6 +154,7 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
     placements: params.placements,
     environments: params.environments,
     runnerAvailability,
+    hasCurrentRunner: (deviceId) => nodeWorkerSupervisorTransport?.hasCurrentRunner(deviceId),
     warn: params.warn,
   });
   const reclaimBarriers = createGatewayWorkerPlacementReclaimBarriers({

@@ -40,8 +40,7 @@ const enSkillLibrary = {
     newFile: "New text file path",
     addFile: "Add file",
     deleteFile: "Delete file",
-    deleteFileConfirm: "Remove {path} from the next saved bundle?",
-    deleteFileBody: "The file stays until you save.",
+    fileRemoved: "Removed {path} from this draft.",
     fileExists: "That file already exists. Select it to edit its contents.",
     binary: "Binary attachment. Its original bytes are preserved when you save.",
     binaryRead: registerSessionSkillLibraryEnglish.catalog.skillLibrary.binaryRead,
@@ -58,7 +57,6 @@ const enSkillLibrary = {
     search: "Search names, descriptions, and owners",
     empty: "No skills yet. Create or import one.",
     noMatches: "No skills match your search.",
-    you: "You",
     shared: "Shared with team",
     private: "Private",
     share: "Share with team",
@@ -96,7 +94,8 @@ const enSkillLibrary = {
       transfer: "Transfer {slug} to team ownership?",
     },
     confirmBody: {
-      remove: "New sessions can’t attach it.",
+      remove:
+        "This skill can no longer be added to sessions. Sessions already using it keep their saved version.",
       transfer: "Team admins will manage it.",
     },
     receipt: {

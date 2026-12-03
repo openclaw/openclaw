@@ -321,7 +321,12 @@ function resolveProviderAttributionPolicy(
         headers: { "X-Pplx-Integration": userAgent },
       };
     case "openai":
-    case "xai":
+    case "xai": {
+      // ChatGPT gates models on this header and on the /models `client_version` that reads it
+      // (extensions/openai/base-url.ts). Send the numeric release; prerelease or build suffixes are
+      // untested, and placeholders such as "unknown" fail the gate. User-Agent keeps the full build.
+      const release = /^(\d{4})\.\d+\.\d+/u.exec(version);
+      const gateVersion = release && Number(release[1]) >= 2026 ? release[0] : "99.0.0";
       return {
         ...policy,
         verification: "vendor-hidden-api-spec",
@@ -331,10 +336,11 @@ function resolveProviderAttributionPolicy(
             : "xAI api.x.ai accepts a standard openclaw User-Agent. Companion originator/version headers mirror the OpenAI attribution shape for consistency; they are not validated against an xAI-specific spec and are expected to be ignored by xAI's OpenAI-compatible surface.",
         headers: {
           originator: OPENCLAW_ATTRIBUTION_ORIGINATOR,
-          version,
+          version: normalized === "openai" ? gateVersion : version,
           "User-Agent": userAgent,
         },
       };
+    }
     case "opencode":
       return {
         ...policy,
@@ -486,7 +492,7 @@ export function resolveProviderRequestCapabilities(
   const promptCacheKeySupport = readCompatBoolean(input.compat, "supportsPromptCacheKey");
   // Default strip behavior (proxy-like endpoints with responses APIs) is
   // preserved as a safety net for providers that reject prompt_cache_key,
-  // see #48155 (Volcano Engine DeepSeek). Operators running their payload
+  // such as Volcano Engine DeepSeek. Operators running their payload
   // through an OpenAI-compatible proxy known to forward the field
   // (CLIProxy, LiteLLM, etc.) can opt out via compat.supportsPromptCacheKey
   // to recover prompt caching; providers known to reject the field can

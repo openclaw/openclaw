@@ -108,6 +108,7 @@ public actor GatewayNodeSession {
     private var serverMethods: Set<String>?
     private var serverCapabilities: Set<GatewayServerCapability>?
     private var operatorScopes: Set<String>?
+    private var multipleSessionSharingIdentities: Bool?
     var reactionAccess: GatewayReactionAccessFacts?
     private var attachmentLimits: GatewayAttachmentLimits?
     private var mainSessionKey: String?
@@ -128,6 +129,7 @@ public actor GatewayNodeSession {
         let continuation: AsyncStream<EventFrame>.Continuation
         /// Filters before buffering so unrelated traffic cannot evict awaited events.
         let matches: @Sendable (EventFrame) -> Bool
+        var droppedCount = 0
     }
 
     private var serverEventSubscribers: [UUID: ServerEventSubscriber] = [:]
@@ -628,6 +630,10 @@ public actor GatewayNodeSession {
             .contains(method)
     }
 
+    public func hasMultipleSessionSharingIdentities(ifCurrentRoute route: GatewayNodeSessionRoute) -> Bool? {
+        self.currentRouteValue(self.multipleSessionSharingIdentities, ifCurrentRoute: route)
+    }
+
     public func currentOperatorScopes(ifCurrentRoute route: GatewayNodeSessionRoute) -> Set<String>? {
         self.currentRouteValue(self.operatorScopes, ifCurrentRoute: route)
     }
@@ -767,7 +773,8 @@ public actor GatewayNodeSession {
         params: [String: AnyCodable]?,
         timeoutMs: Double = 15000,
         ifCurrentRoute expectedRoute: GatewayNodeSessionRoute? = nil,
-        distinguishPreDispatchRouteChange: Bool = false) async throws -> Data
+        distinguishPreDispatchRouteChange: Bool = false,
+        reportSocketLoss: Bool = false) async throws -> Data
     {
         if let expectedRoute, !self.isCurrentRoute(expectedRoute) {
             if distinguishPreDispatchRouteChange {
@@ -788,7 +795,14 @@ public actor GatewayNodeSession {
                     method: method,
                     params: params,
                     timeoutMs: timeoutMs,
-                    ifCurrentConnectionGeneration: expectedRoute.socketGeneration))
+                    ifCurrentConnectionGeneration: expectedRoute.socketGeneration,
+                    reportSocketLoss: reportSocketLoss))
+            } catch let loss as GatewayRequestSocketLost {
+                // This is not a response from a retired route. Only report loss
+                // to the opted-in caller when the connection context still owns it.
+                try Task.checkCancellation()
+                guard self.channel === channel else { throw CancellationError() }
+                throw loss
             } catch {
                 result = .failure(error)
             }
@@ -847,6 +861,8 @@ extension GatewayNodeSession {
         self.serverCapabilities = Set(
             GatewayServerCapability.allCases.filter { snapshot.supportsServerCapability($0) })
         self.operatorScopes = snapshot.advertisedOperatorScopes()
+        self.multipleSessionSharingIdentities =
+            snapshot.policy["hasMultipleSessionSharingIdentities"]?.value as? Bool
         self.reactionAccess = GatewayReactionAccessFacts(hello: snapshot)
         self.attachmentLimits = snapshot.advertisedAttachmentLimits()
         self.mainSessionKey = snapshot.snapshot.sessiondefaults?["mainSessionKey"]?.stringValue?.trimmedNonEmpty
@@ -888,6 +904,7 @@ extension GatewayNodeSession {
         self.serverMethods = nil
         self.serverCapabilities = nil
         self.operatorScopes = nil
+        self.multipleSessionSharingIdentities = nil
         self.reactionAccess = nil
         self.attachmentLimits = nil
         self.mainSessionKey = nil
@@ -1214,8 +1231,10 @@ extension GatewayNodeSession {
     }
 
     // periphery:ignore - package tests verify event stream filtering without a live gateway.
-    func _test_broadcastServerEvent(_ event: EventFrame) {
+    @discardableResult
+    func _test_broadcastServerEvent(_ event: EventFrame) -> [Int] {
         self.broadcastServerEvent(event)
+        return self.serverEventSubscribers.values.map(\.droppedCount).sorted()
     }
 
     #endif
@@ -1536,15 +1555,39 @@ extension GatewayNodeSession {
         return try self.decoder.decode([String: AnyCodable].self, from: Data(paramsJSON.utf8))
     }
 
+    /// Delivers a subscription's snapshot through the same stream as live events, so consumers handle
+    /// both one way. Dropped once the route it was read on is gone.
+    public func deliverReplayedServerEvent(_ evt: EventFrame, ifCurrentRoute route: GatewayNodeSessionRoute) async {
+        guard await self.currentRoute() == route else { return }
+        self.broadcastServerEvent(evt)
+    }
+
     private func broadcastServerEvent(_ evt: EventFrame) {
         for (id, subscriber) in self.serverEventSubscribers where subscriber.matches(evt) {
-            if case .terminated = subscriber.continuation.yield(evt) {
-                self.serverEventSubscribers.removeValue(forKey: id)
+            switch subscriber.continuation.yield(evt) {
+            case .dropped:
+                // Only overflow mutates diagnostics; ordinary delivery does no logging work.
+                if subscriber.droppedCount < Int.max {
+                    self.serverEventSubscribers[id]?.droppedCount += 1
+                }
+                if subscriber.droppedCount == 0 {
+                    self.logger.warning(
+                        "server event subscriber buffer overflow; further drops counted until termination")
+                }
+            case .terminated:
+                self.removeServerEventSubscriber(id)
+            case .enqueued:
+                break
+            @unknown default:
+                break
             }
         }
     }
 
     private func removeServerEventSubscriber(_ id: UUID) {
-        self.serverEventSubscribers.removeValue(forKey: id)
+        guard let subscriber = self.serverEventSubscribers.removeValue(forKey: id),
+              subscriber.droppedCount > 0 else { return }
+        // At most two content-free records per subscriber: first drop and lifetime total.
+        self.logger.warning("server event subscriber ended; dropped=\(subscriber.droppedCount, privacy: .public)")
     }
 }

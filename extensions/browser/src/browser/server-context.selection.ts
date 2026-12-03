@@ -9,12 +9,14 @@ import type { ResolvedBrowserProfile } from "./config.js";
 import { BrowserError, BrowserTabNotFoundError } from "./errors.js";
 import { getBrowserProfileCapabilities } from "./profile-capabilities.js";
 import { getPwAiModule } from "./pw-ai-module.js";
+import { noteBrowserPageAccess } from "./request-scope.js";
 import {
   CLOSE_TAB_VERIFY_POLL_MS,
   CLOSE_TAB_VERIFY_WINDOW_MS,
   OPEN_TAB_DISCOVERY_POLL_MS,
   OPEN_TAB_DISCOVERY_WINDOW_MS,
 } from "./server-context.constants.js";
+import { getProfileLifecycle } from "./server-context.lifecycle.js";
 import type {
   BrowserTab,
   BrowserOperationOptions,
@@ -101,6 +103,7 @@ export function createProfileSelectionOps({
         return;
       }
       if (!openedTab && sawSuccessfulList && lastNonEmptyTabs.length === 0 && tabs.length === 0) {
+        noteBrowserPageAccess("startedOrOpened");
         openedTab = await openTab("about:blank", options);
       }
     };
@@ -180,7 +183,10 @@ export function createProfileSelectionOps({
       throw new BrowserTabNotFoundError({ input: targetId ?? stickyTargetId });
     }
     // Operator-only pages never become the implicit tab for agent calls without a targetId.
-    if (!isOperatorOnlyBrowserPageUrl(chosen.url)) {
+    if (
+      !isOperatorOnlyBrowserPageUrl(chosen.url) &&
+      !(options?.preserveWarmup && getProfileLifecycle(runtime).addressWarmupOnly)
+    ) {
       runtime.lastTargetId = chosen.targetId;
     }
     return chosen;

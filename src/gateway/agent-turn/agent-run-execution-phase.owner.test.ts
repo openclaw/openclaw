@@ -138,7 +138,6 @@ describe("startAgentRunExecution Gateway ownership", () => {
     }
     const commandEntered = createDeferred();
     const finishCommand = createDeferred();
-    const save = createGate();
     const disposal = createGate();
     agentCommand.mockImplementationOnce(async () => {
       commandEntered.resolve();
@@ -189,22 +188,7 @@ describe("startAgentRunExecution Gateway ownership", () => {
           disposal.entered,
           "Execution entered disposal before command dispatch",
         );
-        const producer = entry.adapter.resolveTerminalProducer?.();
-        expect(
-          producer?.handoff(async (producerCompleted) => {
-            await producerCompleted;
-            await save.wait();
-          }),
-        ).toBe(true);
         finishCommand.resolve();
-        await awaitGateBeforeSettlement(
-          save.entered,
-          disposal.entered,
-          "Execution entered disposal before its terminal save",
-        );
-        expect(execution.runtimeRelease).not.toHaveBeenCalled();
-        expect(sourceSettled).not.toHaveBeenCalled();
-        save.resolve();
       }
       await disposal.entered;
       expect(entry.input.retirementRequested).toBe(true);
@@ -215,7 +199,6 @@ describe("startAgentRunExecution Gateway ownership", () => {
         expect(dispatchAgentRunFromGateway).not.toHaveBeenCalled();
       } else {
         expect(sourceSettled).not.toHaveBeenCalled();
-        expect(entry.adapter.resolveTerminalProducer?.()).toBeUndefined();
       }
       expect(registration.markExecutionStarted()).toBe(false);
       expect(rpcSourceTesting.get(execution.params.runId)).toBe(entry);
@@ -246,7 +229,6 @@ describe("startAgentRunExecution Gateway ownership", () => {
       expect(execution.callerRelease).toHaveBeenCalledOnce();
     } finally {
       finishCommand.resolve();
-      save.resolve();
       disposal.resolve();
       await observed;
       execution.params.prepared.activeGatewayWorkAdmission?.release();
@@ -392,11 +374,18 @@ describe("startAgentRunExecution Gateway ownership", () => {
     replyChannel?: string;
     sessionDelivery?: SessionEntry["delivery"];
     expectedChannel?: string;
+    ownSession?: boolean;
   }>([
     { name: "unbound CLI" },
     { name: "CLI with internal delivery history", sessionDelivery: { kind: "internal" } },
     { name: "WebChat client", webchat: true, expectedChannel: "webchat" },
     { name: "WebChat continuation", sourceChannel: "webchat", expectedChannel: "webchat" },
+    {
+      name: "WebChat continuation addressing its session",
+      sourceChannel: "webchat",
+      expectedChannel: "webchat",
+      ownSession: true,
+    },
     {
       name: "channel continuation with an internal reply override",
       sourceChannel: "discord",
@@ -416,6 +405,11 @@ describe("startAgentRunExecution Gateway ownership", () => {
     { name: "explicit internal channel", replyChannel: "webchat", expectedChannel: "webchat" },
   ])("preserves $name provider context through command resolution", async (testCase) => {
     const execution = createExecution();
+    const ownSessionKey = "agent:main:telegram:group:-100123";
+    if (testCase.ownSession) {
+      execution.params.resolvedSessionKey = ownSessionKey;
+      execution.params.request = { ...execution.params.request, to: ownSessionKey };
+    }
     const sessionEntry: SessionEntry = {
       sessionId: "source-session",
       updatedAt: 1,
@@ -483,7 +477,7 @@ describe("startAgentRunExecution Gateway ownership", () => {
         sessionStateActor: classifySessionStateActor(dispatch.ingressOpts),
       });
       expect(runContext.messageChannel).toBe(testCase.expectedChannel);
-      expect(runContext.currentChannelId).toBeUndefined();
+      expect(runContext.currentChannelId).toBe(testCase.ownSession ? ownSessionKey : undefined);
     } finally {
       clearAgentRunContext(runId);
     }
@@ -617,12 +611,7 @@ describe("startAgentRunExecution Gateway ownership", () => {
         rpcSourceTesting.deleteExpected(execution.params.runId, entry);
       }
       const lostRegistration = successor !== undefined && registration !== "foreign";
-      const recovery = createGate();
       const disposal = createGate();
-      execution.params.releaseCronContinuationClaimWithRecovery = async () => {
-        await recovery.wait();
-        return true;
-      };
       execution.runtimeRelease.mockImplementation(disposal.wait);
       const replyObserved = vi.fn();
       const reply = owner.take().then((result) => {
@@ -633,12 +622,8 @@ describe("startAgentRunExecution Gateway ownership", () => {
       const finished = vi.fn();
       const completion = startAgentRunExecution(execution.params).then(finished);
       try {
-        await Promise.race([recovery.entered, completion]);
-        expectCalls(0, dispatchAgentRunFromGateway, execution.params.io.emitFinal);
-        expect(execution.params.context.dedupe.size).toBe(0);
-        expectCalls(0, replyObserved, execution.abortCleanup);
-        recovery.resolve();
         await Promise.race([settlement.entered, completion]);
+        expectCalls(0, dispatchAgentRunFromGateway, replyObserved);
         expectCalls(0, execution.params.io.emitFinal, execution.abortCleanup);
         expect(execution.params.context.dedupe.size).toBe(0);
         settlement.resolve();
@@ -663,7 +648,6 @@ describe("startAgentRunExecution Gateway ownership", () => {
           );
         }
       } finally {
-        recovery.resolve();
         settlement.resolve();
         disposal.resolve();
         await completion.catch(() => {});

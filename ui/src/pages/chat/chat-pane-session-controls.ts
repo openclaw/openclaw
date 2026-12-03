@@ -1,8 +1,10 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
+import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
+import { formatUiError } from "../../lib/format-error.ts";
 import {
   readSessionMethodAccess,
   readSessionMethodScopeAccess,
@@ -15,10 +17,12 @@ import {
   scopedAgentParamsForSession,
 } from "../../lib/sessions/navigation.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import { showToast } from "../../lib/toast.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
 import { getAcceptedChatHistorySession, isChatSessionProvenAbsent } from "./chat-history-state.ts";
 import { ChatPaneModelControl } from "./chat-pane-model-control.tsx";
+import { mutateChatPendingInput } from "./chat-pending-inputs.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
 import { switchChatModel, switchChatSetting } from "./chat-session.ts";
 import { patchChatSessionSettings } from "./chat-settings-patches.ts";
@@ -30,7 +34,10 @@ import {
 } from "./chat-state-refresh.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import type { ChatProps } from "./chat-view.tsx";
-import { renderChatModelAccountControl } from "./components/chat-model-account-control.ts";
+import {
+  prefetchChatModelAccounts,
+  renderChatModelAccountControl,
+} from "./components/chat-model-account-control.ts";
 import type { ChatPermissionPickerProps } from "./components/chat-permission-picker.tsx";
 import { activeQueuedMessageEdit } from "./queued-message-edit.ts";
 import { readChatSessionSnapshot } from "./session-message-cache.ts";
@@ -41,7 +48,7 @@ type SessionActionAccess = ReturnType<typeof readChatSessionActionAccess>;
 type SessionAction = keyof SessionActionAccess;
 type SessionActionCallbacks = Pick<
   ChatProps,
-  "onAbort" | "onCompact" | "onForkMessage" | "onRewindMessage"
+  "onAbort" | "onCompact" | "onForkMessage" | "onRewindMessage" | "onQueueCopy"
 >;
 
 type PendingPermissionChange = {
@@ -81,11 +88,12 @@ export function readChatPaneMutationAccess(
   session?: GatewaySessionRow,
   sessionAbsent = false,
 ) {
-  const scopedPatchAccess = (patch: SessionPatch) =>
+  const scopedPatchAccess = (patch: SessionPatch, missingScopeReasonKey?: string) =>
     readSessionMethodAccess(snapshot, {
       method: "sessions.patch",
       params: { key: sessionKey, ...patch },
       sessionScope: true,
+      missingScopeReasonKey,
       session,
     });
   return {
@@ -97,12 +105,18 @@ export function readChatPaneMutationAccess(
       sessionAbsent,
     }),
     model: scopedPatchAccess({ model: null }),
-    effort: scopedPatchAccess({ thinkingLevel: null }),
+    effort: scopedPatchAccess(
+      { thinkingLevel: null },
+      "chat.modelControls.thinkingPermissionDenied",
+    ),
     contextWindow: readSessionMethodAccess(snapshot, {
       method: "sessions.patch",
       params: { key: sessionKey, contextWindow: null },
     }),
-    permission: scopedPatchAccess({ permissionMode: "guarded" }),
+    permission: scopedPatchAccess(
+      { permissionMode: "guarded" },
+      "chat.permissionControls.changePermissionDenied",
+    ),
     unarchive: scopedPatchAccess({ archived: false }),
     pendingInputDismiss: readSessionMethodAccess(snapshot, {
       method: "chat.pendingInputs.dismiss",
@@ -157,7 +171,7 @@ export function renderChatPaneComposerControls(params: {
   contextWindowAccess: SessionMethodAccess;
   permissionAccess: SessionMethodAccess;
   canSelectFull: boolean;
-  onModelSetup: () => void;
+  onModelSetup: (provider?: string) => void;
   onProviderSettings?: (provider: string) => void;
   onModelAccounts?: () => void;
 }): {
@@ -180,12 +194,13 @@ export function renderChatPaneComposerControls(params: {
     onProviderSettings,
     onModelAccounts,
   } = params;
-  void state.accessPreferenceRevision;
   state.accessPreferences?.synchronize();
   const sessionKey = state.sessionKey;
   const preferenceAgentId = scopedAgentListParamsForSession(state, sessionKey).agentId;
   const client = state.client;
   const accountSelection = state.chatAccountSelection;
+  // Listing accounts needs operator.read; session-only operators keep the model picker.
+  const canListAccounts = hasOperatorReadAccess(state.hello?.auth ?? null);
   const connectionIsCurrent = captureChatConnectionOwner(state);
   const agentScope = scopedAgentParamsForSession(state, sessionKey);
   const affectedAgentId = scopedAgentListParamsForSession(state, sessionKey).agentId;
@@ -282,7 +297,8 @@ export function renderChatPaneComposerControls(params: {
           renderChatModelAccountControl({
             owner: state,
             client,
-            selection: accountSelection,
+            ownsScope: ownsRoute,
+            selection: canListAccounts ? accountSelection : undefined,
             modelAuthStatusResult: state.modelAuthStatusResult,
             model: accountModel,
             disabled:
@@ -316,8 +332,6 @@ export function renderChatPaneComposerControls(params: {
           ? undefined
           : accessProgramAccess.reason,
         requestedAccessProgram: settingsSession?.cyberAccessProgram,
-        daybreakAccessProgram: state.accessPreferences?.readPreference(preferenceAgentId ?? "main")
-          ?.daybreakAccessProgram,
         contextWindowTarget: settingsPreview
           ? { ...(selectedSession ?? state.sessionsResult?.defaults), ...settingsPreview }
           : undefined,
@@ -341,13 +355,14 @@ export function renderChatPaneComposerControls(params: {
             }),
         sessionKey: state.sessionKey,
         selectedSession,
+        sessionRowCurrent: !cachedSessionStatePending && !snapshot,
         sessionsResult: state.sessionsResult,
         get stream() {
           return state.chatStream;
         },
         onModelSetup,
         onProviderSettings,
-        onAccessProgramSelect: async (next, targetSessionKey, previous) => {
+        onAccessProgramSelect: async (next, targetSessionKey) => {
           if (!canPatch({ cyberAccessProgram: next }, targetSessionKey)) {
             return false;
           }
@@ -357,18 +372,13 @@ export function renderChatPaneComposerControls(params: {
             targetSessionKey,
           );
           if (confirmed && ownsRoute()) {
-            await state.accessPreferences?.persistPreference(
-              preferenceAgentId ?? "main",
-              undefined,
-              {
-                cyberAccessProgram: next,
-                ...(next !== "standard"
-                  ? { daybreakAccessProgram: next }
-                  : previous
-                    ? { daybreakAccessProgram: previous }
-                    : {}),
-              },
-            );
+            try {
+              await state.rememberAccessProgram?.(preferenceAgentId ?? "main", next, ownsRoute);
+            } catch (error) {
+              if (ownsRoute()) {
+                showToast({ severity: "error", message: formatUiError(error) });
+              }
+            }
           }
           return confirmed;
         },
@@ -380,7 +390,16 @@ export function renderChatPaneComposerControls(params: {
           contextWindowAccess.allowed && canPatch({ contextWindow: next }, targetSessionKey)
             ? switchChatSetting(state, { kind: "contextWindow", value: next }, targetSessionKey)
             : Promise.resolve(false),
-        onModelPickerOpen: () => refreshChatModelCatalogOnDemand(state),
+        onModelPickerOpen: () => {
+          if (
+            canListAccounts &&
+            modelAccess.allowed &&
+            selectedSession?.modelSelectionLocked !== true
+          ) {
+            prefetchChatModelAccounts({ owner: state, client, ownsScope: ownsRoute });
+          }
+          return refreshChatModelCatalogOnDemand(state);
+        },
         onModelPickerOpenChange: (open) => {
           state.chatModelPickerOpenSessionKey = open ? state.sessionKey : null;
           // The native picker already presents this transition.
@@ -397,6 +416,10 @@ export function renderChatPaneComposerControls(params: {
     },
     permissionPicker: {
       canSelectFull,
+      participant:
+        selectedSession?.invitedAccess === "send" &&
+        selectedSession.sharingRole !== "owner" &&
+        selectedSession.sharingRole !== "admin",
       defaultMode: agents
         ? agents.agents.find((agent) => agent.id === resolveChatAgentId(state))
             ?.defaultPermissionMode
@@ -411,7 +434,11 @@ export function renderChatPaneComposerControls(params: {
         ? currentChange.nextMode
         : permissionSnapshot
           ? permissionSnapshot.permissionMode
-          : selectedSession?.permissionMode,
+          : selectedSession?.invitedAccess === "send" &&
+              selectedSession.sharingRole !== "owner" &&
+              selectedSession.sharingRole !== "admin"
+            ? selectedSession.invitedPermission
+            : selectedSession?.permissionMode,
       pending: permissionPending,
       onSelect: async (permissionMode) => {
         const activeChange = selection.pending;
@@ -502,7 +529,6 @@ export function createChatPaneSessionActionCallbacks(params: {
   const agentId = scopedAgentParamsForSession(state, sessionKey).agentId;
   const runId = state.chatRunId ?? null;
   const activeRunIds = runId ? undefined : selectedSession?.activeRunIds?.slice();
-  const sessionAbortable = state.chatRunSessionAbortable === true;
   const ownsActionTarget = () => {
     const currentSession = selectedChatSessionRow(state);
     const snapshot = params.getSnapshot();
@@ -518,7 +544,6 @@ export function createChatPaneSessionActionCallbacks(params: {
       state.sessionKey === sessionKey &&
       scopedAgentParamsForSession(state, sessionKey).agentId === agentId &&
       (state.chatRunId ?? null) === runId &&
-      (state.chatRunSessionAbortable === true) === sessionAbortable &&
       (!sessionId || !currentSession?.sessionId || currentSession.sessionId === sessionId) &&
       (!activeRunIds ||
         (currentSession?.activeRunIds?.length === activeRunIds.length &&
@@ -530,10 +555,10 @@ export function createChatPaneSessionActionCallbacks(params: {
     const hasLocalRun = Boolean(state.chatRunId);
     const access = readChatSessionActionAccess(snapshot, hasLocalRun, {
       session: selectedChatSessionRow(state),
-      sessionAbortable: state.chatRunSessionAbortable === true,
+      runId: state.chatRunId,
     });
     // Offline Stop captures intent only. The pane retires runs on client
-    // replacement; replay checks the original client and current write access.
+    // replacement; replay checks the original client and current action access.
     if (
       snapshot.client &&
       hasLocalRun &&
@@ -555,6 +580,11 @@ export function createChatPaneSessionActionCallbacks(params: {
     return false;
   };
   return {
+    onQueueCopy: (id) =>
+      void mutateChatPendingInput(state, {
+        kind: "copy",
+        inputId: id.slice("pending-input:".length),
+      }),
     onAbort:
       params.sessionParticipationBlocked || !access.abort.allowed
         ? undefined

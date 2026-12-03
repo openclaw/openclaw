@@ -115,7 +115,7 @@ function computerUseConfig(computerUse: Record<string, unknown>): OpenClawConfig
 }
 
 function openaiProvider(
-  overrides: Partial<NonNullable<NonNullable<OpenClawConfig["models"]>["providers"]>[string]> = {},
+  overrides: Partial<NonNullable<NonNullable<OpenClawConfig["models"]>["providers"]>[string]>,
 ) {
   return { baseUrl: "https://proxy.example.test/v1", models: [], ...overrides };
 }

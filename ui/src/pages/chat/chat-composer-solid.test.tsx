@@ -48,7 +48,7 @@ function mountComposer(initial: Partial<ChatComposerProps>) {
   };
 }
 
-function inputEvent(target: HTMLTextAreaElement, value: string, init: InputEventInit = {}) {
+function inputEvent(target: HTMLTextAreaElement, value: string, init: InputEventInit) {
   target.value = value;
   target.dispatchEvent(new InputEvent("input", { bubbles: true, ...init }));
 }
@@ -115,14 +115,8 @@ it("updates edits and history from the draft owner without remounting the input"
   state.chatLocalInputHistoryBySession[state.sessionKey] = [{ text: "Earlier input", ts: 1 }];
   state.handleChatInputHistoryKey({
     key: "ArrowUp",
-    keyCode: 38,
     selectionStart: 0,
     selectionEnd: 0,
-    altKey: false,
-    ctrlKey: false,
-    metaKey: false,
-    shiftKey: false,
-    isComposing: false,
   });
   flush();
   expect(textarea.value).toBe("Earlier input");
@@ -444,9 +438,10 @@ it("updates composer text on a live locale change without disturbing an IME draf
     expect(view.query(".chat-controls__permission-menu")?.matches(":popover-open")).toBe(true),
   );
   const textarea = view.textarea();
-  const heading = view.query(".chat-controls__permission-heading")!;
+  await vi.dynamicImportSettled();
+  const heading = view.query(".oc-menu-heading__label")!;
   const learnMore = () => view.query(".chat-controls__permission-learn-more")?.textContent?.trim();
-  expect(learnMore()).toBe("Learn more");
+  await waitForSolid(() => expect(learnMore()).toBe("Learn more"));
   expect(textarea.placeholder).toBe("Message Locale fixture");
 
   textarea.focus();
@@ -461,7 +456,7 @@ it("updates composer text on a live locale change without disturbing an IME draf
 
   expect(learnMore()).toBe("Mehr erfahren");
   expect(textarea.placeholder).toBe("Nachricht an Locale fixture");
-  expect(view.query(".chat-controls__permission-heading")).toBe(heading);
+  expect(view.query(".oc-menu-heading__label")).toBe(heading);
   expect(view.textarea()).toBe(textarea);
   expect(document.activeElement).toBe(textarea);
   expect(textarea.value).toBe("Unfinished 日本語");
@@ -632,4 +627,66 @@ it("keeps a pending dictation send bound to the action that started it", async (
   await Promise.resolve();
   expect(firstSend).toHaveBeenCalledOnce();
   expect(laterSend).not.toHaveBeenCalled();
+});
+
+it("recalls each multiline prompt once per round and restores the unsent draft", () => {
+  const { input, state, view } = mountOwnedComposer();
+  view.update({
+    mentionDirectory: {
+      client: state.client!,
+      ownerKey: "owner",
+      params: { sessionKey: state.sessionKey },
+      members: [],
+    },
+    onHistoryKeydown: state.handleChatInputHistoryKey,
+  });
+  const press = (key: "ArrowUp" | "ArrowDown") => {
+    const textarea = view.textarea();
+    const caret = key === "ArrowUp" ? 0 : textarea.value.length;
+    textarea.setSelectionRange(caret, caret);
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    flush();
+    return textarea.value;
+  };
+
+  const seed = 0x208226;
+  let sample = seed;
+  const next = (bound: number) => {
+    sample = (Math.imul(sample, 1664525) + 1013904223) >>> 0;
+    return (sample >>> 16) % bound;
+  };
+  for (let round = 0; round < 12; round++) {
+    const lines = Array.from({ length: 2 + next(4) }, (_, index) => [
+      `Prompt ${index}: café ${next(1000)}`,
+      ...Array.from({ length: 1 + next(3) }, () => `  note ${next(1000)}`),
+    ]);
+    const expected = lines.map((prompt) => prompt.join("\n"));
+    state.chatMessages = lines
+      .map((prompt, index) => ({
+        role: "user",
+        content:
+          prompt[0] +
+          prompt
+            .slice(1)
+            .map((line, offset) => {
+              const crlf = (index === 0 && offset === 0) || next(2) === 1;
+              return (crlf ? "\r\n" : "\n") + line;
+            })
+            .join(""),
+        timestamp: 100 - 2 * index,
+      }))
+      .toReversed();
+    // The newest prompt is represented twice, with different newline encodings.
+    state.chatLocalInputHistoryBySession[state.sessionKey] = [
+      { text: expected[0]!, ts: next(2) === 0 ? 99 : 101 },
+    ];
+    const draft = `Keep this draft ${round}\n\n  next step ${next(1000)}  \n`;
+    input(draft);
+    const up = expected.map(() => press("ArrowUp"));
+    const down = expected.map(() => press("ArrowDown"));
+    expect({ up, down }, `seed ${seed}, round ${round}`).toEqual({
+      up: expected,
+      down: [...expected.slice(0, -1).toReversed(), draft],
+    });
+  }
 });

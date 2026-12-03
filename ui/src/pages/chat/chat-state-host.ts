@@ -2,6 +2,7 @@ import type { ChatAccountSelection } from "../../../../packages/gateway-protocol
 import type { SessionObserverDigest } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
 import type {
   AgentsListResult,
+  CyberAccessProgram,
   ModelAuthStatusResult,
   ModelCatalogResult,
   SessionsListResult,
@@ -13,9 +14,11 @@ import type {
   ChatGuardianNotice,
   HumanMention,
 } from "../../lib/chat/chat-types.ts";
+import type { SlashCommandDef } from "../../lib/chat/commands.ts";
 import type { DraftPreferenceState } from "../new-session/draft-preference-state.ts";
 import type { PendingChatAbort } from "./chat-abort-request.ts";
 import type { ChatErrorState } from "./chat-error-state.ts";
+import type { InlineCommandPresentation } from "./chat-inline-command-presentation.ts";
 import type { PullRequestRefreshHost } from "./chat-pull-request-refresh.ts";
 import type { ChatRealtimeState } from "./chat-realtime.ts";
 import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
@@ -25,7 +28,7 @@ import type {
   SidebarOpenResult,
   SidebarSelection,
 } from "./components/chat-sidebar-content-types.ts";
-import type { ChatInputHistoryKeyInput, ChatInputHistoryKeyResult } from "./input-history.ts";
+import type { ChatInputHistoryKeyInput } from "./input-history.ts";
 import type { handleAbortChat } from "./run-lifecycle.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
 import type { SidebarLayout } from "./sidebar-layout.ts";
@@ -37,20 +40,36 @@ import type {
 
 export type { ChatComposerMemoryFallback } from "../../lib/chat/chat-types.ts";
 
+export type ChatPageElement = {
+  inlineCommandPresentation?: InlineCommandPresentation;
+  inlineCommandPreparationError?: string;
+  isCurrent?: () => boolean;
+  sessionKey?: string;
+  agentId?: string;
+  dispatchEvent: (event: Event) => boolean;
+  getBoundingClientRect?: () => DOMRect;
+  transcriptLoadingChanged?: () => void;
+};
+
 export type ChatPageHost = ChatHost &
   ChatErrorState &
   ChatRealtimeState &
   PullRequestRefreshHost &
   Omit<SessionWorkspaceHost, "handleOpenSidebar"> & {
-    inlineCommandPresentation?: import("./chat-inline-command-presentation.ts").InlineCommandPresentation;
+    inlineCommandPresentation?: InlineCommandPresentation;
     prepareInlineCommands: (isCurrent: () => boolean, onReady: () => void) => Promise<void>;
     clearInlineCommandError: () => void;
     handleOpenSidebar: (content: SidebarSelection | null) => SidebarOpenResult;
     reviewQueuedMessageEdit?: () => void;
     captureComposerRecoveryReload?: () => () => Promise<boolean>;
     chatMetadataIsPresented?: () => boolean;
+    chatSessionCommandCatalog?: { scope: string; commands: readonly SlashCommandDef[] };
     accessPreferences?: DraftPreferenceState;
-    accessPreferenceRevision?: number;
+    rememberAccessProgram?: (
+      agentId: string,
+      program: CyberAccessProgram,
+      isCurrent: () => boolean,
+    ) => Promise<void>;
     assistantName: string;
     assistantAvatar: string | null;
     assistantAvatarStatus: "none" | "local" | "remote" | "data" | null;
@@ -116,14 +135,14 @@ export type ChatPageHost = ChatHost &
     loadAssistantIdentity: () => Promise<void>;
     handleChatScroll: (event: Event) => void;
     handleChatDraftChange: (next: string, mentions?: readonly HumanMention[]) => void;
-    handleChatInputHistoryKey: (input: ChatInputHistoryKeyInput) => ChatInputHistoryKeyResult;
+    handleChatInputHistoryKey: (input: ChatInputHistoryKeyInput) => boolean;
     handleSendChat: (
       messageOverride?: string,
       options?: ChatSendSubmitOptions,
       submissionAction?: Event,
     ) => Promise<boolean | void>;
     handleAbortChat: (options?: Parameters<typeof handleAbortChat>[1]) => Promise<void>;
-    removeQueuedMessage: (id: string) => void;
+    removeQueuedMessage: (id: string, source?: "remove" | "discard") => void;
     retryQueuedChatMessage: (id: string) => Promise<void>;
     steerQueuedChatMessage: (id: string) => Promise<void>;
     moveQueuedChatMessage: (id: string, targetId: string) => void;

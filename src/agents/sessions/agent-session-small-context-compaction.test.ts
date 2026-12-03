@@ -41,7 +41,7 @@ function configuredSettings(model: Model) {
 }
 
 describe("AgentSession small-context compaction", () => {
-  it("defers a one-archive retention no-op until the foreground request budget is prepared", async () => {
+  it.each([undefined, 0, 1])("resumes a pending 32K chat (headroom: %s)", async (headroom) => {
     const model = { ...testModel, contextWindow: 32_768, maxTokens: 8_192 };
     const settingsManager = configuredSettings(model);
     const sessionManager = SessionManager.inMemory();
@@ -98,10 +98,22 @@ describe("AgentSession small-context compaction", () => {
       pendingPrompt: pending,
       pendingUserIdempotencyKey: pendingKey,
     });
+    const budget =
+      headroom === undefined
+        ? requestBudget
+        : {
+            ...requestBudget,
+            reserveTokens:
+              model.contextWindow -
+              requestBudget.fixedTokens -
+              requestBudget.pendingTokens -
+              headroom,
+          };
+    expect(budget.reserveTokens).toBeGreaterThan(0);
     await expect(
       session[agentSessionAutomaticCompaction](undefined, "unresolved", undefined, {
         pendingUserEntryId,
-        requestBudget,
+        requestBudget: budget,
       }),
     ).resolves.toMatchObject({ status: "completed" });
     await session.prompt(pending, { persistedUserIdempotencyKey: pendingKey });
@@ -507,7 +519,11 @@ describe("AgentSession small-context compaction", () => {
         "Review these recorded module results.\n" +
         "The module preserves accessible blue buttons.\n".repeat(growthRows);
       const continuation = "Confirm the retained button color.";
-      const firstAnswer = "The agreed button color is blue.\n".repeat(historyRows);
+      // Distinct rows: one repeated line would be stopped as a repetition runaway.
+      const firstAnswer = Array.from(
+        { length: historyRows },
+        (_, row) => `Row ${row}: the agreed button color is blue.\n`,
+      ).join("");
       const summary =
         "The project uses blue buttons. Preserve the recorded accessibility decisions.\n".repeat(
           summaryRows,

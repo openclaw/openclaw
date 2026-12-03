@@ -62,6 +62,7 @@ type SessionEntrySource = SessionFileState &
 
 /** A rendered page; worker pages also carry the observed messages for host observers. */
 export type SessionEntryRenderedPage = SessionEntryPage & {
+  entryIds: Array<string | null>;
   messages?: { message: unknown; observedAt: number }[];
 };
 
@@ -224,11 +225,17 @@ function isExecCompletionEvent(event: string): boolean {
   if (/^exec finished(?::|\s*\()/i.test(trimmed)) {
     return true;
   }
+  // Current notices add a duration and carry the output tail after ":"; historical ones used " :: ".
   const match =
-    /^exec (completed|failed) \(([a-z0-9_-]{1,64}), (code -?\d+|signal [^)]+)\)(?: :: ([\s\S]*)|\n\n([\s\S]+))?$/i.exec(
+    /^exec (?:completed|failed) \([a-z0-9_-]{1,64}, (?:code -?\d+|signal [^),]+)(?:, [0-9a-z]+)?\)(?: :: [\s\S]*|(?:, last \d+ of \d+ output chars \([^)]*\))?: [\s\S]*| with no output\.(?: ([\s\S]+))?|\n\n([\s\S]+))?$/i.exec(
       trimmed,
     );
-  return Boolean(match && (match[5] === undefined || match[5] === EXEC_TIMEOUT_RETRY_GUIDANCE));
+  return Boolean(
+    match &&
+    [match[1], match[2]].every(
+      (rest) => rest === undefined || rest === EXEC_TIMEOUT_RETRY_GUIDANCE,
+    ),
+  );
 }
 
 /** Pages are bounded by rendered UTF-16 code units, about 1 MiB each. */
@@ -292,6 +299,7 @@ export async function renderSessionEntry(
       startLine: nextLine,
       lines: [],
       lineMap: [],
+      entryIds: [],
       messageTimestampsMs: [],
       lineProvenance: [],
     });
@@ -379,6 +387,7 @@ export async function renderSessionEntry(
       if (page) {
         page.lines.length = 0;
         page.lineMap.length = 0;
+        page.entryIds.length = 0;
         page.messageTimestampsMs.length = 0;
         page.lineProvenance.length = 0;
         page.startLine = 0;
@@ -422,6 +431,10 @@ export async function renderSessionEntry(
     if (
       insideHeartbeatTurn ||
       insideRecalledMemoryTurn ||
+      // Exec wake tails may contain secrets; assistant-authored replies remain eligible.
+      (message.role === "user" &&
+        inputProvenance?.kind === "internal_system" &&
+        inputProvenance.sourceTool === "exec") ||
       generatedByDreamingNarrative ||
       generatedByCronRun ||
       ("display" in message && message.display === false)
@@ -459,6 +472,7 @@ export async function renderSessionEntry(
       const current = openPage();
       current.lines.push(line);
       current.lineMap.push(facts.sourceLine);
+      current.entryIds.push(typeof candidate.id === "string" && candidate.id ? candidate.id : null);
       current.messageTimestampsMs.push(timestampMs);
       current.lineProvenance.push(facts.provenance);
       nextLine++;

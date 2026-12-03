@@ -33,9 +33,9 @@ function createSubmissionHarness(
   submit: (setDraft: (next: string) => void) => void | Promise<boolean | void>,
 ) {
   let draft = "";
-  const onDraftChange = vi.fn((next: string) => {
+  const onDraftChange = (next: string) => {
     draft = next;
-  });
+  };
   const container = createComposerContainer();
   const render = () =>
     renderChatInto(container, {

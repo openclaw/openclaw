@@ -4,6 +4,7 @@ import type { HealthFinding } from "../flows/health-checks.js";
 import { formatDoctorProgressPhase } from "../infra/doctor-progress.js";
 import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js";
 import { resolveUpdateRehearsalRoot } from "../infra/update-rehearsal-paths.js";
+import type { RuntimeEnv } from "../runtime.js";
 import type { DoctorMaintenanceParams } from "./doctor-maintenance-types.js";
 import type { preserveDoctorOriginalState } from "./doctor-original-capture.js";
 
@@ -11,8 +12,9 @@ import type { preserveDoctorOriginalState } from "./doctor-original-capture.js";
 export function createDoctorOriginalCaptureHook(
   params: Pick<
     Parameters<typeof preserveDoctorOriginalState>[0],
-    "root" | "runtime" | "writeAuthority" | "fullIntegrityCheck"
+    "root" | "writeAuthority" | "fullIntegrityCheck" | "recovery"
   > & {
+    runtime: RuntimeEnv;
     rehearsalRoot?: string;
     json?: boolean;
     reportFindings: (findings: readonly HealthFinding[], warnings?: readonly string[]) => void;
@@ -76,11 +78,11 @@ export function createDoctorOriginalCaptureHook(
           preserveDoctorOriginalState({
             root: params.root,
             env,
-            runtime: params.runtime,
             signal,
             assertCurrent: () => scope.assertOwnerCurrent(),
             writeAuthority: params.writeAuthority,
             fullIntegrityCheck: params.fullIntegrityCheck,
+            recovery: params.recovery,
           }),
         ),
       params.json !== true,

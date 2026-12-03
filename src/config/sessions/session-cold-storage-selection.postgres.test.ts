@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { zstdCompressSync } from "node:zlib";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it } from "vitest";
 import { withEngineStoreAdmission as admit } from "../../infra/database-engine/admission-scope.js";
 import {
@@ -19,20 +20,21 @@ import { readSessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete
 import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { decodeSessionColdRecords } from "./session-cold-storage-codec.js";
+import { readSessionColdStorageInventoryInWorker } from "./session-cold-storage-read.worker.js";
 import { selectSessionColdBatch } from "./session-cold-storage-selection.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
 
 describe.skipIf(!mixedAgentConnection)("PostgreSQL cold transcript selection", () => {
   useMixedAgentPair("postgres", "postgres");
 
-  it("skips protection reads only for full externalization batches and preserves incoming references", () => {
+  it("preserves incoming references and bounds protection and cleanup reads", () => {
     const options = { agentId: "main" };
     const database = admit(() => openOpenClawAgentDatabase(options));
     expect(isPostgresSqlConnection(database.db)).toBe(true);
     const hotId = "hot-window";
     const coldId = "embedded-window";
     const referenceKey = "agent:main:reference";
-    const snapshot = admit(() =>
+    const { snapshot, archiveBytes } = admit(() =>
       runOpenClawAgentWriteTransaction((writer) => {
         const db = getNodeSqliteKysely<DB>(writer.db);
         for (const sessionId of [hotId, coldId]) {
@@ -98,9 +100,17 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL cold transcript selection", (
           writer.db,
           db.deleteFrom("session_transcript_index_state").where("session_id", "=", coldId),
         );
-        return readSessionStateDeleteSnapshot(writer.db, hotId);
+        return {
+          snapshot: readSessionStateDeleteSnapshot(writer.db, hotId),
+          archiveBytes: bytes.length,
+        };
       }, options),
     );
+    expect(admit(() => readSessionColdStorageInventoryInWorker(options))).toEqual({
+      hotTranscripts: 1,
+      coldTranscripts: 1,
+      embeddedArchiveBytes: archiveBytes,
+    });
     const input = {
       databaseOptions: { ...options, path: database.path },
       admissionIdentities: [],
@@ -110,9 +120,13 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL cold transcript selection", (
       maxTranscripts: 1,
       maxBytes: 64 * 1024 * 1024,
     };
-    for (const maxTranscripts of [1, 2]) {
+    for (const { maxTranscripts, beforeMs, needsProtection } of [
+      { maxTranscripts: 1, beforeMs: 100, needsProtection: false },
+      { maxTranscripts: 2, beforeMs: 1, needsProtection: false },
+      { maxTranscripts: 2, beforeMs: 100, needsProtection: true },
+    ]) {
       using observation = observeStatementEvents();
-      const selected = admit(() => selectSessionColdBatch({ ...input, maxTranscripts }));
+      const selected = admit(() => selectSessionColdBatch({ ...input, maxTranscripts, beforeMs }));
       assert(selected.found);
       expect(selected.value.externalizations.map((archive) => archive.session_id)).toEqual([
         coldId,
@@ -125,7 +139,7 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL cold transcript selection", (
           /select .*"last_activity_at".*"last_interaction_at".*from "session_nodes"/,
         ),
       });
-      if (maxTranscripts === 1) {
+      if (!needsProtection) {
         expect(observation.events).not.toEqual(expect.arrayContaining([protectionRead]));
       } else {
         expect(observation.events).toEqual(expect.arrayContaining([protectionRead]));
@@ -136,10 +150,50 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL cold transcript selection", (
         writeSessionEntry(writer, referenceKey, { sessionId: "reference-window", updatedAt: 1 });
       }, options),
     );
-    const selected = admit(() => selectSessionColdBatch({ ...input, maxTranscripts: 2 }));
+    // A live referrer no longer protects a window after releasing its reference.
+    const selected = admit(() =>
+      selectSessionColdBatch({ ...input, maxTranscripts: 2, liveSessionKeys: [referenceKey] }),
+    );
     assert(selected.found);
     expect(selected.value.plans).toEqual([
       { databaseOptions: input.databaseOptions, sessionId: hotId, snapshot },
     ]);
+
+    // Once the embedded archive is externalized, only its inline header needs inspecting.
+    admit(() =>
+      runOpenClawAgentWriteTransaction((writer) => {
+        const db = getNodeSqliteKysely<DB>(writer.db);
+        executeSqliteQuerySync(
+          writer.db,
+          db
+            .updateTable("session_transcript_cold_archives")
+            .set({ storage: "file", archive_blob: null })
+            .where("session_id", "=", coldId),
+        );
+        const header = JSON.stringify({ type: "session", id: coldId, version: 3 });
+        executeSqliteQuerySync(
+          writer.db,
+          db.insertInto("transcript_events").values({
+            session_id: coldId,
+            seq: 0,
+            event_json: header,
+            event_utf8_bytes: Buffer.byteLength(header),
+            created_at: 1,
+          }),
+        );
+      }, options),
+    );
+    using observation = observeStatementEvents();
+    const cleanup = admit(() => selectSessionColdBatch({ ...input, beforeMs: 0 }));
+    assert(cleanup.found);
+    expect(cleanup.value.cleanupSessionIds).toEqual([]);
+    const eventReads = observation.events.filter(
+      (event) =>
+        isRecord(event) &&
+        event.engine === "postgres" &&
+        typeof event.sql === "string" &&
+        event.sql.includes('from "transcript_events"'),
+    );
+    expect(eventReads).toHaveLength(1);
   });
 });

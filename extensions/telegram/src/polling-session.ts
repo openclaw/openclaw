@@ -148,7 +148,7 @@ export class TelegramPollingSession {
     } finally {
       // Release the transport's dispatchers on session shutdown. Without
       // this, the undici keep-alive sockets survive beyond the session and
-      // leak to api.telegram.org; see openclaw#68128.
+      // leak to api.telegram.org.
       await this.#transportState.dispose();
       this.#status.noteStop();
     }
@@ -414,7 +414,7 @@ export class TelegramPollingSession {
         );
         // The worker waits for the whole response's ACK before advancing its offset.
         // The committed spool enqueue is the ACK boundary; offset persistence is
-        // monotonic catch-up and must not stall intake during a state-store outage.
+        // catch-up and must not stall intake during a state-store outage.
         void (async () => {
           let updateId = -1;
           for (const update of message.updates) {
@@ -521,7 +521,7 @@ export class TelegramPollingSession {
         abortMedia();
         // The worker only issues getUpdates, so a 409 is always a duplicate
         // poller (or stale webhook) conflict. Re-clear the webhook, rotate
-        // the transport (#69787), and
+        // the transport, and
         // restart with backoff instead of crashing the whole account.
         const isConflict = pollState.errorCode === 409;
         if (isConflict) {

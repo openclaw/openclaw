@@ -470,7 +470,7 @@ export type TelegramReplyTarget = {
   quoteText?: string;
   quotePosition?: number;
   quoteEntities?: TelegramTextEntity[];
-  /** Forward context if the reply target was itself a forwarded message (issue #9619). */
+  /** Forward context if the reply target was itself a forwarded message. */
   forwardedFrom?: TelegramForwardedContext;
   quoteSourceText?: string;
   quoteSourceEntities?: TelegramTextEntity[];

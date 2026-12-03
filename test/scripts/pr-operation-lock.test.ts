@@ -387,6 +387,19 @@ function installRequiredPrCommandStubs(binDir: string) {
   }
 }
 
+function installGcRgFixture(binDir: string) {
+  const rg = writeFixtureFile(binDir, "rg", [
+    "#!/usr/bin/env bash",
+    "set -euo pipefail",
+    'if [ "$#" -ne 4 ] || [ "$1" != "-n" ] || [ "$2" != "-i" ]; then',
+    '  echo "unexpected fixture rg call: $*" >&2',
+    "  exit 99",
+    "fi",
+    'exec grep -n -i -E -- "$3" "$4"',
+  ]);
+  chmodSync(rg, 0o755);
+}
+
 function commitPrCliFixture(repoDir: string, sources: string[]) {
   execFileSync("git", ["add", "--", ...sources], { cwd: repoDir });
   execFileSync("git", ["commit", "-qm", "test: admit fixture wrapper"], { cwd: repoDir });
@@ -1228,21 +1241,79 @@ exec ${shellQuote(mktemp)} "$@"
       expect(result.stderr).not.toContain("Retaining the operation lock");
     }
   });
+  it("reports removed GC worktrees when local branch cleanup is incomplete", () => {
+    const repoDir = createRepo();
+    const { binDir, cli, wrapperSources } = installPrCliFixture(repoDir);
+    installGcRgFixture(binDir);
+    commitPrCliFixture(repoDir, wrapperSources);
+    const git = (...args: string[]) => gitOutput(repoDir, args).trim();
+    const canonicalHead = git("rev-parse", "HEAD");
+    const origin = tempDirs.make("openclaw-pr-partial-cleanup-origin-");
+    git("init", "--bare", "-q", origin);
+    git("remote", "set-url", "origin", origin);
+    git("push", "-q", "origin", "HEAD:refs/heads/main");
+    const worktree = join(repoDir, ".worktrees", "pr-42");
+    git("worktree", "add", "-q", "-b", "temp/pr-42", worktree);
+    writeFileSync(join(worktree, "retained.txt"), "retained branch content\n");
+    git("-C", worktree, "add", "retained.txt");
+    git("-C", worktree, "commit", "-qm", "advance main");
+    const branchHead = git("-C", worktree, "rev-parse", "HEAD");
+    const admin = git("-C", worktree, "rev-parse", "--absolute-git-dir");
+    git("push", "-q", "origin", branchHead + ":refs/heads/main");
+    git("fetch", "-q", "origin", "refs/heads/main:refs/remotes/origin/main");
+    for (const branch of ["pr-42", "pr-42-prep"]) {
+      git("branch", branch, branchHead);
+    }
+    const gh = writeFixtureFile(binDir, "gh", [
+      "#!/usr/bin/env bash",
+      "set -euo pipefail",
+      'case "$*" in',
+      '  "auth token") exit 1 ;;',
+      '  "browse") printf "https://github.com/fixture/repo\\n" ;;',
+      '  "api --hostname github.com repos/fixture/repo/pulls/42 -H Cache-Control: max-age=0")',
+      `    jq -cn --arg head '${branchHead}' '{number:42,html_url:"https://github.com/fixture/repo/pull/42",state:"closed",draft:false,merged_at:"2026-09-18T00:00:00Z",base:{ref:"main",sha:$head,repo:{id:123,node_id:"fixture-repo",full_name:"fixture/repo",html_url:"https://github.com/fixture/repo"}},head:{ref:"",sha:$head,repo:{id:123,node_id:"fixture-repo",name:"repo",full_name:"fixture/repo",html_url:"https://github.com/fixture/repo",owner:{login:"fixture"}}}}' ;;`,
+      '  *) echo "unexpected fixture gh call: $*" >&2; exit 99 ;;',
+      "esac",
+    ]);
+    chmodSync(gh, 0o755);
+    const result = spawnSync(cli, ["gc", "--pr", "42"], {
+      cwd: repoDir,
+      encoding: "utf8",
+      timeout: 120_000,
+      env: {
+        ...createIndependentPrFixtureEnv(),
+        HOME: repoDir,
+        OPENCLAW_GH_BIN: gh,
+        GH_REPO: "fixture/repo",
+        PATH: binDir + delimiter + (process.env.PATH ?? ""),
+        TMPDIR: tempDirs.make("openclaw-pr-partial-cleanup-tmp-"),
+      },
+    });
+    const output = result.stdout + "\n" + result.stderr;
+    expect(result.error, output).toBeUndefined();
+    expect(result.status, output).toBe(1);
+    expect(existsSync(worktree), output).toBe(false);
+    expect(existsSync(admin), output).toBe(false);
+    expect(git("worktree", "list", "--porcelain")).not.toContain(worktree);
+    expect(git("rev-parse", "HEAD")).toBe(canonicalHead);
+    expect(git("rev-parse", "origin/main")).toBe(branchHead);
+    for (const branch of ["temp/pr-42", "pr-42", "pr-42-prep"]) {
+      expect(git("rev-parse", branch)).toBe(branchHead);
+    }
+    expect(refExists(repoDir)).toBe(false);
+    expect(result.stdout).toContain(
+      "removed .worktrees/pr-42 (PR #42 state=MERGED); local branch cleanup incomplete",
+    );
+    expect(result.stdout).not.toContain("No merged/closed PR worktrees removed.");
+    expect(result.stdout).not.toContain("skipping .worktrees/pr-42");
+  });
+
   it.each([false, true])(
     "cleans linked GC worktrees before exact-owner release (failure=%s)",
     (failure) => {
       const repoDir = createRepo();
       const { binDir, wrapperSources } = installPrCliFixture(repoDir);
-      const rg = writeFixtureFile(binDir, "rg", [
-        "#!/usr/bin/env bash",
-        "set -euo pipefail",
-        'if [ "$#" -ne 4 ] || [ "$1" != "-n" ] || [ "$2" != "-i" ]; then',
-        '  echo "unexpected fixture rg call: $*" >&2',
-        "  exit 99",
-        "fi",
-        'exec grep -n -i -E -- "$3" "$4"',
-      ]);
-      chmodSync(rg, 0o755);
+      installGcRgFixture(binDir);
       linkPrWrapperDependencies(repoDir);
       const git = (...args: string[]) => gitOutput(repoDir, args).trim();
       const lifecycle = join(repoDir, "lifecycle.log");

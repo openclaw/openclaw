@@ -15,12 +15,14 @@ import { runEmbeddedAgent as runEmbeddedAgentOwner } from "../agents/embedded-ag
 import { fingerprintResolvedProviderAuth } from "../agents/execution-auth-binding.js";
 import { resolveManagedSecretRefRuntimeProviderAuth } from "../agents/model-auth-runtime-config.js";
 import { resolveApiKeyForProviderCore } from "../agents/model-auth.js";
-import { readConfigFileSnapshot } from "../config/config.js";
+import { runSystemAgentWithInference } from "../commands/system-agent-with-inference.js";
+import { mutateConfigFile, readConfigFileSnapshot } from "../config/config.js";
 import * as configModule from "../config/config.js";
 import { cloneConfigWithResolutionFacts } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildCatalogModel } from "../plugin-sdk/provider-catalog.test-support.js";
 import { createNonExitingRuntime } from "../runtime.js";
+import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
 import {
   activateSecretsRuntimeSnapshotWithSource,
   clearSecretsRuntimeSnapshot,
@@ -34,10 +36,14 @@ import {
   resolveSystemAgentConfiguredRouteFromConfig,
   type SystemAgentConfiguredRoute,
 } from "./inference-route.js";
+import { executeSystemAgentOperation } from "./operations.js";
+import { createSystemAgentOverviewFixture } from "./overview.fixture.test-support.js";
+import { applySystemAgentSetup } from "./setup-apply.js";
 import { activateSetupInference } from "./setup-inference-activate.js";
 import { completeSetupInference } from "./setup-inference-completion.js";
 import { verifySetupInference, verifySetupInferenceConfig } from "./setup-inference-turn.js";
 import * as setupInference from "./setup-inference.js";
+import { runSystemAgent } from "./system-agent.js";
 import {
   createSystemAgentVerifiedInferenceBinding,
   resolveSystemAgentVerifiedInferenceRoute,
@@ -45,6 +51,17 @@ import {
 
 // mock-isolation: The setup entrypoint exercises real route/auth owners, never a live model.
 vi.mock("../agents/embedded-agent.js", () => ({ runEmbeddedAgent: vi.fn() }));
+// mock-isolation: These tests stop at the setup gate; the chat session after it is out of scope.
+vi.mock("./system-agent.js", () => ({ runSystemAgent: vi.fn() }));
+vi.mock("../cli/one-shot-exit.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli/one-shot-exit.js")>()),
+  // A real one-shot exit would end the test worker.
+  requestExitAfterOneShotOutput: vi.fn(() => true),
+}));
+vi.mock("./setup-apply.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./setup-apply.js")>()),
+  applySystemAgentSetup: vi.fn(),
+}));
 
 const key = "synthetic-setup-test-key";
 const secretRef = { source: "store", provider: "default", id: "SETUP_TEST_KEY" } as const;
@@ -174,6 +191,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.mocked(runEmbeddedAgentOwner).mockReset();
+  vi.mocked(runSystemAgent).mockReset();
+  vi.mocked(applySystemAgentSetup).mockReset();
   clearAuthProfileMigrationDiagnostics();
   clearSecretsRuntimeSnapshot();
   vi.unstubAllEnvs();
@@ -289,6 +308,7 @@ it.each(["fixture", "unrelated"])(
       new AuthProfileMigrationRequiredError({
         agentDir,
         sources: [{ kind: "auth-profiles", path: legacyPath }],
+        affectedProviders: [affectedProvider],
       }),
     );
     const binding = bindRoute(route, fingerprintResolvedProviderAuth(auth), profileId);
@@ -490,3 +510,121 @@ it.each([
     expect(route!.runConfig.models?.providers?.fixture?.apiKey).toEqual(expectedRef);
   },
 );
+
+/** A probe that succeeds only when the route carries the provider's resolved SecretRef key. */
+const probeWithSecretRefKey: typeof runEmbeddedAgentOwner = async (params) => {
+  const auth = await directAuth({ runConfig: params.config, agentDir: params.agentDir });
+  expect(looksLikeSecretSentinel(auth.apiKey ?? "")).toBe(true);
+  params.onSuccessfulAuthBinding?.({
+    agentHarnessId: "openclaw",
+    ...modelTransport,
+    authFingerprint: fingerprintResolvedProviderAuth(auth),
+  });
+  return probeResult;
+};
+
+it.each(["only the provider key", "an unrelated broken skill key"])(
+  "standalone setup verifies a SecretRef provider key with %s",
+  async (scenario) => {
+    if (scenario === "an unrelated broken skill key") {
+      const cfg = (await readSnapshot()).sourceConfig;
+      cfg.skills = {
+        entries: { weather: { apiKey: { ...secretRef, id: "MISSING_SKILL_KEY" } } },
+      } as OpenClawConfig["skills"];
+      await saveConfig(cfg);
+    }
+    // A standalone command starts without any published runtime.
+    clearSecretsRuntimeSnapshot();
+    vi.mocked(runEmbeddedAgentOwner).mockImplementation(probeWithSecretRefKey);
+    const runtime = createNonExitingRuntime();
+    const error = vi.spyOn(runtime, "error");
+
+    await runSystemAgentWithInference({ message: "status" }, runtime);
+
+    expect(error).not.toHaveBeenCalled();
+    expect(vi.mocked(runSystemAgent)).toHaveBeenCalledTimes(1);
+    const saved = JSON.parse(await fs.readFile(configPath, "utf8")) as OpenClawConfig;
+    expect(saved.models?.providers?.fixture?.apiKey).toEqual(secretRef);
+  },
+);
+
+it("keeps a running owner's published secrets when setup starts", async () => {
+  vi.mocked(runEmbeddedAgentOwner).mockImplementation(probeWithSecretRefKey);
+  const published = getActiveSecretsRuntimeConfigSnapshot()?.config;
+
+  await runSystemAgentWithInference({ message: "status" }, createNonExitingRuntime());
+
+  expect(vi.mocked(runSystemAgent)).toHaveBeenCalledTimes(1);
+  expect(getActiveSecretsRuntimeConfigSnapshot()?.config).toBe(published);
+});
+
+it("approved setup's live check uses the published SecretRef key", async () => {
+  vi.mocked(runEmbeddedAgentOwner).mockImplementation(probeWithSecretRefKey);
+  vi.mocked(applySystemAgentSetup).mockRejectedValue(new Error("setup apply reached"));
+
+  await expect(
+    executeSystemAgentOperation(
+      { kind: "setup", workspace: path.join(temp.home, "workspace") },
+      createNonExitingRuntime(),
+      {
+        approved: true,
+        deps: {
+          setupSurface: "gateway",
+          loadOverview: async () =>
+            createSystemAgentOverviewFixture({ defaultModel: "fixture/test-model" }),
+        },
+      },
+    ),
+  ).rejects.toThrow("setup apply reached");
+  const route = vi.mocked(applySystemAgentSetup).mock.calls[0]?.[0].expectedInferenceRoute;
+  expect(route?.route?.modelLabel).toBe("fixture/test-model");
+  // The verified route projection keeps the reference, never resolved key bytes.
+  expect(JSON.stringify(route)).not.toContain(key);
+});
+
+it("standalone setup keeps a plain provider key working beside a fail-closed Gateway ref", async () => {
+  const cfg = (await readSnapshot()).sourceConfig;
+  cfg.models!.providers!.fixture!.apiKey = key;
+  // Only the Gateway service environment resolves this token; preparing it fails closed here.
+  cfg.gateway = {
+    mode: "local",
+    auth: { mode: "token", token: { source: "env", provider: "default", id: "ABSENT_GW_TOKEN" } },
+  };
+  await saveConfig(cfg);
+  clearSecretsRuntimeSnapshot();
+  vi.mocked(runEmbeddedAgentOwner).mockImplementation(async (params) => {
+    const auth = await directAuth({ runConfig: params.config, agentDir: params.agentDir });
+    params.onSuccessfulAuthBinding?.({
+      agentHarnessId: "openclaw",
+      ...modelTransport,
+      authFingerprint: fingerprintResolvedProviderAuth(auth),
+    });
+    return probeResult;
+  });
+  const runtime = createNonExitingRuntime();
+  const error = vi.spyOn(runtime, "error");
+
+  await runSystemAgentWithInference({ message: "status" }, runtime);
+
+  expect(error).not.toHaveBeenCalled();
+  expect(vi.mocked(runSystemAgent)).toHaveBeenCalledTimes(1);
+});
+
+it("standalone setup still verifies the SecretRef key after a session config write", async () => {
+  clearSecretsRuntimeSnapshot();
+  vi.mocked(runEmbeddedAgentOwner).mockImplementation(probeWithSecretRefKey);
+  await runSystemAgentWithInference({ message: "status" }, createNonExitingRuntime());
+
+  await mutateConfigFile({
+    base: "source",
+    mutate: (draft) => {
+      draft.agents!.entries!.main!.name = "Main";
+    },
+  });
+
+  await expect(verifySetupInference({ runtime: createNonExitingRuntime() })).resolves.toMatchObject(
+    { ok: true, modelRef: "fixture/test-model" },
+  );
+  const saved = JSON.parse(await fs.readFile(configPath, "utf8")) as OpenClawConfig;
+  expect(saved.models?.providers?.fixture?.apiKey).toEqual(secretRef);
+});

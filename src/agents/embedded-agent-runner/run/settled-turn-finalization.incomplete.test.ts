@@ -57,7 +57,7 @@ function screenshotPng(): Buffer {
   ]);
 }
 
-// Adapted from @ablake4427's #178300 reproduction: real writes and finalization,
+// Adapted from @ablake4427's reproduction: real writes and finalization,
 // with only provider I/O scripted. A summary cannot finish interrupted work.
 it.each([
   {

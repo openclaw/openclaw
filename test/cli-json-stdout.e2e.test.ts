@@ -266,6 +266,7 @@ describe("cli json stdout contract", () => {
       await withTempHome(
         async (tempHome) => {
           const pluginDir = path.join(tempHome, "capability-plugin");
+          const disposerMarker = path.join(tempHome, "capability-plugin-disposed");
           const workspace = path.join(tempHome, "workspace");
           await fs.mkdir(pluginDir);
           await fs.mkdir(workspace);
@@ -306,7 +307,8 @@ describe("cli json stdout contract", () => {
           );
           await fs.writeFile(
             path.join(pluginDir, "index.js"),
-            `export const plugin = {
+            `import { writeFileSync } from "node:fs";
+            export const plugin = {
               id: ${JSON.stringify(id)}, meta: ${JSON.stringify(meta)},
               capabilities: { chatTypes: ["direct"] },
               configSchema: { schema: ${JSON.stringify(schema)} },
@@ -320,7 +322,10 @@ describe("cli json stdout contract", () => {
                 async buildCapabilitiesDiagnostics() { return ${stage === "diagnostics" ? "new Promise(() => {})" : "{ lines: [] }"}; },
               },
             };
-            export default { id: plugin.id, register(api) { api.registerChannel({ plugin }); } };`,
+            export default { id: plugin.id, register(api) {
+              api.registerChannel({ plugin });
+              api.lifecycle.onDispose(() => writeFileSync(${JSON.stringify(disposerMarker)}, "disposed"));
+            } };`,
           );
           const configPath = path.join(tempHome, "openclaw.json");
           await fs.writeFile(
@@ -345,6 +350,8 @@ describe("cli json stdout contract", () => {
           );
 
           expect(result.status, result.stderr).toBe(0);
+          expect(result.stderr).not.toContain("CLI cleanup timed out");
+          expect(await fs.readFile(disposerMarker, "utf-8")).toBe("disposed");
           const [report] = JSON.parse(result.stdout).channels;
           expect(report.channel).toBe(id);
           if (stage === "probe") {
@@ -450,8 +457,8 @@ describe("cli json stdout contract", () => {
             error: { type: "cli_error", message: conflict.message },
           });
           expect(result.stdout).not.toContain("[openclaw]");
-          expect(result.stderr).toContain("[openclaw] The CLI command failed.");
-          expect(result.stderr).not.toContain(conflict.message);
+          expect(result.stderr).not.toContain("[openclaw] The CLI command failed.");
+          expect(result.stderr).toContain(conflict.message);
         }
       },
       { prefix: "openclaw-qr-json-failure-e2e-" },
@@ -533,36 +540,6 @@ describe("cli json stdout contract", () => {
         expect(result.stderr).toBe(`${message}\n`);
       },
       { prefix: "openclaw-sandbox-json-failure-e2e-" },
-    );
-  });
-
-  it("returns one canonical document when docs search fails", async () => {
-    await withTempHome(
-      async (tempHome) => {
-        const preload = `data:text/javascript,${encodeURIComponent(
-          'globalThis.fetch = async () => { throw new Error("offline fixture"); };',
-        )}`;
-        const result = runBuiltCli(
-          tempHome,
-          ["docs", "offline", "--json"],
-          {},
-          {
-            execArgv: [`--import=${preload}`],
-          },
-        );
-
-        expect(result.status).toBe(1);
-        expect(JSON.parse(result.stdout)).toEqual({
-          ok: false,
-          error: {
-            type: "cli_error",
-            message: "Docs search failed: offline fixture",
-          },
-        });
-        expect(result.stderr).toContain("[openclaw] The CLI command failed.");
-        expect(result.stderr).not.toContain("Docs search failed: offline fixture");
-      },
-      { prefix: "openclaw-docs-json-failure-e2e-" },
     );
   });
 

@@ -1,8 +1,9 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { listAgentIds } from "../agents/agent-scope.js";
-import { captureRuntimeConfigAsyncReader } from "../config/config.js";
+import { captureRuntimeConfigAsyncReader, readBestEffortConfig } from "../config/config.js";
 import { CLAWHUB_TRUST_ERROR_CODE } from "../infra/clawhub-install-trust.js";
 import {
   CLAWHUB_SKILLS_SH_REF_PREFIX,
@@ -10,9 +11,11 @@ import {
   type ClawHubSkillVerificationResponse,
 } from "../infra/clawhub-skills.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { normalizeAgentIdStrict } from "../routing/session-key.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
-import { resolveSkillStatusEntry, type SkillStatusReport } from "../skills/discovery/status.js";
+import { resolveSkillStatusEntry } from "../skills/discovery/skill-index.js";
+import type { SkillStatusReport } from "../skills/discovery/status.types.js";
 import {
   installSkillFromClawHub,
   readTrackedClawHubSkillSlugs,
@@ -90,14 +93,27 @@ async function loadSkillsStatusReport(
   agentId: string | undefined,
   signal?: AbortSignal,
 ): Promise<SkillStatusReport> {
-  const resolved = await resolveSkillsWorkspace({ agentId, bestEffort: true });
-  try {
-    return await callSkillsGateway<SkillStatusReport>({
-      config: resolved.config,
+  const config = await readBestEffortConfig({ observe: false, pluginValidation: "core-only" });
+  const requestStatus = (id?: string) =>
+    callSkillsGateway<SkillStatusReport>({
+      config,
       method: "skills.status",
-      params: { agentId: resolved.agentId },
+      params: id === undefined ? {} : { agentId: id },
       signal,
     });
+  const { isImplicitLocalGatewayTarget } = await import("../gateway/call.js");
+  if (!(await isImplicitLocalGatewayTarget({ config }))) {
+    if (agentId === undefined) {
+      return requestStatus();
+    }
+    const explicit = normalizeAgentIdStrict(agentId);
+    if (explicit.ok) {
+      return requestStatus(explicit.value);
+    }
+  }
+  const resolved = await resolveSkillsWorkspace({ config, agentId, useSystemAgent: true });
+  try {
+    return await requestStatus(resolved.agentId);
   } catch (error) {
     signal?.throwIfAborted();
     if (
@@ -389,7 +405,7 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
             config: target.config,
             signal: getAsyncWorkSignal(),
           });
-          if (results.some((result) => result.ok && result.changed)) {
+          if (results.some((result) => result.ok)) {
             await refreshLocalGatewaySkills(target);
           }
           let failed = false;
@@ -409,7 +425,7 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
               );
               continue;
             }
-            defaultRuntime.log(`${result.slug} already at ${result.version}`);
+            defaultRuntime.log(`Reinstalled ${result.slug}@${result.version}`);
           }
           if (failed) {
             defaultRuntime.exit(1);
@@ -452,6 +468,10 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
         },
         command: Command,
       ) => {
+        const signal = getAsyncWorkSignal();
+        if (signal?.aborted) {
+          return;
+        }
         let exitCode: number | undefined;
         const reportError =
           hasJsonOutput(opts) || opts.card !== true
@@ -459,7 +479,7 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
             : defaultRuntime.error;
         try {
           const workspace = await resolveClawHubTargetWorkspace(command, opts, reportError);
-          if (!workspace) {
+          if (!workspace || signal?.aborted) {
             return;
           }
           const target = await resolveClawHubSkillVerificationTarget({
@@ -468,6 +488,9 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
             version: opts.version,
             tag: opts.tag,
           });
+          if (signal?.aborted) {
+            return;
+          }
           if (!target.ok) {
             reportError(target.error);
             exitCode = 1;
@@ -481,7 +504,11 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
               version: target.version,
               tag: target.tag,
               baseUrl: target.baseUrl,
+              signal,
             });
+            if (signal?.aborted) {
+              return;
+            }
             if (!result.ok) {
               reportError(result.error);
               exitCode = 1;
@@ -495,7 +522,11 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
                 const card = await fetchClawHubSkillCard({
                   url: cardUrl.url,
                   baseUrl: target.baseUrl,
+                  signal,
                 });
+                if (signal?.aborted) {
+                  return;
+                }
                 defaultRuntime.writeStdout(card.endsWith("\n") ? card : `${card}\n`);
                 exitCode = shouldFailSkillVerification(verification) ? 1 : undefined;
               }
@@ -506,6 +537,9 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
             }
           }
         } catch (err) {
+          if (signal?.aborted) {
+            return;
+          }
           if (err instanceof ExitError) {
             throw err;
           }
@@ -548,6 +582,39 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
       );
       if (!skillFound && !signal?.aborted) {
         defaultRuntime.exit(1);
+      }
+    });
+
+  skills
+    .command("lint")
+    .description("Find missing file references in a local agent’s skills")
+    .argument(
+      "[project-directory]",
+      "Include skills and source files from this execution workspace",
+    )
+    .option("--agent <id>", "Select the agent whose skills to lint")
+    .option("--json", "Output as JSON", false)
+    .action(async (directory: string | undefined, opts: { json?: boolean }, command: Command) => {
+      const { lintAgentSkills } = await import("./skills-lint.js");
+      const report = await lintAgentSkills(
+        resolveOptionFromCommand<string>(command, "agent"),
+        directory,
+      );
+      const { skills: count, findings } = report;
+      if (hasJsonOutput(opts)) {
+        defaultRuntime.writeJson(report);
+      } else {
+        const lines = findings.map(
+          ({ skill, file, line, target }) => terminalText`${skill} (${file}:${line}): ${target}`,
+        );
+        const missing = findings.length
+          ? `${findings.length} missing file reference${findings.length === 1 ? "" : "s"}.`
+          : "No missing file references.";
+        lines.push(`Checked ${count} skill${count === 1 ? "" : "s"}. ${missing}`);
+        defaultRuntime.writeStdout(lines.join("\n") + "\n");
+      }
+      if (findings.length) {
+        exitCliAfterOutput(defaultRuntime, 1);
       }
     });
 

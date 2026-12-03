@@ -586,16 +586,15 @@ describe("CLI attempt execution", () => {
     const lifecycleGeneration = getAgentEventLifecycleGeneration();
     const manifestMetadataSnapshot = params.configuredSelection?.metadataSnapshot;
     const modelManifestContext = { manifestPlugins: manifestMetadataSnapshot ?? [] };
-    const configuredThinkingCatalog = params.configuredSelection
-      ? buildConfiguredModelCatalog({ cfg, ...modelManifestContext })
-      : [];
     const prepared: Parameters<typeof runEmbeddedAgentAttempt>[0]["prepared"] = {
       ...params,
       opts,
       cfg,
       body: opts.message,
       transcriptBody: opts.message,
-      configuredThinkingCatalog,
+      configuredThinkingCatalog: params.configuredSelection
+        ? buildConfiguredModelCatalog({ cfg, ...modelManifestContext })
+        : [],
       normalizedSpawned: {},
       agentCfg: undefined,
       thinkOverride: undefined,
@@ -621,6 +620,7 @@ describe("CLI attempt execution", () => {
       acpManager: getAcpSessionManager(),
       acpResolution: null,
       runLease: undefined,
+      releaseParticipation: undefined,
     };
     const modelSelection: Parameters<typeof runEmbeddedAgentAttempt>[0]["modelSelection"] =
       params.configuredSelection
@@ -1220,7 +1220,7 @@ describe("CLI attempt execution", () => {
     },
   );
 
-  it("preserves a restored fork marker before a successor after catalog cancellation", async () => {
+  it("preserves the pending fork before a successor after catalog cancellation", async () => {
     const sessionKey = "agent:main:direct:cli-fork-before-successor-failure";
     const cliSessionId = "recovery-source-session";
     const { sessionStore, runCli } = await createBoundSession(sessionKey, cliSessionId, {
@@ -1237,10 +1237,9 @@ describe("CLI attempt execution", () => {
     const controller = new AbortController();
     runCliAgentMock.mockImplementationOnce(async (runArgs: RunCliAgentParams) => {
       expect(await expectDefined(runArgs.claimCliSessionFork, "fork claim")()).toBe(true);
-      expect(claudeBinding(readSessionStore()[sessionKey])?.forkNextResume).toBeUndefined();
+      expect(claudeBinding(readSessionStore()[sessionKey])?.forkNextResume).toBe(true);
       controller.abort(recoveryError);
       expect(runArgs.abortSignal?.aborted).toBe(true);
-      await runArgs.restoreCliSessionFork?.();
       throw recoveryError;
     });
 
@@ -2237,5 +2236,3 @@ describe("CLI attempt execution", () => {
     },
   );
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

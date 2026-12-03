@@ -91,11 +91,23 @@ export type VoiceWakeEditorState =
   | { kind: "unavailable" }
   | { kind: "ready"; text: string; phase: "saved" | "pending" | "saving" };
 
-function VoiceWakeSection(props: { notice?: JSX.Element; control?: JSX.Element }) {
+function VoiceWakeSection(props: {
+  notice?: JSX.Element;
+  status?: string | null;
+  control?: JSX.Element;
+}) {
   return (
     <SettingsSection title={t("configPage.deviceTalk.triggerWords")} notice={props.notice}>
       <SettingsRow
-        title={t("configPage.deviceTalk.triggerWords")}
+        setting="talkPage.triggerWords"
+        title={
+          <span class="row">
+            {t("configPage.deviceTalk.triggerWords")}
+            <span class="settings-row__value" role="status">
+              {props.status}
+            </span>
+          </span>
+        }
         description={t("configPage.deviceTalk.triggerWordsHint")}
         stacked
         control={props.control}
@@ -138,6 +150,7 @@ function VoiceWakeReady(props: {
   };
   return (
     <VoiceWakeSection
+      status={ready() ? status() : null}
       notice={
         ready() && (
           <Show when={statusDraft()} keyed>
@@ -151,28 +164,17 @@ function VoiceWakeReady(props: {
         )
       }
       control={
-        <>
-          {ready() && (
-            <textarea
-              class="settings-input"
-              aria-label={t("configPage.deviceTalk.triggerWords")}
-              rows={4}
-              value={text()}
-              onInput={(event) => props.onInput(event.currentTarget.value)}
-            />
-          )}
-          {ready() ? (
-            <Show when={status()}>
-              {(label) => (
-                <span class="muted" role="status">
-                  {label()}
-                </span>
-              )}
-            </Show>
-          ) : (
-            <span class="muted">{t("configPage.deviceTalk.triggerWordsUnavailable")}</span>
-          )}
-        </>
+        ready() ? (
+          <textarea
+            class="settings-input"
+            aria-label={t("configPage.deviceTalk.triggerWords")}
+            rows={4}
+            value={text()}
+            onInput={(event) => props.onInput(event.currentTarget.value)}
+          />
+        ) : (
+          <span class="muted">{t("configPage.deviceTalk.triggerWordsUnavailable")}</span>
+        )
       }
     />
   );
@@ -196,18 +198,13 @@ export function VoiceWakeEditor(props: {
         fallback={
           <VoiceWakeSection
             control={
-              <>
-                <textarea
-                  class="settings-input"
-                  aria-label={t("configPage.deviceTalk.triggerWords")}
-                  aria-busy="true"
-                  rows={4}
-                  disabled
-                />
-                <span class="muted" role="status">
-                  {t("common.loading")}
-                </span>
-              </>
+              <textarea
+                class="settings-input"
+                aria-label={t("configPage.deviceTalk.triggerWords")}
+                aria-busy="true"
+                rows={4}
+                disabled
+              />
             }
           />
         }
@@ -255,6 +252,7 @@ function DeviceVoiceSettings(props: {
       />
       {hasLocale() && (
         <SettingsSelectRow
+          setting="device.voice.locale.primary"
           title={t("configPage.deviceTalk.primaryLanguage")}
           value={locale()!.primary}
           options={locale()!.available.map(({ id, name }) => ({ value: id, label: name }))}
@@ -275,6 +273,7 @@ function DeviceVoiceSettings(props: {
       )}
       {hasLocale() && (
         <SettingsRow
+          setting="device.voice.locale.additional"
           title={t("configPage.deviceTalk.additionalLanguages")}
           stacked
           control={
@@ -366,6 +365,7 @@ function DeviceVoiceSettings(props: {
       )}
       {microphone() && (
         <SettingsRow
+          setting="talkPage.microphoneTest"
           title={t("configPage.deviceTalk.microphoneTest")}
           control={
             <button
@@ -393,7 +393,10 @@ export function DeviceTalk(props: {
     <>
       {props.capability && (
         <SettingsSection title={t(deviceSettingsGroupLabelKey(props.snapshot))}>
-          <Loading on={props.capability} fallback={<SettingsRow title={t("common.loading")} />}>
+          <Loading
+            on={props.capability}
+            fallback={<SettingsRow info title={t("common.loading")} />}
+          >
             {(props.snapshot ?? initialSnapshot()) && (
               <DeviceVoiceSettings
                 presentationRetired={props.presentationRetired}

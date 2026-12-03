@@ -140,7 +140,10 @@ function createContext(request: ReturnType<typeof vi.fn>): TestContext {
       }
     },
     gateway: gatewayFixture.gateway,
-    router: { subscribe: () => () => {} },
+    router: {
+      getState: () => ({ location: { pathname: "/memory-import", search: "" } }),
+      subscribe: () => () => {},
+    },
     agents: {
       state: {
         client,
@@ -723,7 +726,11 @@ describe("MemoryImportPage", () => {
     },
   );
 
-  it("previews past-session candidates with the selected date range", async () => {
+  it.each([
+    { from: "2026-07-01", to: "2026-07-31" },
+    { from: "2026-07-01", to: "" },
+    { from: "", to: "2026-07-31" },
+  ])("previews past-session candidates from $from to $to", async ({ from, to }) => {
     const request = createRequest({
       "migrations.memory.plan": () => createPlan(),
       "memory.sessionBackfill.preview": () => ({
@@ -741,15 +748,17 @@ describe("MemoryImportPage", () => {
     const dates = page.querySelectorAll<HTMLInputElement>(
       ".memory-import__backfill-dates input[type='date']",
     );
-    setDate(dates[0]!, "2026-07-01");
-    setDate(dates[1]!, "2026-07-31");
+    expect(page.textContent).toContain("Leave both dates blank to scan the full available range.");
+    setDate(dates[0]!, from);
+    setDate(dates[1]!, to);
     findButton(page, "backfill-preview")?.click();
 
     await waitForMemoryImport(() => expect(page.textContent).toContain("First memory"));
     expect(page.textContent).toContain("preview shows the first bounded batch");
+    expect(page.textContent).toContain("Candidates: 2 · Days: 1");
     expect(request.mock.calls.at(-1)).toEqual([
       "memory.sessionBackfill.preview",
-      { agentId: "research", from: "2026-07-01", to: "2026-07-31", limitDays: 14 },
+      { agentId: "research", ...(from ? { from } : {}), ...(to ? { to } : {}), limitDays: 14 },
     ]);
   });
 
@@ -765,6 +774,7 @@ describe("MemoryImportPage", () => {
             candidates: 3,
             staged: 2,
             perDay: [{ day: "2026-07-01", candidateCount: 3, sample: [] }],
+            legacyProgress: [{ source: "older-session", firstLine: 1, count: 1 }],
             cursor: { advanced: true, exhausted: false, hasMore: true },
           };
         }
@@ -791,8 +801,9 @@ describe("MemoryImportPage", () => {
     findButton(page, "backfill-apply")?.click();
 
     await waitForMemoryImport(() =>
-      expect(page.textContent).toContain("3 staged; promotion happens via dreaming"),
+      expect(page.textContent).toContain("Added to short-term memory: 3"),
     );
+    expect(page.textContent).toContain("left out to avoid duplicates");
     expect(applyCalls).toBe(3);
     expect(page.textContent).toContain("4 session candidates processed");
     expect(page.textContent).toContain("1 day processed");
@@ -805,7 +816,7 @@ describe("MemoryImportPage", () => {
     }
     setDate(from, "2026-07-01");
     flush();
-    expect(page.textContent).not.toContain("3 staged; promotion happens via dreaming");
+    expect(page.textContent).not.toContain("Added to short-term memory: 3");
   });
 
   it("confirms rollback and surfaces gateway errors", async () => {

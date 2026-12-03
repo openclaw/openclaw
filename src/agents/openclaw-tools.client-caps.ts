@@ -1,9 +1,10 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { gateAgentToolExecution } from "./agent-tool-availability.js";
 import { resolveSessionCapabilityEntry } from "./subagents/spawn/subagent-capabilities.js";
-import type {
-  PreparedSessionCapabilityEntry,
-  SessionCapabilityStore,
+import {
+  withPreparedSessionCapabilityRead,
+  type PreparedSessionCapabilityEntry,
+  type SessionCapabilityStore,
 } from "./subagents/spawn/subagent-session-store.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
@@ -16,7 +17,7 @@ export function resolveSessionToolListingClientCaps(params: {
   clientCaps?: string[];
   preparedSessionEntry?: PreparedSessionCapabilityEntry;
   preparedSessionCapabilityStore?: SessionCapabilityStore;
-}): string[] {
+}): string[] | undefined {
   const sessionKey = params.runSessionKey ?? params.sessionKey ?? params.agentSessionKey;
   const entry = sessionKey
     ? params.preparedSessionEntry?.sessionKey === sessionKey
@@ -27,7 +28,19 @@ export function resolveSessionToolListingClientCaps(params: {
           store: params.preparedSessionCapabilityStore,
         })
     : undefined;
-  return entry?.clientCapabilities ?? params.clientCaps ?? [];
+  // A recorded empty catalog is text-only. An empty turn supplies no listing evidence.
+  return entry?.clientCapabilities ?? (params.clientCaps?.length ? params.clientCaps : undefined);
+}
+
+export async function prepareSessionToolListingClientCaps(
+  params: Parameters<typeof resolveSessionToolListingClientCaps>[0] & {
+    listingClientCaps?: string[];
+  },
+) {
+  return (
+    params.listingClientCaps ??
+    (await withPreparedSessionCapabilityRead(() => resolveSessionToolListingClientCaps(params)))
+  );
 }
 
 /**

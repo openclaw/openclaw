@@ -56,7 +56,6 @@ export async function resolveSkillDispatchTools(params: {
   cfg: OpenClawConfig;
   agentId: string;
   agentDir?: string;
-  authProfileStoreSource?: boolean;
   sessionEntry?: SessionEntry;
   sessionKey: string;
   workspaceDir: string;
@@ -84,7 +83,7 @@ export async function resolveSkillDispatchTools(params: {
     providerProfile,
     profileAlsoAllow,
     providerProfileAlsoAllow,
-    gatewayConfigReadAllowed,
+    gatewayManagementActionsAllowed,
   } = resolveEffectiveToolPolicy({
     config: params.cfg,
     sessionKey: params.sessionKey,
@@ -162,10 +161,15 @@ export async function resolveSkillDispatchTools(params: {
         },
       }
     : undefined;
+  let messageToolAvailable = true;
   const clientCapsWithheldToolNames = new Set<string>();
   const tools = await createOpenClawToolsAsync({
     clientCapsWithheldToolNames,
-    gatewayConfigReadAllowed,
+    retainUnavailableMessageTool: true,
+    onMessageToolAvailability: (available) => {
+      messageToolAvailable = available;
+    },
+    gatewayManagementActionsAllowed,
     agentSessionKey: params.sessionKey,
     agentChannel: channel,
     questionInputMode: resolveConversationQuestionInputMode({
@@ -180,7 +184,6 @@ export async function resolveSkillDispatchTools(params: {
     agentGroupSpace: params.sessionEntry?.space,
     agentMemberRoleIds: params.message.memberRoleIds,
     agentDir: params.agentDir,
-    authProfileStoreSource: params.authProfileStoreSource,
     workspaceDir: params.workspaceDir,
     config: params.cfg,
     sessionConfigSource: "runtime",
@@ -243,5 +246,9 @@ export async function resolveSkillDispatchTools(params: {
     policyFiltered,
     getPluginToolMeta,
   );
-  return applyToolAvailabilityDescriptions(policyFiltered);
+  return applyToolAvailabilityDescriptions(
+    messageToolAvailable
+      ? policyFiltered
+      : policyFiltered.filter((tool) => tool.name !== "message"),
+  );
 }

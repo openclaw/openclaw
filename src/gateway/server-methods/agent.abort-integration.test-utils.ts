@@ -1420,7 +1420,7 @@ describe("gateway agent handler chat.abort integration", () => {
           timeout: 120,
           idempotencyKey: runId,
         },
-        cfg: {},
+        cfg: { agents: { defaults: { model: "openai/gpt-6-astra" } } },
         sessionEntry: { sessionId, updatedAt: nowMs },
         resolvedSessionKey: "agent:main:main",
         activeSessionAgentId: "main",
@@ -2063,4 +2063,3 @@ describe("gateway agent handler chat.abort integration", () => {
     }
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

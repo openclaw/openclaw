@@ -3,7 +3,6 @@ import {
   admitFollowupRunLifecycle,
   completeFollowupRunLifecycle,
 } from "../auto-reply/reply/queue/lifecycle.js";
-import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { diagnosticLogger } from "../logging/diagnostic-runtime.js";
 import type {
   ReplySteerNowResult,
@@ -70,22 +69,13 @@ export async function beginSessionControllerSteer(
   if (!(await injection.admit())) {
     return undefined;
   }
-  const pending = params.input.injection;
   const queueIdentity = params.options.queueIdentity ?? params.input.instance.id;
   let attempt: ReplyMessageInjectionAttempt;
   try {
     const assertInputCurrent = () => {
-      try {
-        params.input.abortSignal.throwIfAborted();
-        params.input.sourceAdapter?.authority?.assertCurrent();
-        params.options.abortSignal?.throwIfAborted();
-      } catch (error) {
-        // A revoked source cannot become a runnable followup when preparation unwinds.
-        if (!isOperatorAuthorityUnavailable(error)) {
-          retireSessionControllerInput(params.input);
-        }
-        throw error;
-      }
+      params.input.abortSignal.throwIfAborted();
+      params.input.sourceAdapter?.authority?.assertCurrent?.();
+      params.options.abortSignal?.throwIfAborted();
     };
     const preparation = params.options.toolAuthorityPreparation;
     const prepared = bindWorkerToolPreparation(
@@ -133,10 +123,12 @@ export async function beginSessionControllerSteer(
   }
   // Failed acknowledgement does not settle accepted native work.
   const acceptance = attempt.acceptance.then((accepted) => {
-    injection.accepted(accepted);
-    if (accepted && pending && params.input.injection === pending && !params.retryWithdrawnSteer) {
-      params.input.steerNow = { target: params.target, queueIdentity, retry: params.retry };
-    }
+    injection.accepted(
+      accepted,
+      params.retryWithdrawnSteer
+        ? undefined
+        : { target: params.target, queueIdentity, retry: params.retry },
+    );
     return accepted;
   });
   void acceptance.catch(() => {});
@@ -226,14 +218,14 @@ export async function sendSessionControllerSteerNow(
   if (!selected) {
     return { status: "settled", tools: [] };
   }
-  input.sourceAdapter?.authority?.assertCurrent();
+  input.sourceAdapter?.authority?.assertCurrent?.();
   const { pending, queuedFollowup } = selected;
   if (pending.result) {
     return pending.result;
   }
   const interrupt = (): ReplySteerNowResult => {
     assertCurrent();
-    input.sourceAdapter?.authority?.assertCurrent();
+    input.sourceAdapter?.authority?.assertCurrent?.();
     const current = resolvePendingSteerControl(input);
     if (!current) {
       return { status: "settled", tools: [] };

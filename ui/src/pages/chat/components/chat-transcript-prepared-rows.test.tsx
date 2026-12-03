@@ -5,6 +5,7 @@ import { toSanitizedMarkdownContent } from "../../../components/markdown.ts";
 import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { yieldChatTask } from "../yield-chat-task.ts";
 import { prepareGroupedMessage } from "./chat-message-bubble-presentation.ts";
 import { GroupedMessage } from "./chat-message-bubble-view.tsx";
 import { prepareMessageMarkdown } from "./chat-message-text-preparation.ts";
@@ -189,7 +190,7 @@ async function transcriptFixture(
   });
   let renderer = renderRow;
   const draw = vi.fn(() => {
-    const root = host.render(rows, renderer, null, false, null, null, presented);
+    const root = host.render(rows, renderer, null, false, null, presented);
     if (root.parentElement !== container) {
       container.append(root);
     }
@@ -255,6 +256,10 @@ async function transcriptFixture(
     },
     async frame(count = 1, measure = true, timestampLag = 0) {
       for (let index = 0; index < count; index++) {
+        // A cold tail fills the viewport one posted task at a time.
+        if (initialOffset === null && host.initialRange.pending) {
+          await yieldChatTask();
+        }
         now += 16;
         const pending = [...frames.values()];
         frames.clear();
@@ -646,8 +651,10 @@ it.each([
   { direction: "down", initialOffset: 0, destination: 60 },
   { direction: "up", initialOffset: 24_000, destination: 180.25 },
 ])(
-  "paints the $direction forecast outside active flow before measurement",
+  // An unmeasured row's estimated slot is not where it lands; painting it there shows text that moves.
+  "prepares the $direction forecast outside active flow, unpainted until measured",
   async ({ direction, initialOffset, destination }) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const view = await transcriptFixture(initialOffset, true);
     const before = transcriptRows(view.container);
     await view.scrollTo(destination);
@@ -662,7 +669,7 @@ it.each([
       expect(row.hasAttribute("inert")).toBe(true);
       expect(row.getAttribute("aria-hidden")).toBe("true");
       expect(row.style.position).toBe("absolute");
-      expect(row.style.opacity).not.toBe("0");
+      expect(row.style.opacity).toBe("0");
       expect(row.style.display).not.toBe("none");
       if (direction === "up") {
         expect(Number(row.dataset.index)).toBeLessThan(Math.min(...active));
@@ -672,8 +679,10 @@ it.each([
     }
     const mounted = transcriptRows(view.container);
     const rendered = view.renderRow.mock.calls.length;
+    const frameStart = performance.now();
     await view.frame(2, false);
-    await view.task();
+    await vi.advanceTimersByTimeAsync(performance.now() - frameStart);
+    await settle();
     expect(transcriptRows(view.container)).toEqual(mounted);
     expect(view.renderRow.mock.calls).toHaveLength(rendered);
     expect(view.container.scrollTop).toBe(destination * 100);
