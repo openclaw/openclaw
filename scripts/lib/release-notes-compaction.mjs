@@ -49,14 +49,11 @@ function headingIndexOutsideFences(markdown, heading) {
   return -1;
 }
 
-/** @param {string} [recordCommit] */
-export function compactReleaseNotes(
-  section,
-  repository,
-  tag,
-  recordPath = "CHANGELOG.md",
-  recordCommit = undefined,
-) {
+/**
+ * @param {string} [recordPath]
+ * @param {string} [recordCommit]
+ */
+export function compactReleaseNotes(section, repository, tag, recordPath, recordCommit) {
   const recordIndex = headingIndexOutsideFences(section, CONTRIBUTION_RECORD_HEADING);
   if (recordIndex < 0) {
     return null;
@@ -65,7 +62,7 @@ export function compactReleaseNotes(
   const contributionRecordUrl = pinnedContributionRecordUrl(
     repository,
     tag,
-    recordPath,
+    recordPath ?? "CHANGELOG.md",
     recordCommit,
   );
   const body = [

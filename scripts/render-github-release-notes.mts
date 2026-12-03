@@ -431,7 +431,7 @@ export function loadPublicationReleaseNotes({
   tag: string;
   toolingRoot?: string;
   version?: string;
-}) {
+}): ReturnType<typeof loadReleaseNotesForTag> & { contributionRecordCommit?: string } {
   const release = parseReleaseVersion(tag.slice(1));
   if (toolingRoot && release && classifyReleaseTrain(release) === "stable") {
     const notes = findReleaseChangelog({
