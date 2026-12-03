@@ -28,6 +28,7 @@ export const TickEventSchema = closedObject({
 export const ShutdownEventSchema = closedObject({
   reason: NonEmptyString,
   restartExpectedMs: Type.Optional(Type.Integer({ minimum: 0 })),
+  updateRunId: Type.Optional(NonEmptyString),
 });
 
 /** Initial client hello/connect payload sent before the gateway accepts frames. */

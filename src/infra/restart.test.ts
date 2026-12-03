@@ -227,6 +227,23 @@ it("does not emit an overflow-sized restart before its effective 60-second delay
   expect(killSpy).not.toHaveBeenCalled();
 });
 
+it("carries the coordinated update ID when the scheduled restart is emitted", async () => {
+  vi.useFakeTimers();
+  const updateRunId = "f26dc4be-a0cb-43f9-a051-c33cab975ac4";
+  const emitRestart = vi.fn(() => ({ status: "failed" as const }));
+  const scheduled = scheduleGatewayRestart({
+    delayMs: 0,
+    reason: "update.run",
+    updateRunId,
+    emitHooks: { emitRestart },
+  });
+  await vi.advanceTimersByTimeAsync(scheduled.delayMs);
+  expect(emitRestart).toHaveBeenCalledExactlyOnceWith(
+    "update.run",
+    expect.objectContaining({ updateRunId }),
+  );
+});
+
 it("retires live recovery after a scheduled custom emission fails", async () => {
   vi.useFakeTimers();
   const afterEmitFailed = vi.fn();

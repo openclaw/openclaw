@@ -533,6 +533,9 @@ export function registerGatewayRequestTests(fixtures: UpdateRespawnFixtures): vo
             );
           }
           if (mode === "managed-update") {
+            expect(close).toHaveBeenCalledWith(
+              expect.objectContaining({ updateRunId: managedUpdateSuccessorOwner.updateRunId }),
+            );
             expect(commitUpdate).toHaveBeenCalledWith(managedUpdateSuccessorOwner, "update");
             expect(restartProcess).not.toHaveBeenCalled();
           }

@@ -1,5 +1,7 @@
 export type GatewayRestartIntent = {
   reason?: string;
+  // Process-local correlation for an accepted update restart.
+  updateRunId?: string;
   force?: boolean;
   waitMs?: number;
   // Process-local only: a native worker wedge cannot recover in the same process.
@@ -9,6 +11,7 @@ export type GatewayRestartIntent = {
     kind: "managed-update-handoff";
     handoffId: string;
     installRoot: string;
+    updateRunId?: string;
   };
 };
 
