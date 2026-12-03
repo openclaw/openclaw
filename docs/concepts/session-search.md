@@ -81,6 +81,31 @@ Ungrouped spawned sessions and subagent runs remain excluded from the palette.
 Groups do not grant access to private conversations or include incognito or
 archived sessions in active search.
 
+### Related by meaning
+
+Literal search needs the words of the conversation. When an agent's memory index holds its
+session transcripts, the command palette and Threads page also show a **Related by meaning**
+group: conversations whose content matches the query semantically, for example another
+grammatical form of the same word or a description of the topic. Memory indexes an agent's
+transcripts when [remember across conversations](/concepts/session#remember-across-conversations)
+applies to it, or when `experimental.sessionMemory` is enabled with the `sessions` source; see
+[session memory search](/concepts/memory-search#session-memory-search). Search reads that
+existing index and never turns indexing on. When no selected agent indexes transcripts, the
+group does not appear and literal search is unchanged.
+
+These matches come from a separate `sessions.search` request with `mode: "semantic"`, so
+literal results never wait for them. The Gateway applies the same session filters and
+visibility rules as literal search before it uses any memory hit: it keeps a hit only when it
+belongs to the current transcript of a conversation in the caller's selected scope. Archived
+transcripts, conversations outside that scope, other agents' transcripts and memory notes are
+dropped. Each conversation appears once, with its best-matching passage. Opening a match
+opens the conversation; semantic matches do not point at one message.
+
+If an agent's embedding provider or memory index is unavailable, that agent contributes no
+semantic matches and the response reports `semantic: "partial"` or `"unavailable"`; literal
+results are not affected. Memory search may fall back to keyword matching when embeddings
+are not configured.
+
 Search returns a bounded set of the best matches. More matches than the result limit is
 normal, not a search-completeness warning; refine the query to narrow the results. Unconfirmed
 search completeness and cold archived transcripts excluded from search have separate status

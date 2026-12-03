@@ -15263,10 +15263,11 @@ var External = [
   check_2286 = (value) =>
     (!(typeof value == "object" && value !== null && !Array.isArray(value)) || "recall" in value) &&
     (check_2282(value) || check_2283(value)),
-  check_2287 = (value) => (check_2288(value) ? check_2290(value) : !0),
+  check_2287 = (value) => !check_2288(value),
   check_2288 = (value) =>
-    !(typeof value == "object" && value !== null && !Array.isArray(value)) ||
-    ("mode" in value && check_2289(value.mode)),
+    (!(typeof value == "object" && value !== null && !Array.isArray(value)) ||
+      ("mode" in value && check_2289(value.mode))) &&
+    !check_2290(value),
   check_2289 = (value) => value === "semantic",
   check_2290 = (value) =>
     !(typeof value == "object" && value !== null && !Array.isArray(value)) || "scope" in value,

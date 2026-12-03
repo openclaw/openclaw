@@ -25,6 +25,11 @@ import {
   prepareProjectedSessionList,
   prepareSessionSearchIdentityNames,
 } from "../session-utils-list.js";
+import {
+  searchSessionMemoryByMeaning,
+  type SemanticSearchOutcome,
+  type SemanticSearchPage,
+} from "./sessions-search-semantic.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
 /** Search all selected resident metadata; only matching rows cross the wire. */
@@ -32,6 +37,8 @@ export async function searchProjectedSessionTranscripts(params: {
   query: string;
   limit?: number;
   scope: NonNullable<SessionsSearchParams["scope"]>;
+  /** `semantic` replaces full-text retrieval with session-memory search over the same rows. */
+  mode?: SessionsSearchParams["mode"];
   personalPins?: ReadonlyMap<string, number> | null;
   context: GatewayRequestContext;
   client: GatewayClient | null;
@@ -106,6 +113,25 @@ export async function searchProjectedSessionTranscripts(params: {
           right.hit.timestamp - left.hit.timestamp ||
           left.hit.messageId.localeCompare(right.hit.messageId),
       );
+  const semanticMatchingHits = (
+    selected: ReturnType<typeof select>,
+    pages: readonly SemanticSearchPage[],
+  ) =>
+    pages
+      .flatMap(({ storePath, hits }) =>
+        hits.flatMap((hit) => {
+          const row = selected.stores.get(storePath)?.rows.get(hit.sessionKey);
+          // A replaced transcript is a different conversation; never attribute its passage.
+          return row && row.entry.sessionId === hit.sessionId ? [{ hit, row }] : [];
+        }),
+      )
+      // oxlint-disable-next-line unicorn/no-array-sort -- flatMap returns a fresh, private array.
+      .sort(
+        (left, right) =>
+          right.hit.score - left.hit.score ||
+          left.hit.sessionKey.localeCompare(right.hit.sessionKey),
+      );
+  const semantic = params.mode === "semantic";
   return projection.withSelectionPreparation(async () => {
     for (let attempt = 0; attempt < 2; attempt++) {
       do {
@@ -122,9 +148,34 @@ export async function searchProjectedSessionTranscripts(params: {
         (searchIdentities && searchIdentities.cfg !== projection.state.cfg)
       );
       const selected = select();
+      let semanticOutcome: SemanticSearchOutcome | undefined;
+      if (semantic) {
+        const signal = getAsyncWorkSignal();
+        semanticOutcome = await searchSessionMemoryByMeaning({
+          cfg: params.context.getRuntimeConfig(),
+          client: params.client,
+          query: params.query,
+          stores: Array.from(selected.stores, ([storePath, { target, rows }]) => ({
+            agentId: target.agentId,
+            storePath,
+            sessionKeysBySessionId: new Map(
+              [...rows.values()]
+                .filter((row) => !isIncognitoSessionKey(row.key) && row.entry.sessionId)
+                .map((row) => [row.entry.sessionId, row.key] as const),
+            ),
+          })),
+          assertCurrent: () => {
+            signal?.throwIfAborted();
+            if (getSessionRowProjection(params.context) !== projection) {
+              throw new Error("Session search owner changed while reading; retry the request");
+            }
+          },
+          ...(signal ? { signal } : {}),
+        });
+      }
       // Filter every physical store before LIMIT. Never dispatch an empty key set.
       const pages = await Promise.all(
-        Array.from(selected.stores, async ([path, { target, rows }]) => ({
+        Array.from(semantic ? [] : selected.stores, async ([path, { target, rows }]) => ({
           path,
           page: await searchSessionTranscripts(
             {
@@ -157,7 +208,11 @@ export async function searchProjectedSessionTranscripts(params: {
       if (!sameSelection(selected, current)) {
         continue;
       }
-      const hits = matchingHits(current, pages);
+      const literalHits = matchingHits(current, pages);
+      const semanticHits = semanticOutcome
+        ? semanticMatchingHits(current, semanticOutcome.pages)
+        : [];
+      const hits = semanticOutcome ? semanticHits : literalHits;
       const matches = hits.slice(0, limit);
       const matchedRows = new Set(matches.map(({ row }) => row));
       // Resolve only missing titles for distinct, admitted hits on the globally ranked page.
@@ -270,7 +325,13 @@ export async function searchProjectedSessionTranscripts(params: {
             0,
           );
           params.onResult({
-            results: matches.map((match) => match.hit),
+            results: literalHits.slice(0, limit).map((match) => match.hit),
+            ...(semanticOutcome
+              ? {
+                  semanticResults: semanticHits.slice(0, limit).map((match) => match.hit),
+                  semantic: semanticOutcome.status,
+                }
+              : {}),
             sessions,
             ...(pages.some(({ page }) => page.indexing) ? { indexing: true } : {}),
             ...(archivedTranscriptsExcluded ? { archivedTranscriptsExcluded } : {}),

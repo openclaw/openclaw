@@ -91,8 +91,11 @@ export const SessionsSearchParamsSchema = Object.assign(
       },
       // Semantic matching is offered only for roster scopes.
       {
-        if: { properties: { mode: { const: "semantic" } }, required: ["mode"] },
-        then: { required: ["scope"] },
+        not: {
+          required: ["mode"],
+          properties: { mode: { const: "semantic" } },
+          not: { required: ["scope"] },
+        },
       },
     ],
   },
