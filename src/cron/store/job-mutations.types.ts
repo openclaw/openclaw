@@ -30,6 +30,11 @@ type CronJobMutationOptions = Pick<
   watchedCommandExited?: true;
   requireOwnerReauthorization?: true;
   adoptPersonalOwner?: CronStoredJob["owner"];
+  /**
+   * Explicit runtime move: replaces only the runtime of the locked job's recorded inference
+   * binding. The job keeps its account and who it runs for.
+   */
+  rebindInferenceRuntime?: string;
   captured: boolean;
   runtimeAuthority?: CronRuntimeAuthority;
 };

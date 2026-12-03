@@ -267,7 +267,7 @@ describe("runtime-only inference rebind", () => {
       },
     );
 
-  it("keeps who the job runs for when only the recorded runtime changes", async () => {
+  it("keeps who the job runs for on an explicit runtime move", async () => {
     const created = await addWithAuthority();
     const before = (await readJob())!;
     expect(before.operatorSource?.source).toEqual(operatorSource);
@@ -276,14 +276,11 @@ describe("runtime-only inference rebind", () => {
     await cron.update(
       created.id,
       {},
-      {
-        inferenceBinding: { ...codexBinding, runtime: "openclaw" },
-        toolsAllowProvenance: cliProvenance,
-      },
+      { rebindInferenceRuntime: "openclaw", toolsAllowProvenance: cliProvenance },
     );
 
     const after = (await readJob())!;
-    expect(after.inferenceBinding?.runtime).toBe("openclaw");
+    expect(after.inferenceBinding).toEqual({ ...codexBinding, runtime: "openclaw" });
     expect(after.toolsAllowProvenance).toEqual(fullRequesterProvenance);
     expect(after.operatorSource?.source).toEqual(operatorSource);
     expect(after.operatorSource?.executionRevision).not.toBe(
@@ -291,23 +288,46 @@ describe("runtime-only inference rebind", () => {
     );
   });
 
-  it("still refreshes requester facts when the edit also changes the account", async () => {
+  it("moves only the runtime of the account stored when the move commits", async () => {
     const created = await addWithAuthority();
+    const platformBinding = { ...codexBinding, profileId: "openai:platform" };
+    // An account edit commits first; the move must not restore the account it started from.
+    await cron.update(created.id, {}, { inferenceBinding: platformBinding });
+
+    await cron.update(created.id, {}, { rebindInferenceRuntime: "openclaw" });
+
+    expect((await readJob())!.inferenceBinding).toEqual({
+      ...platformBinding,
+      runtime: "openclaw",
+    });
+  });
+
+  it("refreshes requester facts when an ordinary edit records a runtime for the first time", async () => {
+    const { runtime: _runtime, ...firstRuntimeBinding } = codexBinding;
+    const created = await cron.add(
+      requesterDeclaration({
+        agentId: requesterOwner.agentId,
+        sessionTarget: `session:${requesterOwner.sessionKey}`,
+      }),
+      {
+        scheduledToolPolicy: requesterPolicy,
+        toolsAllowProvenance: fullRequesterProvenance,
+        inferenceBinding: firstRuntimeBinding,
+        operatorSource,
+      },
+    );
 
     await cron.update(
       created.id,
       {},
       {
-        inferenceBinding: {
-          ...codexBinding,
-          profileId: "openai:platform",
-          runtime: "openclaw",
-        },
+        inferenceBinding: { ...firstRuntimeBinding, runtime: "openclaw" },
         toolsAllowProvenance: cliProvenance,
       },
     );
 
     const after = (await readJob())!;
+    expect(after.inferenceBinding?.runtime).toBe("openclaw");
     expect(after.toolsAllowProvenance?.channelRequester).toBeUndefined();
     expect(after.operatorSource).toBeUndefined();
   });

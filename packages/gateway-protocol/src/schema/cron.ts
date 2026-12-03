@@ -705,8 +705,8 @@ export const CronUpdateParamsSchema = cronIdOrJobIdParams({
   /** Rejects the patch when the current definition does not match the caller's token. */
   expectedConfigRevision: Type.Optional(CronConfigRevisionSchema),
   /**
-   * With an agent-turn `model@profile` edit, records the runtime the route selects now
-   * instead of keeping the job's recorded runtime.
+   * Records the runtime the job's route selects now for its recorded account. Changes only
+   * that runtime, so the patch must be empty.
    */
   rebindRuntime: Type.Optional(Type.Literal(true)),
 });

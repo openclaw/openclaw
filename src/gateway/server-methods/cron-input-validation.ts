@@ -9,7 +9,6 @@ import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-con
 import { tryResolveAmbientOwnerAgentId } from "../../agents/agent-scope.js";
 import { captureScheduledOperatorSource } from "../../agents/operator-run-recovery-source.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
-import { resolveCanonicalMainSessionKey } from "../../config/sessions/main-session-key.js";
 import { attributeDelegatedSessionCreator } from "../../config/sessions/session-entry-provenance.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -47,13 +46,11 @@ import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
 import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
-import { resolveHookExternalContentSource } from "../../security/external-content-source.js";
 import {
   AGENT_HARNESS_SESSION_ID_LOCKED_MESSAGE,
   AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE,
   isAgentHarnessSessionKey,
 } from "../../sessions/agent-harness-session-key.js";
-import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { readGatewayDeviceSourceAuthority } from "../device-revocation.js";
 import { operatorRefusalText } from "../operator-refusal.js";
@@ -63,6 +60,8 @@ import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-
 import type { CronCallerScope } from "./cron-caller-scope.js";
 import {
   captureCronInferenceForCaller,
+  isCronGmailHookJob,
+  loadCronAgentTurnExecutionTarget,
   loadCronRuntimeSessionEntry,
   type InferenceCaller,
 } from "./cron-inference-account.js";
@@ -302,21 +301,9 @@ export async function captureCronPromptInference(
     return undefined;
   }
   const main = job.sessionTarget === "main";
-  const agentId = resolveCronJobEffectiveAgentId(
-    main ? { agentId: job.agentId } : job,
-    tryResolveAmbientOwnerAgentId(cfg),
-  );
-  const executionKey = main
-    ? resolveCanonicalMainSessionKey({
-        agentId,
-        mainKey: cfg.session?.mainKey,
-        sessionScope: cfg.session?.scope,
-      })
-    : resolveCronSessionTargetSessionKey(job.sessionTarget);
-  const executionEntry = executionKey
-    ? (await loadGatewaySessionEntryReadOnlyInWorker({ cfg, key: executionKey, agentId })).entry
-    : undefined;
-  if (main && executionEntry?.modelSelectionLocked) {
+  const { agentId, executionKey, executionEntry, mainSelectionLocked } =
+    await loadCronAgentTurnExecutionTarget(job, cfg);
+  if (mainSelectionLocked) {
     return undefined;
   }
   const accountSession = main ? executionEntry : context.creatingSession;
@@ -331,16 +318,12 @@ export async function captureCronPromptInference(
           })
         ).entry
       : context.creatingSession;
-  const hookKey = executionKey ?? "";
   return await captureCronInferenceForCaller(
     {
       cfg,
       agentId,
       model: job.payload.model,
-      isGmailHook:
-        (job.payload.externalContentSource ??
-          resolveHookExternalContentSource(parseAgentSessionKey(hookKey)?.rest ?? hookKey)) ===
-        "gmail",
+      isGmailHook: isCronGmailHookJob(job.payload, executionKey),
       sessionEntry: accountSession,
       executionSessionEntry: executionEntry,
       runtimeSessionEntry: await loadCronRuntimeSessionEntry({

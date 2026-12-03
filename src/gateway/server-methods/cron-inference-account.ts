@@ -18,7 +18,7 @@ import {
 } from "../../cron/inference-binding.runtime.js";
 import { resolveCarriedCronModelSelection } from "../../cron/isolated-agent/session-carried-model.js";
 import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js";
-import type { CronJob, CronJobPatch, CronStoredJob } from "../../cron/types.js";
+import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { resolveHookExternalContentSource } from "../../security/external-content-source.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
@@ -120,14 +120,14 @@ export function resolveCronReminderAccountEdit(currentJob: CronStoredJob, patch:
   return { accountOnly, convertsUnboundReminder };
 }
 
-export const CRON_REBIND_RUNTIME_USAGE =
-  "Rebinding the runtime needs an agent-turn automation with a recorded account, or an edit with --model <provider/model>@<profileId>.";
-
 /**
- * The agent and conversation an agent-turn job runs in, as creation resolves them: a main-session
- * job runs as its own agent in that agent's canonical main conversation.
+ * The agent and conversation an agent-turn job runs in: a main-session job runs as its own agent
+ * in that agent's canonical main conversation. Creation and runtime rebinding share these checks.
  */
-function resolveCronAgentTurnExecutionTarget(job: CronStoredJob, cfg: OpenClawConfig) {
+export async function loadCronAgentTurnExecutionTarget(
+  job: Pick<CronJobCreate, "agentId" | "sessionTarget">,
+  cfg: OpenClawConfig,
+) {
   const main = job.sessionTarget === "main";
   const agentId = resolveCronJobEffectiveAgentId(
     main ? { agentId: job.agentId } : job,
@@ -140,49 +140,68 @@ function resolveCronAgentTurnExecutionTarget(job: CronStoredJob, cfg: OpenClawCo
         sessionScope: cfg.session?.scope,
       })
     : resolveCronSessionTargetSessionKey(job.sessionTarget);
-  return { agentId, executionKey };
+  const executionEntry = executionKey
+    ? (await loadGatewaySessionEntryReadOnlyInWorker({ cfg, key: executionKey, agentId })).entry
+    : undefined;
+  return {
+    agentId,
+    executionKey,
+    executionEntry,
+    /** A locked main conversation keeps its model selection; automations follow it. */
+    mainSelectionLocked: main && executionEntry?.modelSelectionLocked === true,
+  };
 }
 
+export function isCronGmailHookJob(
+  payload: { externalContentSource?: string },
+  executionKey: string | undefined,
+) {
+  const hookKey = executionKey ?? "";
+  return (
+    (payload.externalContentSource ??
+      resolveHookExternalContentSource(parseAgentSessionKey(hookKey)?.rest ?? hookKey)) === "gmail"
+  );
+}
+
+export const CRON_REBIND_RUNTIME_USAGE =
+  "Rebinding the runtime needs an agent-turn automation with a recorded account and no other changes in the same edit.";
+
 /**
- * Re-resolve only the runtime of a recorded account. The job keeps its model, account and
- * account source, so the edit changes where the job runs, not who it runs for.
+ * Re-resolve only the runtime of a job's recorded account, as creation would capture it now.
+ * The provider, account, authorization and auth requirement must stay the same.
  */
-async function captureCronRebindRuntimeOnly(
-  nextJob: CronStoredJob,
+export async function captureCronRebindRuntime(
+  job: CronStoredJob,
   cfg: OpenClawConfig,
   caller: InferenceCaller,
 ) {
-  const recorded = nextJob.inferenceBinding;
-  if (!recorded || nextJob.payload.kind !== "agentTurn") {
+  const recorded = job.inferenceBinding;
+  if (!recorded || job.payload.kind !== "agentTurn" || job.runtimeAuthority !== undefined) {
     throw new TypeError(CRON_REBIND_RUNTIME_USAGE);
   }
-  // The job's conversation carries the model and runtime overrides its runs use.
-  const { agentId, executionKey } = resolveCronAgentTurnExecutionTarget(nextJob, cfg);
-  const executionEntry = executionKey
-    ? (await loadGatewaySessionEntryReadOnlyInWorker({ cfg, key: executionKey, agentId }))?.entry
-    : undefined;
-  const runtimeSessionEntry = await loadCronRuntimeSessionEntry({
-    cfg,
-    job: nextJob,
-    agentId,
-    executionEntry,
-  });
+  const target = await loadCronAgentTurnExecutionTarget(job, cfg);
+  if (target.mainSelectionLocked) {
+    throw new TypeError(
+      "This automation runs in a main session whose model selection is locked, so its runtime cannot be rebound.",
+    );
+  }
   // Select the recorded account the way an inherited creator selection would, so capture
   // resolves the job's own model and the route's current runtime without picking an account.
+  // Model precedence matches creation and scheduled runs: the job's model, then the target
+  // conversation's model override or Gmail-hook model, then the agent default.
   const inference = await captureCronInferenceForCaller(
     {
       cfg,
-      agentId,
-      model: nextJob.payload.model,
-      // Model precedence matches creation and scheduled runs: a persistent target's model
-      // override and Gmail-hook model selection apply before the agent default.
-      isGmailHook:
-        (nextJob.payload.externalContentSource ??
-          resolveHookExternalContentSource(
-            parseAgentSessionKey(executionKey ?? "")?.rest ?? executionKey ?? "",
-          )) === "gmail",
-      executionSessionEntry: executionEntry,
-      runtimeSessionEntry,
+      agentId: target.agentId,
+      model: job.payload.model,
+      isGmailHook: isCronGmailHookJob(job.payload, target.executionKey),
+      executionSessionEntry: target.executionEntry,
+      runtimeSessionEntry: await loadCronRuntimeSessionEntry({
+        cfg,
+        job,
+        agentId: target.agentId,
+        executionEntry: target.executionEntry,
+      }),
       sessionEntry: {
         sessionId: "",
         updatedAt: 0,
@@ -195,24 +214,18 @@ async function captureCronRebindRuntimeOnly(
   );
   const captured = inference.inferenceBinding;
   if (
-    !captured ||
+    !captured?.runtime ||
     captured.provider !== recorded.provider ||
     captured.profileId !== recorded.profileId ||
-    captured.authorizationId !== recorded.authorizationId
+    captured.authorizationId !== recorded.authorizationId ||
+    captured.authRequirement !== recorded.authRequirement
   ) {
     inference.disposeInferenceAuthorization();
     throw new TypeError(
-      `The automation's model no longer runs on its recorded account ${recorded.profileId}. Select an account with --model <provider/model>@<profileId> --rebind-runtime.`,
+      `The automation's model no longer runs on its recorded account ${recorded.profileId}. Select an account with --model <provider/model>@<profileId> first, then rebind the runtime.`,
     );
   }
-  return {
-    ...inference,
-    inferenceBinding: {
-      ...recorded,
-      authRequirement: captured.authRequirement,
-      ...(captured.runtime !== undefined ? { runtime: captured.runtime } : {}),
-    },
-  };
+  return { ...inference, runtime: captured.runtime };
 }
 
 /** Account edits replace ownership; a plain-model edit can release a deleted account onto a key. */
@@ -221,45 +234,21 @@ export async function captureCronUpdatedInferenceBinding(
   patch: CronJobPatch,
   cfg: OpenClawConfig,
   caller: InferenceCaller,
-  options: {
-    /** The operator asked to record the runtime the route selects now, not the recorded one. */
-    rebindRuntime?: boolean;
-  } = {},
 ) {
   const systemEventAccountEdit =
     nextJob.payload.kind === "systemEvent" &&
     patch.payload?.kind === "agentTurn" &&
     typeof patch.payload.model === "string";
-  const model = patch.payload && "model" in patch.payload ? patch.payload.model : undefined;
-  if (
-    options.rebindRuntime &&
-    (nextJob.runtimeAuthority !== undefined ||
-      nextJob.payload.kind !== "agentTurn" ||
-      model === null ||
-      patch.agentId !== undefined)
-  ) {
-    throw new TypeError(CRON_REBIND_RUNTIME_USAGE);
-  }
-  if (options.rebindRuntime && model === undefined) {
-    return captureCronRebindRuntimeOnly(nextJob, cfg, caller);
-  }
   if (
     nextJob.runtimeAuthority !== undefined ||
     (nextJob.payload.kind !== "agentTurn" && !systemEventAccountEdit)
   ) {
     return undefined;
   }
+  const model = patch.payload && "model" in patch.payload ? patch.payload.model : undefined;
   // The owner the job runs as. Cron's default is the ambient owner (configured system agent),
   // read from config because the lazy cron service has no default before it loads.
-  // A rebind resolves the job's own execution target, as creation does, so a main-session job
-  // sees its main conversation's runtime override. Other edits keep their existing target rule.
-  const rebindTarget =
-    options.rebindRuntime && nextJob.payload.kind === "agentTurn"
-      ? resolveCronAgentTurnExecutionTarget(nextJob, cfg)
-      : undefined;
-  const agentId =
-    rebindTarget?.agentId ??
-    resolveCronJobEffectiveAgentId(nextJob, tryResolveAmbientOwnerAgentId(cfg));
+  const agentId = resolveCronJobEffectiveAgentId(nextJob, tryResolveAmbientOwnerAgentId(cfg));
   const selection = model
     ? resolveSimpleCompletionSelectionForAgent({ cfg, agentId, modelRef: model })
     : null;
@@ -301,9 +290,6 @@ export async function captureCronUpdatedInferenceBinding(
       })
     : undefined;
   if (!model || !selection || (!selection.profileId && !recoverMissingAccount)) {
-    if (options.rebindRuntime) {
-      throw new TypeError(CRON_REBIND_RUNTIME_USAGE);
-    }
     if (systemEventAccountEdit) {
       throw new TypeError("Select a stored account for the main session’s current model.");
     }
@@ -328,18 +314,14 @@ export async function captureCronUpdatedInferenceBinding(
     }
     return undefined;
   }
-  // An account edit keeps the runtime the job records unless the operator explicitly asks to
-  // rebind it; otherwise, and for unbound jobs, it resolves the way create does.
+  // An account edit keeps the runtime the job records; otherwise it resolves the way create does.
   const recordedRuntime =
-    options.rebindRuntime ||
-    (recoverMissingAccount && selection.provider !== nextJob.inferenceBinding?.provider)
+    recoverMissingAccount && selection.provider !== nextJob.inferenceBinding?.provider
       ? undefined
       : nextJob.inferenceBinding?.runtime;
   const executionKey = systemEventAccountEdit
     ? "main"
-    : rebindTarget
-      ? rebindTarget.executionKey
-      : resolveCronSessionTargetSessionKey(nextJob.sessionTarget);
+    : resolveCronSessionTargetSessionKey(nextJob.sessionTarget);
   const executionEntry = executionKey
     ? (await loadGatewaySessionEntryReadOnlyInWorker({ cfg, key: executionKey, agentId }))?.entry
     : undefined;

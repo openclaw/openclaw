@@ -717,6 +717,11 @@ export type CronUpdateOptions = Pick<
   watchedCommandExited?: true;
   /** Parent incarnation recorded by `automations bind`; only fills an absent link. */
   bindSourceConversation?: NonNullable<CronStoredJob["sourceConversation"]>;
+  /**
+   * Explicit runtime move: replaces only the runtime of the locked job's recorded inference
+   * binding. The job keeps its account and who it runs for.
+   */
+  rebindInferenceRuntime?: string;
   /** Null forbids policy adoption; undefined retains in-process operator defaults. */
   scheduledToolPolicy?: CronScheduledToolPolicy | null;
 };

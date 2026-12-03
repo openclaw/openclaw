@@ -117,14 +117,6 @@ it.each`
   },
 );
 
-it("asks the Gateway to rebind the runtime with an account edit", async () => {
-  await edit(
-    ["--model", "openai/gpt-4.1@openai:subscription", "--rebind-runtime"],
-    { payload: turn({ model: "openai/gpt-4.1@openai:subscription" }) },
-    { rebindRuntime: true },
-  );
-});
-
 it("asks the Gateway to rebind only the runtime", async () => {
   await edit(["--rebind-runtime"], {}, { rebindRuntime: true });
 });

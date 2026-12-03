@@ -328,6 +328,15 @@ export function planCronJobMutation(
     } else if (mutation.kind === "update" && options.inferenceBinding === null) {
       delete nextJob.inferenceBinding;
     }
+    if (mutation.kind === "update" && options.rebindInferenceRuntime !== undefined) {
+      if (!previousJob?.inferenceBinding || options.inferenceBinding !== undefined) {
+        throw new TypeError("Only a recorded account's runtime can be rebound.");
+      }
+      nextJob.inferenceBinding = {
+        ...previousJob.inferenceBinding,
+        runtime: options.rebindInferenceRuntime,
+      };
+    }
     const explicitlyMutatesToolsAllow =
       mutation.kind === "add"
         ? mutation.input.payload.toolsAllow !== undefined
@@ -359,8 +368,11 @@ export function planCronJobMutation(
     ) {
       delete nextJob.systemEventAccount;
     }
-    // A runtime-only rebind changes where the job runs, not who it runs for.
-    const authorityPreviousJob = alignRuntimeOnlyRebind(previousJob, nextJob);
+    // An explicit runtime move changes where the job runs, not who it runs for.
+    const authorityPreviousJob =
+      options.rebindInferenceRuntime !== undefined
+        ? alignRuntimeOnlyRebind(previousJob, nextJob)
+        : previousJob;
     reconcileCronChannelRequesterAuthority({
       job: nextJob,
       // Bind only records the parent link; the authenticated requester stays bound to an
@@ -451,28 +463,18 @@ export function planCronJobMutation(
 }
 
 /**
- * When an update changes nothing but the recorded inference runtime, returns the previous job
- * with that runtime, so requester and operator-source reconciliation see an unchanged
- * executable definition. Any other difference returns the previous job as it was.
+ * For an explicit runtime move, returns the previous job with the new runtime, so requester and
+ * operator-source reconciliation see an unchanged executable definition. When anything else in
+ * the definition changed, returns the previous job as it was.
  */
 function alignRuntimeOnlyRebind(
   previousJob: CronStoredJob | undefined,
   nextJob: CronStoredJob,
 ): CronStoredJob | undefined {
-  const previousBinding = previousJob?.inferenceBinding;
-  const nextBinding = nextJob.inferenceBinding;
-  if (!previousJob || !previousBinding || !nextBinding) {
+  if (!previousJob) {
     return previousJob;
   }
-  const { runtime: _previousRuntime, ...previousAccount } = previousBinding;
-  const { runtime: _nextRuntime, ...nextAccount } = nextBinding;
-  if (
-    previousBinding.runtime === nextBinding.runtime ||
-    !isDeepStrictEqual(previousAccount, nextAccount)
-  ) {
-    return previousJob;
-  }
-  const aligned: CronStoredJob = { ...previousJob, inferenceBinding: nextBinding };
+  const aligned: CronStoredJob = { ...previousJob, inferenceBinding: nextJob.inferenceBinding };
   const alignedRevision = resolveCronOperatorExecutionRevision(aligned);
   if (alignedRevision !== resolveCronOperatorExecutionRevision(nextJob)) {
     return previousJob;

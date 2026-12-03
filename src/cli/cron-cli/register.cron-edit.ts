@@ -114,7 +114,7 @@ export function registerCronEditCommand(cron: Command) {
       )
       .option(
         "--rebind-runtime",
-        "Record the runtime the job's model route selects now, keeping its recorded account (or the account in --model <provider/model>@<profileId>)",
+        "Record the runtime the job's model route selects now for its recorded account; changes nothing else",
         false,
       )
       .option("--no-light-context", "Disable lightweight bootstrap context for agent jobs")

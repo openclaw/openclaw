@@ -1,8 +1,9 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { removeAuthProfilesAcrossOwnerStores } from "../../agents/auth-profiles/profiles.js";
 import { registerAgentHarness } from "../../agents/harness/registry.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.entry.js";
 import type { CronRuntimeAuthority } from "../../cron/runtime-authority.js";
+import { CronService } from "../../cron/service.js";
 import { saveCronJobsStore } from "../../cron/store.js";
 import { recordCronRun } from "../../cron/store/run-history.js";
 import { withEnvAsync } from "../../test-utils/env.js";
@@ -202,17 +203,83 @@ describe("cron handler inference binding persistence", () => {
     );
     expect(await fixture.reload()).toEqual(rebound);
 
-    // The same rebind can also select the account explicitly.
+    // Account replacement stays a separate edit.
     routeRuntime("codex");
-    await fixture.invoke("cron.update", {
-      id: created.id,
-      patch: accountEdit,
-      rebindRuntime: true,
+    await fixture.invoke(
+      "cron.update",
+      { id: created.id, patch: accountEdit, rebindRuntime: true },
+      null,
+      { expectedSuccess: false },
+    );
+    expect(await fixture.reload()).toEqual(rebound);
+  });
+
+  it("refuses a runtime rebind when an account edit lands while it is pending", async ({
+    fixture,
+  }) => {
+    const agents = fixture.getConfig().agents!;
+    const routeRuntime = (id: string) =>
+      fixture.publish({
+        agents: {
+          ...agents,
+          defaults: { ...agents.defaults, models: { "openai/gpt-4.1": { agentRuntime: { id } } } },
+        },
+      });
+    routeRuntime("codex");
+    await fixture.invoke("cron.add", modelParams(`openai/gpt-4.1@${subscriptionId}`));
+    const created = await fixture.reload();
+    routeRuntime("openclaw");
+
+    // Another operator selects a different account after the rebind loaded the job.
+    // Only the first call is intercepted; the rebind's own call then reaches the service.
+    vi.spyOn(CronService.prototype, "updateWithPrecondition").mockImplementationOnce(
+      async function (this: CronService, ...args) {
+        await updateModel(fixture, created.id, `openai/gpt-4.1@${platformId}`);
+        return await this.updateWithPrecondition(...args);
+      },
+    );
+    await fixture.invoke("cron.update", { id: created.id, patch: {}, rebindRuntime: true }, null, {
+      expectedSuccess: false,
     });
-    expect((await fixture.reload()).inferenceBinding).toMatchObject({
-      profileId: subscriptionId,
-      runtime: "codex",
+
+    // The account edit stands, with the runtime it kept; the rebind wrote nothing back.
+    const after = await fixture.reload();
+    expect(after.inferenceBinding).toMatchObject({ profileId: platformId, runtime: "codex" });
+  });
+
+  it("refuses a runtime rebind for a job in a locked main session, as creation does", async ({
+    fixture,
+  }) => {
+    registerAgentHarness({
+      id: "codex",
+      label: "Synthetic Codex",
+      supports: () => ({ supported: true }),
+      runAttempt: async () => {
+        throw new Error("not used");
+      },
     });
+    const agents = fixture.getConfig().agents!;
+    const routeRuntime = (id: string) =>
+      fixture.publish({
+        agents: {
+          ...agents,
+          defaults: { ...agents.defaults, models: { "openai/gpt-4.1": { agentRuntime: { id } } } },
+        },
+      });
+    routeRuntime("codex");
+    await fixture.invoke("cron.add", modelParams(`openai/gpt-4.1@${subscriptionId}`, "main"));
+    const created = await fixture.reload();
+    expect(created.inferenceBinding).toMatchObject({ runtime: "codex" });
+
+    routeRuntime("openclaw");
+    await upsertSessionEntryCore(
+      { sessionKey: "agent:main:main", agentId: "main" },
+      { sessionId: "synthetic-main-session", updatedAt: 1, modelSelectionLocked: true },
+    );
+    await fixture.invoke("cron.update", { id: created.id, patch: {}, rebindRuntime: true }, null, {
+      expectedSuccess: false,
+    });
+    expect(await fixture.reload()).toEqual(created);
   });
 
   it.for([
@@ -272,7 +339,7 @@ describe("cron handler inference binding persistence", () => {
     },
   );
 
-  it("rebinds a main job with an explicit account onto its main conversation's runtime", async ({
+  it("rebinds a main job with its own account onto its main conversation's runtime", async ({
     fixture,
   }) => {
     registerAgentHarness({
@@ -303,14 +370,10 @@ describe("cron handler inference binding persistence", () => {
       { sessionKey: "agent:main:main", agentId: "main" },
       { sessionId: "synthetic-main-session", updatedAt: 1, agentRuntimeOverride: "openclaw" },
     );
-    await fixture.invoke("cron.update", {
-      id: created.id,
-      patch: { payload: { kind: "agentTurn", model } },
-      rebindRuntime: true,
-    });
+    await fixture.invoke("cron.update", { id: created.id, patch: {}, rebindRuntime: true });
 
-    expect((await fixture.reload()).inferenceBinding).toMatchObject({
-      profileId: subscriptionId,
+    expect((await fixture.reload()).inferenceBinding).toEqual({
+      ...created.inferenceBinding,
       runtime: "openclaw",
     });
   });
