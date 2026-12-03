@@ -13,6 +13,16 @@ export const mcpRuntimeCopy = {
     transportSse: "SSE",
     transportStdio: "Stdio",
     targetLabel: "URL or command",
+    ownAppToggle: "Sign in with your own app",
+    ownAppIntro:
+      "Some services, like Google Workspace, need an app you create in their developer console.",
+    ownAppClientId: "Client ID",
+    ownAppIssuer: "Sign-in address",
+    ownAppClientSecret: "Client secret",
+    ownAppNewSecret: "New secret",
+    ownAppSecretName: "Save as",
+    ownAppSecretSaved: "Saved to Secrets and hidden after you add the server.",
+    ownAppRedirect: "Add this redirect address to your app",
     nameInvalid: "Server names use letters, numbers, dots, dashes, or underscores.",
     targetInvalid: "Enter a URL for HTTP transports or a valid command line for stdio.",
     sessionEnableFailed:

@@ -28,7 +28,8 @@ import {
   buildRemoveMcpServerPatch,
   buildToggleMcpServerPatch,
   MCP_SERVER_NAME_PATTERN,
-  parseMcpTarget,
+  mcpServerConfigFromForm,
+  saveMcpServerFormSecret,
   patchMcpServers,
   summarizeMcpServers,
   linkedMcpServerName,
@@ -517,12 +518,18 @@ export function McpServersCard(props: McpServersCardProps) {
       setFormError(t("mcpServers.nameInvalid"));
       return;
     }
-    const target = parseMcpTarget(form.target, form.transport);
+    const target = mcpServerConfigFromForm(form);
     if (!target) {
       setFormError(t("mcpServers.targetInvalid"));
       return;
     }
     setFormError(null);
+    try {
+      await saveMcpServerFormSecret(form, () => context.gateway.snapshot.client ?? null);
+    } catch (error) {
+      setFormError(formatUiError(error));
+      return;
+    }
     if (
       await mutate({
         buildPatch: (servers) => buildAddMcpServerPatch(servers, form.name, target),

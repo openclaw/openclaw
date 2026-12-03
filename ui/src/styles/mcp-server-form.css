@@ -29,6 +29,38 @@
   font-weight: 580;
 }
 
+.mcp-server-form__own-app {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.mcp-server-form__own-app summary {
+  width: fit-content;
+  font-size: var(--control-ui-text-sm);
+  font-weight: 580;
+  cursor: pointer;
+}
+
+.mcp-server-form__own-app p,
+.mcp-server-form__own-app small {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--control-ui-text-xs);
+  line-height: 1.45;
+}
+
+.mcp-server-form__redirect {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  min-width: 0;
+}
+
+.mcp-server-form__redirect code {
+  font-size: var(--control-ui-text-xs);
+  overflow-wrap: anywhere;
+}
+
 .mcp-server-form .settings-segmented {
   justify-self: start;
   max-width: 100%;

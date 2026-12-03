@@ -18,7 +18,8 @@ import { currentDisplayRuntimeConfig } from "../../lib/config/config-state-model
 import {
   buildAddMcpServerPatch,
   MCP_SERVER_NAME_PATTERN,
-  parseMcpTarget,
+  mcpServerConfigFromForm,
+  saveMcpServerFormSecret,
   patchMcpServers,
 } from "../../lib/config/mcp-servers.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
@@ -343,7 +344,7 @@ export class ChatComposerCapabilityHost {
       this.publish();
       return;
     }
-    const config = parseMcpTarget(form.target, form.transport);
+    const config = mcpServerConfigFromForm(form);
     if (!config) {
       this.addError = t("mcpServers.targetInvalid");
       this.publish();
@@ -359,6 +360,7 @@ export class ChatComposerCapabilityHost {
     let stage: "config" | "session" = "config";
     let failure: string | undefined;
     try {
+      await saveMcpServerFormSecret(form, () => context.gateway.snapshot.client ?? null);
       await patchMcpServers(context.runtimeConfig, {
         buildPatch: (servers) => buildAddMcpServerPatch(servers, name, globalConfig),
         note: `composer plugins: add MCP server ${name}`,

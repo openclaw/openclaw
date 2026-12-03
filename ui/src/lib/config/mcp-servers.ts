@@ -2,9 +2,12 @@ import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensit
 import { isHttpUrl } from "@openclaw/net-policy/url-protocol";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { collectBaseArrayPaths } from "../../../../src/config/patch-replace-paths.js";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { McpServerForm } from "../../components/mcp-server-form.ts";
 import { t } from "../../i18n/index.ts";
 import { registerMcpEnglish } from "../../i18n/locales/en-mcp.ts";
 import { configSettingId, isConfigSettingWithin } from "../config-setting-id.ts";
+import { createInitialSecretsStoreState, setSecretsStoreEntry } from "../secrets-store/index.ts";
 import type { RuntimeConfigCapability } from "./runtime-config-capability.ts";
 
 registerMcpEnglish();
@@ -126,7 +129,7 @@ function splitMcpCommandLine(value: string): string[] | null {
   return parts;
 }
 
-export function parseMcpTarget(
+function parseMcpTarget(
   target: string,
   transport: McpServerTransport,
 ): Record<string, unknown> | null {
@@ -141,6 +144,43 @@ export function parseMcpTarget(
     return null;
   }
   return args.length > 0 ? { command, args } : { command };
+}
+
+export function mcpServerConfigFromForm(form: McpServerForm): Record<string, unknown> | null {
+  const config = parseMcpTarget(form.target, form.transport);
+  const app = form.ownApp;
+  return config && app
+    ? {
+        ...config,
+        auth: "oauth",
+        oauth: {
+          clientId: app.clientId,
+          issuer: app.issuer,
+          clientSecret: { source: "store", provider: "default", id: app.secretName },
+        },
+      }
+    : config;
+}
+
+export async function saveMcpServerFormSecret(
+  form: McpServerForm,
+  getClient: () => GatewayBrowserClient | null,
+): Promise<void> {
+  const app = form.ownApp;
+  if (!app?.newSecretValue) {
+    return;
+  }
+  const client = getClient();
+  const store = createInitialSecretsStoreState({ client, connected: client !== null });
+  const saved = await setSecretsStoreEntry(store, {
+    name: app.secretName,
+    value: app.newSecretValue,
+    kind: "secret",
+    allowedHosts: "",
+  });
+  if (!saved) {
+    throw new Error(store.error ?? t("mcpServers.configUnavailable"));
+  }
 }
 
 export function summarizeMcpServers(

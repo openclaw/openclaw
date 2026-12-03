@@ -1,12 +1,33 @@
-import { createSignal, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
+import type { SecretStoreEntry } from "../../../packages/gateway-protocol/src/index.js";
 import { registerMcpEnglish } from "../i18n/locales/en-mcp.ts";
 import type { McpServerTransport } from "../lib/config/mcp-servers.ts";
+import { useOptionalApplication } from "../lib/reactive/context.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { createInitialSecretsStoreState, loadSecretsStore } from "../lib/secrets-store/index.ts";
 import type { McpServerForm } from "./mcp-server-form.ts";
-import { SettingsSegmented } from "./solid/settings-ui.tsx";
+import { CopyButton } from "./solid/copy-button.tsx";
+import { LearnMoreLink, SettingsSegmented } from "./solid/settings-ui.tsx";
 import "../styles/mcp-server-form.css";
 
 registerMcpEnglish();
+
+const NEW_SECRET = "";
+const OWN_APP_DOCS_URL = "https://docs.openclaw.ai/cli/mcp/transports#pre-registered-oauth-clients";
+
+function suggestedIssuer(target: string): string {
+  return URL.parse(target)?.hostname.endsWith(".googleapis.com")
+    ? "https://accounts.google.com"
+    : "";
+}
+
+function suggestedSecretName(name: string): string {
+  const base = name
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  return `${/^[A-Z]/.test(base) ? base : "MCP"}_CLIENT_SECRET`;
+}
 
 export function McpServersForm(props: {
   busy: boolean;
@@ -20,6 +41,24 @@ export function McpServersForm(props: {
 }) {
   const disabled = () => props.busy || props.disabled;
   const [transport, setTransport] = createSignal<McpServerTransport>("streamable-http");
+  const context = useOptionalApplication();
+  const [serverName, setServerName] = createSignal("");
+  const [targetUrl, setTargetUrl] = createSignal("");
+  const [ownApp, setOwnApp] = createSignal(false);
+  const [secrets, setSecrets] = createSignal<SecretStoreEntry[]>([]);
+  const [secretChoice, setSecretChoice] = createSignal(NEW_SECRET);
+  const callbackUrl = `${globalThis.location.origin}/oauth/provider/callback`;
+  const openOwnApp = async (open: boolean) => {
+    setOwnApp(open);
+    const snapshot = context?.gateway.snapshot;
+    const store = createInitialSecretsStoreState({
+      client: snapshot?.client ?? null,
+      connected: snapshot?.phase === "connected",
+    });
+    if (open && (await loadSecretsStore(store))) {
+      setSecrets(store.entries.filter((entry) => entry.kind === "secret"));
+    }
+  };
   return (
     <form
       class="mcp-server-form"
@@ -28,10 +67,28 @@ export function McpServersForm(props: {
         const data = new FormData(event.currentTarget);
         const name = data.get("mcp-name");
         const target = data.get("mcp-target");
+        const text = (key: string) => {
+          const value = data.get(key);
+          return typeof value === "string" ? value.trim() : "";
+        };
         props.onSubmit({
           name: typeof name === "string" ? name.trim() : "",
           transport: transport(),
           target: typeof target === "string" ? target.trim() : "",
+          ...(ownApp() && transport() !== "stdio"
+            ? {
+                ownApp: {
+                  clientId: text("mcp-oauth-client-id"),
+                  issuer: text("mcp-oauth-issuer"),
+                  ...(secretChoice() === NEW_SECRET
+                    ? {
+                        secretName: text("mcp-oauth-secret-name"),
+                        newSecretValue: text("mcp-oauth-secret-value"),
+                      }
+                    : { secretName: secretChoice() }),
+                },
+              }
+            : {}),
         });
       }}
     >
@@ -48,6 +105,7 @@ export function McpServersForm(props: {
           autocomplete="off"
           title={props.blockedReason ?? ""}
           disabled={disabled()}
+          onInput={(event) => setServerName(event.currentTarget.value.trim())}
         />
       </label>
       <div class="mcp-server-form__field">
@@ -78,8 +136,103 @@ export function McpServersForm(props: {
           autocomplete="off"
           title={props.blockedReason ?? ""}
           disabled={disabled()}
+          onInput={(event) => setTargetUrl(event.currentTarget.value.trim())}
         />
       </label>
+      <Show when={transport() !== "stdio"}>
+        <details
+          class="mcp-server-form__own-app"
+          open={ownApp()}
+          onToggle={(event) => void openOwnApp(event.currentTarget.open)}
+        >
+          <summary>{t("mcpServers.ownAppToggle")}</summary>
+          <Show when={ownApp()}>
+            <p>
+              {t("mcpServers.ownAppIntro")} <LearnMoreLink url={OWN_APP_DOCS_URL} />
+            </p>
+            <label>
+              <span>{t("mcpServers.ownAppClientId")}</span>
+              <input
+                name="mcp-oauth-client-id"
+                class="settings-input"
+                type="text"
+                required
+                autocomplete="off"
+                spellcheck="false"
+                disabled={disabled()}
+              />
+            </label>
+            <label>
+              <span>{t("mcpServers.ownAppIssuer")}</span>
+              <input
+                name="mcp-oauth-issuer"
+                class="settings-input"
+                type="url"
+                required
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="https://accounts.google.com"
+                value={suggestedIssuer(targetUrl())}
+                disabled={disabled()}
+              />
+            </label>
+            <label>
+              <span>{t("mcpServers.ownAppClientSecret")}</span>
+              <select
+                class="settings-select"
+                disabled={disabled()}
+                onChange={(event) => setSecretChoice(event.currentTarget.value)}
+              >
+                <For each={secrets()}>
+                  {(entry) => (
+                    <option value={entry.name} selected={secretChoice() === entry.name}>
+                      {entry.name}
+                    </option>
+                  )}
+                </For>
+                <option value={NEW_SECRET} selected={secretChoice() === NEW_SECRET}>
+                  {t("mcpServers.ownAppNewSecret")}
+                </option>
+              </select>
+            </label>
+            <Show when={secretChoice() === NEW_SECRET}>
+              <label>
+                <span>{t("mcpServers.ownAppSecretName")}</span>
+                <input
+                  name="mcp-oauth-secret-name"
+                  class="settings-input mono"
+                  type="text"
+                  required
+                  pattern="[A-Z][A-Z0-9_]*"
+                  autocomplete="off"
+                  spellcheck="false"
+                  value={suggestedSecretName(serverName())}
+                  disabled={disabled()}
+                />
+              </label>
+              <label>
+                <span>{t("secretsStore.value")}</span>
+                <input
+                  name="mcp-oauth-secret-value"
+                  class="settings-input"
+                  type="password"
+                  required
+                  autocomplete="off"
+                  disabled={disabled()}
+                />
+                <small>{t("mcpServers.ownAppSecretSaved")}</small>
+              </label>
+            </Show>
+            <div class="mcp-server-form__field">
+              <span>{t("mcpServers.ownAppRedirect")}</span>
+              <div class="mcp-server-form__redirect">
+                <code>{callbackUrl}</code>
+                <CopyButton text={callbackUrl} idleLabel={t("common.copy")} />
+              </div>
+            </div>
+          </Show>
+        </details>
+      </Show>
       <Show when={props.error}>
         {(error) => (
           <div class="mcp-server-message mcp-server-message--error" role="alert">
