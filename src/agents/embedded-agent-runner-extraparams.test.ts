@@ -497,6 +497,65 @@ describe("applyExtraParamsToAgent", () => {
     expect(payload).not.toHaveProperty("store");
   });
 
+  it.each<{
+    name: string;
+    payload: Record<string, unknown>;
+    extraBody: Record<string, unknown>;
+    expected: string | undefined;
+  }>([
+    {
+      name: "omits extra_body tool_choice when tools are absent",
+      payload: { messages: [] },
+      extraBody: { tool_choice: "required" },
+      expected: undefined,
+    },
+    {
+      name: "omits extra_body tool_choice when tools are empty",
+      payload: { messages: [], tools: [] },
+      extraBody: { tool_choice: "required" },
+      expected: undefined,
+    },
+    {
+      name: "lets extra_body tool_choice override auto when tools are present",
+      payload: { tools: [{ type: "function", function: { name: "read" } }], tool_choice: "auto" },
+      extraBody: { tool_choice: "required" },
+      expected: "required",
+    },
+    {
+      name: "keeps extra_body tool_choice when extra_body also supplies tools",
+      payload: { messages: [] },
+      extraBody: {
+        tools: [{ type: "function", function: { name: "read" } }],
+        tool_choice: "required",
+      },
+      expected: "required",
+    },
+    {
+      name: "omits extra_body tool_choice when extra_body removes tools",
+      payload: { tools: [{ type: "function", function: { name: "read" } }], tool_choice: "auto" },
+      extraBody: { tools: [], tool_choice: "required" },
+      expected: undefined,
+    },
+    {
+      name: "leaves tool_choice untouched when extra_body does not set it",
+      payload: { messages: [], tool_choice: "none" },
+      extraBody: { temperature: 0.5 },
+      expected: "none",
+    },
+  ])("$name", ({ payload: initialPayload, extraBody, expected }) => {
+    const payload = runResponsesPayloadMutationCase({
+      cfg: buildModelConfig("google/gemini-2.5-pro", { extraBody }),
+      model: createGoogleCompletionsModel(),
+      payload: initialPayload,
+    });
+
+    if (expected === undefined) {
+      expect(payload).not.toHaveProperty("tool_choice");
+    } else {
+      expect(payload.tool_choice).toBe(expected);
+    }
+  });
+
   it.each<[string, unknown]>([["messages", [{ role: "user", content: "configured message" }]]])(
     "warns when extra_body overrides framework-managed %s",
     (key, value) => {

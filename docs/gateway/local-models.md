@@ -287,6 +287,8 @@ Compat overrides for stricter OpenAI-compatible backends:
   }
   ```
 
+  This override applies only to requests that send tools; requests without tools omit `tool_choice`.
+
   Use this only where every normal turn should call a tool. Replace `local/my-local-model` with the exact ref from `openclaw models list`, or set it via CLI:
 
   ```bash
