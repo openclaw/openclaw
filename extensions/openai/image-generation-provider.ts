@@ -477,10 +477,14 @@ async function resolveCodexImageRetryModels(cfg: OpenClawConfig = {}): Promise<s
     ...resolveAgentModelFallbackValues(agentModel),
   ]) {
     const modelRef = ref?.trim();
-    if (!modelRef) continue;
+    if (!modelRef) {
+      continue;
+    }
     const resolved = resolveModelRefFromString({ ...selection, aliasIndex, raw: modelRef });
     const qualified = resolved?.alias ? resolved.ref.provider + "/" + resolved.ref.model : modelRef;
-    if (!qualified.startsWith(OPENAI_MODEL_REF_PREFIX)) continue;
+    if (!qualified.startsWith(OPENAI_MODEL_REF_PREFIX)) {
+      continue;
+    }
     const modelId = qualified.slice(OPENAI_MODEL_REF_PREFIX.length);
     if (modelId && modelId !== DEFAULT_OPENAI_CODEX_IMAGE_RESPONSES_MODEL) {
       retryModels.add(modelId);
@@ -640,7 +644,9 @@ async function generateOpenAICodexImage(params: {
         }
         retryResponsesModels ??= await resolveCodexImageRetryModels(req.cfg);
         const nextResponsesModel = retryResponsesModels.shift();
-        if (!nextResponsesModel) throw error;
+        if (!nextResponsesModel) {
+          throw error;
+        }
         const { createSubsystemLogger } = await import("openclaw/plugin-sdk/logging-core");
         createSubsystemLogger("image-generation/openai").info(
           `codex image responses model unavailable: responsesModel=${sanitizeLogValue(
