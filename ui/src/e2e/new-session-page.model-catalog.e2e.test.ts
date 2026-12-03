@@ -233,7 +233,7 @@ suite.define(() => {
 
       await gateway.waitForRequest("models.list");
       await gateway.resolveDeferred("models.list");
-      await pollText(modelTrigger).toContain("GPT-5.6 Luna");
+      await pollText(modelTrigger.locator(".chat-controls__inline-select-label")).toBe("5.6 Luna");
       await captureUiProof(suite, page, "model-catalog-ready.png");
       expect(await modelTrigger.getAttribute("aria-busy")).toBe("false");
       const effortPicker = page.locator(
