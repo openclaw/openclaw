@@ -56,7 +56,7 @@ it.each(fixtures)("$dir video generation sends an unlisted model id", async ({ d
         provider: provider.id,
         model: UNLISTED_MODEL,
         prompt: "a lobster on a beach",
-        cfg: { models: { providers: { [provider.id]: { apiKey: "test-key", models: [] } } } },
+        cfg: {},
       }),
     ).rejects.toThrow(sentinel.message);
     expect(requests.join("\n")).toContain(UNLISTED_MODEL);
