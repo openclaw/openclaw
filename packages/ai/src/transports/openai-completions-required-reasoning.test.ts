@@ -15,8 +15,12 @@ async function collectStream(
   let text = "";
   let thinking = "";
   for await (const event of output) {
-    if (event.type === "text_delta") text += event.delta;
-    if (event.type === "thinking_delta") thinking += event.delta;
+    if (event.type === "text_delta") {
+      text += event.delta;
+    }
+    if (event.type === "thinking_delta") {
+      thinking += event.delta;
+    }
   }
   return { result: await output.result(), text, thinking };
 }
