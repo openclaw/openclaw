@@ -8,7 +8,9 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { formatCliCommand } from "../cli/command-format.js";
 import { formatInstallationTargetCommand } from "../cli/installation-target-format.js";
+import { UpdatePreMutationError } from "../cli/update-cli/shared.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { resolveServiceManagerEnv } from "../daemon/service-process-env.js";
 import { forceKillChildProcessTree } from "../process/child-process-tree.js";
@@ -1497,6 +1499,13 @@ export async function startManagedServiceUpdateHandoff(
     !Number.isFinite(params.restartDelayMs ?? 0)
   ) {
     throw new Error("managed update handoff requires a finite restart deadline");
+  }
+  if (!params.foregroundOrigin && params.supervisor === "schtasks") {
+    // The helper inherits the Task Scheduler Job and would die stopping its own task.
+    throw new UpdatePreMutationError(
+      "managed-service-handoff-failed",
+      `This Gateway runs as a Windows Scheduled Task. A Gateway-started update would stop the task and end its updater before it can restart the Gateway. Nothing was changed. Open PowerShell or Command Prompt outside the Gateway and run: ${formatCliCommand("openclaw update", params.env)}`,
+    );
   }
   const operatorRestartWarning =
     !params.foregroundOrigin && params.supervisor === "systemd"

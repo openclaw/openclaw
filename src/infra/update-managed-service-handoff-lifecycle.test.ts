@@ -698,6 +698,25 @@ describe("managed service update handoff", () => {
     }
   });
 
+  it("refuses a Gateway-started Windows Scheduled Task update before spawning", async () => {
+    const { startManagedServiceUpdateHandoff } =
+      await import("./update-managed-service-handoff.js");
+    await expect(
+      startManagedServiceUpdateHandoff({
+        root: MOCK_INSTALL_ROOT,
+        restartDrainTimeoutMs: 300_000,
+        parentPid: process.pid,
+        supervisor: "schtasks",
+        env: { OPENCLAW_WINDOWS_TASK_NAME: "OpenClaw Test Gateway" },
+        meta: { sessionKey: "agent:test:webchat:dm:user-123" },
+      }),
+    ).rejects.toMatchObject({
+      reason: "managed-service-handoff-failed",
+      message: expect.stringContaining("Nothing was changed"),
+    });
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
   itUnix("refuses a removed Node without a replacement before parking the Gateway", async () => {
     const originalExecPath = process.execPath;
     const runtimePaths = await import("../daemon/runtime-paths.js");
@@ -726,7 +745,7 @@ describe("managed service update handoff", () => {
     { supervisors: [undefined], timeoutMs: 1_800_000 },
     { supervisors: ["systemd"], timeoutMs: undefined },
     { supervisors: ["systemd"], timeoutMs: 1_800_000 },
-    { supervisors: ["launchd", "schtasks"], timeoutMs: 1_800_000 },
+    { supervisors: ["launchd"], timeoutMs: 1_800_000 },
   ] as const)(
     "preserves launch metadata for $supervisors (timeout=$timeoutMs)",
     async ({ supervisors, timeoutMs }) => {
@@ -767,9 +786,7 @@ describe("managed service update handoff", () => {
           ? { ...systemd.env, INVOCATION_ID: "gateway-invocation", KEEP_ME: "1" }
           : supervisor === "launchd"
             ? { OPENCLAW_LAUNCHD_LABEL: "test.gateway", HOME: "/Users/test" }
-            : supervisor === "schtasks"
-              ? { OPENCLAW_WINDOWS_TASK_NAME: "OpenClaw Test Gateway" }
-              : { ...supervisorEnv, ...serviceIdentityEnv, KEEP_ME: "1" };
+            : { ...supervisorEnv, ...serviceIdentityEnv, KEEP_ME: "1" };
         const result = await startManagedServiceUpdateHandoff({
           root: MOCK_INSTALL_ROOT,
           timeoutMs,

@@ -131,6 +131,11 @@ own the handoff. Triage remains attached to the Gateway service. The installed
 updater must contain this change; downloading a newer candidate cannot repair an
 older launcher's process lifetime.
 
+For a Windows Scheduled Task installation, run `openclaw update` from a
+PowerShell or Command Prompt window opened outside the Gateway. The Gateway
+refuses to start the update from its own task because stopping that task would
+also terminate the updater. This guard must be present in the running Gateway.
+
 An external supervisor's accepted native update (`update migrate`, then
 `update finish`) is recorded in update history as a succeeded run that started
 at migration. A later recorded update therefore lets `openclaw update cleanup`
