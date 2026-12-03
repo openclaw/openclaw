@@ -5,10 +5,10 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import { loadSettings, saveSettings } from "../../app/settings.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
-import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
+import { GatewaySpeechPlayback, resolveSpeechTextLimit } from "../../lib/speech-playback.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
-  attachChatRealtimeActions,
+  attachChatRealtimePageActions,
   createInitialChatRealtimeState,
   dismissRealtimeTalkError,
   stopChatRealtimeTalk,
@@ -24,7 +24,7 @@ type InspectableRealtimeTalkSession = {
   localOptions: { inputDeviceId?: string; videoDeviceId?: string };
 };
 
-let state: ChatRealtimeState;
+let state: Parameters<typeof attachChatRealtimePageActions>[0];
 
 function inspectSession(): InspectableRealtimeTalkSession {
   const session = read().realtimeTalkSession;
@@ -90,7 +90,7 @@ beforeEach(() => {
   startSpy = vi.spyOn(RealtimeTalkSession.prototype, "start").mockResolvedValue(undefined);
   vi.spyOn(RealtimeTalkSession.prototype, "stop").mockResolvedValue(undefined);
   vi.spyOn(RealtimeTalkSession.prototype, "switchCamera").mockResolvedValue(undefined);
-  state = {
+  const realtimeState = {
     client: {
       request: vi.fn(async () => ({ config: {} })),
       addEventListener: vi.fn(() => () => undefined),
@@ -100,7 +100,21 @@ beforeEach(() => {
     chatMessages: [],
     ...createInitialChatRealtimeState(),
   } as unknown as ChatRealtimeState;
-  attachChatRealtimeActions(state);
+  state = {
+    ...realtimeState,
+    toolStreamById: new Map(),
+    toolStreamOrder: [],
+    chatToolMessages: [],
+    chatStreamSegments: [],
+  };
+  attachChatRealtimePageActions(
+    state,
+    () => true,
+    async () => {
+      throw new Error("Unexpected split Talk send in realtime fixture");
+    },
+    () => resolveSpeechTextLimit(undefined),
+  );
 });
 
 afterEach(() => {
