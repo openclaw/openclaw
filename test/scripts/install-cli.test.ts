@@ -1457,8 +1457,12 @@ fi
       write(relative: string, content: string) {
         writeFileSync(file(relative), content);
       },
-      run(script: string, env?: NodeJS.ProcessEnv) {
-        return runInstallCliShell(script, { ROOT: root, FIXTURE_NODE: nodeExecutable, ...env });
+      run(shellSource: string, env?: NodeJS.ProcessEnv) {
+        return runInstallCliShell(shellSource, {
+          ROOT: root,
+          FIXTURE_NODE: nodeExecutable,
+          ...env,
+        });
       },
     };
     const runtime = "prefix/tools/node-v24.22.1";
