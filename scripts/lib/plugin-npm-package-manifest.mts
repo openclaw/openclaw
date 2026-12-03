@@ -22,6 +22,7 @@ import {
 } from "../generate-npm-package-lock.mts";
 import { resolveNpmRunner } from "../npm-runner.mts";
 import { mapPluginCatalogEntries } from "./bundled-plugin-build-entries.mjs";
+import { renderPluginNpmArtworkNotice } from "./plugin-npm-artwork-notices.mts";
 import {
   listPluginNpmRuntimeBuildOutputs,
   resolvePluginNpmRuntimeBuildPlan,
@@ -1155,17 +1156,57 @@ export function withAugmentedPluginNpmManifestForPackage<T>(
   const patchedDependencies = packageJson
     ? collectWorkspacePatchedDependencies(repoRoot, packageDir, packageJson)
     : [];
-  const resolvedParams = { ...params, patchedDependencies };
   const bundleDependencies = shouldBundleDependencies(
     params.bundleDependencies,
     packageJson,
     patchedDependencies,
   );
+  const pack = (packDir: string) => {
+    const added: string[] = [];
+    try {
+      if (packageJson && params.profile !== "qa-gateway-fixture") {
+        // npm always packs root license/licence files (including extensions), even with a files list.
+        if (
+          packageJson.license === "MIT" &&
+          !fs
+            .readdirSync(packDir, { withFileTypes: true })
+            .some((entry) => entry.isFile() && /^licen[cs]e(?:\..*[^~$])?$/iu.test(entry.name))
+        ) {
+          const licensePath = path.join(packDir, "LICENSE");
+          fs.copyFileSync(path.join(repoRoot, "LICENSE"), licensePath, fs.constants.COPYFILE_EXCL);
+          added.push(licensePath);
+        }
+        const artworkPath = path.join(packDir, "ARTWORK_NOTICES.md");
+        const extensionsRoot = path.join(repoRoot, "extensions");
+        if (path.dirname(packageDir) === extensionsRoot && !fs.existsSync(artworkPath)) {
+          const artwork = renderPluginNpmArtworkNotice(repoRoot, path.basename(packageDir));
+          if (artwork) {
+            const fd = fs.openSync(artworkPath, "wx");
+            added.push(artworkPath);
+            try {
+              fs.writeFileSync(fd, artwork);
+            } finally {
+              fs.closeSync(fd);
+            }
+          }
+        }
+      }
+      return withPluginNpmManifestOverlay(
+        { ...params, repoRoot, packageDir: packDir, patchedDependencies },
+        packageJson,
+        callback,
+      );
+    } finally {
+      for (const file of added) {
+        fs.rmSync(file, { force: true });
+      }
+    }
+  };
   if (
     !params.clawhubMetadataDir &&
     (!packageJson || !bundleDependencies || !hasPackageRuntimeDependencies(packageJson))
   ) {
-    return withPluginNpmManifestOverlay(resolvedParams, bundleDependencies, callback);
+    return pack(packageDir);
   }
 
   // pnpm owns the source install. npm bundling needs a separate tree so its
@@ -1178,11 +1219,7 @@ export function withAugmentedPluginNpmManifestForPackage<T>(
       recursive: true,
       filter: (source) => path.basename(source) !== "node_modules",
     });
-    return withPluginNpmManifestOverlay(
-      { ...resolvedParams, repoRoot, packageDir: stagedPackageDir },
-      bundleDependencies,
-      callback,
-    );
+    return pack(stagedPackageDir);
   } finally {
     fs.rmSync(stagingRoot, { recursive: true, force: true });
   }
@@ -1190,7 +1227,7 @@ export function withAugmentedPluginNpmManifestForPackage<T>(
 
 function withPluginNpmManifestOverlay<T>(
   params: PluginPackageParams,
-  bundleDependencies: boolean,
+  sourcePackageJson: PluginPackageJson | undefined,
   callback: (context: ManifestOverlayContext) => T,
 ): T {
   const repoRoot = path.resolve(params.repoRoot ?? ".");
@@ -1209,6 +1246,16 @@ function withPluginNpmManifestOverlay<T>(
     profile: params.profile,
   });
 
+  const packageJson = resolvedPackageJson.packageJson ?? sourcePackageJson;
+  let packageJsonChanged = resolvedPackageJson.changed;
+  if (params.profile !== "qa-gateway-fixture" && Array.isArray(packageJson?.files)) {
+    for (const file of ["THIRD_PARTY_NOTICES.md", "licenses", "ARTWORK_NOTICES.md"]) {
+      if (!packageJson.files.includes(file) && fs.existsSync(path.join(packageDir, file))) {
+        packageJson.files.push(file);
+        packageJsonChanged = true;
+      }
+    }
+  }
   const overlays = [
     {
       file: resolvedManifest.manifestPath,
@@ -1217,8 +1264,8 @@ function withPluginNpmManifestOverlay<T>(
     },
     {
       file: resolvedPackageJson.packageJsonPath,
-      value: resolvedPackageJson.changed && resolvedPackageJson.packageJson,
-      message: `[plugin-npm-publish] overlaying package-local runtime metadata for ${resolvedPackageJson.pluginDir}`,
+      value: packageJsonChanged && packageJson,
+      message: `[plugin-npm-publish] overlaying package metadata for ${path.basename(packageDir)}`,
     },
   ]
     .filter(({ value }) => value)
@@ -1228,7 +1275,7 @@ function withPluginNpmManifestOverlay<T>(
       console.error(overlay.message);
       writeJsonFile(overlay.file, overlay.value);
     }
-    if (bundleDependencies && resolvedPackageJson.packageJson) {
+    if (resolvedPackageJson.bundleDependencies && resolvedPackageJson.packageJson) {
       installPackageLocalBundledDependencies({
         packageDir,
         packageJson: resolvedPackageJson.packageJson,
@@ -1241,7 +1288,7 @@ function withPluginNpmManifestOverlay<T>(
       packageDir,
       repoRoot,
       applied: resolvedManifest.changed && Boolean(resolvedManifest.manifest),
-      packageJsonApplied: resolvedPackageJson.changed && Boolean(resolvedPackageJson.packageJson),
+      packageJsonApplied: packageJsonChanged,
     });
   } finally {
     for (const overlay of overlays) {
