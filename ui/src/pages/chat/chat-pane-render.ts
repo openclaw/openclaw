@@ -554,7 +554,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onDismissPullRequest: this.dismissSessionPullRequest,
       onDismissPullRequestsBranch: this.dismissSessionPullRequestsBranch,
 
-      githubPublication: this.publication.binding?.view(),
+      githubPublication: this.publication.read(),
       ...sessionWorkspaceFileLinkProps(state, selectedSession, composerControls?.permissionPicker),
       onOpenSessionLink: (target) => navigateMarkdownSession(this.context, target),
       onNavigate: (routeId, options) => this.context.navigate(routeId, options),

@@ -27,6 +27,7 @@ import {
   account,
   confirmation,
   generation,
+  interrupted,
   options as publicationOptions,
   requestId,
   shared,
@@ -327,6 +328,28 @@ it.each(["global", "per-sender"] as const)(
     );
   },
 );
+
+it("renders an arriving personal confirmation without an unrelated pane redraw", async () => {
+  const { pane, responses } = createPublicationPane();
+  const response = Promise.withResolvers<unknown>();
+  responses.set("sessions.github.options", response.promise);
+  mountSolid(() => {
+    createEffect(
+      () => pane.render(),
+      () => {},
+    );
+    return null;
+  });
+  flush();
+  expect(pane.chatProps?.githubPublication?.activity).toBe("read");
+
+  response.resolve({ ...publicationOptions, pendingPersonal: interrupted });
+  await vi.waitFor(() => {
+    flush();
+    expect(pane.chatProps?.githubPublication?.result).toEqual(interrupted.result);
+    expect(pane.chatProps?.githubPublication?.onConfirm).toBeTypeOf("function");
+  });
+});
 
 it("retires hidden publication feedback while retaining the admitted write and its result", async () => {
   const { pane, request, responses, publications, settled } = createPublicationPane();
