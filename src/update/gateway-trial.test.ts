@@ -89,10 +89,10 @@ vi.mock("../gateway/update-run-notice.runtime.js", async (importOriginal) => ({
     },
 }));
 
-vi.mock("../gateway/windows-boot-plugin-command.js", () => ({
-  runWindowsBootPluginCommand: vi.fn(
-    (...args: Parameters<typeof windowsBoot.runWindowsBootPluginCommand>) =>
-      runCommandWithTimeout(...args),
+vi.mock("../gateway/windows-boot-plugin-command.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof windowsBoot>()),
+  runWindowsBootPluginCommand: vi.fn<typeof windowsBoot.runWindowsBootPluginCommand>((...args) =>
+    runCommandWithTimeout(...args),
   ),
 }));
 vi.mock("../process/exec.js", async (importOriginal) => ({
