@@ -33,7 +33,7 @@ const spokenResult = {
 async function createFixture(
   engine: "transcription" | "voice" = "transcription",
   inputAudioIsolated = false,
-  audioFormat?: string,
+  providerConfig: { audioFormat?: string } = {},
 ) {
   const sessionKey = "agent:main:subagent:test-meeting:meeting-1";
   let entry: SessionEntry = { sessionId: "synthetic-consult", updatedAt: 1 };
@@ -107,7 +107,7 @@ async function createFixture(
   const common = {
     config: {
       chrome: { audioFormat: "pcm16-24khz" as const },
-      realtime: { strategy: "agent", provider: "test", providers: { test: { audioFormat } } },
+      realtime: { strategy: "agent", provider: "test", providers: { test: providerConfig } },
     },
     fullConfig: {},
     runtime,
@@ -193,7 +193,7 @@ describe("meeting shutdown", () => {
   });
 
   it.each([undefined, "pcm_8000"])("drains split capture as %s", async (format) => {
-    const fixture = await createFixture("transcription", false, format);
+    const fixture = await createFixture("transcription", false, { audioFormat: format });
     const pcm = Buffer.alloc(384 * 2);
     for (let i = 0; i < 384; i++) {
       pcm.writeInt16LE(((i % 32) - 16) * 700, i * 2);
