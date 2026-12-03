@@ -9,6 +9,7 @@ import { retryAsync } from "../infra/retry.js";
 import {
   getOrLoadSqliteDatabaseAdmissionForPath,
   prepareSqliteDatabaseAdmission,
+  readSqliteDatabaseCleanClose,
 } from "../infra/sqlite-database-admission.js";
 import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { readSqliteIntegrityFileIdentity } from "../infra/sqlite-file-generation.js";
@@ -324,6 +325,14 @@ class AgentDatabaseStartupAdmission {
         target.agentId !== undefined &&
         runtimeAgentIds.has(target.agentId) &&
         matchesInspectionPath(runtimePaths, target.path, samePath),
+      cleanClose: (target: PendingInspection["target"]) => {
+        // This is ordering only; normal inspection still reports unreadable stores.
+        try {
+          return readSqliteDatabaseCleanClose(target.path);
+        } catch {
+          return false;
+        }
+      },
       track: (work: Promise<unknown>) => this.track(work),
       defer: (inspections: PendingInspection[], reason: string) =>
         this.defer({ env, inspections, reason }),

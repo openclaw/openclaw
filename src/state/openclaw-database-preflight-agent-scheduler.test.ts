@@ -290,3 +290,41 @@ describe("bounded agent database preflight scheduling", () => {
     ]);
   });
 });
+
+it("inspects sealed stores while unsealed startup stores defer", async () => {
+  vi.useFakeTimers();
+  const release = createDeferred();
+  const result = createResult();
+  const defer = vi.fn(
+    (_inspections: { target: number; result: Promise<OpenClawDatabaseSchemaPreflight> }[]) => [],
+  );
+  const tracked: Promise<unknown>[] = [];
+  const run = preflightAgentDatabasesBounded(
+    [0, 1, 2, 3],
+    async (target, inspection) => {
+      if (target < 2) {
+        await release.promise;
+      }
+      inspection.indeterminate.push({ kind: "agent", path: "agent-" + target, reason: "fixture" });
+    },
+    result,
+    undefined,
+    {
+      signal: new AbortController().signal,
+      canDefer: () => true,
+      cleanClose: (target) => target >= 2,
+      track: (work) => tracked.push(work),
+      defer,
+    },
+  );
+  try {
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(result.indeterminate.map(({ path }) => path)).toEqual(["agent-2", "agent-3"]);
+    expect(defer.mock.calls[0]?.[0].map(({ target }) => target)).toEqual([0, 1]);
+  } finally {
+    release.resolve();
+    await run;
+    await Promise.all(tracked);
+    vi.useRealTimers();
+  }
+});
