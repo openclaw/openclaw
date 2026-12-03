@@ -1,7 +1,13 @@
 import { mkdtempSync, rmSync } from "node:fs";
-import { createServer, type Server, type ServerResponse } from "node:http";
+import {
+  createServer,
+  request as httpRequest,
+  type IncomingHttpHeaders,
+  type Server,
+} from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   closeHttpServer,
@@ -16,6 +22,7 @@ import {
 } from "../boards/board-store.test-support.js";
 import { handleBoardHttpRequest } from "./board-http.js";
 import { BOARD_VIEW_TICKET_TTL_MS, createBoardViewTicket } from "./board-view-ticket.js";
+import { markGatewayIngressTransport } from "./ingress-attribution.js";
 import { createRemoteControlUiIngressTestContext } from "./remote-control-ui.test-support.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
@@ -40,6 +47,12 @@ function authorityFor(
 }
 const gatewayAAuthority = authorityFor(gatewayA, () => (gatewayAActive ? gatewayA : undefined));
 const gatewayBAuthority = authorityFor(gatewayB);
+
+type RawHttpResponse = {
+  status: number;
+  headers: IncomingHttpHeaders;
+  body: Buffer;
+};
 
 beforeAll(async () => {
   await putHtml("status", statusHtml);
@@ -96,7 +109,7 @@ async function ticketFor(
   return createBoardViewTicket({
     ...target,
     name,
-    revision: 1,
+    revision: document.revision,
     viewGeneration: document.viewGeneration,
     nowMs,
     authority: gatewayAAuthority,
@@ -107,7 +120,46 @@ async function ticketFor(
 function request(name: string, init: { method?: string; ticket?: string }) {
   const query = init.ticket ? `?bt=${encodeURIComponent(init.ticket)}` : "";
   const url = `${baseUrl}/__openclaw__/board/agent%3Amain%3Amain/${name}/index.html${query}`;
-  return fetch(url, { method: init.method });
+  return fetch(url, { method: init.method, headers: { "accept-encoding": "identity" } });
+}
+
+function requestRaw(
+  name: string,
+  options: {
+    ticket: string;
+    method?: "GET" | "HEAD";
+    acceptEncoding?: string;
+    ifNoneMatch?: string;
+  },
+): Promise<RawHttpResponse> {
+  const url = new URL(
+    `${baseUrl}/__openclaw__/board/agent%3Amain%3Amain/${name}/index.html?bt=${encodeURIComponent(options.ticket)}`,
+  );
+  const headers: Record<string, string> = {};
+  if (options.acceptEncoding) {
+    headers["accept-encoding"] = options.acceptEncoding;
+  }
+  if (options.ifNoneMatch) {
+    headers["if-none-match"] = options.ifNoneMatch;
+  }
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(url, { method: options.method ?? "GET", headers }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer | string) =>
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)),
+      );
+      res.on("error", reject);
+      res.on("end", () =>
+        resolve({
+          status: res.statusCode ?? 0,
+          headers: res.headers,
+          body: Buffer.concat(chunks),
+        }),
+      );
+    });
+    req.on("error", reject);
+    req.end();
+  });
 }
 
 describe("board widget HTTP", () => {
@@ -194,6 +246,119 @@ describe("board widget HTTP", () => {
     }
   });
 
+  it("compresses saved widget HTML and revalidates only after ticket authorization", async () => {
+    const targetBytes = 1024 * 1024;
+    const end = "</main>";
+    const row =
+      '<section class="panel"><h2>Dashboard widget</h2><p>Current state ready.</p></section>';
+    let html = "<!doctype html><main>";
+    while (
+      Buffer.byteLength(html, "utf8") + Buffer.byteLength(row, "utf8") <=
+      targetBytes - end.length
+    ) {
+      html += row;
+    }
+    html = `${html.padEnd(targetBytes - end.length, " ")}${end}`;
+    expect(Buffer.byteLength(html, "utf8")).toBe(targetBytes);
+    await putHtml("large", html);
+    const ticket = await ticketFor("large");
+    let staleEtag: string | undefined;
+
+    for (const [encoding, decompress] of [
+      ["gzip", gunzipSync],
+      ["br", brotliDecompressSync],
+    ] as const) {
+      const response = await requestRaw("large", { ticket, acceptEncoding: encoding });
+      expect(response.status).toBe(200);
+      expect(response.headers["content-encoding"]).toBe(encoding);
+      expect(response.headers.vary?.toString().toLowerCase()).toContain("accept-encoding");
+      expect(response.headers["cache-control"]).toBe("no-cache");
+      expect(response.headers["content-length"]).toBe(String(response.body.length));
+      expect(response.body.length).toBeLessThan(targetBytes * 0.25);
+      expect(decompress(response.body)).toEqual(Buffer.from(html));
+
+      const etag = response.headers.etag;
+      if (typeof etag !== "string") {
+        throw new Error("compressed widget response did not include an ETag");
+      }
+      expect(etag).toMatch(/^W\/"/u);
+      expect(staleEtag === undefined ? etag : etag === staleEtag).toBeTruthy();
+      staleEtag ??= etag;
+      const notModified = await requestRaw("large", {
+        ticket,
+        acceptEncoding: encoding,
+        ifNoneMatch: etag,
+      });
+      expect(notModified.status).toBe(304);
+      expect(notModified.body).toEqual(Buffer.alloc(0));
+      expect(notModified.headers.etag).toBe(etag);
+
+      const head = await requestRaw("large", { ticket, method: "HEAD", acceptEncoding: encoding });
+      expect(head.status).toBe(200);
+      expect(head.headers["content-encoding"]).toBe(encoding);
+      expect(head.headers["content-length"]).toBe(response.headers["content-length"]);
+      expect(head.body).toEqual(Buffer.alloc(0));
+    }
+
+    await putHtml("large", `${html.slice(0, -1)}x`);
+    const stale = await requestRaw("large", {
+      ticket,
+      acceptEncoding: "gzip",
+      ifNoneMatch: staleEtag,
+    });
+    expect(stale.status).toBe(401);
+    const replacementTicket = await ticketFor("large");
+    const replacement = await requestRaw("large", {
+      ticket: replacementTicket,
+      acceptEncoding: "gzip",
+    });
+    expect(replacement.status).toBe(200);
+    expect(replacement.headers.etag).not.toBe(staleEtag);
+  });
+
+  it("finishes admitted widget compression after an ingress policy change", async () => {
+    const html = `<main>${"x".repeat(1024 * 1024)}</main>`;
+    await putHtml("admission-once", html);
+    let admitted = true;
+    const ingress = createRemoteControlUiIngressTestContext({
+      assertCurrent() {
+        if (!admitted) {
+          throw new Error("ingress policy changed");
+        }
+      },
+    });
+    const ticket = await ticketFor("admission-once", {
+      authority: {
+        ...gatewayAAuthority,
+        remoteIngressPrincipal: ingress.resolvePrincipal(),
+      },
+    });
+    const read = store.useWidgetDocument.bind(store);
+    const readSpy = vi
+      .spyOn(store, "useWidgetDocument")
+      .mockImplementationOnce((target, name, consume) =>
+        read(target, name, (document) => {
+          queueMicrotask(() => {
+            admitted = false;
+          });
+          return consume(document);
+        }),
+      );
+    server.prependOnceListener("request", (req) => {
+      markGatewayIngressTransport(req, { kind: "remote-forwarded", context: ingress });
+    });
+
+    try {
+      const response = await requestRaw("admission-once", { ticket, acceptEncoding: "gzip" });
+      expect(response.status).toBe(200);
+      expect(response.headers["content-encoding"]).toBe("gzip");
+      expect(gunzipSync(response.body).toString("utf8")).toBe(html);
+      expect(admitted).toBe(false);
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
   it("rejects garbage and expired tickets before reading the store", async () => {
     const expired = await ticketFor("status", { nowMs: nowMs - BOARD_VIEW_TICKET_TTL_MS - 1 });
     const valid = await ticketFor("status");
@@ -233,35 +398,30 @@ describe("board widget HTTP", () => {
     }
   });
 
-  it("sends widget HTML in the authorized read turn before a queued removal", async () => {
+  it("serves the admitted widget snapshot while a queued removal is applied", async () => {
     await putHtml("handoff", "handoff");
     const ticket = await ticketFor("handoff");
-    let servingResponse: ServerResponse | undefined;
-    let responseEndedBeforeRemoval = false;
     const removed = createDeferred();
-    server.prependOnceListener("request", (_req, res) => {
-      servingResponse = res;
-    });
     const read = store.useWidgetDocument.bind(store);
     const readSpy = vi
       .spyOn(store, "useWidgetDocument")
       .mockImplementationOnce((target, name, consume) =>
         read(target, name, (document) => {
           queueMicrotask(() => {
-            responseEndedBeforeRemoval = servingResponse?.writableEnded === true;
-            void store
-              .applyOps(target, [{ kind: "widget_remove", name }])
-              .then(() => removed.resolve(), removed.reject);
+            void store.applyOps(target, [{ kind: "widget_remove", name }]).then(() => {
+              removed.resolve();
+            }, removed.reject);
           });
           return consume(document);
         }),
       );
     try {
-      const response = await request("handoff", { ticket });
+      const response = await requestRaw("handoff", { ticket, acceptEncoding: "gzip" });
       await removed.promise;
       expect(response.status).toBe(200);
-      expect(await response.text()).toBe("handoff");
-      expect(responseEndedBeforeRemoval).toBe(true);
+      expect(response.headers["content-encoding"]).toBe("gzip");
+      expect(gunzipSync(response.body).toString("utf8")).toBe("handoff");
+      await removed.promise;
       expect(await readBoardHtml(store, mainSession, "handoff")).toBeUndefined();
     } finally {
       readSpy.mockRestore();
