@@ -15,9 +15,9 @@ extension EnvironmentValues {
     @Entry var gatewayPageRecovery = GatewayPageRecovery()
 }
 
-/// The one look for a page that can't show its content: the system's empty state with the page's symbol on a
-/// quiet disc, a title that names the cause, and at most one prominent action plus one lighter one. Empty,
-/// offline, error and connecting states all use it, so they read the same everywhere in the app.
+/// The one look for a page that can't show its content: a drawn artwork, a title that names the cause, a line of
+/// help and at most one prominent action plus one lighter one. Empty, offline, error and connecting states all
+/// use it, so they read the same everywhere in the app.
 struct OpenClawUnavailableView: View {
     struct Action {
         let title: String
@@ -27,30 +27,54 @@ struct OpenClawUnavailableView: View {
         let perform: @MainActor () -> Void
     }
 
+    /// The link between this iPhone and the computer, drawn for Gateway states instead of the page's symbol.
+    enum Link {
+        case notSetUp
+        case down
+        case retrying
+    }
+
     let systemImage: String
     let title: String
     var message: String?
     var primary: Action?
     var secondary: Action?
-    /// Waiting on the Gateway: a spinner takes the symbol's place in the same disc and the title stays quiet.
+    /// Waiting on the Gateway: a spinner takes the symbol's place and the title turns quiet without changing size.
     var isWorking = false
+    /// Gateway states draw this iPhone and the computer instead of the page's symbol.
+    var link: Link?
 
     var body: some View {
-        ContentUnavailableView {
-            VStack(spacing: 14) {
-                UnavailableSymbolDisc(systemImage: self.systemImage, isWorking: self.isWorking)
-                Text(verbatim: self.title)
-                    .font(self.isWorking ? OpenClawType.headline : OpenClawType.title3SemiBold)
-                    .foregroundStyle(self.isWorking ? OpenClawBrand.textSecondary : OpenClawBrand.textStrong)
-                    .multilineTextAlignment(.center)
+        ViewThatFits(in: .vertical) {
+            self.content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Sit on the optical center, a little above the middle.
+                .padding(.bottom, 56)
+            ScrollView {
+                self.content
+                    .padding(.vertical, 32)
+                    .frame(maxWidth: .infinity)
             }
-        } description: {
+        }
+    }
+
+    private var content: some View {
+        VStack(spacing: 0) {
+            UnavailableArtwork(systemImage: self.systemImage, isWorking: self.isWorking, link: self.link)
+                .padding(.bottom, 28)
+            Text(verbatim: self.title)
+                .font(OpenClawType.title2SemiBold)
+                .foregroundStyle(self.isWorking ? OpenClawBrand.textSecondary : OpenClawBrand.textStrong)
+                .multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader)
             if let message {
                 Text(verbatim: message)
                     .font(OpenClawType.callout)
                     .foregroundStyle(OpenClawBrand.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(2)
+                    .padding(.top, 10)
             }
-        } actions: {
             if self.primary != nil || self.secondary != nil {
                 VStack(spacing: 0) {
                     if let primary {
@@ -65,13 +89,16 @@ struct OpenClawUnavailableView: View {
                         }
                         .buttonStyle(.borderless)
                         .tint(OpenClawBrand.text)
+                        .padding(.top, 6)
                         .accessibilityIdentifier(secondary.accessibilityIdentifier ?? "")
                     }
                 }
-                // The system puts a message's last line well above the actions; a bare title gets the same air.
-                .padding(.top, self.message == nil ? 24 : 2)
+                .padding(.top, 30)
             }
         }
+        .frame(maxWidth: 340)
+        .padding(.horizontal, 28)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func primaryButton(_ primary: Action) -> some View {
@@ -83,6 +110,7 @@ struct OpenClawUnavailableView: View {
         } label: {
             Text(verbatim: primary.title)
                 .font(OpenClawType.headline)
+                .padding(.horizontal, 8)
                 .opacity(primary.isBusy ? 0 : 1)
                 .overlay {
                     if primary.isBusy {
@@ -98,28 +126,132 @@ struct OpenClawUnavailableView: View {
     }
 }
 
-/// The page's symbol set into the page on a muted disc, or the connecting spinner in the same place.
-private struct UnavailableSymbolDisc: View {
-    @ScaledMetric(relativeTo: .title) private var disc: CGFloat = 76
+/// The artwork above the title: the page's symbol drawn like an app icon, or, for a Gateway state, this iPhone
+/// and the computer with the link between them.
+private struct UnavailableArtwork: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @ScaledMetric(relativeTo: .title) private var tile: CGFloat = 104
+    @ScaledMetric(relativeTo: .title) private var sceneTile: CGFloat = 84
+    @ScaledMetric(relativeTo: .caption) private var chip: CGFloat = 30
     let systemImage: String
     let isWorking: Bool
+    let link: OpenClawUnavailableView.Link?
 
     var body: some View {
-        ZStack {
-            Circle()
-                .fill(OpenClawBrand.surfaceMuted)
-            if self.isWorking {
+        Group {
+            if let link {
+                self.scene(link)
+            } else {
+                self.iconTile(symbol: self.systemImage, size: min(self.tile, 132), showsSpinner: self.isWorking)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    /// A tile drawn like an app icon: a top-lit surface, a hairline edge and a gentle lift off the page.
+    private func iconTile(
+        symbol: String,
+        size: CGFloat,
+        showsSpinner: Bool,
+        glyphScale: CGFloat = 0.48,
+        glyphOpacity: Double = 1) -> some View
+    {
+        let shape = RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+        return ZStack {
+            shape.fill(LinearGradient(
+                colors: [OpenClawBrand.surfaceRaised, OpenClawBrand.surfaceMuted],
+                startPoint: .top,
+                endPoint: .bottom))
+            shape.strokeBorder(OpenClawBrand.border, lineWidth: 1)
+            if self.colorScheme == .dark {
+                // Dark mode has no shadow to lift the tile, so a faint top edge catches the light instead.
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [OpenClawBrand.textStrong.opacity(0.10), .clear],
+                        startPoint: .top,
+                        endPoint: .center),
+                    lineWidth: 1)
+            }
+            if showsSpinner {
                 ProgressView()
+                    .controlSize(.large)
                     .tint(OpenClawBrand.textSecondary)
             } else {
-                Image(systemName: self.systemImage)
-                    .font(OpenClawType.title1)
+                Image(systemName: symbol)
+                    .resizable()
+                    .scaledToFit()
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(OpenClawBrand.textStrong)
+                    .opacity(glyphOpacity)
+                    .frame(width: size * glyphScale, height: size * glyphScale)
+            }
+        }
+        .frame(width: size, height: size)
+        .shadow(color: self.lift.opacity(0.10), radius: size * 0.16, y: size * 0.08)
+        .shadow(color: self.lift.opacity(0.06), radius: 1.5, y: 1)
+    }
+
+    /// The shadow ink: dark text in light mode, none in dark mode, where the lighter surface already lifts it.
+    private var lift: Color {
+        self.colorScheme == .dark ? Color.clear : OpenClawBrand.textStrong
+    }
+
+    /// This iPhone and the computer, with the link between them down, being retried, or not made yet. A link
+    /// that is down dims the computer, the side that can't be reached.
+    private func scene(_ link: OpenClawUnavailableView.Link) -> some View {
+        let size = min(self.sceneTile, 108)
+        return HStack(spacing: 0) {
+            self.iconTile(symbol: "iphone", size: size, showsSpinner: false, glyphScale: 0.52)
+            HStack(spacing: 6) {
+                self.dots
+                self.statusChip(link)
+                self.dots
+            }
+            .padding(.horizontal, 10)
+            .frame(minWidth: max(size, 84))
+            self.iconTile(
+                symbol: "desktopcomputer",
+                size: size,
+                showsSpinner: false,
+                glyphScale: 0.46,
+                glyphOpacity: link == .down ? 0.55 : 1)
+        }
+    }
+
+    private var dots: some View {
+        HStack(spacing: 5) {
+            ForEach(0..<3, id: \.self) { _ in
+                Circle()
+                    .fill(OpenClawBrand.textTertiary)
+                    .frame(width: 3, height: 3)
+            }
+        }
+    }
+
+    private func statusChip(_ link: OpenClawUnavailableView.Link) -> some View {
+        let size = min(self.chip, 38)
+        return ZStack {
+            Circle()
+                .fill(OpenClawBrand.surfaceRaised)
+            Circle()
+                .strokeBorder(OpenClawBrand.border, lineWidth: 1)
+            switch link {
+            case .down:
+                Image(systemName: "xmark")
+                    .font(OpenClawType.captionBold)
+                    .foregroundStyle(OpenClawBrand.textSecondary)
+            case .retrying:
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(OpenClawBrand.textSecondary)
+            case .notSetUp:
+                Image(systemName: "plus")
+                    .font(OpenClawType.captionBold)
                     .foregroundStyle(OpenClawBrand.textSecondary)
             }
         }
-        // Accessibility text sizes grow the disc with the title, up to a size that still leaves room for it.
-        .frame(width: min(self.disc, 96), height: min(self.disc, 96))
-        .accessibilityHidden(true)
+        .frame(width: size, height: size)
+        .shadow(color: self.lift.opacity(0.10), radius: 4, y: 2)
     }
 }
 
@@ -159,7 +291,8 @@ struct GatewayUnavailableView: View {
                 primary: .init(
                     title: String(localized: "Connect"),
                     accessibilityIdentifier: "GatewayUnavailable.Connect",
-                    perform: start))
+                    perform: start),
+                link: .notSetUp)
         } else {
             let status = self.status(state)
             if status == .reconnecting {
@@ -167,14 +300,16 @@ struct GatewayUnavailableView: View {
                     systemImage: self.systemImage,
                     title: String(format: String(localized: "Connecting to %@…"), host),
                     secondary: settings,
-                    isWorking: true)
+                    isWorking: true,
+                    link: .retrying)
             } else if let status, status != .notConnected, status != .unreachable {
                 // A rejected connection (sign in, approve this iPhone, verify the certificate) says what the
                 // chat's strip says; Connection Settings is where each of those is fixed.
                 OpenClawUnavailableView(
                     systemImage: self.systemImage,
                     title: status.strip(host: host, waitBeforeShowing: .zero, recovery: nil, retry: {}).text,
-                    primary: settings)
+                    primary: settings,
+                    link: .down)
             } else {
                 // The chat's own words for a connection that stopped: the link is down, not OpenClaw.
                 OpenClawUnavailableView(
@@ -188,7 +323,8 @@ struct GatewayUnavailableView: View {
                         accessibilityIdentifier: "GatewayUnavailable.TryAgain",
                         isBusy: self.isRetrying,
                         perform: self.retry),
-                    secondary: settings)
+                    secondary: settings,
+                    link: .down)
             }
         }
     }
