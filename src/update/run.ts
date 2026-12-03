@@ -33,6 +33,7 @@ import type {
   UpdateRunStep,
 } from "../infra/update-run-record.js";
 import { assertUpdateRecoveryAdmission } from "../infra/update-run-recovery-admission.js";
+import { settleTrialHistory } from "../infra/update-run-trial.js";
 import {
   finishUpdateRunAsync,
   recordUpdateRunPhaseAsync,
@@ -41,15 +42,14 @@ import {
 import { SystemPackageOwnershipError } from "../infra/update-system-package-ownership.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
+import { attachLauncher, markForwarding } from "./attach-launcher.js";
 import { checkRelease } from "./check-release.js";
-import { stageReleaseService } from "./convert-service.js";
 import {
   checkUpdateInstallationSlot,
   detectUpdateInstall,
   isNodeOnlyUpdateInstallation,
   resolveInstalledPackageFrontend,
 } from "./installation-identity.js";
-import { writeLauncher } from "./launcher.js";
 import { preflight } from "./preflight.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
@@ -67,7 +67,6 @@ import {
   publishStaging,
   readTrial,
   resolvePrefix,
-  switchLink,
 } from "./store.js";
 import { gitTargetIsCurrent, gitTargetSupportsReleaseUpdates, resolveTarget } from "./target.js";
 
@@ -181,13 +180,14 @@ export async function prepareUpdate(params: {
           },
         });
       }
-      const handedOverRunId = serving.handedOverRunId;
+      // Settle the recorded outcome before another update can replace its only receipt.
+      await settleTrialHistory(trial, undefined, env);
       for (;;) {
         const unfinished = await listUpdateRunsAsync(
           {
             active: true,
             limit: 100,
-            excludeRunIds: handedOverRunId ? [params.runId, handedOverRunId] : [params.runId],
+            excludeRunIds: [params.runId],
           },
           { env },
           { current: true },
@@ -423,37 +423,23 @@ export async function prepareUpdate(params: {
           );
         }
       }
-      const launcher = await writeLauncher(prefix);
       // Preserve the selected runtime even when a newer linked worktree invoked this update.
-      // Only a first conversion needs to attach the running tree to the launcher.
-      const slot = path.join(prefix, "openclaw");
-      let previous: string;
-      if (serving.selection) {
-        previous = serving.selection.capture.target;
-      } else {
-        const served = await fs.realpath(slot).catch(() => null);
-        if (served !== runningRoot) {
-          await switchLink(path.relative(prefix, runningRoot), prefix);
-        }
-        previous = await fs.readlink(slot);
-      }
-      if (globalPackage) {
-        const warnings: string[] = [];
-        await stageReleaseService({
-          runningRoot,
-          launcher,
-          env,
-          warn: (message) => warnings.push(message),
+      const warnings: string[] = [];
+      const { launcher, previous } = await attachLauncher({
+        prefix,
+        runningRoot,
+        selected: serving.selection?.capture.target,
+        convertService: globalPackage,
+        env,
+        warn: (message) => warnings.push(message),
+      });
+      if (warnings.length > 0) {
+        await recordStep({
+          step: "service-definition",
+          status: "completed",
+          detail: warnings.join("\n"),
         });
-        if (warnings.length > 0) {
-          await recordStep({
-            step: "service-definition",
-            status: "completed",
-            detail: warnings.join("\n"),
-          });
-        }
       }
-      await markForwarding(runningRoot, launcher, prefix);
       // Older releases lack post-ready maintenance, but a lower semver can still have
       // newer schemas. Never let that candidate migrate live state before the trial.
       if ((compareSemverStrings(serving.version, prepared.version) ?? 0) > 0) {
@@ -543,29 +529,17 @@ export async function prepareUpdate(params: {
   }
 }
 
-/**
- * Leaves the marker `release-launcher-forward.mjs` reads, so entry points written for the
- * running tree (service definitions, PATH shims) start the launcher. Never inside a release.
- */
-export async function markForwarding(runningRoot: string, launcher: string, prefix: string) {
-  if (runningRoot.startsWith(path.join(prefix, "releases") + path.sep)) {
-    return;
-  }
-  // A main working tree keeps the marker inside `.git`; a linked worktree's `.git` is a file,
-  // so it and package trees use the root-level marker the forwarder also reads.
-  const gitDir = await fs.stat(path.join(runningRoot, ".git")).catch(() => null);
-  const marker = gitDir?.isDirectory()
-    ? path.join(runningRoot, ".git", "openclaw-launcher")
-    : path.join(runningRoot, ".openclaw-launcher");
-  await fs.writeFile(marker, `${launcher}\n`);
-}
-
 function npmBesideNode(node: string): string {
   return path.join(path.dirname(node), process.platform === "win32" ? "npm.cmd" : "npm");
 }
 
 /** The candidate checks its serving path within the time left in the overall update budget. */
-async function runCheckRelease(root: string, node: string, env: NodeJS.ProcessEnv, leftMs: number) {
+export async function runCheckRelease(
+  root: string,
+  node: string,
+  env: NodeJS.ProcessEnv,
+  leftMs: number,
+) {
   if (leftMs <= 0) {
     return { ok: false, reason: "timed out", detail: "" };
   }
@@ -602,30 +576,25 @@ export async function runPluginMaintenance(params: {
   channel: UpdateChannel;
   timeoutMs: number;
   acceptCapabilities?: boolean;
+  windowsBoot?: boolean;
 }): Promise<{
   plugins: PostCorePluginUpdateResult | undefined;
   step: UpdateRunStep;
   nextAction?: string;
 }> {
+  const { root, node, env, timeoutMs } = params;
   const startedAtMs = Date.now();
   const args = [
-    "plugins",
+    params.windowsBoot ? "plugins-on-boot" : "plugins",
     "--json",
     "--channel",
     params.channel,
     "--timeout",
-    String(Math.max(1, Math.ceil(params.timeoutMs / 1000))),
+    String(Math.max(1, Math.ceil(timeoutMs / 1000))),
     ...(params.acceptCapabilities ? ["--accept-capabilities"] : []),
   ];
-  const result = await runReleaseCommand(
-    params.root,
-    params.node,
-    params.env,
-    args,
-    params.timeoutMs,
-    // The maintenance CLI must unwind package work and release its lease before the next boot.
-    5_000,
-  );
+  // The maintenance CLI must unwind package work and release its lease before the next boot.
+  const result = await runReleaseCommand(root, node, env, args, timeoutMs, 5_000);
   // SAFETY: the child is this release's own `update plugins --json`, which writes updatePluginsAfterCoreUpdate's result.
   const plugins = result.parsed as PostCorePluginUpdateResult | undefined;
   if (plugins) {
@@ -685,8 +654,11 @@ async function runReleaseCommand(
   // The child is not a launcher child, whatever this process is.
   const childEnv = { ...env };
   delete childEnv.OPENCLAW_LAUNCHER_IPC;
-  // The process owner ends the whole tree (npm and its children too) and waits for it at timeout.
-  const result = await runCommandWithTimeout(
+  const runReleaseChildCommand =
+    args[0] === "plugins-on-boot"
+      ? (await import("../gateway/windows-boot-plugin-command.js")).runWindowsBootPluginCommand
+      : runCommandWithTimeout;
+  const result = await runReleaseChildCommand(
     [node, path.join(root, "openclaw.mjs"), "update", ...args],
     { cwd: root, baseEnv: childEnv, timeoutMs, killProcessTree: true, killGraceMs },
   );

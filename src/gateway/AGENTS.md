@@ -46,7 +46,7 @@ Detail for the root rule [decide authority once](../../AGENTS.md#decide-authorit
 - Compose liveness fences (run, turn claim) in one synchronous pre-commit guard; they never re-read authority.
 - Sessionless runs: retain prepared admission authority without session projection; canonical reservation owns deduplication. Source-specific RPC waits end only on that source's replay publication, never lifecycle completion/another source. Cancellation targets captured controller source ownership.
 - Worker launch/recovery/reclaim/RPC: exact live placement, environment, owner epoch, placement generation, turn claim required.
-- Incompatible execution-context dialects: Reject/reprovision; never legacy payloads, local downgrade, or revived pre-restart claims.
+- Incompatible execution-context dialects: Reject/reprovision; never local downgrade or revived pre-restart claims. Requester process Stop is separately negotiated against both the actual node supervisor and installed bundle. Its legacy assignment omits only requester facts, retaining permission, approval, containment, sandbox and placement restrictions. Old nodes retain foreground Stop; background termination after access loss can be unconfirmed until the node is updated and reconnected.
 
 ## Session Row Projection
 

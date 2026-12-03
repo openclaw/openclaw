@@ -58,10 +58,21 @@ export const buildKnowledgeMemoryPrompt: Prompt = (params) => {
       `Unprompted and silently, save what the user will still want known after this task ends: their decisions with rationale, preferences, corrections to your work, commitments, explicit remember requests, and final outcomes (something done, chosen, finished, cancelled or abandoned). Prefer what the user said over what you observed or did; save your own observations only when they are such an outcome. Do not save progress toward an outcome (steps taken, intermediate results, routine waiting, or an "as of" snapshot of something still changing) as claims or page content; the conversation already holds it. Constraints and blockers the user states, and anything they ask you to remember, still count.`,
     );
   }
+  // On ecf62e75dd88, saving the Orchid all-clear as a new claim left the old hold in current search.
+  if (tools.has("knowledge_correct")) {
+    lines.push(
+      "When the user explicitly replaces a saved claim, including lifting a hold, use knowledge-correct: identify the exact claim for the same task and subject, then use knowledge_correct with its current revision/hash and the new statement as evidence. Ask if ambiguous; do not append a parallel claim.",
+    );
+  }
+  if (tools.has("knowledge_supersede")) {
+    lines.push(
+      "If the lift or other replacement is already saved, retire only the exact hold it ends with knowledge_supersede, using both claims' current revisions and hashes. A shared subject page is required but does not by itself identify the target.",
+    );
+  }
   // A month-only save failed at 28c88d31a8f7. Resolve “today” against the source session’s date.
   if (tools.has("knowledge_remember")) {
     lines.push(
-      `Save claims with knowledge_remember before your final reply on a task where any occurred: one call shaped knowledge_remember({ attribution, excerpt, items: [{ kind: "fact" | "preference" | "decision" | "commitment" | "event" | "belief", text, subject?, about?, occurred_at? }] }): a short attribution, the supporting conversation excerpt, one claim per item worded no more broadly than its excerpt supports, subject the exact page title or alias when you know it (otherwise omit it; one named entity page is inferred), and about naming what the claim concerns in your own words, without looking anything up. For a known event, use occurred_at at the source’s precision. Resolve relative timing against the source date. It is the fast path for one-off information: no search or readback first, and the claim needs no page. Omit requestId for ordinary new saves. To retry, use the original requestId and identical input. Skip guesses, secrets, and anything marked ‘don’t save.’ ${pages ? "Record your own conclusions on pages instead (below)." : "Skip your own inference."} Recording a commitment does not execute it.`,
+      `Save new claims with knowledge_remember before your final reply: one call shaped knowledge_remember({ attribution, excerpt, items: [{ kind: "fact" | "preference" | "decision" | "commitment" | "event" | "belief", text, subject?, about?, occurred_at? }] }): a short attribution, the supporting conversation excerpt, one claim per item worded no more broadly than its excerpt supports, subject the exact page title or alias when you know it (otherwise omit it; one named entity page is inferred), and about naming what the claim concerns in your own words, without looking anything up. For a known event, use occurred_at at the source’s precision. Resolve relative timing against the source date. It is the fast path for one-off information: no search or readback first, and the claim needs no page. Omit requestId for ordinary new saves. To retry, use the original requestId and identical input. Skip guesses, secrets, and anything marked ‘don’t save.’ ${pages ? "Record your own conclusions on pages instead (below)." : "Skip your own inference."} Recording a commitment does not execute it.`,
     );
   }
   // Path-only keys name a directory, not a project; markup-shaped keys never reach the prompt.
@@ -96,11 +107,6 @@ export const buildKnowledgeMemoryPrompt: Prompt = (params) => {
     ) {
       lines.push(
         "Use available skills: knowledge-ingest for documents and for learning lessons from sets of conversations or past sessions, knowledge-meeting-ingest for transcripts, knowledge-entities for creating and enriching entity pages.",
-      );
-    }
-    if (tools.has("knowledge_correct") && tools.has("knowledge_withdraw")) {
-      lines.push(
-        "When new information replaces or contradicts what memory holds, record the change with knowledge-correct rather than saving a parallel claim; preserve history rather than silently overwrite conflicting evidence.",
       );
     }
     if (tools.has("knowledge_merge")) {

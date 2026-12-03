@@ -5,9 +5,13 @@ import {
 } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
-import { resolveGpt5SystemPromptContribution } from "../agents/gpt5-prompt-overlay.js";
 import { getRegisteredAgentHarness } from "../agents/harness/registry.js";
+import {
+  prepareModelProfilePrompt,
+  resolveModelProfilePrompt,
+} from "../agents/model-profile-prompt.js";
 import type { PreparedModelProfile } from "../agents/model-profile.js";
+import { resolveBuiltInModelProfile } from "../agents/model-profiles/built-in.js";
 import {
   applyPluginTextReplacements,
   mergePluginTextTransforms,
@@ -163,20 +167,32 @@ export function resolveProviderSystemPromptContribution(
   },
 ): ProviderSystemPromptContribution | undefined {
   const plugin = ensureProviderRuntimePluginHandle(params).plugin;
-  const baseOverlay = resolveGpt5SystemPromptContribution({
-    config: params.context.config ?? params.config,
-    providerId: params.context.provider ?? params.provider,
-    modelId: params.context.modelId,
-    trigger: params.context.trigger,
-  });
+  // An explicit undefined profile is an authoritative native deferral. Only legacy
+  // standalone callers prepare here; an attempt carries its already selected profile.
+  const profile = Object.hasOwn(params, "modelProfile")
+    ? params.modelProfile
+    : resolveBuiltInModelProfile({
+        providerId: params.context.provider ?? params.provider,
+        canonicalModelId: params.context.modelId,
+        runtime: "embedded",
+        task: "chat",
+      });
+  // Resolved values are the input contract; callers need no duplicate prompt metadata.
+  const prompt = profile ? prepareModelProfilePrompt(profile.resolved) : undefined;
+  const baseOverlay = resolveModelProfilePrompt(
+    prompt,
+    params.context.config ?? params.config,
+    params.context.provider ?? params.provider,
+  );
+  const context = { ...params.context, profilePromptOrigins: prompt?.origins ?? {} };
   const providerOverlay =
     plugin?.resolvePromptOverlay?.({
-      ...params.context,
+      ...context,
       baseOverlay,
     }) ?? undefined;
   return mergeProviderSystemPromptContributions(
     mergeProviderSystemPromptContributions(baseOverlay, providerOverlay),
-    plugin?.resolveSystemPromptContribution?.(params.context) ?? undefined,
+    plugin?.resolveSystemPromptContribution?.(context) ?? undefined,
   );
 }
 

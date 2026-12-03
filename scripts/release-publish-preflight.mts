@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { checkFinalReleaseNotes } from "./check-release-notes-range.mts";
 import { normalizePublicationIntent } from "./full-release-publication-contract.mjs";
 import {
   fetchNpmRegistryPackumentWithRetry,
@@ -296,6 +297,20 @@ export async function runReleasePublishPreflight(
           "Fetch the candidate and current main with their history, then repeat preflight.",
       });
     }
+    if (options.publishOpenclawNpm !== false) {
+      await check(
+        "release.notes-range",
+        "Release notes cover the final code.",
+        "Refresh the notes and contribution record at the final code SHA.",
+        () =>
+          checkFinalReleaseNotes({
+            rootDir: process.cwd(),
+            repository: options.repo,
+            tag: options.tag,
+            targetSha: sourceSha,
+          }),
+      );
+    }
     await check(
       "release.source-lineage",
       "Release source is reachable from a trusted release branch.",
@@ -563,6 +578,11 @@ export async function runReleasePublishPreflight(
             const version = tags[options.npmDistTag];
             if (typeof version !== "string") {
               throw new Error(`openclaw@${options.npmDistTag} is missing.`);
+            }
+            if (options.publishOpenclawNpm !== false && options.npmDistTag === "latest") {
+              const { checkPublishedStableCarry } =
+                await import("./check-release-stable-carry.mts");
+              checkPublishedStableCarry(manifest, options.tag, sourceSha, `v${version}`);
             }
             return validatePublishPreflightNpm(
               {

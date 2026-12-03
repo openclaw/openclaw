@@ -11,6 +11,8 @@ import {
   type ProviderRuntimePluginHandle,
 } from "../../plugins/provider-hook-runtime.js";
 import * as providerRuntime from "../../plugins/provider-runtime.js";
+import type { ProviderSystemPromptContributionContext } from "../../plugins/types.js";
+import { prepareOpenClawModelProfiles, type PreparedModelProfile } from "../model-profile.js";
 import * as modelProfiles from "../model-profiles/built-in.js";
 import { buildAgentRuntimePlan } from "./build.js";
 
@@ -76,6 +78,12 @@ describe("AgentRuntimePlan", () => {
       const first = buildPlan({ harnessRuntime: "openclaw" });
       void first.transport.extraParams;
       void first.transcript.policy;
+      const firstPrompt = first.prompt.resolveSystemPromptContribution({
+        provider: "openai",
+        modelId: "gpt-5.4",
+        promptMode: "full",
+      });
+      expect(firstPrompt?.stablePrefix).toContain("<persona_latch>");
       expect(resolve).toHaveBeenCalledTimes(1);
       expect(first.modelProfile?.resolved.context).toMatchObject({
         providerId: "openai",
@@ -97,16 +105,117 @@ describe("AgentRuntimePlan", () => {
     }
   });
 
-  it("preserves an explicitly deferred native profile without selecting a substitute", () => {
+  it("defers the native prompt profile while preparing original transport defaults once", () => {
     const resolve = vi.spyOn(modelProfiles, "resolveBuiltInModelProfile");
     try {
       const plan = buildPlan({ harnessRuntime: "codex", modelProfile: undefined });
       expect(plan.modelProfile).toBeUndefined();
-      expect(resolve).not.toHaveBeenCalled();
+      expect(
+        plan.prompt.resolveSystemPromptContribution({
+          provider: "openai",
+          modelId: "gpt-5.4",
+          promptMode: "full",
+        }),
+      ).toBeUndefined();
+      expect(plan.transport.extraParams).toMatchObject({
+        parallel_tool_calls: true,
+        text_verbosity: "low",
+      });
+      expect(resolve).toHaveBeenCalledExactlyOnceWith(
+        {
+          providerId: "openai",
+          canonicalModelId: "gpt-5.4",
+          wireModelId: gpt54Model.id,
+          runtime: "codex",
+          task: "chat",
+        },
+        undefined,
+        expect.any(Object),
+      );
     } finally {
       resolve.mockRestore();
     }
   });
+
+  it.each([false, true])(
+    "renders a supplied resolved profile without derived metadata (null: %s)",
+    (cleared) => {
+      const resolve = prepareOpenClawModelProfiles(
+        {
+          schemaVersion: 2,
+          profiles: [
+            {
+              apiVersion: "agentprofiles.io/v2",
+              kind: "AgentProfile",
+              metadata: { namespace: "fixture", name: "supplied" },
+              spec: {
+                common: {
+                  behavior: {
+                    chat: {
+                      prompt: {
+                        instructions: cleared ? null : { text: "Supplied instructions." },
+                        sectionReplacements: {
+                          interaction_style: cleared ? null : { text: "Supplied style." },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          ],
+          bindings: [],
+        },
+        { fallbackProfileId: "fixture/supplied" },
+      );
+      const selected = resolve({
+        runtime: "embedded",
+        task: "chat",
+        providerId: "openai",
+        canonicalModelId: "gpt-5.4",
+      });
+      // This is the SDK input contract: canonical resolved data, without duplicate prompt fields.
+      const supplied: PreparedModelProfile = { resolved: selected.resolved };
+      const owner = vi.fn((_context: ProviderSystemPromptContributionContext) => ({
+        dynamicSuffix: "Provider-owned turn policy.",
+      }));
+      const config = { plugins: { entries: { openai: { config: { personality: "off" } } } } };
+      const handle = preparedHandle({
+        id: "openai",
+        label: "OpenAI",
+        auth: [],
+        resolveSystemPromptContribution: owner,
+      });
+      const context = {
+        provider: "openai",
+        modelId: "gpt-5.4",
+        promptMode: "full" as const,
+        config,
+      };
+      const plan = buildPlan({ config, modelProfile: supplied, providerRuntimeHandle: handle });
+      const deferred = buildPlan({
+        config,
+        modelProfile: undefined,
+        providerRuntimeHandle: handle,
+      });
+      for (const contribution of [
+        plan.prompt.resolveSystemPromptContribution(context),
+        deferred.prompt.resolveSystemPromptContribution(context, { modelProfile: supplied }),
+      ]) {
+        expect(contribution?.stablePrefix).toBe(cleared ? undefined : "Supplied instructions.");
+        expect(contribution?.sectionOverrides?.interaction_style).toBe(
+          cleared ? undefined : "Supplied style.",
+        );
+        expect(contribution?.dynamicSuffix).toBe("Provider-owned turn policy.");
+      }
+      expect(owner.mock.calls.at(-1)?.[0]).toMatchObject({
+        profilePromptOrigins: {
+          instructions: "fixture/supplied",
+          sectionReplacements: { interaction_style: "fixture/supplied" },
+        },
+      });
+    },
+  );
 
   it("binds an explicit profile without changing the prompt provider owner", () => {
     const owner = vi.fn(() => ({ stablePrefix: "provider-owned prompt" }));
@@ -147,6 +256,37 @@ describe("AgentRuntimePlan", () => {
       resolve.mockRestore();
     }
   });
+
+  it.each(["gpt-5.4", "another-model"])(
+    "keeps provider prompt contributions live once for %s",
+    (modelId) => {
+      const overlay = vi.fn(() => ({ stablePrefix: "Provider overlay." }));
+      const contribution = vi.fn(() => ({ dynamicSuffix: "Provider turn guidance." }));
+      const plan = buildPlan({
+        modelId,
+        providerRuntimeHandle: preparedHandle(
+          {
+            id: "openai",
+            label: "OpenAI",
+            auth: [],
+            resolvePromptOverlay: overlay,
+            resolveSystemPromptContribution: contribution,
+          },
+          { modelId },
+        ),
+      });
+      const result = plan.prompt.resolveSystemPromptContribution({
+        provider: "openai",
+        modelId,
+        promptMode: "full",
+      });
+      expect(result?.stablePrefix).toContain("Provider overlay.");
+      expect(result?.dynamicSuffix).toBe("Provider turn guidance.");
+      expect(result?.stablePrefix?.includes("<persona_latch>")).toBe(modelId === "gpt-5.4");
+      expect(overlay).toHaveBeenCalledOnce();
+      expect(contribution).toHaveBeenCalledOnce();
+    },
+  );
 
   it("defers default transport extra params until they are read", () => {
     const prepareProviderExtraParamsMock = vi.fn(() => undefined);

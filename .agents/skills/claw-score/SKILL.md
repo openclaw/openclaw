@@ -136,10 +136,10 @@ and non-gating mismatch behavior.
 Bands:
 
 - `Clawesome`: 95-100
-- `Stable`: 80-95
-- `Beta`: 70-80
-- `Alpha`: 50-70
-- `Experimental`: 0-50
+- `Stable`: 80 to below 95
+- `Beta`: 70 to below 80
+- `Alpha`: 50 to below 70
+- `Experimental`: 0 to below 50
 
 ## Artifacts
 

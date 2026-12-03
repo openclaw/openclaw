@@ -97,8 +97,9 @@ Generate a cinematic piano track with soft strings and no vocals.
 Generate an energetic chiptune loop about launching a rocket at sunrise.
 ```
 
-Use `action: "list"` to inspect available providers/models, and
-`action: "status"` to inspect the active session-backed music task:
+Use `action: "list"` to inspect available providers/models (examples, not the
+provider's full catalog), and `action: "status"` to inspect the active
+session-backed music task:
 
 ```text
 /tool music_generate action=list
@@ -120,6 +121,9 @@ Direct generation example:
 | Google     | `lyria-3-clip-preview`       | Up to 10 images  | `lyrics`, `instrumental`, `format`                    | `GEMINI_API_KEY`, `GOOGLE_API_KEY`     |
 | MiniMax    | `music-2.6`                  | None             | `lyrics`, `instrumental`, `format` (mp3 only)         | `MINIMAX_API_KEY` or MiniMax OAuth     |
 | OpenRouter | `google/lyria-3-pro-preview` | Up to 1 image    | `lyrics`, `instrumental`, `durationSeconds`, `format` | `OPENROUTER_API_KEY`                   |
+
+The table lists bundled plugins. Installed plugins can add providers;
+`music_generate action=list` lists the providers on this host.
 
 MiniMax registers two provider ids sharing the same models: `minimax` for
 API-key auth and `minimax-portal` for OAuth. Model refs follow the auth path
