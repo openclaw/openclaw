@@ -1,25 +1,22 @@
 /** Tests transcript replay conversion into ACP session update chunks. */
-import { describe, expect, it } from "vitest";
-import { extractReplayChunks } from "./translator.replay.js";
+import { expect, it, vi } from "vitest";
+import { readSessionReplayChunks } from "./translator.replay.js";
+import { createAcpGateway } from "./translator.test-helpers.js";
 
-describe("ACP translator replay helpers", () => {
-  it("maps plain user and assistant text into replay chunks", () => {
-    expect(extractReplayChunks({ role: "user", content: "Question" })).toEqual([
-      { sessionUpdate: "user_message_chunk", text: "Question" },
-    ]);
-    expect(extractReplayChunks({ role: "assistant", content: "Answer" })).toEqual([
-      { sessionUpdate: "agent_message_chunk", text: "Answer" },
-    ]);
-  });
-
-  it("drops unsupported roles, empty text, and non-text content", () => {
-    expect(extractReplayChunks({ role: "system", content: "ignore" })).toEqual([]);
-    expect(extractReplayChunks({ role: "assistant", content: "" })).toEqual([]);
-    expect(
-      extractReplayChunks({
-        role: "assistant",
-        content: [{ type: "image", image: "skip" }, null, []],
-      }),
-    ).toEqual([]);
-  });
+it("replays user and assistant text without unsupported roles, empty text, or non-text content", async () => {
+  const gateway = createAcpGateway(
+    vi.fn().mockResolvedValue({
+      messages: [
+        { role: "user", content: "Question" },
+        { role: "system", content: "ignore" },
+        { role: "assistant", content: "" },
+        { role: "assistant", content: [{ type: "image", image: "skip" }, null, []] },
+        { role: "assistant", content: "Answer" },
+      ],
+    }),
+  );
+  expect(await readSessionReplayChunks(gateway, "session")).toEqual([
+    { sessionUpdate: "user_message_chunk", text: "Question" },
+    { sessionUpdate: "agent_message_chunk", text: "Answer" },
+  ]);
 });
