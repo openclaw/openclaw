@@ -171,6 +171,7 @@ export function createAgentCommandLifecycle(params: {
   return {
     /** The embedded runner publishes its own start; a CLI run gets it here, stamped like its end. */
     emitStart() {
+      params.state.attemptStartedAt = params.startedAt;
       emitAgentEvent({
         runId: params.runId,
         lifecycleGeneration: params.lifecycleGeneration(),

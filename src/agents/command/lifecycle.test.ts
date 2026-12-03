@@ -175,6 +175,25 @@ describe("createAgentCommandLifecycle", () => {
     ]);
   });
 
+  it("updates retained start time when a CLI fallback emits start after an embedded attempt", async () => {
+    const state: AgentAttemptLifecycleState = {
+      lifecycleFinishing: false,
+      lifecycleEnded: false,
+    };
+    const callbacks = createAgentAttemptLifecycleCallbacks(state);
+    const lifecycle = createLifecycle({ state });
+    await callbacks.onAgentEvent({ stream: "lifecycle", data: { phase: "start", startedAt: 200 } });
+    callbacks.onAttemptTerminalReplaced();
+    lifecycle.emitStart();
+    lifecycle.emitEnd(terminal({ status: "ok" }));
+    expect(
+      emitAgentEvent.mock.calls.map(([event]) => [event.data?.phase, event.data?.startedAt]),
+    ).toEqual([
+      ["start", 100],
+      ["end", 100],
+    ]);
+  });
+
   it("publishes an outer timeout that arrives after a yielded result", () => {
     const controller = new AbortController();
     const lifecycle = createLifecycle({
