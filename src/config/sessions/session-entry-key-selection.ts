@@ -19,7 +19,7 @@ export function matchesSessionEntryKey(key: string, selection: SessionEntryKeySe
       const rest = parseAgentSessionKey(key)?.rest;
       return rest !== undefined && selection.rests.includes(rest);
     }
-    case "agent-namespace":
+    default:
       return parseAgentSessionKey(key)?.rest.startsWith(`${selection.namespace}:`) ?? false;
   }
 }
