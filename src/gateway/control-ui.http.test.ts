@@ -1136,7 +1136,10 @@ describe("handleControlUiHttpRequest", () => {
 
   it("preserves authenticated avatar HEAD metadata under a base path", async () => {
     const tmp = testTempDirs.make("openclaw-avatar-head-");
-    const body = Buffer.from("avatar 東京 avatar.svg\n", "utf8");
+    const body = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><circle cx="4" cy="4" r="3"/></svg>',
+      "utf8",
+    );
     await fs.writeFile(path.join(tmp, "avatar.svg"), body);
     const params = {
       url: "/openclaw/avatar/main",
@@ -1146,18 +1149,21 @@ describe("handleControlUiHttpRequest", () => {
       headers: { authorization: "Bearer test-token" },
     };
     const head = await runAvatarRequest({ ...params, method: "HEAD" });
-    expect(head.handled).toBe(true);
-    expect(head.res.statusCode).toBe(200);
-    expect(head.setHeader).toHaveBeenCalledWith("Content-Length", String(body.byteLength));
-    expect(head.setHeader).toHaveBeenCalledWith("Content-Type", "image/svg+xml");
-    expect(head.setHeader).toHaveBeenCalledWith("Cache-Control", "no-cache");
-    expect(head.end).toHaveBeenCalledWith();
     const get = await runAvatarRequest(params);
-    expect(get.res.statusCode).toBe(200);
+    expect(head.handled).toBe(true);
+    expect(head.end).toHaveBeenCalledWith();
     expect(get.end).toHaveBeenCalledWith(body);
-    expect(get.setHeader).toHaveBeenCalledWith("Content-Type", "image/svg+xml");
-    expect(get.setHeader).toHaveBeenCalledWith("Cache-Control", "no-cache");
-    expect(get.setHeader).not.toHaveBeenCalledWith("Content-Length", expect.anything());
+    for (const response of [head, get]) {
+      expect(response.res.statusCode).toBe(200);
+      const headers = Object.fromEntries(
+        response.setHeader.mock.calls.map(([name, value]) => [String(name).toLowerCase(), value]),
+      );
+      expect(headers["content-security-policy"]).toContain("sandbox");
+      expect(headers["x-content-type-options"]).toBe("nosniff");
+      expect(headers["cross-origin-resource-policy"]).toBe("same-origin");
+      expect(headers["content-length"]).toBe(String(body.byteLength));
+      expect(headers["content-type"]).toBe("image/svg+xml");
+    }
   });
 
   it("does not expose avatar HEAD representation length before authentication", async () => {
