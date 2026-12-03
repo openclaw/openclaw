@@ -670,7 +670,12 @@ export async function readScheduledTaskRuntime(
       return { status: "stopped", missingUnit: true };
     }
     return (await isStartupEntryInstalled(env, deadlineMs, opts?.requireEffective))
-      ? resolveFallbackRuntime(env, undefined, "observe", deadlineMs)
+      ? resolveFallbackRuntime(
+          env,
+          opts?.commandInspection?.kind === "present" ? opts.commandInspection.command : undefined,
+          opts?.requireEffective ? "control" : "observe",
+          deadlineMs,
+        )
       : { status: "stopped", missingUnit: true };
   }
   if (probe.status === "unknown") {
