@@ -284,10 +284,9 @@ reports what was verified; it does not create or activate an enrollment.
 If the user separately authorized a successful, tool-free inference test during
 this pending sign-in, bind `bindEnrollmentGeneration(generation, { verification: "inference" })`
 only when the receipt matches the pending agent, generation, and selected model.
-Revalidation reads that evidence; it never runs or repeats the test. A runtime
-with exclusive Gateway tool authority can include `starterPermissionMode: "guarded"`
-for the verified model’s new-chat action. This is a requested mode, not an
-exception to Gateway session authorization or required placement.
+Revalidation reads that evidence; it never runs or repeats the test. The
+Gateway applies the normal session permission defaults to new chats on the
+verified model.
 Credential-backed routes and harnesses without the hook retain the normal
 inference probe.
 
