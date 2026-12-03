@@ -4,6 +4,7 @@ import {
   prepareProfileOwnedThinkingRow,
   prepareThinkingProfileFixture,
 } from "../agents/model-profile-thinking.test-support.js";
+import { prepareOpenClawModelProfiles } from "../agents/model-profile.js";
 import type { ProviderDefaultThinkingPolicyContext } from "../plugins/provider-thinking.types.js";
 import type { ThinkingCatalogEntry, ThinkLevel } from "./thinking.shared.js";
 
@@ -53,7 +54,7 @@ function thinkingModel(entry: Omit<ThinkingCatalogEntry, "provider" | "id"> = {}
 const baseLevels = ["off", "minimal", "low", "medium", "high"];
 
 describe("profile-owned catalog defaults", () => {
-  function input(row = prepareProfileOwnedThinkingRow(), level: "high" | "ultra" = "high") {
+  function input(row = prepareProfileOwnedThinkingRow()) {
     return {
       provider: row.provider,
       model: row.id,
@@ -63,7 +64,7 @@ describe("profile-owned catalog defaults", () => {
         provider: row.provider,
         modelId: row.id,
         wireModelId: row.id,
-        level,
+        level: "high",
       }),
     };
   }
@@ -171,17 +172,38 @@ describe("profile-owned catalog defaults", () => {
     });
   });
 
-  it("keeps absent profiles, disabled reasoning and harness Ultra out of the default", () => {
+  it("rejects harness Ultra at the raw profile validation boundary", () => {
+    expect(() =>
+      prepareOpenClawModelProfiles(
+        {
+          schemaVersion: 2,
+          profiles: [
+            {
+              apiVersion: "agentprofiles.io/v2",
+              kind: "AgentProfile",
+              metadata: { namespace: "fixture", name: "ultra" },
+              spec: {
+                common: { behavior: { chat: { defaults: { reasoning: { level: "ultra" } } } } },
+              },
+            },
+          ],
+          bindings: [],
+        },
+        { fallbackProfileId: "fixture/ultra" },
+      ),
+    ).toThrow(
+      expect.objectContaining({
+        issues: expect.arrayContaining([
+          expect.stringContaining("/profiles/0/spec/common/behavior/chat/defaults/reasoning/level"),
+        ]),
+      }),
+    );
+  });
+
+  it("keeps absent profiles and disabled reasoning out of the default", () => {
     const params = input();
     expect(
       resolveThinkingSelectionForModel({ ...params, preparedModelProfile: undefined }),
-    ).toEqual({
-      requestedLevel: "medium",
-      level: "medium",
-      supported: true,
-    });
-    expect(
-      resolveThinkingSelectionForModel(input(prepareProfileOwnedThinkingRow(), "ultra")),
     ).toEqual({
       requestedLevel: "medium",
       level: "medium",
