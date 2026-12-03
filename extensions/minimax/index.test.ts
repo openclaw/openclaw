@@ -346,6 +346,8 @@ describe("minimax provider hooks", () => {
     ["minimax-portal", "MiniMax-M3", "adaptive"],
     ["minimax", "MiniMax-M2.7", "off"],
     ["minimax", "MiniMax-M3.1-Flash-BOGUS", "adaptive"],
+    ["minimax", "MiniMax-M4", "max"],
+    ["minimax-portal", "MiniMax-M4", "max"],
   ])("defaults %s/%s thinking to %s", (providerId, modelId, defaultLevel) => {
     const provider = providerId === "minimax" ? apiProvider : portalProvider;
     expect(provider.resolveThinkingProfile?.({ provider: provider.id, modelId })).toMatchObject({
@@ -406,6 +408,7 @@ describe("minimax provider hooks", () => {
   );
 
   it.each([
+    ["MiniMax-M4", { input: 0.8, output: 3.1, cacheRead: 0.05, cacheWrite: 0 }],
     ["MiniMax-M3.1-Flash", { input: 0.15, output: 0.6, cacheRead: 0.015, cacheWrite: 0 }],
     ["MiniMax-M3.1-Flash-Preview", { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }],
   ] as const)(
@@ -452,8 +455,11 @@ describe("minimax provider hooks", () => {
     [undefined, "medium", 128, 500, m31Model.id, "medium"],
     [undefined, "max", 128, 500, m31Model.id, "max"],
     ["high", "high", 128, 500, m31Model.id, "low"],
+    [undefined, "max", m31Model.maxTokens, 500, "MiniMax-M4", undefined],
+    ["low", "low", m31Model.maxTokens, 500, "MiniMax-M4", undefined],
+    ["xhigh", "xhigh", m31Model.maxTokens, 500, "MiniMax-M4", undefined],
   ] as const)(
-    "sends M3.1 effort %s as %s (model cap: %s, request cap: %s)",
+    "sends effort %s as %s (model cap: %s, request cap: %s)",
     async (thinkingLevel, effort, modelMaxTokens, requestedMaxTokens, modelId, profileDefault) => {
       for (const provider of [apiProvider, portalProvider]) {
         const profile =
