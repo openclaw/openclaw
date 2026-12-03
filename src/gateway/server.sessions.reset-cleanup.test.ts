@@ -635,7 +635,7 @@ test("sessions.reset closes child ACP runtimes concurrently so stuck children do
     }
     const reset = await resetPromise;
     expect(reset.ok).toBe(true);
-    // Direct-child cleanup (#68916) must neither orphan children nor cascade to peers/grandchildren.
+    // Direct-child cleanup must neither orphan children nor cascade to peers/grandchildren.
     expect(closedAcpKeys()).toEqual(
       expect.arrayContaining([
         "agent:main:main",

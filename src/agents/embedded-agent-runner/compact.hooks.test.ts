@@ -1150,7 +1150,7 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
       });
     });
 
-    // #164246: automatic summary timeouts still commit deterministic reduction.
+    // Automatic summary timeouts still commit deterministic reduction.
     it("commits automatic reduction at the operation ceiling", async () => {
       const prepMs = 5_000;
       const run = await compactWhileStreaming(Number.POSITIVE_INFINITY, "done", {
@@ -2473,4 +2473,3 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

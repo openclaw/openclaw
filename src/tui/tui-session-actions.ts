@@ -274,7 +274,7 @@ export function createSessionActions(context: SessionActionContext) {
     } else if (entry?.totalTokensFresh === true) {
       // Fresh session: the total is known to be 0. The gateway strips the 0 via
       // resolvePositiveNumber but still flags it fresh, so render 0 (not "?"),
-      // mirroring the /status fix in #93798. See followup to #93771.
+      // matching /status.
       next.totalTokens = 0;
       next.totalTokensFresh = true;
     }

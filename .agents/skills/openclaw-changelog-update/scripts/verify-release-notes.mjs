@@ -265,7 +265,7 @@ function run(command, args, options = {}) {
   return execFileSync(command, args, {
     encoding: "utf8",
     env: { ...process.env, NO_COLOR: "1", ...options.env },
-    // Canonical main history exceeded 16 MiB during final-tag accounting (PR #199961).
+    // Final-tag accounting can read more than 16 MiB of main history.
     maxBuffer: 64 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });

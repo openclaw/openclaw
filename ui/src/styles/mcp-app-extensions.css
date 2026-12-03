@@ -17,8 +17,7 @@
   padding-block: 8px;
 }
 .mcp-app-catalog__entry,
-.mcp-app-panel__toolbar,
-.mcp-app-resources__search {
+.mcp-app-panel__toolbar {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -105,26 +104,6 @@
   background: transparent;
   color: var(--muted);
 }
-.mcp-app-resources {
-  padding: 6px 12px;
-}
-.mcp-app-resources__results {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 260px;
-  overflow: auto;
-  margin-block: 8px;
-}
-.mcp-app-resources__result {
-  text-align: start;
-  white-space: normal;
-}
-.mcp-app-resources__result small {
-  display: block;
-  color: var(--muted);
-}
-
 .mcp-app-workspace,
 .mcp-app-conversation {
   display: flex;
@@ -135,8 +114,7 @@
 }
 
 /* A direct App workspace already owns its entrypoint; ordinary chats retain theirs. */
-.mcp-app-workspace .agent-chat__composer-lede openclaw-mcp-app-catalog,
-.mcp-app-workspace .agent-chat__composer-lede openclaw-mcp-app-resources {
+.mcp-app-workspace .agent-chat__composer-lede openclaw-mcp-app-catalog {
   display: none;
 }
 
