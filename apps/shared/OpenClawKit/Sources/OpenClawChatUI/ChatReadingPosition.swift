@@ -351,7 +351,7 @@ struct ChatReadingPolicy {
         let limit = max(0, viewport) * Jump.maxViewports
         let distance = min(geometry.bottomOffset - geometry.offsetY, limit)
         guard distance > 0.5 else { return nil }
-        self.jump = Jump(distance: distance, duration: 0.26 + 0.16 * Double(distance / limit))
+        self.jump = Jump(distance: distance, duration: 0.32 + 0.22 * Double(distance / limit))
         return Self.write(geometry.bottomOffset - distance, .jump, from: geometry)
     }
 
@@ -1106,7 +1106,7 @@ final class ChatReadingPosition {
             {
                 if self.replyClock != nil { return }
                 if self.workingRowOnly || self.policy.sentTurn != nil,
-                   geometry.contentHeight > previous.contentHeight, write.y > geometry.offsetY
+                   write.y > geometry.offsetY, geometry.bottomOffset > previous.bottomOffset
                 {
                     guard self.advanceReply(by: 1.0 / 60) else { return }
                     var previousTick: TimeInterval = 0
@@ -1135,9 +1135,11 @@ final class ChatReadingPosition {
             return false
         }
         let gap = geometry.bottomOffset - geometry.offsetY
-        let dt = min(interval, 1.0 / 30)
-        let limit = max(1, geometry.viewportHeight - geometry.insetTop - geometry.baseInsetBottom) * dt
-        let step = min(limit, max(-limit, gap * (1 - exp(-12 * dt))))
+        // Let successive wraps overlap instead of racing to rest before each next line.
+        // A batch of paragraphs still advances at reading speed, not a viewport per second.
+        let viewport = max(1, geometry.viewportHeight - geometry.insetTop - geometry.baseInsetBottom)
+        let limit = min(240, viewport * 0.4) * interval
+        let step = min(limit, max(-limit, gap * (1 - exp(-5 * interval))))
         let settled = abs(gap) <= 1
         self.apply(
             ChatReadingWrite(y: settled ? geometry.bottomOffset : geometry.offsetY + step, reason: .follow),
@@ -1197,7 +1199,8 @@ final class ChatReadingPosition {
     @MainActor
     private final class JumpClock: NSObject {
         private var link: CADisplayLink?
-        private var start: CFTimeInterval?
+        private var previousTarget: CFTimeInterval?
+        private var elapsed: TimeInterval = 0
         private let frame: @MainActor (TimeInterval) -> Bool
 
         init(frame: @escaping @MainActor (TimeInterval) -> Bool) {
@@ -1214,9 +1217,12 @@ final class ChatReadingPosition {
         }
 
         @objc private func tick(_ link: CADisplayLink) {
-            let start = self.start ?? link.timestamp
-            self.start = start
-            if !self.frame(link.targetTimestamp - start) { self.stop() }
+            // Realizing history sometimes skips a refresh. Don't spend several missed
+            // frames of travel on the next visible one; land a little later instead.
+            let interval = link.targetTimestamp - (self.previousTarget ?? link.timestamp)
+            self.previousTarget = link.targetTimestamp
+            self.elapsed += min(max(0, interval), 1.0 / 60)
+            if !self.frame(self.elapsed) { self.stop() }
         }
     }
 

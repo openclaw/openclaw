@@ -34,7 +34,7 @@ struct ChatReadingPositionSendTests {
         }
     }
 
-    @Test func replyGrowthDoesNotSnapToTheBottomInOneLayoutPass() async throws {
+    @Test func `reply growth does not snap to the bottom in one layout pass`() async throws {
         let layout = UICollectionViewFlowLayout()
         layout.itemSize = CGSize(width: 390, height: 80)
         layout.minimumLineSpacing = 0
@@ -65,14 +65,15 @@ struct ChatReadingPositionSendTests {
         #expect(collection.contentSize.height - collection.bounds.height >= start + 390)
         // The first layout must make room for the live row before the display link can fire.
         #expect(collection.contentOffset.y > start + 1)
-        #expect(collection.contentOffset.y - start <= collection.bounds.height / 30 + 1)
+        // Even a batch of five rows must not advance a whole line in a refresh.
+        #expect(collection.contentOffset.y - start <= 4.5)
         let bottom = collection.contentSize.height - collection.bounds.height
         let deadline = ContinuousClock.now + .seconds(3)
         while collection.contentOffset.y < bottom - 1, deadline > .now {
             try await Task.sleep(for: .milliseconds(20))
         }
         #expect(abs(collection.contentOffset.y - bottom) <= 1)
-        #expect(collection.largestForwardStep <= collection.bounds.height / 30 + 1)
+        #expect(collection.largestForwardStep <= 4.5)
     }
 
     @Test func `a sent turn whose row registers after the layout pass is placed in the next pass`() {
