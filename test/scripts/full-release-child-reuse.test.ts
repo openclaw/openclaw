@@ -384,6 +384,7 @@ describe("independent release child reuse", () => {
         childRole: "normalCi",
         jobName: "a synthetic failing test",
         reason: "Synthetic operator approval",
+        aggregates: [],
         aggregates: [
           {
             jobName: "b synthetic aggregate",
@@ -575,6 +576,7 @@ process.stdout.write("##[error]checks-node-core-test-nondist-shard finished with
                 childRole: "normalCi",
                 jobName,
                 reason: "Synthetic operator approval",
+                aggregates: [],
                 aggregates: [
                   {
                     jobName: "openclaw/ci-gate",
@@ -1311,4 +1313,54 @@ process.stdout.write(fs.readFileSync(${JSON.stringify(archivePath)}));
       clock?.mockRestore();
     }
   });
+});
+
+it("refuses fresh dispatch when a waiver expects reusable evidence that is unavailable", () => {
+  const directory = tempDirs.make("waived-reuse-miss-");
+  writeFileSync(
+    join(directory, "ci.yml"),
+    "on:\n  workflow_dispatch:\n    inputs:\n      target_ref:\n        type: string\n",
+  );
+  // Every GitHub read fails, as when evidence lookup breaks mid-release.
+  writeFileSync(join(directory, "gh"), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
+  const waivers = join(directory, "waivers.json");
+  const run = (entries: unknown[]) => {
+    writeFileSync(
+      waivers,
+      JSON.stringify({ schema: "openclaw.release-validation-waivers/v1", waivers: entries }),
+    );
+    return spawnSync(
+      testNodeExecPath,
+      ["scripts/find-reusable-release-child.mjs", "ci.yml", "-f", "target_ref=" + TARGET],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: directory + delimiter + process.env.PATH,
+          CHILD_WORKFLOW_KIND: "ci",
+          CHILD_WORKFLOW_DIRECTORY: directory,
+          OPENCLAW_RELEASE_WAIVERS_PATH: waivers,
+          GITHUB_REPOSITORY: REPOSITORY,
+          TARGET_SHA: TARGET,
+          TARGET_VERSION: "2026.9.23",
+          PARENT_WORKFLOW_SHA: TOOLING,
+          GITHUB_RUN_ID: "900",
+          GITHUB_OUTPUT: join(directory, "output"),
+        },
+      },
+    );
+  };
+  expect(run([]).status).toBe(3);
+  const waived = run([
+    {
+      targetVersion: "2026.9.23",
+      targetSha: TARGET,
+      childRole: "normalCi",
+      jobName: "a synthetic failing test",
+      reason: "Synthetic operator approval",
+      aggregates: [],
+    },
+  ]);
+  expect(waived.status, waived.stderr).toBe(4);
+  expect(waived.stderr).toContain("refusing fresh dispatch");
 });

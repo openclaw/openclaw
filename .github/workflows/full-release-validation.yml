@@ -1417,11 +1417,16 @@ jobs:
                 reuse_script=qualification-verifier/scripts/find-reusable-release-child.mjs
               fi
               if TARGET_VERSION="${{ needs.resolve_target.outputs.target_version }}" \
+                OPENCLAW_RELEASE_WAIVERS_PATH="$GITHUB_WORKSPACE/workflow/scripts/lib/release-validation-waivers.json" \
                 CHILD_WORKFLOW_DIRECTORY="$GITHUB_WORKSPACE/workflow/.github/workflows" \
                 node "$reuse_script" "$workflow" "$@"; then
                 return 0
               else
                 dispatch_status=$?
+                if [[ "$dispatch_status" == 4 ]]; then
+                  echo "::error::A waiver covers ${workflow}, but its evidence could not be reused; refusing fresh dispatch." >&2
+                  return 1
+                fi
                 if [[ "$dispatch_status" != 3 ]]; then
                   echo "::warning::Child reuse lookup exited ${dispatch_status}; dispatching fresh work." >&2
                 fi
