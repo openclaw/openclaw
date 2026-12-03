@@ -24,6 +24,10 @@ const refusalCauses = {
     why: "Your access to this Gateway has ended.",
     nextStep: "Ask a Gateway admin to restore it.",
   },
+  "access-check-unavailable": {
+    why: "Your access to this Gateway cannot be checked right now.",
+    nextStep: "Try again in a moment.",
+  },
   "sign-in-ended": {
     why: "The sign-in it was started with is no longer valid.",
     nextStep: "Reconnect to the Gateway, then send your message again.",
@@ -31,6 +35,10 @@ const refusalCauses = {
   "role-denies": {
     why: "Your role on this Gateway does not allow it.",
     nextStep: "Ask a Gateway admin to do it, or to add the permission to your role.",
+  },
+  "model-not-in-role": {
+    why: "Your role on this Gateway does not allow the model this conversation uses.",
+    nextStep: "Ask a Gateway admin to add a model this agent can use to your role.",
   },
   "owner-only": {
     why: "It needs the Gateway owner's authority, and this turn does not run with it.",
