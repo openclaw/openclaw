@@ -615,11 +615,8 @@ describe("createOllamaStreamFn streaming events", () => {
     },
   ])("rejects $name", async ({ lines, error }) => {
     const events = await collectMockedOllamaEvents(lines);
-    const types = events.map((event) => event.type);
-    expect(types.at(-1)).toBe("error");
-    expect(types).not.toContain("done");
     if (error) {
-      expect(types).toEqual(["error"]);
+      expectEventTypes(events, "error");
       expect(events[0]).toMatchObject({ type: "error", error: { ...error, content: [] } });
     } else {
       expectEventTypes(events, "start text_start text_delta text_end error");
