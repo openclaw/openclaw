@@ -73,8 +73,9 @@ bearer tokens or webhook signing secrets in the automation's instructions.
 ## Create an event automation
 
 The plugin exposes the `mcp_events` discovery tool, which lists one page of
-webhook events and their argument schemas for a configured `serverName`. It does
-not create a separate subscription or scheduling system. The same catalog is
+webhook events and their argument schemas for a configured `serverName`. Each event
+also carries the `schedule` to pass to the automations tool, with `server` and `name`
+filled in. It does not create a separate subscription or scheduling system. The same catalog is
 available in the Automation editor.
 
 Create an automation with an event source, an agent-turn payload, and explicit
@@ -114,6 +115,8 @@ for external comments and documents. The event is untrusted data, separate from
 the instructions the user authorized; signatures do not make payload text trusted
 instructions or grant additional tools.
 
+`cron.add` and `cron.update` refuse an event schedule whose `source` is not a loaded
+plugin, and `mcp-events` options other than `server`, `name`, and `arguments`.
 Event arguments must satisfy the server's `inputSchema`. Delivered data must
 satisfy its `payloadSchema`. The server applies subscription filters before
 sending events. Event names, descriptions, and schemas come from that server and

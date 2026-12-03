@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { parseBoolean } from "@openclaw/normalization-core/boolean-coercion";
 import {
   asOptionalObjectRecord,
+  isRecord,
   readStringField,
 } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -43,8 +44,16 @@ import {
   resolveCronSessionTargetSessionKey,
 } from "../../cron/session-target.js";
 import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
-import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "../../cron/types.js";
+import type {
+  CronJob,
+  CronJobCreate,
+  CronJobPatch,
+  CronSchedule,
+  CronStoredJob,
+} from "../../cron/types.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
+import { getActivePluginRegistry } from "../../plugins/runtime.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { resolveHookExternalContentSource } from "../../security/external-content-source.js";
 import {
@@ -134,6 +143,41 @@ export function normalizeCronUpdateRequest(params: unknown): {
   };
 }
 
+const MCP_EVENT_OPTION_KEYS = new Set(["server", "name", "arguments"]);
+
+/** Only the source plugin reads an event job, so a job it cannot read would never run. */
+export function assertCronEventSourceSchedule(schedule: CronSchedule): void {
+  if (schedule.kind !== "event") {
+    return;
+  }
+  const registry =
+    getPluginRuntimeGatewayRequestScope()?.pluginRegistry ?? getActivePluginRegistry();
+  const plugin = registry?.plugins.find((entry) => entry.id === schedule.source);
+  if (plugin?.status !== "loaded" || plugin.services.length === 0) {
+    throw new Error(
+      `event source "${schedule.source}" is not a loaded event-source plugin. source is a plugin ID, not a server name; for MCP server events use the schedule that mcp_events returns`,
+    );
+  }
+  if (schedule.source !== "mcp-events") {
+    return;
+  }
+  const { server, name, arguments: args = {} } = schedule.options;
+  const unexpected = Object.keys(schedule.options).filter((key) => !MCP_EVENT_OPTION_KEYS.has(key));
+  if (
+    unexpected.length > 0 ||
+    typeof server !== "string" ||
+    !server.trim() ||
+    typeof name !== "string" ||
+    !name.trim() ||
+    !isRecord(args)
+  ) {
+    throw new Error(
+      "mcp-events options are {server, name, arguments}: server is the configured MCP server name, name is the event name from mcp_events, and arguments is an object matching its inputSchema" +
+        (unexpected.length > 0 ? `; unexpected keys: ${unexpected.join(", ")}` : ""),
+    );
+  }
+}
+
 export async function assertValidCronUpdatePatch(params: {
   cfg: OpenClawConfig;
   defaultAgentId?: string;
@@ -148,6 +192,9 @@ export async function assertValidCronUpdatePatch(params: {
     defaultAgentId: params.defaultAgentId,
     cronConfig: params.cfg.cron,
   });
+  if ("schedule" in params.patch) {
+    assertCronEventSourceSchedule(nextJob.schedule);
+  }
   if (
     "agentId" in params.patch ||
     "sessionTarget" in params.patch ||

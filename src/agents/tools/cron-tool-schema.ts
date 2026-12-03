@@ -151,7 +151,10 @@ function createCronScheduleSchema(params: {
         ...(params.triggersEnabled
           ? {
               source: Type.Optional(
-                Type.String({ description: "Installed event-source plugin ID (kind=event)" }),
+                Type.String({
+                  description:
+                    "Installed event-source plugin ID such as mcp-events, not a server name (kind=event)",
+                }),
               ),
               options: Type.Optional(
                 Type.Record(Type.String(), Type.Unknown(), {

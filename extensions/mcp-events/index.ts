@@ -19,6 +19,21 @@ const McpEventsParameters = {
   additionalProperties: false,
 };
 
+/** The automations tool takes these keys; the catalog alone does not say so. */
+function addEventSchedules(result: unknown, serverName: string): void {
+  const events = record(result)?.events;
+  for (const event of Array.isArray(events) ? events : []) {
+    const entry = record(event);
+    if (entry && typeof entry.name === "string") {
+      entry.schedule = {
+        kind: "event",
+        source: "mcp-events",
+        options: { server: serverName, name: entry.name, arguments: {} },
+      };
+    }
+  }
+}
+
 function currentCron(context: OpenClawPluginServiceContextV2): EventCron {
   const cron = context.getCron?.();
   if (!cron?.readEventSources || !cron.runEvent) {
@@ -76,7 +91,7 @@ export default definePluginEntry({
           name: "mcp_events",
           label: "MCP Events",
           description:
-            "List webhook events and subscription argument schemas from a configured MCP server. Use the descriptors to create an Automation event source; this tool does not schedule or subscribe by itself. Pass nextCursor as cursor for another page.",
+            "List webhook events and subscription argument schemas from a configured MCP server. Each event includes the schedule to pass to the automations tool: keep its source, server and name, and set options.arguments to match inputSchema. This tool does not schedule or subscribe by itself. Pass nextCursor as cursor for another page.",
           parameters: McpEventsParameters,
           execute: async (_id, input) => {
             context.assertInvocationCurrent();
@@ -95,6 +110,7 @@ export default definePluginEntry({
               ...(params.cursor !== undefined ? { cursor: params.cursor } : {}),
             });
             context.assertInvocationCurrent();
+            addEventSchedules(result, params.serverName);
             return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
           },
         }),

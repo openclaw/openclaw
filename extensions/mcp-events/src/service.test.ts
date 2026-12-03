@@ -19,6 +19,7 @@ import { resolvePinnedHostnameWithPolicy } from "openclaw/plugin-sdk/ssrf-runtim
 import { asOptionalRecord as record } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import plugin, { getMcpEventsDiagnostics } from "../index.js";
+import { resolveMcpEventSourceOptions } from "./config.js";
 import { createCallbackHandler } from "./http.js";
 import { parseSubscriptionResult } from "./protocol.js";
 import { McpEventsService } from "./service.js";
@@ -708,6 +709,41 @@ it("discovers events under the active tool owner without accepting an argument-s
     "tool owner retired",
   );
   expect(request).toHaveBeenCalledOnce();
+});
+
+it("gives each catalog event the automation schedule this plugin reads", async () => {
+  const api = pluginTest.createTestPluginApi({ runtime: createPluginRuntimeMock() });
+  const register = vi.spyOn(api, "registerTool");
+  const catalogEvent = {
+    name: "diner.customer",
+    delivery: ["webhook"],
+    inputSchema: { type: "object" },
+    payloadSchema: { type: "object" },
+  };
+  vi.spyOn(api.runtime.gateway, "request").mockResolvedValue({
+    serverName: "kitchen",
+    events: [catalogEvent],
+  });
+  plugin.register(api);
+  const descriptor = register.mock.calls[0]?.[0];
+  assert(descriptor && typeof descriptor === "object" && "create" in descriptor);
+  const tool = descriptor.create({ agentId: "main", assertInvocationCurrent: () => {} });
+  assert(tool && !Array.isArray(tool), "Expected one catalog tool");
+  const result = await tool.execute("discover", { serverName: "kitchen" });
+  const schedule = {
+    kind: "event",
+    source: "mcp-events",
+    options: { server: "kitchen", name: "diner.customer", arguments: {} },
+  };
+  expect(result.details).toEqual({
+    serverName: "kitchen",
+    events: [{ ...catalogEvent, schedule }],
+  });
+  expect(resolveMcpEventSourceOptions(schedule.options)).toEqual({
+    serverName: "kitchen",
+    name: "diner.customer",
+    arguments: {},
+  });
 });
 
 it.each([
