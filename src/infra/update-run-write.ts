@@ -91,12 +91,14 @@ export function applyUpdateRunStep(
       record.status === "rolled-back") &&
     (step.status === "completed" ||
       (step.step === "plugins" && step.status === "failed") ||
-      (step.status === "skipped" && step.step === "warning:recovery-artifact-cleanup")) &&
+      (step.status === "skipped" &&
+        ["warning:recovery-artifact-cleanup", "notice:finished"].includes(step.step))) &&
     [
       "recovery-artifact-cleanup",
       "warning:recovery-artifact-cleanup",
       "diagnostic:recovery-artifact-cleanup",
       "plugins",
+      "notice:finished",
     ].some((name) => step.step === name || step.step.startsWith(`${name}:`))
   ) {
     upsertStep(record, step);

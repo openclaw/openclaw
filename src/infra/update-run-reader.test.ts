@@ -84,6 +84,9 @@ describe("update run history reads", () => {
       const run = createUpdateRun({ trigger: "cli" }, options);
       recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" }, options);
       recordUpdateRunVerification(run.runId, { noticeDelivered }, options);
+      if (!noticeDelivered) {
+        recordUpdateRunStep(run.runId, { step: "notice:finished", status: "skipped" }, options);
+      }
       finishUpdateRun(run.runId, { status: "succeeded" }, options);
     }
     const unacknowledged = createUpdateRun({ trigger: "cli" }, options);
@@ -103,6 +106,15 @@ describe("update run history reads", () => {
         )
       ).map((run) => run.runId),
     ).toEqual([pending[2]!.runId]);
+    recordUpdateRunVerification(pending[0]!.runId, { noticeDelivered: false }, options);
+    recordUpdateRunStep(
+      pending[0]!.runId,
+      { step: "notice:activating", status: "skipped" },
+      options,
+    );
+    expect(listUpdateRuns(selection, options).map((run) => run.runId)).toEqual(
+      pending.slice(0, 2).map((run) => run.runId),
+    );
   });
 
   it("keeps reads non-creating and adds the table on first write without changing the older schema", async () => {

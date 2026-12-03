@@ -29,6 +29,7 @@ import {
   listUpdateRunsAsync,
 } from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
+import { settleTrialHistory } from "../infra/update-run-trial.js";
 import {
   createUpdateRunAsync,
   finishUpdateRunAsync,
@@ -468,6 +469,40 @@ it.each(["succeeded", "rolled-back"] as const)(
     expect((await getUpdateRunAsync(run.runId, options))?.finishedAtMs).toBe(
       finished?.finishedAtMs,
     );
+  },
+);
+
+it.each([false, true])(
+  "records late readiness after historical rollback settlement (reported=%s)",
+  async (reported) => {
+    await useState("openclaw-trial-late-ready-");
+    vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "");
+    openOpenClawStateDatabase();
+    const run = await createUpdateRunAsync({
+      trigger: "cli",
+      after: { version: "failed-candidate" },
+    });
+    const trial: Trial = {
+      ...trialFor(run.runId, "rolled-back"),
+      reported,
+      outcome: { status: "rolled-back", at: Date.now(), reason: "candidate failed" },
+    };
+    await writeTrial(trial);
+    const historical = await settleTrialHistory(trial);
+    expect(historical?.verification.coreReady).toBeUndefined();
+    await announceReady(null);
+    expect(await getUpdateRunAsync(run.runId)).toMatchObject({
+      status: "failed",
+      reason: historical?.reason,
+      finishedAtMs: historical?.finishedAtMs,
+      after: { version: "failed-candidate" },
+      verification: {
+        runningVersion: VERSION,
+        booted: true,
+        serviceRunning: true,
+        coreReady: true,
+      },
+    });
   },
 );
 

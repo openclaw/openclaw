@@ -39,12 +39,16 @@ type NoticeTarget =
     })
   | Exclude<NoticeDestination, { kind: "route" }>;
 
-function isUpdateNoticeSendEnabled(cfg: OpenClawConfig, route: SessionDeliveryRoute): boolean {
-  const channel = asOptionalRecord(cfg.channels?.[route.channel]);
+function resolveUpdateNoticeAccount(cfg: OpenClawConfig, route: SessionDeliveryRoute): string {
   const plugin = route.accountId ? undefined : getChannelPlugin(route.channel);
-  const accountId = normalizeAccountId(
+  return normalizeAccountId(
     route.accountId ?? (plugin ? resolveChannelDefaultAccountId({ plugin, cfg }) : undefined),
   );
+}
+
+function isUpdateNoticeSendEnabled(cfg: OpenClawConfig, route: SessionDeliveryRoute): boolean {
+  const channel = asOptionalRecord(cfg.channels?.[route.channel]);
+  const accountId = resolveUpdateNoticeAccount(cfg, route);
   const account = asOptionalRecord(
     resolveChannelAccountEntry(
       asOptionalRecord(channel?.accounts),
@@ -117,7 +121,7 @@ async function prepareUpdateRunNoticeTarget(
   if (target.kind !== "route") {
     return target;
   }
-  const route = { ...target.route };
+  const route = { ...target.route, accountId: resolveUpdateNoticeAccount(cfg, target.route) };
   if (!isUpdateNoticeSendEnabled(cfg, route)) {
     return {
       kind: "none",
@@ -161,6 +165,7 @@ export async function resolveUpdateRunNoticeTarget(params: {
   cfg: OpenClawConfig;
   sessionKey?: string;
   explicitDeliveryContext?: DeliveryContext;
+  capturedDestinationOnly?: boolean;
   threadId?: string;
   session?: NoticeSession;
   env?: NodeJS.ProcessEnv;
@@ -192,7 +197,10 @@ export async function resolveUpdateRunNoticeTarget(params: {
       "direct";
     context = mergeDeliveryContext(context, deliveryContextFromSession(entry));
   }
-  const origin = mergeDeliveryContext(params.explicitDeliveryContext, context);
+  const origin =
+    params.capturedDestinationOnly && hasDeliveryTargetFields(params.explicitDeliveryContext)
+      ? params.explicitDeliveryContext
+      : mergeDeliveryContext(params.explicitDeliveryContext, context);
   if (
     isInternalMessageChannel(origin?.channel) ||
     (!origin?.channel && session?.entry?.delivery?.kind !== "external")
@@ -200,6 +208,12 @@ export async function resolveUpdateRunNoticeTarget(params: {
     return session?.entry
       ? { kind: "internal", session: { ...session, entry: session.entry } }
       : { kind: "none", reason: "no delivery target" };
+  }
+  if (params.capturedDestinationOnly && !hasDeliveryTargetFields(params.explicitDeliveryContext)) {
+    return { kind: "none", reason: "the acknowledged update destination was not recorded" };
+  }
+  if (params.capturedDestinationOnly && !params.explicitDeliveryContext?.accountId) {
+    return { kind: "none", reason: "the acknowledged channel account was not recorded" };
   }
   const route = await resolveGatewayLifecycleNoticeRoute({
     cfg: params.cfg,

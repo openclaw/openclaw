@@ -48,6 +48,7 @@ export function startUpdateRunWatcher(params: {
   let scanRequested = false;
   let reconcileAllRequested = false;
   let scanPendingNotices = true;
+  let recoveringNotice = false;
   let noticeCursor: { createdAtMs: number; runId: string } | undefined;
 
   const schedulePublication = async () => {
@@ -109,7 +110,13 @@ export function startUpdateRunWatcher(params: {
       let pendingNotice: UpdateRunRecord | undefined;
       // Drain historical acknowledgements once per startup with a bounded cursor.
       // Active work wins; failed delivery cannot spin on the same historical row.
-      if (!watched && !nextActive && reconciled.length === 0 && scanPendingNotices) {
+      if (
+        !watched &&
+        !nextActive &&
+        reconciled.length === 0 &&
+        scanPendingNotices &&
+        !recoveringNotice
+      ) {
         [pendingNotice] = await listUpdateRunsAsync({
           completedStep: "notice:ack",
           pendingNotice: true,
@@ -192,7 +199,7 @@ export function startUpdateRunWatcher(params: {
                 }
                 const { notifyUpdateRunPhase } = await import("./update-run-notice.runtime.js");
                 if (!work.isClosing) {
-                  await notifyUpdateRunPhase(run);
+                  await notifyUpdateRunPhase(run, Boolean(pendingNotice));
                 }
               })
               .catch((error: unknown) => {
@@ -203,7 +210,16 @@ export function startUpdateRunWatcher(params: {
       }
       if (terminal && !awaitingSentinel) {
         if (pendingNotice) {
-          await notices;
+          // One historical delivery at a time; its transport must not block active scans.
+          recoveringNotice = true;
+          void notices.finally(() => {
+            recoveringNotice = false;
+            void scan(false);
+          });
+        } else {
+          // Preparation can settle an older trial after the initial history scan.
+          scanPendingNotices = true;
+          noticeCursor = undefined;
         }
         watched = undefined;
         void scan(reconcileAll);

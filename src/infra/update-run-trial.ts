@@ -19,6 +19,11 @@ export async function settleTrialHistory(
   }
   const record = await getUpdateRunAsync(trial.runId, { env });
   if (record?.status !== "running") {
+    // Preparation can finish history before this Gateway reaches readiness.
+    // Preserve that outcome while recording the serving process's own observation.
+    if (record && verification) {
+      return recordUpdateRunVerificationAsync(trial.runId, verification, { env });
+    }
     return record;
   }
   const outcome = trial.outcome;
@@ -49,7 +54,8 @@ export async function settleTrialHistory(
           }
         : {}),
     },
-    { env, onlyIfRunning: true },
+    // Live readiness remains valid if preparation finishes the row during this call.
+    { env, ...(!verification ? { onlyIfRunning: true as const } : {}) },
   );
   return finishUpdateRunAsync(
     trial.runId,

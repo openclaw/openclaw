@@ -149,10 +149,11 @@ if (process.env.OPENCLAW_LAUNCHER_IPC === "1") {
 async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix()): Promise<void> {
   // Ready releases prune by owned path; stale updater records do not gate preparation.
   void collectReleases(prefix).catch(() => undefined);
+  const reported = trial?.reported ? await getUpdateRunAsync(trial.runId) : undefined;
   if (
     trial?.outcome &&
     trial.runId &&
-    (!trial.reported || (await getUpdateRunAsync(trial.runId))?.status === "running")
+    (!trial.reported || reported?.status === "running" || !reported?.verification.coreReady)
   ) {
     const outcome = trial.outcome;
     const buildId = resolveRuntimeServiceBuildId();

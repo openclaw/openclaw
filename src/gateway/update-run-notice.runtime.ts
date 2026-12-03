@@ -19,10 +19,12 @@ import {
 } from "../infra/update-run-notice.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import {
+  recordUpdateRunPhaseAsync as recordUpdateRunPhase,
   recordUpdateRunStepAsync as recordUpdateRunStep,
   recordUpdateRunVerificationAsync as recordUpdateRunVerification,
 } from "../infra/update-run-write.async.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { hasDeliveryTargetFields } from "../utils/delivery-context.shared.js";
 import { sendGatewayLifecycleNotice } from "./server-restart-sentinel-notice.js";
 import {
   authorizeUpdateRunNoticeTarget,
@@ -32,6 +34,16 @@ import {
 
 const log = createSubsystemLogger("gateway/update-run");
 
+async function readUpdateNoticeText(
+  target: Parameters<typeof withTranscriptWriteSequence>[0],
+  idempotencyKey: string,
+) {
+  return withTranscriptWriteSequence(target, async (transcript) => {
+    const facts = await transcript.readMessageFacts({ idempotencyKeys: [idempotencyKey] });
+    return projectAssistantTranscriptText(facts.messagesByIdempotencyKey.get(idempotencyKey));
+  });
+}
+
 /** Replay the admitted completion bytes, including after an interrupted run changes outcome. */
 export async function appendUpdateRunFinishedNotice(
   params: Parameters<typeof appendAssistantMessageToSessionTranscript>[0] & {
@@ -39,19 +51,14 @@ export async function appendUpdateRunFinishedNotice(
     idempotencyKey: string;
   },
 ) {
-  const previous = await withTranscriptWriteSequence(
+  const previous = await readUpdateNoticeText(
     {
       agentId: params.agentId,
       sessionKey: params.sessionKey,
       sessionId: params.expectedSessionId,
       storePath: params.storePath,
     },
-    async (transcript) => {
-      const facts = await transcript.readMessageFacts({ idempotencyKeys: [params.idempotencyKey] });
-      return projectAssistantTranscriptText(
-        facts.messagesByIdempotencyKey.get(params.idempotencyKey),
-      );
-    },
+    params.idempotencyKey,
   );
   // Re-enter the normal append owner so a replaced session still rejects the write.
   return appendAssistantMessageToSessionTranscript({
@@ -75,6 +82,9 @@ export async function createUpdateRunNotifier(
       cfg: getConfig(),
       sessionKey: initial.origin.sessionKey,
       explicitDeliveryContext: initial.origin.deliveryContext,
+      capturedDestinationOnly:
+        hasDeliveryTargetFields(initial.origin.deliveryContext) &&
+        (initial.status !== "running" || Boolean(initial.origin.deliveryContext?.accountId)),
       threadId: initial.origin.deliveryContext?.threadId,
       env,
     }));
@@ -87,10 +97,7 @@ export async function createUpdateRunNotifier(
       }
       // Pre-park and later activation share one durable notice, never a fifth milestone.
       const milestone = kind === "parking" ? "activating" : kind;
-      const noticeStep =
-        kind === "finished"
-          ? undefined
-          : run.steps.find((step) => step.step === `notice:${milestone}`);
+      const noticeStep = run.steps.find((step) => step.step === `notice:${milestone}`);
       const recorded =
         kind === "finished"
           ? run.verification.noticeDelivered === true
@@ -104,6 +111,26 @@ export async function createUpdateRunNotifier(
       }
       const cfg = getConfig();
       const currentTarget = authorizeUpdateRunNoticeTarget(cfg, noticeTarget);
+      if (kind === "ack" && currentTarget.kind === "route") {
+        // Pin the acknowledged destination before delivery. Recovery cannot use a
+        // session's later route, even when that recipient is also a command owner.
+        const { channel, to, accountId, threadId } = currentTarget.route;
+        await recordUpdateRunPhase(
+          run.runId,
+          run.phase,
+          {
+            origin: {
+              deliveryContext: {
+                channel,
+                to,
+                accountId,
+                ...(threadId != null ? { threadId: String(threadId) } : {}),
+              },
+            },
+          },
+          { env },
+        );
+      }
       const recordNoticeStep = (status: "completed" | "skipped", detail?: string) =>
         recordUpdateRunStep(
           run.runId,
@@ -117,9 +144,7 @@ export async function createUpdateRunNotifier(
         );
       if (currentTarget.kind === "none") {
         await recordUpdateRunNoticeSkipped(run.runId, currentTarget.reason, env);
-        if (kind !== "finished") {
-          await recordNoticeStep("skipped", currentTarget.reason);
-        }
+        await recordNoticeStep("skipped", currentTarget.reason);
         return { delivered: false, owned: false };
       }
       // Admission, the watcher, and successor startup share permanent delivery
@@ -173,9 +198,40 @@ export async function createUpdateRunNotifier(
     });
 }
 
-export async function notifyUpdateRunPhase(run: UpdateRunRecord): Promise<void> {
+export async function notifyUpdateRunPhase(
+  run: UpdateRunRecord,
+  recovering = false,
+): Promise<void> {
   if (run.phase === "activating" || run.phase === "finished") {
-    const notify = await createUpdateRunNotifier(run);
+    let target = recovering
+      ? await resolveUpdateRunNoticeTarget({
+          cfg: getRuntimeConfig(),
+          sessionKey: run.origin.sessionKey,
+          explicitDeliveryContext: run.origin.deliveryContext,
+          capturedDestinationOnly: true,
+        })
+      : undefined;
+    if (target?.kind === "internal") {
+      // A reused session key is not destination proof. The current transcript
+      // must contain this run's original acknowledgement before historical replay.
+      const session = target.session;
+      const ack = await readUpdateNoticeText(
+        {
+          agentId: session.agentId,
+          sessionKey: session.canonicalKey,
+          sessionId: session.entry.sessionId,
+          storePath: session.storePath,
+        },
+        `update-run-ack:${run.runId}`,
+      );
+      if (!ack) {
+        target = {
+          kind: "none",
+          reason: "the current session did not receive the update acknowledgement",
+        };
+      }
+    }
+    const notify = await createUpdateRunNotifier(run, undefined, undefined, target);
     await notify(run, run.phase);
   }
 }

@@ -125,7 +125,35 @@ export function readUpdateRuns(db: EngineConnection, input: UpdateRunListInput) 
     query = query
       .where("status", "!=", "running")
       .where((eb) =>
-        eb(jsonExtractText(db, eb.ref("verification_json"), "noticeDelivered"), "is", null),
+        eb.or([
+          eb(jsonExtractText(db, eb.ref("verification_json"), "noticeDelivered"), "is", null),
+          eb(
+            eb.cast<string>(
+              jsonExtractText(db, eb.ref("verification_json"), "noticeDelivered"),
+              "text",
+            ),
+            "not in",
+            ["true", "1"],
+          ),
+        ]),
+      )
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom(sqliteStringSetEntries(eb.ref("update_runs.steps_json")).as("step"))
+              .select("step.key")
+              .where((step) =>
+                step.and([
+                  step(jsonExtractText(db, step.ref("step.value"), "step"), "=", "notice:finished"),
+                  step(jsonExtractText(db, step.ref("step.value"), "status"), "in", [
+                    "completed",
+                    "skipped",
+                  ]),
+                ]),
+              ),
+          ),
+        ),
       );
   }
   const before = input.before;
