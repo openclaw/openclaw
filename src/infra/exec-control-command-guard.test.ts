@@ -283,7 +283,7 @@ describe("exec control command guard", () => {
         ).resolves.toBeNull();
         await expect(
           detectUnsafeExecControlShellCommand(
-            `flock /proc/self -c '# /approve documentation'`,
+            `flock /tmp/exec-guard-other.lock -c '# /approve documentation'`,
             context,
           ),
         ).resolves.toBeNull();
