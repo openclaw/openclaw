@@ -380,6 +380,11 @@ export async function runExecProcess({
   const sanitizeStdout = createStreamingBinaryOutputSanitizer((sequence) => {
     if (sequence === "?1h" || sequence === "?1l") {
       session.cursorKeyMode = sequence === "?1h" ? "application" : "normal";
+    } else if (
+      (usingPty || (opts.sandbox && opts.usePty)) &&
+      /^\?(?:\d+;)*2004(?:;\d+)*[hl]$/.test(sequence)
+    ) {
+      session.bracketedPasteEnabled = sequence.endsWith("h");
     } else if (usingPty && (sequence === "6n" || sequence === "?6n")) {
       managedRun?.stdin?.write("\x1b[1;1R");
     }

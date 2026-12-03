@@ -154,6 +154,7 @@ export interface ProcessSession {
   };
   /** PTY cursor key mode: unknown until a PTY reports smkx/rmkx. */
   cursorKeyMode: "unknown" | "normal" | "application";
+  bracketedPasteEnabled?: boolean;
 }
 
 /** Creates one output owner; string views are materialized only by readers. */

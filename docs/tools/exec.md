@@ -431,7 +431,9 @@ Submit (send CR only):
 { "tool": "process", "action": "submit", "sessionId": "<id>" }
 ```
 
-Paste (bracketed by default):
+Paste sends plain text unless the terminal requests bracketed paste or the text
+contains a control character, such as a newline or tab. Set `bracketed: true` to
+always add paste markers, or `bracketed: false` to send the text unchanged.
 
 ```json
 { "tool": "process", "action": "paste", "sessionId": "<id>", "text": "line1\nline2\n" }
