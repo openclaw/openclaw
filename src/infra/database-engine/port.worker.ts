@@ -669,15 +669,15 @@ export async function materializeDatabasePort(params: {
       assertCurrent();
       await projection.rebuild(destination);
     }
+    // The destination keeps the source's reader floor; a port never raises it.
+    const minReader = Math.min(
+      descriptor.version,
+      (await descriptor.readMinReader?.(source)) ?? descriptor.version,
+    );
     if (destination.engine === "postgres") {
       assertCurrent();
       await destination.db.query(descriptor.postData);
       await destination.db.query(postgresSchemaMetaSql);
-      // The destination keeps the source's reader floor; a port never raises it.
-      const minReader = Math.min(
-        descriptor.version,
-        (await descriptor.readMinReader?.(source)) ?? descriptor.version,
-      );
       if (minReader < descriptor.version) {
         await destination.db.query("ALTER TABLE openclaw_schema_meta ADD COLUMN min_reader BIGINT");
         await destination.db.query("INSERT INTO openclaw_schema_meta VALUES ($1,$2,$3,$4)", [
@@ -704,6 +704,9 @@ export async function materializeDatabasePort(params: {
         destination.db.exec(trigger.sql);
       }
       writeSqliteUserVersion(destination.db, descriptor.version);
+      if (minReader < descriptor.version) {
+        descriptor.writeSqliteMinReader?.(destination.db, minReader);
+      }
       assertSqliteIntegrity(destination.db, "Port SQLite destination");
     }
     const verified = {

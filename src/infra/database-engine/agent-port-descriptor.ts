@@ -319,7 +319,8 @@ export async function loadAgentPortDescriptor(
         .replace(/;$/, ""),
     })),
     preData: agentPostgresRuntime.sql.slice(...metadata.preData) + agentSearchPostgresRuntime.sql,
-    // The floor travels in the destination's engine metadata, never as a copied column.
+    // The floor travels in engine metadata (PostgreSQL) or `schema_meta.min_reader` written by
+    // `writeSqliteMinReader` (SQLite), never as a copied column.
     sqliteSourceOnlyColumns: { schema_meta: ["min_reader"] },
     async readMinReader(source) {
       const recorded =
@@ -335,6 +336,11 @@ export async function loadAgentPortDescriptor(
         { version: OPENCLAW_AGENT_SCHEMA_VERSION, minReader: recorded ?? undefined },
         OPENCLAW_AGENT_SCHEMA_VERSION,
       );
+    },
+    writeSqliteMinReader(db, minReader) {
+      ensureColumn(db, "schema_meta", "min_reader INTEGER");
+      // sqlite-allow-raw: the floor column is outside the copied descriptor columns.
+      db.prepare("UPDATE schema_meta SET min_reader = ? WHERE meta_key = 'primary'").run(minReader);
     },
     omittedSqliteTriggers: AGENT_SCHEMA_COMPATIBILITY.optionalCanonicalTriggerGroups.flatMap(
       (group) =>

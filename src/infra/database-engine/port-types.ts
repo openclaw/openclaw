@@ -64,6 +64,8 @@ export type PortDescriptor = PortSchema & {
   sqliteSourceOnlyColumns?: Readonly<Record<string, readonly string[]>>;
   /** Reader floor the destination records; absent is the descriptor version. */
   readMinReader?: (source: PortEndpoint) => Promise<number>;
+  /** Records a lower reader floor on a SQLite destination after its rows are copied. */
+  writeSqliteMinReader?: (db: DatabaseSync, minReader: number) => void;
 };
 export type PortEndpoint =
   | { engine: "sqlite"; db: DatabaseSync }
