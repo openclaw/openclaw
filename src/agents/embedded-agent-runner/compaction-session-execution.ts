@@ -107,6 +107,9 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     const accountingRecorder = readCompactionAccountingRecorder(params.contextEngineRuntimeContext);
     const memoryTranscript = accountingRecorder?.memoryTranscript;
     const preparedSession = accountingRecorder?.preparedSession;
+    // Rejected-history recovery reuses the manual `/compact` preparation, not its run lifecycle.
+    const manualPreparation =
+      trigger === "manual" || accountingRecorder?.manualPreparation === true;
     const sessionTarget =
       memoryTranscript?.sessionTarget ??
       preparedSession?.sessionTarget ??
@@ -169,7 +172,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     const initialSummaryOutputPolicy: CompactionSummaryOutputPolicy =
       params.summaryRefusal === "floor"
         ? "deterministic"
-        : trigger === "manual" || resolveEffectiveCompactionMode(params.config) !== "default"
+        : manualPreparation || resolveEffectiveCompactionMode(params.config) !== "default"
           ? "none"
           : "retry-invalid-once";
     const preparedCompaction = needsCompactionSessionAdapter(
@@ -476,16 +479,15 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
         const activeSession = session;
         // The resolved session budget can be smaller than the summarizer's model
         // window. Carry it into manual fitting when allowing larger replay artifacts.
-        const manualRequestBudget =
-          trigger === "manual"
-            ? createStandaloneCompactionRequestBudget({
-                maxSummaryChars: settingsManager.getCompactionSettings().maxSummaryChars,
-                contextWindow: contextTokenBudget,
-                reserveTokens: settingsManager.getCompactionReserveTokens(),
-                systemPrompt: systemPromptText,
-                tools: session?.agent.state.tools,
-              })
-            : undefined;
+        const manualRequestBudget = manualPreparation
+          ? createStandaloneCompactionRequestBudget({
+              maxSummaryChars: settingsManager.getCompactionSettings().maxSummaryChars,
+              contextWindow: contextTokenBudget,
+              reserveTokens: settingsManager.getCompactionReserveTokens(),
+              systemPrompt: systemPromptText,
+              tools: session?.agent.state.tools,
+            })
+          : undefined;
         let clientResult: Awaited<ReturnType<AgentSession["compact"]>> | undefined;
         let viewResult:
           | {
@@ -526,8 +528,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
                   accountingRecorder?.pendingRequestState ??
                   (trigger === "overflow" ? ("unresolved" as const) : undefined);
                 // Manual /compact owns its summary policy; only the refusal floor overrides it.
-                const manualSummary =
-                  trigger === "manual" && summaryOutputPolicy !== "deterministic";
+                const manualSummary = manualPreparation && summaryOutputPolicy !== "deterministic";
                 if (manualSummary && !manualRequestBudget) {
                   return {
                     status: "completed" as const,
@@ -545,6 +546,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
                     requestFromEntryId: accountingRecorder?.requestFromEntryId,
                     pendingUserEntryId: accountingRecorder?.pendingUserEntryId,
                     requestRequiresCompaction: accountingRecorder?.requestRequiresCompaction,
+                    minimumTail: accountingRecorder?.manualPreparation,
                     onSummaryReady: () => {
                       summaryReady = true;
                     },
