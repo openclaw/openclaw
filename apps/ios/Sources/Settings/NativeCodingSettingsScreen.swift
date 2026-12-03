@@ -29,10 +29,6 @@ struct NativeCodingSettingsScreen: View {
                 }
                 .settingsMenuPicker()
                 .accessibilityIdentifier("coding-open-pull-requests")
-            } footer: {
-                if self.openPullRequestsIn == .gitHub {
-                    SettingsFootnote("Pull requests open in the GitHub app if it’s installed, or in your browser.")
-                }
             }
         }
         .navigationTitle("Coding")

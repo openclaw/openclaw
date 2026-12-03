@@ -118,6 +118,18 @@ struct ChatPRReaderPullRequest: Decodable {
         return result
     }
 
+    /// The overview with the "checks" of a checks-section read for the same URL, or nil when that read has none.
+    static func merging(checks: Data, into overview: Data, url: String) -> Data? {
+        guard var document = try? JSONSerialization.jsonObject(with: overview) as? [String: Any],
+              document["url"] as? String == url,
+              let section = try? JSONSerialization.jsonObject(with: checks) as? [String: Any],
+              section["url"] as? String == url,
+              let value = section["checks"] as? [String: Any]
+        else { return nil }
+        document["checks"] = value
+        return try? JSONSerialization.data(withJSONObject: document)
+    }
+
     /// The reader's badge names the state as GitHub shows it: Open, Draft, Merged or Closed.
     var state: String? {
         guard let label = self.badge?.label.lowercased() else { return nil }
@@ -210,6 +222,7 @@ extension EnvironmentValues {
 /// pull requests to the GitHub app or the browser. Other links keep their usual handling.
 struct ChatPullRequestLinkSheet: ViewModifier {
     let viewModel: OpenClawChatViewModel
+    @Environment(\.openURL) private var openURL
     @State private var sheet: ChatActivitySheet?
 
     func body(content: Content) -> some View {
@@ -234,7 +247,21 @@ struct ChatPullRequestLinkSheet: ViewModifier {
         let readable = self.viewModel.transport is any ChatPRReaderTransport
         guard readable || linked.contains(where: { $0.id == link.id }) else { return false }
         if ChatPullRequestOpener.openOutside(url) { return true }
-        self.sheet = .pullRequest(link.id)
+        guard let reader = self.viewModel.transport as? any ChatPRReaderTransport,
+              !linked.contains(where: { $0.id == link.id })
+        else {
+            self.sheet = .pullRequest(link.id)
+            return true
+        }
+        // A Gateway without a GitHub reader can't describe a PR the chat doesn't link; the link opens as usual.
+        let id = link.id
+        Task {
+            if await reader.canReadPullRequest(url: link.url.absoluteString) {
+                if self.sheet == nil { self.sheet = .pullRequest(id) }
+            } else {
+                self.openURL(url)
+            }
+        }
         return true
     }
 }

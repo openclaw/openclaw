@@ -6,6 +6,20 @@ import UIKit
 /// Optional enrichment on opening a PR. The chat subscription stays summary-only.
 public protocol ChatPRReaderTransport: Sendable {
     func pullRequestOverview(url: String, sessionKey: String, refresh: Bool) async throws -> Data?
+    /// The reader's checks section. The overview leaves checks for a later read.
+    func pullRequestChecks(url: String, sessionKey: String) async throws -> Data?
+    /// Whether the connected Gateway can read this pull request at all.
+    func canReadPullRequest(url: String) async -> Bool
+}
+
+extension ChatPRReaderTransport {
+    public func pullRequestChecks(url _: String, sessionKey _: String) async throws -> Data? {
+        nil
+    }
+
+    public func canReadPullRequest(url _: String) async -> Bool {
+        true
+    }
 }
 
 struct ChatPRReaderOverview: Decodable {
@@ -80,7 +94,15 @@ final class ChatPRReader {
         self.failures.remove(pr.url)
         let task = Task { [weak self] in
             guard !Task.isCancelled else { return }
-            let data = try? await transport.pullRequestOverview(url: pr.url, sessionKey: sessionKey, refresh: changed)
+            var data = try? await transport.pullRequestOverview(url: pr.url, sessionKey: sessionKey, refresh: changed)
+            // A PR the chat doesn't link has no pushed checks, so an open or draft one reads them from GitHub.
+            if pr.details == nil, let overview = data,
+               let state = ChatPRReaderPullRequest.decode(overview, for: pr.url)?.state,
+               state == "open" || state == "draft",
+               let checks = try? await transport.pullRequestChecks(url: pr.url, sessionKey: sessionKey)
+            {
+                data = ChatPRReaderPullRequest.merging(checks: checks, into: overview, url: pr.url) ?? overview
+            }
             guard !Task.isCancelled, let self else { return }
             self.reads[pr.url] = nil
             guard let data, let overview = ChatPRReaderOverview.decode(data, for: pr.url) else {

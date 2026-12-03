@@ -54,15 +54,24 @@ struct ChatPullRequestLinksTests {
 
     @Test func readerOverviewDescribesAnUnlinkedPullRequest() throws {
         let request = try #require(ChatActivityPullRequest.unlinked(id: "lisbon-trip/booking-notes#4207"))
+        // The overview section leaves checks for a later read, as the Gateway's GitHub reader does.
         let overview = Data("""
         {"url":"https://github.com/lisbon-trip/booking-notes/pull/4207","title":"Add the ferry times",
          "author":"molty","badge":{"label":"Draft","tone":"neutral"},"filesTotal":3,
+         "deferredSections":["checks","files","discussion"],
          "metadata":[{"label":"Additions","value":"+86"},{"label":"Deletions","value":"−17"},
-                     {"label":"Branch","value":"trip/ferries → main"}],
-         "checks":{"state":"pending","items":[{"name":"build","state":"success"},{"name":"lint","state":"failure"},
-                   {"name":"test","state":"pending"},{"name":"docs","state":"neutral"}]}}
+                     {"label":"Branch","value":"trip/ferries → main"}]}
         """.utf8)
-        let reader = try #require(ChatPRReaderPullRequest.decode(overview, for: request.url))
+        let checks = Data("""
+        {"url":"https://github.com/lisbon-trip/booking-notes/pull/4207",
+         "checks":{"state":"pending","summary":"1 failed","total":4,"truncated":false,
+                   "items":[{"name":"build","state":"success"},{"name":"lint","state":"failure"},
+                            {"name":"test","state":"pending"},{"name":"docs","state":"neutral"}]}}
+        """.utf8)
+        let bare = try #require(ChatPRReaderPullRequest.decode(overview, for: request.url)?.pullRequest(for: request))
+        #expect(bare.details?.checks == nil)
+        let merged = try #require(ChatPRReaderPullRequest.merging(checks: checks, into: overview, url: request.url))
+        let reader = try #require(ChatPRReaderPullRequest.decode(merged, for: request.url))
         let pr = try #require(reader.pullRequest(for: request))
         #expect(pr.id == "lisbon-trip/booking-notes#4207")
         #expect(pr.title == "Add the ferry times")
@@ -75,6 +84,9 @@ struct ChatPullRequestLinksTests {
         #expect(details.author?.login == "molty")
         #expect(details.checks == .init(state: "failing", passed: 1, failed: 1, skipped: 1, running: 1))
         #expect(pr.liveChecks(status: "ready") == details.checks)
+        // Checks for another URL never land on this PR.
+        let other = Data(#"{"url":"https://github.com/lisbon-trip/booking-notes/pull/1","checks":{"items":[]}}"#.utf8)
+        #expect(ChatPRReaderPullRequest.merging(checks: other, into: overview, url: request.url) == nil)
     }
 
     @Test func readerOverviewForAnotherURLOrWithoutStateIsIgnored() throws {
