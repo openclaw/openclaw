@@ -232,6 +232,7 @@ async function runUpdateInBackground(
   });
   const restart = {
     reason: "update.run",
+    updateRunId: runId,
     sessionKey: options.sessionKey,
     delayMs: normalizeGatewayRestartDelayMs(options.restartDelayMs),
   };
