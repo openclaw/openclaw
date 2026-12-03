@@ -96,6 +96,7 @@ export async function startCodexAttemptThread(params: {
   disableLoginShell?: boolean;
   buildAttemptParams: () => EmbeddedRunAttemptParams;
   runtimeModelId?: string;
+  preparedRuntimePrompt?: Parameters<typeof startOrResumeThread>[0]["preparedRuntimePrompt"];
   sessionAgentId: string;
   effectiveWorkspace: string;
   effectiveCwd: string;
@@ -453,6 +454,7 @@ export async function startCodexAttemptThread(params: {
                 authority: params.authority,
                 params: params.buildAttemptParams(),
                 runtimeModelId: params.runtimeModelId,
+                preparedRuntimePrompt: params.preparedRuntimePrompt,
                 agentId: params.sessionAgentId,
                 agentDir: params.agentDir,
                 cwd: startupExecutionCwd,

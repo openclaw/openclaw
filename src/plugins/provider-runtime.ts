@@ -7,6 +7,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { resolveGpt5SystemPromptContribution } from "../agents/gpt5-prompt-overlay.js";
 import { getRegisteredAgentHarness } from "../agents/harness/registry.js";
+import type { PreparedModelProfile } from "../agents/model-profile.js";
 import {
   applyPluginTextReplacements,
   mergePluginTextTransforms,
@@ -157,6 +158,7 @@ export const runProviderDynamicModel = normalizedRuntimeHook("resolveDynamicMode
 export function resolveProviderSystemPromptContribution(
   params: ProviderRuntimeLookup & {
     runtimeHandle?: ProviderRuntimePluginHandle;
+    modelProfile?: PreparedModelProfile;
     context: ProviderSystemPromptContributionContext;
   },
 ): ProviderSystemPromptContribution | undefined {

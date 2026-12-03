@@ -57,6 +57,7 @@ import {
   startOrResumeThreadWithEmptySkillCatalog as startOrResumeThreadImpl,
   writeNativeCatalogFixture,
 } from "./thread-lifecycle.test-fixtures.js";
+import * as threadPrompt from "./thread-prompt.js";
 import {
   attestCodexRestrictedToolSurfaceMcpServersDisabled,
   buildThreadResumeParams,
@@ -1425,7 +1426,14 @@ describe("Codex app-server supervised branch lifecycle", () => {
       appServerRuntimeFingerprint: "codex-runtime-v1",
     };
 
+    const preparePrompt = vi.spyOn(threadPrompt, "prepareCodexThreadPrompt");
     const materialized = await startOrResumeThread(commonParams);
+    expect(preparePrompt).toHaveBeenCalledTimes(1);
+    expect(preparePrompt.mock.results.at(-1)?.value.modelProfile?.resolved.context).toMatchObject({
+      providerId: "native-provider",
+      canonicalModelId: "native-effective",
+      runtime: "codex",
+    });
 
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       "config/read",
@@ -1528,6 +1536,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
         startOrResumeThread({
           ...commonParams,
           client,
+          preparedRuntimePrompt: preparePrompt.mock.results[0]?.value,
           signal: AbortSignal.timeout(10_000),
           appServerRuntimeFingerprint: "codex-runtime-v2",
         }),
@@ -1541,6 +1550,12 @@ describe("Codex app-server supervised branch lifecycle", () => {
       "thread/resume",
       "thread/inject_items",
     ]);
+    expect(preparePrompt).toHaveBeenCalledTimes(1);
+    expect(preparePrompt.mock.results.at(-1)?.value.modelProfile?.resolved.context).toMatchObject({
+      providerId: "native-provider",
+      canonicalModelId: "native-effective",
+      runtime: "codex",
+    });
     expect(request.mock.calls[0]?.[1]).toEqual({ threadId: finalThreadId, includeTurns: false });
     expect(request.mock.calls[4]?.[1]).not.toHaveProperty("model");
     expect(request.mock.calls[4]?.[1]).not.toHaveProperty("modelProvider");
