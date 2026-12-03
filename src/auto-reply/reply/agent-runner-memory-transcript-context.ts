@@ -13,6 +13,7 @@ import {
   readSessionMessagesAsync,
   readSessionTranscriptAccountingAsync,
 } from "../../gateway/session-transcript-readers.js";
+import { normalizeSlotValue } from "../../plugins/slots.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 
@@ -150,6 +151,7 @@ export async function estimateContextTokensFromSessionTranscript(
   }: Parameters<typeof readPreflightTranscriptContextMessages>[0] & {
     abortSignal?: AbortSignal;
     contextWindowTokens: number;
+    contextEngineId?: string;
   },
   initialSnapshot?: SessionTranscriptAccountingSnapshot,
 ): Promise<TranscriptTokenEstimate | undefined> {
@@ -171,6 +173,13 @@ export async function estimateContextTokensFromSessionTranscript(
       }));
     const usage = snapshot.usage;
     const providerUsage = hasUsableProviderPromptUsage(usage) ? usage : undefined;
+    const contextEngineId = normalizeSlotValue(params.contextEngineId);
+    if (!providerUsage && contextEngineId && contextEngineId !== "legacy") {
+      // Searchable history is not the engine's prompt. Leave unknown pressure to
+      // attempt preflight, which measures the selected assembly, system and tools.
+      // That boundary also covers an unavailable engine's fallback to legacy.
+      return undefined;
+    }
     const messages = providerUsage
       ? providerUsage.trailingMessages
       : await readPreflightTranscriptContextMessages({ ...params, sessionId }, abortSignal);
