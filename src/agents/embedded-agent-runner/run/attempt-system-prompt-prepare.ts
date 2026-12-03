@@ -37,6 +37,7 @@ import { buildSubagentStandingInstructions } from "../../subagents/spawn/subagen
 import type { buildConfiguredAgentSystemPrompt } from "../../system-prompt-config.js";
 import { buildSystemPromptReport } from "../../system-prompt-report.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
+import type { ToolSearchConfig } from "../../tool-search-protocol.js";
 import type { ToolSearchCatalogRef } from "../../tool-search.js";
 import { buildRunGrantedToolDirectory, buildToolSchemaDirectoryPrompt } from "../../tool-search.js";
 import type { ToolUsageRankingSnapshot } from "../../tool-usage-ranking.js";
@@ -104,6 +105,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   toolSearchCatalogRef?: ToolSearchCatalogRef;
   toolSearchDirectoryEnabled: boolean;
   deferredToolsDirectlyCallable?: boolean;
+  toolSearchConfig?: ToolSearchConfig;
   toolSearchRuntimeConfig: EmbeddedRunAttemptParams["config"];
 }) {
   const { attempt } = params;
@@ -191,6 +193,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
             {
               config: attempt.config,
               runtimeConfig: params.toolSearchRuntimeConfig,
+              toolSearchConfig: params.toolSearchConfig,
               agentId: params.setup.sessionAgentId,
               sessionKey: params.setup.sandboxSessionKey,
               sessionId: attempt.sessionId,

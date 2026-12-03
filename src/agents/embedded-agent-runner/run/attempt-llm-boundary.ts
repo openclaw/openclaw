@@ -580,7 +580,7 @@ export function installModelPromptProjection(params: {
 }
 
 // Current text-only turns arrive as arrays; stored turns are strings. Keep their
-// provider bytes identical without collapsing attachment or multi-block turns (#3658).
+// provider bytes identical without collapsing attachment or multi-block turns.
 function canonicalizeTextOnlyUserContent(content: unknown): unknown {
   if (!Array.isArray(content) || content.length !== 1) {
     return content;

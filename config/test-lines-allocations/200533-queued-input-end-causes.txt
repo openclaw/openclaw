@@ -1,4 +1,4 @@
-# PR #200533: retain queued-input ending, restart, and migration regressions.
+# Retain queued-input ending, restart, and migration regressions.
 # session-controller-model: durable FIFO replay, exact-once custody, Stop/reset,
 # and owner/delivery settlement under interruption.
 # openclaw-agent-pending-inputs-schema and db-engine.postgres: schema-42 upgrade,

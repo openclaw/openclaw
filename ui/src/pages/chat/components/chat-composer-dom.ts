@@ -9,8 +9,10 @@ import {
 import { cancelLayout, scheduleLayout } from "../../../lib/layout-frame.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { observeResize } from "../../../lib/reactive/observers.ts";
-import { captureChatSessionScrollPosition } from "../scroll.ts";
-import { publishTranscriptScroll } from "./chat-transcript-scroll-events.ts";
+import {
+  captureChatSessionScrollPosition,
+  publishTranscriptScroll,
+} from "./chat-transcript-scroll-events.ts";
 
 const COMPOSER_CHROME_INTERACTIVE_SELECTOR =
   "a[href],button,input,select,textarea,summary,[popover],[contenteditable='true'],[role='button'],[role='menu'],[role='listbox'],[role='option']";
@@ -654,13 +656,13 @@ export function focusComposerFromChrome(
   }
 }
 
-export function restoreHistoryCaret(target: HTMLTextAreaElement, direction: "up" | "down") {
+export function restoreHistoryCaret(target: HTMLTextAreaElement, key: "ArrowUp" | "ArrowDown") {
   requestAnimationFrame(() => {
     if (!composerInputHasFocus(target)) {
       return;
     }
     adjustTextareaHeight(target);
-    const caret = direction === "up" ? 0 : target.value.length;
+    const caret = key === "ArrowUp" ? 0 : target.value.length;
     selectComposerInput(target, caret, caret);
   });
 }

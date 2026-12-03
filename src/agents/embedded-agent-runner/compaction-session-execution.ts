@@ -569,8 +569,8 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
             const outcome = await compactClient(
               serverAttempt === "context-overflow" ? "deterministic" : initialSummaryOutputPolicy,
             ).catch(async (error: unknown) => {
-              // Caller Stop, run timeout, and the outer host deadline abort params.abortSignal
-              // (#133260, #159105, #130993); manual /compact reports its own failure.
+              // Caller Stop, run timeout, and the outer host deadline abort params.abortSignal;
+              // manual /compact reports its own failure.
               if (
                 trigger === "manual" ||
                 params.abortSignal?.aborted ||
@@ -588,7 +588,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
               // The timed-out request consumed the delegated window too. Rearm it
               // synchronously, before its same-window timer fires behind the commit.
               refreshCompactionWatchdogs();
-              // The same summary would time out again next turn (#164220): commit the
+              // The same summary would time out again next turn: commit the
               // prepared cut without one.
               log.warn(
                 `[compaction-diag] fallback runId=${runId} sessionKey=${params.sessionKey ?? params.sessionId} ` +

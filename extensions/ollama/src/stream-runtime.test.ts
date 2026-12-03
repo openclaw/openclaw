@@ -8,12 +8,10 @@ import { createRequireRecord, makeAgentAssistantMessage } from "openclaw/plugin-
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createModel } from "../model.test-support.js";
 
-const { guardedFetch } = vi.hoisted(() => ({
-  guardedFetch: vi.fn(),
-}));
+const guardedFetch = vi.hoisted(() => vi.fn());
 
-// mock-isolation: Keep HTTP and DNS access inside the synthetic stream transport.
-vi.mock("openclaw/plugin-sdk/ssrf-runtime", () => ({
+vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>()),
   fetchWithSsrFGuard: guardedFetch,
 }));
 
