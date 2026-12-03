@@ -283,6 +283,25 @@ describe("setup inference plugin ownership", () => {
       }),
   );
 
+  it("gives a custom loopback provider the 90-second setup budget", async () => {
+    const route = embeddedRoute("openclaw", "custom-127-0-0-1-8080", "fixture-model");
+    route.runConfig.models = {
+      providers: {
+        [route.provider]: {
+          baseUrl: "http://127.0.0.1:8080/v1",
+          api: "openai-completions",
+          models: [],
+        },
+      },
+    };
+    const run = vi
+      .spyOn(embeddedAgent, "runEmbeddedAgent")
+      .mockClear()
+      .mockResolvedValue(probeReply(route));
+    await expect(runProbe(route)).resolves.toMatchObject({ ok: true });
+    expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ timeoutMs: 90_000 }));
+  });
+
   it("runs an uncapped read-only probe with a detached transcript", async () => {
     const route = embeddedRoute("openclaw");
     vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(async (params) => {

@@ -1,12 +1,16 @@
-import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import {
+  findNormalizedProviderValue,
+  normalizeProviderId,
+} from "@openclaw/model-catalog-core/provider-id";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import { isLocalProviderBaseUrl } from "../agents/model-provider-local.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 
 /**
- * Whether a route's provider runs on this machine, per plugin pricing metadata
- * (`external: false`). Local servers may load a model before answering, so their
- * system-agent turns get a longer budget than remote APIs. Unknown means remote.
+ * Local servers may load a model before answering, so their system-agent turns
+ * get a longer budget than remote APIs. Prefer plugin pricing metadata
+ * (`external: false`), then a configured local endpoint. Unknown means remote.
  */
 export function isLocalSystemAgentRoute(route: {
   runConfig: OpenClawConfig;
@@ -26,13 +30,21 @@ export function isLocalSystemAgentRoute(route: {
       normalizeProviderId(route.provider),
       normalizeProviderId(route.modelLabel.split("/", 1)[0] ?? ""),
     ]);
-    return snapshot.plugins.some((plugin) =>
-      Object.entries(plugin.modelPricing?.providers ?? {}).some(
-        ([provider, pricing]) =>
-          providers.has(normalizeProviderId(provider)) && pricing.external === false,
-      ),
-    );
+    if (
+      snapshot.plugins.some((plugin) =>
+        Object.entries(plugin.modelPricing?.providers ?? {}).some(
+          ([provider, pricing]) =>
+            providers.has(normalizeProviderId(provider)) && pricing.external === false,
+        ),
+      )
+    ) {
+      return true;
+    }
   } catch {
-    return false;
+    // The configured endpoint still provides locality when plugin metadata is unavailable.
   }
+  const providers = route.runConfig.models?.providers;
+  const provider =
+    providers?.[route.provider] ?? findNormalizedProviderValue(providers, route.provider);
+  return Boolean(provider && provider.remote !== true && isLocalProviderBaseUrl(provider.baseUrl));
 }
