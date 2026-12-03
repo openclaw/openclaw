@@ -9,6 +9,7 @@ describe("AppSidebar catalog session visibility", () => {
     grouping: "project" | "none",
     sessionCount = 7,
     nextCursor?: string,
+    cwd = (_index: number) => "/workspace/openclaw",
   ) => {
     const gateway = createGateway({} as GatewayBrowserClient);
     const { sidebar } = await mountSidebar(gateway, createSessions("main", ["agent:main:main"]));
@@ -32,7 +33,7 @@ describe("AppSidebar catalog session visibility", () => {
             sessions: Array.from({ length: sessionCount }, (_, index) => ({
               threadId: `thread-${index + 1}`,
               name: `Session ${index + 1}`,
-              cwd: "/workspace/openclaw",
+              cwd: cwd(index),
               status: "stored" as const,
               archived: false,
               canContinue: true,
@@ -116,6 +117,18 @@ describe("AppSidebar catalog session visibility", () => {
       expect(remote()?.textContent?.trim()).toBe("Show more");
     },
   );
+
+  it("keeps catalog discovery available across project groups", async () => {
+    const sidebar = await mountCatalog("project", 8, "second-page", (index) =>
+      index === 7 ? "/workspace/other" : "/workspace/openclaw",
+    );
+    expect(sidebar.querySelectorAll(".sidebar-session-catalog-project__head")).toHaveLength(2);
+    expect(sidebar.querySelectorAll("[data-catalog-session-key]")).toHaveLength(6);
+    expect(
+      sidebar.querySelector<HTMLButtonElement>('[data-session-catalog-load-more="codex"]')
+        ?.disabled,
+    ).toBe(false);
+  });
 
   it("omits the control when a group has five sessions", async () => {
     const sidebar = await mountCatalog("none", 5);
