@@ -230,7 +230,9 @@ export function prepareProjectedSessionPresentation(
   const runState = (
     key: string,
     source: Pick<records.MaterializedRow["materialized"]["source"], "entry" | "parsedKey">,
-  ) => projectPreparedSessionRunState(key, source, now, preparedRowContext);
+    visibleDescendantActivity?: boolean,
+  ) =>
+    projectPreparedSessionRunState(key, source, now, preparedRowContext, visibleDescendantActivity);
   const active = (
     record: Pick<
       records.MaterializedRow,
@@ -278,6 +280,29 @@ export function prepareProjectedSessionPresentation(
       agentId ?? (owner?.ok ? owner.agentId : undefined),
       storePath,
     );
+  };
+  const subagentDescendants = (
+    record: Pick<records.SelectionRow, "key" | "agentId" | "storeTarget">,
+    hasChildren: boolean,
+    publishedLinks?: records.MaterializedRow["materialized"]["source"]["childLinks"],
+  ) => {
+    const linked = hasChildren
+      ? projection.readLinkedSubagentWork(
+          { key: record.key, agentId: record.agentId, storePath: record.storeTarget.storePath },
+          preparedRowContext,
+          now,
+          entryFilter ? canReadLinkedEntry : undefined,
+          publishedLinks,
+        )
+      : undefined;
+    return {
+      active: linked?.active === true,
+      visibleDescendantActivity: entryFilter ? linked?.active === true : undefined,
+      expiresAt: Math.min(
+        preparedRowContext.subagentRuns.nextChangeAt(record.key, Boolean(entryFilter)),
+        linked?.expiresAt ?? Infinity,
+      ),
+    };
   };
   const listView = (
     opts: SessionsListParams,
@@ -424,7 +449,7 @@ export function prepareProjectedSessionPresentation(
       }
       excludedSwarmKeys = excluded.size ? excluded : undefined;
     }
-    const childActivity = projection.readChildActivity(
+    let childActivity = projection.readChildActivity(
       record,
       now,
       excludedChildKeys,
@@ -432,7 +457,29 @@ export function prepareProjectedSessionPresentation(
     );
     // Writers replace materialized facts; only live run, placement and clock facts need
     // comparison here. These witnesses never grant disclosure to another recipient.
-    const temporal = runState(record.key, record.materialized.source);
+    let temporal = runState(record.key, record.materialized.source);
+    if (
+      entryFilter &&
+      (temporal.fields.hasActiveSubagentRun || childActivity.hasActiveSubagentRun)
+    ) {
+      const own = runState(record.key, record.materialized.source, false);
+      if (!own.fields.hasActiveSubagentRun) {
+        // A direct run already proves activity. Otherwise only a readable path to work
+        // may set the published flag, including when the registry credits this ancestor.
+        temporal = own;
+        const links = record.materialized.source.childLinks;
+        const visible = subagentDescendants(
+          record,
+          Boolean(links?.length),
+          excludedChildKeys?.size
+            ? links?.filter((link) => !excludedChildKeys.has(link.key))
+            : links,
+        ).active;
+        if (childActivity.hasActiveSubagentRun !== visible) {
+          childActivity = { ...childActivity, hasActiveSubagentRun: visible };
+        }
+      }
+    }
     let published = publicationRows?.get(record.materialized);
     if (publicationState) {
       const liveModel = resolveProjectedAgentRunModel({
@@ -533,7 +580,8 @@ export function prepareProjectedSessionPresentation(
     recipientFacts[8] = recipientView?.invitedAccess;
     recipientFacts[9] = recipientView?.invitedPermission;
     recipientFacts[10] = personalPin;
-    recipientFacts.length = 11;
+    recipientFacts[11] = childActivity.hasActiveSubagentRun;
+    recipientFacts.length = 12;
     const variants = signature === undefined ? undefined : views?.get(signature);
     const current = variants?.find((cached) => sameSessionRowFacts(cached.facts, recipientFacts));
     if (current) {
@@ -618,7 +666,7 @@ export function prepareProjectedSessionPresentation(
   };
   return {
     rowContext: preparedRowContext,
-    canReadLinkedEntry,
+    subagentDescendants,
     active,
     sharing,
     target,

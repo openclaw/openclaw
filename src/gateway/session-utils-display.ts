@@ -136,6 +136,8 @@ export type GatewaySessionRunStateCache = {
 export function projectGatewaySessionRunState(params: {
   key: string;
   projectRunProgress?: ReturnType<typeof prepareProjectedAgentRunProgressState>;
+  /** A recipient-scoped traversal replaces registry-wide descendant activity. */
+  visibleDescendantActivity?: boolean;
   /** Only immutable prepared entry/run facts may retain their presentation. */
   cache?: GatewaySessionRunStateCache;
   parsedKey?: ReturnType<typeof parseAgentSessionKey>;
@@ -153,7 +155,9 @@ export function projectGatewaySessionRunState(params: {
   // Follow-up turns retain the child session while owning a different run from its original spawn.
   const hasActiveSubagentRun =
     liveSubagentRunActive ||
-    subagentRuns.countActiveDescendantRuns(key) > 0 ||
+    (params.visibleDescendantActivity ??
+      (subagentRuns.countActiveDescendantRuns(key) > 0 ||
+        rowContext?.projectedSubagentActivity?.has(key) === true)) ||
     ((subagent !== null || entry?.spawnedBy !== undefined) &&
       rowContext?.projectedAgentRuns !== undefined &&
       (params.projectRunProgress
@@ -165,8 +169,7 @@ export function projectGatewaySessionRunState(params: {
               (params.parsedKey === undefined ? parseAgentSessionKey(key) : params.parsedKey)
                 ?.agentId ?? "",
             index: rowContext.projectedAgentRuns,
-          })) !== undefined) ||
-    rowContext?.projectedSubagentActivity?.has(key) === true;
+          })) !== undefined);
   // Clock views and live custody can change without a topology publication.
   // Compare their current facts before reusing an immutable projection.
   const previous = params.cache?.current;
@@ -286,12 +289,21 @@ export function projectPreparedSessionChild(
   now: number,
   rowContext: NonNullable<Parameters<typeof projectGatewaySessionRunState>[0]["rowContext"]>,
   hasActiveDescendantRun = false,
+  visibleOnly = false,
 ) {
   // A child paused on sessions_yield still owes its parent a result. Its own row keeps
   // hasActiveSubagentRun for live work, so readers can tell paused alone from waiting.
-  const { fields } = projectGatewaySessionRunState({ ...child, now, rowContext });
+  const { fields } = projectGatewaySessionRunState({
+    ...child,
+    now,
+    rowContext,
+    visibleDescendantActivity: visibleOnly ? hasActiveDescendantRun : undefined,
+  });
   const active =
-    hasActiveDescendantRun || fields.hasActiveSubagentRun || fields.subagentRunState === "paused";
+    hasActiveDescendantRun ||
+    fields.hasActiveSubagentRun ||
+    fields.subagentRunState === "paused" ||
+    (visibleOnly && rowContext.subagentRuns.retainsChildRun(parentKey, child.key));
   return {
     included: resolveSessionChildOwners({
       ...child,

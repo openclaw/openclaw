@@ -114,7 +114,9 @@ export type SessionListFilterParams = {
   involvingActorId?: string;
   ownerFirstActorId?: string;
   projectActiveRun?: SessionListActiveRunProjector;
-  subagentViewFor?: (key: string) => SessionsListParams["subagentView"];
+  subagentViewFor?: (
+    key: string,
+  ) => { view: NonNullable<SessionsListParams["subagentView"]>; expiresAt: number } | undefined;
   involvementKeys: (profileId: string, personal: boolean) => ReadonlySet<string>;
 };
 
@@ -496,8 +498,13 @@ export function filterSessionEntries(
         continue;
       }
     }
-    if (opts.subagentView && params.subagentViewFor?.(key) !== opts.subagentView) {
-      continue;
+    if (opts.subagentView) {
+      const work = params.subagentViewFor?.(key);
+      // A deadline also moves a readable row into the complementary window.
+      activityExpiresAt = Math.min(activityExpiresAt, work?.expiresAt ?? Infinity);
+      if (work?.view !== opts.subagentView) {
+        continue;
+      }
     }
     if (
       entry.snoozedUntil !== undefined &&

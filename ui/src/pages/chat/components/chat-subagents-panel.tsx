@@ -178,11 +178,8 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
       (previous) => {
         const owner = data();
         return previous &&
-          !owner.loading &&
-          ((owner.error && !owner.rows.length) ||
-            (owner.hasCompleteRoster &&
-              !owner.error &&
-              !owner.rows.some((row) => row.session.key === previous.key)))
+          ((!owner.loading && owner.error && !owner.rows.length) ||
+            owner.detailAbsent(previous.key))
           ? null
           : (previous ?? null);
       },
@@ -619,6 +616,20 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                 prop:active={false}
                 prop:presented={props.presented}
                 prop:onBackToSubagents={() => setSelected(null)}
+                prop:onSessionDeleted={(
+                  _paneId: string,
+                  key: string,
+                  _replacement: string,
+                  pending?: boolean,
+                ) => {
+                  if (
+                    !pending &&
+                    detailId() === identity &&
+                    data().confirmedDetailDeletion(key, selected()?.agentId)
+                  ) {
+                    setSelected(null);
+                  }
+                }}
                 prop:onPaneSessionChange={(
                   _paneId: string,
                   key: string,

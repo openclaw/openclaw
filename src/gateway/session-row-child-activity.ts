@@ -61,12 +61,26 @@ export function createSessionRowChildActivity(
   const dependents = new Map<string, Set<Parent>>();
   let agentRevision = readAgentRunIndexVersion();
   let reservationRevision = readSwarmReservationRevision();
+  function readableLinks(links: readonly Link[], canRead?: CanReadChild) {
+    if (!canRead || !links.length) {
+      return links;
+    }
+    // One unreadable physical link excludes the key for this parent at every depth.
+    const hidden = new Set<string>();
+    for (const link of links) {
+      if (!canRead(link.key, link.entry, link.agentId, link.storePath)) {
+        hidden.add(link.key);
+      }
+    }
+    return hidden.size ? links.filter((link) => !hidden.has(link.key)) : links;
+  }
   function projectChild(
     link: Link,
     parentKey: string,
     context: SessionListRowContext,
     now: number,
     path: Set<string>,
+    canRead?: CanReadChild,
   ): Omit<Contribution, "link"> {
     const id = childId(link);
     if (path.has(id)) {
@@ -75,19 +89,26 @@ export function createSessionRowChildActivity(
     path.add(id);
     let activeDescendant = false;
     let expires = Math.min(
-      context.subagentRuns.nextChangeAt(link.key),
+      context.subagentRuns.nextChangeAt(link.key, Boolean(canRead)),
       sessionChildLinkExpiresAt(link.key, link.entry, context.subagentRuns, now),
     );
     let volatile = context.subagentRuns.hasUnendedRuns(link.key);
-    for (const child of readChildren(link)) {
-      const descendant = projectChild(child, link.key, context, now, path);
+    for (const child of readableLinks(readChildren(link), canRead)) {
+      const descendant = projectChild(child, link.key, context, now, path, canRead);
       activeDescendant ||= descendant.included && descendant.active === true;
       expires = Math.min(expires, descendant.expires);
       volatile ||= descendant.volatile;
     }
     path.delete(id);
     return {
-      ...projectPreparedSessionChild(link, parentKey, now, context, activeDescendant),
+      ...projectPreparedSessionChild(
+        link,
+        parentKey,
+        now,
+        context,
+        activeDescendant,
+        Boolean(canRead),
+      ),
       expires,
       volatile,
     };
@@ -120,28 +141,28 @@ export function createSessionRowChildActivity(
   }
   return {
     // Cold selection has committed links even before their parent has a display row.
-    hasVisibleActiveChild(
+    readLinkedSubagentWork(
       this: void,
       parent: ChildIdentity,
       context: SessionListRowContext,
       now: number,
-      canRead: CanReadChild,
+      canRead?: CanReadChild,
+      publishedLinks?: readonly Link[],
     ) {
-      const links = readChildren(parent);
-      // As in row presentation, one unreadable physical link excludes its key.
-      const hidden = new Set(
-        links
-          .filter((link) => !canRead(link.key, link.entry, link.agentId, link.storePath))
-          .map((link) => link.key),
-      );
+      let active = false;
+      let expiresAt = Infinity;
       const path = new Set([childId(parent)]);
-      return links.some((link) => {
-        if (hidden.has(link.key)) {
-          return false;
+      // Publication supplies its already authorized direct links. Selection starts from metadata.
+      for (const link of publishedLinks ?? readableLinks(readChildren(parent), canRead)) {
+        const child = projectChild(link, parent.key, context, now, path, canRead);
+        active ||= child.included && child.active === true;
+        expiresAt = Math.min(expiresAt, child.expires);
+        if (active && publishedLinks) {
+          // Presentation consumes the work flag; only list selection schedules a deadline.
+          break;
         }
-        const child = projectChild(link, parent.key, context, now, path);
-        return child.included && child.active;
-      });
+      }
+      return { active, expiresAt };
     },
     invalidate,
     invalidateRuntime(keys?: Iterable<string>) {
@@ -478,7 +499,7 @@ export function createSessionRowChildProjection(params: {
       }
     },
     readers: {
-      hasVisibleActiveChild: activity.hasVisibleActiveChild,
+      readLinkedSubagentWork: activity.readLinkedSubagentWork,
       readChildVisibility: (...args: Parameters<typeof visibility.read>) => {
         const owner = args[0].privateSource ? createSessionRowChildVisibility() : visibility;
         return owner.read(...args);

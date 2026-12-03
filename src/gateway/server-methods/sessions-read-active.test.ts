@@ -280,53 +280,94 @@ it("pages working child agents ahead of newer finished sessions within the paren
   });
 });
 
-it("includes cold archived coordinators in the correct child window before paging", async () => {
+it("derives archived coordinator work only from visible descendants at every depth", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const config: OpenClawConfig = { agents: { entries: { main: {} } } };
     setRuntimeConfigSnapshot(config);
     const parent = "agent:main:dashboard:parent";
-    const visible = "agent:main:subagent:visible-branch";
-    const hidden = "agent:main:subagent:hidden-branch";
-    const visibleLeaf = "agent:main:subagent:visible-leaf";
-    const hiddenLeaf = "agent:main:subagent:hidden-leaf";
-    for (const [sessionKey, spawnedBy] of [
-      [visible, parent],
-      [hidden, parent],
-      [visibleLeaf, visible],
-      [hiddenLeaf, hidden],
-    ] as const) {
-      await upsertSessionEntryCore(
-        { agentId: "main", sessionKey },
-        {
-          sessionId: sessionKey,
-          updatedAt: 1,
-          archivedAt: 2,
-          spawnedBy,
-          visibility: sessionKey === hiddenLeaf ? "draft" : "shared",
-          createdActor: { type: "human", source: "profile", id: "other@example.test" },
-        },
-      );
-    }
-    // The durable navigation parent differs from the run's controller: only the
-    // caller-visible stored child link can make this archived coordinator working.
-    for (const leaf of [visibleLeaf, hiddenLeaf]) {
-      await addReadSubagent(leaf, leaf, "agent:main:controller", {
-        pauseReason: "sessions_yield",
-        endedAt: 3,
+    const now = Date.now();
+    for (const family of ["shared", "draft"] as const) {
+      const root = `agent:main:subagent:${family}`;
+      const middle = `${root}-middle`;
+      const leaf = `${root}-leaf`;
+      for (const [sessionKey, spawnedBy] of [
+        [root, parent],
+        [middle, root],
+        [leaf, middle],
+      ] as const) {
+        await upsertSessionEntryCore(
+          { agentId: "main", sessionKey },
+          {
+            sessionId: sessionKey,
+            updatedAt: now,
+            archivedAt: now,
+            spawnedBy,
+            visibility: sessionKey === leaf ? family : "shared",
+            createdActor: { type: "human", source: "profile", id: "other@example.test" },
+          },
+        );
+      }
+      // Both the registry and durable link tree lead back to the coordinator.
+      await addReadSubagent(middle, middle, root, {
+        endedAt: now,
         endedReason: "subagent-complete",
       });
+      const startedAt = family === "draft" ? now - 60_000 : now;
+      await addReadSubagent(leaf, leaf, middle, { startedAt, createdAt: startedAt });
     }
-    const { list } = sessionReader(config);
+    const { list, context } = sessionReader(config);
     const query = { spawnedBy: parent, archived: true, limit: 1 };
     for (const [subagentView, expected] of [
-      ["working", visible],
-      ["finished", hidden],
+      ["finished", "draft"],
+      ["working", "shared"],
     ] as const) {
       const result = await list({ ...query, subagentView });
       expect(result.totalCount).toBe(1);
-      expect(result.sessions.map((row) => row.key)).toEqual([expected]);
+      expect(result.activityExpiresAt).toBe(now + 2 * 60 * 60 * 1_000);
+      expect(result.sessions.map((row) => row.key)).toEqual([`agent:main:subagent:${expected}`]);
       expect(Boolean(result.sessions[0]?.hasActiveSubagentRun)).toBe(subagentView === "working");
     }
+    const plain = await list({ ...query, limit: 5 });
+    expect(
+      plain.sessions.find((row) => row.key.endsWith(":draft"))?.hasActiveSubagentRun === true,
+    ).toBe(false);
+    const creator = sessionReader(config, "other@example.test", context);
+    const all = await creator.list({ ...query, subagentView: "working", limit: 5 });
+    expect(all.totalCount).toBe(2);
+    expect(all.activityExpiresAt).toBe(now - 60_000 + 2 * 60 * 60 * 1_000);
+  });
+});
+
+it("wakes both filtered child windows at a visible descendant's registration deadline", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config: OpenClawConfig = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(config);
+    const started = Date.now();
+    const expires = started + 2 * 60 * 60 * 1000;
+    const parent = "agent:main:parent";
+    const root = "agent:main:subagent:coordinator";
+    const leaf = "agent:main:subagent:orphan";
+    for (const [sessionKey, spawnedBy] of [
+      [root, parent],
+      [leaf, root],
+    ] as const) {
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey },
+        { sessionId: sessionKey, updatedAt: started, spawnedBy, visibility: "shared" },
+      );
+    }
+    await addReadSubagent("orphan-run", leaf, root, { createdAt: started, startedAt: started });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(expires);
+    const { list } = sessionReader(config);
+    const query = { spawnedBy: parent, limit: 1 };
+    const live = await list({ ...query, subagentView: "working" });
+    const history = await list({ ...query, subagentView: "finished" });
+    expect(live.totalCount).toBe(1);
+    expect(history.totalCount).toBe(0);
+    expect([live.activityExpiresAt, history.activityExpiresAt]).toEqual([expires, expires]);
+    clock.mockReturnValue(expires + 1);
+    expect((await list({ ...query, subagentView: "working" })).totalCount).toBe(0);
+    expect((await list({ ...query, subagentView: "finished" })).totalCount).toBe(1);
   });
 });
 

@@ -14,10 +14,23 @@ type ChildList = {
   error?: string;
   requestedOffset?: number;
 };
-type Branch = Partial<Record<ChildView, ChildList>>;
+type Branch = {
+  key: string;
+  parent?: Branch;
+  windows: Partial<Record<ChildView, ChildList>>;
+  refreshing?: Promise<void>;
+  absence?: { confirmed: boolean };
+};
+
+function recoverablePage(list: ChildList) {
+  return (
+    list.snapshot?.retryableError &&
+    (list.query.subagentView === "finished" || Boolean(list.snapshot.result))
+  );
+}
 
 export type SubagentsPanelChildrenSnapshot = {
-  rows: Array<{ session: GatewaySessionRow; depth: number }>;
+  rows: Array<{ session: GatewaySessionRow; depth: number; parentKey: string }>;
   loading: boolean;
   hasResult: boolean;
   nextPageView?: ChildView;
@@ -47,15 +60,12 @@ export class SubagentsPanelChildren {
   private more?: ChildList;
   private appending?: Promise<void>;
   private retry?: ChildList;
-  private missingDetail?: { key: string; confirmed: boolean };
-  private detailParent?: { key: string; parent: string };
 
   constructor(
     private readonly sessions: SessionCapability,
     private readonly options: {
       query: ChildQuery;
       includeDescendants: boolean;
-      inspectedKey: () => string | null;
       isCurrent: () => boolean;
       changed: (snapshot: SubagentsPanelChildrenSnapshot) => void;
     },
@@ -69,19 +79,19 @@ export class SubagentsPanelChildren {
     return (
       !this.disposed &&
       this.options.isCurrent() &&
-      (!list || this.branches.get(list.query.spawnedBy)?.[list.query.subagentView] === list)
+      (!list || this.branches.get(list.query.spawnedBy)?.windows[list.query.subagentView] === list)
     );
   }
 
   private observe(query: ChildQuery, view: ChildView, branch: Branch): ChildList {
-    const held = branch[view];
+    const held = branch.windows[view];
     if (held) {
       return held;
     }
     const list: ChildList = {
       query: { ...query, limit: view === "working" ? query.limit : 10, subagentView: view },
     };
-    branch[view] = list;
+    branch.windows[view] = list;
     list.observation = this.sessions.observeList(list.query, (snapshot) => {
       if (this.current(list)) {
         list.snapshot = snapshot;
@@ -114,14 +124,23 @@ export class SubagentsPanelChildren {
     }
   }
 
+  private refreshBranch(branch: Branch): Promise<void> {
+    // Siblings disappearing in one publication share one covering read.
+    return (branch.refreshing ??= Promise.resolve()
+      .then(async () => {
+        if (this.current() && this.branches.get(branch.key) === branch) {
+          await Promise.all(Object.values(branch.windows).map((list) => this.read(list)));
+        }
+      })
+      .finally(() => {
+        branch.refreshing = undefined;
+      }));
+  }
+
   async refresh(): Promise<void> {
     await this.appending;
     if (this.current()) {
-      await Promise.all(
-        [...this.branches.values()].flatMap((branch) =>
-          Object.values(branch).map((list) => this.read(list)),
-        ),
-      );
+      await Promise.all([...this.branches.values()].map((branch) => this.refreshBranch(branch)));
     }
   }
 
@@ -149,14 +168,24 @@ export class SubagentsPanelChildren {
         if (!this.current(list) || list.error || offset == null) {
           return;
         }
+        const preceding = list.snapshot?.pagination;
+        const wanted = (preceding?.count ?? offset) + list.query.limit;
         if (offset > 0) {
           await this.read(list, offset);
         }
-        if (this.current(list) && !list.error && nextOffset(list) === 0) {
-          // Repair the retained prefix once. Further churn leaves a continuation.
+        if (!this.current(list) || list.error) {
+          return;
+        }
+        const page = list.snapshot?.pagination;
+        if (
+          nextOffset(list) === 0 ||
+          (preceding?.totalCount !== undefined && page?.totalCount !== preceding.totalCount)
+        ) {
+          // A changed total can hide a skipped row even when the distinct count
+          // happens to match. Replace the prefix once before trusting its cursor.
           await this.read(list);
           const next = nextOffset(list);
-          if (this.current(list) && !list.error && next != null && next > 0) {
+          if (this.current(list) && !list.error && next != null && next > 0 && next < wanted) {
             await this.read(list, next);
           }
         }
@@ -177,31 +206,29 @@ export class SubagentsPanelChildren {
     const rows: SubagentsPanelChildrenSnapshot["rows"] = [];
     const seen = new Set([this.options.query.spawnedBy]);
     const retained = new Set<string>();
-    const inspected = this.options.inspectedKey();
-    const visit = (query: ChildQuery, depth: number) => {
+    const visit = (query: ChildQuery, depth: number, owner?: Branch) => {
       const parent = query.spawnedBy;
       retained.add(parent);
-      const branch = this.branches.get(parent) ?? {};
+      const branch: Branch = this.branches.get(parent) ?? { key: parent, windows: {} };
+      branch.parent = owner;
+      branch.absence = undefined;
       this.branches.set(parent, branch);
       const working = this.observe(query, "working", branch);
       // The first finished page is a bounded preview. It never holds up known working rows.
       if (working.snapshot?.result && !working.error) {
         this.observe(query, "finished", branch);
       }
-      if (Object.values(branch).some((list) => list.error && !list.snapshot?.retryableError)) {
+      if (Object.values(branch.windows).some((list) => list.error && !recoverablePage(list))) {
         return;
       }
-      for (const list of Object.values(branch)) {
+      for (const list of Object.values(branch.windows)) {
         for (const session of list.snapshot?.result?.sessions ?? []) {
           if (!isSubagentsPanelSession(session) || seen.has(session.key)) {
             continue;
           }
           // Accepted rows can settle before the working and finished windows revalidate.
           seen.add(session.key);
-          if (session.key === inspected) {
-            this.detailParent = { key: inspected, parent };
-          }
-          rows.push({ session, depth });
+          rows.push({ session, depth, parentKey: parent });
           // A live worker sets the activity flag for its own run. An idle
           // coordinator can still announce a working child before links arrive.
           if (
@@ -209,7 +236,7 @@ export class SubagentsPanelChildren {
             (session.childSessions?.length ||
               (session.hasActiveSubagentRun && !isSessionRunStateActive(session)))
           ) {
-            visit(childSessionListQuery(session.key), depth + 1);
+            visit(childSessionListQuery(session.key), depth + 1, branch);
           }
         }
       }
@@ -218,26 +245,19 @@ export class SubagentsPanelChildren {
       visit(this.options.query, 0);
       for (const [key, branch] of this.branches) {
         if (!retained.has(key)) {
-          this.branches.delete(key);
-          for (const list of Object.values(branch)) {
-            list.observation?.dispose();
-          }
+          this.retireAbsent(branch, retained);
         }
       }
     } finally {
       this.applying = false;
     }
-    const root = this.branches.get(this.options.query.spawnedBy)!;
-    const lists = [...this.branches.values()].flatMap((branch) => Object.values(branch));
+    const root = this.branches.get(this.options.query.spawnedBy)!.windows;
+    const lists = [...retained].flatMap((key) => Object.values(this.branches.get(key)!.windows));
     const pageable = lists.filter((list) => !list.error && nextOffset(list) != null);
     this.more = pageable.find((list) => list.query.subagentView === "working") ?? pageable[0];
     const failures = lists.filter((list) => list.error);
-    const failedRead = failures.find(
-      (list) => list.query.subagentView === "working" || !list.snapshot?.retryableError,
-    );
-    this.retry = failures.find(
-      (list) => list.query.subagentView === "finished" && list.snapshot?.retryableError,
-    );
+    const failedRead = failures.find((list) => !recoverablePage(list));
+    this.retry = failures.find(recoverablePage);
     const error = failedRead?.error ?? null;
     const pageError = this.retry?.error ?? null;
     const hasResult =
@@ -263,55 +283,63 @@ export class SubagentsPanelChildren {
         (!hasResult ||
           Boolean(root.working?.snapshot?.loading) ||
           (!rows.length && Boolean(root.finished?.snapshot?.loading))),
-      hasCompleteRoster: this.confirmDetailAbsence(inspected, seen.has(inspected ?? ""), complete),
+      hasCompleteRoster: complete,
     });
   }
 
-  private confirmDetailAbsence(
-    inspected: string | null,
-    present: boolean,
-    complete: boolean,
-  ): boolean {
-    if (!inspected || present || this.missingDetail?.key !== inspected) {
-      this.missingDetail = undefined;
+  private retireAbsent(branch: Branch, present: ReadonlySet<string>): void {
+    let parent = branch.parent;
+    while (parent && !present.has(parent.key)) {
+      parent = parent.parent;
     }
-    if (complete && inspected && !present && !this.missingDetail?.confirmed) {
-      // The two views can settle in either order when a run finishes. Confirm
-      // absence across both reads before dismissing the detail being inspected.
-      if (!this.missingDetail) {
-        const detail = { key: inspected, confirmed: false };
-        this.missingDetail = detail;
-        void Promise.resolve().then(async () => {
-          if (
-            this.current() &&
-            this.options.inspectedKey() === detail.key &&
-            this.missingDetail === detail
-          ) {
-            const branch =
-              this.detailParent?.key === detail.key
-                ? this.branches.get(this.detailParent.parent)
-                : undefined;
-            await Promise.all(
-              Object.values(branch ?? this.branches.get(this.options.query.spawnedBy)!).map(
-                (list) => this.read(list),
-              ),
-            );
-            if (this.missingDetail === detail) {
-              detail.confirmed = true;
+    if (parent) {
+      const windows = Object.values(parent.windows);
+      const failed = windows.filter((list) => list.error);
+      if (
+        (failed.length && failed.every(recoverablePage)) ||
+        (!failed.length && windows.some((list) => list.snapshot?.readSucceeded === false))
+      ) {
+        return;
+      }
+      if (!failed.length && !branch.absence?.confirmed) {
+        // Working and finished can replace their windows in either order.
+        // Keep expanded descendants until the parent confirms their absence.
+        if (!branch.absence) {
+          const absence = { confirmed: false };
+          branch.absence = absence;
+          const covering = parent;
+          void this.refreshBranch(covering).then(() => {
+            if (this.current() && branch.absence === absence) {
+              if (
+                Object.values(covering.windows).every(
+                  (list) =>
+                    list.snapshot?.result &&
+                    list.snapshot.readSucceeded !== false &&
+                    !list.snapshot.loading &&
+                    !list.error,
+                )
+              ) {
+                absence.confirmed = true;
+              } else {
+                branch.absence = undefined;
+              }
               this.publish();
             }
-          }
-        });
+          });
+        }
+        return;
       }
-      return false;
     }
-    return complete;
+    this.branches.delete(branch.key);
+    for (const list of Object.values(branch.windows)) {
+      list.observation?.dispose();
+    }
   }
 
   dispose(): void {
     this.disposed = true;
     for (const branch of this.branches.values()) {
-      for (const list of Object.values(branch)) {
+      for (const list of Object.values(branch.windows)) {
         list.observation?.dispose();
       }
     }

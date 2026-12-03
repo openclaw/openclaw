@@ -482,7 +482,12 @@ export function prepareProjectedSessionList(params: {
           if (!isSubagentSessionKey(target.key)) {
             return undefined;
           }
+          const work = presentation.subagentDescendants(
+            target,
+            projection.hasLogicalChildEntries(target),
+          );
           const { fields } = projectGatewaySessionRunState({
+            visibleDescendantActivity: work.visibleDescendantActivity,
             key: target.key,
             entry: target.entry,
             now,
@@ -492,19 +497,13 @@ export function prepareProjectedSessionList(params: {
             ...fields,
             ...projectGatewaySessionActiveRun(presentation.active(target), fields.status),
           };
-          if (state.status === "queued" || isUnfinishedSubagent(state)) {
-            return "working";
-          }
-          // Fold visible descendant work from the resident links, including cold archives.
-          return projection.hasLogicalChildEntries(target) &&
-            projection.hasVisibleActiveChild(
-              { key: target.key, agentId: target.agentId, storePath: target.storeTarget.storePath },
-              presentation.rowContext,
-              now,
-              presentation.canReadLinkedEntry,
-            )
-            ? "working"
-            : "finished";
+          return {
+            view:
+              state.status === "queued" || isUnfinishedSubagent(state) || work.active
+                ? "working"
+                : "finished",
+            expiresAt: work.expiresAt,
+          };
         }
       : undefined,
     entryFilter:

@@ -194,6 +194,43 @@ function mountRows(
   }, mobile);
 }
 
+it("dismisses a confirmed deletion of the inspected incarnation while finished pages remain", async () => {
+  const selected = child("selected-detail");
+  const f = mountPanel((method, params) => {
+    const query = asOptionalRecord(params);
+    if (method === "sessions.list") {
+      return query?.subagentView === "finished"
+        ? page([], { hasMore: true, nextOffset: 10, totalCount: 40 })
+        : page(query?.spawnedBy ? [selected] : []);
+    }
+    return method === "chat.history" ? history(selected.sessionId) : {};
+  }, false);
+  const button = ".subagents-desktop__open";
+  await f.waitForCount(button, 1);
+  f.find(button)!.click();
+  const detail = () => f.panel.querySelector("openclaw-chat-pane");
+  await waitForSolid(() => expect(detail()?.onSessionDeleted).toBeTypeOf("function"));
+  const notify = detail()!.onSessionDeleted!;
+  let deletedId = "previous-incarnation";
+  const deletion = vi
+    .spyOn(f.sessions, "deletionState")
+    .mockImplementation((key, agent, id) =>
+      key === selected.key && agent === selected.agentId && (!id || id === deletedId)
+        ? "confirmed"
+        : undefined,
+    );
+  onTestFinished(() => deletion.mockRestore());
+  notify("single", selected.key, parentKey, false);
+  await f.panel.updateComplete;
+  expect(detail()).not.toBeNull();
+  deletedId = selected.sessionId!;
+  notify("single", selected.key, parentKey, true);
+  await f.panel.updateComplete;
+  expect(detail()).not.toBeNull();
+  notify("single", selected.key, parentKey, false);
+  await waitForSolid(() => expect(detail()).toBeNull());
+});
+
 it.each([false, true])(
   "files a child paused on sessions_yield as waiting on what it waits for (mobile=%s)",
   async (mobile) => {
