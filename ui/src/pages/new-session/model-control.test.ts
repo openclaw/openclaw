@@ -62,6 +62,27 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("submits the literal namespaced model ID chosen in the picker", async () => {
+  const agent = { id: "main", model: { primary: "acme/other/bar-1" } };
+  const { control, context, draw } = setup(
+    [
+      { id: "other/bar-1", name: "Bar 1", provider: "acme" },
+      { id: "acme/foo-1", name: "Foo 1", provider: "acme" },
+    ],
+    [],
+    agent,
+  );
+  control.load(context, "main", true, { agent });
+  const findFoo = () =>
+    [...draw().querySelectorAll<HTMLButtonElement>("[data-chat-model-option]")].find(
+      (option) =>
+        option.querySelector(".chat-controls__model-option-name")?.textContent === "Foo 1",
+    );
+  await vi.waitFor(() => expect(findFoo()).toBeDefined());
+  findFoo()!.click();
+  expect(control.modelForSubmission()).toBe("acme/acme/foo-1");
+});
+
 it("reuses runtime resolution until model inputs change, including mutable defaults", async () => {
   const local = { id: "local", source: "model" as const };
   const hosted = { id: "hosted", source: "model" as const };
