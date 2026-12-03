@@ -14,8 +14,13 @@ import { resolveUserPath } from "../infra/home-dir.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { sameFsObject } from "../infra/path-case.js";
 import { isPathInside } from "../infra/path-guards.js";
-import { resolvePluginInstallDir, resolveRegisteredGitCheckout } from "./install-paths.js";
+import {
+  resolveDefaultPluginNpmDir,
+  resolvePluginInstallDir,
+  resolveRegisteredGitCheckout,
+} from "./install-paths.js";
 import type { InstalledPluginIndexStoreOptions } from "./installed-plugin-index-store-path.js";
+import { listManagedPluginNpmRootsForInstallRecords } from "./installed-plugin-npm-roots.js";
 import { listNpmPackageDirs } from "./npm-package-dirs.js";
 import { safeRealpathSync } from "./path-safety.js";
 import {
@@ -368,7 +373,18 @@ async function reconcileRegisteredHostLinks(
       continue;
     }
     if (!isPathInside(extensionsRootRealPath, packageRealPath)) {
-      params.logger?.warn?.(`Skipped registered plugin ${pluginId}: outside the extensions root.`);
+      if (
+        params.logger?.warn &&
+        listManagedPluginNpmRootsForInstallRecords({
+          npmRoot: params.stateDir
+            ? path.join(params.stateDir, "npm")
+            : resolveDefaultPluginNpmDir(params.env),
+          installRecords: { [pluginId]: record },
+          env: params.env,
+        }).length === 0
+      ) {
+        params.logger.warn(`Skipped registered plugin ${pluginId}: outside the extensions root.`);
+      }
       continue;
     }
     if (packageRealPath !== expectedPackageRealPath) {
