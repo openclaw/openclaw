@@ -347,7 +347,11 @@ export async function runAcpHarnessAttempt(params: {
       try {
         assertActive();
         const approvalSignal = AbortSignal.any([signal, context.signal]);
-        const detail = JSON.stringify(request.raw.toolCall);
+        const detail = JSON.stringify(
+          request.raw.options.length > 0
+            ? { toolCall: request.raw.toolCall, options: request.raw.options }
+            : request.raw.toolCall,
+        );
         // ACPX falls back from allow_once to allow_always; never widen the user's grant.
         const supportsAllowOnce = request.raw.options.some(
           (option) => option.kind === "allow_once",

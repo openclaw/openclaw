@@ -85,9 +85,10 @@ for the Gateway's OS account. Qoder owns its login, account model catalog, custo
 providers, and billing. See the
 [Qoder setup notes](https://docs.openclaw.ai/tools/acp-agents-setup#qoder-cli-in-native-chat).
 
-Antigravity runs as `agy acp` when the Antigravity CLI (1.5 or later) is on `PATH`; it uses the
-CLI's own Google sign-in (`agy acp --login`) and account model catalog.
-Without the CLI on `PATH`, the standalone `agy_acp_server.par` runtime from the ACP registry
+Antigravity runs as `agy acp` when the Antigravity CLI (1.5 or later) is on `PATH` (or standard
+Windows `%LOCALAPPDATA%` install paths); it uses the CLI's own Google sign-in
+(`agy acp --login`) and account model catalog.
+Without the CLI, the standalone `agy_acp_server.par` runtime from the ACP registry
 (`agy_acp_server.exe` on Windows) is the fallback, with its own sign-in. A configured
 `agents.antigravity` command replaces both. See the
 [Antigravity setup notes](https://docs.openclaw.ai/tools/acp-agents-setup#google-antigravity-in-native-chat).

@@ -1,5 +1,10 @@
 import type { AcpAgentRegistry } from "acpx/runtime";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  ANTIGRAVITY_ACP_ARGS,
+  ANTIGRAVITY_ACP_SERVER_BIN,
+  ANTIGRAVITY_CLI_BIN,
+} from "./antigravity-adapter.js";
 import { CODEX_ACP_PACKAGE } from "./codex-adapter.js";
 
 export type AcpxAgentCommand = string | string[];
@@ -171,6 +176,45 @@ export function isClaudeAcpCommand(command: AcpxAgentCommand | undefined): boole
     packageName: "@agentclientprotocol/claude-agent-acp",
     executableName: "claude-agent-acp",
   });
+}
+
+/**
+ * Returns `true` when `command` invokes Antigravity via `agy acp` (direct,
+ * `env ...`, `node ...`, or `cmd /c ...`) or via legacy `agy_acp_server`.
+ */
+export function isAntigravityAcpCommand(command: AcpxAgentCommand | undefined): boolean {
+  if (!command) {
+    return false;
+  }
+  const parts = unwrapEnvCommand(splitCommandParts(command));
+  if (!parts.length) {
+    return false;
+  }
+  const executable = parts[0] ?? "";
+  const normalizedBase = basename(executable).toLowerCase();
+  if (
+    matchesExecutableName(executable, ANTIGRAVITY_ACP_SERVER_BIN) ||
+    normalizedBase === `${ANTIGRAVITY_ACP_SERVER_BIN}.par`
+  ) {
+    return true;
+  }
+  const expectedSubcommand = ANTIGRAVITY_ACP_ARGS[0];
+  if (matchesExecutableName(executable, ANTIGRAVITY_CLI_BIN)) {
+    return parts[1] === expectedSubcommand;
+  }
+  if (matchesExecutableName(executable, "node")) {
+    return (
+      stripModuleExtension(basename(parts[1] ?? "")) === ANTIGRAVITY_CLI_BIN &&
+      parts[2] === expectedSubcommand
+    );
+  }
+  if (matchesExecutableName(executable, "cmd") && parts[1]?.toLowerCase() === "/c") {
+    return (
+      matchesExecutableName(parts[2] ?? "", ANTIGRAVITY_CLI_BIN) &&
+      parts[3] === expectedSubcommand
+    );
+  }
+  return false;
 }
 
 export function resolveAgentCommand(params: {

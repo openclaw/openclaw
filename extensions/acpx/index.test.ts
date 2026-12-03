@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { inspectAgentModels } from "acpx/runtime";
+import { createAcpRuntime, inspectAgentModels } from "acpx/runtime";
 import {
   getAcpRuntimeBackend,
   unregisterAcpRuntimeBackend,
@@ -73,7 +73,7 @@ vi.mock("acpx/agent-registry", async (importActual) => {
 vi.mock("acpx/runtime", async (importActual) => {
   const { createAcpRuntime, inspectAgentModels: inspect } =
     await importActual<typeof import("acpx/runtime")>();
-  return { createAcpRuntime, inspectAgentModels: vi.fn(inspect) };
+  return { createAcpRuntime: vi.fn(createAcpRuntime), inspectAgentModels: vi.fn(inspect) };
 });
 
 // mock-isolation: native catalog inspection must not start the lazy runtime service.
@@ -293,6 +293,40 @@ describe("acpx plugin", () => {
     expect(inspectAgentModels).not.toHaveBeenCalled();
     expect(config.acp?.allowedAgents).toEqual(["codex"]);
     expect(createServiceMock).not.toHaveBeenCalled();
+  });
+
+  it("prefers native agy acp CLI when agy is installed", async () => {
+    nativePrograms.add("agy");
+    const shutdown = vi.fn(async () => {});
+    vi.mocked(createAcpRuntime).mockImplementationOnce((options) => {
+      expect(options.agentRegistry.resolve("antigravity")).toEqual(["/installed/agy", "acp"]);
+      return {
+        ensureSession: vi.fn(async () => ({
+          sessionKey: "catalog",
+          backend: "acpx",
+          runtimeSessionName: "catalog",
+        })),
+        getStatus: vi.fn(async () => ({
+          models: { availableModels: [{ modelId: "gemini-2.5-pro", name: "Gemini 2.5 Pro" }] },
+        })),
+        shutdown,
+      } as never;
+    });
+    const { getHarness } = createHarnessApi();
+    const catalog = await getHarness("antigravity").loadModelCatalog(catalogInput());
+    expect(createAcpRuntime).toHaveBeenCalledOnce();
+    expect(shutdown).toHaveBeenCalledOnce();
+    expect(catalog).toEqual({
+      entries: [
+        {
+          provider: "acp-antigravity",
+          id: "gemini-2.5-pro",
+          name: "Gemini 2.5 Pro",
+          nativeRuntime: "acp-antigravity",
+        },
+      ],
+      outcomes: [{ provider: "acp-antigravity", status: "ready" }],
+    });
   });
 
   it.for([

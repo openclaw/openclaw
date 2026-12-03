@@ -28,8 +28,14 @@ import {
   type AcpRuntimeCapabilities,
   type AcpRuntimeErrorCode,
 } from "../runtime-api.js";
+import {
+  isAntigravityThinkingConfigKey,
+  normalizeAntigravityAcpModelOverride,
+  normalizeAntigravityAcpThinkingValue,
+} from "./antigravity-adapter.js";
 import { OPENCLAW_CODEX_CONFIG_ARG } from "./codex-adapter.js";
 import {
+  isAntigravityAcpCommand,
   isClaudeAcpCommand,
   isCodexAcpCommand,
   isOpenClawBridgeCommand,
@@ -926,6 +932,9 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     const claudeModelOverride = isClaudeAcpCommand(command)
       ? normalizeClaudeAcpModelOverride(input.model)
       : undefined;
+    const antigravityModelOverride = isAntigravityAcpCommand(command)
+      ? normalizeAntigravityAcpModelOverride(input.model)
+      : undefined;
     const codexClassification = isCodexAcp
       ? classifyCodexAcpModelRequest(effectiveInput.model, effectiveInput.thinking)
       : undefined;
@@ -951,7 +960,9 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       ? withCodexSessionModel(effectiveInput, codexModelOverride)
       : claudeModelOverride
         ? { ...effectiveInput, model: claudeModelOverride }
-        : effectiveInput;
+        : antigravityModelOverride
+          ? { ...effectiveInput, model: antigravityModelOverride }
+          : effectiveInput;
     const stableLaunchCommand =
       codexModelOverride && command
         ? appendCodexAcpConfigOverrides(command, codexModelOverride)
@@ -1202,6 +1213,20 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         ...input,
         value: normalizeClaudeAcpModelOverride(input.value) ?? input.value,
       });
+    }
+    if (isAntigravityAcpCommand(command)) {
+      if (key === "model") {
+        return await delegate.setConfigOption({
+          ...input,
+          value: normalizeAntigravityAcpModelOverride(input.value) ?? input.value,
+        });
+      }
+      if (isAntigravityThinkingConfigKey(key)) {
+        return await delegate.setConfigOption({
+          ...input,
+          value: normalizeAntigravityAcpThinkingValue(input.value) ?? input.value,
+        });
+      }
     }
     if (key === "model") {
       return await withOpenClawModelRef(input.value, (value) => {

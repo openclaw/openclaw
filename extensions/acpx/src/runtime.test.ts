@@ -195,6 +195,21 @@ describe("AcpxRuntime fresh reset wrapper", () => {
     });
   });
 
+  it("strips Antigravity OpenClaw model prefixes for agy acp", async () => {
+    const { runtime, ensure } = makeAgentRuntime("antigravity", ["agy", "acp"]);
+    await runtime.ensureSession({
+      ...ensureInput,
+      agent: "antigravity",
+      model: "acp-antigravity/gemini-2.5-pro",
+    });
+    expect(ensure.mock.calls[0]?.[0]).toEqual({
+      ...ensureInput,
+      agent: "antigravity",
+      model: "gemini-2.5-pro",
+      sessionOptions: { model: "gemini-2.5-pro" },
+    });
+  });
+
   it.each([
     {
       stderr:
@@ -414,12 +429,31 @@ describe("AcpxRuntime fresh reset wrapper", () => {
     ["clearing thinking", "thought_level", "off", "ACP_BACKEND_UNSUPPORTED_CONTROL"],
     ["Claude timeout", "Timeout_Seconds", "60", [], "claude"],
     ["Claude model", "model", bedrockModel, [["model", bedrockModel]], "claude"],
+    [
+      "Antigravity model",
+      "model",
+      "acp-antigravity/gemini-2.5-pro",
+      [["model", "gemini-2.5-pro"]],
+      "antigravity",
+    ],
+    [
+      "Antigravity thinking",
+      "thinking",
+      "x-high",
+      [["thinking", "xhigh"]],
+      "antigravity",
+    ],
   ])("normalizes config control: %s", async (_name, key, value, outcome, agent = "codex") => {
     const handle = testHandle;
     const { runtime, delegate } = makeRuntime(
       sessionStore({
         acpxRecordId: sessionKey,
-        agentCommand: agent === "codex" ? CODEX_ACP_COMMAND : "claude-agent-acp.exe",
+        agentCommand:
+          agent === "codex"
+            ? CODEX_ACP_COMMAND
+            : agent === "antigravity"
+              ? "agy acp"
+              : "claude-agent-acp.exe",
       }),
     );
     const accepted = { configOptions: [{ id: "effort", currentValue: "high" }] };

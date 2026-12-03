@@ -179,8 +179,10 @@ Install Google's [Antigravity CLI](https://antigravity.google/docs/cli/install/)
 (`agy`, version 1.5 or later) on the Gateway host and sign in to it as the OS
 account that runs the Gateway. The CLI serves ACP itself through `agy acp` and
 uses the CLI's own sign-in, so there is nothing else to download or configure.
-OpenClaw uses `agy acp` whenever `agy` is on that account's `PATH`. A CLI older
-than 1.5 has no `acp` command: the row then asks you to run `agy update`.
+OpenClaw uses `agy acp` whenever `agy` is on that account's `PATH` (or in
+standard Windows `%LOCALAPPDATA%\Programs\agy\bin\agy.exe` /
+`%LOCALAPPDATA%\agy\bin\agy.exe` locations). A CLI older than 1.5 has no `acp`
+command: the row then asks you to run `agy update`.
 
 If the CLI is installed but not signed in, **Models → Installed agents** shows
 **Sign-in required** and a **Sign in to Google Antigravity** button. The button
