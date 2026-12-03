@@ -62,12 +62,16 @@ const RAW_APPROVE_INVOCATION_PATTERN =
   /\/approve(?:@[^\s]+)?\s+[A-Za-z0-9][A-Za-z0-9._:-]*\s+(?:allow-once|allow-always|always|deny)\b/iu;
 const RAW_CHANNEL_LOGIN_PATTERN = /\bopenclaw\s+(?:channels|channel)\s+login\b/iu;
 
-const RAW_CONTROL_COMMAND_PATTERNS: ReadonlyArray<
+// On the work-limit path only these two markers may decide the verdict. The general guard
+// refuses them on its own, so the verdict survives wherever the guard runs. A bare `sqlite3`
+// name is not a state reference, and the live-state guard runs only on the gateway host, so
+// that name keeps the base's hard `incomplete-analysis` stop instead of naming a kind the
+// general guard would let through.
+const RAW_WORK_LIMIT_CONTROL_PATTERNS: ReadonlyArray<
   readonly [UnsafeExecControlShellCommandKind, RegExp]
 > = [
   ["approve", RAW_APPROVE_INVOCATION_PATTERN],
   ["channel-login", RAW_CHANNEL_LOGIN_PATTERN],
-  ["live-state-sqlite", /\bsqlite3(?:\.exe|\.cmd)?\b/iu],
 ];
 
 // A guard-scoped `sqlite3` that only appears as another command's argument is not a live
@@ -78,10 +82,10 @@ const RAW_CONTROL_COMMAND_PATTERNS: ReadonlyArray<
 const RAW_APPROVE_MARKER_PATTERN = /\/approve(?:@[^\s]+)?/iu;
 const RAW_SQLITE_MARKER_PATTERN = /\bsqlite3(?:\.exe|\.cmd)?\b/iu;
 
-function detectUnanalyzedExecControlShellCommand(
+function detectWorkLimitExecControlShellCommand(
   rawCommand: string,
 ): UnsafeExecControlShellCommandKind | null {
-  for (const [kind, pattern] of RAW_CONTROL_COMMAND_PATTERNS) {
+  for (const [kind, pattern] of RAW_WORK_LIMIT_CONTROL_PATTERNS) {
     if (pattern.test(rawCommand)) {
       return kind;
     }
@@ -508,8 +512,10 @@ export async function detectUnsafeExecControlShellCommand(
     explanation = await explainShellCommand(rawCommand);
   } catch (error) {
     if (error instanceof CommandExplanationWorkLimitError) {
-      // The work limit is an analysis failure; a raw control keyword still decides the verdict.
-      return detectUnanalyzedExecControlShellCommand(rawCommand) ?? "incomplete-analysis";
+      // The work limit is an analysis failure, not evidence of a state reference: only a marker
+      // the general guard rejects anyway may decide the verdict. Everything else keeps the
+      // base's hard stop so no host runs a command whose syntax was never analyzed.
+      return detectWorkLimitExecControlShellCommand(rawCommand) ?? "incomplete-analysis";
     }
     explanation = null;
     analysisIncomplete = true;

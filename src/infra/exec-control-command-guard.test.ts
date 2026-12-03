@@ -109,11 +109,15 @@ describe("exec control command guard", () => {
     await expect(
       detectUnsafeExecControlShellCommand('openclaw channels login "unterminated'),
     ).resolves.toBe("channel-login");
+    // The work limit is an analysis failure, not a state reference: a bare `sqlite3` name under
+    // it keeps the base's hard stop. The live-state guard runs only on the gateway host, so
+    // naming that kind here would let the general guard pass a command whose syntax no host
+    // ever analyzed.
     await expect(
       detectUnsafeExecControlShellCommand(
         nestedCommandSubstitution("sqlite3 /state/state/openclaw.sqlite", 11_000),
       ),
-    ).resolves.toBe("live-state-sqlite");
+    ).resolves.toBe("incomplete-analysis");
     // No guarded command name in the raw text: the verdict stays "unknown".
     await expect(detectUnsafeExecControlShellCommand('echo hi "unterminated')).resolves.toBeNull();
   });
