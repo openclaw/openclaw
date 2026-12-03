@@ -60,7 +60,8 @@ otherwise child approval commands are printed). Runs dispatched on `main` are re
 workflow path, ref, the operator's own login, and a ten-minute window; two
 matches refuse instead of guessing.
 Pass `--plugin-sdk-api-acknowledgement` when the candidate reports SDK API
-changes, and `--from macos --macos-preflight-run-id <id>` /
+changes, `--pick-follow-up-acknowledgement` after reviewing the main follow-ups
+it lists for picked commits, and `--from macos --macos-preflight-run-id <id>` /
 `--macos-validate-run-id <id>` after a manual notarization resume. A state
 directory is bound to one cut and one tooling SHA; selecting another needs a
 fresh `--state-dir`, which the refusal prints.

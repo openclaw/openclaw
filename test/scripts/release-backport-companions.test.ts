@@ -143,6 +143,40 @@ describe("release-backport-companions", () => {
     });
   });
 
+  it("reports main commits that name a pick after it was picked until the release line names them", () => {
+    const repo = fixture();
+    const at = (second: number, args: string[]) =>
+      execFileSync("git", args, {
+        cwd: repo.root,
+        encoding: "utf8",
+        env: { ...process.env, GIT_COMMITTER_DATE: `2026-01-01T00:00:${second}Z` },
+      });
+    const empty = (second: number, message: string) => {
+      at(second, ["commit", "-q", "--allow-empty", "-m", message]);
+      return git(repo.root, ["rev-parse", "HEAD"]);
+    };
+    git(repo.root, ["switch", "-q", "main"]);
+    empty(10, `test: cover ${repo.selected.slice(0, 12)} before it is picked`);
+    git(repo.root, ["switch", "-q", "-c", "line", repo.baseline]);
+    at(20, ["cherry-pick", "-x", repo.selected]);
+    const pick = git(repo.root, ["rev-parse", "HEAD"]);
+    git(repo.root, ["switch", "-q", "main"]);
+    const undo = empty(30, `fix: end the producer\n\nUndo of ${repo.selected.slice(0, 8)}.`);
+    const followUps = () => {
+      const result = audit(repo.root, { candidate: "line", "scan-end": "main" });
+      expect(result.status, result.stderr).toBe(0);
+      return JSON.parse(result.stdout);
+    };
+
+    expect(followUps()).toMatchObject({
+      digest: expect.stringMatching(/^[a-f0-9]{8}$/u),
+      followUps: [{ sha: undo, subject: "fix: end the producer", source: repo.selected, pick }],
+    });
+    git(repo.root, ["switch", "-q", "line"]);
+    empty(40, `chore: leave ${undo.slice(0, 12)} out, the producer stays`);
+    expect(followUps()).toMatchObject({ digest: "", followUps: [] });
+  });
+
   it("rejects a selected commit already included in the pinned baseline", () => {
     const repo = fixture();
     const result = audit(repo.root, {

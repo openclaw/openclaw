@@ -48,6 +48,7 @@ import {
   findPluginSdkApiReleaseNoteOmissions,
   validatePluginSdkApiReleaseEvidence,
 } from "../../scripts/plugin-sdk-api-release-evidence.mjs";
+import { formatPickFollowUps } from "../../scripts/release-backport-companions.mjs";
 import {
   buildReleaseCandidateState,
   buildPrepareCommand,
@@ -647,6 +648,7 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
     mismatchedRun?: boolean;
     defaultOutput?: boolean;
     unpinnedTooling?: boolean;
+    pickFollowUp?: boolean;
     tagPublished?: boolean;
     sealedRecovery?: boolean;
   };
@@ -662,6 +664,7 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
     { mismatchedRun: true },
     { defaultOutput: true, tagPublished: true },
     { unpinnedTooling: true },
+    { pickFollowUp: true },
     { workflowSha: "b".repeat(40), savedToolingTag: "release-publish/bbbbbbbbbbbb-100" },
     {
       workflowSha: "b".repeat(40),
@@ -734,6 +737,7 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
       mismatchedRun,
       defaultOutput,
       unpinnedTooling,
+      pickFollowUp,
       tagPublished = false,
       sealedRecovery = false,
     }) => {
@@ -994,6 +998,23 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
             };
           },
           runLocalGeneratedCheckIfNeeded: generatedChecks,
+          formatPickFollowUps,
+          findPickFollowUps: () =>
+            pickFollowUp
+              ? {
+                  digest: "0a1b2c3d",
+                  pickCount: 1,
+                  scanEndSha: "c".repeat(40),
+                  followUps: [
+                    {
+                      sha: "d".repeat(40),
+                      subject: "fix: undo the picked change",
+                      source: "e".repeat(40),
+                      pick: "f".repeat(40),
+                    },
+                  ],
+                }
+              : { digest: "", followUps: [] },
           runEarlyPluginSdkApiReview: () =>
             unpinnedTooling
               ? {
@@ -1141,6 +1162,17 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
           pluginSdkApiAcknowledgement: "f4b495f3",
         });
         expect(waitedRuns).toEqual([]);
+        expect(preflight).not.toHaveBeenCalled();
+        return;
+      }
+      if (pickFollowUp) {
+        // Main is read again at freeze; an unreviewed follow-up stops before publish preflight.
+        const error = await completion.catch((cause: Error) => cause);
+        expect(error.message).toContain("- dddddddddddd fix: undo the picked change");
+        expect(decodeRerunCommand(error.message)).toEqual({
+          ...parseArgs(candidateArgv),
+          pickFollowUpAcknowledgement: "0a1b2c3d",
+        });
         expect(preflight).not.toHaveBeenCalled();
         return;
       }

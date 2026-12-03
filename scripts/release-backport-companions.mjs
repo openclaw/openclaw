@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { basename, dirname, extname } from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
@@ -365,6 +366,87 @@ export function analyzeBackportCompanions({ baseline, candidate, scanEnd, select
   };
 }
 
+function logRecords(range) {
+  return git(["log", "--format=%H%x1f%ct%x1f%B%x1e", range])
+    .split("\x1e")
+    .map((record) => record.trim())
+    .filter(Boolean)
+    .map((record) => {
+      const [sha, time, message] = record.split("\x1f");
+      return { sha, time: Number(time), message, subject: message.split("\n", 1)[0] };
+    });
+}
+
+function shaTokens(message) {
+  return [...message.matchAll(/\b[a-f0-9]{7,40}\b/giu)].map((match) => match[0].toLowerCase());
+}
+
+// A per-pick audit is frozen at pick time. This reads main again for commits that
+// name a pick's source afterwards, such as an undo, and that the release line neither
+// carries nor names. Naming a commit in a release commit message records its disposition.
+export function findPickFollowUps({ candidate, scanEnd }) {
+  const candidateSha = resolveCommit(candidate, "candidate");
+  const scanEndSha = resolveCommit(scanEnd, "scan end");
+  const baseSha = git(["merge-base", candidateSha, scanEndSha]).trim();
+  const picks = new Map();
+  const namedOnLine = new Set();
+  for (const commit of logRecords(`${baseSha}..${candidateSha}`)) {
+    for (const token of shaTokens(commit.message)) {
+      namedOnLine.add(token);
+    }
+    for (const match of commit.message.matchAll(/\(cherry picked from commit ([a-f0-9]{40})\)/gu)) {
+      picks.set(match[1], { pick: commit.sha, time: commit.time });
+    }
+  }
+  const sources = [...picks.keys()];
+  const namesPrefixOf = (sha) =>
+    Array.from({ length: 34 }, (_, index) => sha.slice(0, index + 7)).some((prefix) =>
+      namedOnLine.has(prefix),
+    );
+  const followUps = [];
+  for (const commit of logRecords(`${baseSha}..${scanEndSha}`)) {
+    if (picks.has(commit.sha) || namesPrefixOf(commit.sha)) {
+      continue;
+    }
+    const tokens = shaTokens(commit.message);
+    const source = sources.find(
+      (candidateSource) =>
+        commit.time > picks.get(candidateSource).time &&
+        tokens.some((token) => candidateSource.startsWith(token)),
+    );
+    if (source) {
+      followUps.push({
+        sha: commit.sha,
+        subject: commit.subject,
+        source,
+        pick: picks.get(source).pick,
+      });
+    }
+  }
+  followUps.sort((left, right) => compareText(left.sha, right.sha));
+  return {
+    scanEndSha,
+    pickCount: picks.size,
+    followUps,
+    digest: followUps.length
+      ? createHash("sha256")
+          .update(followUps.map((followUp) => followUp.sha).join("\n"))
+          .digest("hex")
+          .slice(0, 8)
+      : "",
+  };
+}
+
+export function formatPickFollowUps(report) {
+  return [
+    `${report.followUps.length} commit${report.followUps.length === 1 ? "" : "s"} on main name a picked commit after it was picked and are neither carried nor named on the release line (${report.pickCount} picks, scan end ${short(report.scanEndSha)}):`,
+    ...report.followUps.map(
+      (followUp) =>
+        `- ${short(followUp.sha)} ${followUp.subject} (names ${short(followUp.source)}, picked as ${short(followUp.pick)})`,
+    ),
+  ].join("\n");
+}
+
 function parseArgs(argv) {
   const options = { selected: [], json: false };
   let packageManagerSeparator = false;
@@ -392,9 +474,10 @@ function parseArgs(argv) {
     }
     throw new Error(`unknown argument: ${arg}`);
   }
-  if (!options.baseline || !options.scanend || options.selected.length === 0) {
+  const followUps = !options.baseline && options.selected.length === 0 && options.candidate;
+  if (!options.scanend || (!followUps && (!options.baseline || options.selected.length === 0))) {
     throw new Error(
-      "usage: release-backport-companions --baseline <ref> --scan-end <ref> --selected <commit> [--selected <commit>...] [--candidate <ref>] [--json]",
+      "usage: release-backport-companions --baseline <ref> --scan-end <ref> --selected <commit> [--selected <commit>...] [--candidate <ref>] [--json]\n       release-backport-companions --candidate <ref> --scan-end <ref> [--json]",
     );
   }
   return {
@@ -464,6 +547,13 @@ function formatMarkdown(report) {
 
 function main() {
   const options = parseArgs(process.argv.slice(2));
+  if (options.selected.length === 0) {
+    const report = findPickFollowUps(options);
+    process.stdout.write(
+      `${options.json ? JSON.stringify(report, null, 2) : formatPickFollowUps(report)}\n`,
+    );
+    return;
+  }
   const report = analyzeBackportCompanions(options);
   process.stdout.write(
     options.json ? `${JSON.stringify(report, null, 2)}\n` : formatMarkdown(report),

@@ -47,6 +47,7 @@ export function parseReleaseStableArgs(argv: string[]): ReleaseOptions | undefin
       "approve-publication": { type: "boolean" },
       "tooling-sha": { type: "string" },
       "plugin-sdk-api-acknowledgement": { type: "string" },
+      "pick-follow-up-acknowledgement": { type: "string" },
       "macos-preflight-run-id": { type: "string" },
       "macos-validate-run-id": { type: "string" },
     },
@@ -70,6 +71,7 @@ export function parseReleaseStableArgs(argv: string[]): ReleaseOptions | undefin
   --approve-publication              Approve publication without a TTY
   --tooling-sha <sha>                 Select protected main tooling
   --plugin-sdk-api-acknowledgement <8hex>
+  --pick-follow-up-acknowledgement <8hex>
   --macos-preflight-run-id <id>        Seed recovery with --from macos
   --macos-validate-run-id <id>         Seed recovery with --from macos`);
     return undefined;
@@ -124,6 +126,7 @@ export function parseReleaseStableArgs(argv: string[]): ReleaseOptions | undefin
       values["cut-sha"] !== undefined ||
       values["tooling-sha"] !== undefined ||
       values["plugin-sdk-api-acknowledgement"] !== undefined ||
+      values["pick-follow-up-acknowledgement"] !== undefined ||
       values["macos-preflight-run-id"] !== undefined ||
       values["macos-validate-run-id"] !== undefined)
   ) {
@@ -169,6 +172,7 @@ export function parseReleaseStableArgs(argv: string[]): ReleaseOptions | undefin
     confirmCutSha: values["confirm-cut-sha"],
     toolingSha: values["tooling-sha"],
     pluginSdkApiAcknowledgement: acknowledgement,
+    pickFollowUpAcknowledgement: values["pick-follow-up-acknowledgement"],
     macosPreflightRunId: values["macos-preflight-run-id"],
     macosValidateRunId: values["macos-validate-run-id"],
   };
